@@ -5,7 +5,8 @@
 //! usage, so a message is counted once by its id), and a Codex rollout's
 //! running `token_count` totals. The dollars are arithmetic: those tokens at
 //! the model's published API list price, fetched from Anthropic's pricing
-//! page on 2026-10-01, OpenAI's standard short-context rates verified
+//! page on 2026-10-01 and read again 2026-11-21 for Fable 5.2 and Haiku 5.5
+//! (T-1417), OpenAI's standard short-context rates verified
 //! on 2026-10-16 and read again 2026-11-21 for GPT-6.2 (T-1417), and Google's
 //! Gemini API rates read 2026-11-14 and again 2026-11-21 for Gemini 4 (T-1237: agy,
 //! whose sessions run on a Google plan and spend its quota, so the figure
@@ -73,10 +74,14 @@ const fn priced(input: f64, read: f64, output: f64) -> Price {
 }
 
 /// Anthropic's list prices (platform.claude.com/docs/en/about-claude/pricing,
-/// read 2026-10-01), longest id first so `claude-opus-5-5` is not read as
-/// `claude-opus-5`. A transcript's model id may carry a date suffix, which
-/// the prefix match ignores.
+/// read 2026-10-01; Fable 5.2, Mythos 5.2 and Haiku 5.5 read 2026-11-21),
+/// longest id first so `claude-opus-5-5` is not read as `claude-opus-5`. A
+/// transcript's model id may carry a date suffix, which the prefix match
+/// ignores. Haiku 5.5's rates are its prompts up to 100,000 tokens: a longer
+/// request's higher rates are not reconstructed from hourly totals.
 const PRICES: &[(&str, Price)] = &[
+    ("claude-fable-5-2", priced(8.0, 0.20, 40.0)),
+    ("claude-mythos-5-2", priced(8.0, 0.20, 40.0)),
     ("claude-fable-5-1", priced(10.0, 0.25, 50.0)),
     ("claude-mythos-5-1", priced(10.0, 0.25, 50.0)),
     ("claude-fable-5", priced(10.0, 1.0, 50.0)),
@@ -92,6 +97,7 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-sonnet-5-5", priced(2.0, 0.20, 10.0)),
     ("claude-sonnet-5", priced(2.0, 0.20, 10.0)),
     ("claude-sonnet-4", priced(3.0, 0.30, 15.0)),
+    ("claude-haiku-5-5", priced(0.10, 0.01, 0.50)),
     ("claude-haiku-4-5", priced(1.0, 0.10, 5.0)),
     ("claude-3-5-haiku", priced(0.80, 0.08, 4.0)),
 ];
@@ -677,6 +683,19 @@ mod tests {
         let opus = price("claude-opus-5-5").unwrap();
         assert_eq!((opus.input, opus.write_1h, opus.read, opus.output), (4.0, 8.0, 0.20, 20.0));
         assert_eq!(price("claude-opus-5").unwrap().input, 5.0, "not Opus 5.5's");
+        let fable = price("claude-fable-5-2").unwrap();
+        assert_eq!(
+            (fable.input, fable.write_5m, fable.write_1h, fable.read, fable.output),
+            (8.0, 10.0, 16.0, 0.20, 40.0),
+            "its own row, not Fable 5's"
+        );
+        assert_eq!(price("claude-fable-5-2:fast").unwrap().output, 80.0, "the page's fast rate");
+        assert_eq!(price("claude-mythos-5-2").unwrap().input, 8.0);
+        let haiku = price("claude-haiku-5-5").unwrap();
+        assert_eq!(
+            (haiku.input, haiku.write_5m, haiku.write_1h, haiku.read, haiku.output),
+            (0.10, 0.125, 0.20, 0.01, 0.50)
+        );
         assert_eq!(price("claude-opus-4-20250514").unwrap().input, 15.0);
         assert_eq!(price("claude-sonnet-4-5-20250929").unwrap().output, 15.0);
         assert_eq!(price("claude-haiku-4-5-20251001").unwrap().read, 0.10);

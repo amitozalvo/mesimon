@@ -50114,3 +50114,22 @@ once the rebuilt daemon runs (`U`); no migration. On this board's `costs.json` e
 agy model id now prices except `gpt-5.3-codex-spark`, which stays unpriced by design (T-815).
 
 Checks: `cargo test -p mesimon-core --lib cost`, `cargo ut`.
+
+## Fable 5.2 and Haiku 5.5 have their own price rows (T-1417, 2026-11-21)
+
+This board's `costs.json` carried `claude-fable-5-2`, which fell through the prefix match to Fable
+5's row ($10 / $1 cached / $50), and `claude-haiku-5-5`, which had no row and stayed unpriced.
+[Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing), read
+2026-11-21, lists both: Fable 5.2 (and Mythos 5.2) $8 input, $10 / $16 cache writes, $0.20 cache
+hits, $40 output, fast $16 / $80; Haiku 5.5 $0.10, $0.125 / $0.20, $0.01, $0.50 for prompts up to
+100,000 tokens. Each now has its own row. Haiku 5.5's higher rates for a longer prompt are per
+request and are not reconstructed from hourly totals, as for Gemini 3.1 Pro and OpenAI's long
+context. Past Fable 5.2 hours are repriced lower (by a fifth on input and output) once the daemon
+runs this build.
+
+Checked against the same page and unchanged: Opus 5.5, Fable 5.1, Fable 5, Opus 5, Opus 4.x,
+Sonnet 5, Sonnet 4.x, Haiku 4.5. **Found, not changed (the person's call):** `claude-sonnet-5-5`'s
+cache hits are $0.10 on the page (0.05× input) and $0.20 in the table; input, writes and output
+match.
+
+Checks: `cargo test -p mesimon-core --lib cost`, `cargo ut`.
