@@ -349,6 +349,31 @@ fn an_old_panes_prompt_cannot_answer_a_replacements_hand() {
     });
 }
 
+/// A wake whose kill took the tmux server's last session down: the new pane
+/// is on a new server, and the old one is remembered as left (T-1418).
+#[test]
+fn a_left_pane_on_a_restarted_server_cannot_answer_a_replacements_hand() {
+    with_seat("restarted", SessionState::Running, |d, ticket, sid| {
+        d.reseat_pane(sid, "2:%0".into());
+        let mut frame = prompt_frame(sid, Road::Hooks, "late answer");
+        frame.pane = Some("1:%0".into());
+        d.on_hook(frame);
+        assert!(hand_up(d, ticket));
+    });
+}
+
+/// A pane the seat never had (T-1418): the hook ran inside another tmux, a
+/// test runner's pane or a nested one, and the frame is the seat's.
+#[test]
+fn a_prompt_from_a_pane_the_seat_never_had_answers_its_hand() {
+    with_seat("never", SessionState::Running, |d, ticket, sid| {
+        let mut frame = prompt_frame(sid, Road::Hooks, "my answer");
+        frame.pane = Some("4194303:%77".into());
+        d.on_hook(frame);
+        assert!(!hand_up(d, ticket));
+    });
+}
+
 #[test]
 fn a_codex_board_enter_cannot_claim_the_second_turn_in_a_gap() {
     with_seat("gap", SessionState::Running, |d, ticket, sid| {

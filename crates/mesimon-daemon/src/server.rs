@@ -213,6 +213,9 @@ fn terminals_in(
         .map(|t| (t, None))
         .collect()
 }
+/// How many panes a seat has left `Daemon::left_panes` keeps (T-1418): a
+/// late hook comes from the pane just left, never eight wakes back.
+const LEFT_PANES_KEPT: usize = 8;
 /// The deadline wheel (11 §11.7.4 settle timers need finer than 1 s).
 const TICK_MS: u64 = 250;
 /// Every this-many ticks, check the private tmux server wholesale — pane-died
@@ -1209,6 +1212,13 @@ pub struct Daemon {
     /// (not heard since this daemon started), the baseline is unknown.
     /// Memory only.
     prompt_ids: HashMap<uuid::Uuid, String>,
+    /// The panes each seat has left this daemon life (T-1418): the key a
+    /// wake or a resume replaced, newest last, at most `LEFT_PANES_KEPT`.
+    /// A hook frame naming one is that pane's late report and moves nothing
+    /// (`stale_pane_hook`), the case a server's own pane ids cannot tell: a
+    /// wake that took the server's last session down starts a new server.
+    /// Memory only.
+    left_panes: HashMap<uuid::Uuid, Vec<String>>,
     /// The `prompt_id` of the hook frame being handled, and its seat
     /// (T-983, round 1): the one id a begin inside that frame binds.
     frame_prompt: Option<(uuid::Uuid, String)>,
@@ -2461,6 +2471,7 @@ impl Daemon {
             tasks_since: HashMap::new(),
             turn_since: HashMap::new(),
             prompt_ids: HashMap::new(),
+            left_panes: HashMap::new(),
             frame_prompt: None,
             frame_words: None,
             crown_expects: Default::default(),
@@ -6598,6 +6609,16 @@ impl Daemon {
                 status: frame.reason.as_deref().and_then(|s| s.parse().ok()),
             });
         }
+        if let Some(sig) = observation.signal.as_ref() {
+            if let Some((theirs, ours)) = self.straggler_death(id, sig, frame.pane.as_deref()) {
+                self.journal.line(&format!(
+                    "straggler dropped: session {id} {} from pane {theirs}, record's pane is {ours}",
+                    frame.event
+                ));
+                self.feed.hook_event(&frame.session, &frame.event, Some("straggler"));
+                return;
+            }
+        }
         let notified =
             self.frame_words.as_deref().is_some_and(mesimon_core::adopt::is_task_notification);
         if !notified {
@@ -8701,14 +8722,73 @@ impl Daemon {
         changed
     }
 
-    /// A wake can reuse the session id, but its old pane's hooks describe only the old pane.
+    /// `pane` is now `id`'s seat (a wake's or a resume's spawn), and the
+    /// key it replaces a pane the seat left (`left_panes`).
+    fn reseat_pane(&mut self, id: uuid::Uuid, pane: String) {
+        let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else { return };
+        let Some(old) = rec.pane_key.replace(pane.clone()).filter(|old| *old != pane) else {
+            return;
+        };
+        if !self.left_panes.contains_key(&id) {
+            let board = &self.board;
+            self.left_panes.retain(|s, _| board.session(*s).is_some());
+        }
+        let left = self.left_panes.entry(id).or_default();
+        left.retain(|p| *p != old);
+        left.push(old);
+        let over = left.len().saturating_sub(LEFT_PANES_KEPT);
+        left.drain(..over);
+    }
+
+    /// A wake can reuse the session id, but its old pane's hooks describe
+    /// only the old pane (T-1411): a frame from a pane this seat left moves
+    /// nothing. That is another pane on the seat's own tmux server (every
+    /// pane there is one the board launched, so a frame carrying this seat's
+    /// id from one is its previous tenancy's), or a pane a wake replaced
+    /// this daemon life on a server since restarted (`left_panes`). A frame
+    /// naming any other pane is heard (T-1418): the hook ran inside a tmux
+    /// the seat never had (a test runner's own pane, a nested tmux), and
+    /// only a death from it is dropped, below (`straggler_death`).
     fn stale_pane_hook(&mut self, id: uuid::Uuid, frame: &HookFrame) -> bool {
-        let Some(rec) = self.board.session(id) else { return false };
-        if crownexpect::speaks_for_seat(frame.pane.as_deref(), rec.pane_key.as_deref()) {
+        let Some(theirs) = frame.pane.as_deref() else { return false };
+        let Some(ours) = self.board.session(id).and_then(|r| r.pane_key.as_deref()) else {
+            return false;
+        };
+        let server = |key: &str| key.split_once(':').map(|(pid, _)| pid.to_string());
+        let left = server(theirs) == server(ours)
+            || self.left_panes.get(&id).is_some_and(|l| l.iter().any(|p| p == theirs));
+        if theirs == ours || !left {
             return false;
         }
         self.feed.hook_event(&frame.session, &frame.event, Some("straggler"));
         true
+    }
+
+    /// A death naming a pane other than the seat's: a pane-died, or an
+    /// agent's exit `SessionEnd` (T-245, T-381). A wake re-uses the record's
+    /// session name and uuid while the old process is still going down, so
+    /// its `SessionEnd` and the pane-died behind it would land on the new
+    /// pane as its death. A frame or record without a key is trusted.
+    fn straggler_death(
+        &self,
+        id: uuid::Uuid,
+        sig: &Signal,
+        frame_pane: Option<&str>,
+    ) -> Option<(String, String)> {
+        let rec = self.board.session(id)?;
+        let death = match sig {
+            Signal::PaneDied { .. } => true,
+            Signal::SessionEnd { kind } => {
+                rec.kind.is_agent() && matches!(kind, EndKind::Other | EndKind::PromptInputExit)
+            }
+            _ => false,
+        };
+        if !death {
+            return None;
+        }
+        let theirs = frame_pane?;
+        let ours = rec.pane_key.as_deref()?;
+        (theirs != ours).then(|| (theirs.to_string(), ours.to_string()))
     }
 
     /// A frame's `prompt_id` (T-983), kept as the seat's last, the id a
@@ -23230,8 +23310,8 @@ impl Daemon {
         let first_brief = first_codex_turn
             && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(w) if w == id))
             && !(self.board.is_crowned(ticket) && !self.crown_wakes.is_empty());
+        self.reseat_pane(id, pane);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-            rec.pane_key = Some(pane);
             rec.argv = argv;
             rec.road = road;
             rec.native = pick.native();
@@ -23721,8 +23801,8 @@ impl Daemon {
                 };
                 let now = now_ms();
                 self.pane_launched(id, now);
+                self.reseat_pane(id, pane);
                 if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-                    rec.pane_key = Some(pane);
                     rec.set_state(SessionState::Running);
                     rec.state_changed_at = Some(now);
                 }

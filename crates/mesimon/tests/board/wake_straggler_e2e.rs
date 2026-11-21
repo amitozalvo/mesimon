@@ -197,3 +197,93 @@ fn wake_over_a_dying_pane_is_not_elsewhere_and_its_stragglers_do_not_land() {
 
     let _ = c.request(Command::Shutdown);
 }
+
+/// Dies on the sleep's SIGTERM: this test needs a wake, not a slow death.
+const QUIET_STUB: &str = "#!/bin/sh\nwhile true; do sleep 1; done\n";
+
+/// A tmux the seat never had (T-1418): another server's socket and pid, as
+/// the `TMUX` a test runner's own pane, or a nested tmux, hands the hook.
+const ELSEWHERE: (&str, &str) = ("/tmp/elsewhere/tmux.sock,4194303,0", "%77");
+
+/// After a wake, a frame from the pane the seat left moves nothing (T-1411:
+/// its late hook lowered the new pane's raised hand), and a frame naming a
+/// pane the seat never had is heard as it was before (T-1418: every e2e run
+/// from inside a mesimon pane stuck at Spawning, its harness's hooks naming
+/// the runner's pane). A death from that never-had pane is still dropped,
+/// as it always was. Every frame states its pane, so the test reads the
+/// same wherever it runs.
+#[test]
+fn after_a_wake_the_left_pane_is_stale_and_a_pane_never_had_is_heard() {
+    let Some(h) = Harness::boot("wakeforeign", Some(QUIET_STUB)) else { return };
+    let mut c = h.client("wakeforeign");
+    let hook_sock = h.paths.hook_sock();
+    let tmux_sock = h.paths.tmux_sock();
+
+    let _ = c.request(Command::CreateTicket {
+        column: "TODO".into(),
+        title: "wake me".into(),
+        workspace: None,
+        tier: None,
+    });
+    let ticket = c.board().tickets.iter().find(|t| t.title == "wake me").unwrap().id;
+    let sid = match c.request(Command::SpawnSession {
+        ticket,
+        kind: SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    }) {
+        Response::Spawned { id, .. } => id,
+        other => panic!("spawn failed: {other:?}"),
+    };
+    let sid16 = c.board().sessions.iter().find(|s| s.id == sid).unwrap().sid16();
+    let projects = h.dir.join("claude-home").join("projects").join("msmn");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(
+        projects.join(format!("{sid}.jsonl")),
+        "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
+    )
+    .unwrap();
+
+    let old_pane = pane_key(&tmux_sock, &sid16);
+    let old = Some(old_pane.as_str());
+    let s = sid.to_string();
+    hook_send_from_pane(&hook_sock, &s, "SessionStart", Some("startup"), old, "{}");
+    hook_send_from_pane(&hook_sock, &s, "UserPromptSubmit", None, old, r#"{"prompt":"go"}"#);
+    hook_send_from_pane(&hook_sock, &s, "Stop", None, old, r#"{"stop_hook_active":false}"#);
+    c.await_state(sid, "idle", |s| matches!(s, SessionState::Idle { .. }));
+
+    assert!(matches!(c.request(Command::SleepSession { id: sid }), Response::Ok));
+    c.await_state(sid, "sleeping", |s| *s == SessionState::Sleeping);
+    match c.request(Command::WakeSession { id: sid }) {
+        Response::Spawned { id, fresh: false } => assert_eq!(id, sid, "the wake re-enters"),
+        other => panic!("wake: {other:?}"),
+    }
+    let new_pane = pane_key(&tmux_sock, &sid16);
+    assert_ne!(new_pane, old_pane, "a fresh pane key under the same name");
+    let new = Some(new_pane.as_str());
+    hook_send_from_pane(&hook_sock, &s, "SessionStart", Some("resume"), new, "{}");
+    c.await_state(sid, "idle after resume", |s| matches!(s, SessionState::Idle { .. }));
+
+    // ---- the pane the seat left: a late prompt moves nothing ---------------
+    hook_send_from_pane(&hook_sock, &s, "UserPromptSubmit", None, old, r#"{"prompt":"late"}"#);
+    std::thread::sleep(Duration::from_millis(800));
+    let state = c.board().sessions.iter().find(|r| r.id == sid).unwrap().state.clone();
+    assert!(
+        matches!(state, SessionState::Idle { .. }),
+        "a frame from the pane the seat left is that pane's, not the seat's: {state:?}"
+    );
+
+    // ---- a pane the seat never had: heard ----------------------------------
+    hook_send_in_tmux(&hook_sock, &s, "UserPromptSubmit", None, ELSEWHERE, r#"{"prompt":"hi"}"#);
+    c.await_state(sid, "running on a frame from a pane the seat never had", |s| {
+        matches!(s, SessionState::Running)
+    });
+
+    // ---- ...but a death from it is not the seat's death ----------------------
+    hook_send_in_tmux(&hook_sock, &s, "SessionEnd", Some("other"), ELSEWHERE, "{}");
+    std::thread::sleep(Duration::from_millis(800));
+    let state = c.board().sessions.iter().find(|r| r.id == sid).unwrap().state.clone();
+    assert!(state.is_live(), "a death naming another pane stays dropped: {state:?}");
+
+    let _ = c.request(Command::Shutdown);
+}

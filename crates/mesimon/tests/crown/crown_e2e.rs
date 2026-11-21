@@ -14654,9 +14654,13 @@ fn expectation_restart(name: &str, part: Part) {
         let pane = wpane.borrow().clone().expect("the worker's pane key");
         from(sid, event, pid, rest, &pane);
     };
-    // The same frame from a pane no seat has.
+    // The same frame from a pane the seat left: another pane on its own
+    // tmux server (T-1418; a pane on another server is one it never had,
+    // and is heard).
     let elsewhere = |sid: uuid::Uuid, event: &str, pid: &str, rest: serde_json::Value| {
-        from(sid, event, pid, rest, "99999:%99");
+        let ours = wpane.borrow().clone().expect("the worker's pane key");
+        let server = ours.split_once(':').expect("<server pid>:<pane id>").0;
+        from(sid, event, pid, rest, &format!("{server}:%99999"));
     };
     let close = |at: u64| record("system", at, json!({"subtype": "turn_duration"}));
 

@@ -50133,3 +50133,48 @@ are $0.10 on the page (0.05× input); corrected on the person's go, input, write
 already matched.
 
 Checks: `cargo test -p mesimon-core --lib cost`, `cargo ut`.
+
+## A hook frame from a pane the seat never had is heard again (T-1418, 2026-11-21)
+
+`4fef0b83` (T-1411 round 2) widened the pane-key check from deaths to every hook frame: any frame
+whose `<server pid>:<pane id>` differed from the seat's `pane_key` was dropped as a straggler. The
+e2e harness's `hook_send` runs `mesimon hook` from the test process, which inherits the runner's
+own `TMUX`/`TMUX_PANE`; run from inside a mesimon pane, every fixture frame named the runner's pane
+and was dropped, and about 290 of 335 e2es in `crown`, `tools` and `agents` stuck at Spawning.
+From a Codex sandbox (no `TMUX`) the frames carried no key and were trusted, so T-1411's
+post-merge suite was green.
+
+**Changed:** `stale_pane_hook` drops a frame only when it names a pane the seat left: another
+pane on the seat's own tmux server (every pane there is one the board launched, and a frame
+carrying this seat's id from one is its previous tenancy's; this survives a daemon restart), or a
+pane a wake replaced this daemon life (`Daemon::left_panes`, filled by `reseat_pane` at a wake's
+or a resume's spawn, last 8, memory only: the wake that took the server's last session down
+starts a new server, whose pid differs). A frame naming a pane on another server the seat never
+had is heard. The
+old death check (`straggler_death`: a pane-died, or an agent's `SessionEnd{other|exit}`, naming
+any pane but the seat's) is restored after the signal parse, so deaths read exactly as before
+`4fef0b83`. `crownexpect::speaks_for_seat` had no caller left and is gone.
+
+**Product exposure:** none found. `shellenv`'s deny list keeps `TMUX`/`TMUX_PANE` out of the
+env file, tmux sets both for each pane of the private server, the mod's relay runs in Claude's
+own process, and the `pane-died` hook spells its key itself; every launch road reports its own
+pane. A foreign key arises only from a hook-set agent run inside a nested tmux in a mesimon pane,
+which no launch road does. Such frames were all dropped between `4fef0b83` and this fix (their
+seat never left Spawning); deaths from them were dropped before and still are.
+
+**Kept:** a left pane on a server that has since restarted is remembered only within one daemon
+life; across a restart only the same-server rule holds. Not persisted: the T-1411 straggler
+arrives within seconds of its wake, and the board's server restarts only when its last session
+goes.
+
+Tests: `wake_straggler_e2e::after_a_wake_the_left_pane_is_stale_and_a_pane_never_had_is_heard`
+sends every frame with an explicit pane (`--pane`, or `TMUX`/`TMUX_PANE` set on the hook via
+`common::hook_send_in_tmux`), so it reads the same anywhere; it fails at main's `fa7c6109` tree at
+the never-had pane's prompt. `notified::an_old_panes_prompt_cannot_answer_a_replacements_hand`
+is unchanged (a same-server pane); `a_left_pane_on_a_restarted_server_cannot_answer_a_replacements_hand`
+covers the memory and `a_prompt_from_a_pane_the_seat_never_had_answers_its_hand` the heard case.
+T-983's crown case (`another_prompt_s_id_retires_a_begun_expectation`) spelled its stale pane
+`99999:%99`, another server, which is now the heard case; it now spells another pane on the
+worker's own server, and still fails if that frame binds. Checks, from a Claude worker's pane with `TMUX` inherited: `cargo ut`,
+`hook_e2e::`, `raise_hand_e2e::`, `told_hand_e2e::`, `crown_e2e::`, `wake_straggler_e2e::`.
+`server.rs` owes the post-merge workspace suite.

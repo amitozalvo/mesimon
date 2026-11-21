@@ -228,15 +228,6 @@ pub(super) fn restore(
         .collect()
 }
 
-/// Whether a frame from `frame` speaks for the seat in `seat` (round 2):
-/// two pane keys that differ say it came from a pane the seat left (a
-/// wake's previous tenant), and such a frame is evidence of nothing. A
-/// frame or a record with no key is trusted, as `straggler_death` trusts
-/// it.
-pub(super) fn speaks_for_seat(frame: Option<&str>, seat: Option<&str>) -> bool {
-    frame.zip(seat).is_none_or(|(f, s)| f == s)
-}
-
 /// What a frame's `prompt_id` does to an expectation on its seat
 /// (`Daemon::expect_heard`), the frame already known to be the seat's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,7 +335,7 @@ impl Daemon {
 
     /// `session` spoke under `pid` (T-983): every frame that carries a
     /// `prompt_id`, in the order the engine sent it, from the seat's own
-    /// pane (`speaks_for_seat`, checked by the caller).
+    /// pane: none from a pane the seat left (`Daemon::stale_pane_hook`).
     /// - A begun expectation bound to another prompt goes (round 1): words
     ///   typed mid-turn ride the running turn's id, so another id means
     ///   another turn, whether the board saw the first one end or not (a
@@ -725,10 +716,6 @@ mod tests {
         assert_eq!(hearing(&known, "R"), None);
         assert_eq!(hearing(&known, "A"), Some(Hear::New));
         assert_eq!(hearing(&Expect::armed(None, 60), "A"), None, "a queued ask hears nothing");
-        assert!(speaks_for_seat(Some("9:%1"), Some("9:%1")));
-        assert!(!speaks_for_seat(Some("9:%0"), Some("9:%1")), "a pane the seat left");
-        assert!(speaks_for_seat(None, Some("9:%1")), "a frame with no key");
-        assert!(speaks_for_seat(Some("9:%0"), None), "a record with no key");
     }
 
     /// The submit's own prompt is the one new id since its dispatch: the

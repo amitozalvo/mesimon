@@ -668,6 +668,28 @@ pub fn mod_body(event: &str, body: &str) -> String {
     rebuilt.to_string()
 }
 
+/// `hook_send_with` from inside a tmux the seat never had (T-1418): the
+/// hook process is given `TMUX` and `TMUX_PANE` of its own, as a hook run
+/// from a test runner's pane or a nested tmux inherits them, so the frame's
+/// pane key is `<server pid>:<pane>` of that other server whatever the test
+/// process itself was started under. Twinned on the mod road as
+/// `hook_send_from_pane` is.
+pub fn hook_send_in_tmux(
+    sock: &Path,
+    session: &str,
+    event: &str,
+    reason: Option<&str>,
+    (tmux, tmux_pane): (&str, &str),
+    body: &str,
+) {
+    let env = [("TMUX", tmux), ("TMUX_PANE", tmux_pane)];
+    if mesimon_core::road::RELAYED_EVENTS.contains(&event) {
+        let twin = mod_body(event, body);
+        hook_run(sock, session, event, reason, None, &twin, Some("mod"), &env);
+    }
+    hook_run(sock, session, event, reason, None, body, None, &env);
+}
+
 /// One frame through the real hook binary, on one road (`None` is the hook
 /// set's), and nothing else: no twin.
 pub fn hook_send_road(
@@ -679,7 +701,22 @@ pub fn hook_send_road(
     body: &str,
     road: Option<&str>,
 ) {
+    hook_run(sock, session, event, reason, pane, body, road, &[]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hook_run(
+    sock: &Path,
+    session: &str,
+    event: &str,
+    reason: Option<&str>,
+    pane: Option<&str>,
+    body: &str,
+    road: Option<&str>,
+    env: &[(&str, &str)],
+) {
     let mut cmd = Proc::new(mesimon_binary());
+    cmd.envs(env.iter().copied());
     cmd.args(["hook", "--sock"]).arg(sock).args(["--session", session, "--event", event]);
     if let Some(r) = reason {
         cmd.args(["--reason", r]);
