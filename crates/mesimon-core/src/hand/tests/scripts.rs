@@ -21,6 +21,7 @@ use super::world::{crown_session, crown_ticket, worker_session, Ak, Wd, World, W
 use super::Machine;
 
 mod attack;
+mod cold;
 
 pub enum S {
     Do(W),
