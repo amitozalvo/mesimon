@@ -17,6 +17,10 @@ thiserror.workspace = true
 ulid.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+# T-1421: the hand explorer reloads each state through the ticket file's own format.
+toml.workspace = true
+
 [lints]
 workspace = true
 

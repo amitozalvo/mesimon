@@ -28,6 +28,7 @@ pub mod diff;
 pub mod exe;
 pub mod forge;
 pub mod fracindex;
+pub mod hand;
 pub mod help;
 pub mod keymap;
 pub mod links;
