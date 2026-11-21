@@ -50019,3 +50019,53 @@ audits were clean. The first focused daemon run hit the macOS socket path
 limit in its fixture and passed on rerun with a shorter directory name.
 `cargo ut` passed twice, the second time after the wrapped-paste and Codex
 relaunch changes (3,410 passed, 13 ignored). No agent-facing text changed.
+
+## T-1411 round 2 · Who answered a raised hand
+
+A cold review of 9574793b found that keeping the hand still let a notice
+delete a queued answer, while crediting every queued crown ask to the board
+left a worker's hand raised after an answer. The first tool hook of a notice
+could also lower the hand before its prompt hook. An old pane could answer for
+its replacement. Word receipts could outlive their delivery, and a Codex
+Enter could claim both edited words and a later turn across daemon restart.
+Six new daemon regressions reproduced one failure per review rule on that
+commit. The three existing hand e2es had still passed.
+
+A person's direct pane input has no board principal attached. T-311 also
+measured a direct shell answer whose only hook was a tool completing after
+idle. Requiring an open board client would lose those answers. Hooked seats
+therefore match the bytes of a submitted board sentence, including spaces,
+allowing the provider's paste envelope. A match belongs to one delivery and
+can settle only that delivery. Eight receipts per pane live for at most two
+minutes and stop at pane replacement or daemon restart. A refused or timed-out
+untaken frame is retired; agy's mid-turn alt+m needs no prompt receipt.
+A tool arriving first can account for the turn edge once. A shell notice can
+take that edge without a prompt hook. Identical words typed in an unobserved
+pane while that exact delivery is outstanding remain indistinguishable.
+
+A crown's asks, including a person's released ask and a linked crown's words,
+answer a worker or crown just as a person's words do. Only the board's wake,
+merge, rebase, note and background-task sentences keep the hand and pending
+words. A hook carrying a different pane key is discarded at ingress. On Codex
+a notice's Enter waits for the board's words to be visible in the composer.
+The runtime counts distinct foreground turns so an Enter can own only its
+immediate successor even when a daemon misses the entire turn.
+
+Round 2 verification ran serially under `ci/test-run.py`. The focused
+`server::notified` run on 9574793b failed six new cases with eight passing;
+the focused rerun after the fix passed all 14. The added timeout and bound
+case ran in `cargo ut`. Both workspace unit runs passed 3,418 tests, with
+13 configured ignores. The second followed the exact composer-row check
+and the acknowledgment of a principal's mid-turn steer.
+
+The hooks run passed all 262 selected e2es, including the raised and told
+hands, worker wakes, pane replacement, provider, agy and mod transport cases.
+The mod run passed all 52 selected e2es. It repeated the six raised/told hand
+cases and five crown cases from round 1's mod run, the provider and shell-line
+suites, the Codex crown wake and the two agy delivery cases against the final
+composer changes. The Codex fixture edited a note before Enter, then ran two
+turns while the daemon could see only the last one. Nextest marked the passing
+`provider_e2e::a_codex_dialog_refuses_a_steer_in_the_boards_words` leaky on the
+mod run; it passed without that flag on hooks. Both fixture audits were clean.
+The release-gate hold arrived while the final mod command was running. No
+further test command was started. No agent-facing text changed.

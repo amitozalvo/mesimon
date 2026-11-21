@@ -871,6 +871,7 @@ type StateEvidence = (
 );
 
 struct Observation {
+    last_counted_turn: Option<String>,
     published_snapshot: Option<Snapshot>,
     last_write: Instant,
     published_state: Option<StateEvidence>,
@@ -904,6 +905,7 @@ struct Observation {
 impl Observation {
     fn new(config: &RuntimeConfig) -> Self {
         Self {
+            last_counted_turn: None,
             published_snapshot: None,
             last_write: Instant::now(),
             published_state: None,
@@ -934,6 +936,7 @@ impl Observation {
                 hold: None,
                 releases: 0,
                 last_release: None,
+                turn_number: Some(0),
                 steers: 0,
                 compactions: 0,
                 collaboration_mode: None,
@@ -1228,6 +1231,13 @@ impl Observation {
     fn apply(&mut self, update: Update) {
         self.snapshot.state = update.state;
         self.snapshot.observation_hold = update.observation_hold;
+        if let Some(turn) = &update.turn_id {
+            if self.last_counted_turn.as_ref() != Some(turn) {
+                self.snapshot.turn_number =
+                    Some(self.snapshot.turn_number.unwrap_or_default().saturating_add(1));
+                self.last_counted_turn = Some(turn.clone());
+            }
+        }
         self.snapshot.turn_id = update.turn_id;
         // The request a card may answer (T-846), while it stands.
         self.snapshot.request = update.ask;
@@ -1687,6 +1697,18 @@ mod tests {
             "input":[],"collaborationMode":{"mode":"default","settings":{}}}});
         observer.outgoing(&start).unwrap();
         assert_eq!(observer.snapshot.collaboration_mode.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn foreground_turns_are_counted_even_between_snapshot_reads() {
+        let mut observer = selected();
+        for (thread, turn) in
+            [("main", "notice"), ("main", "notice"), ("child", "other"), ("main", "person")]
+        {
+            event(&mut observer, thread, "turn/started", json!({"turn":{"id":turn}}));
+        }
+        assert_eq!(observer.snapshot.turn_number, Some(2));
+        assert_eq!(observer.snapshot.turn_id.as_deref(), Some("person"));
     }
 
     /// A steer counts once the server takes it on the foreground thread

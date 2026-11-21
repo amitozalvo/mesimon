@@ -330,14 +330,14 @@ pub const AGY_SIGN_IN: &str = "agy asks you to sign in";
 
 pub const AGY_FOLDER_TRUST: &str = "agy asks to trust this folder";
 
-/// A board prompt sent to this pane whose lead prompt hook has yet to arrive.
-/// Only the fingerprint of its words is kept. A mod refusal cancels its own frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A single delivery in this daemon's pane. Never replay its hook receipt after a restart.
+#[derive(Debug, Clone)]
 pub struct BoardPromptReceipt {
-    #[serde(default)]
-    pub words: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: ulid::Ulid,
+    pub words: Option<u64>,
     pub frame: Option<String>,
+    pub expires: u64,
+    pub waiting_for_turn: bool,
 }
 
 /// A session record the daemon persists. Mesimon's UUID names its tmux
@@ -533,8 +533,11 @@ pub struct SessionRecord {
     /// That Enter submitted board-authored words. The new turn can arrive after handover.
     #[serde(default, skip_serializing_if = "is_false")]
     pub codex_board_submit: bool,
+    /// Ordinal of the foreground turn last observed in this runtime generation.
+    #[serde(default)]
+    pub codex_turn_number: u64,
     /// Hooked providers can queue several inputs and report them after the delivery timeout.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip)]
     pub board_prompts: Vec<BoardPromptReceipt>,
     /// Cleanup is still pending; even a sleeping record retains its checkout hold.
     #[serde(default)]
@@ -850,6 +853,7 @@ impl SessionRecord {
             pending_prefill: false,
             codex_submit_sent: false,
             codex_board_submit: false,
+            codex_turn_number: 0,
             board_prompts: Vec::new(),
             codex_stopping: false,
             codex_plan_dialog_seen: false,

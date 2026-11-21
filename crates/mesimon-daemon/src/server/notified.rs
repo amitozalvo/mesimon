@@ -152,7 +152,7 @@ fn a_person_s_shell_line_from_the_board_answers_the_hand() {
 /// Exercise the template senders with the same custom text. The receipt belongs
 /// to one board delivery, even when the person subsequently types identical words.
 #[test]
-fn each_board_template_keeps_the_hand_for_the_person() {
+fn each_template_follows_its_authors_hand_rule() {
     use mesimon_core::command::MergeRequest;
     use mesimon_core::prompts::AgentPrompt;
 
@@ -221,7 +221,11 @@ fn each_board_template_keeps_the_hand_for_the_person() {
             d.drop_owed(sid); // the engine can queue a taken submit beyond the ack window
             d.on_hook(prompt_frame(sid, Road::Mod, text));
             assert_eq!(d.board.sessions[0].state, SessionState::Running);
-            assert!(hand_up(d, ticket), "{kind:?}");
+            assert_eq!(
+                hand_up(d, ticket),
+                !matches!(kind, AgentPrompt::BoardAsk | AgentPrompt::BoardReply),
+                "{kind:?}: linked crowns author their asks and replies"
+            );
             d.on_hook(prompt_frame(sid, Road::Mod, text));
             assert!(!hand_up(d, ticket), "{kind:?}: the person's answer");
         });
@@ -231,7 +235,7 @@ fn each_board_template_keeps_the_hand_for_the_person() {
 #[test]
 fn a_person_can_answer_before_the_board_prompt_is_heard() {
     with_seat("ahead", SessionState::Running, |d, ticket, sid| {
-        d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None);
+        d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None, true);
         d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
         assert!(!hand_up(d, ticket));
         d.board.ticket_mut(ticket).unwrap().raised = Some(raised());
@@ -248,12 +252,146 @@ fn a_person_can_answer_before_the_board_prompt_is_heard() {
 fn a_dialog_leave_started_by_board_news_keeps_its_origin_while_it_settles() {
     let dialog = SessionState::RequiresAction { reason: Reason::Question };
     with_seat("dialog", dialog, |d, ticket, sid| {
-        d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None);
+        d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None, true);
         d.on_hook(prompt_frame(sid, Road::Hooks, "board news"));
         let change = d.machines.get_mut(&sid).unwrap().flush(now_ms()).expect("dialog leave");
         d.apply_change(sid, &change, None, None);
         assert!(hand_up(d, ticket));
         d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
+        assert!(!hand_up(d, ticket));
+    });
+}
+
+#[test]
+fn late_board_hook_keeps_the_persons_queued_and_parked_words() {
+    with_seat("queue", SessionState::Running, |d, ticket, sid| {
+        d.board.sessions[0].road = Road::Mod;
+        d.modroad.seat_bridge(sid, &["submit"]);
+        d.paste_template(ticket, "board news", Ack::BACKGROUND_TASK).unwrap();
+        let frame = d.owed[&sid].frame.clone().unwrap();
+        d.mod_taken(sid, &frame);
+        d.drop_owed(sid);
+        d.on_hook(prompt_frame(sid, Road::Mod, "board news"));
+        assert!(hand_up(d, ticket));
+        assert_eq!(d.queued.first().map(|q| q.text.as_str()), Some("mesimon-probe-966 words"));
+
+        d.paste_template(ticket, "more board news", Ack::BACKGROUND_TASK).unwrap();
+        let words = Parked { text: "my own answer".into(), brief: false, title: false };
+        d.park(sid, ticket, words, Ack::PROMPT);
+        d.on_hook(prompt_frame(sid, Road::Mod, "more board news"));
+        assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "my own answer");
+    });
+}
+
+#[test]
+fn a_crowns_released_ask_answers_the_workers_hand() {
+    with_seat("ask", SessionState::Running, |d, ticket, sid| {
+        d.board.sessions[0].road = Road::Mod;
+        d.modroad.seat_bridge(sid, &["submit"]);
+        d.queued[0].by = Some(ulid::Ulid::new());
+        let text = d.queued[0].text.clone();
+        assert!(matches!(d.send_queued_ask(ticket), Response::Ok));
+        d.on_hook(prompt_frame(sid, Road::Mod, &text));
+        assert!(!hand_up(d, ticket));
+    });
+}
+
+#[test]
+fn board_work_before_the_prompt_or_without_a_prompt_keeps_the_hand() {
+    for words in ["board news", "!pwd"] {
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        with_seat("order", idle, |d, ticket, sid| {
+            d.paste_entered(sid, ticket, words, Ack::BACKGROUND_TASK, None, true);
+            let mut tool = prompt_frame(sid, Road::Hooks, "");
+            tool.event = "PostToolUse".into();
+            tool.payload = serde_json::json!({"tool_name":"Read","tool_response":{}});
+            d.on_hook(tool);
+            assert_eq!(d.board.sessions[0].state, SessionState::Running);
+            assert!(hand_up(d, ticket), "{words}");
+            if words == "board news" {
+                d.on_hook(prompt_frame(sid, Road::Hooks, words));
+                assert!(hand_up(d, ticket));
+            }
+            d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
+            assert!(!hand_up(d, ticket));
+        });
+    }
+}
+
+#[test]
+fn a_persons_whitespace_and_a_missing_hook_cannot_spend_another_receipt() {
+    with_seat("exact", SessionState::Running, |d, ticket, sid| {
+        d.paste_entered(sid, ticket, "Please continue.", Ack::BACKGROUND_TASK, None, true);
+        d.on_hook(prompt_frame(sid, Road::Hooks, "Please   continue."));
+        assert!(!hand_up(d, ticket));
+        d.board.ticket_mut(ticket).unwrap().raised = Some(raised());
+        d.on_hook(prompt_frame(sid, Road::Hooks, "Please continue."));
+        assert!(hand_up(d, ticket));
+        for words in ["one", "two", "three"] {
+            d.paste_entered(sid, ticket, words, Ack::BACKGROUND_TASK, None, true);
+        }
+        let saved = serde_json::to_value(&d.board.sessions[0]).unwrap();
+        d.board.sessions[0] = serde_json::from_value(saved).unwrap();
+        d.owed.clear();
+        d.on_hook(prompt_frame(sid, Road::Hooks, "one"));
+        assert!(!hand_up(d, ticket), "a missing hook from the previous daemon");
+    });
+}
+
+#[test]
+fn an_old_panes_prompt_cannot_answer_a_replacements_hand() {
+    with_seat("pane", SessionState::Running, |d, ticket, sid| {
+        let mut frame = prompt_frame(sid, Road::Hooks, "late answer");
+        frame.pane = Some("1:%9".into());
+        d.on_hook(frame);
+        assert!(hand_up(d, ticket));
+        assert_eq!(d.queued.len(), 1);
+    });
+}
+
+#[test]
+fn a_codex_board_enter_cannot_claim_the_second_turn_in_a_gap() {
+    with_seat("gap", SessionState::Running, |d, ticket, sid| {
+        let rec = &mut d.board.sessions[0];
+        rec.kind = SessionKind::Codex;
+        rec.codex_generation = Some(1);
+        rec.codex_turn_id = Some("before".into());
+        let snap = |seq, turn, ordinal| {
+            serde_json::from_value(serde_json::json!({
+                "session":sid, "generation":1, "sequence":seq, "heartbeat_ms":now_ms(),
+                "thread_id":"thread", "turn_id":turn, "turn_number":ordinal,
+                "state":{"state":"idle","stop_reason":"end_turn"}, "observation_hold":false
+            }))
+            .unwrap()
+        };
+        d.on_codex_snapshots(vec![(sid, Some(snap(1, "before", 1)))]);
+        let rec = &mut d.board.sessions[0];
+        rec.codex_submit_sent = true;
+        rec.codex_board_submit = true;
+        d.board.ticket_mut(ticket).unwrap().raised = Some(raised());
+        d.on_codex_snapshots(vec![(sid, Some(snap(8, "persons-next-turn", 3)))]);
+        assert!(!hand_up(d, ticket));
+    });
+}
+
+#[test]
+fn receipts_expire_and_an_untaken_frame_or_a_midturn_steer_leaves_none() {
+    with_seat("expiry", SessionState::Running, |d, ticket, sid| {
+        for index in 0..12 {
+            d.paste_entered(sid, ticket, &index.to_string(), Ack::BACKGROUND_TASK, None, true);
+        }
+        assert_eq!(d.board.sessions[0].board_prompts.len(), 8);
+        assert!(d.take_board_prompt(sid, Some("0")).is_none());
+        d.board.sessions[0].board_prompts.last_mut().unwrap().expires = now_ms();
+        assert!(d.take_board_prompt(sid, Some("11")).is_none());
+        d.paste_entered(sid, ticket, "midturn", Ack::BACKGROUND_TASK, None, false);
+        assert!(d.take_board_prompt(sid, Some("midturn")).is_none());
+
+        d.board.sessions[0].road = Road::Mod;
+        d.modroad.seat_bridge(sid, &["submit"]);
+        d.paste_template(ticket, "never taken", Ack::BACKGROUND_TASK).unwrap();
+        d.settle_owed(now_ms() + INFLIGHT_MS + 1);
+        d.on_hook(prompt_frame(sid, Road::Mod, "never taken"));
         assert!(!hand_up(d, ticket));
     });
 }

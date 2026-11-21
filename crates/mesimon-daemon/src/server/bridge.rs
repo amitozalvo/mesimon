@@ -871,10 +871,10 @@ impl Daemon {
         }
         let Ok(session) = frame.session.parse::<uuid::Uuid>() else { return };
         let Some(rec) = self.board.session(session) else { return };
-        if rec.road != Road::Mod {
+        let by_mod = rec.frames_by_mod();
+        if rec.road != Road::Mod || self.stale_pane_hook(session, &frame) {
             return;
         }
-        let by_mod = rec.frames_by_mod();
         // The mod's own reports (T-575, T-576): the only source of what they
         // say, on every mod session.
         if frame.event == MOD_SUBMIT || frame.event == MOD_FILL || frame.event == MOD_ANSWER {

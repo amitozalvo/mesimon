@@ -2956,6 +2956,72 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     crown_turn_ends(&mut c);
     assert_crown_hand(&mut c, a, false);
 
+    // A note goes through the same composer as a wake. The person's edited
+    // draft must survive, with no keys sent and the hand still up.
+    let Response::NoteWritten { note: Some(note) } = c.request(Command::WriteNote {
+        ticket: a,
+        note: None,
+        text: "# Proposal".into(),
+        rev: None,
+    }) else {
+        panic!("note")
+    };
+    let send_note = |c: &mut TestClient| {
+        let n = pastes().len();
+        assert!(matches!(c.request(Command::NoteToAgent { ticket: a, note }), Response::Ok));
+        wait_until(std::time::Duration::from_secs(10), "the note pasted", || pastes().len() > n);
+        pastes().pop().unwrap()
+    };
+    raise_crown_hand(&mut c, sa);
+    let before = enters();
+    send_note(&mut c);
+    draw(sa, "my edited answer", idle.clone());
+    wait_until(std::time::Duration::from_secs(10), "the edited box released", || {
+        !c.board().session(sa).unwrap().pending_submit
+    });
+    assert_eq!(enters(), before, "a note cannot send a person's draft");
+    assert_crown_hand(&mut c, a, true);
+    assert!(tmux(&tmux_sock).args(["send-keys", "-t", pane, "Enter"]).status().unwrap().success());
+    crown_turn_ends(&mut c);
+    assert_crown_hand(&mut c, a, false);
+
+    // The runtime keeps observing while the daemon is down. Withhold its
+    // snapshots, let the board press Enter, then publish only the person's
+    // subsequent turn to the replacement daemon.
+    raise_crown_hand(&mut c, sa);
+    let text = send_note(&mut c);
+    let (screen, cursor) = boxed(&text);
+    let before = enters();
+    control(sa, json!({"screen": screen, "cursor": cursor, "publish":false}));
+    wait_until(std::time::Duration::from_secs(10), "the board Enter", || enters() > before);
+    wait_until(std::time::Duration::from_secs(5), "Enter saved before handover", || {
+        c.board().session(sa).unwrap().codex_submit_sent
+    });
+    drop(c);
+    h.restart_after(|| {
+        let (screen, cursor) = boxed("my next prompt");
+        control(sa, json!({"screen":screen, "cursor":cursor, "state":idle, "publish":false}));
+        wait_until(std::time::Duration::from_secs(5), "the person's box in the gap", || {
+            tmux(&tmux_sock)
+                .args(["capture-pane", "-p", "-t", pane])
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("my next prompt"))
+        });
+        let before = enters();
+        assert!(tmux(&tmux_sock)
+            .args(["send-keys", "-t", pane, "Enter"])
+            .status()
+            .unwrap()
+            .success());
+        wait_until(std::time::Duration::from_secs(5), "the person pressed Enter", || {
+            enters() > before
+        });
+        control(sa, json!({"publish":true}));
+    });
+    let mut c = h.client("crown_codex_gap");
+    crown_turn_ends(&mut c);
+    assert_crown_hand(&mut c, a, false);
+
     // ---- a person in the pane, then their draft left behind ---------------
     let mut client = tmux(&tmux_sock)
         .args(["-C", "attach", "-t", &sa.simple().to_string()[..16]])

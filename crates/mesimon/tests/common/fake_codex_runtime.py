@@ -8,6 +8,7 @@ with (root/'runtime-launches.jsonl').open('a') as log:
 path=Path(config['snapshot_path']); control=Path(str(path)+'.control')
 thread=config['resume'] or ('synthetic-'+config['session'])
 state={'state':'idle','stop_reason':'unknown'}; turn=None; sequence=1
+last_turn=None; turn_number=0
 prior=None; submits=0; steers=0; pending=b''; pasted=False; stopping=False
 # Codex 0.163's `/plan` (T-847): typed, never pasted; the mode is then on the
 # snapshot (the server's thread/settings/updated) and/or in the footer.
@@ -68,9 +69,11 @@ while not stopping:
     if initial.get('deferred_rollout') and turn and not rollout_written:
         Path(history).write_text('{}\n')
         rollout_written=True
+    if turn and turn!=last_turn:
+        last_turn=turn; turn_number+=1
     if instruction.get('publish',True):
         value={'session':config['session'],'generation':config['generation'],'sequence':sequence,
-               'heartbeat_ms':time.time_ns()//1000000,'thread_id':thread,'turn_id':turn,'launch_phase':'selected',
+               'heartbeat_ms':time.time_ns()//1000000,'thread_id':thread,'turn_id':turn,'turn_number':turn_number,'launch_phase':'selected',
                'state':state,'observation_hold':instruction.get('hold',False),'history_path':history,'stopped':False,
                'hold':instruction.get('hold_reasons'),'releases':instruction.get('releases',0),'last_release':instruction.get('last_release'),
                'steers':steers,

@@ -12,11 +12,11 @@ stdin to EOF first, **never writes stdout** (stdout is injected into the agent's
 `core/src/attention.rs` is the pure, time-injected state machine (fixed precedence ranks 0–16,
 ranks 0–8 the attention set; enters at 0 ms, leaves after a 1500 ms settle, 15-min stale
 demote). **No polling for exits** — tmux's `pane-died` hook is the only exit signal, with a 15 s
-server-alive guard for wholesale tmux death. **A death frame names its pane** (`pane` in the hook
+server-alive guard for wholesale tmux death. **A hook frame names its pane** (`pane` in the hook
 header: `<server pid>:<pane id>`, from `--pane` or the pane's own `TMUX`/`TMUX_PANE`) and the
 record keeps the key it spawned (`SessionRecord.pane_key`); a wake reuses the session name and
-the session uuid, never the pane, so a death frame from another pane is dropped
-(`straggler_death`) and no tmux is asked. A frame or record without a key is trusted. After a daemon restart our sessions sit at
+the session uuid, never the pane, so a frame from another pane is dropped before it can act on the replacement
+(`stale_pane_hook`) and no tmux is asked. A frame or record without a key is trusted. After a daemon restart our sessions sit at
 `Unknown{DaemonRestarted}` and re-derive from the transcript tail at Low confidence until a hook
 re-asserts; reconcile never trusts stale claims. **One thing on that tail is not a claim** (T-663):
 a turn the last daemon saw open whose close the transcript dates after that spell began is the

@@ -447,6 +447,7 @@ mod tests {
             hold: None,
             releases: 0,
             last_release: None,
+            turn_number: Some(0),
             steers: 0,
             compactions: 0,
             collaboration_mode: None,

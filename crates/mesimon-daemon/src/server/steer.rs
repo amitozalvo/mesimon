@@ -126,6 +126,9 @@ impl Daemon {
                     let screen = backend
                         .capture_input_screen(&pane)
                         .map_err(|e| format!("could not deliver: {e}"))?;
+                    if ack.board_authored && codex::composer_holds_text(&screen) {
+                        return Err(COMPOSER_NOT_OURS.to_owned());
+                    }
                     if road::is_shell(&words) && codex::composer_holds_text(&screen) {
                         return Err(
                             "the prompt box holds text ∙ a `!` line runs only from an empty box"

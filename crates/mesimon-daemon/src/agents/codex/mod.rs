@@ -101,19 +101,24 @@ fn prompt_row(above: &[String], marker: char) -> Option<usize> {
 /// Enter for that shell line may use this box. It is never ready for a
 /// new paste, which could append model input to a command.
 pub fn shell_box_shows(screen: &mesimon_backend_tmux::InputScreen, words: &str) -> bool {
-    let Some(mut rest) = words.strip_prefix('!') else { return false };
+    let Some(body) = words.strip_prefix('!') else { return false };
+    box_rows_show(screen, '!', body)
+}
+
+/// Compare the drawn rows with the exact paste. Only a row boundary can hide
+/// whitespace or split a token. Blanks inside a row are part of the input.
+fn box_rows_show(screen: &mesimon_backend_tmux::InputScreen, marker: char, mut rest: &str) -> bool {
     let Some((x, y)) = screen.cursor else { return false };
     let Some(above) = screen.lines.get(..=y) else { return false };
-    let Some(row) = prompt_row(above, '!') else { return false };
+    let Some(row) = prompt_row(above, marker) else { return false };
     if x < 2 || screen.lines.get(y + 1).is_some_and(|next| next.starts_with("  ")) {
         return false;
     }
-    // A long body is a chip, but only inside the shell composer. A chip
-    // in the normal composer would submit the command to the model.
-    if y == row && above[row].starts_with("! [Pasted Content ") {
-        return above[row] == format!("! [Pasted Content {} chars]", rest.chars().count());
+    let row_text = above[row].strip_prefix(marker).unwrap_or("");
+    let head = row_text.strip_prefix(' ').unwrap_or(row_text);
+    if y == row && head.starts_with("[Pasted Content ") {
+        return head == format!("[Pasted Content {} chars]", rest.chars().count());
     }
-    let head = above[row].strip_prefix("! ").unwrap_or("");
     let Some(tail) = rest.strip_prefix(head) else { return false };
     rest = tail;
     for line in &above[row + 1..] {
@@ -163,17 +168,9 @@ pub fn composer_text(screen: &mesimon_backend_tmux::InputScreen) -> Option<Strin
     Some(rows.flat_map(str::split_whitespace).collect::<Vec<_>>().join(" "))
 }
 
-/// Does the box hold exactly `ours` (T-918): the words as pasted, or the
-/// placeholder Codex draws for a long paste in their place. Compared with
-/// every blank taken out, since Codex wraps a long word mid-token and at a
-/// hyphen and the rows are joined back at a space: a blank is how the box
-/// was drawn, a word more or less is a person's edit.
+/// The foreground composer holds this paste, including significant whitespace.
 pub fn composer_shows(screen: &mesimon_backend_tmux::InputScreen, ours: &str) -> bool {
-    let Some(text) = composer_text(screen) else { return false };
-    use mesimon_core::text::squeeze;
-    let text = squeeze(&text);
-    text == squeeze(ours)
-        || text == squeeze(&format!("[Pasted Content {} chars]", ours.chars().count()))
+    composer_holds_text(screen) && box_rows_show(screen, '›', ours)
 }
 
 /// A Codex dialog stands in the box's place (T-907): the pane's last `›`
@@ -234,9 +231,10 @@ pub fn steer_sight<E>(
 
 /// A steer's Enter requires a populated composer. Shell mode is specific
 /// to the command we pasted, for both the sampled and at-key reads.
-pub fn steer_holds(screen: &mesimon_backend_tmux::InputScreen, shell: Option<&str>) -> bool {
-    match shell {
-        Some(words) => shell_box_shows(screen, words),
+pub fn steer_holds(screen: &mesimon_backend_tmux::InputScreen, expected: Option<&str>) -> bool {
+    match expected {
+        Some(words) if mesimon_core::road::is_shell(words) => shell_box_shows(screen, words),
+        Some(words) => composer_shows(screen, words),
         None => composer_holds_text(screen),
     }
 }
@@ -247,11 +245,12 @@ pub fn steer_holds(screen: &mesimon_backend_tmux::InputScreen, shell: Option<&st
 /// paste does too, or when none has landed, as on a machine whose samples
 /// run slow: a missing sample never costs the Enter.
 pub fn steer_presses(
-    shell: Option<&str>,
+    expected: Option<&str>,
     sampled: Option<&mesimon_backend_tmux::InputScreen>,
     live: impl FnOnce() -> Option<mesimon_backend_tmux::InputScreen>,
 ) -> bool {
-    sampled.is_none_or(|s| steer_holds(s, shell)) && live().is_some_and(|s| steer_holds(&s, shell))
+    sampled.is_none_or(|s| steer_holds(s, expected))
+        && live().is_some_and(|s| steer_holds(&s, expected))
 }
 
 /// The composer's footer names Plan mode (T-847): Codex 0.163 writes it at
@@ -554,6 +553,9 @@ pub struct Snapshot {
     #[serde(default)]
     pub launch_phase: LaunchPhase,
     pub turn_id: Option<String>,
+    /// Distinct foreground turns seen in this runtime generation, including turns between polls.
+    #[serde(default)]
+    pub turn_number: Option<u64>,
     pub state: SessionState,
     pub observation_hold: bool,
     pub history_path: Option<String>,
@@ -940,6 +942,8 @@ mod input_tests {
         let one = screen(&format!("› {wake}\n\n  ? for shortcuts"), Some((2 + wake.len(), 0)));
         assert_eq!(composer_text(&one).as_deref(), Some(wake));
         assert!(composer_shows(&one, wake));
+        let edited_spacing = screen("› Please   continue.", Some((20, 0)));
+        assert!(!composer_shows(&edited_spacing, "Please continue."));
         let wrapped = screen(
             "› T-2 \"worker\" finished its turn ∙\n  get_ticket key=T-2 for state and notes\n\n  ? for \
              shortcuts",
@@ -1269,6 +1273,7 @@ mod tests {
             hold: None,
             releases: 0,
             last_release: None,
+            turn_number: Some(0),
             steers: 0,
             compactions: 0,
             collaboration_mode: None,
