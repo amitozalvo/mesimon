@@ -11549,7 +11549,10 @@ mod tests {
             resolve(Scope::TierEdit, Key::Char('r'), &agy_model),
             Some(Verb::TierModelsRefresh)
         );
-        assert_eq!(words(frame_keys(Scope::TierEdit, &agy_model, 60)), ["jk", "h l", "enter", "i", "esc"]);
+        assert_eq!(
+            words(frame_keys(Scope::TierEdit, &agy_model, 60)),
+            ["jk", "h l", "enter", "i", "esc"]
+        );
         assert!(footer(Scope::TierEdit, &agy_model, 120).contains("r refresh ∙ esc back"));
         let agy_provider = Ctx {
             tier_on_step: true,

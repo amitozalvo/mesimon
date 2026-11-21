@@ -177,20 +177,15 @@ mod tests {
                     if code.starts_with("//") || code.starts_with('*') {
                         continue;
                     }
-                    let mentions_gate_decision =
-                        line.contains("permissionDecision") || (is_gate_src && line.contains("\"decision\""));
+                    let mentions_gate_decision = line.contains("permissionDecision")
+                        || (is_gate_src && line.contains("\"decision\""));
                     if !mentions_gate_decision {
                         continue;
                     }
                     checked += 1;
-                    for banned in [
-                        "\"allow\"",
-                        "\"ask\"",
-                        "\"force_ask\"",
-                        "'allow'",
-                        "'ask'",
-                        "'force_ask'",
-                    ] {
+                    for banned in
+                        ["\"allow\"", "\"ask\"", "\"force_ask\"", "'allow'", "'ask'", "'force_ask'"]
+                    {
                         assert!(
                             !line.contains(banned),
                             "{}:{}: {banned} in a gate decision position",
