@@ -57,9 +57,13 @@ pub enum Seed {
     /// The adapter puts the words on the road before it saves "submitted",
     /// so a crash between the two sends them again unmarked.
     SendsBeforeSaving,
+    /// A crown with no claim on the ticket has its receipt acknowledge any
+    /// outcome it names, not only the answer to its own line (the ruling on
+    /// the claim rule, 2026-11-22).
+    NoClaimStillAcks,
 }
 
-pub const SEEDS: [Seed; 20] = [
+pub const SEEDS: [Seed; 21] = [
     Seed::WordsAsIdentity,
     Seed::ToldByAnyDelivery,
     Seed::TurnEdgeEndsHand,
@@ -80,6 +84,7 @@ pub const SEEDS: [Seed; 20] = [
     Seed::HoldByWallClock,
     Seed::ResendToUnseen,
     Seed::SendsBeforeSaving,
+    Seed::NoClaimStillAcks,
 ];
 
 /// The table, executed; with a seed, one fault.
@@ -150,6 +155,13 @@ impl Machine for Twin {
                 Some(to) => by_table(hands, &Event::Resend { done: done.clone(), to }, env),
                 None => by_table(hands, event, env),
             },
+            (Seed::NoClaimStillAcks, Event::Told { .. }) => {
+                let mut env = env.clone();
+                if let Some(c) = env.crown.as_mut() {
+                    c.terms.watches = true;
+                }
+                by_table(hands, event, &env)
+            }
             (Seed::WordsAsIdentity, Event::Raise { words, .. })
                 if open.is_some_and(|h| &h.reason == words) =>
             {

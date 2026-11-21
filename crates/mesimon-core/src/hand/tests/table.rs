@@ -127,6 +127,8 @@ pub enum C {
     /// First press, as opposed to confirming an earlier refusal.
     NoConfirmation,
     ItemUnknown,
+    /// The add names an id an item on the ticket already has.
+    ItemIdKnown,
     /// An agent acting on the person's item.
     ItemNotYours,
     ItemDone,
@@ -147,6 +149,7 @@ pub enum R {
     BadValue,
     NotOffered,
     Unknown,
+    Duplicate,
     AlreadySubmitted,
     NotSubmitted,
     WrongSession,
@@ -190,8 +193,8 @@ pub enum D {
     End(Ended),
     /// A closed-hand entry, kept only if it owes something. `worker`: the
     /// answer is owed to the hand's named conversation, if it has one.
-    /// `crown`: owed to the worn crown if it claims the ticket, always for
-    /// a crown's own line. Nothing when there is no hand.
+    /// `crown`: owed to the worn crown if it claims the ticket, or if the
+    /// hand was that crown's own line. Nothing when there is no hand.
     Owe {
         ended: Ended,
         by: Closer,
@@ -208,6 +211,9 @@ pub enum D {
     /// The named closed hands are no longer owed to the crown, if the
     /// session is the worn crown's conversation now.
     AckDone,
+    /// The same, for a crown with no claim on the ticket: only the answers
+    /// to its own lines, among those named.
+    AckOwnLine,
     /// No crown is worn: nothing is owed to one.
     DropCrownNews,
     DebtSubmit,
@@ -408,7 +414,12 @@ pub static ROWS: &[Row] = &[
     row("told.stale_token_marks_nothing", On::ToldHand, &[C::TokenStale], SAME),
     row("told.not_the_holders_conversation", On::ToldHand, &[C::NotHoldersSession], SAME),
     row("told.marks_the_named_hand", On::ToldHand, &[C::Always], Do(&[D::Tell])),
-    row("told.no_claim_no_ack", On::ToldDone, &[C::Not(&C::CrownClaims)], SAME),
+    row(
+        "told.no_claim_acks_only_its_own_line",
+        On::ToldDone,
+        &[C::Not(&C::CrownClaims)],
+        Do(&[D::AckOwnLine]),
+    ),
     row("told.acknowledges_named_news", On::ToldDone, &[C::Always], Do(&[D::AckDone])),
     // ---- what is owed to a worker ----
     row("submitted.unknown", On::Submitted, &[C::DoneUnknown], Refuse(R::Unknown)),
@@ -495,6 +506,12 @@ pub static ROWS: &[Row] = &[
     row("archive.others_held_by_items", On::ArchiveOther, &[C::OpenItems], Refuse(R::OpenItems)),
     row("archive.others", On::ArchiveOther, &[C::Always], Do(&[D::Archived])),
     // ---- items ----
+    // Items on a ticket that is off the board: PROVISIONAL until slice 6, and
+    // decided in this one place. An add is refused, as a raise is. A tick, an
+    // untick and a remove are accepted as on the board (no row below reads
+    // `OffBoard`), and light nothing: no item is ever a reason in the view.
+    row("item.add_off_board", On::ItemAdd, &[C::OffBoard], Refuse(R::OffBoard)),
+    row("item.add_known_id", On::ItemAdd, &[C::ItemIdKnown], Refuse(R::Duplicate)),
     row("item.added", On::ItemAdd, &[C::Always], Do(&[D::ItemPush])),
     row("item.tick_unknown", On::ItemTick, &[C::ItemUnknown], Refuse(R::Unknown)),
     row("item.tick_persons_by_agent", On::ItemTick, &[C::ItemNotYours], Refuse(R::NotYours)),
@@ -781,6 +798,10 @@ impl Ctx<'_> {
                 _ => false,
             },
             C::ItemUnknown => self.item().is_none(),
+            C::ItemIdKnown => match self.ev {
+                Event::ItemAdd { id, .. } => self.h.items.iter().any(|i| &i.id == id),
+                _ => false,
+            },
             C::ItemNotYours => {
                 self.item().is_some_and(|(i, by)| by == ItemBy::Agent && i.by == ItemBy::Person)
             }
@@ -802,6 +823,7 @@ impl Ctx<'_> {
             R::BadValue => Refusal::BadValue,
             R::NotOffered => Refusal::NotOffered,
             R::Unknown => Refusal::Unknown,
+            R::Duplicate => Refusal::Duplicate,
             R::AlreadySubmitted => Refusal::AlreadySubmitted,
             R::NotSubmitted => Refusal::NotSubmitted,
             R::WorkerParked => Refusal::WorkerParked,
@@ -887,6 +909,7 @@ impl Ctx<'_> {
                     worker: env.worker,
                     since: env.now,
                     crown_line: true,
+                    line_of: self.by(),
                     replaced: before.map(|h| h.reason.clone()),
                     ask: ask.clone(),
                     ..Raised::default()
@@ -926,8 +949,10 @@ impl Ctx<'_> {
                     .then_some(h.worker)
                     .flatten()
                     .map(|session| Debt { session, ..Debt::default() });
-                let owe_crown =
-                    *crown && env.crown.is_some_and(|c| crown_claims(&c.terms) || h.crown_line);
+                let owe_crown = *crown
+                    && env
+                        .crown
+                        .is_some_and(|c| crown_claims(&c.terms) || h.line_of == Some(c.ticket));
                 if owe_worker.is_some() || owe_crown {
                     out.hand_done.push(Done {
                         id: h.id.clone(),
@@ -938,6 +963,7 @@ impl Ctx<'_> {
                             Event::TakeUp { road, .. } => Some(*road),
                             _ => None,
                         },
+                        line_of: h.line_of,
                         words,
                         owe_crown,
                         owe_worker,
@@ -972,11 +998,14 @@ impl Ctx<'_> {
                     h.told = Some(*session);
                 }
             }
-            D::AckDone => {
+            D::AckDone | D::AckOwnLine => {
                 let Event::Told { session, done, .. } = self.ev else { return };
-                if env.crown.is_some_and(|c| c.session == Some(*session)) {
-                    for d in out.hand_done.iter_mut().filter(|d| done.contains(&d.id)) {
-                        d.owe_crown = false;
+                if let Some(c) = env.crown.filter(|c| c.session == Some(*session)) {
+                    let own_only = *d == D::AckOwnLine;
+                    for e in out.hand_done.iter_mut().filter(|e| done.contains(&e.id)) {
+                        if !own_only || e.line_of == Some(c.ticket) {
+                            e.owe_crown = false;
+                        }
                     }
                 }
                 out.hand_done.retain(|d| d.owe_crown || d.owe_worker.is_some());
@@ -1163,15 +1192,25 @@ pub fn view_of(hands: &Hands, env: &Env) -> View {
     let mut news = CrownNews::default();
     if let Some(c) = &env.crown {
         news.session = c.session;
-        if c.session.is_some() && crown_claims(&c.terms) {
+        // A crown with a claim is told of the hand it holds and of every
+        // outcome owed to a crown. One without a claim is told of no hand
+        // and of one kind of outcome only: the answer to its own line.
+        let claims = crown_claims(&c.terms);
+        if c.session.is_some() && claims {
             if let Some(h) = hands.raised.as_ref().filter(|h| {
                 h.to == HandTo::Crown && h.crown == Some(c.ticket) && h.told != c.session
             }) {
                 news.hand = Some(h.token());
                 news.returned = h.returned;
             }
-            news.done =
-                hands.hand_done.iter().filter(|d| d.owe_crown).map(|d| d.id.clone()).collect();
+        }
+        if c.session.is_some() {
+            news.done = hands
+                .hand_done
+                .iter()
+                .filter(|d| d.owe_crown && (claims || d.line_of == Some(c.ticket)))
+                .map(|d| d.id.clone())
+                .collect();
         }
     }
     let due = hands

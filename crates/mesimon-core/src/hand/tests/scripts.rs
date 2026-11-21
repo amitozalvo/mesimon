@@ -530,8 +530,8 @@ pub fn all() -> Vec<Script> {
             "f3_10_a_hand_main_kept_in_its_ledger_is_imported_once",
             join(vec![
                 d(&[W::CrashWithLedger]),
-                vec![see("the person's, lit, marked from before", |w| {
-                    up_with_person(w) && w.hand().is_some_and(|h| h.legacy)
+                vec![see("the person's, lit, marked from before, by nobody named", |w| {
+                    up_with_person(w) && w.hand().is_some_and(|h| h.legacy && h.by.is_empty())
                 })],
                 d(&[W::CrashWithLedger, W::Crash, W::Crash]),
                 vec![see("one hand, after two more starts", |w| {
@@ -1265,6 +1265,126 @@ pub fn all() -> Vec<Script> {
                 vec![see("delivered after the restore", |w| debt(w).is_none())],
             ]),
         ),
+        // ------- the ruling on a crown's own line (2026-11-22) -----
+        // Disputed in the fold, ruled for the script: the answer to a
+        // crown's own line reaches that crown with or without a claim on the
+        // ticket. Everything else waits for a claim, as the attack has it.
+        script(
+            "dispute_the_answer_to_a_crowns_own_line_reaches_it_after_it_stops_watching",
+            join(vec![
+                d(&[W::CrownLine(YesNo), W::Sees(0), W::CrownUnwatches]),
+                answered(),
+                vec![
+                    see("the answer is owed to the crown that asked", |w| {
+                        done(w).is_some_and(|x| {
+                            x.owe_crown && x.words == "yes" && x.line_of == Some(crown_ticket(0))
+                        })
+                    }),
+                    see("and a sentence to it would name that answer", |w| {
+                        w.view().news.done.len() == 1
+                    }),
+                ],
+                d(&[W::Compose, W::CrownReceipt, W::Crash]),
+                vec![see("told once received: nothing more is owed to it", |w| {
+                    w.hands.hand_done.iter().all(|x| !x.owe_crown)
+                })],
+            ]),
+        ),
+        script(
+            "a_crown_without_a_claim_learns_its_own_lines_answer_and_no_other_outcome",
+            join(vec![
+                passed(Plain),
+                d(&[W::SendWords(0)]),
+                vec![see("a worker's hand, taken up: news owed to the crown", |w| {
+                    done(w).is_some_and(|x| x.owe_crown && x.line_of.is_none())
+                })],
+                d(&[W::CrownLine(YesNo), W::Sees(0), W::CrownUnwatches]),
+                answered(),
+                vec![see("two outcomes owed; a sentence would name only its own line's", |w| {
+                    let owed: Vec<&Done> =
+                        w.hands.hand_done.iter().filter(|x| x.owe_crown).collect();
+                    let named = w.view().news.done;
+                    owed.len() == 2
+                        && named.len() == 1
+                        && owed.iter().any(|x| x.line_of.is_some() && x.id == named[0])
+                        && w.view().news.hand.is_none()
+                })],
+                d(&[W::Compose, W::CrownReceipt, W::Crash]),
+                vec![see("the other outcome is still owed and still not offered", |w| {
+                    w.hands.hand_done.iter().filter(|x| x.owe_crown).count() == 1
+                        && w.hands.hand_done.iter().all(|x| !x.owe_crown || x.line_of.is_none())
+                        && w.view().news.done.is_empty()
+                })],
+                d(&[W::CrownWatches]),
+                vec![see("with the claim back, it is offered", |w| w.view().news.done.len() == 1)],
+            ]),
+        ),
+        script(
+            "a_sentence_naming_another_outcome_acknowledges_nothing_without_a_claim",
+            join(vec![
+                passed(Plain),
+                d(&[W::SendWords(0), W::Compose, W::CrownUnwatches, W::CrownReceipt]),
+                vec![see("still owed: the receipt came from a crown with no claim", |w| {
+                    done(w).is_some_and(|x| x.owe_crown)
+                })],
+            ]),
+        ),
+        script(
+            "a_replaced_crown_is_owed_a_lines_answer_only_by_its_claim",
+            join(vec![
+                d(&[W::CrownLine(YesNo), W::Sees(0), W::CrownMoves]),
+                answered(),
+                vec![see("the new crown watches: told as of any outcome", |w| {
+                    done(w).is_some_and(|x| x.owe_crown && x.line_of == Some(crown_ticket(0)))
+                        && w.view().news.done.len() == 1
+                })],
+                d(&[W::CrownMoves, W::CrownLine(YesNo), W::Sees(0), W::CrownUnwatches]),
+                d(&[W::CrownMoves]),
+                answered(),
+                vec![see("a new crown with no claim is owed nothing of another's line", |w| {
+                    w.hands.hand_done.iter().filter(|x| x.owe_crown).count() == 1
+                })],
+            ]),
+        ),
+        // ------------------ what slice 1's tests let through -----
+        script(
+            "an_item_added_under_an_id_the_ticket_has_is_refused",
+            join(vec![
+                d(&[W::ItemPerson, W::ItemAgain]),
+                vec![see("one item, the person's, as it was", |w| {
+                    w.hands.items.len() == 1
+                        && w.hands.items[0].by == ItemBy::Person
+                        && w.hands.items_rev == 1
+                })],
+            ]),
+        ),
+        script(
+            "provisional_items_off_the_board_take_a_tick_and_no_add",
+            join(vec![
+                d(&[W::ItemAgent, W::Archive(0), W::Archive(0)]),
+                vec![see("archived by the person, its item open", |w| {
+                    w.archived && w.hands.items.len() == 1
+                })],
+                d(&[W::ItemPerson, W::ItemAgent]),
+                vec![see("no item is added off the board", |w| w.hands.items.len() == 1)],
+                d(&[W::AgentTicks, W::PersonUnticks, W::PersonTicks]),
+                vec![see("a tick is taken, and lights nothing", |w| {
+                    w.hands.items[0].done_at.is_some() && !needs_person(w)
+                })],
+                d(&[W::AgentRemoves]),
+                vec![see("and a remove", |w| w.hands.items.is_empty())],
+            ]),
+        ),
+        script(
+            "a_key_that_is_the_empty_string_is_no_key",
+            join(vec![
+                d(&[W::EmptyKeyRaise(A), W::EmptyKeyRaise(A)]),
+                vec![see("each call is a hand; none is kept as a key", |w| {
+                    w.hand().is_some_and(|h| h.key.is_empty() && h.replaced.as_deref() == Some("a"))
+                        && w.hands.closed_keys.is_empty()
+                })],
+            ]),
+        ),
         // ------------- the adapter's steps as separate events -----
         script(
             "a_crash_between_saving_submitted_and_sending_sends_nothing_by_itself",
@@ -1323,36 +1443,4 @@ pub fn all() -> Vec<Script> {
     ];
     scripts.extend(attack::cases());
     scripts
-}
-
-/// Disputed, for the crown's decision (Fable, 2026-11-21). Astra's attack
-/// made the crown's news wait for a claim: `view_of` withholds it and
-/// `told.no_claim_no_ack` refuses its receipt while the crown neither started
-/// nor watches the ticket. For a worker's hand that is plan v3's rule. For
-/// the crown's own line it meets the ruling of round 4, item 4: the answer
-/// to a crown's line is owed "to the crown always". Here the crown asks, then
-/// stops watching, and the person's answer to its own question is never
-/// offered to it. Red on the table as it stands; ignored in the fast run.
-#[test]
-#[ignore = "disputed with the attack's claim rule: run explicitly for the crown's decision"]
-fn dispute_the_answer_to_a_crowns_own_line_reaches_it_after_it_stops_watching() {
-    let case = script(
-        "dispute_the_answer_to_a_crowns_own_line_reaches_it_after_it_stops_watching",
-        join(vec![
-            d(&[W::CrownLine(Ak::YesNo), W::Sees(0), W::CrownUnwatches]),
-            answered(),
-            vec![
-                see("the answer is owed to the crown that asked", |w| {
-                    done(w).is_some_and(|x| x.owe_crown && x.words == "yes")
-                }),
-                see("and a sentence to it would name that answer", |w| {
-                    !w.view().news.done.is_empty()
-                }),
-            ],
-        ]),
-    );
-    let table = super::twin::Twin(None);
-    if let Err(failure) = run(&table, &case) {
-        panic!("{}", failure.report(&table, &(case.start)()));
-    }
 }

@@ -111,7 +111,8 @@ pub fn laws(c: &Call) -> Verdict {
     }
     // 4, 15: a raise is the same raise by its key, and by nothing else.
     if let Event::Raise { id, key, .. } | Event::CrownLine { id, key, .. } = ev {
-        let known = key.as_ref().is_some_and(|k| {
+        // A key that is the empty string is no key: such a call is always new.
+        let known = key.as_ref().filter(|k| !k.is_empty()).is_some_and(|k| {
             was.is_some_and(|h| &h.key == k) || before.closed_keys.iter().any(|c| &c.key == k)
         });
         if known && changed {
@@ -190,8 +191,15 @@ pub fn laws(c: &Call) -> Verdict {
         }
         if d.owe_crown && !now.is_some_and(|n| n.owe_crown) {
             let ok = match ev {
+                // By a sentence its conversation received that named it,
+                // and only for a crown that may be told: one with a claim on
+                // the ticket, or the one whose own line this answers.
                 Event::Told { session, done, .. } => {
-                    done.contains(&d.id) && env.crown.is_some_and(|c| c.session == Some(*session))
+                    done.contains(&d.id)
+                        && env.crown.is_some_and(|c| {
+                            c.session == Some(*session)
+                                && (crown_claims(&c.terms) || d.line_of == Some(c.ticket))
+                        })
                 }
                 Event::Settle => env.crown.is_none(),
                 _ => false,
@@ -290,6 +298,9 @@ pub fn laws(c: &Call) -> Verdict {
             }
         }
         Event::ItemAdd { id, .. } => {
+            if before.items.iter().any(|i| &i.id == id) {
+                return law(12, "an item was added under an id the ticket already has");
+            }
             if after.items.iter().find(|i| &i.id == id).is_none_or(|i| i.done_at.is_some()) {
                 return law(12, "an item was not created open");
             }

@@ -91,6 +91,8 @@ pub enum W {
     RetryFirst,
     /// A protocol-1 shim: no key.
     KeylessRaise(Wd),
+    /// A call whose key is the empty string: read as no key.
+    EmptyKeyRaise(Wd),
     // The crown, acting on the token it last read.
     CrownReads,
     Pass,
@@ -218,6 +220,8 @@ pub enum W {
     // Items and the other archives.
     ItemPerson,
     ItemAgent,
+    /// An add that names an id the ticket already has.
+    ItemAgain,
     AgentTicks,
     AgentRemoves,
     PersonTicks,
@@ -472,7 +476,7 @@ impl World {
         let screen = |i: u8| &self.screens[i as usize];
         let crown = self.crown.is_some();
         match w {
-            W::Raise(..) | W::KeylessRaise(_) => self.worker.is_some(),
+            W::Raise(..) | W::KeylessRaise(_) | W::EmptyKeyRaise(_) => self.worker.is_some(),
             W::RetryRaise => self.worker.is_some() && self.calls[0].is_some(),
             W::RetryOlder => self.worker.is_some() && self.calls[1].is_some(),
             W::RetryFirst => self.worker.is_some() && self.first_call.is_some(),
@@ -545,6 +549,7 @@ impl World {
             W::Downgrade | W::DowngradeLowered => !needs_schema_8(&self.disk),
             W::SaveFails => !self.fail_save,
             W::ItemPerson | W::ItemAgent => self.hands.items.len() < 2,
+            W::ItemAgain => !self.hands.items.is_empty(),
             W::AgentTicks
             | W::AgentRemoves
             | W::PersonTicks
@@ -733,12 +738,12 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     self.raise(call);
                 }
             }
-            W::KeylessRaise(words) => {
+            W::KeylessRaise(words) | W::EmptyKeyRaise(words) => {
                 let Some(by) = self.w.worker.map(worker_session) else { return };
                 let id = self.fresh('h');
                 let _ = self.send(Event::Raise {
                     id,
-                    key: None,
+                    key: (w == W::EmptyKeyRaise(words)).then(String::new),
                     by,
                     words: words.text().into(),
                     ask: None,
@@ -1049,6 +1054,14 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             W::Downgrade => self.downgrade(false),
             W::DowngradeLowered => self.downgrade(true),
             W::SaveFails => self.w.fail_save = true,
+            W::ItemAgain => {
+                let Some(id) = self.w.hands.items.first().map(|i| i.id.clone()) else { return };
+                let _ = self.send(Event::ItemAdd {
+                    id,
+                    text: "the same id again".into(),
+                    by: ItemBy::Agent,
+                });
+            }
             W::ItemPerson | W::ItemAgent => {
                 let id = self.fresh('i');
                 let by = if w == W::ItemPerson { ItemBy::Person } else { ItemBy::Agent };

@@ -251,6 +251,7 @@ fn a_full_record_reads_back_equal() {
             passed_by: None,
             returned: true,
             crown_line: false,
+            line_of: None,
             legacy: true,
             attempts: 2,
             replaced: Some("the one before".into()),
@@ -264,6 +265,7 @@ fn a_full_record_reads_back_equal() {
             ended: Ended::Answered,
             by: Closer::Person,
             road: None,
+            line_of: Some(world::crown_ticket(1)),
             words: "yes".into(),
             owe_crown: true,
             owe_worker: Some(Debt {
@@ -481,8 +483,13 @@ mod seed {
     }
 
     #[test]
+    fn no_claim_still_acks() {
+        caught(Seed::NoClaimStillAcks, Kind::Law(7));
+    }
+
+    #[test]
     fn every_seed_has_its_test() {
-        assert_eq!(twin::SEEDS.len(), 20);
+        assert_eq!(twin::SEEDS.len(), 21);
     }
 }
 

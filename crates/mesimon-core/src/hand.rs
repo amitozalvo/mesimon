@@ -150,6 +150,10 @@ pub struct Raised {
     /// The words are the crown's own line. Never handed back.
     #[serde(skip_serializing_if = "is_false")]
     pub crown_line: bool,
+    /// Whose line it is: the crown ticket that wrote it. Set exactly when
+    /// `crown_line` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_of: Option<Ulid>,
     /// Not raised by this build. Display only; no rule reads it.
     #[serde(skip_serializing_if = "is_false")]
     pub legacy: bool,
@@ -245,6 +249,12 @@ pub struct Done {
     /// How a person took up a plain hand, retained until its news is heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub road: Option<Road>,
+    /// The hand was a crown's own line, and this is the crown ticket that
+    /// wrote it. That crown is owed the answer with or without a claim on
+    /// the ticket: the person answered a question they could see was its.
+    /// Any other crown is told of it only as it is told of any outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_of: Option<Ulid>,
     /// The answer in words, where the board carried one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub words: String,
@@ -580,6 +590,8 @@ pub enum Refusal {
     BadValue,
     NotOffered,
     Unknown,
+    /// An item with this id is already on the ticket.
+    Duplicate,
     AlreadySubmitted,
     NotSubmitted,
     WrongSession,
@@ -1037,6 +1049,10 @@ fn close(out: &mut Hands, env: &Env, how: Close) {
             ended: how.ended,
             by: how.by,
             road: how.road,
+            // The contract's new field (T-1421, the ruling on a crown's own
+            // line). Set here only so the record compiles; the rule is
+            // slice 1's to write.
+            line_of: None,
             words: how.words,
             owe_crown,
             owe_worker,
@@ -1430,6 +1446,9 @@ pub fn check(hands: &Hands, env: &Env, named: Option<&Named>) -> Vec<Violation> 
         }
         if crown && (h.passed_by.is_some() || h.pending.is_some()) {
             bad(0, "a crown's hand carries a pass or a pending answer".into());
+        }
+        if h.crown_line != h.line_of.is_some() {
+            bad(0, "a crown's line names the crown that wrote it, and no other hand does".into());
         }
         if h.crown_line && (crown || h.passed_by.is_some()) {
             bad(8, "a crown's own line is with a crown or was passed".into());
