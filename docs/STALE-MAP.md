@@ -50069,3 +50069,17 @@ turns while the daemon could see only the last one. Nextest marked the passing
 mod run; it passed without that flag on hooks. Both fixture audits were clean.
 The release-gate hold arrived while the final mod command was running. No
 further test command was started. No agent-facing text changed.
+
+### Known limits
+
+1. If a board notice's hook arrives after eight newer notices, two minutes, or a daemon restart,
+   the daemon treats it as the person's prompt, lowers the hand and drops queued words, as on main.
+2. If a person replaces a pasted Codex notice with a draft of the same length before the board
+   presses Enter, that Enter submits the draft and the daemon credits the board, leaving the hand up.
+3. If a Codex turn ends after the board pastes a notice as a steer but before it presses Enter,
+   that Enter starts a new turn that the daemon credits to the person, lowering the hand.
+4. A person's steer typed directly in the Codex pane mid-turn leaves the hand up.
+5. When the screen acknowledges a board slash-command notice, its receipt remains for two minutes
+   and can consume a person's `!` shell answer, leaving the hand up.
+6. If a delayed notice has the same words as a crown's `ask_agent` or a prompt the person sent
+   through the board, its receipt can take that prompt's hook and leave the hand up.
