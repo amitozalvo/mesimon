@@ -690,6 +690,7 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                             worker: env.worker,
                             since: env.now,
                             crown_line: true,
+                            line_of: Some(*by),
                             ask: ask.clone(),
                             ..Raised::default()
                         },
@@ -828,9 +829,13 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                     h.told = Some(*session);
                 }
             }
-            if env.crown.is_some_and(|c| crown_claims(&c.terms) && c.session == Some(*session)) {
+            // Its receipt acknowledges what that crown may be told: all it
+            // names under a claim, only the answers to its own lines without.
+            if let Some(c) = env.crown.filter(|c| c.session == Some(*session)) {
                 for d in out.hand_done.iter_mut().filter(|d| done.contains(&d.id)) {
-                    d.owe_crown = false;
+                    if may_hear(&c, d.line_of) {
+                        d.owe_crown = false;
+                    }
                 }
                 prune(&mut out);
             }
@@ -930,6 +935,12 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             effects.push(Effect::Archived);
         }
         Event::ItemAdd { id, text, by } => {
+            if !env.on_board {
+                return Err(Refusal::OffBoard);
+            }
+            if hands.items.iter().any(|i| &i.id == id) {
+                return Err(Refusal::Duplicate);
+            }
             out.items.push(Item { id: id.clone(), text: text.clone(), by: *by, done_at: None });
             out.items_rev += 1;
         }
@@ -1018,8 +1029,8 @@ struct Close {
     words: String,
     /// The answer goes to the conversation the hand named, if it named one.
     to_worker: bool,
-    /// The worn crown hears of it if it claims the ticket; for a crown's own
-    /// line, whenever a crown is worn.
+    /// The worn crown hears of it if it claims the ticket, or if the hand
+    /// was that crown's own line.
     to_crown: bool,
     road: Option<Road>,
 }
@@ -1040,8 +1051,7 @@ fn close(out: &mut Hands, env: &Env, how: Close) {
     keep_key(out, &h, how.ended);
     let owe_worker =
         h.worker.filter(|_| how.to_worker).map(|session| Debt { session, ..Debt::default() });
-    let owe_crown =
-        how.to_crown && env.crown.is_some_and(|c| h.crown_line || crown_claims(&c.terms));
+    let owe_crown = how.to_crown && env.crown.is_some_and(|c| may_hear(&c, h.line_of));
     if owe_worker.is_some() || owe_crown {
         out.hand_done.push(Done {
             id: h.id,
@@ -1049,15 +1059,18 @@ fn close(out: &mut Hands, env: &Env, how: Close) {
             ended: how.ended,
             by: how.by,
             road: how.road,
-            // The contract's new field (T-1421, the ruling on a crown's own
-            // line). Set here only so the record compiles; the rule is
-            // slice 1's to write.
-            line_of: None,
+            line_of: h.line_of,
             words: how.words,
             owe_crown,
             owe_worker,
         });
     }
+}
+
+/// The outcome of a hand reaches this crown: by its claim on the ticket, or
+/// because the hand was its own line.
+fn may_hear(crown: &Crown, line_of: Option<Ulid>) -> bool {
+    crown_claims(&crown.terms) || line_of == Some(crown.ticket)
 }
 
 /// A closed hand is kept only while it owes somebody something.
@@ -1390,12 +1403,22 @@ pub fn view(hands: &Hands, env: &Env) -> View {
     }
 }
 
-/// What a sentence to the worn crown would name now: only to a crown that
-/// claims the ticket and has a conversation to tell.
+/// What a sentence to the worn crown would name now, if it has a
+/// conversation to tell. A crown with a claim hears of the hand it holds and
+/// of every outcome; one without, only the answers to its own lines.
 fn news(hands: &Hands, env: &Env) -> CrownNews {
     let Some(c) = &env.crown else { return CrownNews::default() };
     let mut news = CrownNews { session: c.session, ..CrownNews::default() };
-    if c.session.is_none() || !crown_claims(&c.terms) {
+    if c.session.is_none() {
+        return news;
+    }
+    news.done = hands
+        .hand_done
+        .iter()
+        .filter(|d| d.owe_crown && may_hear(c, d.line_of))
+        .map(|d| d.id.clone())
+        .collect();
+    if !crown_claims(&c.terms) {
         return news;
     }
     if let Some(h) = hands
@@ -1406,7 +1429,6 @@ fn news(hands: &Hands, env: &Env) -> CrownNews {
         news.hand = Some(h.token());
         news.returned = h.returned;
     }
-    news.done = hands.hand_done.iter().filter(|d| d.owe_crown).map(|d| d.id.clone()).collect();
     news
 }
 
