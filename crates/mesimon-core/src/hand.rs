@@ -7,13 +7,12 @@
 //! holds, call [`apply`], save the returned [`Hands`], and only then replace
 //! its own copy (save, then commit).
 //!
-//! **Slice 0 holds the contract and no rules.** The persisted types, the
-//! events, [`check`] (the invariants) and the three definitions the plan
-//! fixes ([`crown_claims`], [`crown_can_act`], [`route`]) are final here.
-//! [`apply`] and [`view`] are signatures: `apply` refuses everything with
-//! [`Refusal::NotBuilt`] and `view` shows nothing. Their bodies are slice 1,
-//! judged by `hand/tests` (the explorer, the expected-outcome table and the
-//! named scripts), which slice 1 does not edit.
+//! **The contract is slice 0's, the rules slice 1's.** The persisted types,
+//! the events, [`check`] (the invariants) and the three definitions the plan
+//! fixes ([`crown_claims`], [`crown_can_act`], [`route`]) are the contract.
+//! The bodies of [`apply`] and [`view`] are the rules, judged by `hand/tests`
+//! (the explorer, the expected-outcome table and the named scripts), which
+//! the rules' author does not edit. Nothing is wired in yet.
 
 use std::collections::BTreeSet;
 
@@ -624,10 +623,631 @@ pub struct Applied {
 /// The one transition function. Pure: the caller saves `Applied::hands` and
 /// only then replaces its own copy.
 ///
-/// Slice 0: no rule is written. Every event is refused, so each script
-/// fails at its first expected change and none by a panic.
-pub fn apply(_hands: &Hands, _event: &Event, _env: &Env) -> Result<Applied, Refusal> {
-    Err(Refusal::NotBuilt)
+/// A refusal changes nothing; an accepted event that changes nothing
+/// returns the record as it was and no effect.
+pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal> {
+    let mut out = hands.clone();
+    let mut effects = Vec::new();
+    match event {
+        Event::Raise { id, key, by, words, ask } => {
+            if !env.on_board {
+                return Err(Refusal::OffBoard);
+            }
+            match retried(hands, key.as_deref()) {
+                Some(receipt) => effects.push(Effect::Receipt(receipt)),
+                None => {
+                    let (to, crown) = route(ask.as_ref(), env);
+                    let receipt = put_up(
+                        &mut out,
+                        Raised {
+                            at: stamp(env.now),
+                            by: format!("agent:{by}"),
+                            reason: words.clone(),
+                            id: id.clone(),
+                            key: key.clone().unwrap_or_default(),
+                            worker: Some(*by),
+                            to,
+                            crown,
+                            since: env.now,
+                            ask: ask.clone(),
+                            ..Raised::default()
+                        },
+                    );
+                    effects.push(Effect::Receipt(receipt));
+                }
+            }
+        }
+        Event::CrownLine { id, key, by, session, words, ask } => {
+            if !env.on_board {
+                return Err(Refusal::OffBoard);
+            }
+            acting_crown(*by, env)?;
+            match retried(hands, key.as_deref()) {
+                Some(receipt) => effects.push(Effect::Receipt(receipt)),
+                None => {
+                    // The person's at once, addressed to the ticket's worker
+                    // now, never to the crown that wrote it.
+                    let receipt = put_up(
+                        &mut out,
+                        Raised {
+                            at: stamp(env.now),
+                            by: format!("agent:{session}"),
+                            reason: words.clone(),
+                            id: id.clone(),
+                            key: key.clone().unwrap_or_default(),
+                            worker: env.worker,
+                            since: env.now,
+                            crown_line: true,
+                            ask: ask.clone(),
+                            ..Raised::default()
+                        },
+                    );
+                    effects.push(Effect::Receipt(receipt));
+                }
+            }
+        }
+        Event::Pass { by, token } => {
+            crowns_hand(hands, token, *by, env)?;
+            if let Some(h) = out.raised.as_mut() {
+                to_person(h, env.now, Some(*by));
+            }
+        }
+        Event::CrownLower { by, token } => {
+            crowns_hand(hands, token, *by, env)?;
+            close(&mut out, env, Close::quiet(Ended::Lowered, Closer::Crown));
+        }
+        Event::CrownAnswer { by, token, answer } => {
+            let h = crowns_hand(hands, token, *by, env)?;
+            if h.is_tick() {
+                return Err(Refusal::NotYours);
+            }
+            let words = answer_words(h.ask.as_ref(), answer).ok_or(Refusal::BadValue)?;
+            close(
+                &mut out,
+                env,
+                Close {
+                    ended: Ended::Answered,
+                    by: Closer::Crown,
+                    words,
+                    to_worker: true,
+                    to_crown: false,
+                    road: None,
+                },
+            );
+        }
+        Event::Answer { token, attempt, answer } => {
+            let h = persons_hand(hands, token)?;
+            if *attempt != h.attempts {
+                return Err(Refusal::Stale);
+            }
+            if h.pending.is_some() {
+                return Err(Refusal::Pending);
+            }
+            if h.ask.is_none() {
+                return Err(Refusal::NoAsk);
+            }
+            let words = answer_words(h.ask.as_ref(), answer).ok_or(Refusal::BadValue)?;
+            if let Some(h) = out.raised.as_mut() {
+                h.pending = Some(Pending { attempt: *attempt, words, at: env.now });
+                h.attempts += 1;
+            }
+        }
+        Event::Undo { token, attempt } => {
+            pending_attempt(hands, token, *attempt)?;
+            if let Some(h) = out.raised.as_mut() {
+                h.pending = None;
+            }
+        }
+        Event::Commit { token, attempt, elapsed_ms } => {
+            let p = pending_attempt(hands, token, *attempt)?;
+            if *elapsed_ms < UNDO_MS {
+                return Err(Refusal::TooEarly);
+            }
+            let words = p.words.clone();
+            close(
+                &mut out,
+                env,
+                Close {
+                    ended: Ended::Answered,
+                    by: Closer::Person,
+                    words,
+                    to_worker: true,
+                    to_crown: true,
+                    road: None,
+                },
+            );
+        }
+        Event::TakeUp { token, road, words } => {
+            let h = persons_hand(hands, token)?;
+            if h.pending.is_some() {
+                return Err(Refusal::Pending);
+            }
+            if h.ask.is_some() {
+                return Err(Refusal::HasAsk);
+            }
+            close(
+                &mut out,
+                env,
+                Close {
+                    ended: Ended::TakenUp,
+                    by: Closer::Person,
+                    words: words.clone().unwrap_or_default(),
+                    to_worker: false,
+                    to_crown: true,
+                    road: Some(*road),
+                },
+            );
+        }
+        Event::Dismiss { token } => {
+            let h = persons_hand(hands, token)?;
+            if h.pending.is_some() {
+                return Err(Refusal::Pending);
+            }
+            close(&mut out, env, Close::told(Ended::Dismissed));
+        }
+        Event::HandBack { token } => {
+            let h = persons_hand(hands, token)?;
+            if h.pending.is_some() {
+                return Err(Refusal::Pending);
+            }
+            let Some(crown) = back_to(h, env) else {
+                return Err(Refusal::NotOffered);
+            };
+            if let Some(h) = out.raised.as_mut() {
+                to_crown(h, env.now, crown, true);
+            }
+        }
+        Event::Settle => {
+            if let Some(h) = out.raised.as_mut() {
+                settle_hand(h, env);
+            }
+            // News waits for a crown to be worn again; with none, nobody is
+            // owed it.
+            if env.crown.is_none() {
+                for d in &mut out.hand_done {
+                    d.owe_crown = false;
+                }
+                prune(&mut out);
+            }
+        }
+        Event::Told { session, hand, done } => {
+            if let (Some(t), Some(h), Some(c)) = (hand, out.raised.as_mut(), env.crown) {
+                if *t == h.token() && h.crown == Some(c.ticket) && c.session == Some(*session) {
+                    h.told = Some(*session);
+                }
+            }
+            if env.crown.is_some_and(|c| crown_claims(&c.terms) && c.session == Some(*session)) {
+                for d in out.hand_done.iter_mut().filter(|d| done.contains(&d.id)) {
+                    d.owe_crown = false;
+                }
+                prune(&mut out);
+            }
+        }
+        Event::Submitted { done } => {
+            let d = debt(&mut out, done)?;
+            if !env.on_board {
+                return Err(Refusal::OffBoard);
+            }
+            if env.worker_parked {
+                return Err(Refusal::WorkerParked);
+            }
+            if d.submitted_at.is_some() {
+                return Err(Refusal::AlreadySubmitted);
+            }
+            if env.worker != Some(d.session) {
+                return Err(Refusal::WrongSession);
+            }
+            d.submitted_at = Some(env.now);
+        }
+        Event::Received { done, session } => {
+            let d = debt(&mut out, done)?;
+            if d.submitted_at.is_none() {
+                return Err(Refusal::NotSubmitted);
+            }
+            if d.session != *session {
+                return Err(Refusal::WrongSession);
+            }
+            settle_debt(&mut out, done);
+        }
+        Event::Resend { done, to } => {
+            let d = debt(&mut out, done)?;
+            if !needs_key(d, env) {
+                return Err(Refusal::NotUnconfirmed);
+            }
+            if env.worker.is_none() {
+                return Err(Refusal::NoWorker);
+            }
+            if env.worker != Some(*to) {
+                return Err(Refusal::Stale);
+            }
+            d.repeat |= d.submitted_at.is_some();
+            d.submitted_at = None;
+            d.session = *to;
+        }
+        Event::Arrived { done } => {
+            let d = debt(&mut out, done)?;
+            if d.submitted_at.is_none() {
+                return Err(Refusal::NotSubmitted);
+            }
+            if !needs_key(d, env) {
+                return Err(Refusal::NotUnconfirmed);
+            }
+            settle_debt(&mut out, done);
+        }
+        Event::Drop { done } => {
+            let d = debt(&mut out, done)?;
+            if !needs_key(d, env) {
+                return Err(Refusal::NotUnconfirmed);
+            }
+            settle_debt(&mut out, done);
+        }
+        Event::Archive { by: Archiver::Person, shown } => {
+            if !env.on_board {
+                return Err(Refusal::OffBoard);
+            }
+            if hands.raised.as_ref().is_some_and(|h| h.pending.is_some()) {
+                return Err(Refusal::Pending);
+            }
+            let now = shown_of(hands);
+            let nothing = now.hand.is_none() && now.debts.is_empty() && !open_items(hands);
+            match shown {
+                None if nothing => {}
+                Some(s) if *s == now => {
+                    close(&mut out, env, Close::told(Ended::Archived));
+                    for d in &mut out.hand_done {
+                        if d.owe_worker.as_ref().is_some_and(|w| w.submitted_at.is_some()) {
+                            d.owe_worker = None;
+                        }
+                    }
+                    prune(&mut out);
+                }
+                _ => return Err(Refusal::Confirm(now)),
+            }
+            effects.push(Effect::Archived);
+        }
+        Event::Archive { .. } => {
+            if !env.on_board {
+                return Err(Refusal::OffBoard);
+            }
+            if unfinished_now(hands, env) {
+                return Err(Refusal::Unfinished);
+            }
+            if open_items(hands) {
+                return Err(Refusal::OpenItems);
+            }
+            effects.push(Effect::Archived);
+        }
+        Event::ItemAdd { id, text, by } => {
+            out.items.push(Item { id: id.clone(), text: text.clone(), by: *by, done_at: None });
+            out.items_rev += 1;
+        }
+        Event::ItemTick { id, by } | Event::ItemUntick { id, by } => {
+            let tick = matches!(event, Event::ItemTick { .. });
+            let item = item_for(&mut out, id, *by)?;
+            if item.done_at.is_some() != tick {
+                item.done_at = tick.then_some(env.now);
+                out.items_rev += 1;
+            }
+        }
+        Event::ItemRemove { id, by } => {
+            item_for(&mut out, id, *by)?;
+            out.items.retain(|i| &i.id != id);
+            out.items_rev += 1;
+        }
+        Event::Import { id, reason, told_ms } => {
+            // A ticket that already holds a hand is skipped, so a second
+            // import after a crash changes nothing.
+            if env.on_board && out.raised.is_none() {
+                out.raised = Some(Raised {
+                    at: stamp(*told_ms),
+                    reason: reason.clone(),
+                    id: id.clone(),
+                    worker: env.worker,
+                    since: env.now,
+                    legacy: true,
+                    ..Raised::default()
+                });
+            }
+        }
+        Event::Load { mint } => {
+            if let Some(h) = out.raised.as_mut() {
+                h.pending = None;
+                if h.id.is_empty() {
+                    h.id = mint.clone();
+                    h.legacy = true;
+                }
+            }
+        }
+        Event::Witnessed(_) => {}
+    }
+    Ok(Applied { hands: out, effects })
+}
+
+/// Main's stamp: `@<unix secs>`.
+fn stamp(ms: u64) -> String {
+    format!("@{}", ms / 1000)
+}
+
+/// A raise or a line whose key the ticket already knows: what its retry is
+/// told. None: a new call.
+fn retried(hands: &Hands, key: Option<&str>) -> Option<Receipt> {
+    let key = key.filter(|k| !k.is_empty())?;
+    if let Some(h) = hands.raised.as_ref().filter(|h| h.key == key) {
+        return Some(Receipt { token: Some(h.token()), with: h.to, fresh: false, ended: None });
+    }
+    let closed = hands.closed_keys.iter().find(|c| c.key == key)?;
+    Some(Receipt { token: None, with: HandTo::Person, fresh: false, ended: Some(closed.ended) })
+}
+
+/// A new hand replaces the open one, one level deep. Its receipt.
+fn put_up(out: &mut Hands, mut hand: Raised) -> Receipt {
+    if let Some(old) = out.raised.take() {
+        keep_key(out, &old, Ended::Replaced);
+        hand.replaced = Some(old.reason);
+    }
+    let receipt = Receipt { token: Some(hand.token()), with: hand.to, fresh: true, ended: None };
+    out.raised = Some(hand);
+    receipt
+}
+
+fn keep_key(out: &mut Hands, h: &Raised, ended: Ended) {
+    if h.key.is_empty() {
+        return;
+    }
+    out.closed_keys.push(ClosedKey { key: h.key.clone(), id: h.id.clone(), ended });
+    let over = out.closed_keys.len().saturating_sub(CLOSED_KEYS);
+    out.closed_keys.drain(..over);
+}
+
+/// How a hand ends and what is owed for it.
+struct Close {
+    ended: Ended,
+    by: Closer,
+    words: String,
+    /// The answer goes to the conversation the hand named, if it named one.
+    to_worker: bool,
+    /// The worn crown hears of it if it claims the ticket; for a crown's own
+    /// line, whenever a crown is worn.
+    to_crown: bool,
+    road: Option<Road>,
+}
+
+impl Close {
+    fn quiet(ended: Ended, by: Closer) -> Close {
+        Close { ended, by, words: String::new(), to_worker: false, to_crown: false, road: None }
+    }
+
+    /// The person ended it; the crown is owed the news and nothing else.
+    fn told(ended: Ended) -> Close {
+        Close { to_crown: true, ..Close::quiet(ended, Closer::Person) }
+    }
+}
+
+fn close(out: &mut Hands, env: &Env, how: Close) {
+    let Some(h) = out.raised.take() else { return };
+    keep_key(out, &h, how.ended);
+    let owe_worker =
+        h.worker.filter(|_| how.to_worker).map(|session| Debt { session, ..Debt::default() });
+    let owe_crown =
+        how.to_crown && env.crown.is_some_and(|c| h.crown_line || crown_claims(&c.terms));
+    if owe_worker.is_some() || owe_crown {
+        out.hand_done.push(Done {
+            id: h.id,
+            reason: h.reason,
+            ended: how.ended,
+            by: how.by,
+            road: how.road,
+            words: how.words,
+            owe_crown,
+            owe_worker,
+        });
+    }
+}
+
+/// A closed hand is kept only while it owes somebody something.
+fn prune(out: &mut Hands) {
+    out.hand_done.retain(|d| d.owe_crown || d.owe_worker.is_some());
+}
+
+fn settle_debt(out: &mut Hands, done: &str) {
+    if let Some(d) = out.hand_done.iter_mut().find(|d| d.id == done) {
+        d.owe_worker = None;
+    }
+    prune(out);
+}
+
+fn debt<'a>(out: &'a mut Hands, done: &str) -> Result<&'a mut Debt, Refusal> {
+    out.hand_done
+        .iter_mut()
+        .find(|d| d.id == done)
+        .and_then(|d| d.owe_worker.as_mut())
+        .ok_or(Refusal::Unknown)
+}
+
+/// The open hand, if the token is its current one.
+fn current<'a>(hands: &'a Hands, token: &Token) -> Result<&'a Raised, Refusal> {
+    hands.raised.as_ref().filter(|h| h.id == token.id && h.rev == token.rev).ok_or(Refusal::Stale)
+}
+
+fn persons_hand<'a>(hands: &'a Hands, token: &Token) -> Result<&'a Raised, Refusal> {
+    let h = current(hands, token)?;
+    if h.to == HandTo::Crown {
+        return Err(Refusal::NotYours);
+    }
+    Ok(h)
+}
+
+/// The worn crown is `by` and passes the one predicate.
+fn acting_crown(by: Ulid, env: &Env) -> Result<(), Refusal> {
+    if env.crown.is_some_and(|c| c.ticket == by && crown_can_act(&c)) {
+        Ok(())
+    } else {
+        Err(Refusal::CrownCannotAct)
+    }
+}
+
+fn crowns_hand<'a>(
+    hands: &'a Hands,
+    token: &Token,
+    by: Ulid,
+    env: &Env,
+) -> Result<&'a Raised, Refusal> {
+    let h = current(hands, token)?;
+    if h.to != HandTo::Crown || h.crown != Some(by) {
+        return Err(Refusal::NotYours);
+    }
+    acting_crown(by, env)?;
+    Ok(h)
+}
+
+/// The pending answer an undo or a commit names.
+fn pending_attempt<'a>(
+    hands: &'a Hands,
+    token: &Token,
+    attempt: u32,
+) -> Result<&'a Pending, Refusal> {
+    let p = current(hands, token)?.pending.as_ref().ok_or(Refusal::NothingPending)?;
+    if p.attempt != attempt {
+        return Err(Refusal::Stale);
+    }
+    Ok(p)
+}
+
+/// The words an answer becomes against an ask; none if it does not fit. A
+/// plain hand takes words only.
+fn answer_words(ask: Option<&Ask>, answer: &Answer) -> Option<String> {
+    let Some(ask) = ask else {
+        return match answer {
+            Answer::Text(s) if !s.trim().is_empty() => Some(s.clone()),
+            _ => None,
+        };
+    };
+    match (ask.kind, answer) {
+        (AskKind::YesNo, Answer::Yes) => Some("yes".into()),
+        (AskKind::YesNo, Answer::No) => Some("no".into()),
+        (AskKind::Pick, Answer::Pick(i)) => ask.options.get(*i as usize).cloned(),
+        (AskKind::Text, Answer::Text(s)) if !s.trim().is_empty() => Some(s.clone()),
+        (AskKind::Tick, Answer::Done) => Some("done".into()),
+        _ => None,
+    }
+}
+
+/// The crown "crown decides" would hand it back to: the one that passed a
+/// worker's hand, while `route()` still names it.
+fn back_to(h: &Raised, env: &Env) -> Option<Ulid> {
+    let crown = h.passed_by?;
+    let ok = h.to == HandTo::Person
+        && !h.crown_line
+        && route(h.ask.as_ref(), env) == (HandTo::Crown, Some(crown));
+    ok.then_some(crown)
+}
+
+fn to_person(h: &mut Raised, now: u64, passed_by: Option<Ulid>) {
+    h.to = HandTo::Person;
+    h.crown = None;
+    h.passed_by = passed_by;
+    owner_changed(h, now);
+}
+
+fn to_crown(h: &mut Raised, now: u64, crown: Ulid, returned: bool) {
+    h.to = HandTo::Crown;
+    h.crown = Some(crown);
+    h.passed_by = None;
+    owner_changed(h, now);
+    h.returned = returned;
+}
+
+/// A new owner: a new token, its own clock, and nothing told yet.
+fn owner_changed(h: &mut Raised, now: u64) {
+    h.rev += 1;
+    h.since = now;
+    h.told = None;
+    h.unable_since = None;
+    h.returned = false;
+}
+
+/// The board's pass over the open hand.
+fn settle_hand(h: &mut Raised, env: &Env) {
+    // A pass is spent once its crown no longer claims the ticket.
+    if let Some(by) = h.passed_by {
+        if !env.crown.is_some_and(|c| c.ticket == by && crown_claims(&c.terms)) {
+            h.passed_by = None;
+            return;
+        }
+    }
+    if h.to != HandTo::Crown {
+        return;
+    }
+    let now = env.now;
+    if now < h.since || now - h.since >= CROWN_IDLE_MS {
+        to_person(h, now, None);
+        return;
+    }
+    let named = route(h.ask.as_ref(), env);
+    if named == (HandTo::Crown, h.crown) {
+        h.unable_since = None;
+        return;
+    }
+    match h.unable_since {
+        None => h.unable_since = Some(now),
+        Some(t) if now >= t && now - t < CROWN_UNABLE_MS => {}
+        _ => match named {
+            (HandTo::Crown, Some(crown)) => to_crown(h, now, crown, false),
+            _ => to_person(h, now, None),
+        },
+    }
+}
+
+fn unconfirmed(d: &Debt, now: u64) -> bool {
+    d.submitted_at.is_some_and(|t| now < t || now - t >= UNCONFIRMED_MS)
+}
+
+fn gone(d: &Debt, env: &Env) -> bool {
+    env.worker != Some(d.session)
+}
+
+/// Only the person's key moves a debt that reads unconfirmed or whose
+/// conversation is gone.
+fn needs_key(d: &Debt, env: &Env) -> bool {
+    unconfirmed(d, env.now) || gone(d, env)
+}
+
+fn open_items(hands: &Hands) -> bool {
+    hands.items.iter().any(|i| i.done_at.is_none())
+}
+
+/// An open hand, or a debt submitted or meant for a conversation that is
+/// gone: what a bulk or crown archive must not remove.
+fn unfinished_now(hands: &Hands, env: &Env) -> bool {
+    hands.raised.is_some()
+        || hands
+            .hand_done
+            .iter()
+            .filter_map(|d| d.owe_worker.as_ref())
+            .any(|w| w.submitted_at.is_some() || gone(w, env))
+}
+
+/// What the person's archive names now.
+fn shown_of(hands: &Hands) -> Shown {
+    Shown {
+        hand: hands.raised.as_ref().map(Raised::token),
+        items_rev: hands.items_rev,
+        debts: hands
+            .hand_done
+            .iter()
+            .filter(|d| d.owe_worker.as_ref().is_some_and(|w| w.submitted_at.is_some()))
+            .map(|d| d.id.clone())
+            .collect(),
+    }
+}
+
+/// The item an act names, if `by` may change it.
+fn item_for<'a>(out: &'a mut Hands, id: &str, by: ItemBy) -> Result<&'a mut Item, Refusal> {
+    let item = out.items.iter_mut().find(|i| i.id == id).ok_or(Refusal::Unknown)?;
+    if by == ItemBy::Agent && item.by == ItemBy::Person {
+        return Err(Refusal::NotYours);
+    }
+    Ok(item)
 }
 
 /// [`apply`] with [`Event::Settle`].
@@ -703,9 +1323,75 @@ pub struct View {
     pub shown: Shown,
 }
 
-/// Slice 0: shows nothing.
-pub fn view(_hands: &Hands, _env: &Env) -> View {
-    View::default()
+/// Read off the record and the facts alone; no surface recomputes any of it.
+pub fn view(hands: &Hands, env: &Env) -> View {
+    let hand = hands.raised.as_ref().map(|h| HandView {
+        token: h.token(),
+        words: h.reason.clone(),
+        from_crown: h.crown_line,
+        with: h.to,
+        since: h.since,
+        ask: h.ask.clone(),
+        pending: h.pending.clone(),
+        attempt: h.attempts,
+        back: h.pending.is_none() && back_to(h, env).is_some(),
+        legacy: h.legacy,
+        replaced: h.replaced.clone(),
+    });
+    let mut debts = Vec::new();
+    let mut due = Vec::new();
+    for d in &hands.hand_done {
+        let Some(w) = &d.owe_worker else { continue };
+        let state = match w.submitted_at {
+            None => DebtState::Saved,
+            Some(_) if unconfirmed(w, env.now) => DebtState::Unconfirmed,
+            Some(_) => DebtState::Sent,
+        };
+        let gone = gone(w, env);
+        if state == DebtState::Saved && !gone && env.on_board && !env.worker_parked {
+            due.push(d.id.clone());
+        }
+        debts.push(DebtView {
+            done: d.id.clone(),
+            words: d.words.clone(),
+            state,
+            gone,
+            repeat: w.repeat,
+            resend_to: env.worker,
+        });
+    }
+    let needs_person = env.on_board
+        && (hands.raised.as_ref().is_some_and(|h| h.to == HandTo::Person)
+            || debts.iter().any(|d| d.state == DebtState::Unconfirmed || d.gone));
+    View {
+        hand,
+        debts,
+        needs_person,
+        unfinished: unfinished_now(hands, env),
+        news: news(hands, env),
+        due,
+        shown: shown_of(hands),
+    }
+}
+
+/// What a sentence to the worn crown would name now: only to a crown that
+/// claims the ticket and has a conversation to tell.
+fn news(hands: &Hands, env: &Env) -> CrownNews {
+    let Some(c) = &env.crown else { return CrownNews::default() };
+    let mut news = CrownNews { session: c.session, ..CrownNews::default() };
+    if c.session.is_none() || !crown_claims(&c.terms) {
+        return news;
+    }
+    if let Some(h) = hands
+        .raised
+        .as_ref()
+        .filter(|h| h.to == HandTo::Crown && h.crown == Some(c.ticket) && h.told != c.session)
+    {
+        news.hand = Some(h.token());
+        news.returned = h.returned;
+    }
+    news.done = hands.hand_done.iter().filter(|d| d.owe_crown).map(|d| d.id.clone()).collect();
+    news
 }
 
 /// One broken invariant.
