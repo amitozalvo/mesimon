@@ -74,7 +74,8 @@ const fn priced(input: f64, read: f64, output: f64) -> Price {
 }
 
 /// Anthropic's list prices (platform.claude.com/docs/en/about-claude/pricing,
-/// read 2026-10-01; Fable 5.2, Mythos 5.2 and Haiku 5.5 read 2026-11-21),
+/// read 2026-10-01; Fable 5.2, Mythos 5.2, Haiku 5.5 and Sonnet 5.5's cache
+/// hits read 2026-11-21),
 /// longest id first so `claude-opus-5-5` is not read as `claude-opus-5`. A
 /// transcript's model id may carry a date suffix, which the prefix match
 /// ignores. Haiku 5.5's rates are its prompts up to 100,000 tokens: a longer
@@ -94,7 +95,7 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-opus-4-5", priced(5.0, 0.50, 25.0)),
     ("claude-opus-4-1", priced(15.0, 1.50, 75.0)),
     ("claude-opus-4", priced(15.0, 1.50, 75.0)),
-    ("claude-sonnet-5-5", priced(2.0, 0.20, 10.0)),
+    ("claude-sonnet-5-5", priced(2.0, 0.10, 10.0)),
     ("claude-sonnet-5", priced(2.0, 0.20, 10.0)),
     ("claude-sonnet-4", priced(3.0, 0.30, 15.0)),
     ("claude-haiku-5-5", priced(0.10, 0.01, 0.50)),
@@ -691,6 +692,13 @@ mod tests {
         );
         assert_eq!(price("claude-fable-5-2:fast").unwrap().output, 80.0, "the page's fast rate");
         assert_eq!(price("claude-mythos-5-2").unwrap().input, 8.0);
+        let sonnet = price("claude-sonnet-5-5").unwrap();
+        assert_eq!(
+            (sonnet.input, sonnet.write_5m, sonnet.write_1h, sonnet.read, sonnet.output),
+            (2.0, 2.5, 4.0, 0.10, 10.0),
+            "cache hits at 0.05x input, not Sonnet 5's"
+        );
+        assert_eq!(price("claude-sonnet-5").unwrap().read, 0.20);
         let haiku = price("claude-haiku-5-5").unwrap();
         assert_eq!(
             (haiku.input, haiku.write_5m, haiku.write_1h, haiku.read, haiku.output),

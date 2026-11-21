@@ -50128,8 +50128,8 @@ context. Past Fable 5.2 hours are repriced lower (by a fifth on input and output
 runs this build.
 
 Checked against the same page and unchanged: Opus 5.5, Fable 5.1, Fable 5, Opus 5, Opus 4.x,
-Sonnet 5, Sonnet 4.x, Haiku 4.5. **Found, not changed (the person's call):** `claude-sonnet-5-5`'s
-cache hits are $0.10 on the page (0.05× input) and $0.20 in the table; input, writes and output
-match.
+Sonnet 5, Sonnet 4.x, Haiku 4.5. `claude-sonnet-5-5`'s cache hits were $0.20 in the table and
+are $0.10 on the page (0.05× input); corrected on the person's go, input, writes and output
+already matched.
 
 Checks: `cargo test -p mesimon-core --lib cost`, `cargo ut`.
