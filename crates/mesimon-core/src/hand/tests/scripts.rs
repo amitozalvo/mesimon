@@ -1443,5 +1443,12 @@ pub fn all() -> Vec<Script> {
         ),
     ];
     scripts.extend(attack::cases());
+    scripts.extend(cold::cases());
     scripts
+}
+
+/// The cold read's checks of what leaves no trace in the world, on one
+/// machine.
+pub fn observations(machine: &dyn Machine) {
+    cold::observations(machine);
 }

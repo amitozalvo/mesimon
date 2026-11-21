@@ -141,7 +141,8 @@ pub(super) fn cases() -> Vec<Script> {
                 d(&[W::Submit, W::ToBoundary, W::Drop(0)]),
                 vec![see("the later debt still needs its own key", |w| {
                     debt(w).is_some_and(|d| {
-                        d.state == DebtState::Unconfirmed && Some(d.done) != w.screens[0].debt
+                        d.state == DebtState::Unconfirmed
+                            && Some(&d.done) != w.screens[0].debt.as_ref().map(|r| &r.done)
                     })
                 })],
             ]),

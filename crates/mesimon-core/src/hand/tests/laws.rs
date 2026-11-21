@@ -67,7 +67,8 @@ fn token_of(ev: &Event) -> Option<&Token> {
 
 fn names_done(ev: &Event, id: &str) -> bool {
     match ev {
-        Event::Received { done, .. } | Event::Arrived { done } | Event::Drop { done } => done == id,
+        Event::Received { done, .. } => done == id,
+        Event::Arrived { debt } | Event::Drop { debt } => debt.done == id,
         _ => false,
     }
 }
@@ -219,6 +220,38 @@ pub fn laws(c: &Call) -> Verdict {
             }
         }
     }
+    // 5: an act on a debt, and the save before a send, name the debt as it
+    // was drawn or selected: its revision and its conversation.
+    if let Event::Submitted { debt }
+    | Event::Resend { debt, .. }
+    | Event::Arrived { debt }
+    | Event::Drop { debt } = ev
+    {
+        let held = before.hand_done.iter().find(|d| d.id == debt.done).and_then(Done::debt_ref);
+        if changed && held.as_ref() != Some(debt) {
+            return law(5, format!("{ev:?} names a debt the record holds otherwise: {held:?}"));
+        }
+    }
+    // 8: crown decides is once per hand; and an ask leaves a crown by an
+    // answer or a pass, never by its lower.
+    if matches!(ev, Event::HandBack { .. }) && changed && was.is_some_and(|h| h.back_spent) {
+        return law(8, "a hand the person already handed back was handed back again");
+    }
+    if matches!(ev, Event::CrownLower { .. }) && changed && was.is_some_and(|h| h.ask.is_some()) {
+        return law(8, "a crown lowered an ask");
+    }
+    if let (Some(h), Some(n)) = (was, is) {
+        // 13: the fifteen minutes run from when a hand first came to any
+        // crown; a move from one crown to another does not restart them.
+        let crown_to_crown =
+            h.id == n.id && h.to == HandTo::Crown && n.to == HandTo::Crown && h.crown != n.crown;
+        if crown_to_crown && h.since != n.since {
+            return law(13, "a move from one crown to another restarted the fifteen minutes");
+        }
+    }
+    if is.is_some_and(|h| h.since == 0) {
+        return law(13, format!("{ev:?} left an open hand with no owner-since"));
+    }
     match ev {
         // 14: the undo window.
         Event::Commit { attempt, elapsed_ms, .. } if changed => {
@@ -230,15 +263,14 @@ pub fn laws(c: &Call) -> Verdict {
         }
         // 7: a resend addresses the conversation the screen showed, and only
         // while it is the ticket's worker.
-        Event::Resend { done, to } => {
-            let named = after
-                .hand_done
-                .iter()
-                .find(|d| &d.id == done)
-                .and_then(|d| d.owe_worker.as_ref())
-                .map(|w| w.session);
-            if env.worker != Some(*to) || named != Some(*to) {
+        Event::Resend { debt, to } => {
+            let now = after.hand_done.iter().find(|d| d.id == debt.done).and_then(Done::debt_ref);
+            if to.is_none() || env.worker != *to || now.as_ref().map(|r| r.to) != *to {
                 return law(7, "a resend addressed a conversation the person was not shown");
+            }
+            // 5: sending again, or to another, is a new revision of the debt.
+            if now.is_none_or(|r| r.rev <= debt.rev) {
+                return law(5, "a resend left the debt at the revision the screens drew");
             }
         }
         Event::Undo { attempt, .. } if changed => {
@@ -256,11 +288,11 @@ pub fn laws(c: &Call) -> Verdict {
             return law(14, "a load left an answer pending");
         }
         // 16: the board sends once.
-        Event::Submitted { done } => {
+        Event::Submitted { debt } => {
             let sent = before
                 .hand_done
                 .iter()
-                .find(|d| &d.id == done)
+                .find(|d| d.id == debt.done)
                 .and_then(|d| d.owe_worker.as_ref())
                 .is_some_and(|w| w.submitted_at.is_some());
             if sent {
@@ -268,12 +300,13 @@ pub fn laws(c: &Call) -> Verdict {
             }
         }
         // 2, 8: the one predicate, and no crown on a tick.
-        Event::Pass { by, .. }
-        | Event::CrownLower { by, .. }
-        | Event::CrownAnswer { by, .. }
-        | Event::CrownLine { by, .. } => {
-            if !env.crown.is_some_and(|c| c.ticket == *by && crown_can_act(&c)) {
-                return law(2, "a crown that cannot act had its call admitted");
+        Event::Pass { by, session, .. }
+        | Event::CrownLower { by, session, .. }
+        | Event::CrownAnswer { by, session, .. }
+        | Event::CrownLine { by, session, .. } => {
+            let live = env.crown.filter(|c| c.ticket == *by && c.session == Some(*session));
+            if !live.is_some_and(|c| crown_can_act(&c)) {
+                return law(2, "a call was admitted from a crown that cannot act, or not from its live conversation");
             }
             if matches!(ev, Event::CrownAnswer { .. }) && was.is_some_and(Raised::is_tick) {
                 return law(8, "a crown answered a tick");
@@ -284,17 +317,18 @@ pub fn laws(c: &Call) -> Verdict {
             if was.is_some_and(|h| h.pending.is_some()) {
                 return law(12, "an archive went through over a pending answer");
             }
-            let current = table::shown(before);
+            let current = table::shown(before, env);
             let nothing = current.hand.is_none()
                 && current.debts.is_empty()
+                && current.kept.is_empty()
                 && before.items.iter().all(|i| i.done_at.is_some());
             if !nothing && shown.as_ref() != Some(&current) {
                 return law(12, "an archive covered more than the person was shown");
             }
         }
         Event::Archive { .. } => {
-            if table::unfinished(before, env) || before.items.iter().any(|i| i.done_at.is_none()) {
-                return law(12, "a bulk or crown archive removed an unfinished ticket");
+            if table::holds_archive(before, env) {
+                return law(12, "a bulk or crown archive removed a ticket that holds one");
             }
         }
         Event::ItemAdd { id, .. } => {
@@ -380,6 +414,23 @@ pub fn judge_world<M: Machine + ?Sized>(m: &M, w: &World) -> Verdict {
         let accepted = m.apply(&w.hands, &Event::HandBack { token: h.token.clone() }, &env).is_ok();
         if accepted != h.back {
             return law(8, format!("crown decides is offered: {}, accepted: {accepted}", h.back));
+        }
+    }
+    // 12: one predicate. The view says the ticket holds an archive exactly
+    // when a bulk archive would be refused for it, open items included.
+    if env.on_board {
+        let refused = matches!(
+            m.apply(&w.hands, &Event::Archive { by: Archiver::Bulk, shown: None }, &env),
+            Err(Refusal::Unfinished | Refusal::OpenItems(_))
+        );
+        if refused != want.unfinished {
+            return law(
+                12,
+                format!(
+                    "the view holds an archive: {}, a bulk archive is refused: {refused}",
+                    want.unfinished
+                ),
+            );
         }
     }
     Ok(())

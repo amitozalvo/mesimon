@@ -1,442 +1,481 @@
-//! Scenarios read from Plan v3 independently of the expected-outcome table.
-use super::super::{twin::Twin, Production};
+//! The cold read of slice 1 (T-1427, `3229b0f8`): scenarios read from Plan
+//! v3 independently of the expected-outcome table, the four mutations of the
+//! reducer that first survived, and the nineteen sequences it put to the
+//! crown.
+//!
+//! The crown ruled on all nineteen (2026-11-22). Fifteen changed the
+//! contract: each is a script here that passes on the table as it now
+//! stands. Four stand: each is rewritten to pin what happens, under a name
+//! that says so. `c<n>` in a name is the ruling's number.
+//!
+//! [`cases`] are scripts, run by every machine with the rest. An outcome
+//! that leaves no trace in the world (a refusal, a receipt) is checked in
+//! [`observations`], once on the table in the fast run and once on the
+//! reducer behind its gate.
 use super::*;
 use Ak::{None as Plain, YesNo};
 use Wd::{A, B};
 
-fn check_script(case: Script) {
-    let machines: [&dyn Machine; 2] = [&Production, &Twin(None)];
-    let mut failures = Vec::new();
-    for machine in machines {
-        if let Err(failure) = run(machine, &case) {
-            failures.push(failure.report(machine, &(case.start)()));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-// A few observations (a refusal or a retry receipt) leave no trace in World.
-// Read the same command result from both machines before comparing it to the plan.
-fn both<T: std::fmt::Debug + PartialEq>(observe: impl Fn(&dyn Machine) -> T) -> T {
-    let actual = observe(&Production);
-    assert_eq!(actual, observe(&Twin(None)), "production and the table disagree");
-    actual
+pub(super) fn cases() -> Vec<Script> {
+    vec![
+        // 1. Changes: once per hand, not per pass.
+        script(
+            "c01_crown_decides_is_once_per_hand_not_once_per_pass",
+            join(vec![
+                passed(YesNo),
+                d(&[W::HandBack(0), W::CrownReads, W::Pass, W::Crash, W::Sees(1)]),
+                vec![see("the second pass offers no second hand-back", |w| {
+                    w.view().hand.is_some_and(|h| !h.back)
+                })],
+                d(&[W::HandBack(1)]),
+                vec![see(
+                    "the same ask still waits for the person, who answers it",
+                    up_with_person,
+                )],
+                d(&[W::Answer(1), W::ToBoundary, W::Commit]),
+                vec![see("answered", |w| done(w).is_some_and(|x| x.words == "yes"))],
+            ]),
+        ),
+        // 2. Changes: a crown cannot lower an ask.
+        script(
+            "c02_a_crown_cannot_lower_an_ask_only_answer_or_pass_it",
+            join(vec![
+                d(&[W::Raise(A, YesNo), W::CrownReads, W::Lower]),
+                vec![see("the ask still has its owner", up_with_crown)],
+                d(&[W::Raise(B, Plain), W::CrownReads, W::Lower]),
+                vec![see("a plain hand is lowered as before", |w| w.hand().is_none())],
+            ]),
+        ),
+        // 3. Changes: the fifteen minutes run from when the hand first came
+        // to any crown.
+        script(
+            "c03_changing_crowns_does_not_restart_the_fifteen_minutes",
+            join(vec![
+                d(&[W::Raise(A, Plain), W::CrownMoves, W::ToBoundary]),
+                vec![see("after its minute the second crown has it, dated as it was", |w| {
+                    w.hand().is_some_and(|h| {
+                        h.crown == Some(crown_ticket(1)) && h.since == super::super::world::START
+                    })
+                })],
+                d(&[W::BeforeBoundary]),
+                vec![see(
+                    "one millisecond short of fifteen minutes from the raise: a crown's",
+                    |w| w.now - super::super::world::START == CROWN_IDLE_MS - 1 && up_with_crown(w),
+                )],
+                d(&[W::ToBoundary]),
+                vec![see("at fifteen minutes from the raise: the person's", |w| {
+                    w.now - super::super::world::START == CROWN_IDLE_MS && up_with_person(w)
+                })],
+            ]),
+        ),
+        script(
+            "c03_a_hand_back_starts_the_fifteen_minutes_again",
+            join(vec![
+                passed(YesNo),
+                d(&[W::Raise(B, YesNo), W::BeforeBoundary, W::CrownReads, W::Pass, W::Sees(0)]),
+                d(&[W::HandBack(0)]),
+                vec![see("back with the crown, dated now: the person chose that", |w| {
+                    up_with_crown(w) && w.hand().is_some_and(|h| h.since == w.now)
+                })],
+            ]),
+        ),
+        // 6. Stands: the window is the last sixteen keyed closed hands.
+        script("c06_keyless_closed_hands_do_not_age_out_a_kept_key", {
+            let mut steps = d(&[W::Raise(A, Plain), W::CrownReads, W::Lower]);
+            for _ in 0..CLOSED_KEYS {
+                steps.extend(d(&[W::KeylessRaise(B), W::CrownReads, W::Lower]));
+            }
+            steps.extend(d(&[W::RetryFirst]));
+            steps.push(see(
+                "sixteen keyless hands later, the old call's retry makes no hand",
+                |w| w.hand().is_none() && w.hands.closed_keys.len() == 1,
+            ));
+            steps
+        }),
+        // 7. Changes: a submission stamped later than now is not unconfirmed.
+        script(
+            "c07_a_clock_set_back_after_a_submission_does_not_light_it",
+            join(vec![
+                crown_answered(),
+                d(&[W::Submit, W::ClockBack]),
+                vec![see("still inside its receipt window, re-stamped to now", |w| {
+                    debt(w).is_some_and(|x| x.state == DebtState::Sent)
+                        && !needs_person(w)
+                        && done(w)
+                            .and_then(|x| x.owe_worker.as_ref()?.submitted_at)
+                            .is_some_and(|t| t == w.now)
+                })],
+                d(&[W::BeforeBoundary]),
+                vec![see("29.999 s from the clock's correction: sent", |w| !needs_person(w))],
+                d(&[W::ToBoundary]),
+                vec![see("30 s from it: unconfirmed", needs_person)],
+            ]),
+        ),
+        // 8. Stands: "it arrived" is for a submitted debt only.
+        script(
+            "c08_it_arrived_is_for_a_submitted_answer_only",
+            join(vec![
+                crown_answered(),
+                d(&[W::WorkerGone, W::Sees(0), W::Arrived(0)]),
+                vec![see("refused: an answer never sent cannot have arrived; still lit", |w| {
+                    debt(w).is_some_and(|x| x.state == DebtState::Saved && x.gone)
+                        && needs_person(w)
+                })],
+                d(&[W::Drop(0)]),
+                vec![see("the person drops it", |w| debt(w).is_none() && !needs_person(w))],
+            ]),
+        ),
+        // 10. Changes: the confirmation is bound to each debt's recipient
+        // and revision as well as its id.
+        script(
+            "c10_an_archive_armed_for_one_recipient_does_not_drop_the_answer_to_another",
+            join(vec![
+                crown_answered(),
+                d(&[W::Submit, W::Enqueue, W::Archive(0)]),
+                vec![see("archive was armed for the submitted debt", |w| {
+                    w.screens[0].shown.as_ref().is_some_and(|s| s.debts.len() == 1)
+                })],
+                d(&[W::WorkerNew, W::Sees(1), W::Resend(1), W::Submit, W::Enqueue, W::Archive(0)]),
+                vec![see(
+                    "the fresh submission to the replacement still awaits confirmation",
+                    |w| !w.archived && debt(w).is_some_and(|x| x.state == DebtState::Sent),
+                )],
+                d(&[W::Archive(0)]),
+                vec![see("confirmed as it stands now: archived, that answer dropped", |w| {
+                    w.archived && debt(w).is_none()
+                })],
+            ]),
+        ),
+        // 11. Changes: Drop, Arrived and Resend name the debt's revision.
+        script(
+            "c11_a_drop_drawn_for_one_worker_does_not_clear_the_answer_resent_to_another",
+            join(vec![
+                crown_answered(),
+                d(&[W::Submit, W::Enqueue, W::ToBoundary, W::Sees(0)]),
+                d(&[W::WorkerNew, W::Sees(1), W::Resend(1), W::Submit, W::Enqueue]),
+                d(&[W::ToBoundary, W::Drop(0), W::Arrived(0), W::Resend(0)]),
+                vec![see("the replacement's unconfirmed answer is untouched and lit", |w| {
+                    debt(w).is_some_and(|x| x.state == DebtState::Unconfirmed && x.rev == 1)
+                        && needs_person(w)
+                })],
+                d(&[W::Sees(0), W::Drop(0)]),
+                vec![see("redrawn, the drop clears it", |w| debt(w).is_none())],
+            ]),
+        ),
+        // 12. Changes: what holds a bulk archive is named at the person's
+        // own; an unsent answer to a gone conversation is named as kept.
+        script(
+            "c12_the_persons_archive_names_an_unsent_answer_it_keeps",
+            join(vec![
+                crown_answered(),
+                d(&[W::WorkerGone]),
+                vec![see("the answer is unfinished and needs the person", |w| {
+                    w.view().unfinished && needs_person(w)
+                })],
+                d(&[W::Archive(0)]),
+                vec![see("first press: named as kept, nothing archived", |w| {
+                    !w.archived
+                        && needs_person(w)
+                        && w.screens[0]
+                            .shown
+                            .as_ref()
+                            .is_some_and(|s| s.kept.len() == 1 && s.debts.is_empty())
+                })],
+                d(&[W::Archive(0)]),
+                vec![see("confirmed: archived, the answer kept", |w| {
+                    w.archived && debt(w).is_some()
+                })],
+                d(&[W::Restore]),
+                vec![see("it returns with the ticket, lit", |w| {
+                    debt(w).is_some_and(|x| x.state == DebtState::Saved) && needs_person(w)
+                })],
+            ]),
+        ),
+        // 13. Changes: one predicate for "holds an archive".
+        script(
+            "c13_the_view_holds_an_archive_exactly_when_one_would_be_refused",
+            join(vec![
+                vec![see("a clean ticket holds none", |w| !w.view().unfinished)],
+                d(&[W::ItemPerson, W::CrownArchive, W::BulkArchive]),
+                vec![see("an open item alone holds it, in the view as in the refusal", |w| {
+                    !w.archived && w.view().unfinished
+                })],
+                d(&[W::PersonTicks]),
+                vec![see("ticked: the view lets go", |w| !w.view().unfinished)],
+                d(&[W::CrownArchive]),
+                vec![see("and so does the archive", |w| w.archived)],
+            ]),
+        ),
+        // 15. Stands: import is for hands on board tickets.
+        script(
+            "c15_a_ledger_hand_on_an_archived_ticket_is_not_imported",
+            join(vec![
+                d(&[W::BulkArchive, W::CrashWithLedger, W::Restore]),
+                vec![see("the restored ticket has no hand: an archive drops an open hand", |w| {
+                    !w.archived && w.hand().is_none()
+                })],
+            ]),
+        ),
+        // 16. Changes: a hand loaded from main's format takes its
+        // owner-since from main's own stamp.
+        script(
+            "c16_a_hand_loaded_from_mains_format_is_dated_by_mains_stamp",
+            join(vec![
+                d(&[W::Raise(A, Plain), W::BeforeBoundary, W::Downgrade]),
+                vec![see("dated when it went up: not the epoch, not the load", |w| {
+                    w.view().hand.is_some_and(|h| {
+                        h.since == super::super::world::START && h.since != w.now && h.legacy
+                    })
+                })],
+            ]),
+        ),
+        // 17. Changes: a crown call names the conversation that sent it.
+        script(
+            "c17_a_line_composed_by_a_conversation_since_replaced_is_refused",
+            join(vec![
+                d(&[W::QueueLine, W::CrownSessionNew, W::QueuedLineArrives]),
+                vec![see("no line went up", |w| w.hand().is_none())],
+                d(&[W::QueueLine, W::QueuedLineArrives]),
+                vec![see("the live conversation's line does", |w| {
+                    w.hand().is_some_and(|h| h.crown_line)
+                })],
+            ]),
+        ),
+        script(
+            "c17_a_call_on_a_hand_by_a_conversation_since_replaced_is_refused",
+            join(vec![
+                d(&[W::Raise(A, Plain), W::CrownReads, W::CrownSessionNew]),
+                d(&[W::Pass, W::Lower, W::CrownAnswer]),
+                vec![see("untouched, with the crown, owed to its new conversation", |w| {
+                    up_with_crown(w) && w.hand().is_some_and(|h| h.rev == 0) && wake_owed(w)
+                })],
+                d(&[W::CrownReads, W::Lower]),
+                vec![see("the live conversation lowers it", |w| w.hand().is_none())],
+            ]),
+        ),
+        // 18. Changes: by the type. Only the board road carries words.
+        script(
+            "c18_a_pane_take_up_tells_the_crown_no_words",
+            join(vec![
+                passed(Plain),
+                d(&[W::PaneWords, W::PaneEntered(0)]),
+                vec![see("taken up in the pane; nothing quoted, whatever was typed there", |w| {
+                    done(w).is_some_and(|x| {
+                        x.road == Some(Road::PaneEntered) && x.words.is_empty() && x.owe_crown
+                    })
+                })],
+            ]),
+        ),
+        // 19. Changes: a dispatch is sent only if the record still says the
+        // same; otherwise it is discarded.
+        script(
+            "c19_a_dispatch_saved_for_one_recipient_is_discarded_once_the_debt_moved",
+            join(vec![
+                crown_answered(),
+                d(&[W::Submit, W::WorkerNew, W::Sees(0), W::Resend(0), W::Enqueue]),
+                vec![see(
+                    "nothing went on the road: not to the old recipient, not to the new",
+                    |w| {
+                        debt(w).is_some_and(|x| x.state == DebtState::Saved)
+                            && w.deliveries.is_empty()
+                            && w.sent.is_empty()
+                    },
+                )],
+                d(&[W::Submit, W::Enqueue, W::WorkerReceipt]),
+                vec![see("its own submission, then its own send", |w| {
+                    debt(w).is_none() && w.sent.len() == 1
+                })],
+            ]),
+        ),
+        script(
+            "c19_a_submission_selected_before_the_debt_moved_is_stale",
+            join(vec![
+                crown_answered(),
+                d(&[W::PrepareSubmit, W::WorkerNew, W::Sees(0), W::Resend(0), W::SubmitPrepared]),
+                vec![see("not saved as submitted: the board selected another revision", |w| {
+                    debt(w).is_some_and(|x| x.state == DebtState::Saved && x.rev == 1)
+                        && !w.enabled(W::Enqueue)
+                })],
+            ]),
+        ),
+        // The mutations that first survived, each killed by one of these.
+        script(
+            "removing_the_crown_retires_its_news_but_keeps_the_workers_answer",
+            join(vec![
+                passed(YesNo),
+                answered(),
+                d(&[W::Uncrown, W::Crash, W::CrownMoves]),
+                vec![see("the next crown has no old notice; the worker is still owed yes", |w| {
+                    w.view().news.done.is_empty() && debt(w).is_some_and(|x| x.words == "yes")
+                })],
+            ]),
+        ),
+        script(
+            "retargeting_twice_keeps_the_repeat_warning",
+            join(vec![
+                crown_answered(),
+                d(&[W::Submit, W::Enqueue, W::WorkerNew, W::Sees(0), W::Resend(0)]),
+                d(&[W::WorkerNew, W::Sees(1), W::Resend(1), W::Submit, W::Enqueue]),
+                vec![see("the original and only repeat went to the two intended workers", |w| {
+                    w.sent.len() == 2
+                        && w.sent[0] == (w.sent[1].0.clone(), false)
+                        && w.sent[1].1
+                        && w.deliveries[0].session == worker_session(0)
+                        && w.deliveries[1].session == worker_session(2)
+                })],
+            ]),
+        ),
+        script(
+            "two_answers_are_both_due_reported_and_named_at_archive",
+            join(vec![
+                passed(YesNo),
+                answered(),
+                passed(YesNo),
+                d(&[W::AnswerNo(0), W::ToBoundary, W::Commit, W::Crash]),
+                vec![see("both answers are due to the worker and in the crown's sentence", |w| {
+                    let v = w.view();
+                    v.debts.len() == 2
+                        && v.debts[0].words == "yes"
+                        && v.debts[1].words == "no"
+                        && v.debts.iter().all(|x| {
+                            v.due.iter().any(|r| r.done == x.done) && v.news.done.contains(&x.done)
+                        })
+                })],
+                d(&[W::Submit, W::Submit, W::Archive(0)]),
+                vec![see("the archive prompt names both submitted answers", |w| {
+                    w.screens[0].shown.as_ref().is_some_and(|s| {
+                        s.debts.len() == 2
+                            && w.view()
+                                .debts
+                                .iter()
+                                .all(|x| s.debts.iter().any(|r| r.done == x.done))
+                    })
+                })],
+            ]),
+        ),
+    ]
 }
 
 fn play(machine: &dyn Machine, events: &[W]) -> World {
     let mut world = World::start();
     for &event in events {
         assert!(world.enabled(event), "{event:?} cannot happen here");
-        world = advance(machine, &world, event).unwrap();
+        world = match advance(machine, &world, event) {
+            Ok(after) => after,
+            Err((kind, detail)) => panic!("{} at {event:?}: {kind:?}: {detail}", machine.name()),
+        };
     }
     world
 }
 
 fn receipt(machine: &dyn Machine, w: &World, event: W) -> Receipt {
     let step = w.step(machine, event);
-    let effects = &step.calls[0].result.as_ref().unwrap().effects;
-    let [Effect::Receipt(r)] = effects.as_slice() else { panic!("expected one raise receipt") };
-    r.clone()
-}
-
-// Plan v3 §1: “The person can hand a passed hand back once.”
-#[test]
-#[ignore = "crown ruling: once per hand or once per pass"]
-fn dispute_a_second_pass_does_not_renew_handback() {
-    check_script(script(
-        "second pass on the same hand",
-        join(vec![
-            passed(YesNo),
-            d(&[W::HandBack(0), W::CrownReads, W::Pass, W::Crash, W::Sees(1)]),
-            vec![see("the second pass has spent the offer", |w| !w.view().hand.unwrap().back)],
-            d(&[W::HandBack(1)]),
-            vec![see("the same ask still waits for the person", up_with_person)],
-        ]),
-    ));
-}
-
-// Plan v3 §1 D3: “A hand with an ask ends only by its answer, a dismiss key, or a newer hand.”
-#[test]
-#[ignore = "crown ruling: does the crown's Lower count as the dismiss key?"]
-fn dispute_crown_lower_on_an_unanswered_ask() {
-    check_script(script(
-        "lower an unanswered ask",
-        join(vec![
-            d(&[W::Raise(A, YesNo), W::CrownReads, W::Lower]),
-            vec![see("an ask still has an owner", up_with_crown)],
-        ]),
-    ));
-}
-
-// Plan v3 §3.13: “After D and one Settle a hand is the person's.”
-#[test]
-#[ignore = "crown ruling: does switching crown tickets renew the fifteen minutes?"]
-fn dispute_changing_crowns_extends_the_idle_deadline() {
-    check_script(script(
-        "one hand continuously held by crowns",
-        join(vec![
-            d(&[W::Raise(A, Plain), W::CrownMoves, W::ToBoundary]),
-            vec![see("after one minute the second crown owns it", |w| {
-                w.hand().is_some_and(|h| h.crown == Some(crown_ticket(1)))
-            })],
-            d(&[W::BeforeBoundary]),
-            vec![see("the original deadline has passed and the person owns it", |w| {
-                w.now - super::super::world::START >= CROWN_IDLE_MS && up_with_person(w)
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §2: “Key, id and outcome of the last 16 closed hands”.
-#[test]
-#[ignore = "crown ruling: do protocol-1 closures age out an old keyed call?"]
-fn dispute_keyless_closures_age_out_an_old_key() {
-    let mut steps = d(&[W::Raise(A, Plain), W::CrownReads, W::Lower]);
-    for _ in 0..CLOSED_KEYS {
-        steps.extend(d(&[W::KeylessRaise(B), W::CrownReads, W::Lower]));
-    }
-    steps.extend(d(&[W::RetryFirst]));
-    steps.push(see("the retry is older than sixteen closures and raises a fresh A", |w| {
-        up_with_crown(w) && words(w) == "a"
-    }));
-    check_script(script("keyed retry behind sixteen keyless closures", steps));
-}
-
-// Plan v3 §2: “unconfirmed” is “a `submitted_at` older than 30 s”.
-#[test]
-#[ignore = "crown ruling: what does a future submission timestamp mean?"]
-fn dispute_rolling_back_the_clock_immediately_offers_resend() {
-    check_script(script(
-        "wall clock corrected just after submission",
-        join(vec![
-            crown_answered(),
-            d(&[W::Submit, W::ClockBack]),
-            vec![see("the fresh submission is still inside its receipt window", |w| {
-                debt(w).is_some_and(|d| d.state == DebtState::Sent) && !needs_person(w)
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §2: “Resend, Arrived, Drop(done id)” — “unconfirmed, or the named session is gone”.
-#[test]
-#[ignore = "crown ruling: which personal choices remain for an unsent answer to a gone session?"]
-fn dispute_arrived_for_a_saved_answer_whose_worker_is_gone() {
-    check_script(script(
-        "it arrived after the original worker left",
-        join(vec![
-            crown_answered(),
-            d(&[W::WorkerGone, W::Sees(0), W::Arrived(0)]),
-            vec![see("the person's explicit acknowledgment clears the gone need", |w| {
-                debt(w).is_none() && !needs_person(w)
-            })],
-        ]),
-    ));
-}
-
-// Archive ruling 2, Plan v3 §3.12: “its confirmation is bound to what was shown
-// (debts as well as items).”
-#[test]
-#[ignore = "crown ruling: does a changed recipient need a fresh archive confirmation?"]
-fn dispute_archive_confirmation_after_resend_to_another_worker() {
-    check_script(script(
-        "archive armed for the original recipient",
-        join(vec![
-            crown_answered(),
-            d(&[W::Submit, W::Enqueue, W::Archive(0)]),
-            vec![see("archive was armed for the submitted debt", |w| {
-                w.screens[0].shown.as_ref().is_some_and(|s| s.debts.len() == 1)
-            })],
-            d(&[W::WorkerNew, W::Sees(1), W::Resend(1), W::Submit, W::Enqueue, W::Archive(0)]),
-            vec![see("fresh submission to the replacement still awaits confirmation", |w| {
-                !w.archived && debt(w).is_some_and(|d| d.state == DebtState::Sent)
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §1 D12: “The person's own archive of a ticket with unfinished business
-// is allowed after it names what is dropped”.
-#[test]
-#[ignore = "crown ruling: does hiding an unresolved need that survives restore need confirmation?"]
-fn dispute_archive_hides_a_gone_workers_need_on_the_first_press() {
-    check_script(script(
-        "archive over a lit, unsent answer",
-        join(vec![
-            crown_answered(),
-            d(&[W::WorkerGone]),
-            vec![see("the answer is unfinished and needs the person", |w| {
-                w.view().unfinished && needs_person(w)
-            })],
-            d(&[W::Archive(0)]),
-            vec![see("the lost-recipient need stays visible until confirmation", |w| {
-                !w.archived && needs_person(w) && w.screens[0].shown.is_some()
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §1 step 3: “Short items hold archive”; §6: “no surface recomputes.”
-#[test]
-#[ignore = "crown ruling: must the shared view expose the item-only archive hold?"]
-fn dispute_an_open_item_holds_archive_in_the_view() {
-    check_script(script(
-        "read the archive hold of an item-only ticket",
-        join(vec![
-            d(&[W::ItemPerson, W::CrownArchive]),
-            vec![see("the shared archive hold agrees with the actual refusal", |w| {
-                !w.archived && w.view().unfinished
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §3.17: “Before the first command, every hand that exists only in main's
-// ledger is on its ticket as the person's”.
-#[test]
-#[ignore = "crown ruling: does a ledger entry on an archived ticket survive until restore?"]
-fn dispute_import_keeps_the_archived_tickets_ledger_hand_for_restore() {
-    check_script(script(
-        "upgrade before restoring a ticket",
-        join(vec![
-            d(&[W::BulkArchive, W::CrashWithLedger, W::Restore]),
-            vec![see("the restored ticket shows the pre-upgrade hand", |w| {
-                up_with_person(w) && words(w) == "from main"
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §2 defines since as “when this owner got it”; §6 includes age in the shared view.
-#[test]
-#[ignore = "crown ruling: which age should a hand in main's ticket format display?"]
-fn dispute_loading_a_main_format_hand_does_not_date_it_to_the_epoch() {
-    check_script(from(
-        "main's just-saved person-owned hand",
-        World::no_crown,
-        join(vec![
-            d(&[W::Raise(A, Plain), W::Downgrade]),
-            vec![see("the hand was raised in this instant and still has age zero", |w| {
-                w.view().hand.is_some_and(|h| h.since == w.now)
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §1 step 3: “the refusal names the open item”.
-#[test]
-#[ignore = "crown ruling: should apply carry the blocker or must the caller look it up?"]
-fn dispute_archive_refusal_names_which_item_is_open() {
-    let observed = both(|machine| {
-        let env = World::start().env();
-        let blocked_by = |id: &str, text: &str| {
-            let add = Event::ItemAdd { id: id.into(), text: text.into(), by: ItemBy::Person };
-            let added = machine.apply(&Hands::default(), &add, &env).unwrap();
-            let archive = Event::Archive { by: Archiver::Crown, shown: None };
-            machine.apply(&added.hands, &archive, &env).unwrap_err()
-        };
-        (blocked_by("i1", "Check the tour"), blocked_by("i2", "Review the receipt"))
-    });
-    assert_ne!(observed.0, observed.1, "two different blockers produced the same refusal");
-}
-
-// Plan v3 §2 Raise: “nothing changes, same receipt”; the retained record includes key,
-// id and outcome. An ended receipt can report the outcome while still identifying the hand.
-#[test]
-#[ignore = "crown ruling: should a closed-key receipt identify the original hand?"]
-fn dispute_retries_of_two_closed_hands_identify_which_hand_ended() {
-    let observed = both(|machine| {
-        let w = play(
-            machine,
-            &[
-                W::Raise(A, Plain),
-                W::CrownReads,
-                W::Lower,
-                W::Raise(B, Plain),
-                W::CrownReads,
-                W::Lower,
-            ],
-        );
-        (receipt(machine, &w, W::RetryFirst), receipt(machine, &w, W::RetryRaise))
-    });
-    assert_ne!(observed.0, observed.1);
-}
-
-// Plan v3 §2: “Submitted(done id) | board, before sending”; §4: “submitted_at” is
-// saved before the send. A resend to another worker makes the debt unsent again.
-#[test]
-#[ignore = "store/transport ruling: can an old enqueue dispatch a retargeted unsent debt?"]
-fn dispute_old_enqueue_sends_to_the_replacement_before_submission() {
-    check_script(script(
-        "retarget between submission and enqueue",
-        join(vec![
-            crown_answered(),
-            d(&[W::Submit, W::WorkerNew, W::Sees(0), W::Resend(0), W::Enqueue]),
-            vec![see("the replacement receives nothing before its own submission is saved", |w| {
-                debt(w).is_some_and(|d| d.state == DebtState::Saved)
-                    && !w.deliveries.iter().any(|d| d.session == worker_session(1))
-            })],
-        ]),
-    ));
-}
-
-// Plan v3 §3.4: “An act changes only the record its token names.” Archive ruling 2
-// binds the displayed debts; this asks whether a worker-debt control has the same scope.
-#[test]
-#[ignore = "crown ruling: does the same hand id authorize Drop after its recipient changes?"]
-fn dispute_old_drop_after_the_answer_is_resent_to_a_new_worker() {
-    check_script(script(
-        "two screens resolve the same hand for different workers",
-        join(vec![
-            crown_answered(),
-            d(&[W::Submit, W::Enqueue, W::ToBoundary, W::Sees(0)]),
-            d(&[W::WorkerNew, W::Sees(1), W::Resend(1), W::Submit, W::Enqueue]),
-            d(&[W::ToBoundary, W::Drop(0)]),
-            vec![see("the replacement worker's unconfirmed answer is still visible", |w| {
-                debt(w).is_some_and(|d| d.state == DebtState::Unconfirmed) && needs_person(w)
-            })],
-        ]),
-    ));
-}
-
-#[test]
-fn removing_the_crown_retires_its_news_but_keeps_the_workers_answer() {
-    check_script(script(
-        "uncrown with a worker and a crown both owed the answer",
-        join(vec![
-            passed(YesNo),
-            answered(),
-            d(&[W::Uncrown, W::Crash, W::CrownMoves]),
-            vec![see("the next crown has no old notice; the worker is still owed yes", |w| {
-                w.view().news.done.is_empty() && debt(w).is_some_and(|d| d.words == "yes")
-            })],
-        ]),
-    ));
-}
-
-// The Resend ruling on §2: “Resend goes only to the recipient the screen showed,
-// else it is refused as stale.”
-#[test]
-#[ignore = "crown ruling: stale recipient or no worker when the displayed worker disappears?"]
-fn dispute_resend_after_the_displayed_worker_disappears_is_stale() {
-    let observed = both(|machine| {
-        let w = play(
-            machine,
-            &[
-                W::Raise(A, Plain),
-                W::CrownReads,
-                W::CrownAnswer,
-                W::WorkerNew,
-                W::Sees(0),
-                W::WorkerGone,
-            ],
-        );
-        let sent = w.step(machine, W::Resend(0));
-        assert_eq!(sent.world.hands, w.hands);
-        sent.calls.into_iter().next().unwrap().result
-    });
-    assert_eq!(observed, Err(Refusal::Stale));
-}
-
-// Plan v3 §2: “The same function admits the crown's hand calls.” Its session must be live.
-// Replay the actual CrownLine from before replacement, while the crown ticket is unchanged.
-#[test]
-#[ignore = "crown ruling: is the current author session checked by apply or only by its caller?"]
-fn dispute_a_replaced_crown_session_cannot_put_up_a_line() {
-    let observed = both(|machine| {
-        let before = World::start();
-        let call = before.step(machine, W::CrownLine(YesNo)).calls.remove(0);
-        let after = advance(machine, &before, W::CrownSessionNew).unwrap();
-        machine.apply(&after.hands, &call.event, &after.env())
-    });
-    assert!(observed.is_err(), "the retired conversation put up a line");
-}
-
-// Plan v3 §1 D5: “On a pane road the crown is told "took it up in the pane", no quoted words”.
-// The typed event can carry words on any road even though the normal pane shortcut sends None.
-#[test]
-#[ignore = "crown ruling: must the reducer enforce which road can carry words?"]
-fn dispute_pane_take_up_cannot_supply_quoted_board_words() {
-    let observed = both(|machine| {
-        let w = play(machine, &[W::Raise(A, Plain), W::CrownReads, W::Pass, W::Sees(0)]);
-        let mut call = w.step(machine, W::SendWords(0)).calls.remove(0);
-        let Event::TakeUp { road, .. } = &mut call.event else { unreachable!() };
-        *road = Road::PaneEntered;
-        machine.apply(&w.hands, &call.event, &w.env())
-    });
-    if let Ok(applied) = observed {
-        assert!(applied.hands.hand_done.iter().all(|d| d.words.is_empty()));
+    match step.calls[0].result.as_ref().map(|a| a.effects.as_slice()) {
+        Ok([Effect::Receipt(r)]) => r.clone(),
+        other => panic!("{}: expected one raise receipt, got {other:?}", machine.name()),
     }
 }
 
-// Plan v3 §2 Raise: “nothing changes, same receipt.” Ignore the separate fresh/retry
-// indicator here and compare only the owner and token that the caller receives.
-#[test]
-#[ignore = "crown ruling: should a retry replay its assignment or report its current one?"]
-fn dispute_retry_after_a_pass_returns_a_different_assignment() {
-    let observed = both(|machine| {
+/// What leaves no trace in the world: a receipt, a refusal. One machine at a
+/// time; the table in the fast run, the reducer behind its gate.
+pub fn observations(machine: &dyn Machine) {
+    let m = machine.name();
+    // 4. Stands: a retry's receipt is the same hand, read as it stands now.
+    {
         let fresh = receipt(machine, &World::start(), W::Raise(A, Plain));
         let w = play(machine, &[W::Raise(A, Plain), W::CrownReads, W::Pass]);
         let retry = receipt(machine, &w, W::RetryRaise);
-        ((fresh.token, fresh.with), (retry.token, retry.with))
-    });
-    assert_eq!(observed.0, observed.1);
-}
-
-#[test]
-fn a_line_queued_before_the_crown_moved_is_refused() {
-    let observed = both(|machine| {
+        assert_eq!(retry.id, fresh.id, "{m}: a retry names the same hand");
+        assert_eq!(
+            (retry.token.as_ref().map(|t| t.rev), retry.with, retry.fresh),
+            (Some(1), HandTo::Person, false),
+            "{m}: its owner and revision are read as they are now, after the pass"
+        );
+        assert_eq!((fresh.token.map(|t| t.rev), fresh.with), (Some(0), HandTo::Crown), "{m}");
+    }
+    // 5. Changes: a retry of a closed, kept key returns that hand's id with
+    // its outcome.
+    {
+        let lower = [W::CrownReads, W::Lower];
+        let mut events = vec![W::Raise(A, Plain)];
+        events.extend(lower);
+        events.push(W::Raise(B, Plain));
+        events.extend(lower);
+        let first_id = receipt(machine, &World::start(), W::Raise(A, Plain)).id;
+        let w = play(machine, &events);
+        let (first, second) =
+            (receipt(machine, &w, W::RetryFirst), receipt(machine, &w, W::RetryRaise));
+        assert_eq!(first.id, first_id, "{m}: the closed retry names its own hand");
+        assert_ne!(first.id, second.id, "{m}: two closed hands, two ids");
+        assert_eq!(
+            (first.token, first.ended, second.ended),
+            (None, Some(Ended::Lowered), Some(Ended::Lowered)),
+            "{m}: each with how it ended"
+        );
+    }
+    // 9. Changes: stale whenever the recipient shown is not the ticket's
+    // worker now, none included. `NoWorker` only when the screen showed none.
+    {
+        let answered = [W::Raise(A, Plain), W::CrownReads, W::CrownAnswer];
+        let resend = |events: &[W]| {
+            let w = play(machine, &[&answered[..], events].concat());
+            let sent = w.step(machine, W::Resend(0));
+            assert_eq!(sent.world.hands, w.hands, "{m}: a refused resend changes nothing");
+            sent.calls.into_iter().next().map(|c| c.result.map(|_| ()))
+        };
+        assert_eq!(
+            resend(&[W::WorkerNew, W::Sees(0), W::WorkerGone]),
+            Some(Err(Refusal::Stale)),
+            "{m}: the worker the screen showed is gone"
+        );
+        assert_eq!(
+            resend(&[W::WorkerGone, W::Sees(0)]),
+            Some(Err(Refusal::NoWorker)),
+            "{m}: the screen itself showed none"
+        );
+        assert_eq!(
+            resend(&[W::WorkerGone, W::Sees(0), W::WorkerNew]),
+            Some(Err(Refusal::Stale)),
+            "{m}: the screen showed none and a worker has come since"
+        );
+    }
+    // 14. Changes: the refusal carries the open items' ids.
+    {
+        let env = World::start().env();
+        let blocked_by = |ids: &[&str]| {
+            let mut hands = Hands::default();
+            for id in ids {
+                let add =
+                    Event::ItemAdd { id: (*id).into(), text: "an item".into(), by: ItemBy::Person };
+                hands = machine.apply(&hands, &add, &env).expect("an add on a board ticket").hands;
+            }
+            let archive = Event::Archive { by: Archiver::Crown, shown: None };
+            machine.apply(&hands, &archive, &env).map(|_| ())
+        };
+        assert_eq!(blocked_by(&["i1"]), Err(Refusal::OpenItems(vec!["i1".into()])), "{m}");
+        assert_eq!(
+            blocked_by(&["i2", "i3"]),
+            Err(Refusal::OpenItems(vec!["i2".into(), "i3".into()])),
+            "{m}"
+        );
+    }
+    // 17. Changes: a line from a retired conversation is refused; so is one
+    // queued before the crown moved to another ticket.
+    {
         let before = World::start();
         let queued = before.step(machine, W::CrownLine(YesNo)).calls.remove(0);
-        let after = advance(machine, &before, W::CrownMoves).unwrap();
-        machine.apply(&after.hands, &queued.event, &after.env())
-    });
-    assert_eq!(observed, Err(Refusal::CrownCannotAct));
-}
-
-#[test]
-fn retargeting_twice_keeps_the_repeat_warning() {
-    check_script(script(
-        "the second replacement receives a repeat of the original answer",
-        join(vec![
-            crown_answered(),
-            d(&[W::Submit, W::Enqueue, W::WorkerNew, W::Sees(0), W::Resend(0)]),
-            d(&[W::WorkerNew, W::Sees(1), W::Resend(1), W::Submit, W::Enqueue]),
-            vec![see("the original and only repeat went to the two intended workers", |w| {
-                w.sent.len() == 2
-                    && w.sent[0] == (w.sent[1].0.clone(), false)
-                    && w.sent[1].1
-                    && w.deliveries[0].session == worker_session(0)
-                    && w.deliveries[1].session == worker_session(2)
-            })],
-        ]),
-    ));
-}
-
-#[test]
-fn two_answers_are_both_due_reported_and_named_at_archive() {
-    check_script(script(
-        "two answered hands awaiting both conversations",
-        join(vec![
-            passed(YesNo),
-            answered(),
-            passed(YesNo),
-            d(&[W::AnswerNo(0), W::ToBoundary, W::Commit, W::Crash]),
-            vec![see("both answer IDs are due to the worker and in the crown's sentence", |w| {
-                let v = w.view();
-                v.debts.len() == 2
-                    && v.debts[0].words == "yes"
-                    && v.debts[1].words == "no"
-                    && v.debts
-                        .iter()
-                        .all(|d| v.due.contains(&d.done) && v.news.done.contains(&d.done))
-            })],
-            d(&[W::Submit, W::Submit, W::Archive(0)]),
-            vec![see("the archive prompt names both submitted answers", |w| {
-                w.screens[0].shown.as_ref().is_some_and(|s| {
-                    s.debts.len() == 2 && w.view().debts.iter().all(|d| s.debts.contains(&d.done))
-                })
-            })],
-        ]),
-    ));
+        for change in [W::CrownSessionNew, W::CrownMoves] {
+            let after = play(machine, &[change]);
+            assert_eq!(
+                machine.apply(&after.hands, &queued.event, &after.env()).map(|_| ()),
+                Err(Refusal::CrownCannotAct),
+                "{m}: a line queued before {change:?}"
+            );
+        }
+    }
+    // 18. Changes: by the type. A pane road has no words to carry.
+    assert_eq!(Taken::PaneEntered.words(), None);
+    assert_eq!(Taken::PaneLeft.words(), None);
+    assert_eq!(Taken::PageLeft.words(), None);
+    assert_eq!(Taken::BoardWords("typed".into()).words(), Some("typed"));
 }

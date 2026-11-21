@@ -64,6 +64,8 @@ pub fn full() -> Vec<W> {
         W::EmptyKeyRaise(Wd::A),
         W::CrownLine(Ak::None),
         W::RetryLine,
+        W::QueueLine,
+        W::QueuedLineArrives,
         W::CrownAnswerBad,
         W::Sees(1),
         W::Answer(1),

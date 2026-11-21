@@ -36,6 +36,7 @@ pub enum On {
     HandBack,
     SettleHand,
     SettleNews,
+    SettleDebts,
     ToldHand,
     ToldDone,
     Submitted,
@@ -114,8 +115,14 @@ pub enum C {
     /// gone.
     NeedsNoKey,
     NoWorker,
-    /// The resend names a recipient that is not the ticket's worker now.
+    /// The resend names a recipient that is not the ticket's worker now,
+    /// none included on either side.
     RecipientNotShown,
+    /// The act names a debt the record holds under another revision or for
+    /// another conversation.
+    DebtStale,
+    /// A submission is stamped later than now: the clock was set back.
+    SubmissionAhead,
     /// An open hand, or a debt that was submitted or has lost its
     /// conversation.
     Unfinished,
@@ -224,6 +231,9 @@ pub enum D {
     DebtAgain,
     /// Every submitted, unresolved debt is dropped.
     DropSubmittedDebts,
+    /// A submission stamped later than now is stamped now: its 30 seconds
+    /// run from here.
+    RestampAhead,
     ItemPush,
     ItemSet(bool),
     ItemDrop,
@@ -284,6 +294,12 @@ pub static ROWS: &[Row] = &[
     row("lower.persons_hand", On::CrownLower, &[C::Not(&C::WithCrown)], Refuse(R::NotYours)),
     row("lower.another_crowns", On::CrownLower, &[C::NotThisCrown], Refuse(R::NotYours)),
     row("lower.crown_cannot_act", On::CrownLower, &[C::ByCannotAct], Refuse(R::CrownCannotAct)),
+    row(
+        "lower.an_ask_is_answered_or_passed",
+        On::CrownLower,
+        &[C::Not(&C::Plain)],
+        Refuse(R::HasAsk),
+    ),
     row("lower.ends", On::CrownLower, &[C::Always], Do(&[D::End(Ended::Lowered)])),
     // ---- the crown answers ----
     row("crown_answer.stale", On::CrownAnswer, &[C::TokenStale], Refuse(R::Stale)),
@@ -409,6 +425,18 @@ pub static ROWS: &[Row] = &[
     row("settle.unable_crown_loses_it", On::SettleHand, &[C::Always], Do(&[D::ToRoute])),
     row("settle.news_waits_for_the_crown", On::SettleNews, &[C::CrownWorn], SAME),
     row("settle.no_crown_no_news", On::SettleNews, &[C::Always], Do(&[D::DropCrownNews])),
+    row(
+        "settle.submissions_are_not_ahead_of_the_clock",
+        On::SettleDebts,
+        &[C::Not(&C::SubmissionAhead)],
+        SAME,
+    ),
+    row(
+        "settle.restamps_a_submission_the_clock_fell_behind",
+        On::SettleDebts,
+        &[C::Always],
+        Do(&[D::RestampAhead]),
+    ),
     // ---- a crown sentence was received ----
     row("told.names_no_hand", On::ToldHand, &[C::NamesNoHand], SAME),
     row("told.stale_token_marks_nothing", On::ToldHand, &[C::TokenStale], SAME),
@@ -423,6 +451,7 @@ pub static ROWS: &[Row] = &[
     row("told.acknowledges_named_news", On::ToldDone, &[C::Always], Do(&[D::AckDone])),
     // ---- what is owed to a worker ----
     row("submitted.unknown", On::Submitted, &[C::DoneUnknown], Refuse(R::Unknown)),
+    row("submitted.not_the_debt_as_selected", On::Submitted, &[C::DebtStale], Refuse(R::Stale)),
     row("submitted.archived_waits_for_restore", On::Submitted, &[C::OffBoard], Refuse(R::OffBoard)),
     row(
         "submitted.parked_waits_for_wake",
@@ -448,20 +477,23 @@ pub static ROWS: &[Row] = &[
     ),
     row("received.clears", On::Received, &[C::Always], Do(&[D::DebtClear])),
     row("resend.unknown", On::Resend, &[C::DoneUnknown], Refuse(R::Unknown)),
+    row("resend.not_the_debt_as_drawn", On::Resend, &[C::DebtStale], Refuse(R::Stale)),
     row("resend.needs_no_key", On::Resend, &[C::NeedsNoKey], Refuse(R::NotUnconfirmed)),
-    row("resend.nobody_to_send_to", On::Resend, &[C::Gone, C::NoWorker], Refuse(R::NoWorker)),
     row(
         "resend.recipient_is_not_the_one_shown",
         On::Resend,
         &[C::RecipientNotShown],
         Refuse(R::Stale),
     ),
+    row("resend.nobody_to_send_to", On::Resend, &[C::NoWorker], Refuse(R::NoWorker)),
     row("resend.unsent_again", On::Resend, &[C::Always], Do(&[D::DebtAgain])),
     row("arrived.unknown", On::Arrived, &[C::DoneUnknown], Refuse(R::Unknown)),
+    row("arrived.not_the_debt_as_drawn", On::Arrived, &[C::DebtStale], Refuse(R::Stale)),
     row("arrived.never_sent", On::Arrived, &[C::Not(&C::DebtSubmitted)], Refuse(R::NotSubmitted)),
     row("arrived.needs_no_key", On::Arrived, &[C::NeedsNoKey], Refuse(R::NotUnconfirmed)),
     row("arrived.clears", On::Arrived, &[C::Always], Do(&[D::DebtClear])),
     row("drop.unknown", On::Drop, &[C::DoneUnknown], Refuse(R::Unknown)),
+    row("drop.not_the_debt_as_drawn", On::Drop, &[C::DebtStale], Refuse(R::Stale)),
     row("drop.needs_no_key", On::Drop, &[C::NeedsNoKey], Refuse(R::NotUnconfirmed)),
     row("drop.clears", On::Drop, &[C::Always], Do(&[D::DebtClear])),
     // ---- archive ----
@@ -556,7 +588,7 @@ fn groups(ev: &Event) -> &'static [On] {
         Event::TakeUp { .. } => &[On::TakeUp],
         Event::Dismiss { .. } => &[On::Dismiss],
         Event::HandBack { .. } => &[On::HandBack],
-        Event::Settle => &[On::SettleHand, On::SettleNews],
+        Event::Settle => &[On::SettleHand, On::SettleNews, On::SettleDebts],
         Event::Told { .. } => &[On::ToldHand, On::ToldDone],
         Event::Submitted { .. } => &[On::Submitted],
         Event::Received { .. } => &[On::Received],
@@ -599,19 +631,27 @@ pub fn offered(h: &Raised, env: &Env) -> bool {
     h.to == HandTo::Person && !h.crown_line && h.pending.is_none() && back_target(h, env)
 }
 
+/// Once per hand: a hand the person already handed back offers no second.
 fn back_target(h: &Raised, env: &Env) -> bool {
-    h.passed_by.is_some() && route(h.ask.as_ref(), env) == (HandTo::Crown, h.passed_by)
+    !h.back_spent
+        && h.passed_by.is_some()
+        && route(h.ask.as_ref(), env) == (HandTo::Crown, h.passed_by)
 }
 
+/// Submitted `UNCONFIRMED_MS` ago or more, by a clock that has not been set
+/// back behind the submission. One stamped later than now is not
+/// unconfirmed; the settle that sees it re-stamps it.
 fn unconfirmed(d: &Debt, env: &Env) -> bool {
-    d.submitted_at.is_some_and(|t| env.now < t || env.now - t >= UNCONFIRMED_MS)
+    d.submitted_at.is_some_and(|t| env.now >= t && env.now - t >= UNCONFIRMED_MS)
 }
 
 fn gone(d: &Debt, env: &Env) -> bool {
     env.worker != Some(d.session)
 }
 
-/// What a bulk or crown archive must not remove.
+/// Unfinished business: an open hand, or a debt that was submitted or has
+/// lost its conversation. The first thing a bulk or crown archive is
+/// refused for.
 pub fn unfinished(h: &Hands, env: &Env) -> bool {
     h.raised.is_some()
         || h.hand_done
@@ -620,18 +660,39 @@ pub fn unfinished(h: &Hands, env: &Env) -> bool {
             .any(|w| w.submitted_at.is_some() || gone(w, env))
 }
 
-/// What the person's archive names, and so what its confirmation covers.
-pub fn shown(h: &Hands) -> Shown {
+pub fn open_items(h: &Hands) -> Vec<String> {
+    h.items.iter().filter(|i| i.done_at.is_none()).map(|i| i.id.clone()).collect()
+}
+
+/// The ticket holds an archive: exactly when a bulk or crown archive is
+/// refused. The one predicate the view shows.
+pub fn holds_archive(h: &Hands, env: &Env) -> bool {
+    unfinished(h, env) || !open_items(h).is_empty()
+}
+
+/// What the person's archive names, and so what its confirmation covers:
+/// the hand, the items' revision, each debt it would drop and each unsent
+/// answer it would keep for a conversation that is gone.
+pub fn shown(h: &Hands, env: &Env) -> Shown {
+    let debts = |pick: fn(&Debt, &Env) -> bool| -> Vec<DebtRef> {
+        h.hand_done
+            .iter()
+            .filter(|d| d.owe_worker.as_ref().is_some_and(|w| pick(w, env)))
+            .filter_map(Done::debt_ref)
+            .collect()
+    };
     Shown {
         hand: h.raised.as_ref().map(Raised::token),
         items_rev: h.items_rev,
-        debts: h
-            .hand_done
-            .iter()
-            .filter(|d| d.owe_worker.as_ref().is_some_and(|w| w.submitted_at.is_some()))
-            .map(|d| d.id.clone())
-            .collect(),
+        debts: debts(|w, _| w.submitted_at.is_some()),
+        kept: debts(|w, env| w.submitted_at.is_none() && gone(w, env)),
     }
+}
+
+/// Main's stamp, `@<unix secs>`, in milliseconds; none if it does not parse
+/// or is zero.
+fn main_stamp_ms(at: &str) -> Option<u64> {
+    at.strip_prefix('@')?.parse::<u64>().ok().filter(|s| *s > 0).map(|s| s * 1000)
 }
 
 impl Ctx<'_> {
@@ -672,13 +733,31 @@ impl Ctx<'_> {
         }
     }
 
+    /// The debt an act names as it was drawn or selected.
+    fn debt_ref(&self) -> Option<&DebtRef> {
+        match self.ev {
+            Event::Submitted { debt }
+            | Event::Resend { debt, .. }
+            | Event::Arrived { debt }
+            | Event::Drop { debt } => Some(debt),
+            _ => None,
+        }
+    }
+
     fn done_id(&self) -> Option<&String> {
         match self.ev {
-            Event::Submitted { done }
-            | Event::Received { done, .. }
-            | Event::Resend { done, .. }
-            | Event::Arrived { done }
-            | Event::Drop { done } => Some(done),
+            Event::Received { done, .. } => Some(done),
+            _ => self.debt_ref().map(|r| &r.done),
+        }
+    }
+
+    /// The conversation a crown event says sent it.
+    fn sender(&self) -> Option<Uuid> {
+        match self.ev {
+            Event::CrownLine { session, .. }
+            | Event::Pass { session, .. }
+            | Event::CrownLower { session, .. }
+            | Event::CrownAnswer { session, .. } => Some(*session),
             _ => None,
         }
     }
@@ -721,9 +800,10 @@ impl Ctx<'_> {
             },
             C::WithCrown => h.is_some_and(|h| h.to == HandTo::Crown),
             C::NotThisCrown => h.is_some_and(|h| h.crown != self.by()),
-            C::ByCannotAct => {
-                !env.crown.is_some_and(|c| Some(c.ticket) == self.by() && crown_can_act(&c))
-            }
+            // The worn crown, its live conversation, and the one predicate.
+            C::ByCannotAct => !env.crown.is_some_and(|c| {
+                Some(c.ticket) == self.by() && c.session == self.sender() && crown_can_act(&c)
+            }),
             C::KeyOpen => {
                 self.key().is_some_and(|k| h.is_some_and(|h| !h.key.is_empty() && &h.key == k))
             }
@@ -782,19 +862,30 @@ impl Ctx<'_> {
             C::NeedsNoKey => self.debt().is_some_and(|d| !unconfirmed(d, env) && !gone(d, env)),
             C::NoWorker => env.worker.is_none(),
             C::RecipientNotShown => {
-                matches!(self.ev, Event::Resend { to, .. } if env.worker != Some(*to))
+                matches!(self.ev, Event::Resend { to, .. } if env.worker != *to)
             }
+            C::DebtStale => match (self.debt_ref(), self.debt()) {
+                (Some(named), Some(d)) => named.rev != d.rev || named.to != d.session,
+                _ => false,
+            },
+            C::SubmissionAhead => self
+                .h
+                .hand_done
+                .iter()
+                .filter_map(|d| d.owe_worker.as_ref()?.submitted_at)
+                .any(|t| t > env.now),
             C::Unfinished => unfinished(self.h, env),
-            C::OpenItems => self.h.items.iter().any(|i| i.done_at.is_none()),
+            C::OpenItems => !open_items(self.h).is_empty(),
             C::NothingToConfirm => {
-                let s = shown(self.h);
+                let s = shown(self.h, env);
                 s.hand.is_none()
                     && s.debts.is_empty()
-                    && self.h.items.iter().all(|i| i.done_at.is_some())
+                    && s.kept.is_empty()
+                    && open_items(self.h).is_empty()
             }
             C::NoConfirmation => matches!(self.ev, Event::Archive { shown: None, .. }),
             C::ShownCurrent => match self.ev {
-                Event::Archive { shown: Some(s), .. } => *s == shown(self.h),
+                Event::Archive { shown: Some(s), .. } => *s == shown(self.h, env),
                 _ => false,
             },
             C::ItemUnknown => self.item().is_none(),
@@ -831,8 +922,8 @@ impl Ctx<'_> {
             R::NotUnconfirmed => Refusal::NotUnconfirmed,
             R::NoWorker => Refusal::NoWorker,
             R::Unfinished => Refusal::Unfinished,
-            R::OpenItems => Refusal::OpenItems,
-            R::Confirm => Refusal::Confirm(shown(self.h)),
+            R::OpenItems => Refusal::OpenItems(open_items(self.h)),
+            R::Confirm => Refusal::Confirm(shown(self.h, self.env)),
         }
     }
 
@@ -860,12 +951,19 @@ impl Ctx<'_> {
         }
     }
 
+    /// `returned`: the person handed it back, which spends the one
+    /// hand-back and starts the fifteen minutes again. Otherwise it came
+    /// from another crown, and the fifteen minutes run on from when it first
+    /// came to a crown.
     fn to_crown(&self, out: &mut Hands, crown: Option<Ulid>, returned: bool) {
         if let Some(h) = out.raised.as_mut() {
             h.to = HandTo::Crown;
             h.crown = crown;
             h.rev += 1;
-            h.since = self.env.now;
+            if returned {
+                h.since = self.env.now;
+                h.back_spent = true;
+            }
             h.told = None;
             h.unable_since = None;
             h.passed_by = None;
@@ -941,7 +1039,7 @@ impl Ctx<'_> {
                         h.pending.as_ref().map(|p| p.words.clone()).unwrap_or_default()
                     }
                     Words::Event => match self.ev {
-                        Event::TakeUp { words, .. } => words.clone().unwrap_or_default(),
+                        Event::TakeUp { how, .. } => how.words().unwrap_or_default().to_owned(),
                         _ => self.answer_words().unwrap_or_default(),
                     },
                 };
@@ -960,7 +1058,7 @@ impl Ctx<'_> {
                         ended: *ended,
                         by: *by,
                         road: match self.ev {
-                            Event::TakeUp { road, .. } => Some(*road),
+                            Event::TakeUp { how, .. } => Some(how.road()),
                             _ => None,
                         },
                         line_of: h.line_of,
@@ -1030,13 +1128,21 @@ impl Ctx<'_> {
                         if let Some(w) = e.owe_worker.as_mut() {
                             w.repeat = w.repeat || w.submitted_at.is_some();
                             w.submitted_at = None;
-                            if let Event::Resend { to, .. } = self.ev {
+                            w.rev += 1;
+                            if let Event::Resend { to: Some(to), .. } = self.ev {
                                 w.session = *to;
                             }
                         }
                     }
                 }
                 out.hand_done.retain(|d| d.owe_crown || d.owe_worker.is_some());
+            }
+            D::RestampAhead => {
+                for w in out.hand_done.iter_mut().filter_map(|e| e.owe_worker.as_mut()) {
+                    if w.submitted_at.is_some_and(|t| t > env.now) {
+                        w.submitted_at = Some(env.now);
+                    }
+                }
             }
             D::DropSubmittedDebts => {
                 for e in out.hand_done.iter_mut() {
@@ -1082,12 +1188,17 @@ impl Ctx<'_> {
                     if h.id.is_empty() {
                         h.id = mint.clone();
                         h.legacy = true;
+                        // Main keeps no owner-since: its own stamp is when
+                        // the hand went up; the load's time if that does not
+                        // read. Never zero.
+                        h.since = main_stamp_ms(&h.at).unwrap_or(env.now);
                     }
                 }
             }
             D::ReceiptFresh => {
                 if let Some(h) = &out.raised {
                     fx.push(Effect::Receipt(Receipt {
+                        id: h.id.clone(),
                         token: Some(h.token()),
                         with: h.to,
                         fresh: true,
@@ -1097,7 +1208,9 @@ impl Ctx<'_> {
             }
             D::ReceiptSame => {
                 if let Some(h) = before {
+                    // The same hand, read as it stands now.
                     fx.push(Effect::Receipt(Receipt {
+                        id: h.id.clone(),
                         token: Some(h.token()),
                         with: h.to,
                         fresh: false,
@@ -1106,15 +1219,15 @@ impl Ctx<'_> {
                 }
             }
             D::ReceiptEnded => {
-                let ended = self
-                    .key()
-                    .and_then(|k| self.h.closed_keys.iter().find(|c| &c.key == k))
-                    .map(|c| c.ended);
+                // Which closed hand, and how it ended.
+                let closed =
+                    self.key().and_then(|k| self.h.closed_keys.iter().find(|c| &c.key == k));
                 fx.push(Effect::Receipt(Receipt {
+                    id: closed.map(|c| c.id.clone()).unwrap_or_default(),
                     token: None,
                     with: HandTo::Person,
                     fresh: false,
-                    ended,
+                    ended: closed.map(|c| c.ended),
                 }));
             }
             D::Archived => fx.push(Effect::Archived),
@@ -1183,6 +1296,8 @@ pub fn view_of(hands: &Hands, env: &Env) -> View {
             },
             gone: gone(w, env),
             repeat: w.repeat,
+            rev: w.rev,
+            to: w.session,
             resend_to: env.worker,
         })
         .collect();
@@ -1224,15 +1339,15 @@ pub fn view_of(hands: &Hands, env: &Env) -> View {
                     && env.worker == Some(w.session)
             })
         })
-        .map(|d| d.id.clone())
+        .filter_map(Done::debt_ref)
         .collect();
     View {
         hand,
         debts,
         needs_person,
-        unfinished: unfinished(hands, env),
+        unfinished: holds_archive(hands, env),
         news,
         due,
-        shown: shown(hands),
+        shown: shown(hands, env),
     }
 }

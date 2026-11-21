@@ -132,7 +132,11 @@ pub struct Raised {
     /// Bumped at every owner change. With `id` it is the hand's token.
     #[serde(skip_serializing_if = "is_zero")]
     pub rev: u32,
-    /// When this owner got it.
+    /// When it came to the person, or first to a crown. A move from one
+    /// crown to another does not restart it, so the fifteen minutes run from
+    /// when a hand first came to any crown; the person handing it back
+    /// starts them again. Never zero on an open hand: a hand read from an
+    /// older build's file takes that build's own stamp.
     #[serde(skip_serializing_if = "is_zero64")]
     pub since: u64,
     /// The crown session that read a sentence naming this id at this `rev`.
@@ -147,6 +151,10 @@ pub struct Raised {
     /// Handed back; the crown's next sentence says so.
     #[serde(skip_serializing_if = "is_false")]
     pub returned: bool,
+    /// The person has handed this hand back once. It is offered once per
+    /// hand, not once per pass: a hand passed again is answered.
+    #[serde(skip_serializing_if = "is_false")]
+    pub back_spent: bool,
     /// The words are the crown's own line. Never handed back.
     #[serde(skip_serializing_if = "is_false")]
     pub crown_line: bool,
@@ -230,6 +238,10 @@ pub enum Closer {
 pub struct Debt {
     /// The conversation they were meant for.
     pub session: Uuid,
+    /// Bumped whenever the person has the words sent again or to another
+    /// conversation. Every act on a debt and every send names it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub rev: u32,
     /// Saved before the words are sent. None: not sent yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub submitted_at: Option<u64>,
@@ -300,6 +312,30 @@ pub struct Hands {
     pub hand_done: Vec<Done>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
+}
+
+impl Done {
+    /// The debt as an act or a send names it, if words are still owed.
+    pub fn debt_ref(&self) -> Option<DebtRef> {
+        self.owe_worker.as_ref().map(|w| DebtRef {
+            done: self.id.clone(),
+            rev: w.rev,
+            to: w.session,
+        })
+    }
+}
+
+/// A dispatch may go on the road: the record still holds this debt, at this
+/// revision, for this conversation, saved as submitted. The daemon asks at
+/// the moment of sending and discards a dispatch this refuses, so no words
+/// reach a recipient with no saved submission for it.
+pub fn may_send(hands: &Hands, dispatch: &DebtRef) -> bool {
+    hands.hand_done.iter().any(|d| {
+        d.id == dispatch.done
+            && d.owe_worker.as_ref().is_some_and(|w| {
+                w.rev == dispatch.rev && w.session == dispatch.to && w.submitted_at.is_some()
+            })
+    })
 }
 
 /// A ticket holding state an older build would lose is stamped schema 8,
@@ -401,8 +437,47 @@ pub enum Road {
     PageLeft,
     PaneEntered,
     PaneLeft,
-    /// Words sent to the agent through the board; the event carries them.
+    /// Words sent to the agent through the board.
     BoardWords,
+}
+
+/// How the person took a plain hand up. Words exist on the board road and on
+/// no other: a pane road cannot carry any, so the crown is never quoted
+/// words the board did not carry.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Taken {
+    PageLeft,
+    PaneEntered,
+    PaneLeft,
+    BoardWords(String),
+}
+
+impl Taken {
+    pub fn road(&self) -> Road {
+        match self {
+            Taken::PageLeft => Road::PageLeft,
+            Taken::PaneEntered => Road::PaneEntered,
+            Taken::PaneLeft => Road::PaneLeft,
+            Taken::BoardWords(_) => Road::BoardWords,
+        }
+    }
+
+    pub fn words(&self) -> Option<&str> {
+        match self {
+            Taken::BoardWords(words) => Some(words),
+            _ => None,
+        }
+    }
+}
+
+/// A debt as a screen drew it or as a dispatch saved it: which answer, at
+/// which revision, to which conversation. An act or a send that names one the
+/// record no longer holds is stale: nothing is sent, dropped or archived.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DebtRef {
+    pub done: String,
+    pub rev: u32,
+    pub to: Uuid,
 }
 
 /// Things the daemon sees that are not events of a hand. Listed so the
@@ -431,8 +506,13 @@ pub enum Archiver {
 pub struct Shown {
     pub hand: Option<Token>,
     pub items_rev: u32,
-    /// The submitted, unresolved debts the archive would drop.
-    pub debts: Vec<String>,
+    /// The submitted, unresolved debts the archive would drop, each with
+    /// its recipient and revision.
+    pub debts: Vec<DebtRef>,
+    /// Unsent answers whose conversation is gone. They hold a bulk archive,
+    /// so the person's own names them too: as kept, not dropped. They
+    /// return with the ticket.
+    pub kept: Vec<DebtRef>,
 }
 
 /// Everything that can happen to a ticket's hands. Ids are minted by the
@@ -456,16 +536,23 @@ pub enum Event {
         words: String,
         ask: Option<Ask>,
     },
+    /// Every crown event names the conversation that sent it. One that is
+    /// not the crown's live conversation is refused: the daemon
+    /// authenticates the caller, and this is the second lock.
     Pass {
         by: Ulid,
+        session: Uuid,
         token: Token,
     },
+    /// A plain hand only. An ask leaves a crown by an answer or a pass.
     CrownLower {
         by: Ulid,
+        session: Uuid,
         token: Token,
     },
     CrownAnswer {
         by: Ulid,
+        session: Uuid,
         token: Token,
         answer: Answer,
     },
@@ -491,8 +578,7 @@ pub enum Event {
     },
     TakeUp {
         token: Token,
-        road: Road,
-        words: Option<String>,
+        how: Taken,
     },
     Dismiss {
         token: Token,
@@ -509,9 +595,10 @@ pub enum Event {
         hand: Option<Token>,
         done: Vec<String>,
     },
-    /// Saved before the words go to the worker.
+    /// Saved before the words go to the worker. Names the debt as the
+    /// board selected it; the send that follows is gated by [`may_send`].
     Submitted {
-        done: String,
+        debt: DebtRef,
     },
     /// A receipt tying these words to this conversation.
     Received {
@@ -519,18 +606,20 @@ pub enum Event {
         session: Uuid,
     },
     /// Send the saved words again, to the conversation the screen showed
-    /// as their recipient. Refused if the ticket's worker is no longer
-    /// that one: the person never addresses a conversation they did not
-    /// see.
+    /// as their recipient (`to`; none if it showed none). Stale whenever
+    /// that is not the ticket's worker now, none included; `NoWorker` only
+    /// when the screen itself showed none. The person never addresses a
+    /// conversation they did not see. Makes a new revision of the debt.
     Resend {
-        done: String,
-        to: Uuid,
+        debt: DebtRef,
+        to: Option<Uuid>,
     },
+    /// "It arrived": for a submitted debt only.
     Arrived {
-        done: String,
+        debt: DebtRef,
     },
     Drop {
-        done: String,
+        debt: DebtRef,
     },
     Archive {
         by: Archiver,
@@ -601,7 +690,9 @@ pub enum Refusal {
     NoWorker,
     /// A bulk or crown archive over a hand, a pending answer or a debt.
     Unfinished,
-    OpenItems,
+    /// A bulk or crown archive held by open items: their ids. The words are
+    /// the surface's, by id.
+    OpenItems(Vec<String>),
     /// The person's archive needs this shown and confirmed first.
     Confirm(Shown),
 }
@@ -609,7 +700,11 @@ pub enum Refusal {
 /// What a raise or a crown's line is told.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Receipt {
-    /// The hand's token, none when a retried raise's hand has ended.
+    /// Which hand: the one made, the open one a retry found, or the closed
+    /// one a retry found (then with `ended`).
+    pub id: String,
+    /// The hand's token as it stands now, none when a retried raise's hand
+    /// has ended. A retry reads the owner and revision of now, not of then.
     pub token: Option<Token>,
     pub with: HandTo,
     /// False for a retry: nothing was made.
@@ -699,17 +794,17 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                 }
             }
         }
-        Event::Pass { by, token } => {
+        Event::Pass { by, token, .. } => {
             crowns_hand(hands, token, *by, env)?;
             if let Some(h) = out.raised.as_mut() {
                 to_person(h, env.now, Some(*by));
             }
         }
-        Event::CrownLower { by, token } => {
+        Event::CrownLower { by, token, .. } => {
             crowns_hand(hands, token, *by, env)?;
             close(&mut out, env, Close::quiet(Ended::Lowered, Closer::Crown));
         }
-        Event::CrownAnswer { by, token, answer } => {
+        Event::CrownAnswer { by, token, answer, .. } => {
             let h = crowns_hand(hands, token, *by, env)?;
             if h.is_tick() {
                 return Err(Refusal::NotYours);
@@ -770,7 +865,7 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                 },
             );
         }
-        Event::TakeUp { token, road, words } => {
+        Event::TakeUp { token, how } => {
             let h = persons_hand(hands, token)?;
             if h.pending.is_some() {
                 return Err(Refusal::Pending);
@@ -784,10 +879,10 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                 Close {
                     ended: Ended::TakenUp,
                     by: Closer::Person,
-                    words: words.clone().unwrap_or_default(),
+                    words: how.words().unwrap_or_default().to_owned(),
                     to_worker: false,
                     to_crown: true,
-                    road: Some(*road),
+                    road: Some(how.road()),
                 },
             );
         }
@@ -840,7 +935,8 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                 prune(&mut out);
             }
         }
-        Event::Submitted { done } => {
+        Event::Submitted { debt: named } => {
+            let done = &named.done;
             let d = debt(&mut out, done)?;
             if !env.on_board {
                 return Err(Refusal::OffBoard);
@@ -866,7 +962,8 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             }
             settle_debt(&mut out, done);
         }
-        Event::Resend { done, to } => {
+        Event::Resend { debt: named, to } => {
+            let done = &named.done;
             let d = debt(&mut out, done)?;
             if !needs_key(d, env) {
                 return Err(Refusal::NotUnconfirmed);
@@ -874,14 +971,17 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             if env.worker.is_none() {
                 return Err(Refusal::NoWorker);
             }
-            if env.worker != Some(*to) {
+            if env.worker != *to {
                 return Err(Refusal::Stale);
             }
             d.repeat |= d.submitted_at.is_some();
             d.submitted_at = None;
-            d.session = *to;
+            if let Some(to) = to {
+                d.session = *to;
+            }
         }
-        Event::Arrived { done } => {
+        Event::Arrived { debt: named } => {
+            let done = &named.done;
             let d = debt(&mut out, done)?;
             if d.submitted_at.is_none() {
                 return Err(Refusal::NotSubmitted);
@@ -891,7 +991,8 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             }
             settle_debt(&mut out, done);
         }
-        Event::Drop { done } => {
+        Event::Drop { debt: named } => {
+            let done = &named.done;
             let d = debt(&mut out, done)?;
             if !needs_key(d, env) {
                 return Err(Refusal::NotUnconfirmed);
@@ -930,7 +1031,9 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                 return Err(Refusal::Unfinished);
             }
             if open_items(hands) {
-                return Err(Refusal::OpenItems);
+                // The contract's new shape (T-1421, cold ruling 14): which
+                // items is slice 1's to write.
+                return Err(Refusal::OpenItems(Vec::new()));
             }
             effects.push(Effect::Archived);
         }
@@ -996,10 +1099,25 @@ fn stamp(ms: u64) -> String {
 fn retried(hands: &Hands, key: Option<&str>) -> Option<Receipt> {
     let key = key.filter(|k| !k.is_empty())?;
     if let Some(h) = hands.raised.as_ref().filter(|h| h.key == key) {
-        return Some(Receipt { token: Some(h.token()), with: h.to, fresh: false, ended: None });
+        return Some(Receipt {
+            id: h.id.clone(),
+            token: Some(h.token()),
+            with: h.to,
+            fresh: false,
+            ended: None,
+        });
     }
     let closed = hands.closed_keys.iter().find(|c| c.key == key)?;
-    Some(Receipt { token: None, with: HandTo::Person, fresh: false, ended: Some(closed.ended) })
+    Some(Receipt {
+        // The contract's new field (T-1421, cold ruling 5: a closed retry
+        // names its hand). Empty so the record compiles; the rule is slice
+        // 1's to write.
+        id: String::new(),
+        token: None,
+        with: HandTo::Person,
+        fresh: false,
+        ended: Some(closed.ended),
+    })
 }
 
 /// A new hand replaces the open one, one level deep. Its receipt.
@@ -1008,7 +1126,13 @@ fn put_up(out: &mut Hands, mut hand: Raised) -> Receipt {
         keep_key(out, &old, Ended::Replaced);
         hand.replaced = Some(old.reason);
     }
-    let receipt = Receipt { token: Some(hand.token()), with: hand.to, fresh: true, ended: None };
+    let receipt = Receipt {
+        id: hand.id.clone(),
+        token: Some(hand.token()),
+        with: hand.to,
+        fresh: true,
+        ended: None,
+    };
     out.raised = Some(hand);
     receipt
 }
@@ -1265,8 +1389,11 @@ fn shown_of(hands: &Hands) -> Shown {
             .hand_done
             .iter()
             .filter(|d| d.owe_worker.as_ref().is_some_and(|w| w.submitted_at.is_some()))
-            .map(|d| d.id.clone())
+            .filter_map(Done::debt_ref)
             .collect(),
+        // The contract's new field (T-1421, cold ruling 12); the rule is
+        // slice 1's to write.
+        kept: Vec::new(),
     }
 }
 
@@ -1304,6 +1431,10 @@ pub struct DebtView {
     /// The conversation it was meant for is not the ticket's worker now.
     pub gone: bool,
     pub repeat: bool,
+    /// Its revision and its recipient as saved: with `done`, what an act on
+    /// it names.
+    pub rev: u32,
+    pub to: Uuid,
     /// Who a resend would address: the ticket's worker now. A screen shows
     /// it, and its resend names it.
     pub resend_to: Option<Uuid>,
@@ -1344,11 +1475,13 @@ pub struct View {
     /// A hand of the person's, an unconfirmed answer, or an answer whose
     /// conversation is gone.
     pub needs_person: bool,
-    /// What a bulk or crown archive must not remove.
+    /// The ticket holds an archive: true exactly when a bulk or crown
+    /// archive would be refused, open items included. One predicate; no
+    /// preview disagrees with the refusal.
     pub unfinished: bool,
     pub news: CrownNews,
-    /// The debts the board sends now.
-    pub due: Vec<String>,
+    /// The debts the board sends now, each as it would be dispatched.
+    pub due: Vec<DebtRef>,
     pub shown: Shown,
 }
 
@@ -1378,7 +1511,7 @@ pub fn view(hands: &Hands, env: &Env) -> View {
         };
         let gone = gone(w, env);
         if state == DebtState::Saved && !gone && env.on_board && !env.worker_parked {
-            due.push(d.id.clone());
+            due.push(DebtRef { done: d.id.clone(), rev: w.rev, to: w.session });
         }
         debts.push(DebtView {
             done: d.id.clone(),
@@ -1386,6 +1519,8 @@ pub fn view(hands: &Hands, env: &Env) -> View {
             state,
             gone,
             repeat: w.repeat,
+            rev: w.rev,
+            to: w.session,
             resend_to: env.worker,
         });
     }
@@ -1460,6 +1595,12 @@ pub fn check(hands: &Hands, env: &Env, named: Option<&Named>) -> Vec<Violation> 
         if h.reason.is_empty() {
             bad(0, "an open hand has no words".into());
         }
+        if h.since == 0 {
+            bad(0, "an open hand has no owner-since".into());
+        }
+        if h.returned && !h.back_spent {
+            bad(8, "a hand reads as handed back and its one hand-back unspent".into());
+        }
         if crown != h.crown.is_some() {
             bad(0, "`crown` is set exactly while the hand is with a crown".into());
         }
@@ -1528,6 +1669,11 @@ pub fn check(hands: &Hands, env: &Env, named: Option<&Named>) -> Vec<Violation> 
         }
         if d.owe_worker.as_ref().and_then(|w| w.submitted_at).is_some_and(|t| !fits(t)) {
             bad(10, "a time does not fit the file".into());
+        }
+        // A settle re-stamps a submission the clock was set back behind, so
+        // no wait is stretched or cut by more than itself.
+        if d.owe_worker.as_ref().and_then(|w| w.submitted_at).is_some_and(|t| t > env.now) {
+            bad(13, format!("the submission of {} is stamped later than now", d.id));
         }
     }
     let mut items = BTreeSet::new();

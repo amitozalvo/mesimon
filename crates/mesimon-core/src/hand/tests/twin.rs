@@ -61,9 +61,30 @@ pub enum Seed {
     /// outcome it names, not only the answer to its own line (the ruling on
     /// the claim rule, 2026-11-22).
     NoClaimStillAcks,
+    // ---- the rulings on the cold read (2026-11-22) ----
+    /// A pass renews "crown decides" on a hand the person already handed
+    /// back (ruling 1: once per hand).
+    SecondPassRenewsHandBack,
+    /// A crown lowers an ask (ruling 2).
+    CrownLowersAnAsk,
+    /// A move from one crown to another starts the fifteen minutes again
+    /// (ruling 3).
+    CrownChangeRestartsIdle,
+    /// A settle leaves a submission stamped later than now (ruling 7).
+    SettleLeavesSubmissionAhead,
+    /// A hand read from main's format is dated to the epoch (ruling 16).
+    LoadDatesToEpoch,
+    /// A crown call is admitted whichever conversation sent it (ruling 17).
+    AnyCrownSessionActs,
+    /// An act on a debt is taken for the debt as it stands now, whatever
+    /// revision or recipient the screen drew (rulings 9 to 11).
+    StaleDebtActs,
+    /// The adapter puts a dispatch on the road without asking `may_send`
+    /// (ruling 19).
+    SendsUnchecked,
 }
 
-pub const SEEDS: [Seed; 21] = [
+pub const SEEDS: [Seed; 29] = [
     Seed::WordsAsIdentity,
     Seed::ToldByAnyDelivery,
     Seed::TurnEdgeEndsHand,
@@ -85,6 +106,14 @@ pub const SEEDS: [Seed; 21] = [
     Seed::ResendToUnseen,
     Seed::SendsBeforeSaving,
     Seed::NoClaimStillAcks,
+    Seed::SecondPassRenewsHandBack,
+    Seed::CrownLowersAnAsk,
+    Seed::CrownChangeRestartsIdle,
+    Seed::SettleLeavesSubmissionAhead,
+    Seed::LoadDatesToEpoch,
+    Seed::AnyCrownSessionActs,
+    Seed::StaleDebtActs,
+    Seed::SendsUnchecked,
 ];
 
 /// The table, executed; with a seed, one fault.
@@ -122,6 +151,10 @@ impl Machine for Twin {
         self.0 == Some(Seed::SendsBeforeSaving)
     }
 
+    fn sends_unchecked(&self) -> bool {
+        self.0 == Some(Seed::SendsUnchecked)
+    }
+
     fn apply(&self, hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal> {
         let Some(seed) = self.0 else { return by_table(hands, event, env) };
         let open = hands.raised.as_ref();
@@ -151,10 +184,85 @@ impl Machine for Twin {
                     Event::Commit { token: token.clone(), attempt: *attempt, elapsed_ms: by_wall };
                 by_table(hands, &event, env)
             }
-            (Seed::ResendToUnseen, Event::Resend { done, .. }) => match env.worker {
-                Some(to) => by_table(hands, &Event::Resend { done: done.clone(), to }, env),
+            (Seed::ResendToUnseen, Event::Resend { debt, .. }) => match env.worker {
+                Some(to) => {
+                    by_table(hands, &Event::Resend { debt: debt.clone(), to: Some(to) }, env)
+                }
                 None => by_table(hands, event, env),
             },
+            (Seed::SecondPassRenewsHandBack, Event::Pass { .. }) => {
+                let mut applied = by_table(hands, event, env)?;
+                if let Some(h) = applied.hands.raised.as_mut() {
+                    h.back_spent = false;
+                }
+                Ok(applied)
+            }
+            (Seed::CrownLowersAnAsk, Event::CrownLower { .. }) => {
+                let mut plain = hands.clone();
+                if let Some(h) = plain.raised.as_mut() {
+                    h.ask = None;
+                }
+                by_table(&plain, event, env)
+            }
+            (Seed::CrownChangeRestartsIdle, Event::Settle) => {
+                let mut applied = by_table(hands, event, env)?;
+                if let (Some(was), Some(h)) = (open, applied.hands.raised.as_mut()) {
+                    if was.to == HandTo::Crown && h.to == HandTo::Crown && was.crown != h.crown {
+                        h.since = env.now;
+                    }
+                }
+                Ok(applied)
+            }
+            (Seed::SettleLeavesSubmissionAhead, Event::Settle) => {
+                let mut applied = by_table(hands, event, env)?;
+                for d in applied.hands.hand_done.iter_mut() {
+                    let was = hands.hand_done.iter().find(|w| w.id == d.id);
+                    if let (Some(w), Some(now)) =
+                        (was.and_then(|w| w.owe_worker.as_ref()), d.owe_worker.as_mut())
+                    {
+                        now.submitted_at = w.submitted_at;
+                    }
+                }
+                Ok(applied)
+            }
+            (Seed::LoadDatesToEpoch, Event::Load { .. }) => {
+                let mut applied = by_table(hands, event, env)?;
+                if let Some(h) = applied.hands.raised.as_mut() {
+                    if open.is_some_and(|was| was.id.is_empty()) {
+                        h.since = 0;
+                    }
+                }
+                Ok(applied)
+            }
+            (Seed::AnyCrownSessionActs, _) => {
+                let mut event = event.clone();
+                if let (
+                    Event::Pass { session, .. }
+                    | Event::CrownLower { session, .. }
+                    | Event::CrownAnswer { session, .. }
+                    | Event::CrownLine { session, .. },
+                    Some(live),
+                ) = (&mut event, env.crown.and_then(|c| c.session))
+                {
+                    *session = live;
+                }
+                by_table(hands, &event, env)
+            }
+            (Seed::StaleDebtActs, _) => {
+                let mut event = event.clone();
+                if let Event::Submitted { debt }
+                | Event::Resend { debt, .. }
+                | Event::Arrived { debt }
+                | Event::Drop { debt } = &mut event
+                {
+                    let held =
+                        hands.hand_done.iter().find(|d| d.id == debt.done).and_then(Done::debt_ref);
+                    if let Some(held) = held {
+                        *debt = held;
+                    }
+                }
+                by_table(hands, &event, env)
+            }
             (Seed::NoClaimStillAcks, Event::Told { .. }) => {
                 let mut env = env.clone();
                 if let Some(c) = env.crown.as_mut() {
@@ -185,8 +293,11 @@ impl Machine for Twin {
                 out.hand_done.retain(|d| d.owe_crown || d.owe_worker.is_some());
                 Ok(Applied { hands: out, effects: Vec::new() })
             }
-            (Seed::UnguardedLower, Event::CrownLower { by, .. }) => match current {
-                Some(token) => by_table(hands, &Event::CrownLower { by: *by, token }, env),
+            (Seed::UnguardedLower, Event::CrownLower { by, session, .. }) => match current {
+                Some(token) => {
+                    let event = Event::CrownLower { by: *by, session: *session, token };
+                    by_table(hands, &event, env)
+                }
                 None => by_table(hands, event, env),
             },
             (Seed::BlanketAck, Event::Told { session, hand, .. }) => {
@@ -231,12 +342,12 @@ impl Machine for Twin {
                 }
                 Ok(applied)
             }
-            (Seed::SubmittedTwice, Event::Submitted { done }) => {
+            (Seed::SubmittedTwice, Event::Submitted { debt }) => {
                 let mut out = hands.clone();
                 match out
                     .hand_done
                     .iter_mut()
-                    .find(|d| &d.id == done)
+                    .find(|d| d.id == debt.done)
                     .and_then(|d| d.owe_worker.as_mut())
                 {
                     Some(w) if w.submitted_at.is_some() => {

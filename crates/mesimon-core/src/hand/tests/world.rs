@@ -102,6 +102,10 @@ pub enum W {
     CrownAnswerBad,
     CrownLine(Ak),
     RetryLine,
+    /// The crown's conversation composes a line; it arrives later, still
+    /// saying who composed it.
+    QueueLine,
+    QueuedLineArrives,
     // A screen of the person's, acting on what it last drew.
     Sees(u8),
     Answer(u8),
@@ -240,11 +244,20 @@ pub struct Screen {
     /// The pending attempt it started or saw.
     pub pending: Option<u32>,
     pub shown: Option<Shown>,
-    /// The answer whose delivery controls this screen drew.
-    pub debt: Option<String>,
+    /// The debt whose controls this screen drew: its id, revision and
+    /// recipient then.
+    pub debt: Option<DebtRef>,
     /// The recipient it showed for a resend: the ticket's worker then.
     pub debt_to: Option<Uuid>,
     pub last: Option<Event>,
+}
+
+/// A hand as one crown conversation read it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Held {
+    pub by: Ulid,
+    pub session: Uuid,
+    pub token: Token,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -295,21 +308,25 @@ pub struct World {
     pub crown_identified: bool,
     pub terms: CrownTerms,
     pub screens: [Screen; 2],
-    pub crown_holds: Option<Token>,
+    /// What a crown conversation last read, and which one read it. A call
+    /// made on it later still says who made it then.
+    pub crown_holds: Option<Held>,
+    /// A crown's line composed by one conversation and not yet arrived.
+    pub queued_line: Option<Event>,
     pub timers: Vec<Timer>,
     pub sentences: Vec<Sentence>,
     /// Words on the road to a worker.
     pub deliveries: Vec<Delivery>,
     /// Saved as submitted, not yet put on the road: the adapter's two steps
     /// are two events, and a crash can fall between them.
-    pub outbox: Vec<String>,
+    pub outbox: Vec<DebtRef>,
     /// The other order, which only a faulty adapter produces: on the road,
     /// "submitted" not yet saved.
-    pub unsaved: Option<String>,
+    pub unsaved: Option<DebtRef>,
     /// Every time words went on the road: the answer, and whether the
     /// person had asked for it again. Invariant 16, seen from outside.
     pub sent: Vec<(String, bool)>,
-    pub prepared_submit: Option<String>,
+    pub prepared_submit: Option<DebtRef>,
     /// The board's own pass failed to save, and no later tick has made it.
     pub settle_owed: bool,
     /// What crown conversations have read: invariant 3's evidence.
@@ -380,6 +397,7 @@ impl World {
             },
             screens: [Screen::default(), Screen::default()],
             crown_holds: None,
+            queued_line: None,
             timers: Vec::new(),
             sentences: Vec::new(),
             deliveries: Vec::new(),
@@ -434,6 +452,7 @@ impl World {
         self.hand().is_some_and(|h| h.to == HandTo::Person)
     }
 
+    #[allow(dead_code)]
     fn debt_id(&self) -> Option<String> {
         self.hands.hand_done.iter().find(|d| d.owe_worker.is_some()).map(|d| d.id.clone())
     }
@@ -480,10 +499,10 @@ impl World {
             W::RetryRaise => self.worker.is_some() && self.calls[0].is_some(),
             W::RetryOlder => self.worker.is_some() && self.calls[1].is_some(),
             W::RetryFirst => self.worker.is_some() && self.first_call.is_some(),
-            W::CrownReads | W::CrownLine(_) | W::OtherNews => crown,
-            W::Pass | W::Lower | W::CrownAnswer | W::CrownAnswerBad => {
-                crown && self.crown_holds.is_some()
-            }
+            W::CrownLine(_) | W::OtherNews => crown,
+            W::CrownReads | W::QueueLine => self.env().crown.is_some_and(|c| c.session.is_some()),
+            W::QueuedLineArrives => self.queued_line.is_some(),
+            W::Pass | W::Lower | W::CrownAnswer | W::CrownAnswerBad => self.crown_holds.is_some(),
             W::RetryLine => crown && self.line_key.is_some(),
             W::Sees(_) | W::ScreenGone(_) | W::Archive(_) => true,
             W::Answer(i)
@@ -624,14 +643,22 @@ impl<M: Machine + ?Sized> Run<'_, M> {
     }
 
     /// The words of one answer go on the road to its conversation.
-    fn put_on_road(&mut self, done: String) {
-        let Some((session, words, repeat)) =
-            self.w.hands.hand_done.iter().find(|d| d.id == done).and_then(|d| {
-                d.owe_worker.as_ref().map(|w| (w.session, d.words.clone(), w.repeat))
-            })
-        else {
-            return;
-        };
+    /// A dispatch goes on the road, to the conversation it names.
+    fn put_on_road(&mut self, dispatch: DebtRef) {
+        let DebtRef { done, to: session, .. } = dispatch;
+        let entry = self.w.hands.hand_done.iter().find(|d| d.id == done);
+        let saved_for_it = entry
+            .and_then(|d| d.owe_worker.as_ref())
+            .is_some_and(|w| w.session == session && w.submitted_at.is_some());
+        // The law the dispatch check keeps: no words reach a recipient with
+        // no saved submission for it.
+        if !saved_for_it {
+            let what =
+                format!("the words of {done} went to {session} with no saved submission for it");
+            self.problems.push((Kind::Law(16), what));
+        }
+        let words = entry.map(|d| d.words.clone()).unwrap_or_default();
+        let repeat = entry.and_then(|d| d.owe_worker.as_ref()).is_some_and(|w| w.repeat);
         // Invariant 16, from outside: the board sends the same words a
         // second time only when the person asked for them again.
         if !repeat && self.w.sent.contains(&(done.clone(), false)) {
@@ -749,16 +776,25 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     ask: None,
                 });
             }
-            W::CrownReads => self.w.crown_holds = self.w.hand().map(Raised::token),
+            W::CrownReads => {
+                let reader = self.w.env().crown.and_then(|c| Some((c.ticket, c.session?)));
+                self.w.crown_holds = self.w.hand().zip(reader).map(|(h, (by, session))| Held {
+                    by,
+                    session,
+                    token: h.token(),
+                });
+            }
             W::Pass | W::Lower | W::CrownAnswer | W::CrownAnswerBad => {
-                let Some(token) = self.w.crown_holds.clone() else { return };
+                // The call says which crown and which conversation made it:
+                // the one that read the hand, whoever wears the crown now.
+                let Some(Held { by, session, token }) = self.w.crown_holds.clone() else { return };
                 let _ = self.send(match w {
-                    W::Pass => Event::Pass { by, token },
-                    W::Lower => Event::CrownLower { by, token },
+                    W::Pass => Event::Pass { by, session, token },
+                    W::Lower => Event::CrownLower { by, session, token },
                     W::CrownAnswer => {
-                        Event::CrownAnswer { by, token, answer: fitting(self.w.hand()) }
+                        Event::CrownAnswer { by, session, token, answer: fitting(self.w.hand()) }
                     }
-                    _ => Event::CrownAnswer { by, token, answer: Answer::Pick(99) },
+                    _ => Event::CrownAnswer { by, session, token, answer: Answer::Pick(99) },
                 });
             }
             W::CrownLine(ak) => {
@@ -771,12 +807,33 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     self.line(by, key, Ak::None);
                 }
             }
+            W::QueueLine => {
+                let Some(session) = self.w.env().crown.and_then(|c| c.session) else { return };
+                let (id, key) = (self.fresh('h'), self.fresh('k'));
+                self.w.queued_line = Some(Event::CrownLine {
+                    id,
+                    key: Some(key),
+                    by,
+                    session,
+                    words: "the crown's line".into(),
+                    ask: ask(Ak::YesNo),
+                });
+            }
+            W::QueuedLineArrives => {
+                if let Some(line) = self.w.queued_line.take() {
+                    let _ = self.send(line);
+                }
+            }
             W::Sees(i) => {
                 let (token, attempt, pending) = match self.w.hand() {
                     Some(h) => (Some(h.token()), h.attempts, h.pending.as_ref().map(|p| p.attempt)),
                     None => (None, 0, None),
                 };
-                let debt = self.w.debt_id();
+                let debt = self.w.view().debts.first().map(|d| DebtRef {
+                    done: d.done.clone(),
+                    rev: d.rev,
+                    to: d.to,
+                });
                 let debt_to = debt.as_ref().and(self.w.env().worker);
                 let s = &mut self.w.screens[screen(i)];
                 s.debt = debt;
@@ -842,17 +899,15 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                 let _ = self.send(match w {
                     W::TakeUp(_) | W::PaneEntered(_) | W::PaneLeft(_) => Event::TakeUp {
                         token,
-                        words: None,
-                        road: match w {
-                            W::PaneEntered(_) => Road::PaneEntered,
-                            W::PaneLeft(_) => Road::PaneLeft,
-                            _ => Road::PageLeft,
+                        how: match w {
+                            W::PaneEntered(_) => Taken::PaneEntered,
+                            W::PaneLeft(_) => Taken::PaneLeft,
+                            _ => Taken::PageLeft,
                         },
                     },
                     W::SendWords(_) => Event::TakeUp {
                         token,
-                        road: Road::BoardWords,
-                        words: Some("typed through the board".into()),
+                        how: Taken::BoardWords("typed through the board".into()),
                     },
                     W::Dismiss(_) => Event::Dismiss { token },
                     _ => Event::HandBack { token },
@@ -867,13 +922,14 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                 }
             }
             W::Resend(i) | W::Arrived(i) | W::Drop(i) => {
-                let Some(done) = self.w.screens[screen(i)].debt.clone() else { return };
-                // A screen that drew no recipient (no worker then) names none.
-                let to = self.w.screens[screen(i)].debt_to.unwrap_or_default();
+                // The debt as this screen drew it; and for a resend the
+                // recipient it showed, none if it showed none.
+                let Some(debt) = self.w.screens[screen(i)].debt.clone() else { return };
+                let to = self.w.screens[screen(i)].debt_to;
                 let _ = self.send(match w {
-                    W::Resend(_) => Event::Resend { done, to },
-                    W::Arrived(_) => Event::Arrived { done },
-                    _ => Event::Drop { done },
+                    W::Resend(_) => Event::Resend { debt, to },
+                    W::Arrived(_) => Event::Arrived { debt },
+                    _ => Event::Drop { debt },
                 });
             }
             W::ScreenGone(_) => {
@@ -896,8 +952,9 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                 let s = self.w.sentences.remove(0);
                 if let Some(t) = &s.hand {
                     self.w.named.insert((s.session, t.id.clone(), t.rev));
-                    if self.w.env().crown.is_some_and(|c| c.session == Some(s.session)) {
-                        self.w.crown_holds = Some(t.clone());
+                    if let Some(c) = self.w.env().crown.filter(|c| c.session == Some(s.session)) {
+                        self.w.crown_holds =
+                            Some(Held { by: c.ticket, session: s.session, token: t.clone() });
                     }
                 }
                 let _ = self.send(Event::Told { session: s.session, hand: s.hand, done: s.done });
@@ -915,40 +972,49 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             W::PrepareSubmit => self.w.prepared_submit = self.w.view().due.into_iter().next(),
             W::Submit | W::SubmitPrepared => {
                 let view = self.w.view();
-                let done = if w == W::SubmitPrepared {
+                let debt = if w == W::SubmitPrepared {
                     self.w.prepared_submit.take()
                 } else {
                     // Try a due answer first. Also exercise the reducer's refusal
                     // when the only remaining answer is for a departed worker.
                     view.due.into_iter().next().or_else(|| {
-                        view.debts.into_iter().find(|d| d.state == DebtState::Saved).map(|d| d.done)
+                        view.debts
+                            .into_iter()
+                            .find(|d| d.state == DebtState::Saved)
+                            .map(|d| DebtRef { done: d.done, rev: d.rev, to: d.to })
                     })
                 };
-                let Some(done) = done else { return };
+                let Some(debt) = debt else { return };
                 if self.m.sends_before_saving() {
                     // The faulty order: on the road first, saved by the
                     // adapter's next step.
-                    self.put_on_road(done.clone());
-                    self.w.unsaved = Some(done);
-                } else if self.send(Event::Submitted { done: done.clone() }).is_ok() {
-                    // Saved. Going on the road is the adapter's next step,
-                    // its own event.
-                    self.w.outbox.push(done);
+                    self.put_on_road(debt.clone());
+                    self.w.unsaved = Some(debt);
+                } else if self.send(Event::Submitted { debt: debt.clone() }).is_ok() {
+                    // Saved. The dispatch keeps the debt as it was saved: its
+                    // id, revision and recipient. Going on the road is the
+                    // adapter's next step, its own event.
+                    self.w.outbox.push(debt);
                 }
             }
             W::Enqueue => {
-                if let Some(done) = self.w.unsaved.take() {
-                    let _ = self.send(Event::Submitted { done });
+                if let Some(debt) = self.w.unsaved.take() {
+                    let _ = self.send(Event::Submitted { debt });
                 } else if !self.w.outbox.is_empty() {
-                    let done = self.w.outbox.remove(0);
-                    self.put_on_road(done);
+                    // Sent only if the record still says the same at this
+                    // moment; otherwise the dispatch is discarded.
+                    let dispatch = self.w.outbox.remove(0);
+                    if self.m.sends_unchecked() || may_send(&self.w.hands, &dispatch) {
+                        self.put_on_road(dispatch);
+                    }
                 }
             }
             W::Tick => {}
             W::Resubmit => {
                 let sent = self.w.view().debts.into_iter().find(|d| d.state != DebtState::Saved);
                 if let Some(d) = sent {
-                    let _ = self.send(Event::Submitted { done: d.done });
+                    let debt = DebtRef { done: d.done, rev: d.rev, to: d.to };
+                    let _ = self.send(Event::Submitted { debt });
                 }
             }
             W::WorkerReceipt => {
@@ -970,12 +1036,13 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             }
             W::Ghost => {
                 let ghost = || "ghost".to_string();
+                let debt = || DebtRef { done: ghost(), rev: 0, to: worker_session(0) };
                 for event in [
-                    Event::Submitted { done: ghost() },
+                    Event::Submitted { debt: debt() },
                     Event::Received { done: ghost(), session: worker_session(0) },
-                    Event::Resend { done: ghost(), to: worker_session(0) },
-                    Event::Arrived { done: ghost() },
-                    Event::Drop { done: ghost() },
+                    Event::Resend { debt: debt(), to: Some(worker_session(0)) },
+                    Event::Arrived { debt: debt() },
+                    Event::Drop { debt: debt() },
                     Event::ItemTick { id: ghost(), by: ItemBy::Person },
                     Event::ItemUntick { id: ghost(), by: ItemBy::Person },
                     Event::ItemRemove { id: ghost(), by: ItemBy::Agent },
@@ -1026,14 +1093,12 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     Some(0) => 1,
                     _ => 0,
                 });
-                self.w.crown_holds = None;
             }
             W::CrownSessionUnknown => self.w.crown_identified = false,
             W::CrownSessionNew => {
                 self.w.crown_identified = true;
                 if let Some(c) = self.w.crown {
                     self.w.crown_generation[c as usize] += 1;
-                    self.w.crown_holds = None;
                 }
             }
             W::WorkerParks => self.w.worker_parked = true,

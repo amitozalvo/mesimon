@@ -57,6 +57,11 @@ pub trait Machine {
     fn sends_before_saving(&self) -> bool {
         false
     }
+    /// The daemon's part, asking `may_send` before a dispatch goes on the
+    /// road, left out (a twin's seed).
+    fn sends_unchecked(&self) -> bool {
+        false
+    }
 }
 
 /// `hand::apply` and `hand::view`: what ships.
@@ -113,6 +118,13 @@ fn the_table_passes_every_script() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Receipts and refusals, which leave no trace in the world a script can
+/// look at: the cold read's rulings 4, 5, 9, 14, 17 and 18.
+#[test]
+fn the_table_gives_the_receipts_and_refusals_the_rulings_name() {
+    scripts::observations(&Twin(None));
 }
 
 #[test]
@@ -250,6 +262,7 @@ fn a_full_record_reads_back_equal() {
             unable_since: Some(world::START + 1),
             passed_by: None,
             returned: true,
+            back_spent: true,
             crown_line: false,
             line_of: None,
             legacy: true,
@@ -270,6 +283,7 @@ fn a_full_record_reads_back_equal() {
             owe_crown: true,
             owe_worker: Some(Debt {
                 session: world::worker_session(1),
+                rev: 2,
                 submitted_at: Some(world::START),
                 repeat: true,
             }),
@@ -339,7 +353,8 @@ fn check_names_the_invariant_a_bad_record_breaks() {
     let tick = Raised { ask: world::ask(world::Ak::Tick), ..good.clone() };
     assert!(broken(tick, &env).contains(&8));
     // 0: a person's hand carrying a crown's marks.
-    let muddled = Raised { to: HandTo::Person, crown: None, returned: true, ..good };
+    let muddled =
+        Raised { to: HandTo::Person, crown: None, returned: true, back_spent: true, ..good };
     assert_eq!(broken(muddled, &env), [0]);
 }
 
@@ -397,8 +412,11 @@ mod seed {
     }
 
     #[test]
+    /// Since "crown decides" is once per hand, the first script this seed
+    /// meets refuses the stale tap anyway, for another reason: the table's
+    /// row sees the wrong refusal before any law sees a change.
     fn stale_rev_accepted() {
-        caught(Seed::StaleRevAccepted, Kind::Law(5));
+        caught(Seed::StaleRevAccepted, Kind::Row("hand_back.stale"));
     }
 
     #[test]
@@ -488,8 +506,51 @@ mod seed {
     }
 
     #[test]
+    fn second_pass_renews_hand_back() {
+        caught(Seed::SecondPassRenewsHandBack, Kind::Row("pass.to_person"));
+    }
+
+    #[test]
+    fn crown_lowers_an_ask() {
+        caught(Seed::CrownLowersAnAsk, Kind::Law(8));
+    }
+
+    #[test]
+    fn crown_change_restarts_idle() {
+        caught(Seed::CrownChangeRestartsIdle, Kind::Law(13));
+    }
+
+    #[test]
+    fn settle_leaves_submission_ahead() {
+        caught(
+            Seed::SettleLeavesSubmissionAhead,
+            Kind::Row("settle.restamps_a_submission_the_clock_fell_behind"),
+        );
+    }
+
+    #[test]
+    fn load_dates_to_epoch() {
+        caught(Seed::LoadDatesToEpoch, Kind::Law(13));
+    }
+
+    #[test]
+    fn any_crown_session_acts() {
+        caught(Seed::AnyCrownSessionActs, Kind::Law(2));
+    }
+
+    #[test]
+    fn stale_debt_acts() {
+        caught(Seed::StaleDebtActs, Kind::Law(5));
+    }
+
+    #[test]
+    fn sends_unchecked() {
+        caught(Seed::SendsUnchecked, Kind::Law(16));
+    }
+
+    #[test]
     fn every_seed_has_its_test() {
-        assert_eq!(twin::SEEDS.len(), 21);
+        assert_eq!(twin::SEEDS.len(), 29);
     }
 }
 
@@ -525,6 +586,12 @@ mod production {
                 failure.report(&Production, start)
             );
         }
+    }
+
+    #[test]
+    #[ignore = "slice 1: the reducer follows the contract's last round behind this gate"]
+    fn gives_the_receipts_and_refusals_the_rulings_name() {
+        scripts::observations(&Production);
     }
 
     #[test]
