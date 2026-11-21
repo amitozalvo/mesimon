@@ -415,6 +415,7 @@ mod tests {
                         from: SessionState::Sleeping,
                         to: SessionState::Running,
                         attention_added: false,
+                        automatic_prompt: false,
                         confidence: Confidence::High,
                     },
                 );
@@ -578,6 +579,7 @@ mod tests {
                         from: seat.state.clone(),
                         to: SessionState::Running,
                         attention_added: false,
+                        automatic_prompt: false,
                         confidence: Confidence::High,
                     },
                 );
@@ -616,7 +618,13 @@ mod tests {
                 }
                 d.receipt_state(
                     &rec,
-                    &Change { from, to, attention_added: false, confidence: Confidence::High },
+                    &Change {
+                        from,
+                        to,
+                        attention_added: false,
+                        automatic_prompt: false,
+                        confidence: Confidence::High,
+                    },
                 );
             }
             let receipt = d.receipts[&id].stamp.clone();
@@ -675,6 +683,7 @@ mod tests {
                     from: SessionState::Idle { stop_reason: StopReason::EndTurn },
                     to: SessionState::Running,
                     attention_added: false,
+                    automatic_prompt: false,
                     confidence: Confidence::High,
                 },
             );
@@ -823,8 +832,13 @@ mod tests {
                 beginning: true,
             },
         );
-        let change =
-            |from, to| Change { from, to, attention_added: false, confidence: Confidence::High };
+        let change = |from, to| Change {
+            from,
+            to,
+            attention_added: false,
+            automatic_prompt: false,
+            confidence: Confidence::High,
+        };
         d.receipt_state(&rec, &change(SessionState::Spawning, SessionState::Running));
         assert!(!d.receipts[&rec.ticket].beginning, "own prompt consumed once");
         let frame = HookFrame {

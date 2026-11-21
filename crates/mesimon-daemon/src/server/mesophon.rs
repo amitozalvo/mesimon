@@ -12447,6 +12447,7 @@ mod keys_resume_tests {
             plan: false,
             deliver: super::super::Deliver::Idle,
             from_board: None,
+            board_relaunch: false,
         });
         assert_eq!(
             refusal(d.control_resume(&phone(), to, &t, &s, None, None)),

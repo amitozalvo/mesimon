@@ -270,6 +270,7 @@ impl Daemon {
         id: uuid::Uuid,
         lifted: Option<SessionState>,
         hook: &str,
+        automatic_prompt: bool,
     ) -> bool {
         let Some(from) = lifted else { return false };
         if self.board.session(id).is_none_or(|r| r.state != SessionState::Running) {
@@ -279,6 +280,7 @@ impl Daemon {
             from,
             to: SessionState::Running,
             attention_added: false,
+            automatic_prompt,
             confidence: Confidence::High,
         };
         self.apply_change(id, &change, None, Some(hook))

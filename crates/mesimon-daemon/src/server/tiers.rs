@@ -616,7 +616,11 @@ impl Daemon {
                     ticket,
                     QueuedSeat::Wake(id),
                     text,
-                    super::Asker::Person,
+                    if ack.board_authored {
+                        super::Asker::BoardRelaunch
+                    } else {
+                        super::Asker::Person
+                    },
                     false,
                     plan,
                 ) {

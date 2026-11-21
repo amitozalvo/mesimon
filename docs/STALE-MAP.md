@@ -49981,3 +49981,41 @@ stamps still protect files that older builds cannot read.
 Two limits remain. The first agy turn receives its brief and the board's tools
 arrive from its second turn (T-1381, first-turn warm-up shelved). When several
 artifacts await review, the person decides them in agy's pane (T-1236).
+## T-1411 · A worker's wake leaves the crown's own hand raised (2026-11-21)
+
+On board `c2c1bfcc36ead923`, the rotated and current activity feeds contained 17
+`raise_hand` rows for the crown on T-1273 at the research cutoff. Six distinct
+wakes on November 20 were the first prompt after a raise. In local time the raises
+were at 19:35:45, 19:38:45, 19:41:48, 19:45:12, 19:48:50 and 20:38:16. The
+`crown_wake_sent` rows followed by 74.7, 144.3, 36.9, 14.7, 11.9 and 403.4 s.
+Each was followed within 1.4 s by the crown seat's mod `UserPromptSubmit`, then
+by `crown_wake_delivered`. A raise eight seconds before the last raise was
+replaced before that same wake. The feed records no separate lowering for a
+prompt. Both the hook handler and its idle-to-running edge called `lower_hand_on`.
+Codex did the same on a new turn. Telling a worker's raised hand acknowledged
+that worker's hand on a different ticket.
+
+The delivery now carries whose words went in, independently of the feed actor.
+On a hooked seat, the daemon keeps a fingerprint per submitted board prompt on
+the session until the matching prompt arrives. This covers overlapping submits,
+the short delivery timeout and daemon handover. A mod refusal cancels its frame.
+On Codex the board's Enter and the runtime's new turn identify the submission.
+A delayed transition carries its prompt origin to the tick that commits it.
+The merge train's raised-hand gate and the existing task-notification exception
+could each protect only one road. A worker's own hand also survives a merged
+notice, rebase request, background-task notice or note nudge. A linked board's
+ask and reply follow the same rule on the crown's seat.
+
+The hook identifies words, so identical input racing an outstanding delivery can
+only consume one matching receipt. Codex reports a turn id without prompt text.
+A person who starts a turn before the board presses Enter answers the hand.
+
+The daemon test sends all seven configurable templates with the same words.
+Each preserves the hand, and a person repeating those words answers it. The
+crown e2es on Claude hooks, Claude mod and Codex observed needs-you at one
+after the wake and zero after the person's prompt. The selected hooks run
+passed 211 tests, including Codex, and the mod run passed 11. Both fixture
+audits were clean. The first focused daemon run hit the macOS socket path
+limit in its fixture and passed on rerun with a shorter directory name.
+`cargo ut` passed twice, the second time after the wrapped-paste and Codex
+relaunch changes (3,410 passed, 13 ignored). No agent-facing text changed.

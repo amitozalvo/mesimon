@@ -148,3 +148,112 @@ fn a_person_s_shell_line_from_the_board_answers_the_hand() {
         assert!(!d.crown_hands.contains_key(&ticket));
     });
 }
+
+/// Exercise the template senders with the same custom text. The receipt belongs
+/// to one board delivery, even when the person subsequently types identical words.
+#[test]
+fn each_board_template_keeps_the_hand_for_the_person() {
+    use mesimon_core::command::MergeRequest;
+    use mesimon_core::prompts::AgentPrompt;
+
+    let text = "please review";
+    for kind in AgentPrompt::ALL {
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        with_seat("template", idle, |d, ticket, sid| {
+            d.board.sessions[0].road = Road::Mod;
+            d.modroad.seat_bridge(sid, &["submit"]);
+            d.board.prompts.set(kind, Some(text.into()));
+            let response = match kind {
+                AgentPrompt::Rebase | AgentPrompt::Merged => {
+                    d.worktrees.insert(
+                        ticket,
+                        Binding::new(
+                            d.paths.repo_root.join("wt"),
+                            "msmn/worker".into(),
+                            "cut".into(),
+                            "cut".into(),
+                            BindingStatus::Attached,
+                        ),
+                    );
+                    let request = if kind == AgentPrompt::Rebase {
+                        MergeRequest::Rebase
+                    } else {
+                        MergeRequest::MergedNotice
+                    };
+                    d.merge_to_agent(ticket, request, &Principal::Local, Ack::PROMPT)
+                }
+                AgentPrompt::NoteUpdated => {
+                    let Response::NoteWritten { note: Some(note) } =
+                        d.write_note(ticket, None, "a note".into(), None, &Principal::Local)
+                    else {
+                        panic!("write note")
+                    };
+                    d.note_to_agent(ticket, note)
+                }
+                AgentPrompt::BoardAsk | AgentPrompt::BoardReply => {
+                    d.board.crown = Some(ticket);
+                    d.queued[0].from_board = Some(peer::FromBoard {
+                        name: "peer".into(),
+                        words: text.into(),
+                        reply: kind == AgentPrompt::BoardReply,
+                    });
+                    d.queued[0].text = text.into();
+                    d.send_queued_ask(ticket)
+                }
+                AgentPrompt::CrownWake => {
+                    d.board.crown = Some(ticket);
+                    d.deliver(
+                        ticket,
+                        QueuedSeat::Pane(sid),
+                        text.into(),
+                        Ack::CROWN_WAKE,
+                        false,
+                        false,
+                    )
+                }
+                AgentPrompt::BackgroundTaskNotice => {
+                    d.paste_template(ticket, text, Ack::BACKGROUND_TASK).unwrap();
+                    Response::Ok
+                }
+            };
+            assert!(matches!(response, Response::Ok), "{kind:?}: {response:?}");
+            assert_eq!(d.owed[&sid].sent.as_ref().unwrap().text, text);
+            d.drop_owed(sid); // the engine can queue a taken submit beyond the ack window
+            d.on_hook(prompt_frame(sid, Road::Mod, text));
+            assert_eq!(d.board.sessions[0].state, SessionState::Running);
+            assert!(hand_up(d, ticket), "{kind:?}");
+            d.on_hook(prompt_frame(sid, Road::Mod, text));
+            assert!(!hand_up(d, ticket), "{kind:?}: the person's answer");
+        });
+    }
+}
+
+#[test]
+fn a_person_can_answer_before_the_board_prompt_is_heard() {
+    with_seat("ahead", SessionState::Running, |d, ticket, sid| {
+        d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None);
+        d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
+        assert!(!hand_up(d, ticket));
+        d.board.ticket_mut(ticket).unwrap().raised = Some(raised());
+        d.on_hook(prompt_frame(
+            sid,
+            Road::Hooks,
+            "<pasted_content id=x>\nboard news\n</pasted_content>",
+        ));
+        assert!(hand_up(d, ticket), "the delayed board prompt cannot answer a later hand");
+    });
+}
+
+#[test]
+fn a_dialog_leave_started_by_board_news_keeps_its_origin_while_it_settles() {
+    let dialog = SessionState::RequiresAction { reason: Reason::Question };
+    with_seat("dialog", dialog, |d, ticket, sid| {
+        d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None);
+        d.on_hook(prompt_frame(sid, Road::Hooks, "board news"));
+        let change = d.machines.get_mut(&sid).unwrap().flush(now_ms()).expect("dialog leave");
+        d.apply_change(sid, &change, None, None);
+        assert!(hand_up(d, ticket));
+        d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
+        assert!(!hand_up(d, ticket));
+    });
+}

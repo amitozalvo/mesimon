@@ -4319,6 +4319,7 @@ pub(in crate::server) mod tests {
             from,
             to,
             attention_added: false,
+            automatic_prompt: false,
             confidence: Confidence::High,
         };
         let asked = change(SessionState::Running, question.clone());
@@ -4398,6 +4399,7 @@ pub(in crate::server) mod tests {
             from,
             to,
             attention_added: false,
+            automatic_prompt: false,
             confidence: Confidence::High,
         };
         let limited = change(SessionState::Running, quota.clone());
@@ -4428,6 +4430,7 @@ pub(in crate::server) mod tests {
             from,
             to,
             attention_added: false,
+            automatic_prompt: false,
             confidence,
         };
         let server = failed(FailReason::Server);
@@ -4493,6 +4496,7 @@ pub(in crate::server) mod tests {
             from,
             to,
             attention_added: false,
+            automatic_prompt: false,
             confidence: Confidence::High,
         };
         let server = failed(FailReason::Server);

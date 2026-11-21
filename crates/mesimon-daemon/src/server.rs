@@ -1633,6 +1633,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 plan: e.plan,
                 deliver: Deliver::Idle,
                 from_board: None,
+                board_relaunch: e.board_relaunch,
             })
         })
         .collect();
@@ -2845,6 +2846,7 @@ const PLAN_TRIES: u8 = 2;
 struct Ack {
     by: &'static str,
     word: &'static str,
+    board_authored: bool,
 }
 
 impl Ack {
@@ -2858,12 +2860,16 @@ impl Ack {
     /// request. Every launch road takes this one whatever its caller says
     /// (`Daemon::park`), so a queued Start or Wake never reads as an
     /// in-flight ASK (`ask_in_flight`).
-    const PROMPT: Ack = Ack { by: "user", word: "prompt_submitted" };
+    const PROMPT: Ack = Ack { by: "user", word: "prompt_submitted", board_authored: false };
     /// A queued ask's paste landed — the one word the snapshot's
     /// `Pending::in_flight` row and the ask receipts read.
-    const QUEUED: Ack = Ack { by: "automation", word: "queued_ask_delivered" };
+    const QUEUED: Ack =
+        Ack { by: "automation", word: "queued_ask_delivered", board_authored: false };
+    const BACKGROUND_TASK: Ack =
+        Ack { by: "automation", word: "background_task_notice", board_authored: true };
     /// The board's sentence to the crown landed (T-414).
-    const CROWN_WAKE: Ack = Ack { by: "automation", word: "crown_wake_delivered" };
+    const CROWN_WAKE: Ack =
+        Ack { by: "automation", word: "crown_wake_delivered", board_authored: true };
 }
 
 /// What a Codex crown's box says about the wake pasted into it (T-918,
@@ -3204,6 +3210,8 @@ struct QueuedAsk {
     /// where it came from and the words before the template. Held for a
     /// person like a crown's ask unless `sends`; never persisted, like one.
     from_board: Option<peer::FromBoard>,
+    /// A Codex tier switch re-queued board-authored words on its new pane.
+    board_relaunch: bool,
 }
 
 /// Who has a pane open as `paste_at` is about to type into it (T-966,
@@ -3322,6 +3330,13 @@ fn young_seat(state: &SessionState, launched_at: Option<u64>, now: u64, wait: u6
 }
 
 impl QueuedAsk {
+    fn ack(&self, feed: Ack) -> Ack {
+        Ack {
+            board_authored: self.board_relaunch || self.from_board.is_some() || self.by.is_some(),
+            ..feed
+        }
+    }
+
     /// Waits for a person's `^y`: the crown's ask the board does not let it
     /// send (T-413, T-550), or one the daemon held on a question (T-420).
     /// The queue neither delivers it nor lets it take its checkout's turn.
@@ -5691,6 +5706,7 @@ impl Daemon {
                 rec.pending_submit = false;
                 rec.pending_prefill = false;
                 rec.codex_submit_sent = false;
+                rec.codex_board_submit = false;
                 rec.codex_pending_seq = None;
                 rec.codex_observed_seq = snapshot.sequence;
                 continue;
@@ -5704,6 +5720,7 @@ impl Daemon {
                 self.codex_ready.remove(&id);
             }
             let newer = snapshot.sequence > rec.codex_observed_seq;
+            let board_submit = rec.codex_submit_sent && rec.codex_board_submit;
             let new_turn = snapshot.turn_id.is_some() && snapshot.turn_id != rec.codex_turn_id;
             let ticket = rec.ticket;
             let held = snapshot.observation_hold || (rec.pending_submit && !new_turn);
@@ -5754,12 +5771,15 @@ impl Daemon {
                 rec.pending_prefill = false;
                 rec.pending_submit = false;
                 rec.codex_submit_sent = false;
+                rec.codex_board_submit = false;
                 self.codex_input_due.remove(&id);
                 self.moves.asked_by_hand(ticket);
                 // The Codex counterpart of `UserPromptSubmit`: whatever was
                 // owed on this pane, a turn began.
                 self.ack_owed(id, None);
-                self.lower_hand_on(ticket);
+                if !board_submit {
+                    self.lower_hand_on(ticket);
+                }
                 self.forget_told_hand(ticket);
             }
             let signal = match snapshot.state {
@@ -5785,7 +5805,7 @@ impl Daemon {
                 .machines
                 .entry(id)
                 .or_insert_with(|| Machine::new(SessionState::unknown(), now));
-            let (change, decision) = machine.apply_explained(&signal, now);
+            let (change, decision) = machine.apply_attributed(&signal, now, board_submit);
             if change.is_none() && machine.view().pending.is_none() {
                 if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                     rec.codex_observed_seq = snapshot.sequence;
@@ -6250,6 +6270,8 @@ impl Daemon {
                     self.control_submitted(id);
                     if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                         rec.codex_submit_sent = true;
+                        rec.codex_board_submit =
+                            self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
                         rec.observation_hold = true;
                     }
                     dirty = true;
@@ -6636,6 +6658,7 @@ impl Daemon {
             // that stands for a person counts it: no queued or parked ask
             // dropped, no paste acked, no hand lowered, no drag guard cleared,
             // no dialog spoken past.
+            let mut automatic_prompt = notified;
             if notified {
                 if let Some(t) = self.board.session(id).map(|s| s.ticket) {
                     self.crown_notified(t, id);
@@ -6651,16 +6674,20 @@ impl Daemon {
                 }
                 *self.prompts_heard.entry(id).or_default() += 1;
                 if let Some(t) = self.board.session(id).map(|s| s.ticket) {
+                    let words = frame.payload["prompt"]
+                        .as_str()
+                        .or(frame.payload["lastUserInput"].as_str());
+                    automatic_prompt = self.take_board_prompt(id, words);
+                    dirty |= automatic_prompt;
                     self.crown_prompted(t);
                     self.moves.asked_by_hand(t);
                     // Our own paste's ack — the owed Enter paid, by us or by
                     // the user typing their own — or the user talking to the
                     // agent while an ask waited, which drops it (2026-09-04).
                     dirty |= self.ack_prompt_hook(t, id, &frame);
-                    // A raised hand has been answered (T-107). Same road,
-                    // same reasoning: whoever typed, the agent is no longer
-                    // waiting on a person.
-                    dirty |= self.lower_hand_on(t);
+                    if !automatic_prompt {
+                        dirty |= self.lower_hand_on(t);
+                    }
                     self.forget_told_hand(t);
                 }
             }
@@ -6702,8 +6729,11 @@ impl Daemon {
                 &sig
             };
             let scoped = child.map(|child| child.scoped(Some(attention_signal.clone())));
-            let (change, decision) =
-                machine.apply_explained(scoped.as_ref().unwrap_or(attention_signal), now);
+            let (change, decision) = machine.apply_attributed(
+                scoped.as_ref().unwrap_or(attention_signal),
+                now,
+                automatic_prompt,
+            );
             self.feed.state_decision(id, &frame.event, &decision);
             let crashed = SessionState::Exited { reason: ExitReason::Crashed };
             let crashed_now = change.as_ref().is_some_and(|c| c.to == crashed && c.from != c.to);
@@ -6736,7 +6766,7 @@ impl Daemon {
                     }
                 }
             }
-            dirty |= self.begin_lifted_turn(id, lifted, &frame.event);
+            dirty |= self.begin_lifted_turn(id, lifted, &frame.event, automatic_prompt);
             if let Some(change) = change {
                 dirty |= self.apply_change(id, &change, observation.detail, Some(&frame.event));
                 // ...unless the user simply left. A clean exit is a park.
@@ -6897,6 +6927,7 @@ impl Daemon {
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.pending_submit = true;
             rec.codex_submit_sent = false;
+            rec.codex_board_submit = rec.kind == SessionKind::Codex && ack.board_authored;
         }
         self.persist_and_notify();
     }
@@ -7024,7 +7055,8 @@ impl Daemon {
         rec.pending_submit = true;
         let ticket = rec.ticket;
         let parked = Parked { text: unsent.text, brief: unsent.brief, title: unsent.brief };
-        self.owed.insert(id, Owed::launch(ticket, parked, Ack::PROMPT));
+        let ack = Ack { board_authored: rec.codex_board_submit, ..Ack::PROMPT };
+        self.owed.insert(id, Owed::launch(ticket, parked, ack));
         self.feed.board("daemon", "prompt_resent", Some(ticket));
         true
     }
@@ -7210,7 +7242,11 @@ impl Daemon {
         // ticket with no description sent its title alone, and nothing was
         // read.
         let read = words.brief && self.description_body(ticket).is_some();
+        let key = ack.board_authored.then(|| mesimon_core::crownact::words_key(&text));
         let frame = self.mod_enqueue(id, ModCommand::Submit { text });
+        if let Some(words) = key {
+            self.remember_board_prompt(id, words, Some(frame.clone()));
+        }
         // A crown wake parked on a launch goes down as this frame (T-936):
         // from here it is that frame's to settle, by seat and pane.
         if ack.is_crown_wake() {
@@ -7324,7 +7360,21 @@ impl Daemon {
             };
             let (sent_word, failed_word, key_name) = key.words();
             match sent {
-                Ok(()) => self.feed.board("daemon", sent_word, ticket),
+                Ok(()) => {
+                    if let Some(words) = self
+                        .owed
+                        .get(&id)
+                        .filter(|o| o.ack.board_authored)
+                        .and_then(|o| o.sent.as_ref())
+                    {
+                        self.remember_board_prompt(
+                            id,
+                            mesimon_core::crownact::words_key(&words.text),
+                            None,
+                        );
+                    }
+                    self.feed.board("daemon", sent_word, ticket);
+                }
                 Err(e) => {
                     // The words stand in the box; the person sends them.
                     let (word, why) = match e {
@@ -7577,6 +7627,9 @@ impl Daemon {
         // its take nothing was told and no hand came down; after it (T-990)
         // the wakes told at the take are owed again, their hands as the
         // take left them.
+        if matches!(outcome, "dropped" | "rejected") {
+            self.cancel_board_prompt(id, fid);
+        }
         let taken = self.taken_wake(id, fid);
         if matches!(outcome, "dropped" | "rejected")
             && (taken.is_some() || self.submitted_wake(id, fid))
@@ -7747,6 +7800,59 @@ impl Daemon {
             rec.pending_submit = false;
         }
         owed
+    }
+
+    /// A submit may be held by the engine past the checkout's ack window, or behind
+    /// a person's prompt. Match its words once, independently of the current owed entry.
+    fn remember_board_prompt(&mut self, id: uuid::Uuid, words: u64, frame: Option<String>) {
+        if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            rec.board_prompts.push(mesimon_core::board::BoardPromptReceipt { words, frame });
+            self.persist_sessions();
+        }
+    }
+
+    fn take_board_prompt(&mut self, id: uuid::Uuid, words: Option<&str>) -> bool {
+        let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else { return false };
+        if rec.board_prompts.is_empty() {
+            return false;
+        }
+        let found = match words.filter(|w| !w.is_empty()) {
+            Some(text) => {
+                let matches = |text: &str| {
+                    let key = mesimon_core::crownact::words_key(text);
+                    rec.board_prompts.iter().position(|p| p.words == key)
+                };
+                matches(text).or_else(|| {
+                    if let Some(mesimon_core::adopt::Said::Words(paste)) =
+                        mesimon_core::adopt::user_said(text)
+                    {
+                        if paste != text {
+                            return matches(&paste);
+                        }
+                    }
+                    None
+                })
+            }
+            // A frame without words can only acknowledge the current sent delivery.
+            None => self
+                .owed
+                .get(&id)
+                .filter(|o| o.ack.board_authored && o.parked.is_none())
+                .and_then(|o| rec.board_prompts.iter().position(|p| p.frame == o.frame)),
+        };
+        let Some(i) = found else { return false };
+        rec.board_prompts.remove(i);
+        true
+    }
+
+    fn cancel_board_prompt(&mut self, id: uuid::Uuid, frame: &str) {
+        if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            let before = rec.board_prompts.len();
+            rec.board_prompts.retain(|p| p.frame.as_deref() != Some(frame));
+            if rec.board_prompts.len() != before {
+                self.persist_sessions();
+            }
+        }
     }
 
     /// A prompt reached this session's agent: ours owed — the ack, with its
@@ -8237,7 +8343,10 @@ impl Daemon {
                 // as their prompt would (T-1287): no `UserPromptSubmit` comes
                 // for it, and the notification of a `!` run Claude Code put in
                 // the background no longer stands in for one.
-                let person = self.owed.get(&id).map(|o| (o.ticket, o.ack.word == Ack::PROMPT.word));
+                let person = self
+                    .owed
+                    .get(&id)
+                    .map(|o| (o.ticket, !o.ack.board_authored && o.ack.word == Ack::PROMPT.word));
                 changed |= self.ack_owed(id, None);
                 if let Some((ticket, true)) = person {
                     changed |= self.lower_hand_on(ticket);
@@ -8470,12 +8579,20 @@ impl Daemon {
             match owed.parked.take() {
                 Some(parked) => {
                     let brief = parked.brief;
+                    let owed_board_prompt = owed.ack.board_authored;
                     let text = self.launch_words(ticket, &parked);
                     let pasted = if text.is_empty() {
                         self.backend.send_enter(&sid16).is_ok()
                     } else {
                         self.backend.paste_text(&sid16, &text).is_ok()
                     };
+                    if pasted && owed_board_prompt && !road::is_command(&text) {
+                        self.remember_board_prompt(
+                            id,
+                            mesimon_core::crownact::words_key(&text),
+                            None,
+                        );
+                    }
                     // The words go in now, not when they were parked.
                     if let Some(owed) = self.owed.get_mut(&id) {
                         owed.sent_at = Some(now_ms());
@@ -8796,7 +8913,10 @@ impl Daemon {
             && (turn_began || (dialog_left && snapshot.kind.is_agent()))
             && matches!(change.to, SessionState::Running)
         {
-            self.lower_hand_on(snapshot.ticket);
+            // Codex names its new turn separately; Running can arrive on either side of its id.
+            if !change.automatic_prompt && !(turn_began && snapshot.kind == SessionKind::Codex) {
+                self.lower_hand_on(snapshot.ticket);
+            }
             self.forget_told_hand(snapshot.ticket);
         }
         if !held_stop {
@@ -12741,7 +12861,7 @@ impl Daemon {
             return "no_pane";
         }
         let req = mesimon_core::command::MergeRequest::MergedNotice;
-        let ack = Ack { by: "automation", word: "merge_notice_landed" };
+        let ack = Ack { by: "automation", word: "merge_notice_landed", ..Ack::PROMPT };
         match self.merge_to_agent(id, req, by, ack) {
             Response::Ok => {
                 self.feed_after_paste(id, "automation", "merge_notified", "merge_notice_failed");
@@ -14388,6 +14508,7 @@ impl Daemon {
                     text: q.text.clone(),
                     queued_at: q.queued_at,
                     plan: q.plan,
+                    board_relaunch: q.board_relaunch,
                 })
             })
             .collect();
@@ -16033,7 +16154,7 @@ impl Daemon {
                 ));
             }
         }
-        if let Err(message) = self.paste_to_ticket(id, &text, ack) {
+        if let Err(message) = self.paste_template(id, &text, ack) {
             return Response::Err { message };
         }
         // The turn that takes these words is a merge step: the crown is not
@@ -16061,6 +16182,11 @@ impl Daemon {
             });
         }
         Response::Ok
+    }
+
+    /// The feed credits whoever requested the template. Its words are the board's.
+    fn paste_template(&mut self, ticket: ulid::Ulid, text: &str, ack: Ack) -> Result<(), String> {
+        self.paste_to_ticket(ticket, text, Ack { board_authored: true, ..ack })
     }
 
     /// Words into the ticket's paned claude — `pane_target`, the one session
@@ -16296,6 +16422,8 @@ impl Daemon {
         self.await_bridge(id, now);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.launched_at = Some(now);
+            rec.board_prompts.clear();
+            rec.codex_board_submit = false;
             rec.typed_title = None;
         }
     }
@@ -16394,6 +16522,9 @@ impl Daemon {
         sent: Option<Parked>,
     ) {
         let command = road::is_command(text);
+        if ack.board_authored && !command {
+            self.remember_board_prompt(id, mesimon_core::crownact::words_key(text), None);
+        }
         let mut owed = Owed::pasted(ticket, ack, now_ms());
         owed.screen_acked = command;
         owed.sent = sent;
@@ -16664,7 +16795,11 @@ impl Daemon {
                     if self.train.notice() {
                         if self.board.pane_target(t).is_some() {
                             let req = mesimon_core::command::MergeRequest::MergedNotice;
-                            let ack = Ack { by: "automation", word: "merge_train_notice_landed" };
+                            let ack = Ack {
+                                by: "automation",
+                                word: "merge_train_notice_landed",
+                                ..Ack::PROMPT
+                            };
                             match self.merge_to_agent(t, req, &by, ack) {
                                 Response::Ok => {
                                     self.feed_after_paste(
@@ -16703,7 +16838,7 @@ impl Daemon {
         }
         let Some(t) = plan.rebase.first().copied() else { return false };
         let was_fused = self.train.is_fused(t);
-        let ack = Ack { by: "automation", word: "merge_train_rebase_landed" };
+        let ack = Ack { by: "automation", word: "merge_train_rebase_landed", ..Ack::PROMPT };
         match self.merge_to_agent(t, mesimon_core::command::MergeRequest::Rebase, &by, ack) {
             Response::Ok => {
                 self.train_acted_ms = mesimon_core::clock::now_ms();
@@ -16983,7 +17118,7 @@ impl Daemon {
             mesimon_core::prompts::AgentPrompt::NoteUpdated,
             &[("note", &name), ("id", &note_id)],
         );
-        match self.paste_to_ticket(ticket, &text, Ack::PROMPT) {
+        match self.paste_template(ticket, &text, Ack::PROMPT) {
             Ok(()) => Response::Ok,
             Err(message) => Response::Err { message },
         }
@@ -17630,8 +17765,9 @@ impl Daemon {
         accept_plan: bool,
         plan: bool,
     ) -> Result<(), String> {
+        let board_relaunch = matches!(asker, Asker::BoardRelaunch);
         let (by, peer) = match asker {
-            Asker::Person => (None, None),
+            Asker::Person | Asker::BoardRelaunch => (None, None),
             Asker::Agent(crown) => (Some(crown), None),
             Asker::Board(from) => (None, Some(from)),
         };
@@ -17727,6 +17863,7 @@ impl Daemon {
             q.deliver = Deliver::Idle;
             let peer_ask = peer.is_some();
             q.from_board = peer;
+            q.board_relaunch = board_relaunch;
             if by.is_none() && !peer_ask {
                 self.feed.board("local", "queued_ask_replaced", Some(ticket));
             }
@@ -17745,6 +17882,7 @@ impl Daemon {
                 plan: plan && !accept_plan,
                 deliver: Deliver::Idle,
                 from_board: peer,
+                board_relaunch,
             });
             if by.is_none() && self.queued.last().is_none_or(|q| q.from_board.is_none()) {
                 self.feed.board("local", &fresh, Some(ticket));
@@ -17828,6 +17966,7 @@ impl Daemon {
             plan: false,
             deliver: Deliver::Idle,
             from_board: None,
+            board_relaunch: false,
         });
         self.feed.board_ask(
             "daemon",
@@ -18217,6 +18356,8 @@ impl Daemon {
             // Kept for `paste_at`'s refusal (T-958): a person who opened the
             // pane since the sample gets no key, and the entry goes back.
             let kept = entry.clone();
+            let pane_ack = entry.ack(Ack::QUEUED);
+            let launch_ack = entry.ack(Ack::PROMPT);
             let QueuedAsk { ticket, seat, text, plan, by, from_board, .. } = entry;
             // A linked board's words by their key, read before they move.
             let from_board = from_board.map(|fb| (fb, mesimon_core::crownact::words_key(&text)));
@@ -18249,7 +18390,7 @@ impl Daemon {
                     if (!plan || self.session_kind(pane) == SessionKind::Codex)
                         && !self.tier_owed(pane) =>
                 {
-                    match self.deliver_queued_ask(ticket, seat, text, Ack::QUEUED, plan, false) {
+                    match self.deliver_queued_ask(ticket, seat, text, pane_ack, plan, false) {
                         Response::Ok => true,
                         _ if self.took_person_refusal(seat_id) => {
                             self.queue_kept(i, kept);
@@ -18262,7 +18403,7 @@ impl Daemon {
                         }
                     }
                 }
-                seat => match self.deliver(ticket, seat, text, Ack::PROMPT, plan, false) {
+                seat => match self.deliver(ticket, seat, text, launch_ack, plan, false) {
                     resp @ Response::Err { .. } => {
                         self.crown_ask_failed(ticket, by, &resp);
                         let Response::Err { message } = resp else { unreachable!() };
@@ -18735,12 +18876,13 @@ impl Daemon {
         }
         let entry = self.queued.remove(i);
         let mut kept = entry.clone();
+        let ack = entry.ack(Ack::QUEUED);
         let QueuedAsk { ticket, seat, text, .. } = entry;
         if !self.seat_stands(ticket, &seat) {
             self.feed.board("automation", "queued_ask_dropped_target_gone", Some(ticket));
             return true;
         }
-        match self.deliver_queued_ask(ticket, seat, text, Ack::QUEUED, false, false) {
+        match self.deliver_queued_ask(ticket, seat, text, ack, false, false) {
             Response::Ok => {
                 self.feed.board("automation", "queued_ask_sent_after_plan", Some(ticket));
             }
@@ -18808,8 +18950,8 @@ impl Daemon {
         let words = q.by.map(|_| q.text.clone());
         let heard = q.from_board.as_ref().map(|_| mesimon_core::crownact::words_key(&q.text));
         let (seat_id, working) = self.ask_seat(&q.seat);
-        let response =
-            self.deliver_queued_ask(ticket, q.seat, q.text, Ack::QUEUED, q.plan, immediately);
+        let ack = q.ack(Ack::QUEUED);
+        let response = self.deliver_queued_ask(ticket, q.seat, q.text, ack, q.plan, immediately);
         // A person at the pane (T-958): no key went in, so the entry goes
         // back as it was, and the crown's record still reads `queued`. The
         // drain sends it once the pane is free and its agent takes words.
@@ -19294,11 +19436,8 @@ impl Daemon {
     /// since none of them gave the agent anything. Archive, snooze and
     /// delete forget it too (`drop_crown_if`, `snooze_ticket`).
     ///
-    /// The daemon cannot tell its own paste's ack from a line the user typed
-    /// (the queued ask states the same limit), so a prompt mesimon delivers
-    /// also lowers the hand. The one delivery that would have mattered — the
-    /// merge train's notice — cannot reach a raised hand at all: `train::plan`
-    /// skips the ticket for as long as one is up.
+    /// A board-authored prompt acknowledges delivery and advances the session;
+    /// its sender never answered the hand.
     fn lower_hand_on(&mut self, ticket: ulid::Ulid) -> bool {
         let Some(t) = self.board.ticket_mut(ticket) else { return false };
         if t.raised.take().is_none() {
@@ -24239,6 +24378,7 @@ fn entry_url(entry: &str, repo: Option<&mesimon_core::forge::Remote>) -> Option<
 /// ticket) or a linked board's crown's (T-733).
 enum Asker {
     Person,
+    BoardRelaunch,
     Agent(ulid::Ulid),
     Board(peer::FromBoard),
 }
@@ -24672,6 +24812,7 @@ mod queued_person_push_tests {
             plan: false,
             deliver: Deliver::Idle,
             from_board: None,
+            board_relaunch: false,
         }];
         let feed = FeedWriter::open(&paths.activity_log()).unwrap();
         let journal = crate::journal::Journal::open(&paths.daemon_log());
@@ -26367,6 +26508,7 @@ mod crown_checkout_tests {
             plan: false,
             deliver: Deliver::Idle,
             from_board: None,
+            board_relaunch: false,
         });
         assert_eq!(d.agent_board_view(crown).checkout_held_by, vec!["T-1"]);
         assert!(d.queued_target_ready(&d.queued[0]), "its own reservation is not a blocker");

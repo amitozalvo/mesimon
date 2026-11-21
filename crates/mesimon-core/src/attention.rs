@@ -485,11 +485,14 @@ pub struct Change {
     /// True only when this transition adds a NEW attention item (dedup'd per
     /// 11 §11.7.4's 30 s suppression). Never true at Low/Stale confidence.
     pub attention_added: bool,
+    /// A board or harness prompt initiated this change, including a delayed dialog leave.
+    pub automatic_prompt: bool,
     pub confidence: Confidence,
 }
 
 #[derive(Debug, Clone)]
 struct Pending {
+    automatic_prompt: bool,
     to: SessionState,
     confidence: Confidence,
     deadline: u64,
@@ -829,6 +832,17 @@ impl Machine {
 
     /// Use the same reducer as production and expose no-op decisions too.
     pub fn apply_explained(&mut self, sig: &Signal, now: u64) -> (Option<Change>, Decision) {
+        self.apply_attributed(sig, now, false)
+    }
+
+    /// Keep the origin with the transition this input starts. Reaffirming an
+    /// already pending leave preserves the origin of that earlier input.
+    pub fn apply_attributed(
+        &mut self,
+        sig: &Signal,
+        now: u64,
+        automatic_prompt: bool,
+    ) -> (Option<Change>, Decision) {
         let before = self.view();
         let target = self.target(sig);
         let blocked = if self.state == SessionState::Sleeping {
@@ -847,8 +861,18 @@ impl Machine {
         } else {
             "unchanged"
         };
-        let change = self.apply(sig, now);
+        let mut change = self.apply(sig, now);
         let after = self.view();
+        if automatic_prompt {
+            if let Some(change) = &mut change {
+                change.automatic_prompt = true;
+            }
+            if before.pending != after.pending {
+                if let Some(pending) = &mut self.pending {
+                    pending.automatic_prompt = true;
+                }
+            }
+        }
         let outcome = if before.state == after.state && before.confidence != after.confidence {
             "confidence_raised"
         } else if change.is_some() {
@@ -1092,7 +1116,13 @@ impl Machine {
             }
         }
         let attention_added = from != to && self.announce(&to, confidence, now);
-        Some(Change { from, to, confidence, attention_added })
+        Some(Change {
+            from,
+            to,
+            confidence,
+            attention_added,
+            automatic_prompt: change.is_some_and(|c| c.automatic_prompt),
+        })
     }
 
     fn apply_lead(&mut self, sig: &Signal, now: u64) -> Option<Change> {
@@ -1237,6 +1267,7 @@ impl Machine {
                     from: self.state.clone(),
                     to: self.state.clone(),
                     attention_added: false,
+                    automatic_prompt: false,
                     confidence: conf,
                 });
             }
@@ -1254,7 +1285,12 @@ impl Machine {
             // otherwise push the deadline forever and never commit. Only a
             // signal re-affirming the CURRENT state cancels a leave.
             if self.pending.as_ref().is_none_or(|p| p.to != to) {
-                self.pending = Some(Pending { to, confidence: conf, deadline: now + delay });
+                self.pending = Some(Pending {
+                    to,
+                    confidence: conf,
+                    deadline: now + delay,
+                    automatic_prompt: false,
+                });
             }
             None
         }
@@ -1321,7 +1357,10 @@ impl Machine {
 
     fn flush_lead(&mut self, now: u64) -> Option<Change> {
         let p = self.pending.take()?;
-        Some(self.commit(p.to, p.confidence, now))
+        Some(Change {
+            automatic_prompt: p.automatic_prompt,
+            ..self.commit(p.to, p.confidence, now)
+        })
     }
 
     fn commit(&mut self, to: SessionState, confidence: Confidence, now: u64) -> Change {
@@ -1354,7 +1393,7 @@ impl Machine {
         self.confidence = confidence;
 
         let attention_added = from != to && self.announce(&to, confidence, now);
-        Change { from, to, attention_added, confidence }
+        Change { from, to, attention_added, confidence, automatic_prompt: false }
     }
 
     fn announce(&self, to: &SessionState, confidence: Confidence, now: u64) -> bool {

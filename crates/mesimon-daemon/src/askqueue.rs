@@ -54,6 +54,9 @@ pub struct QueuedEntry {
     /// The start or wake runs in plan mode (T-434).
     #[serde(default)]
     pub plan: bool,
+    /// A tier switch queued the board's own prompt for the replacement Codex pane.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub board_relaunch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +125,7 @@ mod tests {
                 text: "read the ticket".into(),
                 queued_at: 7,
                 plan: true,
+                board_relaunch: false,
             },
             QueuedEntry {
                 ticket: ulid::Ulid::new(),
@@ -129,6 +133,7 @@ mod tests {
                 text: String::new(),
                 queued_at: 8,
                 plan: false,
+                board_relaunch: true,
             },
         ]
     }

@@ -1175,6 +1175,20 @@ fn wake_rows(c: &mut TestClient, t: ulid::Ulid) -> Vec<mesimon_core::command::Pe
         .collect()
 }
 
+fn raise_crown_hand(c: &mut TestClient, session: uuid::Uuid) {
+    let response = c.send(
+        Principal::Agent { session },
+        Command::AgentRaiseHand { reason: "Which proposal should I build?".into() },
+    );
+    assert!(matches!(response, Response::AgentRaised { .. }), "{response:?}");
+}
+
+fn assert_crown_hand(c: &mut TestClient, crown: ulid::Ulid, up: bool) {
+    let board = c.board();
+    assert_eq!(board.ticket(crown).unwrap().hand_raised(), up);
+    assert_eq!(board.needs_you_count(mesimon_core::clock::now_ms()), usize::from(up));
+}
+
 /// The board wakes the crown (T-414) on what happened to a ticket, not on
 /// how its agent breathes (T-469): a worker it started DELIVERS — a turn
 /// ends with a commit the crown has not heard of — or raises its hand, and
@@ -1251,6 +1265,7 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
     // one sentence, mesimon's template over the worker's key and title and
     // what changed, in the crown's pane. A checkout's HEAD is not named:
     // the turn did not move it.
+    raise_crown_hand(&mut c, sa);
     h.one_turn(&mut c, ws1);
     let finished1 = format!("{kw1} \"mesimon-probe-71 worker\" finished its turn");
     wait_until(std::time::Duration::from_secs(10), "the finish to land on the crown", || {
@@ -1271,7 +1286,18 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
     wait_until(std::time::Duration::from_secs(5), "the finished feed line", || {
         crown_wake_fed("finished")
     });
-    h.one_turn(&mut c, sa);
+    hook_send(
+        &hook_sock,
+        &sa.to_string(),
+        "UserPromptSubmit",
+        &json!({"prompt": sentence}).to_string(),
+    );
+    c.await_state(sa, "the crown working on the wake", |s| *s == SessionState::Running);
+    assert_crown_hand(&mut c, a, true);
+    stop(&mut c, sa);
+    start(&mut c, sa);
+    assert_crown_hand(&mut c, a, false);
+    stop(&mut c, sa);
 
     // The same idle re-entered with no turn between is no second finish: a
     // `/clear`'s `SessionStart` in the living pane, then a `Stop`.
@@ -2903,6 +2929,7 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     };
 
     // ---- ordinary: nobody there; the Enter waits for the paste to show -----
+    raise_crown_hand(&mut c, sa);
     h.one_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "the wake pasted", || wakes(&pastes()) == 1);
     let wake1 = pastes().into_iter().find(|t| t.contains(&finished)).unwrap();
@@ -2919,6 +2946,15 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     control(sa, json!({"state": idle.clone(), "screen": screen, "cursor": [x, rows.len()]}));
     wait_until(std::time::Duration::from_secs(10), "the wake's Enter", || enters() == before + 1);
     crown_turn_ends(&mut c);
+    assert_crown_hand(&mut c, a, true);
+    let pane = &sa.simple().to_string()[..16];
+    assert!(tmux(&tmux_sock)
+        .args(["send-keys", "-t", pane, "build the first proposal", "Enter"])
+        .status()
+        .unwrap()
+        .success());
+    crown_turn_ends(&mut c);
+    assert_crown_hand(&mut c, a, false);
 
     // ---- a person in the pane, then their draft left behind ---------------
     let mut client = tmux(&tmux_sock)

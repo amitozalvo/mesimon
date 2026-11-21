@@ -116,8 +116,7 @@ impl Daemon {
             mesimon_core::prompts::AgentPrompt::BackgroundTaskNotice,
             &[("count", &tasks.count().to_string()), ("tasks", &tasks.task_list())],
         );
-        let ack = Ack { by: "automation", word: "background_task_notice" };
-        if self.paste_to_ticket(ticket, &text, ack).is_err() {
+        if self.paste_template(ticket, &text, Ack::BACKGROUND_TASK).is_err() {
             return false;
         }
         if let Some(s) = self.board.sessions.iter_mut().find(|s| s.id == park.0) {
