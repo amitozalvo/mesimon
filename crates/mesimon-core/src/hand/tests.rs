@@ -52,6 +52,11 @@ pub trait Machine {
     fn commits_failed_save(&self) -> bool {
         false
     }
+    /// The daemon's part, save "submitted" then send, done in the other
+    /// order (a twin's seed).
+    fn sends_before_saving(&self) -> bool {
+        false
+    }
 }
 
 /// `hand::apply` and `hand::view`: what ships.
@@ -72,8 +77,9 @@ impl Machine for Production {
 }
 
 /// How deep the fast run searches every order of the core alphabet. Fixed
-/// from `measure` (2026-11-21, this machine, a debug build): depth 5 is
-/// 11,593 distinct worlds and 1.7 s; depth 6 is 56,369 and 10.6 s.
+/// from `measure` (2026-11-21, this machine, a debug build, 27 events):
+/// depth 5 is 13,439 distinct worlds and 2 s; depth 6 is 73,126 and about
+/// 13 s.
 const FAST_DEPTH: usize = 5;
 const NO_BUDGET: u128 = u128::MAX;
 
@@ -439,8 +445,44 @@ mod seed {
     }
 
     #[test]
+    fn hold_by_wall_clock() {
+        caught(Seed::HoldByWallClock, Kind::Row("commit.ends_and_owes"));
+    }
+
+    #[test]
+    fn resend_to_unseen() {
+        caught(Seed::ResendToUnseen, Kind::Law(7));
+    }
+
+    /// The adapter's fault, not the reducer's: the scripts are written for
+    /// the right order of its two steps, so this seed is hunted by the
+    /// search alone, over the six events that matter.
+    #[test]
+    fn sends_before_saving() {
+        use world::{Ak, Wd, W};
+        let twin = Twin(Some(Seed::SendsBeforeSaving));
+        let alphabet = [
+            W::Raise(Wd::A, Ak::None),
+            W::CrownReads,
+            W::CrownAnswer,
+            W::Submit,
+            W::Enqueue,
+            W::Crash,
+        ];
+        let start = World::start();
+        let (_, failure) = explore::search(&twin, &start, &alphabet, 6, NO_BUDGET);
+        let failure = failure.expect("sending before saving was not caught");
+        let report = failure.report(&twin, &start);
+        println!("{report}");
+        assert_eq!(failure.kind, Kind::Law(16), "{report}");
+        // And with the right order the same search finds nothing.
+        let (_, failure) = explore::search(&Twin(None), &start, &alphabet, 6, NO_BUDGET);
+        must_pass(&Twin(None), failure.map(|f| (f, start)));
+    }
+
+    #[test]
     fn every_seed_has_its_test() {
-        assert_eq!(twin::SEEDS.len(), 17);
+        assert_eq!(twin::SEEDS.len(), 20);
     }
 }
 
@@ -459,7 +501,10 @@ mod production {
         let mut red = Vec::new();
         for script in &all {
             if let Err(failure) = scripts::run(&Production, script) {
-                println!("RED   {}", script.name);
+                // Each script's own reason, on its line: before slice 1 it
+                // is the same for all, `refused: NotBuilt`.
+                let why: Vec<&str> = failure.detail.lines().map(str::trim).collect();
+                println!("RED   {}", why.join(" | "));
                 red.push((failure, (script.start)()));
             } else {
                 println!("green {}", script.name);
@@ -530,10 +575,10 @@ mod hand_deep {
     use super::*;
 
     /// Set from `measure` (2026-11-21, a release build): every order of the
-    /// core alphabet to depth 8 is 966,317 distinct worlds and 50 s; depth 9
-    /// did not finish in its minute.
+    /// 27 core events to depth 8 is 1,637,410 distinct worlds and 75 s.
+    /// Depth 7 is 361,143 and 13 s.
     const DEEP_DEPTH: usize = 8;
-    /// And of all 89 events: depth 4 is 159,779 worlds and 5 s; depth 5 is
+    /// And of all 100 events: depth 4 is 179,567 worlds and 5 s; depth 5 is
     /// past 1.5 million and did not finish in its minute.
     const DEEP_FULL_DEPTH: usize = 4;
 

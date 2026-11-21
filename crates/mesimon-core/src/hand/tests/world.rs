@@ -7,6 +7,7 @@
 //! acts are not invented; they happen when the record moves on underneath.
 
 use super::super::*;
+use super::laws::Kind;
 use super::{frozen, table, Machine};
 
 pub const START: u64 = 10_000_000_000;
@@ -135,8 +136,13 @@ pub enum W {
     SentenceLost,
     /// A crown sentence about something else is received.
     OtherNews,
-    /// The board saves "submitted" and sends the oldest due words.
+    /// The board saves "submitted" for the oldest due words. Sending them
+    /// is `Enqueue`: a crash can fall between the two.
     Submit,
+    /// The submitted words go on the road to the worker.
+    Enqueue,
+    /// A tick with nothing else in it: the board's own pass.
+    Tick,
     /// The board tries to send words it already submitted (a start that
     /// finds them unreceipted).
     Resubmit,
@@ -232,6 +238,8 @@ pub struct Screen {
     pub shown: Option<Shown>,
     /// The answer whose delivery controls this screen drew.
     pub debt: Option<String>,
+    /// The recipient it showed for a resend: the ticket's worker then.
+    pub debt_to: Option<Uuid>,
     pub last: Option<Event>,
 }
 
@@ -248,6 +256,16 @@ pub struct Delivery {
     pub session: Uuid,
     pub swapped: bool,
     pub words: String,
+}
+
+/// The board's undo timer for one attempt. `elapsed` is the daemon's own
+/// running time since it accepted the answer; the wall clock does not move
+/// it, and a restart keeps no timer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Timer {
+    pub token: Token,
+    pub attempt: u32,
+    pub elapsed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -274,10 +292,22 @@ pub struct World {
     pub terms: CrownTerms,
     pub screens: [Screen; 2],
     pub crown_holds: Option<Token>,
-    pub timers: Vec<(Token, u32)>,
+    pub timers: Vec<Timer>,
     pub sentences: Vec<Sentence>,
+    /// Words on the road to a worker.
     pub deliveries: Vec<Delivery>,
+    /// Saved as submitted, not yet put on the road: the adapter's two steps
+    /// are two events, and a crash can fall between them.
+    pub outbox: Vec<String>,
+    /// The other order, which only a faulty adapter produces: on the road,
+    /// "submitted" not yet saved.
+    pub unsaved: Option<String>,
+    /// Every time words went on the road: the answer, and whether the
+    /// person had asked for it again. Invariant 16, seen from outside.
+    pub sent: Vec<(String, bool)>,
     pub prepared_submit: Option<String>,
+    /// The board's own pass failed to save, and no later tick has made it.
+    pub settle_owed: bool,
     /// What crown conversations have read: invariant 3's evidence.
     pub named: Named,
     pub calls: [Option<RaiseCall>; 2],
@@ -302,8 +332,9 @@ pub struct Call {
 pub struct Stepped {
     pub world: World,
     pub calls: Vec<Call>,
-    /// What the world itself found wrong (a file that does not read back).
-    pub problems: Vec<String>,
+    /// What the world itself found wrong: a file that does not read back,
+    /// words sent twice.
+    pub problems: Vec<(Kind, String)>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -348,7 +379,11 @@ impl World {
             timers: Vec::new(),
             sentences: Vec::new(),
             deliveries: Vec::new(),
+            outbox: Vec::new(),
+            unsaved: None,
+            sent: Vec::new(),
             prepared_submit: None,
+            settle_owed: false,
             named: Named::new(),
             calls: [None, None],
             first_call: None,
@@ -403,8 +438,12 @@ impl World {
     fn boundaries(&self) -> Vec<u64> {
         let mut b = Vec::new();
         if let Some(h) = self.hand() {
-            if let Some(p) = &h.pending {
-                b.push(p.at + UNDO_MS);
+            // The undo hold runs on its timer's own elapsed time.
+            let timer = h.pending.as_ref().and_then(|p| {
+                self.timers.iter().find(|t| t.token == h.token() && t.attempt == p.attempt)
+            });
+            if let Some(t) = timer.filter(|t| t.elapsed <= UNDO_MS) {
+                b.push(self.now + UNDO_MS - t.elapsed);
             }
             if h.to == HandTo::Crown {
                 b.push(h.since + CROWN_IDLE_MS);
@@ -466,8 +505,12 @@ impl World {
             W::PrepareSubmit => !self.view().due.is_empty(),
             W::SubmitPrepared => self.prepared_submit.is_some(),
             W::Submit => {
-                !self.worker_parked && self.view().debts.iter().any(|d| d.state == DebtState::Saved)
+                self.unsaved.is_none()
+                    && !self.worker_parked
+                    && self.view().debts.iter().any(|d| d.state == DebtState::Saved)
             }
+            W::Enqueue => !self.outbox.is_empty() || self.unsaved.is_some(),
+            W::Tick => true,
             W::Ghost => true,
             W::Resubmit => self.view().debts.iter().any(|d| d.state != DebtState::Saved),
             W::WorkerReceipt
@@ -515,11 +558,11 @@ impl World {
     pub fn step<M: Machine + ?Sized>(&self, m: &M, w: W) -> Stepped {
         let mut run = Run { m, w: self.clone(), calls: Vec::new(), problems: Vec::new() };
         run.go(w);
-        // The board's own pass follows every event. One whose save failed
-        // is made again by the next tick.
-        if run.send(Event::Settle).is_err() {
-            let _ = run.send(Event::Settle);
-        }
+        // The board's own pass follows every event. One whose save failed is
+        // owed: a later tick makes it, and whatever lands before that tick
+        // lands on the record as it stands.
+        let _ = run.send(Event::Settle);
+        run.w.settle_owed = run.calls.last().is_some_and(|c| c.save_failed);
         Stepped { world: run.w, calls: run.calls, problems: run.problems }
     }
 }
@@ -528,7 +571,7 @@ struct Run<'a, M: Machine + ?Sized> {
     m: &'a M,
     w: World,
     calls: Vec<Call>,
-    problems: Vec<String>,
+    problems: Vec<(Kind, String)>,
 }
 
 impl<M: Machine + ?Sized> Run<'_, M> {
@@ -563,6 +606,37 @@ impl<M: Machine + ?Sized> Run<'_, M> {
         Ok(applied.effects)
     }
 
+    fn trouble(&mut self, what: String) {
+        self.problems.push((Kind::RoundTrip, what));
+    }
+
+    /// The clock moves forward: the wall, and every timer with it.
+    fn pass(&mut self, ms: u64) {
+        self.w.now += ms;
+        for t in self.w.timers.iter_mut() {
+            t.elapsed += ms;
+        }
+    }
+
+    /// The words of one answer go on the road to its conversation.
+    fn put_on_road(&mut self, done: String) {
+        let Some((session, words, repeat)) =
+            self.w.hands.hand_done.iter().find(|d| d.id == done).and_then(|d| {
+                d.owe_worker.as_ref().map(|w| (w.session, d.words.clone(), w.repeat))
+            })
+        else {
+            return;
+        };
+        // Invariant 16, from outside: the board sends the same words a
+        // second time only when the person asked for them again.
+        if !repeat && self.w.sent.contains(&(done.clone(), false)) {
+            let what = format!("the words of {done} went to the worker twice, unasked");
+            self.problems.push((Kind::Law(16), what));
+        }
+        self.w.sent.push((done.clone(), repeat));
+        self.w.deliveries.push(Delivery { done, session, words, swapped: false });
+    }
+
     fn fresh(&mut self, prefix: char) -> String {
         self.w.next += 1;
         format!("{prefix}{}", self.w.next)
@@ -585,25 +659,26 @@ impl<M: Machine + ?Sized> Run<'_, M> {
         let ours = from_main.is_none();
         let text = match from_main.map(Ok).unwrap_or_else(|| to_file(&self.w.disk)) {
             Ok(text) => text,
-            Err(e) => return self.problems.push(format!("the record does not serialize: {e}")),
+            Err(e) => return self.trouble(format!("the record does not serialize: {e}")),
         };
         match from_file(&text) {
             Ok(read) => {
                 // Invariant 10: this build's own file reads back equal.
                 if ours && read != self.w.disk {
-                    self.problems
-                        .push(format!("the record read back differs from the one saved:\n{text}"));
+                    self.trouble(format!(
+                        "the record read back differs from the one saved:\n{text}"
+                    ));
                 }
                 self.w.hands = read.clone();
                 self.w.disk = read;
             }
-            Err(e) => {
-                return self.problems.push(format!("the saved record does not read: {e}\n{text}"))
-            }
+            Err(e) => return self.trouble(format!("the saved record does not read: {e}\n{text}")),
         }
         self.w.timers.clear();
         self.w.sentences.clear();
         self.w.deliveries.clear();
+        self.w.outbox.clear();
+        self.w.unsaved = None;
         self.w.prepared_submit = None;
         self.w.fail_save = false;
         let needs_id = self.w.hand().is_some_and(|h| h.id.is_empty());
@@ -614,7 +689,7 @@ impl<M: Machine + ?Sized> Run<'_, M> {
     fn downgrade(&mut self, lowered: bool) {
         let ours = match to_file(&self.w.disk) {
             Ok(text) => text,
-            Err(e) => return self.problems.push(format!("the record does not serialize: {e}")),
+            Err(e) => return self.trouble(format!("the record does not serialize: {e}")),
         };
         match frozen::through_main(&ours, lowered) {
             Ok((first_read, saved)) => {
@@ -622,12 +697,13 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                 // every open hand, as the person's, with its words.
                 let want = self.w.disk.raised.as_ref().map(|h| h.reason.clone());
                 if first_read != want {
-                    self.problems
-                        .push(format!("main read {first_read:?} where this build saved {want:?}"));
+                    self.trouble(format!(
+                        "main read {first_read:?} where this build saved {want:?}"
+                    ));
                 }
                 self.reload(Some(saved));
             }
-            Err(e) => self.problems.push(format!("main cannot read the ticket: {e}\n{ours}")),
+            Err(e) => self.trouble(format!("main cannot read the ticket: {e}\n{ours}")),
         }
     }
 
@@ -696,8 +772,10 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     None => (None, 0, None),
                 };
                 let debt = self.w.debt_id();
+                let debt_to = debt.as_ref().and(self.w.env().worker);
                 let s = &mut self.w.screens[screen(i)];
                 s.debt = debt;
+                s.debt_to = debt_to;
                 s.token = token;
                 s.attempt = attempt;
                 s.pending = pending;
@@ -726,7 +804,7 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                 self.w.screens[screen(i)].last = Some(event.clone());
                 if self.send(event).is_ok() {
                     self.w.screens[screen(i)].pending = Some(attempt);
-                    self.w.timers.push((token, attempt));
+                    self.w.timers.push(Timer { token, attempt, elapsed: 0 });
                 }
             }
             W::Undo(i) => {
@@ -736,8 +814,11 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                 }
             }
             W::Commit => {
-                let Some((token, attempt)) = self.w.timers.first().cloned() else { return };
-                let _ = self.send(Event::Commit { token: token.clone(), attempt });
+                let Some(Timer { token, attempt, elapsed }) = self.w.timers.first().cloned() else {
+                    return;
+                };
+                let _ =
+                    self.send(Event::Commit { token: token.clone(), attempt, elapsed_ms: elapsed });
                 // A failed save, just like an early timer, leaves the same
                 // durable attempt pending. Only a retired attempt loses its timer.
                 if !self.w.hand().is_some_and(|h| {
@@ -782,8 +863,10 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             }
             W::Resend(i) | W::Arrived(i) | W::Drop(i) => {
                 let Some(done) = self.w.screens[screen(i)].debt.clone() else { return };
+                // A screen that drew no recipient (no worker then) names none.
+                let to = self.w.screens[screen(i)].debt_to.unwrap_or_default();
                 let _ = self.send(match w {
-                    W::Resend(_) => Event::Resend { done },
+                    W::Resend(_) => Event::Resend { done, to },
                     W::Arrived(_) => Event::Arrived { done },
                     _ => Event::Drop { done },
                 });
@@ -837,19 +920,26 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     })
                 };
                 let Some(done) = done else { return };
-                let payload = self
-                    .w
-                    .hands
-                    .hand_done
-                    .iter()
-                    .find(|d| d.id == done)
-                    .and_then(|d| d.owe_worker.as_ref().map(|w| (w.session, d.words.clone())));
-                if self.send(Event::Submitted { done: done.clone() }).is_ok() {
-                    if let Some((session, words)) = payload {
-                        self.w.deliveries.push(Delivery { done, session, words, swapped: false });
-                    }
+                if self.m.sends_before_saving() {
+                    // The faulty order: on the road first, saved by the
+                    // adapter's next step.
+                    self.put_on_road(done.clone());
+                    self.w.unsaved = Some(done);
+                } else if self.send(Event::Submitted { done: done.clone() }).is_ok() {
+                    // Saved. Going on the road is the adapter's next step,
+                    // its own event.
+                    self.w.outbox.push(done);
                 }
             }
+            W::Enqueue => {
+                if let Some(done) = self.w.unsaved.take() {
+                    let _ = self.send(Event::Submitted { done });
+                } else if !self.w.outbox.is_empty() {
+                    let done = self.w.outbox.remove(0);
+                    self.put_on_road(done);
+                }
+            }
+            W::Tick => {}
             W::Resubmit => {
                 let sent = self.w.view().debts.into_iter().find(|d| d.state != DebtState::Saved);
                 if let Some(d) = sent {
@@ -878,7 +968,7 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                 for event in [
                     Event::Submitted { done: ghost() },
                     Event::Received { done: ghost(), session: worker_session(0) },
-                    Event::Resend { done: ghost() },
+                    Event::Resend { done: ghost(), to: worker_session(0) },
                     Event::Arrived { done: ghost() },
                     Event::Drop { done: ghost() },
                     Event::ItemTick { id: ghost(), by: ItemBy::Person },
@@ -903,17 +993,18 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             }
             W::ToBoundary => {
                 if let Some(t) = self.w.next_boundary() {
-                    self.w.now = t;
+                    self.pass(t - self.w.now);
                 }
             }
             W::BeforeBoundary => {
                 if let Some(t) = self.w.next_boundary() {
-                    self.w.now = t - 1;
+                    self.pass(t - 1 - self.w.now);
                 }
             }
-            W::PastBoundary => self.w.now += 1,
+            W::PastBoundary => self.pass(1),
+            // The wall clock alone: no timer moves.
             W::ClockBack => self.w.now -= HOUR,
-            W::ElapseUndoWindow => self.w.now += UNDO_MS,
+            W::ElapseUndoWindow => self.pass(UNDO_MS),
             W::CrownParks => self.w.terms.live = false,
             W::CrownWakes => self.w.terms.live = true,
             W::CrownSupervised => self.w.terms.autonomous = false,

@@ -102,7 +102,7 @@ pub(super) fn cases() -> Vec<Script> {
                         && w.view().due.is_empty()
                         && debt(w).is_some_and(|d| d.state == DebtState::Saved)
                 })],
-                d(&[W::Restore, W::Submit, W::WorkerReceipt]),
+                d(&[W::Restore, W::Submit, W::Enqueue, W::WorkerReceipt]),
                 vec![see("restored and delivered", |w| debt(w).is_none())],
             ]),
         ),
@@ -152,7 +152,7 @@ pub(super) fn cases() -> Vec<Script> {
                 crown_answered(),
                 d(&[W::WorkerNew]),
                 crown_answered(),
-                d(&[W::Submit, W::WorkerReceipt]),
+                d(&[W::Submit, W::Enqueue, W::WorkerReceipt]),
                 vec![see("only the departed conversation's answer remains", |w| {
                     w.hands.hand_done.len() == 1 && debt(w).is_some_and(|d| d.gone)
                 })],
@@ -196,21 +196,23 @@ pub(super) fn cases() -> Vec<Script> {
                         d.reason == "a" && d.words == "two" && d.owe_crown && d.owe_worker.is_some()
                     })
                 })],
-                d(&[W::Submit]),
+                d(&[W::Submit, W::Enqueue]),
                 vec![see("the dispatched value is the selected label", |w| {
                     w.deliveries.first().is_some_and(|d| d.words == "two")
                 })],
             ]),
         ),
+        resend_dispute(),
+        undo_dispute(),
     ]
 }
 
-/// Proposed guard for pinned item 6, row `resend.unsent_again`. The crown
-/// decides whether switching recipients requires a fresh look at the target.
-#[test]
-#[ignore = "disputed pinned item 6: run explicitly for the crown's decision"]
-fn dispute_resend_after_the_displayed_recipient_has_changed() {
-    let case = script(
+/// Pinned item 6, row `resend.unsent_again`, as the crown ruled on it
+/// (2026-11-21): a resend names the recipient the screen showed, and is
+/// refused once the ticket's worker is no longer that one. The debt stays
+/// lit and keeps the conversation it was meant for.
+fn resend_dispute() -> Script {
+    script(
         "dispute_resend_after_the_displayed_recipient_has_changed",
         join(vec![
             crown_answered(),
@@ -219,13 +221,41 @@ fn dispute_resend_after_the_displayed_recipient_has_changed() {
                 done(w)
                     .and_then(|d| d.owe_worker.as_ref())
                     .is_some_and(|d| d.session == worker_session(0))
+                    && needs_person(w)
             })],
+            d(&[W::Sees(0), W::Resend(0), W::Submit, W::Enqueue, W::WorkerReceipt]),
+            vec![see("redrawn, the resend goes to the worker now shown", |w| debt(w).is_none())],
         ]),
-    );
+    )
+}
+
+/// Pinned item 3, row `commit.inside_the_undo_window`, as the crown ruled on
+/// it (2026-11-21): the hold is the daemon's own elapsed time, so a wall
+/// clock set back never lengthens it.
+fn undo_dispute() -> Script {
+    script(
+        "dispute_undo_window_when_wall_time_moves_back",
+        join(vec![
+            passed(Ak::YesNo),
+            d(&[W::Answer(0), W::ClockBack, W::ElapseUndoWindow, W::Commit]),
+            vec![see(
+                "after 2.5 elapsed seconds the answer commits despite a wall-clock correction",
+                |w| w.hand().is_none() && debt(w).is_some(),
+            )],
+        ]),
+    )
+}
+
+fn passes_on_the_table(case: Script) {
     let table = super::super::twin::Twin(None);
     if let Err(failure) = run(&table, &case) {
         panic!("{}", failure.report(&table, &(case.start)()));
     }
+}
+
+#[test]
+fn dispute_resend_after_the_displayed_recipient_has_changed() {
+    passes_on_the_table(resend_dispute());
 }
 
 #[test]
@@ -254,21 +284,6 @@ fn search_key_preserves_the_retry_eviction_distance() {
 }
 
 #[test]
-#[ignore = "disputed pinned item 3: run explicitly for the crown's decision"]
 fn dispute_undo_window_when_wall_time_moves_back() {
-    let case = script(
-        "dispute_undo_window_when_wall_time_moves_back",
-        join(vec![
-            passed(Ak::YesNo),
-            d(&[W::Answer(0), W::ClockBack, W::ElapseUndoWindow, W::Commit]),
-            vec![see(
-                "after 2.5 elapsed seconds the answer commits despite a wall-clock correction",
-                |w| w.hand().is_none() && debt(w).is_some(),
-            )],
-        ]),
-    );
-    let table = super::super::twin::Twin(None);
-    if let Err(failure) = run(&table, &case) {
-        panic!("{}", failure.report(&table, &(case.start)()));
-    }
+    passes_on_the_table(undo_dispute());
 }

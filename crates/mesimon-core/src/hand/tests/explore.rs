@@ -39,6 +39,7 @@ pub fn core() -> Vec<W> {
         W::Compose,
         W::CrownReceipt,
         W::Submit,
+        W::Enqueue,
         W::WorkerReceipt,
         W::DeliveryLost,
         W::ToBoundary,
@@ -115,6 +116,7 @@ pub fn full() -> Vec<W> {
         W::Downgrade,
         W::DowngradeLowered,
         W::SaveFails,
+        W::Tick,
         W::ItemPerson,
         W::ItemAgent,
         W::AgentTicks,
@@ -179,6 +181,10 @@ pub fn key(w: &World) -> u128 {
         }
     }
     c.named.retain(|(_, id, rev)| live.as_ref().is_some_and(|(i, r)| i == id && r == rev));
+    // Words that can no longer be owed can no longer be sent twice.
+    let owed: Vec<String> =
+        c.hands.hand_done.iter().filter(|d| d.owe_worker.is_some()).map(|d| d.id.clone()).collect();
+    c.sent.retain(|(id, _)| owed.contains(id));
     c.disk = Hands::default();
     c.now = (now < START) as u64;
     c.next = 0;
@@ -352,18 +358,21 @@ pub fn replay<M: Machine + ?Sized>(m: &M, start: &World, path: &[W]) -> String {
                 }
             }
         }
-        for problem in &stepped.problems {
+        for (_, problem) in &stepped.problems {
             let _ = writeln!(out, "       !! {problem}");
         }
         world = stepped.world;
         let _ = writeln!(out, "       record: {}", record(&world.hands));
         let _ = writeln!(out, "       facts:  {}", facts(&world));
-        if !world.sentences.is_empty() || !world.deliveries.is_empty() {
+        if !world.sentences.is_empty() || !world.deliveries.is_empty() || !world.outbox.is_empty() {
             let _ = writeln!(
                 out,
-                "       transport: crown {:?}; worker {:?}",
-                world.sentences, world.deliveries
+                "       transport: crown {:?}; worker {:?}; saved, not yet sent {:?}",
+                world.sentences, world.deliveries, world.outbox
             );
+        }
+        if world.settle_owed {
+            let _ = writeln!(out, "       the board's own pass is owed: its save failed");
         }
     }
     out

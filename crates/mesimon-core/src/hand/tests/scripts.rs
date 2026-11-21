@@ -99,6 +99,11 @@ fn done(w: &World) -> Option<&Done> {
     w.hands.hand_done.first()
 }
 
+/// The id of the first closed hand ever sent, for a look at `sent`.
+fn done_id(w: &World) -> String {
+    w.sent.first().map(|(id, _)| id.clone()).unwrap_or_default()
+}
+
 fn debt(w: &World) -> Option<DebtView> {
     w.view().debts.into_iter().next()
 }
@@ -667,7 +672,7 @@ pub fn all() -> Vec<Script> {
             "a5_what_is_owed_names_its_conversation",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::DeliveryLost, W::TurnEdge, W::WorkerNew]),
+                d(&[W::Submit, W::Enqueue, W::DeliveryLost, W::TurnEdge, W::WorkerNew]),
                 vec![see("still owed, and the person's to decide", |w| {
                     debt(w).is_some_and(|x| x.gone) && needs_person(w)
                 })],
@@ -677,7 +682,7 @@ pub fn all() -> Vec<Script> {
             "a5_a_receipt_from_another_conversation_clears_nothing",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::WrongReceipt]),
+                d(&[W::Submit, W::Enqueue, W::WrongReceipt]),
                 vec![see("still owed", |w| debt(w).is_some())],
                 d(&[W::WorkerReceipt]),
                 vec![see("cleared by its own", |w| debt(w).is_none())],
@@ -695,7 +700,7 @@ pub fn all() -> Vec<Script> {
             "v2_1_a_turn_edge_is_no_receipt",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::DeliveryLost, W::TurnEdge]),
+                d(&[W::Submit, W::Enqueue, W::DeliveryLost, W::TurnEdge]),
                 vec![see("sent, not confirmed", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Sent) && !needs_person(w)
                 })],
@@ -741,7 +746,14 @@ pub fn all() -> Vec<Script> {
             "v2_5_a_submitted_answer_holds_bulk_and_crown_archive_at_once",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::DeliveryLost, W::WorkerParks, W::BulkArchive, W::CrownArchive]),
+                d(&[
+                    W::Submit,
+                    W::Enqueue,
+                    W::DeliveryLost,
+                    W::WorkerParks,
+                    W::BulkArchive,
+                    W::CrownArchive,
+                ]),
                 vec![see("on the board, before it even reads unconfirmed", |w| {
                     !w.archived && debt(w).is_some_and(|x| x.state == DebtState::Sent)
                 })],
@@ -805,7 +817,7 @@ pub fn all() -> Vec<Script> {
             "v3_1_accepted_on_codex_a_keystroke_between_read_back_and_enter_is_not_seen",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::ComposerSwap, W::WorkerReceipt]),
+                d(&[W::Submit, W::Enqueue, W::ComposerSwap, W::WorkerReceipt]),
                 vec![see("cleared, though the worker took other words: the named limit", |w| {
                     debt(w).is_none() && w.wrong_words
                 })],
@@ -815,7 +827,7 @@ pub fn all() -> Vec<Script> {
             "v3_2_the_persons_archive_names_the_debts_it_drops",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::DeliveryLost, W::Archive(0)]),
+                d(&[W::Submit, W::Enqueue, W::DeliveryLost, W::Archive(0)]),
                 vec![see("first press: told what would be dropped", |w| {
                     !w.archived && w.screens[0].shown.as_ref().is_some_and(|s| s.debts.len() == 1)
                 })],
@@ -913,7 +925,7 @@ pub fn all() -> Vec<Script> {
             "unconfirmed_at_30_seconds_not_before",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::ReceiptLost, W::BeforeBoundary]),
+                d(&[W::Submit, W::Enqueue, W::ReceiptLost, W::BeforeBoundary]),
                 vec![see("at 29.999 s: sent", |w| !needs_person(w))],
                 d(&[W::ToBoundary]),
                 vec![see("at 30 s: unconfirmed", needs_person)],
@@ -941,11 +953,18 @@ pub fn all() -> Vec<Script> {
             "the_board_sends_again_only_on_the_persons_key_and_marks_it",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::DeliveryLost, W::ToBoundary, W::Sees(0), W::Resend(0)]),
+                d(&[
+                    W::Submit,
+                    W::Enqueue,
+                    W::DeliveryLost,
+                    W::ToBoundary,
+                    W::Sees(0),
+                    W::Resend(0),
+                ]),
                 vec![see("unsent again, a repeat", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && x.repeat)
                 })],
-                d(&[W::Submit, W::WorkerReceipt]),
+                d(&[W::Submit, W::Enqueue, W::WorkerReceipt]),
                 vec![see("received", |w| debt(w).is_none())],
             ]),
         ),
@@ -1030,7 +1049,7 @@ pub fn all() -> Vec<Script> {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && x.gone)
                         && needs_person(w)
                 })],
-                d(&[W::Sees(0), W::Resend(0), W::Submit, W::WorkerReceipt]),
+                d(&[W::Sees(0), W::Resend(0), W::Submit, W::Enqueue, W::WorkerReceipt]),
                 vec![see("sent to the new one on the person's key", |w| debt(w).is_none())],
             ]),
         ),
@@ -1052,7 +1071,7 @@ pub fn all() -> Vec<Script> {
                 vec![see("saved words need no key", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && !x.repeat)
                 })],
-                d(&[W::Submit, W::Sees(0), W::Resend(0), W::Arrived(0), W::Drop(0)]),
+                d(&[W::Submit, W::Enqueue, W::Sees(0), W::Resend(0), W::Arrived(0), W::Drop(0)]),
                 vec![see("nor words just sent", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Sent)
                 })],
@@ -1064,11 +1083,13 @@ pub fn all() -> Vec<Script> {
             "a_receipt_that_comes_late_clears_nothing_it_does_not_name",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::ToBoundary, W::Sees(0), W::Resend(0), W::WorkerReceipt]),
+                d(&[W::Submit, W::Enqueue, W::ToBoundary, W::Sees(0), W::Resend(0)]),
+                d(&[W::WorkerReceipt]),
                 vec![see("unsent again on the person's key; the old receipt is refused", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && x.repeat)
                 })],
-                d(&[W::Submit, W::ToBoundary, W::Sees(0), W::Arrived(0), W::WorkerReceipt]),
+                d(&[W::Submit, W::Enqueue, W::ToBoundary, W::Sees(0), W::Arrived(0)]),
+                d(&[W::WorkerReceipt]),
                 vec![see("and a receipt after the person said it arrived finds nothing", |w| {
                     debt(w).is_none()
                 })],
@@ -1174,7 +1195,7 @@ pub fn all() -> Vec<Script> {
                         && !needs_person(w)
                         && !w.enabled(W::Submit)
                 })],
-                d(&[W::WorkerWakes, W::Submit, W::WorkerReceipt]),
+                d(&[W::WorkerWakes, W::Submit, W::Enqueue, W::WorkerReceipt]),
                 vec![see("delivered", |w| w.hands.hand_done.is_empty())],
             ]),
         ),
@@ -1240,11 +1261,98 @@ pub fn all() -> Vec<Script> {
                 vec![see("archived with its unsent answer", |w| {
                     w.archived && debt(w).is_some_and(|x| x.state == DebtState::Saved)
                 })],
-                d(&[W::Restore, W::WorkerWakes, W::Submit, W::WorkerReceipt]),
+                d(&[W::Restore, W::WorkerWakes, W::Submit, W::Enqueue, W::WorkerReceipt]),
                 vec![see("delivered after the restore", |w| debt(w).is_none())],
+            ]),
+        ),
+        // ------------- the adapter's steps as separate events -----
+        script(
+            "a_crash_between_saving_submitted_and_sending_sends_nothing_by_itself",
+            join(vec![
+                crown_answered(),
+                d(&[W::Submit, W::Crash]),
+                vec![see("saved as submitted; nothing went on the road, nothing will", |w| {
+                    debt(w).is_some_and(|x| x.state == DebtState::Sent)
+                        && w.sent.is_empty()
+                        && !w.enabled(W::Enqueue)
+                        && !w.enabled(W::Submit)
+                })],
+                d(&[W::ToBoundary]),
+                vec![see("unconfirmed: the person's key", needs_person)],
+                d(&[W::Sees(0), W::Resend(0), W::Submit, W::Enqueue, W::WorkerReceipt]),
+                vec![see("sent once, on the person's key, marked a repeat", |w| {
+                    debt(w).is_none() && w.sent == [(done_id(w), true)]
+                })],
+            ]),
+        ),
+        script(
+            "an_act_that_lands_before_an_owed_settle_meets_the_record_as_it_stands",
+            join(vec![
+                d(&[W::Raise(A, Plain), W::CrownReads, W::CrownParks, W::BeforeBoundary]),
+                d(&[W::SaveFails, W::ToBoundary]),
+                vec![see("the minute is up; the move could not be saved and is owed", |w| {
+                    w.with_crown() && w.settle_owed
+                })],
+                d(&[W::Pass]),
+                vec![see(
+                    "the parked crown's call is refused; the same tick moves the hand",
+                    |w| {
+                        up_with_person(w)
+                            && !w.settle_owed
+                            && w.hand().is_some_and(|h| h.passed_by.is_none())
+                    },
+                )],
+            ]),
+        ),
+        script(
+            "a_settle_whose_save_failed_is_made_at_a_later_tick",
+            join(vec![
+                d(&[W::Raise(A, Plain), W::CrownParks, W::BeforeBoundary]),
+                d(&[W::SaveFails, W::ToBoundary]),
+                vec![see("owed", |w| w.with_crown() && w.settle_owed)],
+                d(&[W::CrownWakes]),
+                vec![see("the crown woke before the tick: the hand never left it", |w| {
+                    up_with_crown(w) && !w.settle_owed
+                })],
+                d(&[W::CrownParks, W::ToBoundary, W::SaveFails, W::Tick]),
+                vec![see("moved in time; a tick with nothing to save is no failure", |w| {
+                    up_with_person(w) && !w.settle_owed
+                })],
             ]),
         ),
     ];
     scripts.extend(attack::cases());
     scripts
+}
+
+/// Disputed, for the crown's decision (Fable, 2026-11-21). Astra's attack
+/// made the crown's news wait for a claim: `view_of` withholds it and
+/// `told.no_claim_no_ack` refuses its receipt while the crown neither started
+/// nor watches the ticket. For a worker's hand that is plan v3's rule. For
+/// the crown's own line it meets the ruling of round 4, item 4: the answer
+/// to a crown's line is owed "to the crown always". Here the crown asks, then
+/// stops watching, and the person's answer to its own question is never
+/// offered to it. Red on the table as it stands; ignored in the fast run.
+#[test]
+#[ignore = "disputed with the attack's claim rule: run explicitly for the crown's decision"]
+fn dispute_the_answer_to_a_crowns_own_line_reaches_it_after_it_stops_watching() {
+    let case = script(
+        "dispute_the_answer_to_a_crowns_own_line_reaches_it_after_it_stops_watching",
+        join(vec![
+            d(&[W::CrownLine(Ak::YesNo), W::Sees(0), W::CrownUnwatches]),
+            answered(),
+            vec![
+                see("the answer is owed to the crown that asked", |w| {
+                    done(w).is_some_and(|x| x.owe_crown && x.words == "yes")
+                }),
+                see("and a sentence to it would name that answer", |w| {
+                    !w.view().news.done.is_empty()
+                }),
+            ],
+        ]),
+    );
+    let table = super::twin::Twin(None);
+    if let Err(failure) = run(&table, &case) {
+        panic!("{}", failure.report(&table, &(case.start)()));
+    }
 }

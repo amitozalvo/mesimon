@@ -47,9 +47,19 @@ pub enum Seed {
     CrownLineOwesAuthor,
     /// A valid non-first choice silently records the first option.
     PickAlwaysFirst,
+    /// The undo hold is measured by the wall clock, so a clock set back
+    /// lengthens it (the crown's ruling on pin 3). No invariant breaks: the
+    /// answer is only late. The table sees it.
+    HoldByWallClock,
+    /// A resend goes to whoever is the ticket's worker now, shown or not
+    /// (the crown's ruling on pin 6).
+    ResendToUnseen,
+    /// The adapter puts the words on the road before it saves "submitted",
+    /// so a crash between the two sends them again unmarked.
+    SendsBeforeSaving,
 }
 
-pub const SEEDS: [Seed; 17] = [
+pub const SEEDS: [Seed; 20] = [
     Seed::WordsAsIdentity,
     Seed::ToldByAnyDelivery,
     Seed::TurnEdgeEndsHand,
@@ -67,6 +77,9 @@ pub const SEEDS: [Seed; 17] = [
     Seed::ArchiveIgnoresDebt,
     Seed::CrownLineOwesAuthor,
     Seed::PickAlwaysFirst,
+    Seed::HoldByWallClock,
+    Seed::ResendToUnseen,
+    Seed::SendsBeforeSaving,
 ];
 
 /// The table, executed; with a seed, one fault.
@@ -100,6 +113,10 @@ impl Machine for Twin {
         self.0 == Some(Seed::CommitOnFailedSave)
     }
 
+    fn sends_before_saving(&self) -> bool {
+        self.0 == Some(Seed::SendsBeforeSaving)
+    }
+
     fn apply(&self, hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal> {
         let Some(seed) = self.0 else { return by_table(hands, event, env) };
         let open = hands.raised.as_ref();
@@ -121,6 +138,18 @@ impl Machine for Twin {
                     env,
                 )
             }
+            (Seed::HoldByWallClock, Event::Commit { token, attempt, .. }) => {
+                let by_wall = open
+                    .and_then(|h| h.pending.as_ref())
+                    .map_or(0, |p| env.now.saturating_sub(p.at));
+                let event =
+                    Event::Commit { token: token.clone(), attempt: *attempt, elapsed_ms: by_wall };
+                by_table(hands, &event, env)
+            }
+            (Seed::ResendToUnseen, Event::Resend { done, .. }) => match env.worker {
+                Some(to) => by_table(hands, &Event::Resend { done: done.clone(), to }, env),
+                None => by_table(hands, event, env),
+            },
             (Seed::WordsAsIdentity, Event::Raise { words, .. })
                 if open.is_some_and(|h| &h.reason == words) =>
             {

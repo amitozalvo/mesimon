@@ -78,8 +78,8 @@ pub enum C {
     /// Answer: the attempt is not the hand's next. Undo and Commit: it is
     /// not the pending one.
     AttemptStale,
-    /// Less than `UNDO_MS` since the pending answer, or the clock is before
-    /// it.
+    /// The timer fired with less than `UNDO_MS` of the daemon's own elapsed
+    /// time. The wall clock is not read.
     Early,
     /// The hand carries no ask.
     Plain,
@@ -114,6 +114,8 @@ pub enum C {
     /// gone.
     NeedsNoKey,
     NoWorker,
+    /// The resend names a recipient that is not the ticket's worker now.
+    RecipientNotShown,
     /// An open hand, or a debt that was submitted or has lost its
     /// conversation.
     Unfinished,
@@ -210,8 +212,9 @@ pub enum D {
     DropCrownNews,
     DebtSubmit,
     DebtClear,
-    /// Unsent again and marked a repeat if it had been sent; re-addressed
-    /// to the ticket's worker now if its own is gone.
+    /// Unsent again and marked a repeat if it had been sent; addressed to
+    /// the recipient the resend names, which the row above has checked is
+    /// the ticket's worker now.
     DebtAgain,
     /// Every submitted, unresolved debt is dropped.
     DropSubmittedDebts,
@@ -436,6 +439,12 @@ pub static ROWS: &[Row] = &[
     row("resend.unknown", On::Resend, &[C::DoneUnknown], Refuse(R::Unknown)),
     row("resend.needs_no_key", On::Resend, &[C::NeedsNoKey], Refuse(R::NotUnconfirmed)),
     row("resend.nobody_to_send_to", On::Resend, &[C::Gone, C::NoWorker], Refuse(R::NoWorker)),
+    row(
+        "resend.recipient_is_not_the_one_shown",
+        On::Resend,
+        &[C::RecipientNotShown],
+        Refuse(R::Stale),
+    ),
     row("resend.unsent_again", On::Resend, &[C::Always], Do(&[D::DebtAgain])),
     row("arrived.unknown", On::Arrived, &[C::DoneUnknown], Refuse(R::Unknown)),
     row("arrived.never_sent", On::Arrived, &[C::Not(&C::DebtSubmitted)], Refuse(R::NotSubmitted)),
@@ -650,7 +659,7 @@ impl Ctx<'_> {
         match self.ev {
             Event::Submitted { done }
             | Event::Received { done, .. }
-            | Event::Resend { done }
+            | Event::Resend { done, .. }
             | Event::Arrived { done }
             | Event::Drop { done } => Some(done),
             _ => None,
@@ -716,9 +725,9 @@ impl Ctx<'_> {
                 }
                 _ => false,
             },
-            C::Early => h
-                .and_then(|h| h.pending.as_ref())
-                .is_some_and(|p| env.now < p.at || env.now - p.at < UNDO_MS),
+            C::Early => {
+                matches!(self.ev, Event::Commit { elapsed_ms, .. } if *elapsed_ms < UNDO_MS)
+            }
             C::Plain => h.is_some_and(|h| h.ask.is_none()),
             C::BadValue => self.answer_words().is_none(),
             C::NotOffered => {
@@ -755,6 +764,9 @@ impl Ctx<'_> {
             C::Gone => self.debt().is_some_and(|d| gone(d, env)),
             C::NeedsNoKey => self.debt().is_some_and(|d| !unconfirmed(d, env) && !gone(d, env)),
             C::NoWorker => env.worker.is_none(),
+            C::RecipientNotShown => {
+                matches!(self.ev, Event::Resend { to, .. } if env.worker != Some(*to))
+            }
             C::Unfinished => unfinished(self.h, env),
             C::OpenItems => self.h.items.iter().any(|i| i.done_at.is_none()),
             C::NothingToConfirm => {
@@ -989,8 +1001,8 @@ impl Ctx<'_> {
                         if let Some(w) = e.owe_worker.as_mut() {
                             w.repeat = w.repeat || w.submitted_at.is_some();
                             w.submitted_at = None;
-                            if let Some(now) = env.worker.filter(|now| *now != w.session) {
-                                w.session = now;
+                            if let Event::Resend { to, .. } = self.ev {
+                                w.session = *to;
                             }
                         }
                     }
@@ -1142,6 +1154,7 @@ pub fn view_of(hands: &Hands, env: &Env) -> View {
             },
             gone: gone(w, env),
             repeat: w.repeat,
+            resend_to: env.worker,
         })
         .collect();
     let needs_person = env.on_board

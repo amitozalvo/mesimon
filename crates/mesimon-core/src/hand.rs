@@ -98,6 +98,8 @@ pub struct Pending {
     pub attempt: u32,
     /// The answer as the words that will be sent.
     pub words: String,
+    /// When the person gave it, by the wall clock. A record; no rule reads
+    /// it. The hold is the daemon's own elapsed time ([`Event::Commit`]).
     pub at: u64,
 }
 
@@ -469,10 +471,14 @@ pub enum Event {
         token: Token,
         attempt: u32,
     },
-    /// The board's timer, [`UNDO_MS`] after the answer.
+    /// The board's timer firing. `elapsed_ms` is how long this daemon has
+    /// itself run since it accepted the answer: never wall time, so a clock
+    /// set back cannot lengthen the hold. A restart keeps no timer; its
+    /// load clears the pending answer.
     Commit {
         token: Token,
         attempt: u32,
+        elapsed_ms: u64,
     },
     TakeUp {
         token: Token,
@@ -503,8 +509,13 @@ pub enum Event {
         done: String,
         session: Uuid,
     },
+    /// Send the saved words again, to the conversation the screen showed
+    /// as their recipient. Refused if the ticket's worker is no longer
+    /// that one: the person never addresses a conversation they did not
+    /// see.
     Resend {
         done: String,
+        to: Uuid,
     },
     Arrived {
         done: String,
@@ -644,6 +655,9 @@ pub struct DebtView {
     /// The conversation it was meant for is not the ticket's worker now.
     pub gone: bool,
     pub repeat: bool,
+    /// Who a resend would address: the ticket's worker now. A screen shows
+    /// it, and its resend names it.
+    pub resend_to: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

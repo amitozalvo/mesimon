@@ -213,12 +213,24 @@ pub fn laws(c: &Call) -> Verdict {
     }
     match ev {
         // 14: the undo window.
-        Event::Commit { attempt, .. } if changed => {
-            let due = was.and_then(|h| h.pending.as_ref()).is_some_and(|p| {
-                p.attempt == *attempt && env.now >= p.at && env.now - p.at >= UNDO_MS
-            });
+        Event::Commit { attempt, elapsed_ms, .. } if changed => {
+            let due = *elapsed_ms >= UNDO_MS
+                && was.and_then(|h| h.pending.as_ref()).is_some_and(|p| p.attempt == *attempt);
             if !due {
                 return law(14, "an answer was committed inside its undo window");
+            }
+        }
+        // 7: a resend addresses the conversation the screen showed, and only
+        // while it is the ticket's worker.
+        Event::Resend { done, to } => {
+            let named = after
+                .hand_done
+                .iter()
+                .find(|d| &d.id == done)
+                .and_then(|d| d.owe_worker.as_ref())
+                .map(|w| w.session);
+            if env.worker != Some(*to) || named != Some(*to) {
+                return law(7, "a resend addressed a conversation the person was not shown");
             }
         }
         Event::Undo { attempt, .. } if changed => {
@@ -340,7 +352,11 @@ pub fn judge_world<M: Machine + ?Sized>(m: &M, w: &World) -> Verdict {
         return Err((Kind::Save, "the daemon's copy differs from the last save".into()));
     }
     let env = w.env();
-    if let Some(v) = check(&w.hands, &env, Some(&w.named)).into_iter().next() {
+    // While the board's own pass is owed (its save failed and no later tick
+    // has made it), the record may be late by that pass and nothing else:
+    // invariants 1 and 13 are the two that a settle keeps.
+    let late = |inv: u8| w.settle_owed && matches!(inv, 1 | 13);
+    if let Some(v) = check(&w.hands, &env, Some(&w.named)).into_iter().find(|v| !late(v.inv)) {
         return Err((Kind::Inv(v.inv), v.what));
     }
     let want = table::view_of(&w.hands, &env);
@@ -363,7 +379,7 @@ pub fn judge_world<M: Machine + ?Sized>(m: &M, w: &World) -> Verdict {
 pub fn advance<M: Machine + ?Sized>(m: &M, w: &World, ev: W) -> Result<World, (Kind, String)> {
     let stepped = w.step(m, ev);
     if let Some(problem) = stepped.problems.into_iter().next() {
-        return Err((Kind::RoundTrip, problem));
+        return Err(problem);
     }
     for call in &stepped.calls {
         judge_call(call)?;
