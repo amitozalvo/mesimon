@@ -768,7 +768,7 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             if !env.on_board {
                 return Err(Refusal::OffBoard);
             }
-            acting_crown(*by, env)?;
+            acting_crown(*by, *session, env)?;
             match retried(hands, key.as_deref()) {
                 Some(receipt) => effects.push(Effect::Receipt(receipt)),
                 None => {
@@ -794,18 +794,21 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                 }
             }
         }
-        Event::Pass { by, token, .. } => {
-            crowns_hand(hands, token, *by, env)?;
+        Event::Pass { by, session, token } => {
+            crowns_hand(hands, token, *by, *session, env)?;
             if let Some(h) = out.raised.as_mut() {
                 to_person(h, env.now, Some(*by));
             }
         }
-        Event::CrownLower { by, token, .. } => {
-            crowns_hand(hands, token, *by, env)?;
+        Event::CrownLower { by, session, token } => {
+            // An ask leaves a crown by an answer or a pass, never a lower.
+            if crowns_hand(hands, token, *by, *session, env)?.ask.is_some() {
+                return Err(Refusal::HasAsk);
+            }
             close(&mut out, env, Close::quiet(Ended::Lowered, Closer::Crown));
         }
-        Event::CrownAnswer { by, token, answer, .. } => {
-            let h = crowns_hand(hands, token, *by, env)?;
+        Event::CrownAnswer { by, session, token, answer } => {
+            let h = crowns_hand(hands, token, *by, *session, env)?;
             if h.is_tick() {
                 return Err(Refusal::NotYours);
             }
@@ -909,6 +912,12 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             if let Some(h) = out.raised.as_mut() {
                 settle_hand(h, env);
             }
+            // A clock set back behind a submission: its 30 s run from now.
+            for w in out.hand_done.iter_mut().filter_map(|d| d.owe_worker.as_mut()) {
+                if w.submitted_at.is_some_and(|t| t > env.now) {
+                    w.submitted_at = Some(env.now);
+                }
+            }
             // News waits for a crown to be worn again; with none, nobody is
             // owed it.
             if env.crown.is_none() {
@@ -936,8 +945,7 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             }
         }
         Event::Submitted { debt: named } => {
-            let done = &named.done;
-            let d = debt(&mut out, done)?;
+            let d = drawn(&mut out, named)?;
             if !env.on_board {
                 return Err(Refusal::OffBoard);
             }
@@ -963,26 +971,27 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             settle_debt(&mut out, done);
         }
         Event::Resend { debt: named, to } => {
-            let done = &named.done;
-            let d = debt(&mut out, done)?;
+            let d = drawn(&mut out, named)?;
             if !needs_key(d, env) {
                 return Err(Refusal::NotUnconfirmed);
             }
-            if env.worker.is_none() {
-                return Err(Refusal::NoWorker);
-            }
-            if env.worker != *to {
-                return Err(Refusal::Stale);
-            }
+            // The recipient the screen showed must be the worker now, none
+            // included; nobody to send to only when it showed nobody.
+            let Some(to) = to.filter(|to| env.worker == Some(*to)) else {
+                return Err(if to.is_none() && env.worker.is_none() {
+                    Refusal::NoWorker
+                } else {
+                    Refusal::Stale
+                });
+            };
             d.repeat |= d.submitted_at.is_some();
             d.submitted_at = None;
-            if let Some(to) = to {
-                d.session = *to;
-            }
+            d.session = to;
+            d.rev += 1;
         }
         Event::Arrived { debt: named } => {
             let done = &named.done;
-            let d = debt(&mut out, done)?;
+            let d = drawn(&mut out, named)?;
             if d.submitted_at.is_none() {
                 return Err(Refusal::NotSubmitted);
             }
@@ -993,7 +1002,7 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
         }
         Event::Drop { debt: named } => {
             let done = &named.done;
-            let d = debt(&mut out, done)?;
+            let d = drawn(&mut out, named)?;
             if !needs_key(d, env) {
                 return Err(Refusal::NotUnconfirmed);
             }
@@ -1006,8 +1015,11 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             if hands.raised.as_ref().is_some_and(|h| h.pending.is_some()) {
                 return Err(Refusal::Pending);
             }
-            let now = shown_of(hands);
-            let nothing = now.hand.is_none() && now.debts.is_empty() && !open_items(hands);
+            let now = shown_of(hands, env);
+            let nothing = now.hand.is_none()
+                && now.debts.is_empty()
+                && now.kept.is_empty()
+                && !open_items(hands);
             match shown {
                 None if nothing => {}
                 Some(s) if *s == now => {
@@ -1030,10 +1042,10 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
             if unfinished_now(hands, env) {
                 return Err(Refusal::Unfinished);
             }
-            if open_items(hands) {
-                // The contract's new shape (T-1421, cold ruling 14): which
-                // items is slice 1's to write.
-                return Err(Refusal::OpenItems(Vec::new()));
+            let open: Vec<String> =
+                hands.items.iter().filter(|i| i.done_at.is_none()).map(|i| i.id.clone()).collect();
+            if !open.is_empty() {
+                return Err(Refusal::OpenItems(open));
             }
             effects.push(Effect::Archived);
         }
@@ -1082,6 +1094,14 @@ pub fn apply(hands: &Hands, event: &Event, env: &Env) -> Result<Applied, Refusal
                     h.id = mint.clone();
                     h.legacy = true;
                 }
+                // Main's format keeps no owner-since: date it by main's own
+                // stamp, else by this load. Never zero.
+                if h.since == 0 {
+                    h.since = crate::board::stamp_secs(&h.at)
+                        .map(|secs| secs.saturating_mul(1000))
+                        .filter(|ms| *ms > 0)
+                        .unwrap_or(env.now);
+                }
             }
         }
         Event::Witnessed(_) => {}
@@ -1109,10 +1129,7 @@ fn retried(hands: &Hands, key: Option<&str>) -> Option<Receipt> {
     }
     let closed = hands.closed_keys.iter().find(|c| c.key == key)?;
     Some(Receipt {
-        // The contract's new field (T-1421, cold ruling 5: a closed retry
-        // names its hand). Empty so the record compiles; the rule is slice
-        // 1's to write.
-        id: String::new(),
+        id: closed.id.clone(),
         token: None,
         with: HandTo::Person,
         fresh: false,
@@ -1217,6 +1234,16 @@ fn debt<'a>(out: &'a mut Hands, done: &str) -> Result<&'a mut Debt, Refusal> {
         .ok_or(Refusal::Unknown)
 }
 
+/// The debt an act or a send names, if the record still holds it as drawn:
+/// the same revision, for the same conversation.
+fn drawn<'a>(out: &'a mut Hands, named: &DebtRef) -> Result<&'a mut Debt, Refusal> {
+    let d = debt(out, &named.done)?;
+    if d.rev != named.rev || d.session != named.to {
+        return Err(Refusal::Stale);
+    }
+    Ok(d)
+}
+
 /// The open hand, if the token is its current one.
 fn current<'a>(hands: &'a Hands, token: &Token) -> Result<&'a Raised, Refusal> {
     hands.raised.as_ref().filter(|h| h.id == token.id && h.rev == token.rev).ok_or(Refusal::Stale)
@@ -1230,9 +1257,11 @@ fn persons_hand<'a>(hands: &'a Hands, token: &Token) -> Result<&'a Raised, Refus
     Ok(h)
 }
 
-/// The worn crown is `by` and passes the one predicate.
-fn acting_crown(by: Ulid, env: &Env) -> Result<(), Refusal> {
-    if env.crown.is_some_and(|c| c.ticket == by && crown_can_act(&c)) {
+/// The worn crown is `by`, passes the one predicate, and `session` is its
+/// live conversation.
+fn acting_crown(by: Ulid, session: Uuid, env: &Env) -> Result<(), Refusal> {
+    if env.crown.is_some_and(|c| c.ticket == by && c.session == Some(session) && crown_can_act(&c))
+    {
         Ok(())
     } else {
         Err(Refusal::CrownCannotAct)
@@ -1243,13 +1272,14 @@ fn crowns_hand<'a>(
     hands: &'a Hands,
     token: &Token,
     by: Ulid,
+    session: Uuid,
     env: &Env,
 ) -> Result<&'a Raised, Refusal> {
     let h = current(hands, token)?;
     if h.to != HandTo::Crown || h.crown != Some(by) {
         return Err(Refusal::NotYours);
     }
-    acting_crown(by, env)?;
+    acting_crown(by, session, env)?;
     Ok(h)
 }
 
@@ -1286,11 +1316,12 @@ fn answer_words(ask: Option<&Ask>, answer: &Answer) -> Option<String> {
 }
 
 /// The crown "crown decides" would hand it back to: the one that passed a
-/// worker's hand, while `route()` still names it.
+/// worker's hand, while `route()` still names it. Once per hand.
 fn back_to(h: &Raised, env: &Env) -> Option<Ulid> {
     let crown = h.passed_by?;
     let ok = h.to == HandTo::Person
         && !h.crown_line
+        && !h.back_spent
         && route(h.ask.as_ref(), env) == (HandTo::Crown, Some(crown));
     ok.then_some(crown)
 }
@@ -1302,18 +1333,24 @@ fn to_person(h: &mut Raised, now: u64, passed_by: Option<Ulid>) {
     owner_changed(h, now);
 }
 
+/// To a crown. From another crown the fifteen minutes keep running; from
+/// the person (a hand-back, `returned`) they start again, and the one
+/// hand-back is spent.
 fn to_crown(h: &mut Raised, now: u64, crown: Ulid, returned: bool) {
+    let since = if h.to == HandTo::Crown { h.since } else { now };
     h.to = HandTo::Crown;
     h.crown = Some(crown);
     h.passed_by = None;
-    owner_changed(h, now);
+    owner_changed(h, since);
     h.returned = returned;
+    h.back_spent |= returned;
 }
 
-/// A new owner: a new token, its own clock, and nothing told yet.
-fn owner_changed(h: &mut Raised, now: u64) {
+/// A new owner: a new token, `since` as the move sets it, and nothing told
+/// yet.
+fn owner_changed(h: &mut Raised, since: u64) {
     h.rev += 1;
-    h.since = now;
+    h.since = since;
     h.told = None;
     h.unable_since = None;
     h.returned = false;
@@ -1351,8 +1388,10 @@ fn settle_hand(h: &mut Raised, env: &Env) {
     }
 }
 
+/// Sent 30 s ago with no receipt. A stamp later than now is not: the next
+/// settle re-stamps it, and the 30 s run from there.
 fn unconfirmed(d: &Debt, now: u64) -> bool {
-    d.submitted_at.is_some_and(|t| now < t || now - t >= UNCONFIRMED_MS)
+    d.submitted_at.is_some_and(|t| now >= t && now - t >= UNCONFIRMED_MS)
 }
 
 fn gone(d: &Debt, env: &Env) -> bool {
@@ -1381,7 +1420,7 @@ fn unfinished_now(hands: &Hands, env: &Env) -> bool {
 }
 
 /// What the person's archive names now.
-fn shown_of(hands: &Hands) -> Shown {
+fn shown_of(hands: &Hands, env: &Env) -> Shown {
     Shown {
         hand: hands.raised.as_ref().map(Raised::token),
         items_rev: hands.items_rev,
@@ -1391,9 +1430,14 @@ fn shown_of(hands: &Hands) -> Shown {
             .filter(|d| d.owe_worker.as_ref().is_some_and(|w| w.submitted_at.is_some()))
             .filter_map(Done::debt_ref)
             .collect(),
-        // The contract's new field (T-1421, cold ruling 12); the rule is
-        // slice 1's to write.
-        kept: Vec::new(),
+        kept: hands
+            .hand_done
+            .iter()
+            .filter(|d| {
+                d.owe_worker.as_ref().is_some_and(|w| w.submitted_at.is_none() && gone(w, env))
+            })
+            .filter_map(Done::debt_ref)
+            .collect(),
     }
 }
 
@@ -1531,10 +1575,10 @@ pub fn view(hands: &Hands, env: &Env) -> View {
         hand,
         debts,
         needs_person,
-        unfinished: unfinished_now(hands, env),
+        unfinished: unfinished_now(hands, env) || open_items(hands),
         news: news(hands, env),
         due,
-        shown: shown_of(hands),
+        shown: shown_of(hands, env),
     }
 }
 
