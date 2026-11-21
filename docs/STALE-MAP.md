@@ -50219,8 +50219,11 @@ the twin (the table executed) with 29 seeded faults, each caught.
 - slice 0: the tests first, by one model (Fable);
 - an attack on the contract by a second (Astra), folded in;
 - slice 1: the rules by a third (Opus), which could not edit the tests, the table or `check`;
-- a cold read that mutated the rules 52 times: 48 killed, 4 survived, and each survivor is
-  now killed by a script in `scripts/cold.rs`.
+- two cold mutation passes: 52 tried with 4 survivors, then 51 tried with 18 survivors, nine
+  of them in the five functions the daemon calls (`route`, `crown_claims`, `crown_can_act`,
+  `needs_schema_8`, `may_send`). Every survivor is now killed by a script in `scripts/cold.rs`
+  or `scripts/cold2.rs`. The lesson: the table and the world call those five functions
+  themselves, so only a test with its own expected values sees a fault in them.
 
 Each reader's disagreement went to the crown as the shortest sequence of events, and was ruled
 on before any reducer was bent to it. In round 3 the rules were written from the rulings'
