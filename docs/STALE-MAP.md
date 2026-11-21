@@ -50083,3 +50083,34 @@ further test command was started. No agent-facing text changed.
    and can consume a person's `!` shell answer, leaving the hand up.
 6. If a delayed notice has the same words as a crown's `ask_agent` or a prompt the person sent
    through the board, its receipt can take that prompt's hook and leave the hand up.
+
+## GPT-6.2 and Gemini 4 have rows in the price table (T-1417, 2026-11-21)
+
+Codex and agy tickets showed no cost: the board's Codex tier had moved from `gpt-6-astra` to
+`gpt-6.2-astra`, agy ran `gemini-4-carbon-high` and `gemini-4-neon-high`, and
+`core/src/cost.rs` had no row for either family, so their tokens were counted and left unpriced
+(card `?`, ticket page `N tokens`, Usage dialog `unpriced`; unchanged here).
+
+Rows added, each read 2026-11-21 from the vendor's own page, standard tier, USD per million
+(input / cached input / output):
+
+- [OpenAI](https://developers.openai.com/api/docs/pricing), short context (up to 272K input):
+  `gpt-6.2-astra` 8 / 0.40 / 40, `gpt-6.2-sol` 2 / 0.10 / 10, `gpt-6.1-terra` 1 / 0.05 / 5. The
+  existing GPT-6 rows still match. GPT-6.2 Terra and Luna are not on the page and stay unpriced;
+  `gpt-6.2-astra-law` is a separate configuration and stays unpriced. Fast is 2× there too, which
+  the `:fast` key already applies.
+- [Google](https://ai.google.dev/gemini-api/docs/pricing) (now served at
+  aistudio.google.com/docs/pricing): `gemini-4-carbon` and `gemini-4-argon` 2 / 0.10 / 10
+  through 2026-11-30, 4 / 0.20 / 20 from 2026-12-01; `gemini-4-neon` 3 / 0.15 / 15;
+  `gemini-4-hydrogen` 1.50 / 0.075 / 7.50. The existing 3.x rows still match.
+
+**Changed:** a Gemini row carries its own rise moment (`GEMINI_4_RISE_MS`, 2026-12-01 UTC, beside
+Flash's `GEMINI_RISE_MS`, 2027-01-01) instead of one date for every `gemini-` model, and
+`rate_epoch` reads the row's own moment, so the daemon's per-view price cache stays keyed right.
+The page names no time zone; UTC midnight, as Flash's.
+
+Hour rows are priced when the snapshot is built, so past tickets on these models gain a cost
+once the rebuilt daemon runs (`U`); no migration. On this board's `costs.json` every Codex and
+agy model id now prices except `gpt-5.3-codex-spark`, which stays unpriced by design (T-815).
+
+Checks: `cargo test -p mesimon-core --lib cost`, `cargo ut`.

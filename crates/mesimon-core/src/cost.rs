@@ -5,8 +5,9 @@
 //! usage, so a message is counted once by its id), and a Codex rollout's
 //! running `token_count` totals. The dollars are arithmetic: those tokens at
 //! the model's published API list price, fetched from Anthropic's pricing
-//! page on 2026-10-01 and OpenAI's standard short-context rates verified
-//! on 2026-10-16, and Google's Gemini API rates read 2026-11-14 (T-1237: agy,
+//! page on 2026-10-01, OpenAI's standard short-context rates verified
+//! on 2026-10-16 and read again 2026-11-21 for GPT-6.2 (T-1417), and Google's
+//! Gemini API rates read 2026-11-14 and again 2026-11-21 for Gemini 4 (T-1237: agy,
 //! whose sessions run on a Google plan and spend its quota, so the figure
 //! is what the work would have cost on the API, never what the plan
 //! charged). A plan subscriber pays a flat fee, so for them the
@@ -95,8 +96,16 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-3-5-haiku", priced(0.80, 0.08, 4.0)),
 ];
 
+/// OpenAI's standard rates (developers.openai.com/api/docs/pricing, read
+/// 2026-11-21), short context (up to 272K input tokens), USD per million:
+/// input, cached input, output. A longer prompt's rate is not reconstructed
+/// from hourly totals. A model the page does not list (GPT-6.2 Terra and
+/// Luna, 2026-11-21) is left unpriced.
 const OPENAI_PRICES: &[(&str, f64, f64, f64)] = &[
+    ("gpt-6.2-astra", 8.0, 0.40, 40.0),
+    ("gpt-6.2-sol", 2.0, 0.10, 10.0),
     ("gpt-6-astra", 10.0, 1.0, 50.0),
+    ("gpt-6.1-terra", 1.0, 0.05, 5.0),
     ("gpt-6.1-sol", 2.0, 0.10, 10.0),
     ("gpt-6-sol", 2.0, 0.20, 10.0),
     ("gpt-6-luna", 0.10, 0.01, 0.50),
@@ -105,18 +114,23 @@ const OPENAI_PRICES: &[(&str, f64, f64, f64)] = &[
     ("gpt-5.6-luna", 0.20, 0.02, 1.20),
 ];
 
-/// Google's Gemini API rates (ai.google.dev/gemini-api/docs/pricing, read
-/// 2026-11-14), standard tier, USD per million: input, cached input,
-/// output (thinking included). The Flash rates double from
-/// [`GEMINI_RISE_MS`], as the page says; a token is priced at the rate of
-/// the hour it was spent. Gemini 3.1 Pro's rates are its prompts up to 200k
-/// tokens: a longer prompt's surcharge is not reconstructed from hourly
-/// totals. agy names a model with its effort after it
+/// Google's Gemini API rates (ai.google.dev/gemini-api/docs/pricing, now
+/// served at aistudio.google.com/docs/pricing; read 2026-11-14, Gemini 4
+/// read 2026-11-21), standard tier, USD per million: input, cached input,
+/// output (thinking included). A row whose rates change on a date the page
+/// names carries that moment and the later rates; a token is priced at the
+/// rate of the hour it was spent. Gemini 3.1 Pro's rates are its prompts up
+/// to 200k tokens: a longer prompt's surcharge is not reconstructed from
+/// hourly totals. agy names a model with its effort after it
 /// (`gemini-3.8-flash-high`), which the prefix match reads through.
 type Rates = (f64, f64, f64);
-const GEMINI_PRICES: &[(&str, Rates, Option<Rates>)] = &[
-    ("gemini-3.8-flash", (0.75, 0.075, 3.75), Some((1.50, 0.15, 7.50))),
-    ("gemini-3.6-flash", (0.75, 0.075, 3.75), Some((1.50, 0.15, 7.50))),
+const GEMINI_PRICES: &[(&str, Rates, Option<(u64, Rates)>)] = &[
+    ("gemini-4-carbon", (2.00, 0.10, 10.00), Some((GEMINI_4_RISE_MS, (4.00, 0.20, 20.00)))),
+    ("gemini-4-argon", (2.00, 0.10, 10.00), Some((GEMINI_4_RISE_MS, (4.00, 0.20, 20.00)))),
+    ("gemini-4-neon", (3.00, 0.15, 15.00), None),
+    ("gemini-4-hydrogen", (1.50, 0.075, 7.50), None),
+    ("gemini-3.8-flash", (0.75, 0.075, 3.75), Some((GEMINI_RISE_MS, (1.50, 0.15, 7.50)))),
+    ("gemini-3.6-flash", (0.75, 0.075, 3.75), Some((GEMINI_RISE_MS, (1.50, 0.15, 7.50)))),
     ("gemini-3.5-flash-lite", (0.30, 0.03, 2.50), None),
     ("gemini-3.1-flash-lite", (0.25, 0.025, 1.50), None),
     ("gemini-3.1-pro-preview", (2.00, 0.20, 12.00), None),
@@ -126,6 +140,15 @@ const GEMINI_PRICES: &[(&str, Rates, Option<Rates>)] = &[
 /// 2027-01-01T00:00:00Z: from here the Gemini Flash rates are the later
 /// ones.
 pub const GEMINI_RISE_MS: u64 = 1_798_761_600_000;
+
+/// 2026-12-01T00:00:00Z: from here Gemini 4 Carbon's and Argon's rates are
+/// the later ones (the page: "through November 30, 2026").
+pub const GEMINI_4_RISE_MS: u64 = 1_796_083_200_000;
+
+/// The Gemini row `model` reads as, if any.
+fn gemini_row(model: &str) -> Option<&'static (&'static str, Rates, Option<(u64, Rates)>)> {
+    GEMINI_PRICES.iter().find(|(id, ..)| matches_id(model, id))
+}
 
 /// The fast-mode suffix a model key wears: fast mode bills every token class
 /// at twice the standard rate.
@@ -140,7 +163,8 @@ pub fn price(model: &str) -> Option<Price> {
 /// Whether a token spent at `at_ms` on `model` is priced at a later rate
 /// than one spent at unix 0: what a reader that caches prices keys by.
 pub fn rate_epoch(model: &str, at_ms: u64) -> bool {
-    at_ms >= GEMINI_RISE_MS && model.starts_with("gemini-")
+    let base = model.strip_suffix(FAST).unwrap_or(model);
+    gemini_row(base).and_then(|(_, _, later)| *later).is_some_and(|(rise, _)| at_ms >= rise)
 }
 
 /// A model's price for a token spent at `at_ms`, or `None` where this build
@@ -152,10 +176,9 @@ pub fn price_at(model: &str, at_ms: u64) -> Option<Price> {
         Some(b) => (b, true),
         None => (model, false),
     };
-    let p = if let Some(&(_, early, later)) =
-        GEMINI_PRICES.iter().find(|(id, ..)| matches_id(base, id))
-    {
-        let (input, read, output) = later.filter(|_| at_ms >= GEMINI_RISE_MS).unwrap_or(early);
+    let p = if let Some(&(_, early, later)) = gemini_row(base) {
+        let (input, read, output) =
+            later.filter(|&(rise, _)| at_ms >= rise).map_or(early, |(_, rates)| rates);
         // Implicit caching only: nothing is written, so a write is input.
         Price { input, read, output, write_5m: input, write_1h: input }
     } else if let Some(&(_, input, read, output)) =
@@ -624,6 +647,26 @@ mod tests {
         assert_eq!(agy_step(output), None, "tool output is no step");
     }
 
+    /// T-1417: Gemini 4 as agy names it, at the page's rates, Carbon and
+    /// Argon doubling on their own date (2026-12-01), not Flash's.
+    #[test]
+    fn gemini_4_is_priced_and_carbon_rises_on_its_own_date() {
+        let rates = |m: &str, at: u64| price_at(m, at).map(|p| (p.input, p.read, p.output));
+        let before = GEMINI_4_RISE_MS - 1;
+        assert_eq!(rates("gemini-4-carbon-high", before), Some((2.0, 0.10, 10.0)));
+        assert_eq!(rates("gemini-4-carbon-high", GEMINI_4_RISE_MS), Some((4.0, 0.20, 20.0)));
+        assert_eq!(rates("gemini-4-argon-low", GEMINI_4_RISE_MS), Some((4.0, 0.20, 20.0)));
+        assert_eq!(rates("gemini-4-neon-high", GEMINI_RISE_MS), Some((3.0, 0.15, 15.0)));
+        assert_eq!(rates("gemini-4-hydrogen", GEMINI_RISE_MS), Some((1.5, 0.075, 7.5)));
+        assert_eq!(rates("gemini-3.8-flash-high", GEMINI_4_RISE_MS), Some((0.75, 0.075, 3.75)));
+        assert!(rate_epoch("gemini-4-carbon-high", GEMINI_4_RISE_MS));
+        assert!(!rate_epoch("gemini-4-carbon-high", before));
+        assert!(!rate_epoch("gemini-4-neon-high", GEMINI_RISE_MS), "Neon has no dated change");
+        assert!(!rate_epoch("gemini-3.8-flash-high", GEMINI_4_RISE_MS));
+        assert!(price("gemini-4-carbonate").is_none(), "a prefix is not an id");
+        assert!(price("gemini-4-krypton").is_none(), "unpriced, never guessed");
+    }
+
     #[test]
     fn prices_match_the_published_table_and_the_longest_id_wins() {
         let fable = price("claude-fable-5-1").unwrap();
@@ -647,7 +690,10 @@ mod tests {
     #[test]
     fn codex_models_use_verified_standard_prices_without_pricing_unknown_variants() {
         for (model, input, read, output) in [
+            ("gpt-6.2-astra", 8.0, 0.40, 40.0),
+            ("gpt-6.2-sol", 2.0, 0.10, 10.0),
             ("gpt-6-astra", 10.0, 1.0, 50.0),
+            ("gpt-6.1-terra", 1.0, 0.05, 5.0),
             ("gpt-6.1-sol", 2.0, 0.10, 10.0),
             ("gpt-6-sol", 2.0, 0.20, 10.0),
             ("gpt-6-luna", 0.10, 0.01, 0.50),
@@ -664,7 +710,11 @@ mod tests {
             assert_eq!(price(&format!("{model}-2026-10-01")), Some(actual));
         }
         assert_eq!(price("gpt-6-astra:fast").unwrap().output, 100.0);
+        assert_eq!(price("gpt-6.2-astra:fast").unwrap().output, 80.0, "the page's Fast table");
         for unknown in [
+            "gpt-6.2-luna",
+            "gpt-6.2-terra",
+            "gpt-6.2-astra-law",
             "gpt-6-astra-pro",
             "gpt-6-luna-new",
             "gpt-6-astra-20261001",
