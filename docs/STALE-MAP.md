@@ -50201,3 +50201,106 @@ count it. Not done here: the hook side, where a teammate's
 `UserPromptSubmit` (if Claude Code fires one) would read as the person's
 answer, as `<task-notification>` did before T-1285/T-1287; unmeasured.
 Checks: core and history unit cases on the corpus's shapes, `cargo ut` green.
+
+## Hands and asks, slices 0 and 1: the hand's contract and its rules (T-1421, T-1426, 2026-11-22)
+
+**Shipped, wired into nothing.** The board does what it did. `crates/mesimon-core/src/hand.rs`
+holds the hand's record (`Hands`: `Raised`, `closed_keys`, `hand_done` with what is owed to the
+worker and the crown, `items`; every field `#[serde(default)]`), its events, `apply` (the one
+pure transition), `settle`, `view` (the one projection every surface will read), `check` (the
+invariants) and `may_send` (the daemon's gate on a send). `crates/mesimon-core/src/hand/tests/`
+holds the expected-outcome table (131 rows), 153 named scripts, the laws over one transition,
+the world (screens, clock, transport and disk as separate events, a crash through real serde, an
+import of main's ledger, a downgrade through a frozen copy of main's types), the explorer, and
+the twin (the table executed) with 29 seeded faults, each caught.
+
+**How it was built, and why.** The first attempt (T-1413, built without a state design) drew
+12, 8 and 14 review findings in three rounds without converging, and is not merged. This time:
+- slice 0: the tests first, by one model (Fable);
+- an attack on the contract by a second (Astra), folded in;
+- slice 1: the rules by a third (Opus), which could not edit the tests, the table or `check`;
+- a cold read that mutated the rules 52 times: 48 killed, 4 survived, and each survivor is
+  now killed by a script in `scripts/cold.rs`.
+
+Each reader's disagreement went to the crown as the shortest sequence of events, and was ruled
+on before any reducer was bent to it. In round 3 the rules were written from the rulings'
+sentences before the table was read. They differed from the table once (ruling 16, below), and
+only on records the world never builds.
+
+**Plan of record.** Plan v3 on T-1421, plus the crown's rulings, all on T-1421:
+- the slice 0 brief;
+- the fold's two: the undo hold is the daemon's own elapsed time, never the wall clock; a resend
+  names the recipient the screen showed;
+- the crown's own line: its answer reaches the crown that asked, with or without a claim, and
+  nothing else does (`line_of`);
+- the item rows: an add is refused under a known id or off the board;
+- the nineteen rulings on the cold read.
+
+The principle behind most of the nineteen: every act of the person's and every send names the
+debt as it was shown or saved (its id, recipient and revision), and a mismatch is refused as
+stale.
+
+**The person's three answers (2026-11-21):**
+- an idle crown keeps a hand 15 minutes and one unable to act 1 minute (`CROWN_IDLE_MS`,
+  `CROWN_UNABLE_MS`);
+- an ask stays lit until answered or dismissed, while a plain hand goes out by main's roads;
+- Summary boxes stop holding anything (a migration is filed as T-1424).
+
+**Accepted and disclosed limits, each pinned by a script:**
+- a keystroke between the board's read-back and its Enter on Codex (`v3_1_accepted_…`);
+- a retried raise older than the last sixteen keyed closed hands makes a new hand
+  (`v3_3_accepted_…`, `c06_…`);
+- a tick on a downgraded board (`a6_given_up_…`);
+- words typed in a pane with no board step, or while the daemon is down (`f1_06`, `f2_06`,
+  `f3_05`);
+- a ledger hand on an archived ticket is not imported (`c15_…`).
+
+Items on a ticket that is off the board are provisional until slice 6.
+
+**Refuted or not needed:**
+- a turn edge as evidence of anything: it neither ends a hand nor clears a debt, which is a
+  seed;
+- words as a hand's identity: a hand is its id and rev, a raise its key;
+- "told" by any delivery: told is a receipt naming this id at this rev, from that crown's
+  conversation;
+- a retry loop inside `apply`: a settle whose save failed is the next pass's job;
+- any stored "unconfirmed" or "told" state: both are derived in `view`;
+- restarting the fifteen minutes when a hand moves from crown to crown: only the person's
+  hand-back restarts them, and it is offered once per hand.
+
+**Ruling 16, as built.** A hand loaded with no owner-since takes main's `@secs` stamp, or the
+load's time if that does not read, never zero, with or without an id. The table's `LoadFix`
+re-dates only a hand without an id. The two agree on every record the world builds, and the
+table is aligned in the next contract round.
+
+**The rules' shape, for whoever changes them:**
+- every end goes through `close`, which keeps the key and keeps a closed hand only while it owes
+  someone;
+- every owner change goes through `owner_changed`, which bumps the rev and clears told, unable
+  and returned;
+- `to_crown` alone decides whether the fifteen minutes run on;
+- `settle_hand` is the board's pass over the open hand;
+- `may_hear` decides who an outcome reaches;
+- `drawn` refuses a debt named at another revision or recipient before any rule reads it.
+
+**How to run it:**
+
+```sh
+cargo test -p mesimon-core --lib hand::                                            # fast run, ~2 s, part of `cargo ut`
+cargo test -p mesimon-core --lib hand::tests::production -- --ignored --nocapture  # the rules against every script and the search
+cargo test -p mesimon-core --release --lib hand::tests::hand_deep -- --ignored     # exhaustive depth and long walks, ~1.5 min
+```
+
+`production` and `the_reducer_on_all_three` stay `#[ignore]`d by the contract's rule. The fast
+run judges the table, and the two commands above judge the rules. No agent-facing text changed,
+so no rig run was owed. Checks at delivery: `production` 4 passed (153 of 153 scripts),
+`hand_deep` 4 passed, the fast run and `cargo ut --no-fail-fast` green.
+
+**Next:**
+- slice 2: the daemon's store (load, import, settle, save-then-commit), the crown's hand tool
+  and commands, and the person's acts with delivery. Slice 2c opens by measuring agy's composer
+  read-back and Codex's paste-collapse length.
+- slices 3, 5 and 6: screens, each minted from the real renderer and approved by the person
+  frame by frame before it is built.
+
+Nothing merges to a person's view before they have used it.
