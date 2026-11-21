@@ -22,6 +22,7 @@ use super::Machine;
 
 mod attack;
 mod cold;
+mod cold2;
 
 pub enum S {
     Do(W),
