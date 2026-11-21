@@ -94,6 +94,9 @@ pub enum C {
     /// `route()` still names the crown it is with.
     Able,
     UnableUnmarked,
+    PassClaimLost,
+    WorkerParked,
+    CrownClaims,
     /// Unable for under `CROWN_UNABLE_MS`.
     UnableUnderMinute,
     CrownWorn,
@@ -119,6 +122,8 @@ pub enum C {
     NothingToConfirm,
     /// The archive names exactly what would be shown now.
     ShownCurrent,
+    /// First press, as opposed to confirming an earlier refusal.
+    NoConfirmation,
     ItemUnknown,
     /// An agent acting on the person's item.
     ItemNotYours,
@@ -143,6 +148,7 @@ pub enum R {
     AlreadySubmitted,
     NotSubmitted,
     WrongSession,
+    WorkerParked,
     NotUnconfirmed,
     NoWorker,
     Unfinished,
@@ -175,6 +181,7 @@ pub enum D {
     ToPerson,
     /// Back to the crown that passed it, untold, marked returned.
     HandedBack,
+    ForgetPass,
     /// To whoever `route()` names now.
     ToRoute,
     /// The hand ends; its key is kept. Nothing when there is no hand.
@@ -377,6 +384,7 @@ pub static ROWS: &[Row] = &[
     row("hand_back.to_crown", On::HandBack, &[C::Always], Do(&[D::HandedBack])),
     // ---- the board settles a hand that is with a crown ----
     row("settle.no_hand", On::SettleHand, &[C::NoHand], SAME),
+    row("settle.pass_claim_lost", On::SettleHand, &[C::PassClaimLost], Do(&[D::ForgetPass])),
     row("settle.persons_hand_stays", On::SettleHand, &[C::Not(&C::WithCrown)], SAME),
     row(
         "settle.clock_before_it_was_given",
@@ -397,9 +405,17 @@ pub static ROWS: &[Row] = &[
     row("told.stale_token_marks_nothing", On::ToldHand, &[C::TokenStale], SAME),
     row("told.not_the_holders_conversation", On::ToldHand, &[C::NotHoldersSession], SAME),
     row("told.marks_the_named_hand", On::ToldHand, &[C::Always], Do(&[D::Tell])),
+    row("told.no_claim_no_ack", On::ToldDone, &[C::Not(&C::CrownClaims)], SAME),
     row("told.acknowledges_named_news", On::ToldDone, &[C::Always], Do(&[D::AckDone])),
     // ---- what is owed to a worker ----
     row("submitted.unknown", On::Submitted, &[C::DoneUnknown], Refuse(R::Unknown)),
+    row("submitted.archived_waits_for_restore", On::Submitted, &[C::OffBoard], Refuse(R::OffBoard)),
+    row(
+        "submitted.parked_waits_for_wake",
+        On::Submitted,
+        &[C::WorkerParked],
+        Refuse(R::WorkerParked),
+    ),
     row("submitted.once", On::Submitted, &[C::DebtSubmitted], Refuse(R::AlreadySubmitted)),
     row(
         "submitted.not_to_another_conversation",
@@ -431,7 +447,12 @@ pub static ROWS: &[Row] = &[
     // ---- archive ----
     row("archive.off_board", On::ArchivePerson, &[C::OffBoard], Refuse(R::OffBoard)),
     row("archive.wait_or_undo", On::ArchivePerson, &[C::HasPending], Refuse(R::Pending)),
-    row("archive.nothing_to_name", On::ArchivePerson, &[C::NothingToConfirm], Do(&[D::Archived])),
+    row(
+        "archive.nothing_to_name",
+        On::ArchivePerson,
+        &[C::NothingToConfirm, C::NoConfirmation],
+        Do(&[D::Archived]),
+    ),
     row(
         "archive.names_what_is_dropped",
         On::ArchivePerson,
@@ -675,7 +696,7 @@ impl Ctx<'_> {
             C::WithCrown => h.is_some_and(|h| h.to == HandTo::Crown),
             C::NotThisCrown => h.is_some_and(|h| h.crown != self.by()),
             C::ByCannotAct => {
-                !env.crown.is_some_and(|c| Some(c.ticket) == self.by() && crown_can_act(&c.terms))
+                !env.crown.is_some_and(|c| Some(c.ticket) == self.by() && crown_can_act(&c))
             }
             C::KeyOpen => {
                 self.key().is_some_and(|k| h.is_some_and(|h| !h.key.is_empty() && &h.key == k))
@@ -708,6 +729,11 @@ impl Ctx<'_> {
             C::Able => h.is_some_and(|h| {
                 h.to == HandTo::Crown && route(h.ask.as_ref(), env) == (HandTo::Crown, h.crown)
             }),
+            C::PassClaimLost => h.and_then(|h| h.passed_by).is_some_and(|by| {
+                !env.crown.is_some_and(|c| c.ticket == by && crown_claims(&c.terms))
+            }),
+            C::WorkerParked => env.worker_parked,
+            C::CrownClaims => env.crown.is_some_and(|c| crown_claims(&c.terms)),
             C::UnableUnmarked => h.is_some_and(|h| h.unable_since.is_none()),
             C::UnableUnderMinute => h
                 .and_then(|h| h.unable_since)
@@ -737,6 +763,7 @@ impl Ctx<'_> {
                     && s.debts.is_empty()
                     && self.h.items.iter().all(|i| i.done_at.is_some())
             }
+            C::NoConfirmation => matches!(self.ev, Event::Archive { shown: None, .. }),
             C::ShownCurrent => match self.ev {
                 Event::Archive { shown: Some(s), .. } => *s == shown(self.h),
                 _ => false,
@@ -765,6 +792,7 @@ impl Ctx<'_> {
             R::Unknown => Refusal::Unknown,
             R::AlreadySubmitted => Refusal::AlreadySubmitted,
             R::NotSubmitted => Refusal::NotSubmitted,
+            R::WorkerParked => Refusal::WorkerParked,
             R::WrongSession => Refusal::WrongSession,
             R::NotUnconfirmed => Refusal::NotUnconfirmed,
             R::NoWorker => Refusal::NoWorker,
@@ -854,6 +882,11 @@ impl Ctx<'_> {
             }
             D::Passed => self.to_person(out, self.by()),
             D::ToPerson => self.to_person(out, None),
+            D::ForgetPass => {
+                if let Some(h) = out.raised.as_mut() {
+                    h.passed_by = None;
+                }
+            }
             D::HandedBack => self.to_crown(out, before.and_then(|h| h.passed_by), true),
             D::ToRoute => match route(before.and_then(|h| h.ask.as_ref()), env) {
                 (HandTo::Crown, crown) => self.to_crown(out, crown, false),
@@ -889,6 +922,10 @@ impl Ctx<'_> {
                         reason: h.reason.clone(),
                         ended: *ended,
                         by: *by,
+                        road: match self.ev {
+                            Event::TakeUp { road, .. } => Some(*road),
+                            _ => None,
+                        },
                         words,
                         owe_crown,
                         owe_worker,
@@ -1113,7 +1150,7 @@ pub fn view_of(hands: &Hands, env: &Env) -> View {
     let mut news = CrownNews::default();
     if let Some(c) = &env.crown {
         news.session = c.session;
-        if c.session.is_some() {
+        if c.session.is_some() && crown_claims(&c.terms) {
             if let Some(h) = hands.raised.as_ref().filter(|h| {
                 h.to == HandTo::Crown && h.crown == Some(c.ticket) && h.told != c.session
             }) {
@@ -1128,9 +1165,12 @@ pub fn view_of(hands: &Hands, env: &Env) -> View {
         .hand_done
         .iter()
         .filter(|d| {
-            d.owe_worker
-                .as_ref()
-                .is_some_and(|w| w.submitted_at.is_none() && env.worker == Some(w.session))
+            d.owe_worker.as_ref().is_some_and(|w| {
+                env.on_board
+                    && !env.worker_parked
+                    && w.submitted_at.is_none()
+                    && env.worker == Some(w.session)
+            })
         })
         .map(|d| d.id.clone())
         .collect();

@@ -103,11 +103,15 @@ pub enum W {
     Sees(u8),
     Answer(u8),
     AnswerBad(u8),
+    AnswerNo(u8),
+    PickSecond(u8),
     /// The screen's last answer command arrives a second time.
     ReplayAnswer(u8),
     Undo(u8),
     /// Page left.
     TakeUp(u8),
+    PaneEntered(u8),
+    PaneLeft(u8),
     /// Words sent to the agent through the board.
     SendWords(u8),
     Dismiss(u8),
@@ -126,6 +130,8 @@ pub enum W {
     Compose,
     /// The oldest composed sentence is received by its conversation.
     CrownReceipt,
+    /// The composer included just one closed outcome, omitting any open hand.
+    ComposeFirstOutcome,
     SentenceLost,
     /// A crown sentence about something else is received.
     OtherNews,
@@ -134,6 +140,9 @@ pub enum W {
     /// The board tries to send words it already submitted (a start that
     /// finds them unreceipted).
     Resubmit,
+    /// A dispatch selected on a previous tick, delivered after the worker or ticket moved.
+    PrepareSubmit,
+    SubmitPrepared,
     /// The words arrive and their receipt comes back.
     WorkerReceipt,
     /// The words never arrive.
@@ -160,6 +169,8 @@ pub enum W {
     /// One millisecond past a moment the clock stands on.
     PastBoundary,
     ClockBack,
+    /// Let 2.5 real seconds pass from the current wall time.
+    ElapseUndoWindow,
     // The crown's facts.
     CrownParks,
     CrownWakes,
@@ -178,6 +189,8 @@ pub enum W {
     CrownMoves,
     /// A new conversation on the same crown ticket.
     CrownSessionNew,
+    /// The board has a worn crown and seat facts, but no address for its conversation.
+    CrownSessionUnknown,
     // The worker's facts.
     WorkerParks,
     WorkerWakes,
@@ -217,6 +230,8 @@ pub struct Screen {
     /// The pending attempt it started or saw.
     pub pending: Option<u32>,
     pub shown: Option<Shown>,
+    /// The answer whose delivery controls this screen drew.
+    pub debt: Option<String>,
     pub last: Option<Event>,
 }
 
@@ -232,6 +247,7 @@ pub struct Delivery {
     pub done: String,
     pub session: Uuid,
     pub swapped: bool,
+    pub words: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -254,12 +270,14 @@ pub struct World {
     pub worker_parked: bool,
     pub crown: Option<u8>,
     pub crown_generation: [u8; 2],
+    pub crown_identified: bool,
     pub terms: CrownTerms,
     pub screens: [Screen; 2],
     pub crown_holds: Option<Token>,
     pub timers: Vec<(Token, u32)>,
     pub sentences: Vec<Sentence>,
     pub deliveries: Vec<Delivery>,
+    pub prepared_submit: Option<String>,
     /// What crown conversations have read: invariant 3's evidence.
     pub named: Named,
     pub calls: [Option<RaiseCall>; 2],
@@ -278,6 +296,7 @@ pub struct Call {
     pub env: Env,
     pub before: Hands,
     pub result: Result<Applied, Refusal>,
+    pub save_failed: bool,
 }
 
 pub struct Stepped {
@@ -314,6 +333,7 @@ impl World {
             worker_parked: false,
             crown: Some(0),
             crown_generation: [0, 0],
+            crown_identified: true,
             terms: CrownTerms {
                 started: false,
                 watches: true,
@@ -328,6 +348,7 @@ impl World {
             timers: Vec::new(),
             sentences: Vec::new(),
             deliveries: Vec::new(),
+            prepared_submit: None,
             named: Named::new(),
             calls: [None, None],
             first_call: None,
@@ -347,9 +368,12 @@ impl World {
             now: self.now,
             on_board: !self.archived,
             worker: self.worker.map(worker_session),
+            worker_parked: self.worker_parked,
             crown: self.crown.map(|c| Crown {
                 ticket: crown_ticket(c),
-                session: Some(crown_session(c, self.crown_generation[c as usize])),
+                session: self
+                    .crown_identified
+                    .then(|| crown_session(c, self.crown_generation[c as usize])),
                 terms: self.terms,
             }),
         }
@@ -420,20 +444,27 @@ impl World {
             W::RetryLine => crown && self.line_key.is_some(),
             W::Sees(_) | W::ScreenGone(_) | W::Archive(_) => true,
             W::Answer(i)
+            | W::PickSecond(i)
+            | W::AnswerNo(i)
             | W::AnswerBad(i)
+            | W::PaneEntered(i)
+            | W::PaneLeft(i)
             | W::TakeUp(i)
             | W::SendWords(i)
             | W::Dismiss(i)
             | W::HandBack(i) => screen(i).token.is_some(),
             W::ReplayAnswer(i) => screen(i).last.is_some(),
             W::Undo(i) => screen(i).token.is_some() && screen(i).pending.is_some(),
-            W::Resend(_) | W::Arrived(_) | W::Drop(_) => self.debt_id().is_some(),
+            W::Resend(i) | W::Arrived(i) | W::Drop(i) => screen(i).debt.is_some(),
             W::Commit => !self.timers.is_empty(),
+            W::ComposeFirstOutcome => !self.view().news.done.is_empty(),
             W::Compose => {
                 let news = self.view().news;
                 news.session.is_some() && (news.hand.is_some() || !news.done.is_empty())
             }
             W::CrownReceipt | W::SentenceLost => !self.sentences.is_empty(),
+            W::PrepareSubmit => !self.view().due.is_empty(),
+            W::SubmitPrepared => self.prepared_submit.is_some(),
             W::Submit => {
                 !self.worker_parked && self.view().debts.iter().any(|d| d.state == DebtState::Saved)
             }
@@ -448,6 +479,7 @@ impl World {
             W::ToBoundary => self.next_boundary().is_some(),
             W::BeforeBoundary => self.next_boundary().is_some_and(|t| t - 1 > self.now),
             W::PastBoundary => self.boundaries().contains(&self.now),
+            W::ElapseUndoWindow => self.hand().is_some_and(|h| h.pending.is_some()),
             W::ClockBack => self.now >= START && !self.boundaries().is_empty(),
             W::CrownParks => crown && self.terms.live,
             W::CrownWakes => crown && !self.terms.live,
@@ -460,6 +492,7 @@ impl World {
             W::CrownOldContract => crown && self.terms.contract,
             W::Uncrown => crown,
             W::CrownMoves => true,
+            W::CrownSessionUnknown => crown && self.crown_identified,
             W::CrownSessionNew => self.crown.is_some_and(|c| self.crown_generation[c as usize] < 3),
             W::WorkerParks => self.worker.is_some() && !self.worker_parked,
             W::WorkerWakes => self.worker.is_some() && self.worker_parked,
@@ -504,13 +537,20 @@ impl<M: Machine + ?Sized> Run<'_, M> {
         let env = self.w.env();
         let before = self.w.hands.clone();
         let result = self.m.apply(&before, &event, &env);
-        self.calls.push(Call { event, env, before: before.clone(), result: result.clone() });
+        self.calls.push(Call {
+            event,
+            env,
+            before: before.clone(),
+            result: result.clone(),
+            save_failed: false,
+        });
         let applied = result?;
         let archived = applied.effects.contains(&Effect::Archived);
         if applied.hands == before && !archived {
             return Ok(applied.effects);
         }
         if std::mem::take(&mut self.w.fail_save) {
+            self.calls.last_mut().unwrap().save_failed = true;
             if self.m.commits_failed_save() {
                 self.w.hands = applied.hands;
             }
@@ -564,6 +604,7 @@ impl<M: Machine + ?Sized> Run<'_, M> {
         self.w.timers.clear();
         self.w.sentences.clear();
         self.w.deliveries.clear();
+        self.w.prepared_submit = None;
         self.w.fail_save = false;
         let needs_id = self.w.hand().is_some_and(|h| h.id.is_empty());
         let mint = if needs_id { self.fresh('h') } else { String::new() };
@@ -654,22 +695,29 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     Some(h) => (Some(h.token()), h.attempts, h.pending.as_ref().map(|p| p.attempt)),
                     None => (None, 0, None),
                 };
+                let debt = self.w.debt_id();
                 let s = &mut self.w.screens[screen(i)];
+                s.debt = debt;
                 s.token = token;
                 s.attempt = attempt;
                 s.pending = pending;
             }
-            W::Answer(i) | W::AnswerBad(i) | W::ReplayAnswer(i) => {
+            W::Answer(i)
+            | W::AnswerNo(i)
+            | W::PickSecond(i)
+            | W::AnswerBad(i)
+            | W::ReplayAnswer(i) => {
                 let s = self.w.screens[screen(i)].clone();
                 let event = match w {
                     W::ReplayAnswer(_) => s.last.clone(),
                     _ => s.token.clone().map(|token| Event::Answer {
                         token,
                         attempt: s.attempt,
-                        answer: if matches!(w, W::Answer(_)) {
-                            fitting(self.w.hand())
-                        } else {
-                            Answer::Pick(99)
+                        answer: match w {
+                            W::AnswerNo(_) => Answer::No,
+                            W::PickSecond(_) => Answer::Pick(1),
+                            W::AnswerBad(_) => Answer::Pick(99),
+                            _ => fitting(self.w.hand()),
                         },
                     }),
                 };
@@ -689,16 +737,32 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             }
             W::Commit => {
                 let Some((token, attempt)) = self.w.timers.first().cloned() else { return };
-                // A timer that fired early is armed again; any other answer
-                // retires it.
-                if self.send(Event::Commit { token, attempt }) != Err(Refusal::TooEarly) {
+                let _ = self.send(Event::Commit { token: token.clone(), attempt });
+                // A failed save, just like an early timer, leaves the same
+                // durable attempt pending. Only a retired attempt loses its timer.
+                if !self.w.hand().is_some_and(|h| {
+                    h.token() == token && h.pending.as_ref().is_some_and(|p| p.attempt == attempt)
+                }) {
                     self.w.timers.remove(0);
                 }
             }
-            W::TakeUp(i) | W::SendWords(i) | W::Dismiss(i) | W::HandBack(i) => {
+            W::TakeUp(i)
+            | W::PaneEntered(i)
+            | W::PaneLeft(i)
+            | W::SendWords(i)
+            | W::Dismiss(i)
+            | W::HandBack(i) => {
                 let Some(token) = self.w.screens[screen(i)].token.clone() else { return };
                 let _ = self.send(match w {
-                    W::TakeUp(_) => Event::TakeUp { token, road: Road::PageLeft, words: None },
+                    W::TakeUp(_) | W::PaneEntered(_) | W::PaneLeft(_) => Event::TakeUp {
+                        token,
+                        words: None,
+                        road: match w {
+                            W::PaneEntered(_) => Road::PaneEntered,
+                            W::PaneLeft(_) => Road::PaneLeft,
+                            _ => Road::PageLeft,
+                        },
+                    },
                     W::SendWords(_) => Event::TakeUp {
                         token,
                         road: Road::BoardWords,
@@ -716,8 +780,8 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     self.w.screens[screen(i)].shown = Some(s);
                 }
             }
-            W::Resend(_) | W::Arrived(_) | W::Drop(_) => {
-                let Some(done) = self.w.debt_id() else { return };
+            W::Resend(i) | W::Arrived(i) | W::Drop(i) => {
+                let Some(done) = self.w.screens[screen(i)].debt.clone() else { return };
                 let _ = self.send(match w {
                     W::Resend(_) => Event::Resend { done },
                     W::Arrived(_) => Event::Arrived { done },
@@ -727,8 +791,12 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             W::ScreenGone(_) => {
                 let _ = self.send(Event::Witnessed(Witness::ScreenGone));
             }
-            W::Compose => {
-                let news = self.w.view().news;
+            W::Compose | W::ComposeFirstOutcome => {
+                let mut news = self.w.view().news;
+                if w == W::ComposeFirstOutcome {
+                    news.hand = None;
+                    news.done.truncate(1);
+                }
                 if let Some(session) = news.session {
                     self.w.sentences.push(Sentence { session, hand: news.hand, done: news.done });
                 }
@@ -756,22 +824,29 @@ impl<M: Machine + ?Sized> Run<'_, M> {
                     let _ = self.send(Event::Told { session, hand: None, done: Vec::new() });
                 }
             }
-            W::Submit => {
-                // The oldest unsent words, whoever they were meant for: the
-                // table refuses a conversation that is no longer the worker.
-                let unsent = self.w.view().debts.into_iter().find(|d| d.state == DebtState::Saved);
-                let Some(done) = unsent.map(|d| d.done) else { return };
-                let session = self
+            W::PrepareSubmit => self.w.prepared_submit = self.w.view().due.into_iter().next(),
+            W::Submit | W::SubmitPrepared => {
+                let view = self.w.view();
+                let done = if w == W::SubmitPrepared {
+                    self.w.prepared_submit.take()
+                } else {
+                    // Try a due answer first. Also exercise the reducer's refusal
+                    // when the only remaining answer is for a departed worker.
+                    view.due.into_iter().next().or_else(|| {
+                        view.debts.into_iter().find(|d| d.state == DebtState::Saved).map(|d| d.done)
+                    })
+                };
+                let Some(done) = done else { return };
+                let payload = self
                     .w
                     .hands
                     .hand_done
                     .iter()
                     .find(|d| d.id == done)
-                    .and_then(|d| d.owe_worker.as_ref())
-                    .map(|d| d.session);
+                    .and_then(|d| d.owe_worker.as_ref().map(|w| (w.session, d.words.clone())));
                 if self.send(Event::Submitted { done: done.clone() }).is_ok() {
-                    if let Some(session) = session {
-                        self.w.deliveries.push(Delivery { done, session, swapped: false });
+                    if let Some((session, words)) = payload {
+                        self.w.deliveries.push(Delivery { done, session, words, swapped: false });
                     }
                 }
             }
@@ -838,6 +913,7 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             }
             W::PastBoundary => self.w.now += 1,
             W::ClockBack => self.w.now -= HOUR,
+            W::ElapseUndoWindow => self.w.now += UNDO_MS,
             W::CrownParks => self.w.terms.live = false,
             W::CrownWakes => self.w.terms.live = true,
             W::CrownSupervised => self.w.terms.autonomous = false,
@@ -849,13 +925,16 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             W::CrownOldContract => self.w.terms.contract = false,
             W::Uncrown => self.w.crown = None,
             W::CrownMoves => {
+                self.w.crown_identified = true;
                 self.w.crown = Some(match self.w.crown {
                     Some(0) => 1,
                     _ => 0,
                 });
                 self.w.crown_holds = None;
             }
+            W::CrownSessionUnknown => self.w.crown_identified = false,
             W::CrownSessionNew => {
+                self.w.crown_identified = true;
                 if let Some(c) = self.w.crown {
                     self.w.crown_generation[c as usize] += 1;
                     self.w.crown_holds = None;

@@ -20,6 +20,8 @@ use super::laws::{advance, Failure, Kind};
 use super::world::{crown_session, crown_ticket, worker_session, Ak, Wd, World, W};
 use super::Machine;
 
+mod attack;
+
 pub enum S {
     Do(W),
     See(&'static str, fn(&World) -> bool),
@@ -152,7 +154,7 @@ fn d(evs: &[W]) -> Vec<S> {
 pub fn all() -> Vec<Script> {
     use Ak::{None as Plain, Tick, YesNo};
     use Wd::{A, B};
-    vec![
+    let mut scripts = vec![
         // ------------------------------------------------ round 1 -----
         script(
             "f1_01_a_crown_replaced_before_its_wake_does_not_keep_the_hand",
@@ -915,7 +917,7 @@ pub fn all() -> Vec<Script> {
                 vec![see("at 29.999 s: sent", |w| !needs_person(w))],
                 d(&[W::ToBoundary]),
                 vec![see("at 30 s: unconfirmed", needs_person)],
-                d(&[W::Arrived(0)]),
+                d(&[W::Sees(0), W::Arrived(0)]),
                 vec![see("the person says it arrived", |w| debt(w).is_none())],
             ]),
         ),
@@ -939,7 +941,7 @@ pub fn all() -> Vec<Script> {
             "the_board_sends_again_only_on_the_persons_key_and_marks_it",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::DeliveryLost, W::ToBoundary, W::Resend(0)]),
+                d(&[W::Submit, W::DeliveryLost, W::ToBoundary, W::Sees(0), W::Resend(0)]),
                 vec![see("unsent again, a repeat", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && x.repeat)
                 })],
@@ -1028,7 +1030,7 @@ pub fn all() -> Vec<Script> {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && x.gone)
                         && needs_person(w)
                 })],
-                d(&[W::Resend(0), W::Submit, W::WorkerReceipt]),
+                d(&[W::Sees(0), W::Resend(0), W::Submit, W::WorkerReceipt]),
                 vec![see("sent to the new one on the person's key", |w| debt(w).is_none())],
             ]),
         ),
@@ -1036,9 +1038,9 @@ pub fn all() -> Vec<Script> {
             "with_no_worker_the_person_can_only_drop_saved_words",
             join(vec![
                 crown_answered(),
-                d(&[W::WorkerGone, W::Resend(0)]),
+                d(&[W::WorkerGone, W::Sees(0), W::Resend(0)]),
                 vec![see("nobody to send to", |w| debt(w).is_some())],
-                d(&[W::Drop(0)]),
+                d(&[W::Sees(0), W::Drop(0)]),
                 vec![see("dropped", |w| debt(w).is_none())],
             ]),
         ),
@@ -1046,15 +1048,15 @@ pub fn all() -> Vec<Script> {
             "the_persons_keys_on_a_debt_wait_until_it_is_unconfirmed",
             join(vec![
                 crown_answered(),
-                d(&[W::Resend(0), W::Arrived(0), W::Drop(0)]),
+                d(&[W::Sees(0), W::Resend(0), W::Arrived(0), W::Drop(0)]),
                 vec![see("saved words need no key", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && !x.repeat)
                 })],
-                d(&[W::Submit, W::Resend(0), W::Arrived(0), W::Drop(0)]),
+                d(&[W::Submit, W::Sees(0), W::Resend(0), W::Arrived(0), W::Drop(0)]),
                 vec![see("nor words just sent", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Sent)
                 })],
-                d(&[W::DeliveryLost, W::ToBoundary, W::Drop(0)]),
+                d(&[W::DeliveryLost, W::ToBoundary, W::Sees(0), W::Drop(0)]),
                 vec![see("unconfirmed: dropped on the person's key", |w| debt(w).is_none())],
             ]),
         ),
@@ -1062,11 +1064,11 @@ pub fn all() -> Vec<Script> {
             "a_receipt_that_comes_late_clears_nothing_it_does_not_name",
             join(vec![
                 crown_answered(),
-                d(&[W::Submit, W::ToBoundary, W::Resend(0), W::WorkerReceipt]),
+                d(&[W::Submit, W::ToBoundary, W::Sees(0), W::Resend(0), W::WorkerReceipt]),
                 vec![see("unsent again on the person's key; the old receipt is refused", |w| {
                     debt(w).is_some_and(|x| x.state == DebtState::Saved && x.repeat)
                 })],
-                d(&[W::Submit, W::ToBoundary, W::Arrived(0), W::WorkerReceipt]),
+                d(&[W::Submit, W::ToBoundary, W::Sees(0), W::Arrived(0), W::WorkerReceipt]),
                 vec![see("and a receipt after the person said it arrived finds nothing", |w| {
                     debt(w).is_none()
                 })],
@@ -1242,5 +1244,7 @@ pub fn all() -> Vec<Script> {
                 vec![see("delivered after the restore", |w| debt(w).is_none())],
             ]),
         ),
-    ]
+    ];
+    scripts.extend(attack::cases());
+    scripts
 }

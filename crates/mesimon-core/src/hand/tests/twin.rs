@@ -45,9 +45,11 @@ pub enum Seed {
     /// The answer to a crown's line is owed to the crown's conversation
     /// (v2 read, 4).
     CrownLineOwesAuthor,
+    /// A valid non-first choice silently records the first option.
+    PickAlwaysFirst,
 }
 
-pub const SEEDS: [Seed; 16] = [
+pub const SEEDS: [Seed; 17] = [
     Seed::WordsAsIdentity,
     Seed::ToldByAnyDelivery,
     Seed::TurnEdgeEndsHand,
@@ -64,6 +66,7 @@ pub const SEEDS: [Seed; 16] = [
     Seed::SupervisedCrownActs,
     Seed::ArchiveIgnoresDebt,
     Seed::CrownLineOwesAuthor,
+    Seed::PickAlwaysFirst,
 ];
 
 /// The table, executed; with a seed, one fault.
@@ -102,6 +105,22 @@ impl Machine for Twin {
         let open = hands.raised.as_ref();
         let current = open.map(Raised::token);
         match (seed, event) {
+            (Seed::PickAlwaysFirst, Event::Answer { token, attempt, answer: Answer::Pick(i) })
+                if *i != 0
+                    && open.and_then(|h| h.ask.as_ref()).is_some_and(|a| {
+                        a.kind == AskKind::Pick && (*i as usize) < a.options.len()
+                    }) =>
+            {
+                by_table(
+                    hands,
+                    &Event::Answer {
+                        token: token.clone(),
+                        attempt: *attempt,
+                        answer: Answer::Pick(0),
+                    },
+                    env,
+                )
+            }
             (Seed::WordsAsIdentity, Event::Raise { words, .. })
                 if open.is_some_and(|h| &h.reason == words) =>
             {

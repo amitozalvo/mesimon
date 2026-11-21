@@ -241,6 +241,9 @@ pub struct Done {
     pub reason: String,
     pub ended: Ended,
     pub by: Closer,
+    /// How a person took up a plain hand, retained until its news is heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub road: Option<Road>,
     /// The answer in words, where the board carried one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub words: String,
@@ -332,6 +335,8 @@ pub struct Env {
     pub on_board: bool,
     /// The ticket's worker conversation now, parked or awake.
     pub worker: Option<Uuid>,
+    /// Parked workers keep their answers until an explicit wake.
+    pub worker_parked: bool,
     pub crown: Option<Crown>,
 }
 
@@ -342,8 +347,10 @@ pub fn crown_claims(terms: &CrownTerms) -> bool {
 
 /// The one predicate: the crown takes this ticket's hands exactly where its
 /// hand calls are admitted, authority to send words included.
-pub fn crown_can_act(terms: &CrownTerms) -> bool {
-    crown_claims(terms)
+pub fn crown_can_act(crown: &Crown) -> bool {
+    let terms = &crown.terms;
+    crown.session.is_some()
+        && crown_claims(terms)
         && terms.autonomous
         && terms.tools
         && terms.spawned
@@ -359,7 +366,7 @@ pub fn route(ask: Option<&Ask>, env: &Env) -> (HandTo, Option<Ulid>) {
         return (HandTo::Person, None);
     }
     match &env.crown {
-        Some(c) if crown_can_act(&c.terms) => (HandTo::Crown, Some(c.ticket)),
+        Some(c) if crown_can_act(c) => (HandTo::Crown, Some(c.ticket)),
         _ => (HandTo::Person, None),
     }
 }
@@ -377,7 +384,8 @@ pub enum Answer {
 
 /// The roads by which the person takes up a plain hand, each a command of
 /// theirs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Road {
     PageLeft,
     PaneEntered,
@@ -565,6 +573,7 @@ pub enum Refusal {
     AlreadySubmitted,
     NotSubmitted,
     WrongSession,
+    WorkerParked,
     /// Neither unconfirmed nor meant for a conversation that is gone.
     NotUnconfirmed,
     NoWorker,

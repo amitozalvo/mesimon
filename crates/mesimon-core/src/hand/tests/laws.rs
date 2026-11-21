@@ -252,7 +252,7 @@ pub fn laws(c: &Call) -> Verdict {
         | Event::CrownLower { by, .. }
         | Event::CrownAnswer { by, .. }
         | Event::CrownLine { by, .. } => {
-            if !env.crown.is_some_and(|c| c.ticket == *by && crown_can_act(&c.terms)) {
+            if !env.crown.is_some_and(|c| c.ticket == *by && crown_can_act(&c)) {
                 return law(2, "a crown that cannot act had its call admitted");
             }
             if matches!(ev, Event::CrownAnswer { .. }) && was.is_some_and(Raised::is_tick) {

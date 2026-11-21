@@ -100,11 +100,13 @@ fn must_pass<M: Machine + ?Sized>(m: &M, found: Option<(Failure, World)>) {
 #[test]
 fn the_table_passes_every_script() {
     let table = Twin(None);
+    let mut failures = Vec::new();
     for script in scripts::all() {
         if let Err(failure) = scripts::run(&table, &script) {
-            panic!("\n{}", failure.report(&table, &(script.start)()));
+            failures.push(failure.report(&table, &(script.start)()));
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -203,10 +205,11 @@ fn one_predicate_routes_a_hand_and_admits_the_crowns_call() {
             now: world::START,
             on_board: true,
             worker: Some(world::worker_session(0)),
+            worker_parked: false,
             crown: Some(Crown { ticket: crown, session: Some(world::crown_session(0, 0)), terms }),
         };
         let routed = route(None, &env).0 == HandTo::Crown;
-        assert_eq!(routed, crown_can_act(&terms), "{terms:?}");
+        assert_eq!(routed, env.crown.as_ref().is_some_and(crown_can_act), "{terms:?}");
         let line = Event::CrownLine {
             id: "h1".into(),
             key: None,
@@ -254,6 +257,7 @@ fn a_full_record_reads_back_equal() {
             reason: "earlier".into(),
             ended: Ended::Answered,
             by: Closer::Person,
+            road: None,
             words: "yes".into(),
             owe_crown: true,
             owe_worker: Some(Debt {
@@ -430,8 +434,13 @@ mod seed {
     }
 
     #[test]
+    fn pick_always_first() {
+        caught(Seed::PickAlwaysFirst, Kind::Row("answer.pending"));
+    }
+
+    #[test]
     fn every_seed_has_its_test() {
-        assert_eq!(twin::SEEDS.len(), 16);
+        assert_eq!(twin::SEEDS.len(), 17);
     }
 }
 
@@ -496,6 +505,7 @@ mod production {
                 now: world::START,
                 on_board: true,
                 worker: Some(world::worker_session(0)),
+                worker_parked: false,
                 crown: Some(Crown { ticket: crown, session: Some(session), terms }),
             };
             let line = Event::CrownLine {
@@ -507,7 +517,7 @@ mod production {
                 ask: None,
             };
             let admitted = super::super::apply(&Hands::default(), &line, &env).is_ok();
-            assert_eq!(admitted, crown_can_act(&terms), "{terms:?}");
+            assert_eq!(admitted, env.crown.as_ref().is_some_and(crown_can_act), "{terms:?}");
         }
     }
 }

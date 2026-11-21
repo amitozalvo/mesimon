@@ -66,9 +66,13 @@ pub fn full() -> Vec<W> {
         W::Sees(1),
         W::Answer(1),
         W::AnswerBad(0),
+        W::AnswerNo(0),
+        W::PickSecond(0),
         W::ReplayAnswer(0),
         W::Undo(1),
         W::SendWords(0),
+        W::PaneEntered(0),
+        W::PaneLeft(0),
         W::Dismiss(1),
         W::HandBack(1),
         W::Archive(0),
@@ -77,10 +81,13 @@ pub fn full() -> Vec<W> {
         W::Drop(0),
         W::ScreenGone(0),
         W::SentenceLost,
+        W::ComposeFirstOutcome,
         W::OtherNews,
         W::ReceiptLost,
         W::WrongReceipt,
         W::Resubmit,
+        W::PrepareSubmit,
+        W::SubmitPrepared,
         W::Ghost,
         W::TurnEdge,
         W::Notice,
@@ -88,6 +95,7 @@ pub fn full() -> Vec<W> {
         W::PaneWords,
         W::PastBoundary,
         W::ClockBack,
+        W::ElapseUndoWindow,
         W::CrownSupervised,
         W::CrownAutonomous,
         W::CrownUnwatches,
@@ -98,6 +106,7 @@ pub fn full() -> Vec<W> {
         W::Uncrown,
         W::CrownMoves,
         W::CrownSessionNew,
+        W::CrownSessionUnknown,
         W::WorkerParks,
         W::WorkerWakes,
         W::WorkerNew,
@@ -160,7 +169,15 @@ pub fn key(w: &World) -> u128 {
         .map(|call| call.key.clone())
         .chain(c.line_key.clone())
         .collect();
-    c.hands.closed_keys.retain(|k| retryable.contains(&k.key));
+    for k in &mut c.hands.closed_keys {
+        if !retryable.contains(&k.key) {
+            // Its position still determines when an older, retryable key is
+            // evicted. Only its identity and receipt are unobservable.
+            k.key.clear();
+            k.id.clear();
+            k.ended = Ended::Replaced;
+        }
+    }
     c.named.retain(|(_, id, rev)| live.as_ref().is_some_and(|(i, r)| i == id && r == rev));
     c.disk = Hands::default();
     c.now = (now < START) as u64;
@@ -330,6 +347,9 @@ pub fn replay<M: Machine + ?Sized>(m: &M, start: &World, path: &[W]) -> String {
             if !quiet {
                 let _ = writeln!(out, "       {:?}", call.event);
                 let _ = writeln!(out, "         -> {}", outcome(&call.result));
+                if call.save_failed {
+                    let _ = writeln!(out, "         save failed; caller refused");
+                }
             }
         }
         for problem in &stepped.problems {
@@ -338,6 +358,13 @@ pub fn replay<M: Machine + ?Sized>(m: &M, start: &World, path: &[W]) -> String {
         world = stepped.world;
         let _ = writeln!(out, "       record: {}", record(&world.hands));
         let _ = writeln!(out, "       facts:  {}", facts(&world));
+        if !world.sentences.is_empty() || !world.deliveries.is_empty() {
+            let _ = writeln!(
+                out,
+                "       transport: crown {:?}; worker {:?}",
+                world.sentences, world.deliveries
+            );
+        }
     }
     out
 }
@@ -349,6 +376,7 @@ fn facts(w: &World) -> String {
             let t = w.terms;
             let mut s = format!("crown {} conversation {}", c + 1, w.crown_generation[c as usize]);
             for (off, name) in [
+                (!w.crown_identified, "no conversation address"),
                 (!t.live, "parked"),
                 (!t.autonomous, "supervised"),
                 (!t.watches && !t.started, "not watching"),
