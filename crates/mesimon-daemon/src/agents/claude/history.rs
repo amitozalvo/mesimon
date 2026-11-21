@@ -5,8 +5,8 @@
 
 use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 use mesimon_core::adopt::{
-    assistant_text, is_compact_summary, is_interrupt, narration, record_ms, tool_activity,
-    tool_label, user_prompt, user_said, user_text, Said,
+    assistant_text, is_compact_summary, is_interrupt, narration, peer_said, record_ms,
+    tool_activity, tool_label, user_prompt, user_said, user_text, Said,
 };
 use mesimon_core::mesophon::{RowKind, TranscriptRow};
 use serde_json::Value;
@@ -289,6 +289,8 @@ pub(in crate::agents) fn rows(at: u64, v: &Value) -> Vec<TranscriptRow> {
                     row(RowKind::Prompt, &format!("! {shell}")).into_iter().collect()
                 }
                 Some(Said::Words(words)) => row(RowKind::Prompt, &words).into_iter().collect(),
+                // A teammate's message (T-1383): who sent it, not its words.
+                Some(Said::Peer(said)) => row(RowKind::Notice, &said).into_iter().collect(),
                 None => Vec::new(),
             }
         }
@@ -340,6 +342,7 @@ pub(in crate::agents) fn rows(at: u64, v: &Value) -> Vec<TranscriptRow> {
                 Some(Said::Words(words)) => row(RowKind::Prompt, &words),
                 Some(Said::Command(command)) => row(RowKind::Notice, &command),
                 Some(Said::Shell(shell)) => row(RowKind::Prompt, &format!("! {shell}")),
+                Some(Said::Peer(said)) => row(RowKind::Notice, &said),
                 None => None,
             })
             .into_iter()
@@ -360,36 +363,23 @@ fn queued_prompt(v: &Value) -> Option<&str> {
         .filter(|p| !p.trim().is_empty())
 }
 
-/// The sentence for another agent's message into this session (T-1383):
-/// a subagent's hand-back or a teammate's `SendMessage`, which Claude Code
-/// queues as a command whose `origin.kind` is `peer` and whose prompt is
-/// `<agent-message from="…">…</agent-message>` (66 of 66 in the local
-/// corpus, 2.1.295–2.1.329; the `user` copy beside it is `isMeta`). The
-/// person never wrote it, and the report is the agent's to read, so the
-/// row names who spoke and leaves the words out. `None` for any other
-/// record.
+/// The sentence for a subagent's message into this session (T-1383): a
+/// hand-back or a `SendMessage`, which Claude Code queues as a command whose
+/// `origin.kind` is `peer` and whose prompt is `<agent-message from="…">`
+/// (66 of 66 in the local corpus, 2.1.295–2.1.329; the `user` copy beside
+/// it is `isMeta`). The name is the queued command's, the frame's `from`
+/// being an id. `None` for any other record.
 fn peer_message(v: &Value) -> Option<String> {
-    /// The most of a sender's name a row keeps.
-    const NAME_CHARS: usize = 40;
     let a = v.get("attachment")?;
     if a.get("type").and_then(Value::as_str) != Some("queued_command") {
         return None;
     }
     let origin = a.get("origin");
-    let prompt = a.get("prompt").and_then(Value::as_str).unwrap_or_default().trim_start();
     let peer = origin.and_then(|o| o.get("kind")).and_then(Value::as_str) == Some("peer");
-    if !peer && !prompt.starts_with("<agent-message") {
-        return None;
-    }
-    let name = origin
-        .and_then(|o| o.get("name"))
-        .and_then(Value::as_str)
-        .map(|n| n.trim().chars().take(NAME_CHARS).collect::<String>())
-        .filter(|n| !n.is_empty());
-    let who = name.map_or_else(|| "a subagent".to_string(), |n| format!("subagent {n}"));
-    let body = prompt.split_once('\n').map_or("", |(_, rest)| rest).trim_start();
-    let did = if body.starts_with("[Subagent hand-back]") { "reported back" } else { "sent a message" };
-    Some(format!("{who} {did}"))
+    let name = origin.and_then(|o| o.get("name")).and_then(Value::as_str).filter(|_| peer);
+    let prompt = a.get("prompt").and_then(Value::as_str).unwrap_or_default();
+    // A peer's words in a frame not seen yet still name their sender.
+    peer_said(prompt, name).or_else(|| peer.then(|| peer_said("<agent-message>", name)).flatten())
 }
 
 /// A record's identity as a number the board can compare and keep.
@@ -756,6 +746,16 @@ mod tests {
         // With no origin, the frame alone says whose it is.
         let bare = rows(7, &queued(serde_json::Value::Null, hand_back));
         assert_eq!((bare[0].kind, bare[0].text.as_str()), (RowKind::Notice, "a subagent reported back"));
+        // A teammate's message is a plain `user` record (screenshot on the
+        // ticket, 2026-11-21): a quiet line too.
+        let teammate = serde_json::json!({
+            "uuid": "u9", "type": "user", "isSidechain": false,
+            "timestamp": "2026-11-21T21:27:27.400Z",
+            "message": {"role": "user", "content": "Another Claude session sent a message:\n<teammate-message teammate_id=\"verify-ops\" color=\"cyan\">\n{\"type\":\"idle_notification\",\"from\":\"verify-ops\",\"result\":\"TODO now matches your expected order\"}\n</teammate-message>\n\nThis came from another Claude session"}
+        });
+        let got = rows(9, &teammate);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!((got[0].kind, got[0].text.as_str()), (RowKind::Notice, "teammate verify-ops finished"));
         // The person's queued words are still theirs.
         let human = rows(7, &queued(serde_json::json!({"kind": "human"}), "and the tests?"));
         assert_eq!((human[0].kind, human[0].text.as_str()), (RowKind::Prompt, "and the tests?"));

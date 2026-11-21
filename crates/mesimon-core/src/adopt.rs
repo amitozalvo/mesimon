@@ -438,13 +438,15 @@ pub fn tool_label(b: &Value) -> String {
 /// background task (`isMeta` false; 22 of 22 in the local corpus). Reading it
 /// as a prompt put `> <task-notification><task-id>…` on a card and called the
 /// agent "thinking" under it (dogfood 2026-09-02). It is skipped by its tag,
-/// so the walk continues to the agent's real last words.
+/// so the walk continues to the agent's real last words. So is another
+/// agent's message into the session (`Said::Peer`, T-1383).
 pub fn user_prompt(v: &Value) -> Option<String> {
-    Some(match user_said(user_text(v)?)? {
-        Said::Words(words) => words,
-        Said::Command(command) => command,
-        Said::Shell(shell) => format!("! {shell}"),
-    })
+    match user_said(user_text(v)?)? {
+        Said::Words(words) => Some(words),
+        Said::Command(command) => Some(command),
+        Said::Shell(shell) => Some(format!("! {shell}")),
+        Said::Peer(_) => None,
+    }
 }
 
 /// The text of one of the person's own records, before `user_said` reads
@@ -492,6 +494,9 @@ pub enum Said {
     Command(String),
     /// A `!` command's shell words, without the `!`.
     Shell(String),
+    /// Another agent's message into the session, which the person never
+    /// wrote (T-1383): the sentence saying who sent it (`peer_said`).
+    Peer(String),
 }
 
 /// `text` as the person typed it, or `None` when it is the terminal's: a
@@ -505,6 +510,9 @@ pub fn user_said(text: &str) -> Option<Said> {
     if is_task_notification(text) {
         return None;
     }
+    if let Some(said) = peer_said(text, None) {
+        return Some(Said::Peer(said));
+    }
     if let Some(command) = command_words(text) {
         return Some(Said::Command(command));
     }
@@ -516,6 +524,98 @@ pub fn user_said(text: &str) -> Option<Said> {
     }
     Some(Said::Words(unwrap_pasted(text)))
 }
+
+/// Who sent another agent's message into this session, as a quiet line
+/// says it (T-1383), or `None` when `text` is not one. Claude Code writes
+/// two kinds, neither flagged as the harness's:
+///
+/// - a teammate's, a plain `user` record: `Another Claude session sent a
+///   message:` over one or more `<teammate-message teammate_id="…">`
+///   blocks, each an `idle_notification` (the teammate finished, its
+///   result inside) or words (120 of 120 records in the local corpus,
+///   2.1.295–2.1.330, 1 to 10 blocks each);
+/// - a subagent's hand-back or `SendMessage`, a queued command's prompt:
+///   `<agent-message from="…">`, its `from` an id and its name only on the
+///   queued command (`name`).
+///
+/// The words are the agent's to read, so the sentence leaves them out.
+pub fn peer_said(text: &str, name: Option<&str>) -> Option<String> {
+    let text = text.trim_start();
+    let framed = text.strip_prefix(PEER_LEAD).map_or(text, str::trim_start);
+    if framed.starts_with(TEAMMATE_TAG) {
+        return Some(teammates_said(framed));
+    }
+    if !framed.starts_with(AGENT_MESSAGE_TAG) {
+        return None;
+    }
+    let who = name
+        .map(|n| n.trim().chars().take(PEER_NAME_CHARS).collect::<String>())
+        .filter(|n| !n.is_empty())
+        .map_or_else(|| "a subagent".to_string(), |n| format!("subagent {n}"));
+    let body = framed.split_once('\n').map_or("", |(_, rest)| rest).trim_start();
+    let did = if body.starts_with("[Subagent hand-back]") { "reported back" } else { "sent a message" };
+    Some(format!("{who} {did}"))
+}
+
+/// The sentence for a record of `<teammate-message>` blocks: who, and
+/// `finished` when every block is the teammate going idle.
+fn teammates_said(text: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    let (mut blocks, mut idle) = (0, 0);
+    let mut rest = text;
+    while let Some(at) = rest.find(TEAMMATE_TAG) {
+        let open = &rest[at + TEAMMATE_TAG.len()..];
+        let Some(head_end) = open.find('>') else { break };
+        let head = &open[..head_end];
+        let body = &open[head_end + 1..];
+        let body = body.split("</teammate-message>").next().unwrap_or(body);
+        blocks += 1;
+        let is_idle = serde_json::from_str::<Value>(body.trim()).ok().is_some_and(|v| {
+            v.get("type").and_then(Value::as_str) == Some("idle_notification")
+        });
+        idle += usize::from(is_idle);
+        let id = head
+            .split_once("teammate_id=\"")
+            .and_then(|(_, v)| v.split_once('"'))
+            .map(|(id, _)| id.trim().chars().take(PEER_NAME_CHARS).collect::<String>())
+            .filter(|id| !id.is_empty());
+        if let Some(id) = id.filter(|id| !names.contains(id)) {
+            names.push(id);
+        }
+        rest = &open[head_end + 1..];
+    }
+    let who = match names.as_slice() {
+        [] => "a teammate".to_string(),
+        [one] => format!("teammate {one}"),
+        [first @ .., last] if names.len() <= PEER_NAMES => {
+            format!("teammates {} and {last}", first.join(", "))
+        }
+        _ => format!(
+            "teammates {} and {} more",
+            names[..PEER_NAMES].join(", "),
+            names.len() - PEER_NAMES
+        ),
+    };
+    let did = if blocks > 0 && idle == blocks {
+        "finished"
+    } else if blocks > 1 {
+        "sent messages"
+    } else {
+        "sent a message"
+    };
+    format!("{who} {did}")
+}
+
+/// The line Claude Code opens a teammate's message with.
+const PEER_LEAD: &str = "Another Claude session sent a message:";
+/// The tag a teammate's message rides in, attributes after it.
+const TEAMMATE_TAG: &str = "<teammate-message";
+/// The tag a subagent's message rides in.
+const AGENT_MESSAGE_TAG: &str = "<agent-message";
+/// The most of one sender's name a line keeps.
+const PEER_NAME_CHARS: usize = 40;
+/// The most senders a line names.
+const PEER_NAMES: usize = 3;
 
 /// A background task's wake-up (`<task-notification>`), the harness's words
 /// and never a person's: in a transcript record, a queued command's prompt,
@@ -969,6 +1069,42 @@ mod tests {
         assert_eq!(user_said("<local-command-stderr>x</local-command-stderr>"), None);
         assert_eq!(user_said("\n<task-notification>\n<task-id>x</task-id>"), None);
         assert_eq!(command_words("plain words"), None);
+    }
+
+    /// T-1383: a teammate's message is a plain `user` record, no flag on it;
+    /// the ticket page drew it as the person's, frame, JSON and all.
+    #[test]
+    fn a_teammates_message_is_never_the_persons() {
+        let idle = |id: &str| {
+            format!(
+                "<teammate-message teammate_id=\"{id}\" color=\"cyan\">\n{{\"type\":\"idle_notification\",\"from\":\"{id}\",\"result\":\"TODO now matches <command-name>/x</command-name>\"}}\n</teammate-message>"
+            )
+        };
+        let words = |id: &str| {
+            format!("<teammate-message teammate_id=\"{id}\" color=\"purple\" summary=\"s\">\nTests slice: 10 findings\n</teammate-message>")
+        };
+        let lead = "Another Claude session sent a message:\n";
+        let said = |body: String| match user_said(&format!("{lead}{body}")) {
+            Some(Said::Peer(s)) => s,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said(idle("verify-ops")), "teammate verify-ops finished");
+        assert_eq!(said(words("rev-tests")), "teammate rev-tests sent a message");
+        assert_eq!(said(format!("{}\n{}", words("a"), idle("a"))), "teammate a sent messages");
+        assert_eq!(said(format!("{}\n{}", idle("a"), idle("b"))), "teammates a and b finished");
+        let many = ["a", "b", "c", "d", "e"].map(idle).join("\n");
+        assert_eq!(said(many), "teammates a, b, c and 2 more finished");
+        // Not the person's prompt, so a card's peek walks past it.
+        let v = serde_json::json!({"uuid": "u1", "type": "user",
+            "message": {"content": format!("{lead}{}", idle("verify-ops"))}});
+        assert_eq!(user_prompt(&v), None);
+        // A subagent's frame alone, with and without the queued command's name.
+        let hand_back = "<agent-message from=\"aba04ec1a5572a690\">\n[Subagent hand-back] The report follows:\n  done\n</agent-message>";
+        assert_eq!(peer_said(hand_back, Some("web-fetch")).as_deref(), Some("subagent web-fetch reported back"));
+        assert_eq!(peer_said(hand_back, None).as_deref(), Some("a subagent reported back"));
+        // The person quoting a tag mid-prompt is still the person.
+        let quoted = "why does <teammate-message> show on the page?";
+        assert_eq!(user_said(quoted), Some(Said::Words(quoted.into())));
     }
 
     #[test]

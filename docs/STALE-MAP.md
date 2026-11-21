@@ -50178,3 +50178,26 @@ T-983's crown case (`another_prompt_s_id_retires_a_begun_expectation`) spelled i
 worker's own server, and still fails if that frame binds. Checks, from a Claude worker's pane with `TMUX` inherited: `cargo ut`,
 `hook_e2e::`, `raise_hand_e2e::`, `told_hand_e2e::`, `crown_e2e::`, `wake_straggler_e2e::`.
 `server.rs` owes the post-merge workspace suite.
+
+## A teammate's message is a quiet line too (T-1383, 2026-11-21)
+
+The first pass read only a subagent's `<agent-message>` (a queued command),
+because the census searched for that tag alone. An agent team's teammate
+writes a different record: a plain `user` record, no `isMeta`, no origin,
+`Another Claude session sent a message:` over 1 to 10 `<teammate-message
+teammate_id="…">` blocks, each an `idle_notification` JSON or words (120 of
+120 in the local corpus, 2.1.295–2.1.330). It passed every filter as the
+person's prompt, on the ticket page, the phone and the card's peek.
+
+Recognition moved to core: `adopt::peer_said` names the sender(s) of either
+kind, and `user_said` returns `Said::Peer(sentence)` ahead of the command
+check (a teammate's result can quote `<command-name>`). Rows draw it as a
+Notice: `teammate verify-ops finished` when every block is an idle
+notification, `sent a message`/`sent messages` otherwise, up to three names
+then `and N more`. `user_prompt` answers `None` for it, as for a task
+notification, so the card's peek walks past it and the tail's "the person
+prompted" readers (`prompted_since`, the dialog close, recovery) do not
+count it. Not done here: the hook side, where a teammate's
+`UserPromptSubmit` (if Claude Code fires one) would read as the person's
+answer, as `<task-notification>` did before T-1285/T-1287; unmeasured.
+Checks: core and history unit cases on the corpus's shapes, `cargo ut` green.
