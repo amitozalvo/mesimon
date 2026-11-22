@@ -29,13 +29,46 @@ pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 4]);
 /// reflects them. Navigation never waits for these incidental writes.
 #[derive(Default)]
 pub(super) struct Acknowledgements {
-    queued: std::collections::VecDeque<(ulid::Ulid, bool)>,
-    sent: std::collections::HashMap<(ulid::Ulid, bool), String>,
+    queued: std::collections::VecDeque<Ack>,
+    sent: std::collections::HashMap<Ack, String>,
     active: Option<PendingAcknowledgement>,
 }
 
+/// What an acknowledgement answers: a woke mark, or one selected hand for
+/// the person by its id (phase 1), so a newer hand cannot retarget it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Ack {
+    Woke(ulid::Ulid),
+    Hand(ulid::Ulid, String),
+}
+
+impl Ack {
+    fn ticket(&self) -> ulid::Ulid {
+        match self {
+            Ack::Woke(id) | Ack::Hand(id, _) => *id,
+        }
+    }
+
+    /// The mark's stamp on the board as it stands: gone once answered.
+    fn stamp(&self, t: &mesimon_core::board::Ticket) -> Option<String> {
+        match self {
+            Ack::Woke(_) => t.woke_at.clone(),
+            Ack::Hand(_, hand) => t.open_hands.iter().find(|h| h.id == *hand).map(|h| h.id.clone()),
+        }
+    }
+
+    fn command(&self) -> Command {
+        match self {
+            Ack::Woke(id) => Command::SeenTicket { id: *id },
+            Ack::Hand(ticket, hand) => {
+                Command::LowerHandById { ticket: *ticket, hand: hand.clone() }
+            }
+        }
+    }
+}
+
 struct PendingAcknowledgement {
-    key: (ulid::Ulid, bool),
+    key: Ack,
     rx: Receiver<Result<Response>>,
 }
 
@@ -175,19 +208,13 @@ impl App {
         Ok(true)
     }
 
-    pub(super) fn acknowledge(&mut self, id: ulid::Ulid, hand: bool) -> Result<()> {
-        let stamp = self.board.ticket(id).and_then(|t| {
-            if hand {
-                t.raised.as_ref().map(|r| r.at.clone())
-            } else {
-                t.woke_at.clone()
-            }
-        });
+    pub(super) fn acknowledge(&mut self, key: Ack) -> Result<()> {
+        let stamp = self.board.ticket(key.ticket()).and_then(|t| key.stamp(t));
         let Some(stamp) = stamp else { return Ok(()) };
-        if self.acknowledgements.sent.get(&(id, hand)) != Some(&stamp) {
-            self.acknowledgements.sent.insert((id, hand), stamp);
-            if !self.acknowledgements.queued.contains(&(id, hand)) {
-                self.acknowledgements.queued.push_back((id, hand));
+        if self.acknowledgements.sent.get(&key) != Some(&stamp) {
+            self.acknowledgements.sent.insert(key.clone(), stamp);
+            if !self.acknowledgements.queued.contains(&key) {
+                self.acknowledgements.queued.push_back(key);
             }
         }
         self.poll_acknowledgements()?;
@@ -198,17 +225,14 @@ impl App {
         let mut dirty = false;
         loop {
             if self.acknowledgements.active.is_none() {
-                let Some((id, hand)) = self.acknowledgements.queued.pop_front() else { break };
-                let command =
-                    if hand { Command::LowerHand { id } } else { Command::SeenTicket { id } };
-                self.acknowledgements.active = Some(PendingAcknowledgement {
-                    key: (id, hand),
-                    rx: self.client.request_detached(command),
-                });
+                let Some(key) = self.acknowledgements.queued.pop_front() else { break };
+                let command = key.command();
+                self.acknowledgements.active =
+                    Some(PendingAcknowledgement { key, rx: self.client.request_detached(command) });
             }
             let PendingAcknowledgement { key, rx } =
                 self.acknowledgements.active.as_ref().expect("an acknowledgement was started");
-            let key = *key;
+            let key = key.clone();
             let result = match rx.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => break,
@@ -230,12 +254,8 @@ impl App {
             self.refresh_soon()?;
             dirty = true;
         }
-        self.acknowledgements.sent.retain(|(id, hand), stamp| {
-            self.board.ticket(*id).is_some_and(|t| {
-                let current =
-                    if *hand { t.raised.as_ref().map(|r| &r.at) } else { t.woke_at.as_ref() };
-                current == Some(stamp)
-            })
+        self.acknowledgements.sent.retain(|key, stamp| {
+            self.board.ticket(key.ticket()).is_some_and(|t| key.stamp(t).as_ref() == Some(stamp))
         });
         Ok(dirty)
     }

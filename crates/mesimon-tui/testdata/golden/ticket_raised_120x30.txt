@@ -1,13 +1,13 @@
  TICKET (T-5)   mesimon › kanban-tui  !1
 
  Grapheme truncation
- REVIEW for >1y ∙ created >1y ago ∙ agent asked >1y ago ∙ Auth0 or cookie?
+ REVIEW for >1y ∙ created >1y ago
 
 
   PREVIEW                                                                                  SESSIONS                  1
 
-    done                                                                                  ✓ ✻ claude               >1y
-    it left no transcript                                                                  x sleep
+   ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
+   Auth0 or cookie?                                                                        x sleep
 
 
 

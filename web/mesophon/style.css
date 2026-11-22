@@ -3119,6 +3119,32 @@ select {
 .chat-hand-up .chat-hand-body {
   color: var(--ink);
 }
+/* Who closed a hand and when (phase 1), quiet beside who raised it. */
+.chat-hand-closed {
+  color: var(--ink4);
+  font-weight: 400;
+}
+.chat-hand-lower {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+}
+.chat-hand-lower:disabled {
+  color: var(--ink4);
+}
+/* A ticket's oldest open hand for the person on its card (phase 1). */
+.card-hand {
+  display: block;
+  color: var(--attn);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
 .chat-said-err {
   color: var(--err);
 }

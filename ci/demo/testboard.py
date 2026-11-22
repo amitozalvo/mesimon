@@ -154,14 +154,18 @@ def start_here_text(sc):
 
 
 def open_hands(ticket_file):
-    """The reasons of every hand open in a parsed `ticket.toml`: each
-    `raised` table holding a `reason`, wherever it sits (main's
-    `[ticket.raised]`, or an array of them), and nothing under a closed
-    hand's record (`hand_done`, `closed_keys`)."""
+    """The reasons of every hand open in a parsed `ticket.toml`: each row of
+    an `open_hands` array (phase 1's hands for the person), and each `raised`
+    table holding a `reason` (a v7 hand, or the crown's worker mark),
+    wherever it sits, and nothing under a closed hand's record
+    (`closed_hands`, `hand_done`, `closed_keys`)."""
     found = []
 
     def walk(node, key=None):
-        if key in ("hand_done", "closed_keys"):
+        if key in ("closed_hands", "hand_done", "closed_keys"):
+            return
+        if key == "open_hands" and isinstance(node, list):
+            found.extend(h["reason"] for h in node if isinstance(h, dict) and "reason" in h)
             return
         if isinstance(node, dict):
             if key == "raised" and "reason" in node:

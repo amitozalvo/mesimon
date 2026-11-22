@@ -58,7 +58,7 @@ fn a_notification_inside_a_turn_is_nobody_s_prompt() {
         assert_eq!(mesophon::prompts_now(&d.prompts_heard, sid), 0, "no dialog spoken past");
         d.on_hook(prompt_frame(sid, Road::Hooks, "a person's words"));
         assert!(d.queued.is_empty(), "a person talking ahead of the ask drops it");
-        assert!(!hand_up(d, ticket), "a person's prompt answers the hand");
+        assert!(hand_up(d, ticket), "a person's prompt keeps the hand for the person");
         assert!(!d.crown_hands.contains_key(&ticket));
         assert!(!d.notice_turns.contains(&sid), "a person's prompt begins a turn of its own");
         assert_eq!(mesophon::prompts_now(&d.prompts_heard, sid), 1);
@@ -79,7 +79,7 @@ fn a_notification_waking_an_idle_seat_begins_a_turn_nobody_asked_for() {
     });
     with_seat("idle-person", idle, |d, ticket, sid| {
         d.on_hook(prompt_frame(sid, Road::Hooks, "a person's words"));
-        assert!(!hand_up(d, ticket), "a person's prompt on an idle seat answers it");
+        assert!(hand_up(d, ticket), "a person's prompt on an idle seat keeps it");
     });
 }
 
@@ -144,7 +144,7 @@ fn a_person_s_shell_line_from_the_board_answers_the_hand() {
         d.screens.insert(sid16, (t0 + SHELL_RENDER_MS + 1, empty));
         d.settle_owed(t0 + SHELL_RENDER_MS + 2);
         assert!(!d.owed.contains_key(&sid), "the box read empty: the line went in");
-        assert!(!hand_up(d, ticket), "the person's line answers the hand");
+        assert!(hand_up(d, ticket), "acknowledging the person's line keeps the ask");
         assert!(!d.crown_hands.contains_key(&ticket));
     });
 }
@@ -221,13 +221,9 @@ fn each_template_follows_its_authors_hand_rule() {
             d.drop_owed(sid); // the engine can queue a taken submit beyond the ack window
             d.on_hook(prompt_frame(sid, Road::Mod, text));
             assert_eq!(d.board.sessions[0].state, SessionState::Running);
-            assert_eq!(
-                hand_up(d, ticket),
-                !matches!(kind, AgentPrompt::BoardAsk | AgentPrompt::BoardReply),
-                "{kind:?}: linked crowns author their asks and replies"
-            );
+            assert!(hand_up(d, ticket), "{kind:?}: no author class lowers a person's hand");
             d.on_hook(prompt_frame(sid, Road::Mod, text));
-            assert!(!hand_up(d, ticket), "{kind:?}: the person's answer");
+            assert!(hand_up(d, ticket), "{kind:?}: the person's prompt keeps it too");
         });
     }
 }
@@ -237,7 +233,7 @@ fn a_person_can_answer_before_the_board_prompt_is_heard() {
     with_seat("ahead", SessionState::Running, |d, ticket, sid| {
         d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None, true);
         d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
-        assert!(!hand_up(d, ticket));
+        assert!(hand_up(d, ticket), "a real prompt before the board receipt keeps the hand");
         d.board.ticket_mut(ticket).unwrap().raised = Some(raised());
         d.on_hook(prompt_frame(
             sid,
@@ -258,7 +254,7 @@ fn a_dialog_leave_started_by_board_news_keeps_its_origin_while_it_settles() {
         d.apply_change(sid, &change, None, None);
         assert!(hand_up(d, ticket));
         d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
-        assert!(!hand_up(d, ticket));
+        assert!(hand_up(d, ticket), "the person's later settled edge keeps the ask");
     });
 }
 
@@ -292,7 +288,7 @@ fn a_crowns_released_ask_answers_the_workers_hand() {
         let text = d.queued[0].text.clone();
         assert!(matches!(d.send_queued_ask(ticket), Response::Ok));
         d.on_hook(prompt_frame(sid, Road::Mod, &text));
-        assert!(!hand_up(d, ticket));
+        assert!(hand_up(d, ticket), "words alone cannot close the person's hand");
     });
 }
 
@@ -313,7 +309,7 @@ fn board_work_before_the_prompt_or_without_a_prompt_keeps_the_hand() {
                 assert!(hand_up(d, ticket));
             }
             d.on_hook(prompt_frame(sid, Road::Hooks, "my answer"));
-            assert!(!hand_up(d, ticket));
+            assert!(hand_up(d, ticket), "the person's prompt keeps it too");
         });
     }
 }
@@ -323,7 +319,7 @@ fn a_persons_whitespace_and_a_missing_hook_cannot_spend_another_receipt() {
     with_seat("exact", SessionState::Running, |d, ticket, sid| {
         d.paste_entered(sid, ticket, "Please continue.", Ack::BACKGROUND_TASK, None, true);
         d.on_hook(prompt_frame(sid, Road::Hooks, "Please   continue."));
-        assert!(!hand_up(d, ticket));
+        assert!(hand_up(d, ticket), "the person's words keep the hand");
         d.board.ticket_mut(ticket).unwrap().raised = Some(raised());
         d.on_hook(prompt_frame(sid, Road::Hooks, "Please continue."));
         assert!(hand_up(d, ticket));
@@ -334,7 +330,7 @@ fn a_persons_whitespace_and_a_missing_hook_cannot_spend_another_receipt() {
         d.board.sessions[0] = serde_json::from_value(saved).unwrap();
         d.owed.clear();
         d.on_hook(prompt_frame(sid, Road::Hooks, "one"));
-        assert!(!hand_up(d, ticket), "a missing hook from the previous daemon");
+        assert!(hand_up(d, ticket), "a missing hook from the previous daemon keeps it");
     });
 }
 
@@ -370,7 +366,7 @@ fn a_prompt_from_a_pane_the_seat_never_had_answers_its_hand() {
         let mut frame = prompt_frame(sid, Road::Hooks, "my answer");
         frame.pane = Some("4194303:%77".into());
         d.on_hook(frame);
-        assert!(!hand_up(d, ticket));
+        assert!(hand_up(d, ticket), "that prompt has no lowering authority");
     });
 }
 
@@ -395,7 +391,7 @@ fn a_codex_board_enter_cannot_claim_the_second_turn_in_a_gap() {
         rec.codex_board_submit = true;
         d.board.ticket_mut(ticket).unwrap().raised = Some(raised());
         d.on_codex_snapshots(vec![(sid, Some(snap(8, "persons-next-turn", 3)))]);
-        assert!(!hand_up(d, ticket));
+        assert!(hand_up(d, ticket), "the person's second turn keeps the ask");
     });
 }
 
@@ -417,6 +413,6 @@ fn receipts_expire_and_an_untaken_frame_or_a_midturn_steer_leaves_none() {
         d.paste_template(ticket, "never taken", Ack::BACKGROUND_TASK).unwrap();
         d.settle_owed(now_ms() + INFLIGHT_MS + 1);
         d.on_hook(prompt_frame(sid, Road::Mod, "never taken"));
-        assert!(!hand_up(d, ticket));
+        assert!(hand_up(d, ticket), "the person's hand stays open");
     });
 }

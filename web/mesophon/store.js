@@ -976,6 +976,11 @@ export class Store {
   editWaiting(ticket, op) {
     return !!ticket && !!this.active && this.edits.waiting(this.active.pin.board, ticket.id, op);
   }
+  // Lower one open hand for the person by its id (phase 1); the board that
+  // follows draws the row closed.
+  lowerHand(ticket, hand) {
+    return this.edit(ticket, "lower_hand_by_id", { hand }, {});
+  }
   // Send one edit and wear it on the board until the host answers.
   edit(ticket, op, body, patch, extra = {}) {
     const board = this.active?.pin.board;
@@ -1005,6 +1010,7 @@ export class Store {
         archive: item.restore ? "Not restored" : "Not archived",
         park: "Not parked",
         crown: item.on ? "Not crowned" : "Crown not taken off",
+        lower_hand_by_id: "Hand not lowered",
       }[item.op];
       this.editError = `${what}: ${reply.message || "the terminal refused it."}`;
       this.say(this.editError, undefined, undefined, { ticket: item.ticket, board: item.board, err: true });

@@ -154,6 +154,7 @@ const words = (s) => (s || "").split(/\s+/).filter(Boolean).join(" ");
 // second, and that row's record; last in a conversation with no clock, and
 // nowhere when every row is later.
 export function withHand(rows, hand) {
+  if (Array.isArray(hand)) return withHands(rows, hand);
   let newest = -1;
   const out = rows.map((row, i) => {
     const step = rows[i - 1];
@@ -179,6 +180,43 @@ export function withHand(rows, hand) {
   out.splice(at + 1, 0, { at: out[before].at, kind: "hand", up: true, board: true, ms: hand.ms, text: hand.reason });
   return out;
 }
+
+// A conversation's own hands from the board (phase 1): `{id, ms, reason}`,
+// with `closed_by` and `closed_ms` once closed. A recorded `raise_hand` call
+// is the board's row raised in the same second, drawn in the board's current
+// words; a hand with no recorded call is placed by its time, as `withHand`
+// places one. A recorded call no board row names is history, down.
+function withHands(rows, hands) {
+  const left = [...hands].sort((a, b) => a.ms - b.ms);
+  const second = (ms) => Math.floor(ms / 1000);
+  const out = rows.map((row, i) => {
+    const step = rows[i - 1];
+    if (row.kind !== "reply" || step?.kind !== "tool" || step.at !== row.at || !isRaiseHand(stepParts(step.text).name))
+      return row;
+    const k = left.findIndex((h) => (row.ms != null ? second(h.ms) === second(row.ms) : words(h.reason) === words(row.text)));
+    if (k < 0) return { ...row, kind: "hand", up: false };
+    const [h] = left.splice(k, 1);
+    return handRow(row, h);
+  });
+  for (const h of left) {
+    const upTo = h.ms + 999;
+    let before = -1;
+    for (let i = out.length - 1; i >= 0; i--) if (out[i].ms != null && out[i].ms <= upTo) { before = i; break; }
+    if (before < 0) {
+      if (!out.length || out.some((r) => r.ms != null)) continue;
+      before = out.length - 1;
+    }
+    let at = before;
+    while (at + 1 < out.length && out[at + 1].at === out[before].at) at++;
+    out.splice(at + 1, 0, handRow({ at: out[before].at, board: true }, h));
+  }
+  return out;
+}
+
+const handRow = (row, h) => ({
+  ...row, kind: "hand", id: h.id, ms: h.ms, text: h.reason, up: !h.closed_by,
+  closedBy: h.closed_by, closedMs: h.closed_ms,
+});
 
 // How long before an act a prompt it carried may be dated: the act's time
 // is the host's clock, the row's the transcript's (T-1162's slack).
@@ -292,11 +330,18 @@ function Said({ store, line }) {
 // A raised hand (T-1304), as the ticket page draws it (T-1155): who raised
 // it over the words, in the needs-you colour while it is up and quiet once
 // it is down, so that colour never outlives the need.
-function Hand({ row, provider }) {
+// A hand the board names (phase 1) carries its Lower button while it is up
+// and the host takes the request, and once closed says who closed it, when.
+function Hand({ row, provider, store, ticket }) {
+  const lowers = row.up && row.id && ticket && store?.canEdit("lower_hand_by_id");
+  const closed = row.closedBy && html`<span class="chat-hand-closed">${row.closedBy === "person" ? "lowered by you" : "withdrawn"}${row.closedMs != null &&
+    html` <${Stamp} ms=${row.closedMs} />`}</span>`;
   return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}`} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${13} width=${2.2} /><span>${provider || "claude"} raised a hand</span>${row.ms != null &&
-      html`<${Stamp} ms=${row.ms} />`}</p>
+      html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
+    ${lowers && html`<button type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
+      onClick=${() => store.lowerHand(ticket, row.id)}>Lower</button>`}
   </div>`;
 }
 
@@ -321,10 +366,11 @@ function Row({ row }) {
 // page put on top keeps the rows under the reader's eye where they were.
 // `tail` is drawn after the rows: the dialog waiting on you (T-701).
 export function Chat({ store, entry, agent, tail }) {
-  const { doing, hand, provider, live } = agent || {};
+  const { doing, hand, hands, provider, live } = agent || {};
   // A turn under way says so from its first moment (T-1476): before the
   // transcript holds a step, the agent is thinking.
   const busy = ["starting", "working"].includes(agent?.state);
+  const ticket = store.board?.tickets?.find((t) => t.id === entry?.ticket);
   const ref = useRef();
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.
@@ -348,7 +394,7 @@ export function Chat({ store, entry, agent, tail }) {
   useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false));
   const held = chat?.rows || [];
   // Away, the hand the board last said is not known to be up.
-  const rows = withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? hand : null)));
+  const rows = withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (hands?.length ? hands : hand) : null)));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;
@@ -370,9 +416,9 @@ export function Chat({ store, entry, agent, tail }) {
     ${groupRows(rows).map((item) => {
       if (item.row?.kind === "said") return html`<${Said} key=${`said:${item.row.line.id}`} store=${store} line=${item.row.line} />`;
       if (item.row?.kind === "act") return html`<${Act} key=${`act:${item.row.act.ms}.${item.row.n}`} act=${item.row.act} />`;
-      if (item.row?.board) return html`<${Hand} key=${`${chat?.conversation}|hand:board`} row=${item.row} provider=${provider} />`;
+      if (item.row?.board) return html`<${Hand} key=${`${chat?.conversation}|hand:${item.row.id || "board"}`} row=${item.row} provider=${provider} store=${store} ticket=${ticket} />`;
       const key = rowKey(rows, item.i, chat?.conversation);
-      if (item.row?.kind === "hand") return html`<${Hand} key=${key} row=${item.row} provider=${provider} />`;
+      if (item.row?.kind === "hand") return html`<${Hand} key=${key} row=${item.row} provider=${provider} store=${store} ticket=${ticket} />`;
       if (!item.run) return html`<${Row} key=${key} row=${item.row} />`;
       const shown = open.has(key);
       // The fold and its rows are one keyed item: an unkeyed one among

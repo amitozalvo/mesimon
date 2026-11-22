@@ -543,6 +543,12 @@ pub enum Command {
     LowerHand {
         id: ulid::Ulid,
     },
+    /// The person lowers one selected hand (phase 1): the ticket and the
+    /// hand's id, so neither a newer hand nor an equal clock retargets it.
+    LowerHandById {
+        ticket: ulid::Ulid,
+        hand: String,
+    },
     /// The person opened a ticket's page (T-497). A ticket a paired browser
     /// filed and nobody has picked up yet is picked up at the desk
     /// (`Ticket::picked`), and the browser that filed it turns its ticks
@@ -1475,6 +1481,19 @@ pub enum Command {
         /// ticket to learn anything at all.
         reason: String,
     },
+    /// `raise_hand` from a current tool reader (phase 1): a hand for the
+    /// person that stays until the person lowers it or this session
+    /// withdraws it, or with `id` this session's words replaced in place.
+    /// `AgentRaiseHand` keeps the older receipt for older readers.
+    AgentHand {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// `lower_hand` (phase 1): withdraw one of this session's open hands.
+    AgentLowerHand {
+        id: String,
+    },
     /// `mesimon mod-bridge`'s long poll (T-574), not a tool: the commands
     /// the daemon addressed to the caller's session, answered at once when
     /// some wait and parked until one is queued when none does. `ack` is the
@@ -1724,6 +1743,7 @@ impl Command {
             SeenTicket { id } | LowerHand { id } | OpenedTicket { id } => {
                 m(Mutate, false, Some(*id))
             }
+            LowerHandById { ticket, .. } => m(Action::LowerHand, false, Some(*ticket)),
             // Chrome over the panes, not the board's history: the feed says
             // what the board did, and where the status line sits is neither.
             SetStatusLine { .. } | SetWornTheme { .. } => m(Mutate, false, None),
@@ -1831,7 +1851,9 @@ impl Command {
             | AgentAnswerTicket { .. }
             | AgentAcceptPlan { .. }
             | AgentRevisePlan { .. }
-            | AgentRaiseHand { .. } => m(Mutate, false, None),
+            | AgentRaiseHand { .. }
+            | AgentHand { .. }
+            | AgentLowerHand { .. } => m(Mutate, false, None),
         }
     }
 }
@@ -2463,6 +2485,26 @@ pub enum Response {
         #[serde(default)]
         board_version: u64,
     },
+    /// `AgentHand`'s receipt (phase 1): the hand's id, the words as kept,
+    /// `opened`, `already_open` or `replaced`, whole seconds since it was
+    /// raised, this session's open count on the ticket and how long it stays.
+    AgentHandReceipt {
+        id: String,
+        reason: String,
+        status: String,
+        age_secs: u64,
+        open_count: u64,
+        stays: String,
+        #[serde(default)]
+        board_version: u64,
+    },
+    /// `AgentLowerHand`'s receipt: the hand withdrawn and this session's
+    /// open count after it.
+    AgentHandWithdrawn {
+        id: String,
+        status: String,
+        open_count: u64,
+    },
     /// ModNext's answer (T-574): every frame queued for the session, oldest
     /// first, as plain JSON — the bridge prints them without reading them,
     /// so an older bridge carries a kind a newer daemon added.
@@ -2876,6 +2918,11 @@ pub struct AgentTicketView {
     /// board shows, never the pane. Absent when the ticket has no agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<AgentStateView>,
+    /// This session's own open hands for the person on its own read (phase
+    /// 1), oldest first: `{id, reason, age_secs}`, an empty list when none.
+    /// Absent on a keyed read of another ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_hands: Option<Vec<serde_json::Value>>,
     /// How full the ticket's agent's context window is (T-969), on the
     /// crown's reads while `Board::crown_context` is on: the transcript's
     /// last request against its model's window (`core::context`). Absent
@@ -4780,6 +4827,7 @@ mod tests {
             under_crown: None,
             background: None,
             state: None,
+            open_hands: None,
             context: None,
             context_about: None,
             cost: None,

@@ -183,6 +183,8 @@ impl PreparedImport {
                 import_origin: Some(origin),
                 envelope: None,
                 raised: None,
+                open_hands: Vec::new(),
+                closed_hands: Vec::new(),
                 tags: Vec::new(),
                 notes,
                 archived: None,

@@ -40,6 +40,32 @@ use ratatui::crossterm::event::{
 };
 
 use crate::client::Transport;
+
+/// The ticket page's two hand keys (phase 1), page-local picks outside the
+/// ticket scope's table: the footer spells them, `App::on_scoped_key`
+/// handles them.
+pub(crate) static NEXT_HAND: keymap::Binding = keymap::Binding {
+    keys: &[Key::Char(';')],
+    verb: Verb::Help,
+    show: ";",
+    hint: |_| "next hand",
+    avail: |_| true,
+    class: keymap::Class::Plain,
+    group: keymap::Group::Ticket,
+    mutates: false,
+    prio: 1,
+};
+pub(crate) static LOWER_HAND: keymap::Binding = keymap::Binding {
+    keys: &[Key::Char('X')],
+    verb: Verb::Help,
+    show: "X",
+    hint: |_| "lower hand",
+    avail: |_| true,
+    class: keymap::Class::Plain,
+    group: keymap::Group::Ticket,
+    mutates: true,
+    prio: 1,
+};
 use crate::keys::PauseStep;
 use crate::prefs::PeekLevel;
 use crate::text::{EditBuffer, TextArea};
@@ -2344,6 +2370,9 @@ pub struct App {
     /// moment someone deals with the agent — its pane entered, a prompt
     /// sent, its page left — which is before the words were always read.
     pub(crate) lowered: std::collections::HashMap<ulid::Ulid, LoweredHand>,
+    /// The ticket page's selected hand for the person (phase 1), by id:
+    /// `;` moves it, `X` lowers it.
+    pub(crate) hand_pick: Option<(ulid::Ulid, String)>,
     /// The archived tickets while something shows them (T-842): the
     /// archived list, the picker ranking them, or the page on one. The
     /// snapshot leaves every archived ticket out, so `poll_archive` asks
@@ -2874,6 +2903,7 @@ impl App {
             summary_pulses: std::collections::HashMap::new(),
             held: None,
             lowered: std::collections::HashMap::new(),
+            hand_pick: None,
             archive: None,
             archived: snap.archived,
             burnt: Vec::new(),
@@ -3539,7 +3569,8 @@ impl App {
         let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
         match crate::transcript::session_of(&self.board, ticket).and_then(|rec| {
             let hand = crate::transcript::hand_of(&self.board, ticket, rec.id);
-            crate::transcript::Transcript::open(rec, hand)
+            let hands = crate::transcript::hands_for(&self.board, rec);
+            crate::transcript::Transcript::open_with(rec, hand, hands)
         }) {
             Some(t) => {
                 self.transcript = Some(t);
@@ -3567,6 +3598,9 @@ impl App {
         let mut changed = t.poll(record);
         let hand = session.and_then(|s| crate::transcript::hand_of(&self.board, t.ticket, s.id));
         changed |= t.set_hand(hand);
+        let hands =
+            session.map(|s| crate::transcript::hands_for(&self.board, s)).unwrap_or_default();
+        changed |= t.set_person_hands(hands);
         let acts_moved = self.crown_acts.poll();
         let t = self.transcript.as_mut().expect("held above");
         if acts_moved || t.acts_seen != Some(self.crown_acts.version) {
@@ -5411,10 +5445,8 @@ impl App {
         self.status.clear();
         self.merge_note.clear();
         // The page a raised hand may be standing on, before the key moves us.
-        let page = self.ticket_page();
         act(self)?;
         self.ack_woke()?;
-        self.ack_hand(page)?;
         Ok(true)
     }
 
@@ -6737,7 +6769,13 @@ impl App {
             }
             _ => None,
         };
-        type Record = (uuid::Uuid, SessionKind, Option<String>, Option<crate::transcript::Hand>);
+        type Record = (
+            uuid::Uuid,
+            SessionKind,
+            Option<String>,
+            Option<crate::transcript::Hand>,
+            Vec<crate::transcript::PersonHand>,
+        );
         let records: Vec<Record> = self
             .board
             .sessions
@@ -6745,7 +6783,8 @@ impl App {
             .filter(|s| self.page_transcripts.contains_key(&s.id))
             .map(|s| {
                 let hand = crate::transcript::hand_of(&self.board, s.ticket, s.id);
-                (s.id, s.kind, s.transcript_path.clone(), hand)
+                let hands = crate::transcript::hands_for(&self.board, s);
+                (s.id, s.kind, s.transcript_path.clone(), hand, hands)
             })
             .collect();
         let mut changed = false;
@@ -6761,14 +6800,14 @@ impl App {
                     ticket,
                 )
             });
-        for (id, kind, path, hand) in records {
+        for (id, kind, path, hand, hands) in records {
             let Some(t) = self.page_transcripts.get_mut(&id) else { continue };
             let mut moved = t.poll(path.as_deref().map(|p| (kind, p)));
             if let Some(lines) = lines.as_ref().filter(|_| t.acts_seen != Some(version)) {
                 t.acts_seen = Some(version);
                 moved |= t.set_acts(lines.clone(), newest == Some(id));
             }
-            if moved | t.set_hand(hand) {
+            if moved | t.set_hand(hand) | t.set_person_hands(hands) {
                 // Laid out again on the next draw, the entry kept: it names
                 // the first message held then, so a reader paged back keeps
                 // their place when earlier pages land above it.
@@ -6785,7 +6824,8 @@ impl App {
             }
             self.page_transcript_tried = Some((rec.id, std::time::Instant::now()));
             let hand = crate::transcript::hand_of(&self.board, rec.ticket, rec.id);
-            if let Some(t) = crate::transcript::Transcript::open(&rec, hand) {
+            let hands = crate::transcript::hands_for(&self.board, &rec);
+            if let Some(t) = crate::transcript::Transcript::open_with(&rec, hand, hands) {
                 self.page_transcripts.insert(rec.id, t);
                 changed = true;
             }
@@ -8610,7 +8650,7 @@ impl App {
         if !self.board.ticket(id).is_some_and(|t| t.is_woke()) {
             return Ok(());
         }
-        self.acknowledge(id, false)
+        self.acknowledge(background::Ack::Woke(id))
     }
 
     /// The moves off a snapshot (T-817): each card another mover took to
@@ -8757,26 +8797,88 @@ impl App {
         CrownMark::None
     }
 
-    /// The ticket page a raised hand was read on has been LEFT: the mark
-    /// comes off (T-107). `was` is the page's ticket from before the key was
-    /// handled, so the test is "we were on it and no longer are" — leaving
-    /// for the board, for the pane, for the diff, all the same departure.
-    ///
-    /// On the way OUT rather than on the way in, which is the deliberate
-    /// difference from `ack_woke`: clearing on arrival would blank the state
-    /// row on the very frame the page draws, and the agent's sentence is the
-    /// whole reason the mark carries words. Walking the BOARD cursor past a
-    /// lit card lowers nothing at all — a snooze return is novelty and a
-    /// glance discharges it, an unanswered question is not.
-    fn ack_hand(&mut self, was: Option<ulid::Ulid>) -> Result<()> {
-        let Some(id) = was else { return Ok(()) };
-        if self.ticket_page() == Some(id) {
-            return Ok(());
+    /// The ticket's open hands for the person, raise order, every asker's
+    /// (phase 1).
+    pub(crate) fn open_hand_ids(&self, ticket: ulid::Ulid) -> Vec<&str> {
+        self.board
+            .ticket(ticket)
+            .map(|t| t.open_hands.iter().map(|h| h.id.as_str()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The page's selected hand (phase 1): the one `;` last chose while it
+    /// is open, else the oldest open.
+    pub(crate) fn selected_hand(&self, ticket: ulid::Ulid) -> Option<&str> {
+        let open = self.open_hand_ids(ticket);
+        match &self.hand_pick {
+            Some((t, id)) if *t == ticket && open.contains(&id.as_str()) => {
+                open.into_iter().find(|h| *h == id)
+            }
+            _ => open.first().copied(),
         }
-        if !self.board.ticket(id).is_some_and(|t| t.hand_raised()) {
-            return Ok(());
+    }
+
+    /// The page's hand keys for the footer (phase 1): `;` while another
+    /// open hand is there to go to, `X` while one is selected.
+    pub(crate) fn hand_hints(&self) -> Vec<&'static keymap::Binding> {
+        let Screen::Ticket { ticket, .. } = self.screen else { return Vec::new() };
+        if !matches!(self.mode, Mode::Normal) {
+            return Vec::new();
         }
-        self.acknowledge(id, true)
+        let mut out = Vec::new();
+        if self.open_hand_ids(ticket).len() > 1 {
+            out.push(&NEXT_HAND);
+        }
+        if self.selected_hand(ticket).is_some() {
+            out.push(&LOWER_HAND);
+        }
+        out
+    }
+
+    /// `;` on a ticket page (phase 1): the next open hand in raise order,
+    /// wrapping, its asker's conversation brought into view. Lowers nothing.
+    fn next_hand(&mut self, ticket: ulid::Ulid) {
+        let open: Vec<String> =
+            self.open_hand_ids(ticket).into_iter().map(str::to_string).collect();
+        if open.is_empty() {
+            return;
+        }
+        let at = self.selected_hand(ticket).and_then(|id| open.iter().position(|h| h == id));
+        let next = open[at.map_or(0, |i| (i + 1) % open.len())].clone();
+        self.show_hand_asker(ticket, &next);
+        self.hand_pick = Some((ticket, next));
+    }
+
+    /// The selected hand's conversation on the rail, where its asker sits.
+    fn show_hand_asker(&mut self, ticket: ulid::Ulid, id: &str) {
+        let Some(by) = self
+            .board
+            .ticket(ticket)
+            .and_then(|t| t.open_hands.iter().find(|h| h.id == id))
+            .map(|h| h.by.clone())
+        else {
+            return;
+        };
+        let Some(at) =
+            self.rail_sessions(ticket).iter().position(|s| format!("agent:{}", s.id) == by)
+        else {
+            return;
+        };
+        if let Screen::Ticket { rail_idx, .. } = &mut self.screen {
+            *rail_idx = at;
+        }
+    }
+
+    /// `X` on a ticket page (phase 1): the person lowers the selected hand,
+    /// by its id; the selection moves on to the next survivor.
+    fn lower_selected_hand(&mut self, ticket: ulid::Ulid) -> Result<()> {
+        let Some(id) = self.selected_hand(ticket).map(str::to_string) else { return Ok(()) };
+        let open: Vec<String> =
+            self.open_hand_ids(ticket).into_iter().map(str::to_string).collect();
+        let at = open.iter().position(|h| *h == id).unwrap_or(0);
+        let next = (1..open.len()).map(|k| &open[(at + k) % open.len()]).next().cloned();
+        self.hand_pick = next.map(|n| (ticket, n));
+        self.acknowledge(background::Ack::Hand(ticket, id))
     }
 
     /// Remember every hand `next` lowers (T-888): up on the board this one
@@ -8789,9 +8891,9 @@ impl App {
                 && next.ticket(*id).is_some_and(|t| !t.hand_raised())
         });
         for t in &self.board.tickets {
-            let Some(r) = t.raised.as_ref() else { continue };
+            let Some(reason) = t.hand_reason() else { continue };
             if next.ticket(t.id).is_some_and(|n| !n.hand_raised()) {
-                self.lowered.insert(t.id, LoweredHand { reason: r.reason.clone(), at_ms: now });
+                self.lowered.insert(t.id, LoweredHand { reason: reason.to_string(), at_ms: now });
             }
         }
     }
@@ -8799,8 +8901,8 @@ impl App {
     /// The hand the cursor card's hand row shows (T-888): up, or lowered
     /// within [`LOWERED_HAND_MS`] — its words and whether it is still up.
     pub(crate) fn hand_words<'a>(&'a self, ticket: &'a Ticket) -> Option<(&'a str, bool)> {
-        if let Some(r) = ticket.raised.as_ref() {
-            return Some((&r.reason, true));
+        if let Some(reason) = ticket.hand_reason() {
+            return Some((reason, true));
         }
         let l = self.lowered.get(&ticket.id)?;
         let fresh = crate::frame_clock::before(
@@ -9984,6 +10086,19 @@ impl App {
         if !matches!(key, Key::Enter) {
             self.just_created = None;
             self.adopt_armed = None;
+        }
+        // The page's hands for the person (phase 1): `;` picks the next,
+        // `X` lowers the picked one. Neither key is the ticket scope's.
+        if scope == Scope::Ticket {
+            if let Screen::Ticket { ticket, .. } = self.screen {
+                if key == Key::Char(';') && !self.open_hand_ids(ticket).is_empty() {
+                    self.next_hand(ticket);
+                    return Ok(());
+                }
+                if key == Key::Char('X') && self.selected_hand(ticket).is_some() {
+                    return self.lower_selected_hand(ticket);
+                }
+            }
         }
         let Some(verb) = keymap::resolve(scope, key, &ctx) else {
             // Unbound here, or bound but unavailable. Inside a chord tail that
@@ -18347,6 +18462,8 @@ pub(crate) mod test_support {
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace,
             tags: Vec::new(),
             notes: Vec::new(),
@@ -19193,6 +19310,22 @@ pub(crate) mod test_support {
                         None => Ok(Response::Err { message: "no such ticket".into() }),
                     }
                 }
+                Command::LowerHandById { ticket, hand } => {
+                    let t = self.board.tickets.iter_mut().find(|t| t.id == ticket);
+                    match t.and_then(|t| {
+                        let at = t.open_hands.iter().position(|h| h.id == hand)?;
+                        let closed = t.open_hands.remove(at);
+                        t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
+                            hand: closed,
+                            closed_by: "local".into(),
+                            closed_ms: mesimon_core::clock::now_ms(),
+                        });
+                        Some(())
+                    }) {
+                        Some(()) => Ok(Response::Ok),
+                        None => Ok(Response::Err { message: "no such open hand".into() }),
+                    }
+                }
                 Command::SetUsageWants { claude, codex } => {
                     self.usage.wants = mesimon_core::usage::Wants { claude, codex };
                     Ok(Response::Ok)
@@ -19487,6 +19620,8 @@ mod tests {
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: None,
             tags: Vec::new(),
             notes: Vec::new(),
@@ -19738,6 +19873,7 @@ mod tests {
                         | Command::OpenTerminal { .. }
                         | Command::SeenTicket { .. }
                         | Command::LowerHand { .. }
+                        | Command::LowerHandById { .. }
                         | Command::CreateTicketWithNote { .. }
                         | Command::PromptSession { .. }
                         | Command::PromptColumn { .. }
@@ -19839,16 +19975,19 @@ mod tests {
     fn acknowledgement_waits_do_not_block_navigation_or_each_typed_character() {
         let mut b = board_three_columns();
         b.tickets[0].woke_at = Some("@100".into());
-        b.tickets[0].raised = Some(mesimon_core::board::Raised {
-            at: "@100".into(),
+        b.tickets[0].open_hands = vec![mesimon_core::person_hand::OpenHand {
+            id: "h1".into(),
             by: "agent:x".into(),
+            at_ms: 100_000,
             reason: "choose".into(),
-        });
+        }];
         let id = b.tickets[0].id;
         let mut app = App::for_test(b, theme());
         app.select_ticket(id);
         app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
         let hold = hold_background(&mut app);
+        // The person lowers the hand by its id (phase 1), then leaves.
+        app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Board));
         assert_eq!(hold.borrow().asks, 1, "one worker; the hand acknowledgement queues");
@@ -31747,20 +31886,21 @@ mod tests {
         assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 0);
     }
 
-    /// A raised hand (T-107) is lowered by LEAVING the ticket's page, and by
-    /// nothing the board cursor does. The two halves are one test because
-    /// the second is what the first is for: an ask discharged by a cursor
-    /// walking past is an ask nobody read.
+    /// A raised hand (T-107) survives the board cursor and the page alike
+    /// (phase 1): leaving the page lowers nothing, and the person lowers a
+    /// hand by its id with `X`. An ask discharged by a cursor walking past
+    /// is an ask nobody read.
     #[test]
     fn a_raised_hand_survives_the_board_and_is_lowered_by_leaving_its_page() {
         let mut b = board_three_columns();
         for id in [1u128, 2] {
-            b.tickets.iter_mut().find(|t| t.id == ulid::Ulid(id)).unwrap().raised =
-                Some(mesimon_core::board::Raised {
-                    at: "@100".into(),
+            b.tickets.iter_mut().find(|t| t.id == ulid::Ulid(id)).unwrap().open_hands =
+                vec![mesimon_core::person_hand::OpenHand {
+                    id: format!("h{id}"),
                     by: "agent:x".into(),
+                    at_ms: 100_000,
                     reason: "which auth provider?".into(),
-                });
+                }];
         }
         let mut app = App::for_test(b, theme());
         assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 2);
@@ -31778,10 +31918,17 @@ mod tests {
         app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Ticket { ticket, .. } if ticket == ulid::Ulid(1)));
         assert!(app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "still up while read");
-        // Leaving it does.
+        // Leaving it does not either (phase 1).
         app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Board));
-        assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "read, and lowered");
+        assert!(app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "read, and still up");
+        assert!(app.board.ticket(ulid::Ulid(2)).unwrap().hand_raised(), "the other is untouched");
+        assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 2);
+        // The person lowers it by its id.
+        app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+        app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
+        app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
+        assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "lowered by its id");
         assert!(app.board.ticket(ulid::Ulid(2)).unwrap().hand_raised(), "the other is untouched");
         assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 1);
         // The words outlive the hand on the hand row (T-888), quietly, and

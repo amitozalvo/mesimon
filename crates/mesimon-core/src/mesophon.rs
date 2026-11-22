@@ -79,6 +79,13 @@ pub enum LocalAction {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Snapshot,
+    /// The owner lowers one open hand for the person by id (phase 1). An
+    /// empty or missing id is refused by name, not by the parser.
+    LowerHandById {
+        ticket: String,
+        #[serde(default)]
+        hand: String,
+    },
     Foreground {
         ticket: Option<String>,
     },
@@ -590,6 +597,33 @@ pub struct Ticket {
     /// Absent where none is open, and from an older host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<Shell>,
+    /// The ticket's hands for the person on its card (phase 1): the oldest
+    /// open one's words and how many more are open. Absent with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<CardHand>,
+}
+
+/// A card's hands (phase 1): the oldest open reason and the rest's count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardHand {
+    pub reason: String,
+    #[serde(default)]
+    pub more: u32,
+}
+
+/// One open hand for the person in the asker's conversation (phase 1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandRow {
+    pub id: String,
+    /// When it was raised, milliseconds since the epoch, the host's clock.
+    pub ms: u64,
+    pub reason: String,
+    /// On a closed row: `person` when the person lowered it, `agent` when
+    /// its asker withdrew it, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_ms: Option<u64>,
 }
 
 /// A ticket's open shell as a phone reads it (T-948), the TUI card's law:
@@ -810,6 +844,10 @@ pub struct Agent {
     /// (T-1304): the conversation draws it as the ticket page does (T-1155).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<Hand>,
+    /// This agent's own open hands for the person, raise order (phase 1).
+    /// `hand` stays for a page from before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hands: Vec<HandRow>,
 }
 
 /// A raised hand as a phone reads it (T-1304): its words, the board's own
@@ -1647,6 +1685,7 @@ mod tests {
                 dialog_omitted: false,
                 pane_review: false,
                 hand: None,
+                hands: Vec::new(),
             }),
             tags: vec![],
             picked: None,
@@ -1658,6 +1697,7 @@ mod tests {
             tier: None,
             created: None,
             shell: None,
+            hand: None,
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(
@@ -1962,6 +2002,7 @@ mod tests {
             tier: None,
             created: None,
             shell: None,
+            hand: None,
         };
         let json = serde_json::to_value(ticket(Some(Queue::default()))).unwrap();
         assert_eq!((&json["queued"], &json["queue"]), (&"next".into(), &serde_json::json!({})));

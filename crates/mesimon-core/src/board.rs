@@ -2212,6 +2212,15 @@ pub struct Ticket {
     /// scalar) and before `[[tags]]`; a scalar serialized after it errors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised: Option<Raised>,
+    /// Hands raised for the person (phase 1), raise order. Each stays until
+    /// the person lowers it or its asker withdraws it; `raised` is then the
+    /// crown's transient worker mark alone, or a v7 file's hand before
+    /// [`Ticket::adopt_legacy_hand`]. Arrays of tables, with the tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_hands: Vec<crate::person_hand::OpenHand>,
+    /// The ticket's latest closures, closure order, across every asker.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_hands: Vec<crate::person_hand::ClosedHand>,
     /// Most recent completed column stay longer than one minute. Short visits
     /// leave it intact. Optional for old tickets; a table after all scalars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2701,7 +2710,61 @@ impl Ticket {
     /// An agent asked for a person and nobody has answered yet (T-107): the
     /// other ticket-level way to wear needs-you.
     pub fn hand_raised(&self) -> bool {
-        self.raised.is_some()
+        self.raised.is_some() || !self.open_hands.is_empty()
+    }
+
+    /// The words a card shows for the ticket's hands: the oldest open hand
+    /// for the person, else the crown's worker mark.
+    pub fn hand_reason(&self) -> Option<&str> {
+        match self.open_hands.first() {
+            Some(h) => Some(h.reason.as_str()),
+            None => self.raised.as_ref().map(|r| r.reason.as_str()),
+        }
+    }
+
+    /// How many open hands for the person follow the oldest.
+    pub fn hand_more(&self) -> usize {
+        self.open_hands.len().saturating_sub(1)
+    }
+
+    /// The person's hands as one record, for [`crate::person_hand::change`].
+    pub fn person_hands(&self) -> crate::person_hand::PersonHands {
+        crate::person_hand::PersonHands {
+            open_hands: self.open_hands.clone(),
+            closed_hands: self.closed_hands.clone(),
+        }
+    }
+
+    /// Run `f` on the person's hands in place.
+    pub fn with_person_hands<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::person_hand::PersonHands) -> R,
+    ) -> R {
+        let mut hands = crate::person_hand::PersonHands {
+            open_hands: std::mem::take(&mut self.open_hands),
+            closed_hands: std::mem::take(&mut self.closed_hands),
+        };
+        let out = f(&mut hands);
+        self.open_hands = hands.open_hands;
+        self.closed_hands = hands.closed_hands;
+        out
+    }
+
+    /// A v7 `[raised]` becomes one ticket-local `legacy` hand for the person,
+    /// with its author, its words and its clock in milliseconds. True when
+    /// one moved.
+    pub fn adopt_legacy_hand(&mut self) -> bool {
+        let Some(r) = self.raised.take() else { return false };
+        let at_ms = stamp_secs(&r.at).unwrap_or(0) * 1000;
+        let mut id = String::from("legacy");
+        while self.open_hands.iter().any(|h| h.id == id) {
+            id.push('_');
+        }
+        let at =
+            self.open_hands.iter().position(|h| h.at_ms > at_ms).unwrap_or(self.open_hands.len());
+        self.open_hands
+            .insert(at, crate::person_hand::OpenHand { id, by: r.by, at_ms, reason: r.reason });
+        true
     }
 
     /// Filed by a paired browser (T-497): its author is a device.
@@ -5253,6 +5316,8 @@ mod tests {
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: None,
             tags: Vec::new(),
             notes: Vec::new(),
@@ -5397,6 +5462,11 @@ mod tests {
         let back: Ticket = serde_json::from_str(&json).expect("parses");
         assert!(back.hand_raised());
         assert_eq!(back.raised.as_ref().map(|r| r.reason.as_str()), Some("which auth provider?"));
+        // Phase 1: the new reader migrates the v7 hand and projects its reason.
+        let mut migrated = back.clone();
+        assert!(migrated.adopt_legacy_hand());
+        assert_eq!(migrated.hand_reason(), Some("which auth provider?"));
+        assert!(migrated.hand_raised() && migrated.raised.is_none());
 
         // A ticket from before the field reads as no hand, never as a broken
         // one: the whole board must not fall over an older file. (The TOML
@@ -5410,6 +5480,9 @@ mod tests {
         let mut b = Board::default();
         b.tickets.push(t);
         assert_eq!(b.raised_tickets().len(), 1);
+        assert_eq!(b.needs_you_count(0), 1);
+        b.tickets[0] = migrated.clone();
+        assert_eq!(b.raised_tickets().len(), 1, "the migrated hand is one ticket");
         assert_eq!(b.needs_you_count(0), 1);
 
         // An archived ticket is off the board, so its hand is not counted —

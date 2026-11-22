@@ -2183,6 +2183,8 @@ impl Daemon {
                 import_origin: None,
                 envelope: None,
                 raised: None,
+                open_hands: Vec::new(),
+                closed_hands: Vec::new(),
                 workspace: None,
                 tags: Vec::new(),
                 notes: Vec::new(),
@@ -2222,6 +2224,15 @@ impl Daemon {
             t.title = title;
             t.order = order;
             if archive && t.archived.is_none() {
+                let closed_ms = now_ms();
+                t.with_person_hands(|h| {
+                    mesimon_core::person_hand::change(
+                        h,
+                        mesimon_core::person_hand::Change::Archive { by: &by_word },
+                        closed_ms,
+                    )
+                })
+                .ok();
                 t.archived = Some(Archived { at: now, by: by_word, until: None, needs_you: false });
             } else if !archive && t.archived.is_some() {
                 t.archived = None;

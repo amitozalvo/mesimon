@@ -1,24 +1,231 @@
 //! Writer entry for explicit changes to a ticket's hands for the person.
 //! The session's UUID comes from its authenticated envelope. Crown-directed
 //! raises continue through the existing wake and told-hand acknowledgement.
-use super::{Daemon, Principal, Response};
+use super::{authorize, now_ms, store, Action, Daemon, Decision, Principal, Resource, Response};
+use mesimon_core::person_hand::{self, change, Change, Outcome, PersonHands, Refusal};
 
-#[allow(dead_code)] // Entry points await the builder's dispatch arms.
 pub(super) enum Edit<'a> {
     Raise { reason: &'a str, id: Option<&'a str> },
     Withdraw { id: &'a str },
     Lower { id: &'a str },
 }
 
+/// What every receipt says a hand for the person does.
+pub(super) const STAYS: &str = "This hand stays until the person lowers it or you withdraw it.";
+
+fn refused(r: Refusal, hands: &PersonHands) -> Response {
+    let message = match r {
+        Refusal::EmptyReason => "reason is empty once sanitized".to_string(),
+        Refusal::UnknownHand => "hand is not open on this ticket".to_string(),
+        Refusal::NotAsker => "that hand is not this session's to change".to_string(),
+        Refusal::AlreadyHasWords { id } => {
+            format!("this session's open hand {id} already has those words")
+        }
+        Refusal::Full { oldest } => {
+            let words = hands.open(&oldest).map(|h| h.reason.as_str()).unwrap_or_default();
+            format!(
+                "Nine hands are open. Oldest: {oldest} — {words}. You can replace the words of \
+                 one of your own open hands with raise_hand(id, reason), or withdraw it with \
+                 lower_hand(id)."
+            )
+        }
+    };
+    Response::Err { message }
+}
+
 impl Daemon {
-    #[allow(dead_code)]
     pub(super) fn edit_person_hand(
         &mut self,
-        _by: &Principal,
-        _ticket: ulid::Ulid,
-        _edit: Edit<'_>,
+        by: &Principal,
+        ticket: ulid::Ulid,
+        edit: Edit<'_>,
     ) -> Response {
-        todo!("phase 1 authorize, persist and acknowledge a hand")
+        // Who may make which edit: an asker raises, rewords and withdraws on
+        // its own session's ticket; the person lowers one selected id.
+        let asker = match (by, &edit) {
+            (Principal::Agent { session }, Edit::Raise { .. } | Edit::Withdraw { .. }) => {
+                match self.board.session(*session) {
+                    Some(rec) if rec.ticket == ticket => Some(*session),
+                    Some(_) => {
+                        return Response::Err {
+                            message: "a hand goes on this session's own ticket".into(),
+                        }
+                    }
+                    None => return Response::Err { message: "unknown session".into() },
+                }
+            }
+            (Principal::Local | Principal::Paired { .. }, Edit::Lower { .. }) => None,
+            _ => {
+                return Response::Err { message: "not available to this principal".into() };
+            }
+        };
+        let action = if asker.is_some() { Action::Mutate } else { Action::LowerHand };
+        if let Decision::Deny { reason } = authorize(by, &action, &Resource::Ticket { id: ticket })
+        {
+            return Response::Err { message: format!("denied: {reason}") };
+        }
+        let Some(t) = self.board.ticket(ticket) else {
+            return Response::Err { message: "no such ticket".into() };
+        };
+        let now = now_ms();
+        match (edit, asker) {
+            (Edit::Raise { reason, id: None }, Some(asker)) => {
+                if t.is_archived() {
+                    return Response::Err {
+                        message: "this ticket is archived — nothing on the board would show the \
+                                  mark"
+                            .into(),
+                    };
+                }
+                // A worker the crown claims keeps main's single, transient
+                // mark and the crown's wake (ruling 7).
+                if self.hand_is_the_crowns(ticket) {
+                    return self.agent_raise_hand(by, ticket, reason);
+                }
+                self.raise_person_hand(by, asker, ticket, reason, now)
+            }
+            (Edit::Raise { reason, id: Some(id) }, Some(asker)) => {
+                let mut hands = t.person_hands();
+                match change(&mut hands, Change::Replace { asker, id, reason }, now) {
+                    Ok(_) => {
+                        let hand = hands.open(id).cloned().unwrap_or_default();
+                        let open_count = hands.count_for(asker) as u64;
+                        let changed = t.open_hands != hands.open_hands;
+                        if changed {
+                            self.save_person_hands(ticket, hands);
+                            self.feed.board(by.actor(), "raise_hand", Some(ticket));
+                        }
+                        Response::AgentHandReceipt {
+                            id: hand.id,
+                            reason: hand.reason,
+                            status: "replaced".into(),
+                            age_secs: person_hand::age_secs(hand.at_ms, now),
+                            open_count,
+                            stays: STAYS.into(),
+                            board_version: self.board_version,
+                        }
+                    }
+                    Err(r) => refused(r, &hands),
+                }
+            }
+            (Edit::Withdraw { id }, Some(asker)) => {
+                let mut hands = t.person_hands();
+                match change(&mut hands, Change::Withdraw { asker, id }, now) {
+                    Ok(_) => {
+                        let open_count = hands.count_for(asker) as u64;
+                        self.save_person_hands(ticket, hands);
+                        self.feed.board(by.actor(), "lower_hand", Some(ticket));
+                        Response::AgentHandWithdrawn {
+                            id: id.to_string(),
+                            status: "withdrawn".into(),
+                            open_count,
+                        }
+                    }
+                    Err(r) => refused(r, &hands),
+                }
+            }
+            (Edit::Lower { id }, None) => {
+                let mut hands = t.person_hands();
+                let person = by.note_author();
+                match change(&mut hands, Change::Lower { id, person: &person }, now) {
+                    Ok(_) => {
+                        self.save_person_hands(ticket, hands);
+                        self.feed.board(by.actor(), "lower_hand", Some(ticket));
+                        Response::Ok
+                    }
+                    Err(r) => refused(r, &hands),
+                }
+            }
+            _ => Response::Err { message: "not available to this principal".into() },
+        }
+    }
+
+    /// A new hand for the person, or the open one with the same words.
+    pub(super) fn raise_person_hand(
+        &mut self,
+        by: &Principal,
+        asker: uuid::Uuid,
+        ticket: ulid::Ulid,
+        reason: &str,
+        now: u64,
+    ) -> Response {
+        let Some(t) = self.board.ticket(ticket) else {
+            return Response::Err { message: "no such ticket".into() };
+        };
+        let mut hands = t.person_hands();
+        let fresh = ulid::Ulid::new().to_string();
+        let outcome = change(&mut hands, Change::Raise { asker, fresh_id: &fresh, reason }, now);
+        let (id, status, age_secs) = match outcome {
+            Ok(Outcome::Added) => (fresh, "opened", 0),
+            Ok(Outcome::AlreadyOpen { id, age_secs }) => (id, "already_open", age_secs),
+            Ok(_) => unreachable!("a raise adds or replays"),
+            Err(r) => return refused(r, &hands),
+        };
+        let reason = hands.open(&id).map(|h| h.reason.clone()).unwrap_or_default();
+        let open_count = hands.count_for(asker) as u64;
+        if status == "opened" {
+            self.save_person_hands(ticket, hands);
+            self.feed.board(by.actor(), "raise_hand", Some(ticket));
+        }
+        Response::AgentHandReceipt {
+            id,
+            reason,
+            status: status.into(),
+            age_secs,
+            open_count,
+            stays: STAYS.into(),
+            board_version: self.board_version,
+        }
+    }
+
+    /// Whether a raise on this ticket now is the crown's worker mark: a
+    /// worker the crown started, watches or holds (main's claim).
+    pub(super) fn hand_is_the_crowns(&self, ticket: ulid::Ulid) -> bool {
+        self.board
+            .crown_holder()
+            .is_some_and(|c| self.crown_claims(ticket, c.id, super::crownwake::WakeCause::Raised))
+    }
+
+    /// Write the ticket's hands, save and broadcast once.
+    pub(super) fn save_person_hands(&mut self, ticket: ulid::Ulid, hands: PersonHands) {
+        if let Some(t) = self.board.ticket_mut(ticket) {
+            t.open_hands = hands.open_hands;
+            t.closed_hands = hands.closed_hands;
+            let t = t.clone();
+            let _ = store::save_ticket(&self.paths, &t);
+        }
+        self.broadcast();
+    }
+
+    /// A v7 `[raised]` left on a ticket the crown does not claim becomes one
+    /// `legacy` hand for the person, saved once (ruling 12). A claimed mark
+    /// keeps main's crown delivery.
+    pub(super) fn adopt_unclaimed_hands(&mut self) {
+        let unclaimed: Vec<_> = self
+            .board
+            .tickets
+            .iter()
+            .filter(|t| t.raised.is_some() && !self.hand_is_the_crowns(t.id))
+            .map(|t| t.id)
+            .collect();
+        for id in unclaimed {
+            if let Some(t) = self.board.ticket_mut(id) {
+                t.adopt_legacy_hand();
+                let t = t.clone();
+                let _ = store::save_ticket(&self.paths, &t);
+            }
+        }
+    }
+
+    /// Archive and delete close every open hand for the person (ruling 3).
+    /// The caller saves. True when one closed.
+    pub(super) fn close_person_hands(&mut self, ticket: ulid::Ulid, by: &str) -> bool {
+        let Some(t) = self.board.ticket_mut(ticket) else { return false };
+        if t.open_hands.is_empty() {
+            return false;
+        }
+        let now = now_ms();
+        t.with_person_hands(|h| change(h, Change::Archive { by }, now)).is_ok()
     }
 }
 

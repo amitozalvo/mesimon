@@ -1028,6 +1028,8 @@ impl Daemon {
                     "workspace",
                     // A ticket into the archive and back (T-737).
                     "archive",
+                    // One open hand for the person lowered by id (phase 1).
+                    "lower_hand_by_id",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -1184,6 +1186,10 @@ impl Daemon {
                 | api::Request::Foreground { .. }
         );
 
+        // A hand's lower writes its ticket alone, saved before the answer:
+        // no sessions save for the answer to wait on (phase 1).
+        let sessionless = read || matches!(command.request, api::Request::LowerHandById { .. });
+
         let mut measured: Option<Option<usize>> = None;
         let reply = match command.request {
             api::Request::Foreground { ticket } => {
@@ -1283,6 +1289,9 @@ impl Daemon {
                 self.control_pictured(grant, &ticket, text, &uploads, start)
             }
             api::Request::Rename { ticket, title } => self.control_rename(&by, &ticket, &title),
+            api::Request::LowerHandById { ticket, hand } => {
+                self.control_lower_hand(&by, &ticket, &hand)
+            }
             api::Request::Move { ticket, column, before } => {
                 self.control_move(&by, &ticket, &column, before.as_deref())
             }
@@ -1335,7 +1344,7 @@ impl Daemon {
                 self.control_pictured(grant, &ticket, text, &uploads, resume)
             }
         };
-        if !read {
+        if !sessionless {
             self.persist_sessions();
         }
         self.control.remember(grant, command.id, reply.clone());
@@ -4156,6 +4165,27 @@ impl Daemon {
         }
     }
 
+    /// The owner's phone lowers one open hand for the person by id (phase
+    /// 1): the writer's own road, as the person, on a visible ticket.
+    fn control_lower_hand(&mut self, by: &Principal, ticket: &str, hand: &str) -> Reply {
+        let reject = |message: &str| Reply::Rejected { message: message.into() };
+        if hand.trim().is_empty() {
+            return reject("hand id is required");
+        }
+        let id = match self.control_gate(by, ticket, &Action::LowerHand) {
+            Ok(id) => id,
+            Err(message) => return reject(&message),
+        };
+        if self.board.ticket(id).and_then(|t| t.person_hands().open(hand).cloned()).is_none() {
+            return reject("hand is not open on this ticket");
+        }
+        match self.edit_person_hand(by, id, super::person_hands::Edit::Lower { id: hand }) {
+            Response::Ok => Reply::Edited { ticket: id.to_string() },
+            Response::Err { message } => reject(&message),
+            other => reject(&format!("unexpected answer: {other:?}")),
+        }
+    }
+
     /// A new title from the owner's phone (T-530): the desk's rename,
     /// scrubbed and capped the same way, and refused blank. The same title
     /// again writes nothing.
@@ -5176,6 +5206,10 @@ impl Daemon {
             agent: None,
             stopped: None,
             shell: None,
+            hand: t.hand_reason().map(|reason| api::CardHand {
+                reason: mesimon_core::text::scrub_text(reason),
+                more: u32::try_from(t.hand_more()).unwrap_or(u32::MAX),
+            }),
         }
     }
 
@@ -5234,6 +5268,7 @@ impl Daemon {
             exit: agent_exit(s).filter(|_| !s.codex_stopping),
             card_answers: self.control_dialog_of(s).map(|d| dialog_card_answers(s.kind, d)),
             hand: phone_hand(t, s),
+            hands: phone_hands(t, s),
         }
     }
 
@@ -6023,11 +6058,38 @@ fn agent_exit(s: &SessionRecord) -> Option<api::AgentExit> {
 /// it, as the ticket page reads it (`transcript::hand_of`): another agent's
 /// hand is not this conversation's.
 fn phone_hand(t: &Ticket, s: &SessionRecord) -> Option<api::Hand> {
-    let raised = t.raised.as_ref()?;
-    Some(api::Hand {
-        ms: raised.ms_for(s.id)?,
-        reason: mesimon_core::text::scrub_text(&raised.reason),
-    })
+    if let Some(raised) = t.raised.as_ref() {
+        if let Some(ms) = raised.ms_for(s.id) {
+            return Some(api::Hand { ms, reason: mesimon_core::text::scrub_text(&raised.reason) });
+        }
+    }
+    // An older page reads one hand: this agent's oldest open one.
+    phone_hands(t, s)
+        .into_iter()
+        .find(|h| h.closed_by.is_none())
+        .map(|h| api::Hand { ms: h.ms, reason: h.reason })
+}
+
+/// This agent's own hands for the person (phase 1), raise order: the open
+/// ones, and the closures the ticket keeps, each saying who closed it.
+fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
+    let by = mesimon_core::person_hand::author(s.id);
+    let row = |h: &mesimon_core::person_hand::OpenHand| api::HandRow {
+        id: h.id.clone(),
+        ms: h.at_ms,
+        reason: mesimon_core::text::scrub_text(&h.reason),
+        closed_by: None,
+        closed_ms: None,
+    };
+    let open = t.open_hands.iter().filter(|h| h.by == by).map(row);
+    let closed = t.closed_hands.iter().filter(|c| c.hand.by == by).map(|c| api::HandRow {
+        closed_by: Some(if c.closed_by == by { "agent" } else { "person" }.into()),
+        closed_ms: Some(c.closed_ms),
+        ..row(&c.hand)
+    });
+    let mut rows: Vec<_> = open.chain(closed).collect();
+    rows.sort_by_key(|h| h.ms);
+    rows
 }
 
 /// A permission as a phone draws it (T-1218): every string in the tool's
@@ -9162,6 +9224,7 @@ mod tests {
                     dialog_omitted: false,
                     pane_review: false,
                     hand: None,
+                    hands: Vec::new(),
                 }),
                 tags: Vec::new(),
                 picked: None,
@@ -9173,6 +9236,7 @@ mod tests {
                 tier: None,
                 created: None,
                 shell: None,
+                hand: None,
             };
             let reply = Reply::Board {
                 title: "b".into(),
@@ -10362,6 +10426,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             workspace: None,
             import_origin: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             tags: vec![mesimon_core::board::TagRef { name: "BUG".into(), group: 1 }],
@@ -10409,6 +10475,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             workspace: None,
             import_origin: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             tags: Vec::new(),
@@ -10456,6 +10524,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             workspace: None,
             import_origin: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             tags: Vec::new(),
@@ -10751,6 +10821,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             workspace: None,
             import_origin: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             tags: Vec::new(),
@@ -10826,6 +10898,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             workspace: None,
             import_origin: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             tags: vec![mesimon_core::board::TagRef { name: "BUG".into(), group: 1 }],
@@ -11915,6 +11989,8 @@ mod board_fit_tests {
             workspace: None,
             import_origin: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             tags: Vec::new(),

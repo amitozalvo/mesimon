@@ -116,6 +116,8 @@ mod tests {
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),

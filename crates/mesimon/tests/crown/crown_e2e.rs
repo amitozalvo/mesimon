@@ -1029,12 +1029,12 @@ fn the_crown_lets_one_agent_edit_the_others() {
     let touch = touch.expect("the crown's filing is a touch");
     assert_eq!((touch.action.as_str(), touch.from), ("created", Some(a)));
 
-    // ---- the shim: twenty-five tools, and `get_ticket` with a key ----------------
+    // ---- the shim: twenty-six tools, and `get_ticket` with a key ----------------
     let mut shim = Shim::start(&sock, sa);
     shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
     shim.notify("notifications/initialized");
     let listed = shim.rpc("tools/list", json!({}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 25);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 26);
     let r = shim.call("watch_ticket", json!({ "key": kb }));
     assert_eq!(r["isError"], true, "seen is required by the tool: {r}");
     let r = shim.call("merge_ticket", json!({ "key": kb }));
@@ -1296,7 +1296,8 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
     assert_crown_hand(&mut c, a, true);
     stop(&mut c, sa);
     start(&mut c, sa);
-    assert_crown_hand(&mut c, a, false);
+    // Phase 1: a person's prompt keeps the crown's own hand.
+    assert_crown_hand(&mut c, a, true);
     stop(&mut c, sa);
 
     // The same idle re-entered with no turn between is no second finish: a
@@ -2954,7 +2955,8 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
         .unwrap()
         .success());
     crown_turn_ends(&mut c);
-    assert_crown_hand(&mut c, a, false);
+    // Phase 1: the person's typed prompt keeps the crown's own hand.
+    assert_crown_hand(&mut c, a, true);
 
     // A note goes through the same composer as a wake. The person's edited
     // draft must survive, with no keys sent and the hand still up.
@@ -2983,7 +2985,8 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     assert_crown_hand(&mut c, a, true);
     assert!(tmux(&tmux_sock).args(["send-keys", "-t", pane, "Enter"]).status().unwrap().success());
     crown_turn_ends(&mut c);
-    assert_crown_hand(&mut c, a, false);
+    // Phase 1: the person's Enter keeps the crown's own hand.
+    assert_crown_hand(&mut c, a, true);
 
     // The runtime keeps observing while the daemon is down. Withhold its
     // snapshots, let the board press Enter, then publish only the person's
@@ -3020,7 +3023,8 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     });
     let mut c = h.client("crown_codex_gap");
     crown_turn_ends(&mut c);
-    assert_crown_hand(&mut c, a, false);
+    // Phase 1: the person's turn keeps the crown's own hand.
+    assert_crown_hand(&mut c, a, true);
 
     // ---- a person in the pane, then their draft left behind ---------------
     let mut client = tmux(&tmux_sock)

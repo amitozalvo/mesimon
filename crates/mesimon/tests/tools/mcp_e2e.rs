@@ -403,6 +403,7 @@ fn agent_board_tools_tier_and_collisions() {
             "create_ticket",
             "tag_ticket",
             "raise_hand",
+            "lower_hand",
             // The crown's three (T-411), its start (T-412), its sleep
             // (T-539), its ask (T-413), its answer (T-569), its plan
             // accept (T-582), its merge (T-613), its watch (T-712) and its

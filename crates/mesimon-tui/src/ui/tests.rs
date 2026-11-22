@@ -16,9 +16,9 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, InputPurpose, Mode, Screen, SharingRow};
 use crate::theme::{Flavor, Profile, Theme};
 
+mod phase1_contract;
 #[path = "tests/terminal_comparison.rs"]
 mod terminal_comparison;
-mod phase1_contract;
 
 fn ulid_n(n: u128) -> ulid::Ulid {
     ulid::Ulid(n)
@@ -65,6 +65,8 @@ fn ticket(n: u128, key: &str, title: &str, column: &str, order: &str) -> Ticket 
         import_origin: None,
         envelope: None,
         raised: None,
+        open_hands: Vec::new(),
+        closed_hands: Vec::new(),
         workspace: None,
         tags: Vec::new(),
         notes: Vec::new(),
@@ -799,7 +801,13 @@ fn golden_ticket_raised_120() {
     let mut app = app_graphite(fixture_raised());
     app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
     let lines = render(&app, 120, 30);
-    assert!(lines.iter().any(|l| l.contains("agent asked") && l.contains("Auth0")), "{lines:?}");
+    // Phase 1: the hand is a conversation row, not the state row's.
+    let head = lines
+        .iter()
+        .position(|l| l.contains("! claude raised a hand"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(lines[head + 1].contains("Auth0 or cookie?"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("agent asked")), "{lines:?}");
     golden("ticket_raised_120x30", &lines);
 }
 
@@ -7370,10 +7378,20 @@ fn a_hand_is_its_raisers_own() {
 #[test]
 fn golden_transcript_dialog_hand_120() {
     let (mut app, dir) = app_transcript("dialog-hand");
-    raise_t3(
-        &mut app,
-        "Two ways to keep the session: an Auth0 tenant or a signed cookie. Which one?",
-    );
+    // A board-only hand for the person (phase 1): no call in the file.
+    let raised = mesimon_core::person_hand::OpenHand {
+        id: "h1".into(),
+        by: format!("agent:{}", uuid_n(31)),
+        at_ms: 100_000,
+        reason: "Two ways to keep the session: an Auth0 tenant or a signed cookie. Which one?"
+            .into(),
+    };
+    std::sync::Arc::make_mut(&mut app.board)
+        .tickets
+        .iter_mut()
+        .find(|t| t.id == ulid_n(3))
+        .expect("T-3")
+        .open_hands = vec![raised.clone()];
     press(&mut app, '}');
     let _ = render(&app, 120, 30);
     let lines = render(&app, 120, 30);
@@ -7387,11 +7405,22 @@ fn golden_transcript_dialog_hand_120() {
     assert_eq!(buf[(x, words)].fg, app.theme.attn, "the words wear attn");
     assert_eq!(buf[(hx, head)].fg, app.theme.attn, "the head wears attn");
     golden("transcript_dialog_hand_120x30", &lines);
-    std::sync::Arc::make_mut(&mut app.board).tickets.iter_mut().for_each(|t| t.raised = None);
+    // Lowered, the board-only row stays, quiet, saying who and when.
+    std::sync::Arc::make_mut(&mut app.board).tickets.iter_mut().for_each(|t| {
+        t.open_hands.clear();
+        t.closed_hands = vec![mesimon_core::person_hand::ClosedHand {
+            hand: raised.clone(),
+            closed_by: "local".into(),
+            closed_ms: 160_000,
+        }];
+    });
     assert!(app.poll_transcript(), "the lowered hand moves the dialog");
     let lines = render(&app, 120, 30);
-    assert!(!lines.iter().any(|l| l.contains("raised a hand")), "{lines:#?}");
-    assert!(lines.iter().any(|l| l.contains("✻ TRANSCRIPT ∙ 4 of 4")), "{lines:#?}");
+    assert!(
+        lines.iter().any(|l| l.contains("claude raised a hand") && l.contains("lowered by you")),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().any(|l| l.contains("✻ TRANSCRIPT ∙ 5 of 5")), "{lines:#?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -15910,7 +15939,20 @@ fn golden_ticket_live_codex_trust_120() {
 #[test]
 fn golden_ticket_live_hand_120() {
     let (mut app, path) = app_live("tlive-hand", false);
-    raise_t3(&mut app, "The proposal is up. Ship the hybrid view, or measure more first?");
+    // A hand for the person (phase 1), by the conversation's own agent.
+    let words = "The proposal is up. Ship the hybrid view, or measure more first?";
+    let raised = mesimon_core::person_hand::OpenHand {
+        id: "h1".into(),
+        by: format!("agent:{}", uuid_n(31)),
+        at_ms: 100_000,
+        reason: words.into(),
+    };
+    std::sync::Arc::make_mut(&mut app.board)
+        .tickets
+        .iter_mut()
+        .find(|t| t.id == ulid_n(3))
+        .expect("T-3")
+        .open_hands = vec![raised.clone()];
     assert!(app.poll_page_transcript(), "the raised hand moves the page");
     let lines = render(&app, 120, 30);
     let head = lines.iter().position(|l| l.contains("! claude raised a hand")).expect("the head");
@@ -15924,10 +15966,26 @@ fn golden_ticket_live_hand_120() {
     assert_eq!(buf[(col(words, "The proposal"), words as u16)].fg, attn, "words in attn");
     assert_eq!(buf[(col(head, "!"), head as u16)].fg, attn, "head in attn");
     golden("ticket_live_hand_120x30", &lines);
-    std::sync::Arc::make_mut(&mut app.board).tickets.iter_mut().for_each(|t| t.raised = None);
+    assert!(!lines.iter().any(|l| l.contains("agent asked")), "off the state row: {lines:#?}");
+    // Lowered, its row stays where it was, quiet, saying who and when.
+    std::sync::Arc::make_mut(&mut app.board).tickets.iter_mut().for_each(|t| {
+        t.open_hands.clear();
+        t.closed_hands = vec![mesimon_core::person_hand::ClosedHand {
+            hand: raised.clone(),
+            closed_by: "local".into(),
+            closed_ms: 160_000,
+        }];
+    });
     assert!(app.poll_page_transcript(), "the lowered hand moves the page");
     let lines = render(&app, 120, 30);
-    assert!(!lines.iter().any(|l| l.contains("raised a hand")), "{lines:#?}");
+    let head = lines
+        .iter()
+        .position(|l| l.contains("claude raised a hand") && l.contains("lowered by you"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(lines[head + 1].contains("The proposal is up"), "{lines:#?}");
+    let buf = cells(&app, 120, 30);
+    let x = spot_of(&lines[head + 1..], "The proposal").0;
+    assert_eq!(buf[(x, head as u16 + 1)].fg, app.theme.attn_faded().fg.unwrap(), "faded");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 

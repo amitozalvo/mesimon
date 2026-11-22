@@ -40,7 +40,8 @@ pub const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03
 /// budget merely hopes for. `mesimon doctor --mcp` computes the current registry's
 /// total at 223 tokens per tool; deferred tool search is force-disabled for proxy
 /// and Bedrock/Vertex users, so that is the planning number, not 12.
-pub const MAX_TOOL_BYTES: usize = 820;
+/// Phase 1 raised it to 880 for `get_ticket`'s own-hands sentence alone.
+pub const MAX_TOOL_BYTES: usize = 880;
 
 /// JSON-RPC: the method is not implemented. Used for every method mesimon
 /// deliberately does not answer.
@@ -108,9 +109,8 @@ macro_rules! persons_steps {
         "raise_hand on the crown's own ticket is this session's road to the person: it lights \
          that card and counts in the board's attention. The person reads the board's cards and \
          that count, not this session's pane, so a step left to a person in this session's \
-         words alone ends unheard and reads as done. One hand stands per ticket, its reason \
-         replaced by the next, and it comes down when the person opens the ticket or sends it \
-         a prompt."
+         words alone ends unheard and reads as done. Each hand stays until the person lowers it \
+         or this session withdraws it. get_ticket lists this session’s open hands."
     };
 }
 
@@ -605,7 +605,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "get_ticket",
-            "description": "Returns this session's brief, or with key a ticket's facts (crown only): title, column, workspace, branch, who merges (merge), PRs, notes, the summary, state, context and cost (crown only: Crown reads context / cost), and seen. With key, full adds the description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. On the crown's own read, full repeats its rules. The prompt is often the title alone; notes hold the rest of the brief. The first note is the description.",
+            "description": "Returns this session's brief, or with key a ticket's facts (crown only): title, column, workspace, branch, who merges (merge), PRs, notes, the summary, state, context and cost (crown only: Crown reads context / cost), and seen. This session’s own open hands include id, reason and age. With key, full adds the description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. On the crown's own read, full repeats its rules. The prompt is often the title alone; notes hold the rest of the brief. The first note is the description.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -842,12 +842,14 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "raise_hand",
-            "description": "Marks this session's ticket as waiting on a person: the card \
-                            lights on the mesimon board and the board's attention count \
-                            includes it until the ticket is opened or its next prompt \
-                            arrives, and the crown is woken for a ticket it started or \
-                            watches. Words in the pane reach no one. An ordinary finished \
-                            turn already reads as done.",
+            "description": "Adds a hand to this session’s ticket. A hand for the person \
+                            stays until the person lowers it or this session withdraws it. \
+                            The same open words return the existing hand and its age. An id \
+                            replaces this session’s words in place. The receipt names the \
+                            hand and this session’s open count. A worker’s hand on a ticket \
+                            the crown started, watches or holds wakes the crown and comes \
+                            down once told. Words in the pane reach no one. An ordinary \
+                            finished turn already reads as done.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -855,8 +857,24 @@ pub fn tools() -> Vec<Value> {
                         "type": "string",
                         "description": "One line, the words shown on the card.",
                     },
+                    "id": {
+                        "type": "string",
+                        "description": "Optional. One of this session’s open hands, whose words this replaces.",
+                    },
                 },
                 "required": ["reason"],
+                "additionalProperties": false,
+            },
+        }),
+        json!({
+            "name": "lower_hand",
+            "description": "Withdraws one of this session’s open hands for the person by id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The hand's id, from raise_hand or get_ticket." },
+                },
+                "required": ["id"],
                 "additionalProperties": false,
             },
         }),
@@ -1416,6 +1434,14 @@ pub enum ToolCall {
     RaiseHand {
         reason: String,
     },
+    /// `raise_hand` with an id: this session's open words replaced in place.
+    ReplaceHand {
+        id: String,
+        reason: String,
+    },
+    LowerHand {
+        id: String,
+    },
 }
 
 /// An optional boolean argument: absent or null is `false`, anything but a
@@ -1812,7 +1838,22 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             if reason.is_empty() {
                 return Err("reason is empty".into());
             }
-            Ok(ToolCall::RaiseHand { reason })
+            match args.get("id") {
+                None | Some(Value::Null) => Ok(ToolCall::RaiseHand { reason }),
+                Some(Value::String(id)) if !id.trim().is_empty() => {
+                    Ok(ToolCall::ReplaceHand { id: id.trim().to_string(), reason })
+                }
+                Some(v) => Err(format!("id must be a hand's id string, not {v}")),
+            }
+        }
+        "lower_hand" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or("lower_hand requires a hand's id string")?;
+            Ok(ToolCall::LowerHand { id: id.to_string() })
         }
         other => Err(format!("unknown tool: {other}")),
     }
@@ -1943,7 +1984,12 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // take the mark off: a hand is lowered by the person it was raised
         // for (`LowerHand`, below), which is what keeps `!N` a number the
         // user can trust.
-        | Command::AgentRaiseHand { .. } => true,
+        | Command::AgentRaiseHand { .. }
+        // Phase 1: the current raise, its replacement by id, and withdrawing
+        // one of the caller's own open hands. Only its own: the writer binds
+        // every id to the session that raised it.
+        | Command::AgentHand { .. }
+        | Command::AgentLowerHand { .. } => true,
         // The mod's bridge (T-574), not a tool: `mesimon mod-bridge`, which
         // the mod mesimon laid spawns inside the session, polling for the
         // frames the daemon addressed to that session. It reads nothing of
@@ -2047,6 +2093,9 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // anybody looked; more simply, being answered is not something the
         // asker gets to declare.
         | Command::LowerHand { .. }
+        // The person's lower of one selected hand (phase 1): an asker
+        // withdraws through `AgentLowerHand`, never this.
+        | Command::LowerHandById { .. }
         // Picked up at the desk is a person opening the page (T-497): an
         // agent's own start already says it started.
         | Command::OpenedTicket { .. }
@@ -2208,7 +2257,9 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentReadAttachment { .. } => AgentTools::Read,
         Command::AgentWriteNote { .. }
         | Command::AgentTagTicket { .. }
-        | Command::AgentRaiseHand { .. } => AgentTools::Annotate,
+        | Command::AgentRaiseHand { .. }
+        | Command::AgentHand { .. }
+        | Command::AgentLowerHand { .. } => AgentTools::Annotate,
         // The crown's three writers (T-411) sit on the top rung beside the
         // move: a column that narrowed its agents below `full` narrows the
         // crown with them.
@@ -2237,7 +2288,7 @@ pub fn tier_needed_by_tool(name: &str) -> Option<AgentTools> {
     Some(match name {
         "get_ticket" | "list_board" | "read_note" | "read_attachment" | "read_shell"
         | "sample_agent" | "help" => AgentTools::Read,
-        "write_note" | "tag_ticket" | "raise_hand" => AgentTools::Annotate,
+        "write_note" | "tag_ticket" | "raise_hand" | "lower_hand" => AgentTools::Annotate,
         "move_ticket"
         | "create_ticket"
         | "rename_ticket"
@@ -2370,6 +2421,7 @@ mod tests {
                 "write_note",
                 "tag_ticket",
                 "raise_hand",
+                "lower_hand",
                 "sample_agent",
                 "help"
             ]
@@ -2406,6 +2458,8 @@ mod tests {
                 "tag_ticket",
             ),
             (Command::AgentRaiseHand { reason: "x".into() }, "raise_hand"),
+            (Command::AgentHand { reason: "x".into(), id: None }, "raise_hand"),
+            (Command::AgentLowerHand { id: "x".into() }, "lower_hand"),
             (
                 Command::AgentMoveTicket {
                     to_column: "X".into(),
@@ -2558,7 +2612,7 @@ mod tests {
     #[test]
     fn exactly_twenty_two_tools() {
         let t = tools();
-        assert_eq!(t.len(), 25);
+        assert_eq!(t.len(), 26);
         let names: Vec<&str> = t.iter().filter_map(|v| v["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -2574,6 +2628,7 @@ mod tests {
                 "create_ticket",
                 "tag_ticket",
                 "raise_hand",
+                "lower_hand",
                 "rename_ticket",
                 "set_workspace",
                 "archive_ticket",
@@ -3451,7 +3506,7 @@ mod tests {
             "counts in the board's attention",
             "not this session's pane",
             "ends unheard and reads as done",
-            "One hand stands per ticket",
+            "Each hand stays until the person lowers it or this session withdraws it.",
         ] {
             assert!(PERSONS_STEPS.contains(words), "PERSONS_STEPS says {words:?}");
         }
@@ -4203,6 +4258,7 @@ mod tests {
             },
             Command::AgentAskBoard { board: "relay".into(), text: "x".into() },
             Command::AgentSampleTicket { key: "T-1".into() },
+            Command::AgentLowerHand { id: "h".into() },
         ];
         for c in &allowed {
             assert!(agent_allows(c), "{c:?} should be in the tier");

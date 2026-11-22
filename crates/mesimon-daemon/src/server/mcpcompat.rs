@@ -17,7 +17,7 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
     }
     // A mismatched reader must still be able to reach the person. Its
     // receipt has used the same shape since raise_hand was introduced.
-    if matches!(command, Command::AgentRaiseHand { .. }) {
+    if matches!(command, Command::AgentRaiseHand { .. } | Command::AgentHand { id: None, .. }) {
         return Ok(());
     }
     match protocol {

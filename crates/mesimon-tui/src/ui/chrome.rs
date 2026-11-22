@@ -702,8 +702,11 @@ pub(super) fn hand_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     } else {
         (crate::glyphs::lowered_mark(theme.glyph_tier()), theme.attn_faded())
     };
+    // The oldest open hand, and ` +N` for the later ones (phase 1).
+    let more = ticket.hand_more();
+    let reason = if up && more > 0 { format!("{reason} +{more}") } else { reason.to_string() };
     // ` ! ` before the words, one cell of page padding after them.
-    let wrapped = crate::peek::wrap(reason, width.saturating_sub(4), HAND_ROWS_MAX);
+    let wrapped = crate::peek::wrap(&reason, width.saturating_sub(4), HAND_ROWS_MAX);
     wrapped
         .into_iter()
         .enumerate()
@@ -938,7 +941,13 @@ pub(super) fn footer_line(app: &App, width: u16) -> Line<'static> {
     let scope = if app.pick_live() { Scope::Link } else { app.scope() };
     let ctx = app.frame_ctx();
     let (own, right) = keymap::footer_split(scope, &ctx);
-    let own: Vec<&Binding> = if dialog_open(app) { Vec::new() } else { own };
+    let own: Vec<&Binding> = if dialog_open(app) {
+        Vec::new()
+    } else {
+        // The page's hand keys lead (phase 1): the open asks are the page's
+        // first business.
+        app.hand_hints().into_iter().chain(own).collect()
+    };
 
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".to_string())];
     if let Some(word) = mode_word(app) {

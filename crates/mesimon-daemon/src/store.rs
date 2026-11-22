@@ -95,6 +95,11 @@ pub const COLUMNS_SCHEMA: u32 = 9;
 /// `[picked]` on the same reasoning: dropped, a phone's ticket is picked up
 /// again the next time its page opens, a later time on the phone's ticks.
 pub const TICKET_SCHEMA: u32 = 7;
+/// v8 (phase 1) carries hands for the person: `[[open_hands]]` and
+/// `[[closed_hands]]`. Written only while either is nonempty, so a v7 build
+/// skips that ticket with its future-version notice and leaves the file
+/// alone rather than dropping the asks; any other ticket stays v7.
+pub const TICKET_SCHEMA_HANDS: u32 = 8;
 /// `tiers.toml`, the machine's agent tiers (T-443) — one file under the
 /// state root that every board's daemon reads and writes. Its own counter,
 /// on the same doctrine: newer than ours is left untouched and not written.
@@ -781,9 +786,9 @@ fn load_ticket(tp: &Path, notices: &mut Vec<Notice>) -> Option<Ticket> {
             Err(e) => e.to_string(),
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, TICKET_SCHEMA) {
+                match verdict(found as u32, TICKET_SCHEMA_HANDS) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(tp, n, TICKET_SCHEMA));
+                        notices.push(future_notice(tp, n, TICKET_SCHEMA_HANDS));
                         return None;
                     }
                     Verdict::Load => match v.try_into::<TicketFile>() {
@@ -886,6 +891,15 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
                     board.tickets.push(t);
                 }
             }
+        }
+    }
+
+    // A v7 `[raised]` is a hand for the person (phase 1). With a crown on
+    // the board the daemon decides after its ledger is back, since a worker
+    // the crown claims keeps main's single mark.
+    if board.crown_holder().is_none() {
+        for t in &mut board.tickets {
+            t.adopt_legacy_hand();
         }
     }
 
@@ -1237,7 +1251,12 @@ pub(crate) fn ticket_path(paths: &Paths, short_key: &str) -> std::path::PathBuf 
 pub fn save_ticket(paths: &Paths, t: &Ticket) -> Result<()> {
     let path = ticket_path(paths, &t.short_key);
     std::fs::create_dir_all(path.parent().expect("a ticket file has a directory"))?;
-    let tf = TicketFile { schema_version: TICKET_SCHEMA, ticket: t.clone() };
+    let schema_version = if t.open_hands.is_empty() && t.closed_hands.is_empty() {
+        TICKET_SCHEMA
+    } else {
+        TICKET_SCHEMA_HANDS
+    };
+    let tf = TicketFile { schema_version, ticket: t.clone() };
     write_atomic(&path, &toml::to_string_pretty(&tf)?, SHARED)
 }
 
@@ -2328,6 +2347,8 @@ by = "local"
                 by: "agent:00000000-0000-0000-0000-000000000000".into(),
                 reason: "which auth provider?".into(),
             }),
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             // A phone's ticket, picked up at the desk (T-497): another table.
             picked: Some(mesimon_core::board::PickedUp {
                 at: "@1788046600".into(),
@@ -2355,6 +2376,23 @@ by = "local"
         plain.ticket.picked = None;
         let s = toml::to_string_pretty(&plain).unwrap();
         assert!(!s.contains("raised") && !s.contains("picked"), "{s}");
+        // Phase 1: a native write with an open or a retained closed hand is
+        // the v8 shape, its arrays of tables after every scalar.
+        let (dir, paths) = scratch("v8-hands");
+        let mut native = plain.ticket.clone();
+        native.open_hands = vec![mesimon_core::person_hand::OpenHand {
+            id: "h1".into(),
+            by: "agent:00000000-0000-0000-0000-000000000000".into(),
+            at_ms: 1_788_046_500_000,
+            reason: "which auth provider?".into(),
+        }];
+        save_ticket(&paths, &native).unwrap();
+        let s = std::fs::read_to_string(ticket_path(&paths, &native.short_key)).unwrap();
+        assert!(s.starts_with("schema_version = 8"), "{s}");
+        assert!(s.find("[[open_hands]]").unwrap() < s.find("[[tags]]").unwrap(), "{s}");
+        let back: TicketFile = toml::from_str(&s).unwrap();
+        assert_eq!(back.ticket.open_hands, native.open_hands);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `[[notes]]` is another array of tables: after `[[tags]]`, before
@@ -2380,6 +2418,8 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: None,
             tags: Vec::new(),
             notes: vec![mesimon_core::board::NoteMeta {
@@ -2435,6 +2475,8 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
             tags: Vec::new(),
             notes: Vec::new(),
@@ -2484,6 +2526,8 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
             tags: Vec::new(),
             notes: Vec::new(),
@@ -2571,6 +2615,8 @@ by = "local"
                 import_origin: None,
                 envelope: None,
                 raised: None,
+                open_hands: Vec::new(),
+                closed_hands: Vec::new(),
                 workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
                 tags: Vec::new(),
                 notes: Vec::new(),
@@ -3079,6 +3125,8 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
             tags: Vec::new(),
             notes: Vec::new(),
@@ -3114,6 +3162,8 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: None,
             tags: Vec::new(),
             notes: Vec::new(),

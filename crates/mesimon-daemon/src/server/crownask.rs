@@ -1431,6 +1431,8 @@ pub(in crate::server) mod ledger_tests {
             workspace: None,
             import_origin: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             previous_column: None,
             picked: None,
             tags: Vec::new(),

@@ -1259,7 +1259,7 @@ fn a_steer_goes_into_a_running_codex_turn_and_is_acked_by_the_runtime() {
     wait_until(Duration::from_secs(10), "the steer taken by the running turn", || {
         fed(&h, "codex_steered", ticket) == 1
     });
-    assert!(!c.board().ticket(ticket).unwrap().hand_raised(), "the person answered mid-turn");
+    assert!(c.board().ticket(ticket).unwrap().hand_raised(), "an accepted steer keeps the hand");
     assert_eq!(fed(&h, "prompt_submitted", ticket), 1);
     assert_eq!(submits(&h, id), before + 1, "one Enter");
     let input = std::fs::read_to_string(h.owner.dir.join(format!("{id}.input"))).unwrap();

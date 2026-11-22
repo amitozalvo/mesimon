@@ -58,6 +58,9 @@ pub(crate) struct Message {
     pub tools: Vec<String>,
     /// A raised hand's reason (T-1155), and whether the hand is up.
     pub hand: Option<Raise>,
+    /// The board's hand for the person this row is (phase 1), by its index
+    /// in `Transcript::person_hands`: its words, id and closure are there.
+    pub person: Option<usize>,
     /// The crown's (T-1162): an act of its own, or a prompt whose words
     /// the board carried (the crown's ask, a wake, another board's).
     pub crown: Option<Crowned>,
@@ -127,22 +130,167 @@ pub(crate) fn hand_of(
     Some(Hand { ms: raised.ms_for(session)?, reason: raised.reason.clone() })
 }
 
+/// One of the ticket's hands for the person (phase 1), in its asker's
+/// conversation: open, or closed with who closed it and when.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PersonHand {
+    pub id: String,
+    /// When it went up, epoch ms.
+    pub ms: u64,
+    pub reason: String,
+    /// Closed: the head's clause, `lowered by you 2024-11-07 10:03 UTC`.
+    pub closed: Option<String>,
+}
+
+impl PersonHand {
+    pub(crate) fn up(&self) -> bool {
+        self.closed.is_none()
+    }
+}
+
+/// `when` as the closure clause spells it: `2024-11-07 10:03 UTC`.
+pub(crate) fn utc_minute(ms: u64) -> String {
+    let t = mesimon_core::usage::utc_of(ms / 1000);
+    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min)
+}
+
+/// Who closed a hand, as its head says: the person, else the agent that
+/// asked (`asker` is its kind's word).
+pub(crate) fn closed_clause(by: &str, closed_by: &str, closed_ms: u64, asker: &str) -> String {
+    let when = utc_minute(closed_ms);
+    if closed_by == "local" {
+        format!("lowered by you {when}")
+    } else if closed_by.starts_with("device:") {
+        format!("lowered from your phone {when}")
+    } else if closed_by == by {
+        format!("withdrawn by {asker} {when}")
+    } else {
+        format!("lowered {when}")
+    }
+}
+
+/// `ticket`'s hands for the person that `session` raised, open and closed,
+/// raise order (phase 1). `asker` is the session's kind's word.
+pub(crate) fn person_hands_of(
+    board: &mesimon_core::board::Board,
+    ticket: ulid::Ulid,
+    session: uuid::Uuid,
+    asker: &str,
+) -> Vec<PersonHand> {
+    let Some(t) = board.ticket(ticket) else { return Vec::new() };
+    let by = format!("agent:{session}");
+    // A hand whose asker has no conversation on this ticket (a legacy hand
+    // with no author, a session long gone) is the newest conversation's to
+    // show, so the page still carries it.
+    let newest = orphans_holder(board, ticket) == Some(session);
+    let orphan = |asker: &str| {
+        newest
+            && !board
+                .sessions
+                .iter()
+                .any(|s| s.ticket == ticket && format!("agent:{}", s.id) == asker)
+    };
+    let mine = |asker: &str| asker == by || orphan(asker);
+    let mut out: Vec<PersonHand> = t
+        .open_hands
+        .iter()
+        .filter(|h| mine(&h.by))
+        .map(|h| PersonHand {
+            id: h.id.clone(),
+            ms: h.at_ms,
+            reason: h.reason.clone(),
+            closed: None,
+        })
+        .chain(t.closed_hands.iter().filter(|c| mine(&c.hand.by)).map(|c| PersonHand {
+            id: c.hand.id.clone(),
+            ms: c.hand.at_ms,
+            reason: c.hand.reason.clone(),
+            closed: Some(closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, asker)),
+        }))
+        .collect();
+    out.sort_by_key(|h| h.ms);
+    out
+}
+
+/// The agent's word for a session's kind, as a message head names it.
+pub(crate) fn agent_word(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Codex => "codex",
+        SessionKind::Agy => "agy",
+        SessionKind::Claude | SessionKind::Bash => "claude",
+    }
+}
+
+/// `person_hands_of` for a session record.
+pub(crate) fn hands_for(
+    board: &mesimon_core::board::Board,
+    rec: &SessionRecord,
+) -> Vec<PersonHand> {
+    person_hands_of(board, rec.ticket, rec.id, agent_word(rec.kind))
+}
+
+/// How far a board hand's clock may sit from its call's record and still
+/// be that call: the record is dated when the call finished streaming,
+/// the board's when the call ran.
+const HAND_MATCH_BEFORE_MS: u64 = 5_000;
+const HAND_MATCH_AFTER_MS: u64 = 120_000;
+
+/// The board's hands for the person among `out` (phase 1): each a file's
+/// `raise_hand` row where one was recorded at its time (the board's words
+/// win: the reason can change while the row keeps its place), else a row
+/// of its own at its raise time.
+fn place_person_hands(out: &mut Vec<Message>, rows: &[TranscriptRow], hands: &[PersonHand]) {
+    let mut taken = vec![false; hands.len()];
+    for k in 0..out.len() {
+        if out[k].hand != Some(Raise::Down) || out[k].person.is_some() {
+            continue;
+        }
+        let ms = out[k].ms;
+        let text = &rows[out[k].row].text;
+        let near = |h: &PersonHand| match ms {
+            Some(ms) => h.ms + HAND_MATCH_BEFORE_MS >= ms && h.ms <= ms + HAND_MATCH_AFTER_MS,
+            None => same_words(text, &h.reason),
+        };
+        let pick = (0..hands.len())
+            .filter(|&j| !taken[j] && near(&hands[j]))
+            .min_by_key(|&j| ms.map_or(0, |ms| hands[j].ms.abs_diff(ms)));
+        if let Some(j) = pick {
+            taken[j] = true;
+            out[k].person = Some(j);
+            out[k].hand = Some(if hands[j].up() { Raise::Up } else { Raise::Down });
+        }
+    }
+    for (j, h) in hands.iter().enumerate() {
+        if taken[j] {
+            continue;
+        }
+        let raise = if h.up() { Raise::Board } else { Raise::Down };
+        insert_hand(out, h.ms, raise, Some(j), usize::MAX - 1 - hands.len() + j);
+    }
+}
+
 /// The hand among `out` by its time: after the last message written in or
 /// before its second, and that message's record (a key stays in order). A
 /// conversation with no clock has it last; one whose every message is
 /// later never held the ask (an earlier page, another conversation).
 fn place_hand(out: &mut Vec<Message>, hand: &Hand) {
-    let up_to = hand.ms + 999;
+    insert_hand(out, hand.ms, Raise::Board, None, usize::MAX);
+}
+
+/// A hand's own row at `ms`, keyed `nth` under its record.
+fn insert_hand(out: &mut Vec<Message>, ms: u64, raise: Raise, person: Option<usize>, nth: usize) {
+    let hand_ms = ms;
+    let up_to = ms + 999;
     let before = match out.iter().rposition(|m| m.ms.is_some_and(|ms| ms <= up_to)) {
         Some(i) => i,
         None if out.iter().all(|m| m.ms.is_none()) && !out.is_empty() => out.len() - 1,
         None => return,
     };
     let mut at = before;
-    while out.get(at + 1).is_some_and(|m| m.key.0 == out[before].key.0) {
+    while out.get(at + 1).is_some_and(|m| m.key.0 == out[before].key.0 && m.key.1 < nth) {
         at += 1;
     }
-    let key = (out[at].key.0, usize::MAX);
+    let key = (out[at].key.0, nth);
     let row = out[at].row;
     out.insert(
         at + 1,
@@ -150,10 +298,11 @@ fn place_hand(out: &mut Vec<Message>, hand: &Hand) {
             key,
             kind: RowKind::Reply,
             row,
-            ms: Some(hand.ms),
+            ms: Some(hand_ms),
             steps: 0,
             tools: Vec::new(),
-            hand: Some(Raise::Board),
+            hand: Some(raise),
+            person,
             crown: None,
         },
     );
@@ -196,6 +345,7 @@ pub(crate) fn messages(rows: &[TranscriptRow]) -> Vec<Message> {
             steps: 0,
             tools: Vec::new(),
             hand,
+            person: None,
             crown: None,
         });
     }
@@ -214,6 +364,18 @@ pub(crate) fn session_of(
         .live_agent(ticket)
         .filter(readable)
         .or_else(|| board.sessions.iter().rev().find(|s| s.ticket == ticket && readable(s)))
+}
+
+/// The conversation that shows a ticket's hands whose asker has no
+/// session on it (phase 1): the seat holder, else the newest agent's.
+pub(crate) fn orphans_holder(
+    board: &mesimon_core::board::Board,
+    ticket: ulid::Ulid,
+) -> Option<uuid::Uuid> {
+    board
+        .live_agent(ticket)
+        .or_else(|| board.sessions.iter().rev().find(|s| s.ticket == ticket && s.kind.is_agent()))
+        .map(|s| s.id)
 }
 
 /// A page as the reader answers it.
@@ -279,6 +441,9 @@ pub(crate) struct Transcript {
     floor: Option<u64>,
     /// The ticket's raised hand, while it is up (T-1155).
     hand: Option<Hand>,
+    /// The ticket's hands for the person this conversation raised (phase
+    /// 1), open and closed, raise order.
+    person_hands: Vec<PersonHand>,
     /// The crown's acts this conversation says (T-1162), and whether it is
     /// the ticket's newest, which alone says the acts after its last words.
     acts: Vec<ActLine>,
@@ -332,7 +497,18 @@ impl Transcript {
     /// The newest page of `rec`'s conversation, on the newest message (a
     /// raised `hand`, when it is the newest). `None` when there is no file
     /// to read or nothing said in it.
+    #[cfg(test)]
     pub(crate) fn open(rec: &SessionRecord, hand: Option<Hand>) -> Option<Self> {
+        Self::open_with(rec, hand, Vec::new())
+    }
+
+    /// `open` with the board's hands for the person already among the
+    /// messages (phase 1), so one that is the newest is the one on show.
+    pub(crate) fn open_with(
+        rec: &SessionRecord,
+        hand: Option<Hand>,
+        person_hands: Vec<PersonHand>,
+    ) -> Option<Self> {
         let record = PathBuf::from(rec.transcript_path.as_ref()?);
         let path = mesimon_daemon::agents::transcript_file(rec.kind, &record);
         let stat = stat_of(&path);
@@ -350,6 +526,7 @@ impl Transcript {
             end: 0,
             floor: None,
             hand,
+            person_hands,
             acts: Vec::new(),
             newest: true,
             acts_stamp: stamp_acts(&[], true),
@@ -445,6 +622,9 @@ impl Transcript {
         if let Some(i) = m.crown.as_ref().and_then(|c| c.act) {
             return self.acts.get(i).map_or("", |a| a.body.as_str());
         }
+        if let Some(h) = m.person.and_then(|i| self.person_hands.get(i)) {
+            return &h.reason;
+        }
         match (&self.hand, m.hand) {
             (Some(h), Some(Raise::Board)) => &h.reason,
             _ => &self.rows[m.row].text,
@@ -455,8 +635,9 @@ impl Transcript {
     /// call that says its words, else placed by its time.
     fn with_hand(&self) -> Vec<Message> {
         let mut out = messages(&self.rows);
+        place_person_hands(&mut out, &self.rows, &self.person_hands);
         let Some(h) = &self.hand else { return out };
-        let newest = out.iter().rposition(|m| m.hand.is_some());
+        let newest = out.iter().rposition(|m| m.hand.is_some() && m.person.is_none());
         match newest.filter(|&i| same_words(&self.rows[out[i].row].text, &h.reason)) {
             Some(i) => out[i].hand = Some(Raise::Up),
             None => place_hand(&mut out, h),
@@ -545,6 +726,7 @@ impl Transcript {
                     steps: 0,
                     tools: Vec::new(),
                     hand: None,
+                    person: None,
                     // No prompt held its words: the act's sentence, not
                     // a head over nothing (T-1289).
                     crown: Some(crowned(&a.alone, Some(i))),
@@ -573,6 +755,27 @@ impl Transcript {
 
     pub(crate) fn hand(&self) -> Option<&Hand> {
         self.hand.as_ref()
+    }
+
+    /// The board's hands for the person in this conversation (phase 1).
+    pub(crate) fn person_hands(&self) -> &[PersonHand] {
+        &self.person_hands
+    }
+
+    /// The hand a message is, by its index (phase 1).
+    pub(crate) fn person_hand(&self, m: &Message) -> Option<&PersonHand> {
+        m.person.and_then(|i| self.person_hands.get(i))
+    }
+
+    /// The board's hands for the person, as each snapshot says them: true
+    /// when the messages moved.
+    pub(crate) fn set_person_hands(&mut self, hands: Vec<PersonHand>) -> bool {
+        if self.person_hands == hands {
+            return false;
+        }
+        self.person_hands = hands;
+        self.rebuild();
+        true
     }
 
     /// The board's hand for this conversation, as each snapshot says it:
@@ -960,29 +1163,57 @@ pub(crate) mod tests {
         // Down: every call stays, quiet.
         held.set_hand(None);
         assert_eq!(marks(held.messages()), [None, down, None, None, down]);
+        // Native hands (phase 1): identity and original position govern the
+        // match. The first call's hand was reworded; two hands went up in
+        // the second call's second, one of them with no call held.
+        let native = |id: &str, ms: u64, reason: &str| PersonHand {
+            id: id.into(),
+            ms,
+            reason: reason.into(),
+            closed: None,
+        };
+        held.set_person_hands(vec![
+            native("h1", 2_000, "first ask, reworded"),
+            native("h2", 5_000, "second ask"),
+            native("h3", 5_000, "a third ask"),
+        ]);
+        let board = Some(Raise::Board);
+        assert_eq!(marks(held.messages()), [None, up, None, None, up, board]);
+        let words: Vec<&str> = held.messages().iter().map(|m| held.text(m)).collect();
+        assert_eq!(words[1], "first ask, reworded");
+        assert_eq!(words[4], "second ask");
+        assert_eq!(words[5], "a third ask");
+        let ids: Vec<_> =
+            held.messages().iter().filter_map(|m| held.person_hand(m)).map(|h| &h.id).collect();
+        assert_eq!(ids, ["h1", "h2", "h3"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The dialog's hand follows the board's: raised, a new message after
-    /// the one on show, whose words are the reason; lowered, gone.
+    /// The dialog's hand follows the board's (phase 1): raised, a new
+    /// message at its raise time, whose words are the reason; lowered, the
+    /// same row for good, quiet, saying who closed it.
     #[test]
     fn a_raised_hand_is_new_and_a_lowered_one_is_gone() {
         let dir = scratch("raised");
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines(&[("user", "pick one"), ("a", "asking")])).unwrap();
         let mut t = Transcript::open(&rec(&path), None).expect("a conversation");
-        let hand = Hand { ms: 0, reason: "Auth0 or cookie?".into() };
-        assert!(t.set_hand(Some(hand.clone())));
-        assert!(!t.set_hand(Some(hand.clone())), "the same hand moves nothing");
+        let hand =
+            PersonHand { id: "h1".into(), ms: 0, reason: "Auth0 or cookie?".into(), closed: None };
+        assert!(t.set_person_hands(vec![hand.clone()]));
+        assert!(!t.set_person_hands(vec![hand.clone()]), "the same hand moves nothing");
         assert_eq!((t.idx, t.messages().len(), t.unseen()), (1, 3, 1));
         t.step(1);
         let on = t.message().map(|m| (m.hand, t.text(m)));
         assert_eq!(on, Some((Some(Raise::Board), "Auth0 or cookie?")));
-        assert!(t.set_hand(None));
-        assert_eq!(texts(&t), ["pick one", "asking"]);
-        assert_eq!(t.idx, 1, "back on the message it followed");
+        let closed = PersonHand { closed: Some("lowered by you".into()), ..hand.clone() };
+        assert!(t.set_person_hands(vec![closed]));
+        assert_eq!(texts(&t), ["pick one", "asking", "Auth0 or cookie?"]);
+        assert_eq!(t.idx, 2, "still on the row it was");
+        let on = t.message().map(|m| (m.hand, t.person_hand(m).and_then(|h| h.closed.clone())));
+        assert_eq!(on, Some((Some(Raise::Down), Some("lowered by you".into()))));
         // Opened with the hand up, the dialog is on it.
-        let t = Transcript::open(&rec(&path), Some(hand)).expect("a conversation");
+        let t = Transcript::open_with(&rec(&path), None, vec![hand]).expect("a conversation");
         assert!(t.message().is_some_and(|m| m.hand.is_some()));
         let _ = std::fs::remove_dir_all(&dir);
     }

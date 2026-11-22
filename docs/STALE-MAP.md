@@ -50746,3 +50746,36 @@ hand earns its own notification even when the ticket is already lit. Replays,
 rewording and partial closure stay quiet. The person approved one phone action:
 the owner's paired device can lower a visible ticket's selected hand by id. The
 contract now pins its authorization, refusals, close attribution and touch control.
+
+### T-1468 · Phase 1 built: hands that stay (2026-11-23)
+
+A ticket keeps every hand raised for the person (`Ticket::open_hands`, raise order, nine at
+most across askers) until the person lowers one by id (`LowerHandById`, terminal `X` or the
+paired phone's Lower, `Action::LowerHand` × the ticket) or its asker withdraws it
+(`lower_hand`). Its latest sixteen closures stay as `closed_hands` with who and when. A
+ticket file holding either array is schema 8; any other stays 7, so a v7 build skips only a
+ticket with hands. A v7 `[raised]` becomes one `legacy` hand at load, except on a worker the
+crown claims at that moment (started, watched or held), whose `raised` stays main's single
+transient mark: woken, told, and lowered by main's erasers. Those erasers (`lower_hand_on`:
+prompts, turn starts, dialog leaves, focus, park, a shell line) now touch only that crown
+mark, and the idless `LowerHand` from an older client too. Archive closes the hands; the
+daemon mirrors the terminal's single undo slot (`archive_undo`, replaced by the next archive,
+taken by a delete), so undo restores them exactly and a later restore has none. A delete's
+grace entry keeps the ticket whole, so its undo returns the hands. The notifier keys hands by
+ticket and id: each new id is one banner in its own words, and the coalescer says at most one
+hand per ticket per line. The old `AgentRaiseHand` keeps its receipt for older readers; the
+shim's `raise_hand` sends `AgentHand` (receipt with id, status, age, own open count, `stays`).
+
+**Decided here, for the crown to rule on.** `MAX_TOOL_BYTES` went from 820 to 880: the
+contract's own `get_ticket` sentence put it at 871, and cutting words would narrow what agents
+read. `doctor --mcp` prints `’` as `'` (the page is ASCII; the wire keeps the contract's words).
+A phone lower skips the sessions save the other phone writes wait on: it touches the ticket
+file alone, written before the answer. The 80×24 page keeps `r rename ∙ d delete` in its
+footer where the expected frame drops them (main's footer rule fits both): `page_narrow` stays
+red on that line alone.
+
+**Refuted.** Treating an unclaimed in-memory `raised` as the crown's mark: main's `notified`
+tests set that field directly, so they passed for the wrong reason until the erasers were
+narrowed. Authorizing the local lower against `Resource::Board`: the chokepoint maps commands
+to resources, and `LowerHand` allows only a ticket. A phone answer waits on a sessions save,
+which a unit bed with no save worker never finishes.

@@ -230,6 +230,7 @@ function Face({ store, ticket, board, column, archived }) {
     <span class=${`ticket-title${ticket.crown ? " crowned" : ""}`} dir="auto"><${StateMark} ticket=${ticket} board=${board} /><${CrownMark} ticket=${ticket} size=${15} />${ticket.title}</span>
     <span class="card-corner">${!tagged && meta}<${WorktreeMark} ticket=${ticket} />${since && html`<span class="card-age">${since}</span>`}</span>
     ${tagged && html`<span class="card-line"><${Tags} ticket=${ticket} />${meta}</span>`}
+    ${ticket.hand?.reason && html`<span class="card-hand" dir="auto">${ticket.hand.reason}${ticket.hand.more > 0 ? ` +${ticket.hand.more}` : ""}</span>`}
     <${Headline} agent=${agent} />
   </span>`;
 }

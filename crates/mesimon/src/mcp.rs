@@ -253,7 +253,9 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         ToolCall::TagTicket { name, group, remove, key } => {
             Command::AgentTagTicket { name, group, remove, key }
         }
-        ToolCall::RaiseHand { reason } => Command::AgentRaiseHand { reason },
+        ToolCall::RaiseHand { reason } => Command::AgentHand { reason, id: None },
+        ToolCall::ReplaceHand { id, reason } => Command::AgentHand { reason, id: Some(id) },
+        ToolCall::LowerHand { id } => Command::AgentLowerHand { id },
     };
     let env = Envelope { principal: Principal::Agent { session }, command };
     match ask(sock, &env) {
@@ -334,6 +336,28 @@ fn render(resp: Response) -> Value {
         // that came back short says so where the model can see it.
         Response::AgentRaised { reason, board_version } => {
             text(&json!({ "reason": reason, "board_version": board_version }))
+        }
+        // A hand for the person (phase 1): its id, the words as kept, what
+        // happened, its age, this session's open count and how long it stays.
+        Response::AgentHandReceipt {
+            id,
+            reason,
+            status,
+            age_secs,
+            open_count,
+            stays,
+            board_version,
+        } => text(&json!({
+            "id": id,
+            "reason": reason,
+            "status": status,
+            "age_secs": age_secs,
+            "open_count": open_count,
+            "stays": stays,
+            "board_version": board_version,
+        })),
+        Response::AgentHandWithdrawn { id, status, open_count } => {
+            text(&json!({ "id": id, "status": status, "open_count": open_count }))
         }
         // The crown's start (T-412): which ticket, whether its pane runs now
         // or the start waits on the worktree cut, and the seats left. A word,

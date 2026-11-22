@@ -134,7 +134,9 @@ fn words(
 
     // Who, when, and the steps that followed, at the right: the ticket
     // page's head at the dialog's width.
-    let head = super::ticket::message_head(theme, t.kind, m, width, mesimon_core::clock::now_ms());
+    let closed = t.person_hand(m).and_then(|h| h.closed.as_deref());
+    let head =
+        super::ticket::message_head(theme, t.kind, m, width, mesimon_core::clock::now_ms(), closed);
 
     // The words: a person's read as they typed them, on the raised ground
     // behind the prompt mark (the ticket page's look, T-1152); the agent's

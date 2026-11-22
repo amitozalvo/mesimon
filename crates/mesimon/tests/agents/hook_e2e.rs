@@ -608,7 +608,8 @@ fn a_task_notification_leaves_a_raised_hand_up() {
     c.await_state(s, "woken by its own task", |st| *st == SessionState::Running);
     assert!(hand_up(&mut c), "a turn the agent's own work began answers no hand");
     h.end_turn(&mut c, s);
-    // A person's prompt does.
+    // A person's prompt keeps it too: only the person's explicit lower or
+    // its asker's withdrawal closes a hand (phase 1).
     h.prompt_turn(&mut c, s);
-    assert!(!hand_up(&mut c), "a person's prompt answers the hand");
+    assert!(hand_up(&mut c), "a person's prompt keeps the hand");
 }

@@ -23,6 +23,10 @@ pub enum Action {
         crown: bool,
     },
     Mutate,
+    /// Lower one open hand for the person by id (phase 1): the owner at the
+    /// keyboard or the owner's paired device, on one ticket. Raises, edits
+    /// and an asker's withdrawal are not this action.
+    LowerHand,
     /// Materialize external content as a fresh, inert local ticket. There is
     /// no wire command for this seam. Existing agents and daemon automation
     /// do not acquire import authority from ordinary content-write access.
@@ -196,6 +200,14 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
                 "a paired device edits one ticket: its column, its title, its tags, its \
                  workspace and whether it is archived",
             ),
+        };
+    }
+    if *action == Action::LowerHand {
+        return match (principal, resource) {
+            (Principal::Local | Principal::Paired { .. }, Resource::Ticket { .. }) => {
+                Decision::Allow
+            }
+            _ => deny("lowering a hand is the person's, on one ticket"),
         };
     }
     if *action == Action::ParkAgent {

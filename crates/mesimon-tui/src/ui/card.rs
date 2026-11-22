@@ -1259,11 +1259,17 @@ pub(super) fn render(
     // reply, which is the transcript's and waits; the PR marks keep their
     // place beside it. Not on a trail, the delete flash or the move ghost,
     // which say something else.
-    let raised = ticket.raised.as_ref().filter(|_| !(trail || doomed || held));
+    let raised = ticket.hand_reason().filter(|_| !(trail || doomed || held));
+    // The oldest open hand stays in view (phase 1); ` +N` counts the later
+    // ones, and the words give up the cells it needs.
+    let more = match ticket.hand_more() {
+        0 => String::new(),
+        n => format!(" +{n}"),
+    };
     let failure =
         sessions.iter().find_map(|s| s.resume_failure()).filter(|_| !(trail || doomed || held));
     let notice = raised
-        .map(|r| (r.reason.as_str(), theme.attn_text()))
+        .map(|r| (r, theme.attn_text()))
         .or_else(|| failure.map(|why| (why, register_style(theme, Register::Err))))
         .or_else(|| {
             (sessions.iter().any(|s| s.on_agy_sign_in()) && !(trail || doomed || held))
@@ -1271,10 +1277,11 @@ pub(super) fn render(
         });
     if let Some((message, style)) = notice {
         let room = if brief_last { 0 } else { brief_room };
-        let words = truncate(message, t_cells.saturating_sub(glyph_cells + room));
+        let suffix = if raised.is_some() { more.as_str() } else { "" };
+        let words = truncate(message, t_cells.saturating_sub(glyph_cells + room + suffix.width()));
         let mut row = bar_spans();
         row.push(Span::raw(" ".repeat(1 + glyph_cells)));
-        row.push(Span::styled(words, style));
+        row.push(Span::styled(format!("{words}{suffix}"), style));
         let shown = if brief_last { Vec::new() } else { brief.clone() };
         let used = super::spans_width(&row) + super::spans_width(&shown);
         row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used + 1))));

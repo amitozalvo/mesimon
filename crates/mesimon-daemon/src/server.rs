@@ -1259,6 +1259,12 @@ pub struct Daemon {
     /// board, and the crown, whose holds then stand as the person's. Kept in
     /// `crown.json`; the flag itself is on the ticket.
     crown_held: Tracked<std::collections::BTreeSet<ulid::Ulid>>,
+    /// The archive the terminal's undo still offers (phase 1, ruling A):
+    /// that ticket and its hands for the person as they stood. The latest
+    /// archive replaces it and a delete takes the offer, as the terminal's
+    /// one undo slot does; undoing restores the hands exactly, and a later
+    /// restore from the archive starts with none open. Memory only.
+    archive_undo: Option<(ulid::Ulid, mesimon_core::person_hand::PersonHands)>,
     /// The session whose dialog the `answer_agent` call in hand queued an
     /// answer for (T-569): the writer loop parks that call's reply with the
     /// delivery (`control_park_reply`), which answers it when it settles.
@@ -1805,6 +1811,8 @@ pub fn run(paths: Paths) -> Result<()> {
     d.seed_shell_env();
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);
+    // A v7 `[raised]` the crown does not claim is a hand for the person.
+    d.adopt_unclaimed_hands();
     d.resume_crown_entering();
     for (id, status) in found_dead {
         d.hear_found_dead(id, status);
@@ -2495,6 +2503,7 @@ impl Daemon {
             held: crate::movegate::HeldMoves::default(),
             crown_watched: Default::default(),
             crown_held: Default::default(),
+            archive_undo: None,
             answer_waits: None,
             column_reviews: Vec::new(),
             modroad,
@@ -3996,7 +4005,9 @@ impl Daemon {
             | Command::WriteNote { ticket, .. }
             | Command::NoteToAgent { ticket, .. }
             // Growing a ticket a shell is changing the ticket (T-366).
-            | Command::AdoptTerminal { ticket, .. } => Resource::Ticket { id: *ticket },
+            | Command::AdoptTerminal { ticket, .. }
+            // A hand lowered is one ticket's (phase 1).
+            | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
             _ => Resource::Board,
         };
         if let Decision::Deny { reason } = authorize(&env.principal, &meta.action, &resource) {
@@ -4186,6 +4197,11 @@ impl Daemon {
             }
             Command::SeenTicket { id } => self.seen_ticket(id),
             Command::LowerHand { id } => self.lower_hand(id),
+            Command::LowerHandById { ticket, hand } => self.edit_person_hand(
+                &env.principal,
+                ticket,
+                person_hands::Edit::Lower { id: &hand },
+            ),
             Command::OpenedTicket { id } => self.opened_ticket(id),
             Command::SetManualMerge { id, on } => self.set_manual_merge(id, on),
             Command::CrownTicket { id } => self.crown_ticket(id),
@@ -4461,6 +4477,8 @@ impl Daemon {
             | Command::AgentAcceptPlan { .. }
             | Command::AgentRevisePlan { .. }
             | Command::AgentRaiseHand { .. }
+            | Command::AgentHand { .. }
+            | Command::AgentLowerHand { .. }
             // The mod's bridge polls as its session, never as a person.
             | Command::ModNext { .. } => {
                 Response::Err { message: "agent commands require an agent principal".into() }
@@ -9401,6 +9419,15 @@ impl Daemon {
                         // Its own ticket: the person reads it beside the
                         // ticket, where the key is a lookup (T-715).
                         view.key_about = Some(mesimon_core::mcp::KEY_ABOUT.to_string());
+                        // This session's own open hands, oldest first, an
+                        // empty list when none (phase 1).
+                        view.open_hands = self.board.ticket(ticket).map(|t| {
+                            mesimon_core::person_hand::for_asker(
+                                &t.person_hands(),
+                                session,
+                                now_ms(),
+                            )
+                        });
                         view.crowned = Some(self.board.is_crowned(ticket));
                         if full && self.board.is_crowned(ticket) {
                             view.crown = Some(mesimon_core::mcp::crown_view());
@@ -10616,6 +10643,15 @@ impl Daemon {
                 let by = Principal::Agent { session };
                 self.agent_raise_hand(&by, ticket, &reason)
             }
+            Command::AgentHand { reason, id } => {
+                let by = Principal::Agent { session };
+                let edit = person_hands::Edit::Raise { reason: &reason, id: id.as_deref() };
+                self.edit_person_hand(&by, ticket, edit)
+            }
+            Command::AgentLowerHand { id } => {
+                let by = Principal::Agent { session };
+                self.edit_person_hand(&by, ticket, person_hands::Edit::Withdraw { id: &id })
+            }
             // Unreachable: `agent_allows` above admits exactly seventeen commands.
             _ => Response::Err { message: "not available to an agent session".into() },
         }
@@ -11018,7 +11054,14 @@ impl Daemon {
             ),
             ("its workspace", one(&|h| t.workspace_strategy().word().hash(h))),
             ("its archive", one(&|h| t.is_archived().hash(h))),
-            ("its raised hand", one(&|h| t.raised.as_ref().map(|r| r.reason.as_str()).hash(h))),
+            ("its raised hand", {
+                one(&|h| {
+                    t.raised.as_ref().map(|r| r.reason.as_str()).hash(h);
+                    for hand in &t.open_hands {
+                        (hand.id.as_str(), hand.reason.as_str()).hash(h);
+                    }
+                })
+            }),
             // The train hold and whose it is (T-919): a person's `t` after
             // the crown's read makes the crown's next edit stale.
             ("its train hold", one(&|h| self.train_hold_word(id).hash(h))),
@@ -11077,7 +11120,7 @@ impl Daemon {
                 since_secs: s
                     .state_changed_at
                     .map(|at| mesimon_core::clock::now_ms().saturating_sub(at) / 1000),
-                raised: t.raised.as_ref().map(|r| r.reason.clone()),
+                raised: t.hand_reason().map(str::to_string),
                 failed: None,
                 exited: Some(
                     s.resume_failure()
@@ -11100,7 +11143,7 @@ impl Daemon {
                 .map(|h| h.since_ms)
                 .or(s.state_changed_at)
                 .map(|at| now.saturating_sub(at) / 1000),
-            raised: t.raised.as_ref().map(|r| r.reason.clone()),
+            raised: t.hand_reason().map(str::to_string),
             failed: match s.state {
                 SessionState::Failed { reason } => Some(agent_fail_word(reason).to_string()),
                 _ => None,
@@ -12440,6 +12483,20 @@ impl Daemon {
         let Some(reason) = mesimon_core::board::sanitize_reason(reason) else {
             return Response::Err { message: "reason is empty once sanitized".into() };
         };
+        // A hand for the person (phase 1) unless the crown claims this
+        // worker: then main's single, transient mark and its wake. The older
+        // receipt shape, for a reader that sends this command.
+        if !self.hand_is_the_crowns(ticket) {
+            let Principal::Agent { session } = by else {
+                return Response::Err { message: "a hand is an agent's".into() };
+            };
+            return match self.raise_person_hand(by, *session, ticket, &reason, now_ms()) {
+                Response::AgentHandReceipt { reason, board_version, .. } => {
+                    Response::AgentRaised { reason, board_version }
+                }
+                other => other,
+            };
+        }
         if t.raised.as_ref().is_some_and(|r| r.reason == reason) {
             return Response::AgentRaised { reason, board_version: self.board_version };
         }
@@ -13226,6 +13283,7 @@ impl Daemon {
             under_crown: None,
             background: self.agent_background(id),
             state: self.agent_state_view(id),
+            open_hands: None,
             context: None,
             context_about: None,
             cost: None,
@@ -15240,6 +15298,8 @@ impl Daemon {
             import_origin: source.import_origin,
             envelope: None,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace: source.workspace,
             tags: source.tags,
             notes: source.notes,
@@ -15387,6 +15447,8 @@ impl Daemon {
             import_origin: None,
             envelope,
             raised: None,
+            open_hands: Vec::new(),
+            closed_hands: Vec::new(),
             workspace,
             tags: Vec::new(),
             notes: Vec::new(),
@@ -15450,6 +15512,9 @@ impl Daemon {
                 }
             }
         }
+        // The undo keeps the ticket whole, its hands for the person with it
+        // (ruling A); the delete takes the terminal's one undo slot.
+        self.archive_undo = None;
         let ticket = self.board.tickets.remove(pos);
         self.moves.forget(id);
         self.train.forget(id);
@@ -19399,6 +19464,12 @@ impl Daemon {
     /// that keeps it, and does not come here), the reclaim. False when the
     /// ticket is not on the board.
     fn archive_one(&mut self, id: ulid::Ulid, at: String, by: String) -> bool {
+        // An archive closes the person's open hands (ruling 3), and the
+        // undo offered for it brings them back exactly (ruling A).
+        if let Some(t) = self.board.ticket(id) {
+            self.archive_undo = Some((id, t.person_hands()));
+        }
+        self.close_person_hands(id, &by);
         let Some(t) = self.board.ticket_mut(id) else { return false };
         t.archived = Some(Archived { at, by, until: None, needs_you: false });
         let t = t.clone();
@@ -19581,8 +19652,10 @@ impl Daemon {
     /// A no-op — no write, no broadcast — on a ticket holding none, so the
     /// TUI can send it on every departure from a ticket page.
     fn lower_hand(&mut self, id: ulid::Ulid) -> Response {
+        // Phase 1: an older client's idless departure lowers no hand for
+        // the person; only the crown's transient worker mark comes off.
         match self.board.ticket(id) {
-            Some(t) if !t.hand_raised() => Response::Ok,
+            Some(t) if t.raised.is_none() || !self.hand_is_the_crowns(id) => Response::Ok,
             _ => self.with_ticket(id, |t| t.raised = None),
         }
     }
@@ -19615,6 +19688,12 @@ impl Daemon {
     /// A board-authored prompt acknowledges delivery and advances the session;
     /// its sender never answered the hand.
     fn lower_hand_on(&mut self, ticket: ulid::Ulid) -> bool {
+        // Phase 1: these roads take down only the crown's transient worker
+        // mark. A hand for the person, a legacy one held in memory before its
+        // first save included, stays until the person or its asker closes it.
+        if !self.hand_is_the_crowns(ticket) {
+            return false;
+        }
         let Some(t) = self.board.ticket_mut(ticket) else { return false };
         if t.raised.take().is_none() {
             return false;
@@ -20283,8 +20362,18 @@ impl Daemon {
             Some(t) if !t.is_archived() => return Response::Err { message: "not archived".into() },
             Some(_) => {}
         }
+        let undone = match self.archive_undo.take() {
+            Some((offered, hands)) if offered == id => Some(hands),
+            other => {
+                self.archive_undo = other;
+                None
+            }
+        };
         match self.unarchive(id, None, false) {
             Some(()) => {
+                if let Some(hands) = undone {
+                    self.save_person_hands(id, hands);
+                }
                 self.broadcast();
                 Response::Ok
             }

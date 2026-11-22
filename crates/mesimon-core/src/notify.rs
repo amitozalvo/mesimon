@@ -387,7 +387,13 @@ impl Coalescer {
     /// event: a session that flickers back into the attention set must not
     /// buy a second line in the aggregate.
     pub fn offer(&mut self, e: Event, _now: u64) {
-        if self.held.iter().any(|h| h.kind == e.kind && h.ticket == e.ticket) {
+        // A hand's own words are their own news (phase 1): two hands on one
+        // ticket are two lines, the same words twice are one.
+        if self
+            .held
+            .iter()
+            .any(|h| h.kind == e.kind && h.ticket == e.ticket && (!e.quoted || h.why == e.why))
+        {
             return;
         }
         self.held.push(e);
@@ -426,7 +432,16 @@ impl Coalescer {
             return None;
         }
         self.said_at = Some(now);
-        let held = std::mem::take(&mut self.held);
+        // One hand per ticket per line (phase 1): a second hand opened on
+        // the same ticket is its own line, in its own words, next window.
+        let mut held = Vec::new();
+        for e in std::mem::take(&mut self.held) {
+            if e.quoted && held.iter().any(|h: &Event| h.quoted && h.ticket == e.ticket) {
+                self.held.push(e);
+            } else {
+                held.push(e);
+            }
+        }
         let loudest = held.iter().map(|e| e.kind).min().unwrap_or(Kind::TurnDone);
         let sound = match loudest {
             Kind::NeedsYou => v.needs_you,
@@ -584,7 +599,9 @@ pub struct Differ {
     /// one, because a ticket can be lit by both and a hand going up on an
     /// already-woken ticket is news — it arrives with words.
     woke: std::collections::HashSet<Ulid>,
-    raised: std::collections::HashSet<Ulid>,
+    /// Every open hand by ticket and id (phase 1: each newly opened id is
+    /// news, in its own words); the crown's single worker mark is id "".
+    raised: std::collections::HashSet<(Ulid, String)>,
     /// Tickets whose agent never got its first prompt (T-570).
     unsent: std::collections::HashSet<Ulid>,
     primed: bool,
@@ -675,12 +692,18 @@ impl Differ {
         // sentence is the reason to interrupt somebody: "I finished the
         // refactor" and "I cannot proceed until somebody picks an auth
         // provider" are exactly what a banner exists to tell apart.
-        let mut raised: std::collections::HashSet<Ulid> = Default::default();
+        // Phase 1: every newly opened hand for the person is its own news;
+        // a replay, a reworded hand and a partial close are not.
+        let mut raised: std::collections::HashSet<(Ulid, String)> = Default::default();
         for t in next.raised_tickets() {
-            raised.insert(t.id);
-            if !self.raised.contains(&t.id) && !crowns(t.id) {
-                let why = t.raised.as_ref().map(|r| r.reason.clone()).unwrap_or_default();
-                events.push(Event::raised(t.id, t.short_key.clone(), why));
+            let mark = t.raised.as_ref().map(|r| (String::new(), r.reason.as_str()));
+            let hands = t.open_hands.iter().map(|h| (h.id.clone(), h.reason.as_str()));
+            for (id, why) in mark.into_iter().chain(hands) {
+                let key = (t.id, id);
+                if !self.raised.contains(&key) && !crowns(t.id) {
+                    events.push(Event::raised(t.id, t.short_key.clone(), why));
+                }
+                raised.insert(key);
             }
         }
         // A launch whose words never reached the agent (T-570): mesimon's
