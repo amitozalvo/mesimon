@@ -50417,3 +50417,37 @@ not change.
 with the order unchanged, `before` itself from three slots, `before` a neighbour above and
 below, `before` outside the column refused, a cross-column top, and the other movers unchanged.
 On the old mapping, 4 are red: middle, last, itself, outside.
+
+## A wake's ownership guard reads its own pane's pid off the sampler (T-1436, 2026-11-22; found by T-1434's cold read, confirmed by T-1431)
+
+**What happened.** `resume_guard` (confirm off) asks the provider for another owner of the
+conversation, excluding the record's own pane (T-381, T-1055). `own_pane_pid` found that pane
+with `backend.snapshot()`: `list-sessions` and `list-panes` on the writer thread, on every wake
+of a parked seat (a crown's included: `deliver` → `resume_session` → `resume_guard`), on a
+person's resume, and on the tick's tier switch (`tiers.rs`), the shape T-857 removed.
+
+**Changed.** `Daemon::pane_pids` (session name → pid of a live, not-dead pane) is rebuilt from
+every sample's `pane_facts` in `on_pane_sampled` (`absorb_pane_pids`), seeded at startup from
+the reconcile's `panes()` read, and `own_pane_pid` reads it. A sample whose `pane_facts` failed
+keeps the last map; a server that is gone gives an empty one, as `snapshot()` did.
+- **The answer is a sample old.** T-381's case is covered by it: a sleep leaves the pane listed
+  while Claude's exit hooks run, and the pane was sampled for at least the minute
+  `sleep_min_age_ms` asks before a sleep. With no paned record the sampler stops, and the map
+  keeps the last panes it saw; a dead pid excluded from the check is no owner anyway
+  (`kill(pid, 0)`, Codex's ancestry walk).
+- **A pane younger than the last sample** is not in the map. The guard then reads its own
+  process as elsewhere: a person's resume asks the confirm, the tier switch waits a tick. Neither
+  road meets a pane that new in practice (`session is live` refuses first; the switch waits for
+  rest).
+- **Refuted:** waiting for a fresh sample before the resume. It would put a sampler round-trip
+  in every wake for a fact the last sample already holds.
+
+**Left open.** Codex's `external_owner` still forks `ps` (and its per-process reads) through
+`ProcessInventory::read` on the writer during the same guard: a parked Codex crown's wake forks
+no tmux now, but still that. Not this ticket's (tmux); it wants its own.
+
+**Tests.** `server::own_pane_tests::a_parked_crowns_wake_lists_no_pane_on_the_writer`: a child
+process with a fake tmux that logs every call and a Claude pid file naming a live process. A
+parked crown's `resume_session` with that process sampled as its pane reaches `new-session`
+with no `list-panes`; unsampled, it is refused as elsewhere with no tmux call at all. Red on the
+old `own_pane_pid` (the crown's own pane read as elsewhere: the fake lists no pane).
