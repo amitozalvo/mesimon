@@ -50307,3 +50307,87 @@ so no rig run was owed. Checks at delivery: `production` 4 passed (153 of 153 sc
   frame by frame before it is built.
 
 Nothing merges to a person's view before they have used it.
+
+## A plan sent back in an unattached pane read `field_touched` with nothing typed (T-1432, 2026-11-22; another board's crown, on 0.1.0-beta.23)
+
+**What happened.** Another board's crown sent a worker's plan back with `accept_plan` and a
+one-line `change` of 360 bytes. The receipt was `unknown { field_touched }`, the plan stayed up, and the
+crown had nothing it could do next. The person typed the line by hand two hours later. Seconds
+earlier the same call with a multi-line `change` had been refused.
+
+**Measured first** (Claude Code 2.1.330, Haiku, a private tmux; the walk's own capture is
+`capture-pane -p -J` with blank lines dropped):
+- **The refused call typed nothing.** `crown_plan_revise` returns the newline refusal
+  (`dialog_text_refusal`) before the delivery is queued, so no walk ever starts.
+- **The second call stopped on its first read.** That board's feed has the receipt 50 ms after
+  the call, its reason bare `field_touched` with no `; cursor moved`. So no key had gone (`steps` 0)
+  and no word was typed.
+- **The worker's pane was 80×24 and unattached.** That was read off that board's tmux, and
+  nothing there was changed. The board spawns with `new-session -d` and no `-x`, so a pane nobody
+  attached is tmux's default size.
+- **2.1.330 names a plan file after the prompt and the session id**
+  (`<three words>-of-<session uuid>.md`, 64 bytes for that worker); earlier builds wrote
+  `peaceful-brooks.md`. The editor line under the field (`ctrl+g to edit in Nvim ·
+  ~/.claude/plans/<file>`) is about 108 columns long, and **Claude Code wraps it itself**: the second piece is indented, and `-J`
+  does not join it. At 80 columns a blank line also sits between the approve hint and the editor
+  line, and the capture drops it.
+- **The change wraps whole.** Pastes of 100, 200, 300 and 360 bytes were tried at 80, 100 and
+  200 columns, the field emptied and checked between each. Each paste was drawn at once, wrapped
+  at spaces, never collapsed, and it squeezed equal to the words.
+- **The cause.** `plan_menu` takes the editor line off the field only when it is the screen's
+  last line. The wrapped piece is the last line instead, so the empty field read
+  `Tell Claude what to change` plus both hint lines plus the path. No row read empty, and the
+  first read stopped the walk. The 360 bytes had nothing to do with it: any change sent to an
+  unattached 2.1.330 worker stops there.
+
+**What changed.**
+- **The footer.** `plan_menu` finds the editor line as the last line that opens `ctrl+g to edit
+  in `, and takes it off together with every line under it (`plan_dialog::editor_lines`). Each of
+  those lines must be a piece of the path, with no space in it, and the pieces rejoined (across a
+  cut inside the path, or at the space after `·`) must read as the one line `editor_line` takes.
+  So nothing comes off that the line would not take off unwrapped. The approve hint still comes
+  off only directly above it.
+- **A retry that works.** Before any paste, a feedback field that already reads this call's
+  change whole (squeezed) takes the Enter instead of `field_touched`. That is an earlier call's
+  paste its walk could not confirm. The words are never pasted a second time, and a field holding
+  any other words still sends nothing.
+- **The receipt says when words were left.** A plan change that stops after its paste reads
+  `<word>; change typed, not sent: the same change sends it` (`walk_reason`,
+  `CHANGE_LEFT_TYPED`). It used to read `; cursor moved`. A stop before the paste is unchanged.
+- **The stand-in.** `fake_claude_dialog.py` draws 2.1.330's plan-file name and wraps the editor
+  line at the pane's width as Claude Code does.
+- **The tool text is unchanged.** The words were drafted for `accept_plan`'s description and
+  came to 967 bytes against the 820 cap, so they live in the receipt, where the crown reads them
+  when they matter.
+
+**Refuted.**
+- The refused multi-line call leaving text in the field: it returns before anything is queued.
+- A long paste collapsed by Claude Code: none was, up to 360 bytes at any width.
+- The field's read-back wrapping the words wrong: `squeeze` drops all whitespace and the
+  wrapped words read equal.
+- Leftover text from an earlier attempt: the first read was the only read, before any key.
+- The blank line between the hint and the editor line: the walk's capture drops blank lines.
+
+**Changed by this decision.** `a_plan_sent_back_stops_at_any_hand_but_the_crown_s` asserted that
+a second call on a field already holding the crown's own words reads `field_touched`. It now
+reads `input_sent` on one more Enter and no second paste.
+
+**Tests.**
+- Daemon unit tests, on real 2.1.330 captures (`src/fixtures/plan-dialog-2.1.330/`), the
+  pasted ones holding a neutral one-line change of the same 360 bytes (six lines at 80 columns,
+  where the field holds 70 characters a line):
+  - `a_wrapped_editor_line_is_the_footer_at_every_width` (red on the old parser:
+    `Err(FieldTouched)` at 80 columns);
+  - `only_the_last_editor_line_and_its_path_pieces_come_off` (a piece with a space, and a
+    wrapped footer a draft spells, both `field_touched`);
+  - `a_change_left_typed_is_sent_by_the_same_change_never_typed_twice`;
+  - `a_stopped_plan_change_says_whether_its_words_were_typed`.
+- E2e: the crown binary's `crown_e2e` and `crown_rules_e2e`, on the stand-in's wrapped footer.
+- Rig: D8 sends a 407-byte change through an unattached pane.
+
+**Checks at delivery** (none was rerun):
+- `cargo ut --no-fail-fast`: green.
+- The crown binary's `crown_e2e::` and `crown_rules_e2e::`: 130 passed in 6 min.
+  `the_crown_sends_a_plan_back_with_words` alone on the old parser: red.
+- Rig D8, live, on a `claude-opus-5-5` crown with Claude Code 2.1.330 on the mod road: PASS in
+  2.6 min. The verdict read `input_sent` and then `accepted: new`.
