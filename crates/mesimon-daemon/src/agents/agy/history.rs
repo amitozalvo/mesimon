@@ -166,8 +166,8 @@ pub(super) fn preview(path: &Path) -> Option<AgentPreview> {
 /// Chat folds a "Write <file>" label into its count of written files. A
 /// model can give that summary to a command as well as a file tool.
 fn write_label(call: &Value, label: &str) -> bool {
-    let name = label.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
-        .next();
+    let name =
+        label.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))).next();
     matches!(call["name"].as_str(), Some("write_to_file" | "write_file")) || name == Some("Write")
 }
 
@@ -310,10 +310,8 @@ mod tests {
 
     #[test]
     fn the_phone_reads_prompts_replies_and_one_line_per_tool_call() {
-        let got: Vec<(RowKind, String)> = phone_rows(TOOLS)
-            .into_iter()
-            .map(|r| (r.kind, r.text))
-            .collect();
+        let got: Vec<(RowKind, String)> =
+            phone_rows(TOOLS).into_iter().map(|r| (r.kind, r.text)).collect();
         assert_eq!(
             got,
             vec![
@@ -324,8 +322,7 @@ mod tests {
             ],
             "no brief, no tool output, no reasoning"
         );
-        let shell: Vec<RowKind> =
-            phone_rows(SHELL).into_iter().map(|r| r.kind).collect();
+        let shell: Vec<RowKind> = phone_rows(SHELL).into_iter().map(|r| r.kind).collect();
         assert_eq!(shell, vec![RowKind::Prompt, RowKind::Tool, RowKind::Reply]);
         for r in phone_rows(TURNS) {
             assert!(!r.text.contains("ADDITIONAL_METADATA"), "{}", r.text);
@@ -345,11 +342,14 @@ mod tests {
                 {"name": "run_command", "args": {"toolSummary": "Write denied.txt"}}
             ]
         });
-        let result = |index, status: &str| serde_json::json!({
-            "step_index": index, "source": "MODEL", "type": "GENERIC", "status": status
-        });
+        let result = |index, status: &str| {
+            serde_json::json!({
+                "step_index": index, "source": "MODEL", "type": "GENERIC", "status": status
+            })
+        };
         let p = file(dir.path(), &format!("{calls}\n"));
-        let page = |after| read_transcript(SessionKind::Agy, &p, Ask { after, ..Ask::default() }).unwrap();
+        let page =
+            |after| read_transcript(SessionKind::Agy, &p, Ask { after, ..Ask::default() }).unwrap();
         let pending = page(None);
         assert!(pending.rows.is_empty());
         file(dir.path(), &format!("{calls}\n{}\n{}\n", result(2, "DONE"), result(3, "ERROR")));

@@ -553,7 +553,8 @@ pub fn peer_said(text: &str, name: Option<&str>) -> Option<String> {
         .filter(|n| !n.is_empty())
         .map_or_else(|| "a subagent".to_string(), |n| format!("subagent {n}"));
     let body = framed.split_once('\n').map_or("", |(_, rest)| rest).trim_start();
-    let did = if body.starts_with("[Subagent hand-back]") { "reported back" } else { "sent a message" };
+    let did =
+        if body.starts_with("[Subagent hand-back]") { "reported back" } else { "sent a message" };
     Some(format!("{who} {did}"))
 }
 
@@ -570,9 +571,9 @@ fn teammates_said(text: &str) -> String {
         let body = &open[head_end + 1..];
         let body = body.split("</teammate-message>").next().unwrap_or(body);
         blocks += 1;
-        let is_idle = serde_json::from_str::<Value>(body.trim()).ok().is_some_and(|v| {
-            v.get("type").and_then(Value::as_str) == Some("idle_notification")
-        });
+        let is_idle = serde_json::from_str::<Value>(body.trim())
+            .ok()
+            .is_some_and(|v| v.get("type").and_then(Value::as_str) == Some("idle_notification"));
         idle += usize::from(is_idle);
         let id = head
             .split_once("teammate_id=\"")
@@ -1100,7 +1101,10 @@ mod tests {
         assert_eq!(user_prompt(&v), None);
         // A subagent's frame alone, with and without the queued command's name.
         let hand_back = "<agent-message from=\"aba04ec1a5572a690\">\n[Subagent hand-back] The report follows:\n  done\n</agent-message>";
-        assert_eq!(peer_said(hand_back, Some("web-fetch")).as_deref(), Some("subagent web-fetch reported back"));
+        assert_eq!(
+            peer_said(hand_back, Some("web-fetch")).as_deref(),
+            Some("subagent web-fetch reported back")
+        );
         assert_eq!(peer_said(hand_back, None).as_deref(), Some("a subagent reported back"));
         // The person quoting a tag mid-prompt is still the person.
         let quoted = "why does <teammate-message> show on the page?";

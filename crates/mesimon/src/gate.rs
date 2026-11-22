@@ -177,10 +177,8 @@ fn agy_structured_paths(payload: &serde_json::Value) -> Vec<&str> {
     if payload["toolCall"]["name"].as_str().is_some_and(|name| IGNORED_TOOLS.contains(&name)) {
         return Vec::new();
     }
-    let Some(args) = payload
-        .get("toolCall")
-        .and_then(|call| call.get("args"))
-        .or_else(|| payload.get("args"))
+    let Some(args) =
+        payload.get("toolCall").and_then(|call| call.get("args")).or_else(|| payload.get("args"))
     else {
         return Vec::new();
     };
@@ -500,7 +498,10 @@ mod tests {
             // exempts `state/worktrees` alone: structured edits to the session's
             // own hooks or settings file hit `StateDir`.
             let own_hooks = d.join("state/agy/s1/.agents/hooks.json").display().to_string();
-            assert_eq!(judge(tool, serde_json::json!({ key: own_hooks })).unwrap().0, RuleId::StateDir);
+            assert_eq!(
+                judge(tool, serde_json::json!({ key: own_hooks })).unwrap().0,
+                RuleId::StateDir
+            );
             let own_settings = d.join("state/agy/s1.json").display().to_string();
             assert_eq!(
                 judge(tool, serde_json::json!({ key: own_settings })).unwrap().0,
@@ -522,8 +523,11 @@ mod tests {
 
         // Shell and read tools are never parsed as writes, and agy payloads stay
         // inert unless `--provider agy` is selected.
-        assert!(judge("run_command", serde_json::json!({"CommandLine": "rm -rf .mesimon"})).is_none());
-        assert!(judge("read_file", serde_json::json!({"Path": ".mesimon/board/columns.toml"})).is_none());
+        assert!(
+            judge("run_command", serde_json::json!({"CommandLine": "rm -rf .mesimon"})).is_none()
+        );
+        assert!(judge("read_file", serde_json::json!({"Path": ".mesimon/board/columns.toml"}))
+            .is_none());
         let agy_payload = serde_json::json!({
             "toolCall": { "name": "write_file", "args": { "Path": ".mesimon/board/columns.toml" } }
         });

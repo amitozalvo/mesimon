@@ -114,12 +114,8 @@ fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything(
     assert!(failed.contains("agy uses its native AGENTS.md and GEMINI.md loading"), "{failed}");
 
     // With a working MESIMON_AGY_BIN on an agy-selected board, `doctor agents` exits 0!
-    let (code, green) = run_mesimon(
-        &repo,
-        &home,
-        &[("MESIMON_AGY_BIN", &fake_agy)],
-        &["doctor", "agents"],
-    );
+    let (code, green) =
+        run_mesimon(&repo, &home, &[("MESIMON_AGY_BIN", &fake_agy)], &["doctor", "agents"]);
     assert_eq!(code, 0, "{green}");
     assert!(green.contains("ok    agy"), "{green}");
     assert!(green.contains("ok    agy version      1.5.13"), "{green}");

@@ -4468,9 +4468,8 @@ impl App {
         self.notices = notices;
         self.shell_env = shell_env;
         let was_agy_reading = self.agy_models.reading;
-        let settled_agy = self
-            .agy_models_asked
-            .is_some_and(|need| self.landing >= need && !agy_models.reading);
+        let settled_agy =
+            self.agy_models_asked.is_some_and(|need| self.landing >= need && !agy_models.reading);
         let waiting_agy = self.agy_models_asked.is_some() && !settled_agy;
         self.agy_models = agy_models;
         if waiting_agy {

@@ -741,11 +741,18 @@ mod tests {
         assert_eq!(got[0].text, "subagent web-fetch reported back");
         assert_eq!(got[0].ms, Some(1_794_666_752_834), "the row keeps its time");
         // A named agent's message mid-run is not a hand-back.
-        let mid = "<agent-message from=\"rev-tests\">\ntests-ci report, findings 1-8\n</agent-message>";
-        assert_eq!(rows(7, &queued(peer("rev-tests"), mid))[0].text, "subagent rev-tests sent a message");
+        let mid =
+            "<agent-message from=\"rev-tests\">\ntests-ci report, findings 1-8\n</agent-message>";
+        assert_eq!(
+            rows(7, &queued(peer("rev-tests"), mid))[0].text,
+            "subagent rev-tests sent a message"
+        );
         // With no origin, the frame alone says whose it is.
         let bare = rows(7, &queued(serde_json::Value::Null, hand_back));
-        assert_eq!((bare[0].kind, bare[0].text.as_str()), (RowKind::Notice, "a subagent reported back"));
+        assert_eq!(
+            (bare[0].kind, bare[0].text.as_str()),
+            (RowKind::Notice, "a subagent reported back")
+        );
         // A teammate's message is a plain `user` record (screenshot on the
         // ticket, 2026-11-21): a quiet line too.
         let teammate = serde_json::json!({
@@ -755,7 +762,10 @@ mod tests {
         });
         let got = rows(9, &teammate);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!((got[0].kind, got[0].text.as_str()), (RowKind::Notice, "teammate verify-ops finished"));
+        assert_eq!(
+            (got[0].kind, got[0].text.as_str()),
+            (RowKind::Notice, "teammate verify-ops finished")
+        );
         // The person's queued words are still theirs.
         let human = rows(7, &queued(serde_json::json!({"kind": "human"}), "and the tests?"));
         assert_eq!((human[0].kind, human[0].text.as_str()), (RowKind::Prompt, "and the tests?"));

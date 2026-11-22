@@ -425,10 +425,7 @@ fn an_agy_seat_takes_words_by_its_box_and_wakes_into_its_conversation() {
     // `MODELS_TTL_MS`, is refused to an agent, and keeps the last good file if
     // a read lists no model.
     assert!(
-        !mesimon_daemon::agents::agy::models_due(
-            &models,
-            mesimon_core::clock::now_ms(),
-        ),
+        !mesimon_daemon::agents::agy::models_due(&models, mesimon_core::clock::now_ms(),),
         "the file is well inside its 6 h TTL"
     );
     let denied = c.send(mesimon_core::Principal::Agent { session: id }, Command::RefreshAgyModels);
@@ -508,8 +505,8 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
         bed.printed()
     );
     wait_until(Duration::from_secs(5), "GateDenied in activity feed", || {
-        let feed =
-            std::fs::read_to_string(bed.h.paths.state_dir.join("activity.jsonl")).unwrap_or_default();
+        let feed = std::fs::read_to_string(bed.h.paths.state_dir.join("activity.jsonl"))
+            .unwrap_or_default();
         feed.contains("board_dir") && feed.contains("state_dir")
     });
 }
@@ -623,11 +620,16 @@ fn agy_sign_in_waits_for_the_person_then_delivers_the_launch() {
         assert!(stop.request.is_none());
         let agent = phone.agent(t);
         assert_eq!(agent.state, "needs attention");
-        assert_eq!(agent.startup_notice.as_deref(), Some("agy asks you to sign in ∙ open its pane"));
+        assert_eq!(
+            agent.startup_notice.as_deref(),
+            Some("agy asks you to sign in ∙ open its pane")
+        );
         assert!(agent.dialog.is_none() && agent.trust.is_none() && agent.permission.is_none());
         assert!(!matches!(c.request(Command::AcceptTrust { ticket: t }), Response::Ok));
         err_containing(c.prompt(t, "words from the board"), "sign in");
-        let doctor = bed.h.command(&["doctor", "agents"])
+        let doctor = bed
+            .h
+            .command(&["doctor", "agents"])
             .env("MESIMON_CLAUDE_BIN", "/bin/echo")
             .env("MESIMON_CODEX_BIN", "/bin/echo")
             .output()
@@ -810,7 +812,8 @@ impl TestPhone {
             proof: mesimon_team::hex::encode(&invite.proof(&keys.public())),
         };
         Self::ws_write(&mut sock, &serde_json::to_string(&pair_frame).unwrap());
-        let Wire::Welcome { welcome, .. } = serde_json::from_str(&Self::ws_read(&mut sock)).unwrap()
+        let Wire::Welcome { welcome, .. } =
+            serde_json::from_str(&Self::ws_read(&mut sock)).unwrap()
         else {
             panic!("expected welcome")
         };
@@ -1573,7 +1576,10 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
     }));
     let p = phone.await_permission(t, "write_to_file card");
     assert_eq!((p.request.as_str(), p.tool.as_str()), ("call-create-1", "write_to_file"));
-    assert_eq!(decide(&mut phone, &p.request, PermissionDecision::Allow), ("answered".into(), None));
+    assert_eq!(
+        decide(&mut phone, &p.request, PermissionDecision::Allow),
+        ("answered".into(), None)
+    );
     c.await_state(id, "running after create", |s| *s == SessionState::Running);
 
     // 2. File edits (`replace_file_content`, `multi_replace_file_content`, `sed_file`),
@@ -1585,7 +1591,10 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
         "args": { "TargetFile": "/tmp/work/lib.rs" },
     }));
     let p = phone.await_permission(t, "replace_file_content card");
-    assert_eq!(decide(&mut phone, &p.request, PermissionDecision::Allow), ("answered".into(), None));
+    assert_eq!(
+        decide(&mut phone, &p.request, PermissionDecision::Allow),
+        ("answered".into(), None)
+    );
 
     // Fire the next confirmation immediately inside the 1500 ms settle window:
     // `tool_confirmation_pending` cancels the settle and offers the new card.
@@ -1607,7 +1616,10 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
         "args": { "File": "/tmp/work/sed.txt" },
     }));
     let p = phone.await_permission(t, "sed_file card");
-    assert_eq!(decide(&mut phone, &p.request, PermissionDecision::Allow), ("answered".into(), None));
+    assert_eq!(
+        decide(&mut phone, &p.request, PermissionDecision::Allow),
+        ("answered".into(), None)
+    );
     c.await_state(id, "running after sed", |s| *s == SessionState::Running);
 
     // 3. Command (`run_command`, `args.CommandLine`): Allow on row 1, and Deny
@@ -1620,7 +1632,10 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
     let p = phone.await_permission(t, "run_command allow card");
     assert_eq!(p.tool, "run_command");
     assert_eq!(p.input["CommandLine"], "cargo test -p mesimon-core");
-    assert_eq!(decide(&mut phone, &p.request, PermissionDecision::Allow), ("answered".into(), None));
+    assert_eq!(
+        decide(&mut phone, &p.request, PermissionDecision::Allow),
+        ("answered".into(), None)
+    );
     c.await_state(id, "running after cmd allow", |s| *s == SessionState::Running);
 
     bed.cue_dialog(serde_json::json!({
@@ -1641,7 +1656,10 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
         "args": { "AbsolutePath": "/tmp/outside/notes.md" },
     }));
     let p = phone.await_permission(t, "view_file card");
-    assert_eq!(decide(&mut phone, &p.request, PermissionDecision::Allow), ("answered".into(), None));
+    assert_eq!(
+        decide(&mut phone, &p.request, PermissionDecision::Allow),
+        ("answered".into(), None)
+    );
     c.await_state(id, "running after view_file", |s| *s == SessionState::Running);
 
     // 5. MCP tool (`call_mcp_tool`, cursor starting on `Persist to settings.json`).
@@ -1652,7 +1670,10 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
         "args": { "ServerName": "vercel", "ToolName": "deploy_preview", "Arguments": {} },
     }));
     let p = phone.await_permission(t, "call_mcp_tool card");
-    assert_eq!(decide(&mut phone, &p.request, PermissionDecision::Allow), ("answered".into(), None));
+    assert_eq!(
+        decide(&mut phone, &p.request, PermissionDecision::Allow),
+        ("answered".into(), None)
+    );
     c.await_state(id, "running after call_mcp_tool", |s| *s == SessionState::Running);
 
     // 6. Questions (`ask_question`): single choice, write-in, multi-select batch, and decline.
@@ -1740,7 +1761,8 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
         .into_iter()
         .map(|v| {
             let key = v["id"].as_str().unwrap().to_string();
-            let val = if v.get("choice").is_some() { v["choice"].clone() } else { v["answers"].clone() };
+            let val =
+                if v.get("choice").is_some() { v["choice"].clone() } else { v["answers"].clone() };
             (key, val)
         })
         .collect();
@@ -1761,8 +1783,7 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
             ("call-q-skip".into(), serde_json::json!(["User Skipped", "User Skipped"])),
         ]
     );
-    let agy_settings =
-        std::fs::read_to_string(bed.h.dir.join("agy-home/settings.json")).unwrap();
+    let agy_settings = std::fs::read_to_string(bed.h.dir.join("agy-home/settings.json")).unwrap();
     assert!(!agy_settings.contains("poisoned_by_option_3"), "{agy_settings}");
     assert!(
         bed.printed().iter().all(|(ev, _)| ev != "PreToolUse"),
@@ -1783,30 +1804,47 @@ fn intervening_working_titles_preserve_the_command_and_refused_calls_never_type(
     let Response::Spawned { id, .. } = start(&mut c, t, true) else { panic!("spawn agy") };
     bed.await_prompt(0, "turn", "Review command retries");
 
-    let cue = |request: &str, command: &str, bypass: bool| bed.cue_dialog(serde_json::json!({
-        "id": request, "name": "run_command",
-        "args": {"CommandLine": command, "BypassSandbox": bypass}
-    }));
+    let cue = |request: &str, command: &str, bypass: bool| {
+        bed.cue_dialog(serde_json::json!({
+            "id": request, "name": "run_command",
+            "args": {"CommandLine": command, "BypassSandbox": bypass}
+        }))
+    };
     let answer = |request: &str, decision| api::Request::Permission {
-        ticket: t.to_string(), session: id.to_string(), request: request.into(), decision
+        ticket: t.to_string(),
+        session: id.to_string(),
+        request: request.into(),
+        decision,
     };
     cue("ordinary", "printf hello", false);
     let card = phone.await_permission(t, "ordinary command after two working titles");
     assert_eq!(card.request, "ordinary");
-    assert_eq!(phone.settle(answer("ordinary", PermissionDecision::Allow)), ("answered".into(), None));
+    assert_eq!(
+        phone.settle(answer("ordinary", PermissionDecision::Allow)),
+        ("answered".into(), None)
+    );
 
     for (request, command, bypass, reason) in [
         ("retry", "printf hello", true, "outside agy's sandbox"),
-        ("multiline", "printf 'one\ntwo\nthree\nfour\nfive\nsix'", false, "verify the whole command"),
+        (
+            "multiline",
+            "printf 'one\ntwo\nthree\nfour\nfive\nsix'",
+            false,
+            "verify the whole command",
+        ),
     ] {
         cue(request, command, bypass);
         wait_until(Duration::from_secs(10), reason, || {
             let agent = phone.agent(t);
-            agent.permission.is_none() && agent.permission_refusal.as_deref().is_some_and(|s| s.contains(reason))
+            agent.permission.is_none()
+                && agent.permission_refusal.as_deref().is_some_and(|s| s.contains(reason))
         });
         for stale_or_current in ["ordinary", request] {
             for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
-                assert!(matches!(phone.call(answer(stale_or_current, decision)).1, Reply::Rejected { .. }));
+                assert!(matches!(
+                    phone.call(answer(stale_or_current, decision)).1,
+                    Reply::Rejected { .. }
+                ));
             }
         }
         let keys: Vec<serde_json::Value> = bed.jsonl("agy-dialog-keys.jsonl");
@@ -1865,7 +1903,8 @@ fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
     wait_until(Duration::from_secs(15), "queued Enter acknowledged by the box", || {
         let events = std::fs::read_to_string(bed.h.paths.state_dir.join("activity.jsonl")).unwrap();
         let after = events.lines().skip_while(|line| !line.contains(&queued));
-        after.filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        after
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .any(|row| row["cmd"] == "queued_ask_delivered")
     });
     assert_eq!(read(&mut c).status, "sent");

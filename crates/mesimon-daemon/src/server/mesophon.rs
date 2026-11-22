@@ -214,7 +214,11 @@ enum Standing<'a> {
 /// Whose answer a dialog delivery carries, and where its receipt goes.
 enum Deliverer {
     /// A paired phone's: the receipt is its command's (T-567).
-    Phone { grant: BoardId, device: DeviceId, command: u64 },
+    Phone {
+        grant: BoardId,
+        device: DeviceId,
+        command: u64,
+    },
     /// The board's own `w` on a trust dialog (T-844): a person at the
     /// terminal, whose receipt is the card's state and a feed line.
     Board,
@@ -2319,10 +2323,13 @@ impl Daemon {
                         DialogStep::Wait => return self.artifact_screen(&sid).map(|_| false),
                         _ => return Err("artifact panel changed"),
                     };
-                    let board_accept = accept && matches!(pending.by, Deliverer::BoardReview { .. });
+                    let board_accept =
+                        accept && matches!(pending.by, Deliverer::BoardReview { .. });
                     if board_accept {
                         let rec = self.board.session(id).ok_or("session changed")?;
-                        if !self.accept_holders(&rec.cwd).is_empty() || self.checkout_unresolved(&rec.cwd) {
+                        if !self.accept_holders(&rec.cwd).is_empty()
+                            || self.checkout_unresolved(&rec.cwd)
+                        {
                             return Err("another agent holds this checkout");
                         }
                     }
@@ -3482,7 +3489,8 @@ impl Daemon {
             return;
         }
         if frame.event != agy::TITLE
-            && agy_lead.is_some_and(|lead| agy::frame_conversation(frame).is_some_and(|c| c != lead))
+            && agy_lead
+                .is_some_and(|lead| agy::frame_conversation(frame).is_some_and(|c| c != lead))
         {
             return;
         }
@@ -3548,12 +3556,9 @@ impl Daemon {
                     self.control.agy_calls.remove(&id);
                     return;
                 };
-                if self
-                    .control
-                    .dialogs
-                    .get(&id)
-                    .is_some_and(|d| !matches!(d.content, api::DialogContent::Trust { .. }) && d.request != call.id)
-                {
+                if self.control.dialogs.get(&id).is_some_and(|d| {
+                    !matches!(d.content, api::DialogContent::Trust { .. }) && d.request != call.id
+                }) {
                     self.close_agy_dialog(id, DialogEdge::Dismissed);
                 }
                 if call.name == "ask_question" {
@@ -7552,15 +7557,20 @@ fn agy_file_stats_header(line: &str, path: &str) -> bool {
 /// return the exact `(allow_label, deny_label)` one-time choices for that
 /// dialog (T-1235). Never returns an `always` or `Persist to settings.json`
 /// label.
-fn agy_draws(screen: &str, cols: u16, binding: &AgyBinding) -> Option<(&'static str, &'static str)> {
+fn agy_draws(
+    screen: &str,
+    cols: u16,
+    binding: &AgyBinding,
+) -> Option<(&'static str, &'static str)> {
     if screen.contains("Expanded Tool Permission Editor") || screen.contains("scroll Full Command")
     {
         return None;
     }
     let raw_lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
     let footer = raw_lines.iter().rposition(|l| l.contains("Navigate"))?;
-    let rows_at =
-        raw_lines[..footer].iter().rposition(|l| agy_numbered(l).is_some_and(|(_, n, _)| n == 1))?;
+    let rows_at = raw_lines[..footer]
+        .iter()
+        .rposition(|l| agy_numbered(l).is_some_and(|(_, n, _)| n == 1))?;
     let mut above = &raw_lines[..rows_at];
     let rule = above.iter().rposition(|l| is_box_rule(l));
     if let Some(r) = rule {
@@ -7589,7 +7599,9 @@ fn agy_draws(screen: &str, cols: u16, binding: &AgyBinding) -> Option<(&'static 
     match binding {
         AgyBinding::Command { command } => {
             if prompt != "Run this command?"
-                || preview.iter().any(|l| l.trim() == "Full command:" || l.contains(['⋮', '…', '⋯']))
+                || preview
+                    .iter()
+                    .any(|l| l.trim() == "Full command:" || l.contains(['⋮', '…', '⋯']))
             {
                 return None;
             }
@@ -7650,7 +7662,8 @@ fn agy_draws(screen: &str, cols: u16, binding: &AgyBinding) -> Option<(&'static 
                 return None;
             }
             let body = after_req(preview);
-            agy_spells(body, "Read: ", path, cols).then_some(("Yes, allow access", "No, deny access"))
+            agy_spells(body, "Read: ", path, cols)
+                .then_some(("Yes, allow access", "No, deny access"))
         }
         AgyBinding::Mcp { server, tool } => {
             if prompt != "Allow calling this tool?" {
@@ -7718,23 +7731,23 @@ struct AgyQuestionView {
 /// `enter Submit · esc Back`.
 fn agy_question_view(questions: &[api::Question], screen: &str) -> Option<AgyQuestionView> {
     let lines: Vec<&str> = screen.lines().collect();
-    let (menu_end, write_in) =
-        if let Some(footer) = lines.iter().rposition(|l| l.contains("esc Back") && l.contains("enter "))
-        {
-            if lines[..footer].iter().any(|l| l.contains("Navigate")) {
-                return None;
-            }
-            let your = lines[..footer].iter().rposition(|l| l.trim() == "Your answer:")?;
-            let typed: String = lines[your + 1..footer].iter().map(|l| squeeze(l)).collect();
-            (your, Some(typed))
-        } else {
-            let footer =
-                lines.iter().rposition(|l| l.contains("Navigate") && l.contains("esc Skip"))?;
-            if lines[..footer].iter().any(|l| l.trim() == "Your answer:") {
-                return None;
-            }
-            (footer, None)
-        };
+    let (menu_end, write_in) = if let Some(footer) =
+        lines.iter().rposition(|l| l.contains("esc Back") && l.contains("enter "))
+    {
+        if lines[..footer].iter().any(|l| l.contains("Navigate")) {
+            return None;
+        }
+        let your = lines[..footer].iter().rposition(|l| l.trim() == "Your answer:")?;
+        let typed: String = lines[your + 1..footer].iter().map(|l| squeeze(l)).collect();
+        (your, Some(typed))
+    } else {
+        let footer =
+            lines.iter().rposition(|l| l.contains("Navigate") && l.contains("esc Skip"))?;
+        if lines[..footer].iter().any(|l| l.trim() == "Your answer:") {
+            return None;
+        }
+        (footer, None)
+    };
     let rows = agy_rows_slice(&lines[..menu_end])?;
     if rows.len() < 2
         || squeeze(&rows.last()?.text) != "Write-in..."
@@ -12850,7 +12863,8 @@ esc to cancel                                                                 Ge
             agy_approval_step(&bypass_screen, 100, true, &bypass_cmd),
             Err(Miss::LabelNotFound)
         );
-        let truncated = cmd_screen.replace("   echo AGY_CAPTURE_OK", "   echo AGY_CAPTURE_OK\n   ⋮");
+        let truncated =
+            cmd_screen.replace("   echo AGY_CAPTURE_OK", "   echo AGY_CAPTURE_OK\n   ⋮");
         assert_eq!(agy_approval_step(&truncated, 100, true, &cmd), Err(Miss::LabelNotFound));
         let amending = cmd_screen.replace("  4. No, cancel", "  4. No, cancel\n  > custom note");
         assert_eq!(agy_approval_step(&amending, 100, true, &cmd), Err(Miss::ShapeUnrecognised));
@@ -12979,7 +12993,12 @@ Question 1/1: Which color?
 esc to cancel";
         assert!(agy_dialog_shape(&single, single_screen));
         assert_eq!(
-            agy_dialog_step(&single, &api::DialogAnswer::Choice { index: 1 }, single_screen, &Walk::default()),
+            agy_dialog_step(
+                &single,
+                &api::DialogAnswer::Choice { index: 1 },
+                single_screen,
+                &Walk::default()
+            ),
             Ok(DialogStep::Down)
         );
         assert_eq!(
@@ -13019,7 +13038,8 @@ Question 1/1: Which color?
             agy_dialog_step(&single, &text_ans, write_in_empty, &pasted()),
             Ok(DialogStep::Wait)
         );
-        let write_in_filled = write_in_empty.replace("  Your answer:\n", "  Your answer:\n  Violet");
+        let write_in_filled =
+            write_in_empty.replace("  Your answer:\n", "  Your answer:\n  Violet");
         assert_eq!(
             agy_dialog_step(&single, &text_ans, &write_in_filled, &pasted()),
             Ok(DialogStep::Submit)
@@ -13056,13 +13076,18 @@ Question 1/2: Pick toppings
 
   ↑/↓ Navigate · → Next · space Toggle · enter Submit · esc Skip";
         assert_eq!(agy_dialog_step(&batch, &batch_ans, q1, &Walk::default()), Ok(DialogStep::Down));
-        let q1_at_2 = q1.replace("> 1. [ ] Cheese", "  1. [ ] Cheese").replace("  2. [ ] Olives", "> 2. [ ] Olives");
+        let q1_at_2 = q1
+            .replace("> 1. [ ] Cheese", "  1. [ ] Cheese")
+            .replace("  2. [ ] Olives", "> 2. [ ] Olives");
         assert_eq!(
             agy_dialog_step(&batch, &batch_ans, &q1_at_2, &Walk::default()),
             Ok(DialogStep::Toggle { question: 0, row: 1 })
         );
         let q1_ticked = q1_at_2.replace("> 2. [ ] Olives", "> 2. [x] Olives");
-        assert_eq!(agy_dialog_step(&batch, &batch_ans, &q1_ticked, &Walk::default()), Ok(DialogStep::Next));
+        assert_eq!(
+            agy_dialog_step(&batch, &batch_ans, &q1_ticked, &Walk::default()),
+            Ok(DialogStep::Next)
+        );
         // Declining on Q1 sends EscapeNext; declining on Q2 sends final Reject.
         assert_eq!(
             agy_dialog_step(&batch, &api::DialogAnswer::Reject, q1, &Walk::default()),
@@ -13084,7 +13109,10 @@ Question 2/2: Crust?
             Ok(DialogStep::Reject)
         );
         let q2_at_2 = q2.replace("> 1. Thin", "  1. Thin").replace("  2. Thick", "> 2. Thick");
-        assert_eq!(agy_dialog_step(&batch, &batch_ans, &q2_at_2, &Walk::default()), Ok(DialogStep::Submit));
+        assert_eq!(
+            agy_dialog_step(&batch, &batch_ans, &q2_at_2, &Walk::default()),
+            Ok(DialogStep::Submit)
+        );
     }
 
     #[test]
@@ -13101,7 +13129,8 @@ Question 2/2: Crust?
         let (_dir, mut d, _rx, _t, id) = bed(true);
         let _ = pair_phone(&mut d);
         d.board.sessions[0].kind = SessionKind::Agy;
-        d.board.sessions[0].agy_conversation_id = Some("11111111-2222-4333-8444-555555555555".into());
+        d.board.sessions[0].agy_conversation_id =
+            Some("11111111-2222-4333-8444-555555555555".into());
         let conv = "11111111-2222-4333-8444-555555555555";
 
         // 1. PreToolUse then AgyTitle(pending=true) offers the card.

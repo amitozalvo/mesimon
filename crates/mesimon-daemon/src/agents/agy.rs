@@ -770,7 +770,12 @@ impl AgentAdapter for Agy {
         history::preview(path)
     }
 
-    fn rows(&self, path: &Path, at: u64, record: &Value) -> Vec<mesimon_core::mesophon::TranscriptRow> {
+    fn rows(
+        &self,
+        path: &Path,
+        at: u64,
+        record: &Value,
+    ) -> Vec<mesimon_core::mesophon::TranscriptRow> {
         history::rows(path, at, record)
     }
 
