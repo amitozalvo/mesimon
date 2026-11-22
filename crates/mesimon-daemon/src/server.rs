@@ -120,6 +120,8 @@ mod mcpcompat;
 mod mesophon;
 #[cfg(test)]
 mod notified;
+#[cfg(test)]
+mod own_pane_tests;
 mod peer;
 mod responsive;
 #[cfg(test)]
@@ -816,6 +818,11 @@ pub struct Daemon {
     /// Per-session slice of that aggregate, same bucket — feeds the sleep
     /// suggestion's "free ~X" figure.
     rss_by: HashMap<uuid::Uuid, u64>,
+    /// Each pane's process by session name, from the pane sampler's newest
+    /// `pane_facts` (T-1436): alive and not dead when that read began.
+    /// `own_pane_pid` reads it so a wake's ownership guard forks no tmux on
+    /// the writer (T-857). A failed read keeps the last answer.
+    pane_pids: HashMap<String, i32>,
     /// The command each live shell record's pane is running (T-366), from
     /// the same fork as the titles. In memory ONLY: it is written into the
     /// snapshot's records (`SessionRecord::foreground`) and never into
@@ -1788,6 +1795,12 @@ pub fn run(paths: Paths) -> Result<()> {
     for sid in parked_unverified {
         d.reaping.insert(sid, Instant::now());
     }
+    // The reconcile's read stands for the sampler's until its first lands.
+    d.pane_pids = snap
+        .iter()
+        .filter(|p| !p.pane_dead && p.pane_pid > 0)
+        .map(|p| (p.session_name.clone(), p.pane_pid))
+        .collect();
     d.seed_shell_env();
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);
@@ -2359,6 +2372,7 @@ impl Daemon {
             server_restart: None,
             rss_cache: (0, 0),
             rss_by: HashMap::new(),
+            pane_pids: HashMap::new(),
             foregrounds: HashMap::new(),
             terminals,
             attached: std::collections::HashSet::new(),
@@ -8817,19 +8831,24 @@ impl Daemon {
         self.expect_heard(id, pid);
     }
 
-    /// The pid of the record's own pane while tmux lists it alive and not
-    /// dead — `None` for a dead, remain-on-exit pane and for no pane at all.
-    /// Claude runs in that process (`mesimon exec` execs); Codex's pane is
-    /// its runtime, with the native writer below it (T-1055).
+    /// The pid of the record's own pane while the pane sampler's newest read
+    /// lists it alive and not dead — `None` for a dead, remain-on-exit pane
+    /// and for no pane at all. Claude runs in that process (`mesimon exec`
+    /// execs); Codex's pane is its runtime, with the native writer below it
+    /// (T-1055). Memory only (T-1436): every caller is on the writer, and a
+    /// sleep leaves the pane listed while its exit hooks run (T-381), so the
+    /// last read already holds the pid a quick wake must exempt.
     fn own_pane_pid(&self, rec: &SessionRecord) -> Option<i32> {
-        let sid16 = rec.sid16();
-        self.backend
-            .snapshot()
-            .ok()?
-            .into_iter()
-            .find(|p| p.session_name == sid16)
-            .filter(|p| !p.pane_dead)
-            .map(|p| p.pane_pid)
+        self.pane_pids.get(&rec.sid16()).copied()
+    }
+
+    /// `pane_facts`' answer for `own_pane_pid`: the live panes' processes.
+    fn absorb_pane_pids(&mut self, facts: &[mesimon_backend_tmux::PaneFacts]) {
+        self.pane_pids = facts
+            .iter()
+            .filter(|f| !f.pane_dead && f.pane_pid > 0)
+            .map(|f| (f.session_name.clone(), f.pane_pid))
+            .collect();
     }
 
     /// Hooks send the session UUID; the tmux pane-died hook sends the sid16.
@@ -22389,6 +22408,7 @@ impl Daemon {
                 self.sample_async_stops(s.facts.as_deref(), rows.as_deref().map_err(|_| ()), at);
         }
         if let Some(facts) = &s.facts {
+            self.absorb_pane_pids(facts);
             let panes =
                 stage!(self, "refresh_panes", self.absorb_panes(facts, s.rows.as_deref(), at));
             changed |= panes.changed;
