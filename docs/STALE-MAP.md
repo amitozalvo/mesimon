@@ -50451,3 +50451,15 @@ process with a fake tmux that logs every call and a Claude pid file naming a liv
 parked crown's `resume_session` with that process sampled as its pane reaches `new-session`
 with no `list-panes`; unsampled, it is refused as elsewhere with no tmux call at all. Red on the
 old `own_pane_pid` (the crown's own pane read as elsewhere: the fake lists no pane).
+
+## Crown lightning reaches folded columns (T-1466, 2026-11-23)
+
+A crown strike uses the first visible letter of a folded column as its contact. A move
+passes through the column it left on the way to its destination. If both tickets share a
+spine, its letter pulses once. The landing writes the action vertically beneath the
+destination name, with one blank row between them, for the existing two-second beat.
+Only a whole action is drawn. The count is the contact when no name letter fits.
+
+The proposed horizontal caption needed space outside the one-cell column. The person
+chose to keep the word with its column. Rendering uses the current frame's geometry for
+both pinned and width-folded columns, and the retained ticket for a fresh archive.

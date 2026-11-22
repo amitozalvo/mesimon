@@ -102,6 +102,13 @@ impl Strike {
         LandKind::of(&self.action)
     }
 
+    fn target_column<'a>(&self, app: &'a App) -> Option<&'a str> {
+        app.board
+            .ticket(self.target)
+            .or_else(|| app.burnt.iter().find(|c| c.id == self.target))
+            .map(|c| c.column.as_str())
+    }
+
     /// Ms since the bolt landed at `now`; negative while it is on its way.
     pub(crate) fn landed(&self, now: u64) -> i64 {
         now as i64 - (self.seen + LEADER_MS) as i64
@@ -184,6 +191,9 @@ pub(crate) struct Spots {
     /// The ghosts moved cards left where they were, for the bolt to run
     /// through: the same ticket also has its card where it went.
     pub trails: Vec<CardSpot>,
+    /// First visible name letter on each one-cell column (the count if no
+    /// letter fits). The blank row below the name separates it from a verb.
+    pub spines: Vec<SpineSpot>,
     /// Each drawn column's index and cells across (`x`, width), for the
     /// header's `h`/`l` to step down onto the one under a chip (T-681).
     pub columns: Vec<(usize, u16, u16)>,
@@ -199,6 +209,13 @@ pub(crate) struct Spots {
     /// and lands when the board turns into its table and back, and where
     /// `head` finds a bolt's cell.
     pub head_rows: Vec<(String, Rect)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SpineSpot {
+    pub column: String,
+    pub contact: (u16, u16),
+    pub verb_y: u16,
 }
 
 /// One card's title row on screen.
@@ -224,13 +241,19 @@ impl Spots {
         self.trails.iter().find(|c| c.id == id)
     }
 
-    /// A cell on a drawn column's header row, for a bolt whose card is
-    /// scrolled out of its column: past the tag bar, or a folded column's
-    /// one cell.
+    /// Where a hidden source fires from: its folded name or, for a card
+    /// scrolled out of an open column, the header just past the tag bar.
     pub(crate) fn head(&self, column: &str) -> Option<(u16, u16)> {
+        if let Some(contact) = self.spine(column) {
+            return Some(contact);
+        }
         let (_, row) = self.head_rows.iter().find(|(n, _)| n == column)?;
         let past_bar = if row.width > 1 { crate::tags::BAR as u16 + 1 } else { 0 };
         Some((row.x + past_bar, row.y))
+    }
+
+    fn spine(&self, column: &str) -> Option<(u16, u16)> {
+        self.spines.iter().find(|s| s.column == column).map(|s| s.contact)
     }
 }
 
@@ -525,7 +548,14 @@ pub(crate) fn draw(f: &mut Frame, app: &App, header: Rect, area: Rect) {
         if t >= BOLT_MS {
             continue;
         }
-        let Some(to) = spots.card(s.target) else { continue };
+        let hit = if let Some(to) = spots.card(s.target) {
+            rows.push((to.y, to.x, to.width));
+            (to.x + lead, to.y)
+        } else if let Some(cell) = s.target_column(app).and_then(|c| spots.spine(c)) {
+            cell
+        } else {
+            continue;
+        };
         let Some(from_id) = s.from.or(app.board.crown) else { continue };
         let from = match spots.card(from_id) {
             Some(c) => {
@@ -542,19 +572,19 @@ pub(crate) fn draw(f: &mut Frame, app: &App, header: Rect, area: Rect) {
                 None => continue,
             },
         };
-        let hit = (to.x + lead, to.y);
-        if from == hit {
-            continue;
-        }
-        rows.push((to.y, to.x, to.width));
         // A moved card's ghost is on the way: the bolt runs through it.
         let mut stops = vec![from];
         if let Some(ghost) = spots.trail(s.target) {
             rows.push((ghost.y, ghost.x, ghost.width));
             stops.push((ghost.x + lead, ghost.y));
+        } else if let Some(cell) = s.was.as_ref().and_then(|(col, _)| spots.spine(col)) {
+            stops.push(cell);
         }
         stops.push(hit);
-        bolts.push((bolt(s.seed(), &stops, area.y), t));
+        stops.dedup();
+        if stops.len() > 1 {
+            bolts.push((bolt(s.seed(), &stops, area.y), t));
+        }
     }
     // Between the crown's card and a linked board's name (T-733): the same
     // bolt, one end on the header row. A crown scrolled out of its column
@@ -591,6 +621,7 @@ pub(crate) fn draw(f: &mut Frame, app: &App, header: Rect, area: Rect) {
         let stops = if s.up { vec![card, chip] } else { vec![chip, card] };
         bolts.push((bolt(s.seed(), &stops, header.y), t));
     }
+    draw_spine_landings(f.buffer_mut(), app, &spots, area, now);
     if bolts.is_empty() {
         return;
     }
@@ -611,6 +642,35 @@ pub(crate) fn draw(f: &mut Frame, app: &App, header: Rect, area: Rect) {
         if t < LEADER_MS + STROKE_MS + 2 * FLICKER_MS {
             if let Some(ink) = theme.bolt_ink(2.0, None) {
                 f.buffer_mut()[(x, y)].set_fg(ink);
+            }
+        }
+    }
+}
+
+/// The destination keeps its word after the channel cools, including
+/// when both ends share a spine and there was no channel to draw.
+fn draw_spine_landings(buf: &mut Buffer, app: &App, spots: &Spots, area: Rect, now: u64) {
+    for spine in &spots.spines {
+        let Some(s) = app.strikes.iter().rev().find(|s| {
+            s.landed(now) >= 0 && !s.over(now) && s.target_column(app) == Some(&spine.column)
+        }) else {
+            continue;
+        };
+        let ms = s.landed(now) as u64;
+        let heat = if ms < STROKE_MS {
+            2.0
+        } else {
+            ((CROWN_LIT_MS - ms) as f32 / LAND_FADE_MS as f32).min(1.0)
+        };
+        let contact = &mut buf[spine.contact];
+        if let Some(ink) = app.theme.bolt_ink(heat, Some(contact.fg)) {
+            contact.set_fg(ink);
+        }
+        let Some(ink) = app.theme.bolt_ink(heat, app.theme.bg) else { continue };
+        // CrownTouch actions are the daemon's ASCII words, one cell each.
+        if s.action.len() <= usize::from(area.bottom().saturating_sub(spine.verb_y)) {
+            for (y, letter) in (spine.verb_y..).zip(s.action.chars()) {
+                buf[(spine.contact.0, y)].set_char(letter).set_fg(ink);
             }
         }
     }

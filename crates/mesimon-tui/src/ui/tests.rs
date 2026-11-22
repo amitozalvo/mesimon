@@ -13278,6 +13278,85 @@ fn a_move_leaves_a_trail_where_the_card_was() {
     assert!(lines.iter().take(28).any(|l| l.contains("Decay treat") && l.contains("♛ moved")));
 }
 
+/// A move through two folded columns strikes both vertical names. Only
+/// the destination gets the word, on the existing landing clock.
+#[test]
+fn a_crown_move_strikes_both_folded_columns() {
+    use crate::strike::LEADER_MS;
+    let t1 = ulid_n(1);
+    let mut b = fixture(false);
+    b.ticket_mut(t1).unwrap().column = "review".into();
+    for i in [0, 2] {
+        b.columns[i].settings.collapsed = true;
+    }
+    let mut app = struck(b, ulid_n(3), t1, "moved", LEADER_MS + 20);
+    app.strikes[0].was = Some(("todo".into(), "a".into()));
+    let buf = cells(&app, 120, 30);
+    let bolt = bolt_cells(&mut app, &buf);
+    let spots = app.spots.borrow();
+    let (tx, ty) = spots.head("todo").unwrap();
+    let (rx, ry) = spots.head("review").unwrap();
+    assert_eq!(buf[(tx, ty)].symbol(), "T");
+    assert_eq!(buf[(rx, ry)].symbol(), "R");
+    for (x, y) in [(tx, ty), (rx, ry)] {
+        assert!(bolt.iter().any(|&(bx, by)| bx.abs_diff(x) <= 2 && by.abs_diff(y) <= 1));
+    }
+    let vertical = |x, y, n| (y..y + n).map(|row| buf[(x, row)].symbol()).collect::<String>();
+    assert_eq!(vertical(rx, ry, 12), "REVIEW moved");
+    assert_eq!(vertical(tx, ty + 5, 5), "     ");
+    assert_eq!(app.cursor_col, 3);
+    drop(spots);
+    // Snapshot the held word after the braille channel has cooled.
+    app.now = || 1_001_000;
+    golden("crown_move_folded_120x30", &render(&app, 120, 30));
+}
+
+/// Two tickets in one folded column share a contact: the letter lands
+/// even without a channel, and a short column never clips the verb.
+#[test]
+fn a_crown_touch_pulses_a_single_folded_column() {
+    use crate::strike::LEADER_MS;
+    use crate::theme::CROWN_LIT_MS;
+    let mut b = fixture(true);
+    b.columns[1].settings.collapsed = true;
+    let frame = |age, height, motion| {
+        let mut app = struck(b.clone(), ulid_n(3), ulid_n(4), "started", age);
+        app.seed_pref(|p| p.crown_lightning = motion);
+        let buf = cells(&app, 120, height);
+        let (x, y) = app.spots.borrow().head("in progress").unwrap();
+        assert_eq!(buf[(x, 2)].symbol(), "!");
+        assert_eq!(buf[(x, 2)].bg, app.theme.attn);
+        assert_eq!(buf[(x, y)].symbol(), "I");
+        let verb: String = (y + 11..height - 2).map(|row| buf[(x, row)].symbol()).collect();
+        assert!(bolt_cells(&mut app, &buf).is_empty(), "same contact");
+        (buf[(x, y)].fg, verb)
+    };
+    let plain = frame(LEADER_MS - 1, 30, true);
+    let (lit, verb) = frame(LEADER_MS + 20, 30, true);
+    assert_ne!(lit, plain.0);
+    assert_eq!(verb.trim_end(), "started");
+    let (short_ink, short_word) = frame(LEADER_MS + 20, 20, true);
+    assert_eq!(short_ink, lit);
+    assert!(short_word.trim().is_empty());
+    assert!(plain.1.trim().is_empty());
+    assert_eq!(frame(LEADER_MS + CROWN_LIT_MS, 30, true), plain);
+    assert_eq!(frame(LEADER_MS + 20, 30, false), plain);
+}
+
+#[test]
+fn an_archive_strikes_a_column_folded_by_the_terminal_width() {
+    let target = ulid_n(7);
+    let mut app = struck(fixture(false), ulid_n(3), target, "archived", 1_000);
+    app.cursor_col = 0;
+    // The new snapshot has dropped the archived card; only the copy the
+    // board retained for this strike knows where the landing belongs.
+    std::sync::Arc::make_mut(&mut app.board).tickets.retain(|t| t.id != target);
+    let buf = cells(&app, 100, 24);
+    let (x, y) = app.spots.borrow().head("done").unwrap();
+    let word: String = (y..y + 13).map(|row| buf[(x, row)].symbol()).collect();
+    assert_eq!(word, "DONE archived");
+}
+
 /// The crown archived a card: it burns in its place — not counted, not the
 /// cursor's — from its first letter, and only then leaves its column.
 #[test]

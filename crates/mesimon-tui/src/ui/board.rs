@@ -1452,12 +1452,14 @@ fn draw_spine(f: &mut Frame, area: Rect, app: &App, name: &str) -> u16 {
     if waiting {
         lines.push(Line::from(Span::styled("!", theme.attn_row().add_modifier(Modifier::BOLD))));
     }
+    let count_row = lines.len();
     let (digit, more) = spine_count(tickets.len());
     lines.push(Line::from(Span::styled(digit.to_string(), theme.dim2())));
     // The row under the count is blank under headers; `⁺` when it overflows.
     lines.push(Line::from(Span::styled(more.to_string(), theme.dim2())));
 
-    let name_rows = h.saturating_sub(lines.len());
+    let name_start = lines.len();
+    let name_rows = h.saturating_sub(name_start);
     let upper = name.to_uppercase();
     let letters = upper.chars().filter(|c| c.is_ascii_alphanumeric()).take(name_rows);
     for c in letters {
@@ -1465,6 +1467,14 @@ fn draw_spine(f: &mut Frame, area: Rect, app: &App, name: &str) -> u16 {
     }
 
     let title = (lines.len() as u16).min(area.height);
+    if count_row < h && area.x < f.area().right() {
+        let contact = if lines.len() > name_start { name_start } else { count_row };
+        app.spots.borrow_mut().spines.push(crate::strike::SpineSpot {
+            column: name.to_owned(),
+            contact: (area.x, area.y + contact as u16),
+            verb_y: area.y.saturating_add(title).saturating_add(1),
+        });
+    }
     f.render_widget(Paragraph::new(lines), area);
     title
 }
