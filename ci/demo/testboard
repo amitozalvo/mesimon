@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test boards (T-1463): `ci/demo/testboard <scenario> [--bin B] [--check]`.
+exec python3 -B "$(cd "$(dirname "$0")" && pwd)/testboard.py" "$@"

@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""Test boards (T-1463): one command opens a throwaway mesimon board with a
+scenario already playing, on scripted agents, so a person can try a phase
+of a roadmap before approving it.
+
+    ci/demo/testboard <scenario> [--bin <mesimon>]   lay it, open the board; leaving cleans up
+    ci/demo/testboard <scenario> --check [--bin B]   no terminal: play, assert, print, clean up
+    ci/demo/testboard --list                         the scenarios under ci/demo/scenarios/
+
+`<scenario>` is a name under `ci/demo/scenarios/` or a path to a `.toml`.
+The default binary is the main checkout's `target/debug/mesimon`.
+
+A scenario is one TOML file:
+
+    title = "…"                          the board's README heading
+    start_here = ["…", …]                the person's steps, one to five, numbered on
+                                         a "Start here" ticket atop the first column
+    [[ticket]]  name, title, crown?, description?, column?, agent = false?
+      steps = [ … ]                      its scripted agent's part, played in the turn
+                                         its launch words start, one kind per step:
+        { call = "<tool>", args = {…}, show? }   a board tool; show prints the receipt
+        { wait = <seconds> }  { say = "…" }      { turn = "end" }
+        mark = "<name>" on any step       recorded for --check's `until`
+    [[check]]   one of, in order:
+        until = "<ticket>:<mark>"         wait for a mark reached since the last type
+                                          (`turn-ended`, `prompt-N`, `steps-done` come free)
+        type = "…", into = "<ticket>"     keys typed into its pane, then Enter
+        settle = <seconds>
+        expect = "<words>", ticket, hands = N and/or reasons = [ … ]
+                                          the open hands in its ticket.toml
+
+Everything lives in one new directory under the system temp directory: the
+repository (so the board, its daemon and its tmux are its own), and a
+`home` the board's processes take as `HOME`, so the board's state, its
+machine files and every agent configuration read or written are that
+directory's, never the person's. The agents are `scripted_agent.py`
+launched in Claude Code's place (`MESIMON_CLAUDE_BIN`, the e2e harness's
+seam, on the hook set's road: `MESIMON_CLAUDE_ROAD=hooks`); Codex and agy
+are pointed at nothing.
+
+Leaving the board, or `--check` ending, shuts this board's daemon down over
+its own `orch.sock`, kills its tmux server by its own socket, and removes
+the board's runtime directory and the temp directory. Nothing is stopped by
+a process name.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+try:
+    import tomllib
+except ImportError:  # Python before 3.11
+    tomllib = None
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "rig"))
+from wire import BoardPaths, Wire, WireError  # noqa: E402
+
+SCENARIOS = os.path.join(HERE, "scenarios")
+AGENT = os.path.join(HERE, "scripted_agent.py")
+START_HERE_TITLE = "Start here"
+MAX_START_STEPS = 5
+UNTIL_SECONDS = 120
+# What the board's processes keep of the person's environment: the terminal
+# and the tools on PATH. HOME and SHELL are the test board's own.
+KEEP_ENV = ("USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
+            "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMPDIR", "__CF_USER_TEXT_ENCODING",
+            "MESIMON_TMUX_BIN")
+STEP_KEYS = ("call", "wait", "say", "turn")
+CHECK_KEYS = ("until", "expect", "type", "settle")
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+class ScenarioError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- scenario
+
+
+def scenario_path(name):
+    if os.path.sep in name or name.endswith(".toml"):
+        return os.path.abspath(name)
+    return os.path.join(SCENARIOS, f"{name}.toml")
+
+
+def load_scenario(path):
+    if tomllib is None:
+        raise ScenarioError("Python 3.11 or later is needed to read a scenario (tomllib)")
+    try:
+        with open(path, "rb") as f:
+            sc = tomllib.load(f)
+    except FileNotFoundError:
+        raise ScenarioError(f"no scenario at {path}") from None
+    except tomllib.TOMLDecodeError as e:
+        raise ScenarioError(f"{os.path.basename(path)}: {e}") from None
+    return validate(sc)
+
+
+def validate(sc):
+    """The scenario as the launcher reads it, or a ScenarioError naming the
+    first thing wrong."""
+    steps = sc.get("start_here") or []
+    if not steps or len(steps) > MAX_START_STEPS:
+        raise ScenarioError(f"start_here takes one to {MAX_START_STEPS} steps, not {len(steps)}")
+    tickets = sc.get("ticket") or []
+    if not tickets:
+        raise ScenarioError("a scenario needs at least one [[ticket]]")
+    names = set()
+    for t in tickets:
+        if not t.get("name") or not t.get("title"):
+            raise ScenarioError("every [[ticket]] needs a name and a title")
+        if t["name"] in names:
+            raise ScenarioError(f"two tickets are named {t['name']}")
+        names.add(t["name"])
+        for s in t.get("steps") or []:
+            if sum(k in s for k in STEP_KEYS) != 1 and set(s) - {"mark"}:
+                raise ScenarioError(f"{t['name']}: a step is one of {', '.join(STEP_KEYS)}: {s}")
+            if "turn" in s and s["turn"] != "end":
+                raise ScenarioError(f"{t['name']}: a part's turn starts on its launch words; "
+                                    f"the one turn step is end: {s}")
+    if sum(1 for t in tickets if t.get("crown")) > 1:
+        raise ScenarioError("a board has one crown")
+    for c in sc.get("check") or []:
+        if sum(k in c for k in CHECK_KEYS) != 1:
+            raise ScenarioError(f"a check step is one of {', '.join(CHECK_KEYS)}: {c}")
+        if "until" in c and c["until"].partition(":")[0] not in names:
+            raise ScenarioError(f"until names no ticket: {c['until']}")
+        if "expect" in c:
+            if c.get("ticket") not in names:
+                raise ScenarioError(f"expect names no ticket: {c}")
+            if "hands" not in c and "reasons" not in c:
+                raise ScenarioError(f"expect needs hands or reasons: {c}")
+        if "type" in c and c.get("into") not in names:
+            raise ScenarioError(f"type names no ticket to type into: {c}")
+    return sc
+
+
+def start_here_text(sc):
+    return "\n".join(f"{i}. {s}" for i, s in enumerate(sc["start_here"], 1)) + "\n"
+
+
+# ---------------------------------------------------------------- ticket files
+
+
+def open_hands(ticket_file):
+    """The reasons of every hand open in a parsed `ticket.toml`: each
+    `raised` table holding a `reason`, wherever it sits (main's
+    `[ticket.raised]`, or an array of them), and nothing under a closed
+    hand's record (`hand_done`, `closed_keys`)."""
+    found = []
+
+    def walk(node, key=None):
+        if key in ("hand_done", "closed_keys"):
+            return
+        if isinstance(node, dict):
+            if key == "raised" and "reason" in node:
+                found.append(node["reason"])
+                return
+            for k, v in node.items():
+                walk(v, k)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, key)
+
+    walk(ticket_file)
+    return found
+
+
+def judge(c, reasons):
+    """One `expect`: (passed, what was found)."""
+    ok = True
+    if "hands" in c:
+        ok = ok and len(reasons) == int(c["hands"])
+    if "reasons" in c:
+        ok = ok and sorted(reasons) == sorted(c["reasons"])
+    found = f"{len(reasons)} open" + (": " + "; ".join(reasons) if reasons else "")
+    return ok, found
+
+
+# ---------------------------------------------------------------- the board
+
+
+def default_bin():
+    out = subprocess.run(["git", "-C", HERE, "rev-parse", "--path-format=absolute",
+                          "--git-common-dir"], capture_output=True, text=True)
+    if out.returncode != 0:
+        return None
+    return os.path.join(os.path.dirname(out.stdout.strip()), "target", "debug", "mesimon")
+
+
+def tmux_bin(binary, path):
+    """`mesimon_backend_tmux::tmux_bin`'s ladder: the seam, `mesimon-tmux`
+    beside the binary, then PATH."""
+    if os.environ.get("MESIMON_TMUX_BIN"):
+        return os.environ["MESIMON_TMUX_BIN"]
+    sibling = os.path.join(os.path.dirname(binary), "mesimon-tmux")
+    if os.path.exists(sibling):
+        return sibling
+    return shutil.which("tmux", path=path) or "tmux"
+
+
+def quote(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+class TestBoard:
+    def __init__(self, sc, binary):
+        self.sc = sc
+        self.bin = os.path.abspath(binary)
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="mesimon-testboard-"))
+        self.home = os.path.join(self.tmp, "home")
+        self.repo = os.path.join(self.tmp, "repo")
+        self.paths = None
+        self.pid = None
+        self.keys = {}      # scenario name -> short key
+        self.ids = {}       # scenario name -> ticket id
+        self.sessions = {}  # scenario name -> session id
+        self.env = None
+
+    # ---- lay
+
+    def lay(self):
+        os.makedirs(self.home)
+        os.makedirs(self.repo)
+        os.makedirs(os.path.join(self.tmp, "bin"))
+        path = os.environ.get("PATH", "/usr/bin:/bin")
+        with open(os.path.join(self.home, ".profile"), "w") as f:
+            f.write(f"PATH={quote(path)}\nexport PATH\n")
+        with open(os.path.join(self.home, ".gitconfig"), "w") as f:
+            f.write("[user]\n\tname = test board\n\temail = testboard@localhost\n"
+                    "[init]\n\tdefaultBranch = main\n")
+        # The intro plays once per machine; this HOME is a machine of its own.
+        state_root = os.path.join(self.home, ".local", "state", "mesimon")
+        os.makedirs(state_root)
+        with open(os.path.join(state_root, "welcomed"), "w") as f:
+            f.write("skipped board testboard\n")
+        claude = os.path.join(self.tmp, "bin", "claude")
+        with open(claude, "w") as f:
+            f.write(f"#!/bin/sh\nexec {quote(sys.executable)} -B {quote(AGENT)} "
+                    f"--board {quote(os.path.join(self.tmp, 'agents.json'))} \"$@\"\n")
+        os.chmod(claude, 0o755)
+        none = os.path.join(self.tmp, "bin", "not-installed")
+        self.env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+        self.env.update({
+            "HOME": self.home, "SHELL": "/bin/sh",
+            "MESIMON_CLAUDE_BIN": claude, "MESIMON_CLAUDE_ROAD": "hooks",
+            "MESIMON_CODEX_BIN": none, "MESIMON_AGY_BIN": none,
+            "MESIMON_AGY_HOME": os.path.join(self.home, "agy"),
+            "CODEX_HOME": os.path.join(self.home, "codex"),
+            "MESIMON_CLAUDE_HOME": os.path.join(self.home, ".claude"),
+            "MESIMON_NO_UPDATE_CHECK": "1", "MESIMON_NO_DAEMON_RESTART": "1",
+            "MESIMON_DETACHED": "1",
+        })
+        self.git("init", "-q", "-b", "main")
+        with open(os.path.join(self.repo, "README.md"), "w") as f:
+            f.write(f"# {self.sc.get('title', 'test board')}\n\nA throwaway test board.\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a test board")
+        self.paths = BoardPaths(self.repo)
+        self.paths.state_dir = os.path.join(state_root, self.paths.proj16)
+        self.paths.daemon_log = os.path.join(self.paths.state_dir, "daemon.log")
+        os.makedirs(self.paths.state_dir, mode=0o700)
+        log = open(self.paths.daemon_log, "ab")
+        subprocess.Popen([self.bin, "daemon", "--repo", self.repo], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, env=self.env, start_new_session=True,
+                         cwd=self.repo)
+        log.close()
+        with self.wire(connect_for=30) as w:
+            self.pid = w.hello.get("daemon_pid")
+            self.fill(w)
+
+    def git(self, *args):
+        out = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True,
+                             env={**{k: v for k, v in os.environ.items()
+                                     if not k.startswith("GIT_")}, "HOME": self.home})
+        if out.returncode != 0:
+            raise RuntimeError(f"git {args[0]}: {out.stderr.strip()}")
+
+    def wire(self, connect_for=5):
+        return Wire(self.paths.orch_sock, client="testboard", connect_for=connect_for)
+
+    def fill(self, w):
+        w.request({"cmd": "apply_setup", "template": "kanban", "noun": "PR", "merge_into": "main",
+                   "workspace": "shared_checkout", "agent_tools": "full"})
+        columns = [c["name"] for c in w.board()["columns"]]
+        first = columns[0]
+        work = "TODO" if "TODO" in columns else columns[min(1, len(columns) - 1)]
+        tickets = self.sc["ticket"]
+        for t in tickets:
+            tid = w.create_ticket(t.get("column", work), t["title"])
+            self.ids[t["name"]] = tid
+            if t.get("description"):
+                w.write_note(tid, t["description"])
+        start = w.create_ticket(first, START_HERE_TITLE)
+        w.write_note(start, start_here_text(self.sc))
+        board = w.board()
+        for t in board["tickets"]:
+            for name, tid in self.ids.items():
+                if t["id"] == tid:
+                    self.keys[name] = t["short_key"]
+        # The parts, by ticket key: what each pane's scripted agent plays.
+        with open(os.path.join(self.tmp, "agents.json"), "w") as f:
+            json.dump({"agents": {self.keys[t["name"]]: {"name": t["name"],
+                                                         "steps": t.get("steps") or []}
+                                  for t in tickets}}, f, indent=1)
+        for t in tickets:
+            if t.get("crown"):
+                w.crown(self.ids[t["name"]])
+        for t in tickets:
+            if t.get("agent") is False:
+                continue
+            # Launched as Shift+Enter launches: its words submitted, which
+            # start the turn its part plays in.
+            r = w.spawn(self.ids[t["name"]], "claude", submit_prompt=True)
+            self.sessions[t["name"]] = r.get("id")
+        # Start here last, so it is the top of the first column whatever a
+        # spawn moved.
+        w.move(start, first, None)
+
+    # ---- open
+
+    def open(self):
+        say(f"  board: {self.repo}")
+        say("  quitting the board (Esc, then Quit mesimon) stops it and removes everything")
+        tui = {k: v for k, v in self.env.items() if k != "MESIMON_DETACHED"}
+        old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            subprocess.run([self.bin], cwd=self.repo, env=tui)
+        finally:
+            signal.signal(signal.SIGINT, old)
+
+    # ---- check
+
+    def marks(self, name, since_ms=0):
+        """The marks `name`'s agent reached, at or after `since_ms`."""
+        try:
+            with open(os.path.join(self.tmp, "marks", f"{name}.log")) as f:
+                rows = [line.split(" ", 1) for line in f if " " in line]
+        except OSError:
+            return []
+        return [m.strip() for at, m in rows if int(at) >= since_ms]
+
+    def ticket_file(self, name):
+        path = os.path.join(self.repo, ".mesimon", "board", "tickets", self.keys[name],
+                            "ticket.toml")
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+
+    def type_into(self, name, text):
+        sid = self.sessions.get(name)
+        if not sid:
+            raise RuntimeError(f"{name} has no session to type into")
+        tmux = tmux_bin(self.bin, self.env.get("PATH"))
+        # `SessionRecord::sid16`: the id's first sixteen hex digits.
+        target = sid.replace("-", "")[:16]
+        for keys in (["-l", text], ["Enter"]):
+            out = subprocess.run([tmux, "-S", self.paths.tmux_sock, "send-keys", "-t", target,
+                                  *keys], capture_output=True, text=True)
+            if out.returncode != 0:
+                raise RuntimeError(f"typing into {name}'s pane: {out.stderr.strip()}")
+            time.sleep(0.2)
+
+    def check(self):
+        """Play the scenario's `check` steps; (passed, failed) assertions."""
+        passed = failed = 0
+        t0, typed_ms = time.time(), 0
+        def at():
+            return f"{time.time() - t0:5.1f}s"
+
+        for c in self.sc.get("check") or []:
+            if "until" in c:
+                # A mark counts once reached after the last `type`, so a
+                # turn that ended before the person's words is not theirs.
+                name, _, mark = c["until"].partition(":")
+                deadline = time.time() + float(c.get("within", UNTIL_SECONDS))
+                while mark not in self.marks(name, typed_ms) and time.time() < deadline:
+                    time.sleep(0.25)
+                if mark not in self.marks(name, typed_ms):
+                    say(f"  {at()}  FAIL  {name} never reached {mark} "
+                        f"(it reached: {', '.join(self.marks(name)) or 'nothing'})")
+                    return passed, failed + 1
+                say(f"  {at()}  ·     {name} reached {mark}")
+            elif "settle" in c:
+                time.sleep(float(c["settle"]))
+            elif "type" in c:
+                typed_ms = int(time.time() * 1000)
+                self.type_into(c["into"], c["type"])
+                say(f"  {at()}  ·     typed into {c['into']}'s pane: {c['type']}")
+            elif "expect" in c:
+                ok, found = judge(c, open_hands(self.ticket_file(c["ticket"])))
+                want = " and ".join(
+                    ([f"{c['hands']} open"] if "hands" in c else [])
+                    + ([f"reasons {c['reasons']}"] if "reasons" in c else []))
+                say(f"  {at()}  {'pass' if ok else 'FAIL'}  {c['expect']}: "
+                    f"{c['ticket']} wants {want}, has {found}")
+                passed, failed = passed + ok, failed + (not ok)
+        return passed, failed
+
+    # ---- clean up
+
+    def clean(self):
+        """This board's daemon by its own socket, its tmux by its own
+        socket, then its runtime directory and the temp directory."""
+        if self.paths:
+            try:
+                with self.wire(connect_for=0.5) as w:
+                    self.pid = w.hello.get("daemon_pid") or self.pid
+                    try:
+                        w.shutdown()
+                    except (WireError, OSError, ConnectionError):
+                        pass
+            except OSError:
+                pass
+            if self.pid:
+                deadline = time.time() + 10
+                while alive(self.pid) and time.time() < deadline:
+                    time.sleep(0.1)
+                if alive(self.pid):
+                    os.kill(self.pid, signal.SIGTERM)
+            if os.path.exists(self.paths.tmux_sock):
+                tmux = tmux_bin(self.bin, (self.env or {}).get("PATH"))
+                subprocess.run([tmux, "-S", self.paths.tmux_sock, "kill-server"],
+                               capture_output=True)
+            shutil.rmtree(self.paths.rt_dir, ignore_errors=True)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="ci/demo/testboard", description=__doc__.split("\n\n")[0])
+    ap.add_argument("scenario", nargs="?")
+    ap.add_argument("--bin", help="the mesimon binary (default: the main checkout's build)")
+    ap.add_argument("--check", action="store_true", help="no terminal: play, assert, clean up")
+    ap.add_argument("--keep", action="store_true", help="leave everything in place (debugging)")
+    ap.add_argument("--list", action="store_true", help="list the scenarios")
+    a = ap.parse_args(argv)
+    if a.list or not a.scenario:
+        for n in sorted(os.listdir(SCENARIOS)):
+            if n.endswith(".toml"):
+                say(n[:-5])
+        return 0 if a.list else 2
+    try:
+        sc = load_scenario(scenario_path(a.scenario))
+    except ScenarioError as e:
+        say(f"testboard: {e}")
+        return 2
+    binary = a.bin or default_bin()
+    if not binary or not os.access(binary, os.X_OK):
+        say(f"testboard: no mesimon binary at {binary}: build it, or name one with --bin")
+        return 2
+    board = TestBoard(sc, binary)
+
+    def leave(*_):
+        raise SystemExit(130)
+
+    signal.signal(signal.SIGHUP, leave)
+    signal.signal(signal.SIGTERM, leave)
+    code = 0
+    say(f"▶ {sc.get('title', a.scenario)} on {binary}")
+    try:
+        board.lay()
+        say("  " + ", ".join(f"{n} is {k}" for n, k in board.keys.items())
+            + f"; board {board.paths.proj16}")
+        if a.check:
+            passed, failed = board.check()
+            say(f"{'PASS' if not failed else 'FAIL'}: {passed} passed, {failed} failed")
+            code = 1 if failed else 0
+        else:
+            board.open()
+    except (WireError, RuntimeError, OSError) as e:
+        say(f"testboard: {e}")
+        code = 1
+    finally:
+        if a.keep:
+            say(f"  kept: {board.tmp} (daemon pid {board.pid})")
+        else:
+            board.clean()
+            say("  cleaned up: daemon stopped, tmux server killed, temp directory removed")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

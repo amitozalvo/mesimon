@@ -1,0 +1,69 @@
+# Phase 1 of hands and asks: a hand stays up until someone answers it.
+# On main a second raise replaces the first and a prompt lowers them all;
+# `--check` on the phase 1 build should pass.
+
+title = "Hands that stay"
+start_here = [
+    "Watch three hands arrive on A, one every twenty seconds.",
+    "Open A's pane and type: what is the weather",
+    "Look at A's card: all three hands are still up.",
+    "Lower one of A's hands.",
+    "Open B.",
+]
+
+[[ticket]]
+name = "A"
+title = "A: crowned, three hands"
+crown = true
+steps = [
+    { call = "raise_hand", args = { reason = "Paste this line into the plan: serials are one per unit" } },
+    { wait = 20 },
+    { call = "raise_hand", args = { reason = "Which tablets have the station link on?" } },
+    { wait = 20 },
+    { call = "raise_hand", args = { reason = "Staging is ready for your check" }, mark = "three-up" },
+    { call = "raise_hand", args = { reason = "Paste this line into the plan: serials are one per unit" }, show = true, mark = "asked-again" },
+]
+
+[[ticket]]
+name = "B"
+title = "B: one hand, no crown"
+steps = [
+    { call = "raise_hand", args = { reason = "Should the export keep the old column order?" } },
+    { turn = "end", mark = "raised" },
+]
+
+# What --check does, in order, and what must hold in the ticket files.
+[[check]]
+until = "B:raised"
+
+[[check]]
+until = "A:asked-again"
+
+[[check]]
+expect = "the repeated raise added nothing"
+ticket = "A"
+reasons = [
+    "Paste this line into the plan: serials are one per unit",
+    "Which tablets have the station link on?",
+    "Staging is ready for your check",
+]
+
+[[check]]
+type = "what is the weather"
+into = "A"
+
+[[check]]
+until = "A:turn-ended"
+
+[[check]]
+settle = 3
+
+[[check]]
+expect = "three hands open after the prompt"
+ticket = "A"
+hands = 3
+
+[[check]]
+expect = "B's one hand is up"
+ticket = "B"
+hands = 1

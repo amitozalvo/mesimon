@@ -454,6 +454,16 @@ the edited module only. A file its area's `main.rs` does not name is never compi
 
 The test seams (every `MESIMON_*` a test may set), the e2e pattern and the six areas are `crates/mesimon/tests/CLAUDE.md`.
 
+**Test boards** (T-1463): `ci/demo/testboard <scenario> [--bin B] [--check]` lays a throwaway
+board (repository, daemon, tmux and a `HOME` of its own, all in one new directory under the
+system temp directory) with a scenario from `ci/demo/scenarios/` playing on scripted agents:
+`ci/demo/scripted_agent.py`, launched through `MESIMON_CLAUDE_BIN` on the hook set's road, runs
+the launch's own hook commands and speaks to `mesimon mcp` as Claude Code does. Without
+`--check` it opens the board and cleans up when the board is quit; with it, it plays the
+scenario's `[[check]]` steps headless and asserts on the ticket files. The scenario format is
+the docstring of `ci/demo/testboard.py` and `hands-that-stay.toml`; tests in
+`ci/demo/testboard_test.py`.
+
 ## Release notes
 
 Use the `release-notes` skill (`/release-notes`). Lead with the concrete user-visible change,

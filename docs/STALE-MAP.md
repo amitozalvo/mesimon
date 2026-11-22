@@ -50705,3 +50705,35 @@ two-turn rig cases precede the implementation. Main's crown-directed worker hand
 comes down when told. The displaced assumption was that a later prompt or page departure
 answered the ask: both occurred without a decision on the observed boards. Main's phone
 has no explicit close operation; the contract records the paired-authority question.
+## Test boards: one command opens a throwaway board with a scenario playing (T-1463, 2026-11-23)
+
+**What shipped.** `ci/demo/testboard <scenario> [--bin B] [--check]`, so a person tries a roadmap
+phase on a board of its own before approving it. One new directory under the system temp
+directory holds the repository, a `HOME` every board process takes (state, machine files,
+`welcomed`, agent homes) and the parts' JSON; Codex and agy point at a missing file. Scripted
+agents (`ci/demo/scripted_agent.py`) stand in for Claude Code through `MESIMON_CLAUDE_BIN` with
+`MESIMON_CLAUDE_ROAD=hooks`: they paint the composer, run the launch's own `--settings` hook
+commands (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`), and speak to
+the `--mcp-config` server over stdio as `common::Shim` does, so any board tool is callable by
+name. A part plays in the turn its submitted launch words start; words the person types fire
+`UserPromptSubmit` at once and end the turn once the part is done. `--check` plays the
+scenario's `[[check]]` steps (typing is `send-keys` on the board's own tmux socket) and reads the
+open hands off `ticket.toml`. Cleanup is `shutdown` over the board's `orch.sock`, then the pid
+the `Hello` named (only if still alive), `kill-server` on its `tmux.sock`, and the runtime
+directory and the temp directory removed.
+
+**Phase 1's scenario, `hands-that-stay`, on main's build (0.1.0-beta.23): FAIL, 1 of 3.** The
+repeated raise left one hand where three should be, and the typed prompt left none. B's one hand
+passed. The phase 1 build has to pass all three.
+
+**Refuted.** A spawn with `submit_prompt: false` types the title into the box unsent, so the
+person's words joined it: parts start on submitted launch words instead. Treating a hook matcher
+as a tool regex alone dropped `SessionStart` (its matcher is the source, `startup`). A tmux
+target is `SessionRecord::sid16`, not the uuid.
+
+**Open.** `open_hands` counts every `raised` table holding a `reason` outside `hand_done` and
+`closed_keys`; if phase 1 stores open hands under another name, that one function changes.
+Nothing here has been opened in a terminal by this ticket (the person drives the TUI).
+
+**Tests.** `python3 -B ci/demo/testboard_test.py` (14), and `ci/demo/testboard hands-that-stay
+--check` on main's binary, as above, run from `/`, leaving no runtime, state or temp directory.
