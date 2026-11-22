@@ -50391,3 +50391,29 @@ reads `input_sent` on one more Enter and no second paste.
   `the_crown_sends_a_plan_back_with_words` alone on the old parser: red.
 - Rig D8, live, on a `claude-opus-5-5` crown with Claude Code 2.1.330 on the mod road: PASS in
   2.6 min. The verdict read `input_sent` and then `accepted: new`.
+
+## An agent's same-column `move_ticket` with no `before` answered ok and moved nothing (T-1433, 2026-11-22; another board's crown, on 0.1.0-beta.23)
+
+**What happened.** `AgentMoveTicket` said no `before` as `Position::Top`, the automatic movers'
+word, and `place_ticket`'s same-column guard does nothing with `Top`: only `Before` reaches
+`reorder_within`. So the answer was `AgentMoved` and the order stood. That is what that guard is
+meant to do for automove, `on_merged` and the forge, where a move into the ticket's own column is
+not an event. The "dropped to the bottom" case was a `before` that names no ticket in the
+destination: the ticket itself (`sits_before` and `order_before` take it out of the list they
+look it up in) or a ticket in another column. Both fall to the column's foot.
+
+**Changed.** `Daemon::agent_move_position` gives the agent's road its own slot. In the ticket's
+own column, no `before` is `Before(first other ticket)`: the top, by the reorder road, and a
+no-op when the ticket is already on top. A `before` naming the ticket itself keeps it where it
+is. A `before` that names no ticket in the destination is refused: "T-x is not in COL: before
+names a ticket there". The tool's text did not change.
+
+**Not this fault, left alone.** A person's `MoveTicket` sends `Before(before)`, and a
+same-column one with no `before` is the drop at the foot that the TUI's ghost means. Automove's
+`Top` into its own column stays a no-op. `place_ticket`, `sits_before` and `order_before` did
+not change.
+
+**Tests.** `server::same_column_move_tests` (8): middle and last to the top, already on top
+with the order unchanged, `before` itself from three slots, `before` a neighbour above and
+below, `before` outside the column refused, a cross-column top, and the other movers unchanged.
+On the old mapping, 4 are red: middle, last, itself, outside.
