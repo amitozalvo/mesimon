@@ -50696,3 +50696,12 @@ costs under 0.1%.
   Also refuted: **clamping the loop's deadline instead.** A 1 s clamp aliases the ten-frame
   spinner onto one glyph, so it reads as stopped. Pinned by
   `an_unfocused_board_turns_its_spinner_slower_and_never_stops_it`.
+## T-1462 · Contract for hands that stay (2026-11-23)
+
+The held [Phase 1 contract](phase-1-person-hands.md) pins person-directed hands, explicit
+id-based closure, a nine-open limit, sixteen retained closures and the old writer's
+future-version boundary. Its gated scripts, five hand-written frames and both providers'
+two-turn rig cases precede the implementation. Main's crown-directed worker hand still
+comes down when told. The displaced assumption was that a later prompt or page departure
+answered the ask: both occurred without a decision on the observed boards. Main's phone
+has no explicit close operation; the contract records the paired-authority question.

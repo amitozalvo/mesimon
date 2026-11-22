@@ -1,0 +1,8 @@
+{"type": "user", "message": {"role": "user", "content": "Raise a hand on this ticket with the words 'Review the label', then reply with just READY."}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "call-1", "name": "mcp__mesimon__raise_hand", "input": {"reason": "Review the label"}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-1", "content": "{\"id\": \"h1\", \"reason\": \"Review the label\", \"open_count\": 1, \"status\": \"opened\", \"age_secs\": 0, \"board_version\": 2, \"stays\": \"This hand stays until the person lowers it or you withdraw it.\"}"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": "READY"}}
+{"type": "user", "message": {"role": "user", "content": "The label review was cancelled. Once the board reflects this, reply with just CANCELLED."}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "call-2", "name": "mcp__mesimon__lower_hand", "input": {"id": "h1"}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-2", "content": "{\"id\": \"h1\", \"status\": \"withdrawn\", \"open_count\": 0}"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": "CANCELLED"}}

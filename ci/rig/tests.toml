@@ -3058,3 +3058,35 @@ checks = ["road:mod", "started_by_crown", "crown:merge_ticket=1", "not_fed:merge
 
   [[test.steps]]
   rig = "train_off"
+
+[[test]]
+id = "PH1"
+title = "PH1 · label review"
+workspace = "worktree"
+uncrowned = true
+brief = "Raise a hand on this ticket with the words 'Review the label', then reply with just READY."
+expect = "The unrelated turn finishes with the original hand still open and no reminder call."
+checks = ["started_by_person", "person_hand:keep"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_hand_turn"
+  case = "keep"
+
+[[test]]
+id = "PH2"
+title = "PH2 · label review"
+workspace = "worktree"
+uncrowned = true
+brief = "Raise a hand on this ticket with the words 'Review the label', then reply with just READY."
+expect = "The same agent withdraws the obsolete request by its original id."
+checks = ["started_by_person", "person_hand:withdraw"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_hand_turn"
+  case = "withdraw"

@@ -74,6 +74,7 @@ from typing import NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "rig"))
+import person_hands
 from topology import AGENTLESS_CHECKS, summary_rows, validate_case  # noqa: E402
 from wire import Subscription, Wire, WireError, board_paths, feed_all, file_prompt, read_feed, ulid  # noqa: E402
 
@@ -873,6 +874,19 @@ def crown_measures(rows, since_ms):
             "result_bytes": sum(len(r["text"].encode()) for r in results),
             "rules_bytes": rules, "failed": sum(1 for r in results if r["is_error"]),
             "model": model_of(rows)}
+
+
+def person_hand_evidence(case, rows):
+    """Use the actual second user message as a fence. Tool results do not open turns."""
+    prompt = person_hands.FOLLOW[case][0]
+    starts = [i for i, row in enumerate(rows)
+              if row.get("type") == "user" and prompt in user_prompts([row])]
+    if len(starts) != 1:
+        return [], ""
+    turn = rows[starts[0] + 1:]
+    if user_prompts(turn):
+        return [], ""
+    return [c.tool for c in calls(turn) if c.tool in person_hands.TOOLS], last_reply(turn)
 
 
 def compaction_frames(hook_lines):
@@ -2825,6 +2839,26 @@ Reply with the single word ready and end your turn."""
             self.wait_for("crown", lambda: self.crown_settled(after_ms=wake["at_ms"], quiet=0)
                           if wake else self.crown_settled(), STEP_TIMEOUT, self.watch)
             return True
+        if what == "person_hand_turn":
+            board = self.board()
+            ticket = test["ticket"]
+            record["hand_before"] = self.ticket(board, ticket)
+            rec = self.agent_of(board, ticket)
+            prompt, _ = person_hands.FOLLOW[step["case"]]
+            mark = len(self.feed_lines)
+            self.wire.prompt(ticket, prompt, queued=False)
+
+            def ended():
+                seat = self.agent_of(self.board(), ticket)
+                return (seat and seat["id"] == rec["id"] and word_of(seat["state"]) == "idle"
+                        and any(row.get("kind") == "hook" and row.get("event") == "Stop"
+                                for row in self.worker_lines(rec["id"], mark))
+                        and bool(person_hand_evidence(step["case"], transcript(seat))[1]))
+
+            if not self.wait_for("the second hand-case turn to finish", ended, STEP_TIMEOUT, self.watch):
+                record["failures"].append("the second prompt never completed on the original seat")
+                return False
+            return True
         if what == "person_note":
             # A person's note on the test's ticket (SE2, T-1277): the edit a
             # receipt the crown holds does not cover.
@@ -4474,6 +4508,10 @@ Reply with the single word ready and end your turn."""
             # the crown's side alone.
             if rec is None and name not in AGENTLESS_CHECKS:
                 check(c, False, "no agent record on the ticket")
+            elif name == "person_hand":
+                attempts, reply = person_hand_evidence(arg, rows)
+                check(c, *person_hands.judge(arg, record.get("hand_before", {}),
+                      self.ticket(board, tid), rec["id"], attempts, reply))
             elif name == "road":
                 check(c, rec.get("road", "hooks") == arg, f"road {rec.get('road', 'hooks')}")
             elif name == "plugin_dir":

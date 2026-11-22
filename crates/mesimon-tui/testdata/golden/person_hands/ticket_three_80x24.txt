@@ -1,0 +1,24 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Grapheme truncation
+ REVIEW for >1y ∙ created >1y ago
+
+
+  SESSIONS                                                                   1
+
+ ✓ ✻ claude                                                                >1y
+  x sleep
+
+   ! claude raised a hand  >1y
+   Keep the accent?
+
+ › ! claude raised a hand  >1y
+   Which width?
+
+   ! claude raised a hand  >1y
+   Ship the change?
+
+
+
+
+ ; next hand ∙ X lower hand ∙ enter focus                                ? keys

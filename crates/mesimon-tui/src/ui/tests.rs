@@ -18,6 +18,7 @@ use crate::theme::{Flavor, Profile, Theme};
 
 #[path = "tests/terminal_comparison.rs"]
 mod terminal_comparison;
+mod phase1_contract;
 
 fn ulid_n(n: u128) -> ulid::Ulid {
     ulid::Ulid(n)

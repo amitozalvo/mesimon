@@ -123,6 +123,7 @@ mod notified;
 #[cfg(test)]
 mod own_pane_tests;
 mod peer;
+mod person_hands;
 mod responsive;
 #[cfg(test)]
 mod same_column_move_tests;

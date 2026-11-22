@@ -1,0 +1,161 @@
+use super::*;
+use serde_json::json;
+
+fn board(n: usize, closed: bool) -> Board {
+    let mut b = fixture(false);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let mut value = serde_json::to_value(&*t).unwrap();
+    let by = format!("agent:{}", uuid_n(51));
+    let entries = [
+        json!({"id":"h1","at_ms":1730973600000u64,"by":by,"reason":"Keep the accent?"}),
+        json!({"id":"h2","at_ms":1730973660000u64,"by":by,"reason":"Which width?"}),
+        json!({"id":"h3","at_ms":1730973720000u64,"by":by,"reason":"Ship the change?"}),
+    ];
+    value["open_hands"] = json!(&entries[if closed { 2 } else { 0 }..n]);
+    if closed {
+        let mut one = entries[0].clone();
+        one["closed_by"] = json!("local");
+        one["closed_ms"] = json!(1730973780000u64);
+        let mut two = entries[1].clone();
+        two["closed_by"] = json!(by);
+        two["closed_ms"] = json!(1730973840000u64);
+        value["closed_hands"] = json!([one, two]);
+    }
+    *t = serde_json::from_value(value).unwrap();
+    b
+}
+
+fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
+    let mut fixture = board(n, closed);
+    // At the supported 20-row height, a shell on the rail leaves the whole
+    // pasted frame representable in a ticket note (no block-element art).
+    if page && h == 20 {
+        fixture.sessions.push(session(52, ulid_n(5), SessionKind::Bash, SessionState::Running));
+    }
+    let mut app = app_graphite(fixture);
+    app.cursor_col = 2;
+    app.cursor_row = Some(0);
+    if page {
+        app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+        app.poll_page_transcript();
+        if !closed {
+            press(&mut app, ';');
+        }
+    }
+    let buffer = cells(&app, w, h);
+    let actual = lines_of(&buffer);
+    // These are the pre-build frames, deliberately outside the golden updater.
+    assert_eq!(actual.join("\n") + "\n", want);
+    if page {
+        for (index, reason) in
+            ["Keep the accent?", "Which width?", "Ship the change?"].iter().enumerate()
+        {
+            let (x, y) = spot_of(&actual, reason);
+            let ink = if closed && index < 2 {
+                app.theme.attn_faded().fg.unwrap()
+            } else {
+                app.theme.attn
+            };
+            assert_eq!(buffer[(x, y)].fg, ink, "{reason}");
+        }
+    }
+}
+
+macro_rules! screen {
+    ($name:ident,$n:expr,$page:expr,$closed:expr,$w:expr,$h:expr,$file:literal) => {
+        #[test]
+        #[ignore = "phase 1 contract"]
+        fn $name() {
+            frame(
+                $n,
+                $page,
+                $closed,
+                $w,
+                $h,
+                include_str!(concat!("../../../testdata/golden/person_hands/", $file, ".txt")),
+            );
+        }
+    };
+}
+screen!(card_one, 1, false, false, 120, 30, "board_one_120x30");
+screen!(card_three, 3, false, false, 120, 30, "board_three_120x30");
+screen!(page_second_selected, 3, true, false, 120, 20, "ticket_three_120x20");
+screen!(page_person_lowered_and_asker_withdrew, 3, true, true, 120, 30, "ticket_closed_120x30");
+screen!(page_narrow, 3, true, false, 80, 24, "ticket_three_80x24");
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn leaving_a_page_does_not_acknowledge_a_hand() {
+    let mut app = app_graphite(fixture_raised());
+    app.cursor_col = 2;
+    app.cursor_row = Some(0);
+    app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.screen, Screen::Ticket { .. }));
+    assert!(app.board.ticket(ulid_n(5)).unwrap().hand_raised());
+    app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.screen, Screen::Board));
+    assert!(app.board.ticket(ulid_n(5)).unwrap().hand_raised());
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn lower_names_the_selected_id_and_cycle_wraps() {
+    for (steps, id) in [(0, "h1"), (1, "h2"), (2, "h3"), (3, "h1")] {
+        let (mut app, sent) = App::for_test_logged(
+            board(3, false),
+            Theme::new(Flavor::Graphite, Profile::TrueColor),
+            false,
+        );
+        app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+        for _ in 0..steps {
+            press(&mut app, ';');
+        }
+        assert!(!sent.borrow().iter().any(|s| s.starts_with("LowerHand")));
+        press(&mut app, 'X');
+        let log = sent.borrow();
+        let lowers: Vec<_> = log.iter().filter(|s| s.starts_with("LowerHand")).collect();
+        assert_eq!(lowers.len(), 1, "{log:?}");
+        assert!(lowers[0].contains(&format!("\"{id}\"")), "{:?}", lowers[0]);
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn hand_rows_interleave_with_their_askers_words_once_at_raise_time() {
+    let mut b = fixture(false);
+    let t = b.ticket_mut(ulid_n(3)).unwrap();
+    let mut v = serde_json::to_value(&*t).unwrap();
+    let asker = format!("agent:{}", uuid_n(31));
+    v["open_hands"] = json!([
+        {"id":"h1","by":asker,"at_ms":1730973660000u64,"reason":"Revised width?"},
+        {"id":"h2","by":asker,"at_ms":1730973780000u64,"reason":"Keep the label?"},
+        {"id":"h3","by":format!("agent:{}",uuid_n(32)),"at_ms":1730973840000u64,"reason":"Another seat's question"}
+    ]);
+    *t = serde_json::from_value(v).unwrap();
+    let events = [
+        json!({"type":"user","uuid":"1","timestamp":"2024-11-07T10:00:00Z","message":{"role":"user","content":"Measure the label."}}),
+        json!({"type":"assistant","uuid":"2","timestamp":"2024-11-07T10:01:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"mcp__mesimon__raise_hand","input":{"reason":"Original width?"}}]}}),
+        json!({"type":"assistant","uuid":"3","timestamp":"2024-11-07T10:02:00Z","message":{"role":"assistant","content":[{"type":"text","text":"Measured both labels."}]}}),
+        json!({"type":"user","uuid":"4","timestamp":"2024-11-07T10:04:00Z","message":{"role":"user","content":"Count the columns."}}),
+    ];
+    let body = events.iter().map(|r| format!("{r}\n")).collect::<String>();
+    let path = write_transcript("phase1-order", &body);
+    attach_transcript(&mut b, &path);
+    let mut app = app_graphite(b);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    app.poll_page_transcript();
+    let page = render(&app, 120, 50).join("\n");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    let mut cursor = 0;
+    for words in [
+        "Measure the label.",
+        "Revised width?",
+        "Measured both labels.",
+        "Keep the label?",
+        "Count the columns.",
+    ] {
+        assert_eq!(page.matches(words).count(), 1, "{words}: {page}");
+        cursor += page[cursor..].find(words).expect("raise-time order") + words.len();
+    }
+    assert!(!page.contains("Original width?") && !page.contains("Another seat's question"));
+}

@@ -1,0 +1,6 @@
+{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Raise a hand on this ticket with the words 'Review the label', then reply with just READY."}]}}
+{"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "call-1", "input": "text(await tools.mcp__mesimon__raise_hand({\"reason\": \"Review the label\"}));"}}
+{"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "READY"}]}}
+{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "The label review was cancelled. Once the board reflects this, reply with just CANCELLED."}]}}
+{"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "call-2", "input": "text(await tools.mcp__mesimon__lower_hand({\"id\": \"h1\"}));"}}
+{"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "CANCELLED"}]}}

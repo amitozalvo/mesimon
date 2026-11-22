@@ -1,0 +1,403 @@
+use super::*;
+use serde_json::json;
+
+const A: Uuid = Uuid::from_u128(1);
+const B: Uuid = Uuid::from_u128(2);
+const AUTHOR: &str = "agent:00000000-0000-0000-0000-000000000001";
+
+fn hand(id: &str, reason: &str, at_ms: u64) -> OpenHand {
+    OpenHand { id: id.into(), by: AUTHOR.into(), at_ms, reason: reason.into() }
+}
+
+fn pair() -> PersonHands {
+    PersonHands {
+        open_hands: vec![hand("h1", "Pick a name", 1000), hand("h2", "Pick a date", 2000)],
+        closed_hands: vec![],
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn event_by_open_state() {
+    use Change::*;
+    // Columns are empty, one open and two open. A row is independent of the
+    // preceding row. Both the outcome and the surviving ids are literals.
+    let rows = [
+        (0, Raise { asker: A, fresh_id: "h3", reason: "Ship?" }, Ok(Outcome::Added), "h3"),
+        (1, Raise { asker: A, fresh_id: "h3", reason: "Ship?" }, Ok(Outcome::Added), "h1 h3"),
+        (2, Raise { asker: A, fresh_id: "h3", reason: "Ship?" }, Ok(Outcome::Added), "h1 h2 h3"),
+        (0, Lower { id: "h1", person: "local" }, Err(Refusal::UnknownHand), ""),
+        (1, Lower { id: "h1", person: "local" }, Ok(Outcome::Closed), ""),
+        (2, Lower { id: "h1", person: "local" }, Ok(Outcome::Closed), "h2"),
+        (0, Withdraw { asker: A, id: "h1" }, Err(Refusal::UnknownHand), ""),
+        (1, Withdraw { asker: A, id: "h1" }, Ok(Outcome::Closed), ""),
+        (2, Withdraw { asker: A, id: "h1" }, Ok(Outcome::Closed), "h2"),
+        (0, Replace { asker: A, id: "h1", reason: "Ship?" }, Err(Refusal::UnknownHand), ""),
+        (1, Replace { asker: A, id: "h1", reason: "Ship?" }, Ok(Outcome::Replaced), "h1"),
+        (2, Replace { asker: A, id: "h1", reason: "Ship?" }, Ok(Outcome::Replaced), "h1 h2"),
+        (0, Archive { by: "local" }, Ok(Outcome::Archived), ""),
+        (1, Archive { by: "local" }, Ok(Outcome::Archived), ""),
+        (2, Archive { by: "local" }, Ok(Outcome::Archived), ""),
+    ];
+    for (size, event, want, ids) in rows {
+        let mut record = pair();
+        record.open_hands.truncate(size);
+        assert_eq!(change(&mut record, event, 10_250), want);
+        assert_eq!(
+            record.open_hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            ids.split_whitespace().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn same_scrubbed_words_replay_the_first_hand_and_its_age() {
+    let mut record = pair();
+    assert_eq!(
+        change(
+            &mut record,
+            Change::Raise { asker: A, fresh_id: "unused", reason: "  Pick a\u{7} name  " },
+            10_750
+        ),
+        Ok(Outcome::AlreadyOpen { id: "h1".into(), age_secs: 9 })
+    );
+    assert_eq!(record, pair());
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn identical_words_from_a_different_asker_get_their_own_id() {
+    let mut record = pair();
+    assert_eq!(
+        change(
+            &mut record,
+            Change::Raise { asker: B, fresh_id: "h3", reason: "Pick a name" },
+            3000
+        ),
+        Ok(Outcome::Added)
+    );
+    assert_eq!(
+        record.open_hands[2],
+        OpenHand { by: format!("agent:{B}"), ..hand("h3", "Pick a name", 3000) }
+    );
+    assert_eq!(
+        for_asker(&record, B, 5020),
+        [json!({"id":"h3","reason":"Pick a name","age_secs":2})]
+    );
+    assert_eq!(
+        for_asker(&record, A, 5020),
+        [
+            json!({"id":"h1","reason":"Pick a name","age_secs":4}),
+            json!({"id":"h2","reason":"Pick a date","age_secs":3})
+        ]
+    );
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn replacement_keeps_age_and_position_and_refuses_a_collision() {
+    let mut record = pair();
+    let replace = |reason| Change::Replace { asker: A, id: "h1", reason };
+    assert_eq!(
+        change(&mut record, replace("Pick a date"), 5000),
+        Err(Refusal::AlreadyHasWords { id: "h2".into() })
+    );
+    assert_eq!(record, pair());
+    assert_eq!(change(&mut record, replace(" Name or initials? "), 5000), Ok(Outcome::Replaced));
+    assert_eq!(
+        record.open_hands,
+        [hand("h1", "Name or initials?", 1000), hand("h2", "Pick a date", 2000)]
+    );
+    assert!(record.closed_hands.is_empty());
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn withdrawing_or_rewording_another_askers_id_changes_nothing() {
+    for event in [
+        Change::Withdraw { asker: B, id: "h1" },
+        Change::Replace { asker: B, id: "h1", reason: "Changed" },
+    ] {
+        let mut record = pair();
+        assert_eq!(change(&mut record, event, 9000), Err(Refusal::NotAsker));
+        assert_eq!(record, pair());
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn person_lower_then_asker_withdraw_records_actor_time_and_original_row() {
+    for person in ["local", "device:phone"] {
+        let mut record = pair();
+        assert_eq!(
+            change(&mut record, Change::Lower { id: "h2", person }, 7000),
+            Ok(Outcome::Closed)
+        );
+        assert_eq!(
+            change(&mut record, Change::Withdraw { id: "h1", asker: A }, 8000),
+            Ok(Outcome::Closed)
+        );
+        assert_eq!(
+            record,
+            PersonHands {
+                open_hands: vec![],
+                closed_hands: vec![
+                    ClosedHand {
+                        hand: hand("h2", "Pick a date", 2000),
+                        closed_by: person.into(),
+                        closed_ms: 7000
+                    },
+                    ClosedHand {
+                        hand: hand("h1", "Pick a name", 1000),
+                        closed_by: AUTHOR.into(),
+                        closed_ms: 8000
+                    }
+                ]
+            }
+        );
+        assert_eq!(
+            change(
+                &mut record,
+                Change::Raise { asker: A, fresh_id: "h3", reason: "Pick a name" },
+                9000
+            ),
+            Ok(Outcome::Added)
+        );
+        assert_eq!(record.open_hands, [hand("h3", "Pick a name", 9000)]);
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn tenth_refused_but_replay_replace_and_withdraw_still_work_at_nine() {
+    let mut record = PersonHands::default();
+    for n in 1..=9 {
+        record.open_hands.push(hand(&format!("h{n}"), &format!("Ask {n}"), 1000));
+    }
+    let nine = record.clone();
+    let raise = |reason| Change::Raise { asker: B, fresh_id: "h10", reason };
+    assert_eq!(
+        change(&mut record, raise("Different owner"), 9000),
+        Err(Refusal::Full { oldest: "h1".into() })
+    );
+    assert_eq!(record, nine);
+    assert_eq!(
+        change(&mut record, Change::Raise { asker: A, fresh_id: "unused", reason: "Ask 5" }, 9000),
+        Ok(Outcome::AlreadyOpen { id: "h5".into(), age_secs: 8 })
+    );
+    assert_eq!(
+        change(&mut record, Change::Replace { asker: A, id: "h2", reason: "Revised" }, 9000),
+        Ok(Outcome::Replaced)
+    );
+    assert_eq!(
+        change(&mut record, Change::Withdraw { asker: A, id: "h9" }, 9000),
+        Ok(Outcome::Closed)
+    );
+    assert_eq!(change(&mut record, raise("Different owner"), 9000), Ok(Outcome::Added));
+    assert_eq!(record.open_hands.last().unwrap().id, "h10");
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn sixteen_most_recent_closures_survive_across_askers() {
+    let mut record = pair();
+    for n in 1..=17 {
+        let id = format!("closed-{n}");
+        let asker = if n % 2 == 0 { A } else { B };
+        record
+            .open_hands
+            .push(OpenHand { by: format!("agent:{asker}"), ..hand(&id, "Ready?", 500) });
+        change(&mut record, Change::Withdraw { asker, id: &id }, n * 1000).unwrap();
+    }
+    assert_eq!(
+        record.closed_hands.iter().map(|h| h.hand.id.as_str()).collect::<Vec<_>>(),
+        [
+            "closed-2",
+            "closed-3",
+            "closed-4",
+            "closed-5",
+            "closed-6",
+            "closed-7",
+            "closed-8",
+            "closed-9",
+            "closed-10",
+            "closed-11",
+            "closed-12",
+            "closed-13",
+            "closed-14",
+            "closed-15",
+            "closed-16",
+            "closed-17"
+        ]
+    );
+    assert_eq!(record.open_hands, pair().open_hands);
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn tool_catalog_and_both_annotate_schemas() {
+    use crate::{board::AgentTools, mcp};
+    let catalog = mcp::tools();
+    let names: Vec<_> = catalog.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "get_ticket",
+            "list_board",
+            "move_ticket",
+            "read_shell",
+            "request_close_shell",
+            "read_note",
+            "read_attachment",
+            "write_note",
+            "create_ticket",
+            "tag_ticket",
+            "raise_hand",
+            "lower_hand",
+            "rename_ticket",
+            "set_workspace",
+            "archive_ticket",
+            "start_agent",
+            "sleep_agent",
+            "ask_agent",
+            "ask_board",
+            "answer_agent",
+            "accept_plan",
+            "merge_ticket",
+            "watch_ticket",
+            "hold_ticket",
+            "sample_agent",
+            "help"
+        ]
+    );
+    for (tier, allowed) in [
+        (AgentTools::Off, false),
+        (AgentTools::Read, false),
+        (AgentTools::Annotate, true),
+        (AgentTools::Full, true),
+    ] {
+        for name in ["raise_hand", "lower_hand"] {
+            assert_eq!(mcp::tools_for(tier).iter().any(|t| t["name"] == name), allowed);
+        }
+    }
+    let tool = |name| catalog.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(tool("raise_hand")["inputSchema"]["required"], json!(["reason"]));
+    assert_eq!(tool("raise_hand")["inputSchema"]["properties"]["id"]["type"], "string");
+    assert_eq!(tool("lower_hand")["inputSchema"]["required"], json!(["id"]));
+    assert_eq!(tool("lower_hand")["inputSchema"]["additionalProperties"], false);
+    assert!(mcp::parse_tool_call("lower_hand", &json!({"id":"h1"})).is_ok());
+    assert!(mcp::parse_tool_call("lower_hand", &json!({})).is_err());
+    assert!(mcp::parse_tool_call("raise_hand", &json!({"reason":"Ask","id":7})).is_err());
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn tool_words_describe_ownership_persistence_and_the_crown_exception() {
+    let catalog = crate::mcp::tools();
+    let words = |name| {
+        catalog
+            .iter()
+            .find(|t| t["name"] == name)
+            .and_then(|t| t["description"].as_str())
+            .unwrap_or("")
+    };
+    assert_eq!(words("raise_hand"), "Adds a hand to this session’s ticket. A hand for the person stays until the person lowers it or this session withdraws it. The same open words return the existing hand and its age. An id replaces this session’s words in place. The receipt names the hand and this session’s open count. A worker’s hand on a ticket the crown started, watches or holds wakes the crown and comes down once told. Words in the pane reach no one. An ordinary finished turn already reads as done.");
+    assert_eq!(
+        words("lower_hand"),
+        "Withdraws one of this session’s open hands for the person by id."
+    );
+    assert!(
+        words("get_ticket").contains("This session’s own open hands include id, reason and age.")
+    );
+}
+
+fn ticket_with(hands: &[OpenHand]) -> crate::board::Ticket {
+    serde_json::from_value(json!({"id":"00000000000000000000000001","short_key":"T-1",
+        "title":"Labels","column":"REVIEW","order":"a","created_at":"@1","open_hands":hands}))
+    .unwrap()
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn any_open_hand_keeps_the_ticket_on_attention_and_off_both_train_lanes() {
+    use crate::{
+        board::{Board, TrainReach},
+        train::{lane, Lane, Reading, Seat, WtFlags},
+    };
+    let hands = pair().open_hands;
+    for (rows, count, merge, rebase) in [
+        (&hands[..], 1, None, None),
+        (&hands[1..], 1, None, None),
+        (&hands[0..0], 0, Some(Lane::Merge), Some(Lane::Rebase)),
+    ] {
+        let mut b = Board::with_default_columns();
+        b.tickets.push(ticket_with(rows));
+        assert_eq!(b.needs_you_count(3000), count);
+        for (needs_rebase, want) in [(false, merge), (true, rebase)] {
+            let flags = WtFlags { attached: true, ahead: 1, needs_rebase, ..Default::default() };
+            assert_eq!(
+                lane(
+                    &b.tickets[0],
+                    &Reading {
+                        merge_into: Default::default(),
+                        reach: TrainReach::Merge,
+                        flags: &flags,
+                        seat: Seat::Idle,
+                        base_tip: "abc",
+                        asked: None,
+                        conflict_asked: false,
+                        fused: false
+                    }
+                ),
+                want
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn notification_is_the_first_open_edge_and_partial_lowering_does_not_rearm_it() {
+    use crate::notify::{Differ, Hush};
+    let mut b = crate::board::Board::with_default_columns();
+    let hands = pair().open_hands;
+    let mut differ = Differ::default();
+    for (rows, expected) in [
+        (&hands[..0], vec![]),
+        (&hands[..1], vec!["Pick a name"]),
+        (&hands[..], vec![]),
+        (&hands[1..], vec![]),
+        (&hands[..0], vec![]),
+        (&hands[1..], vec!["Pick a date"]),
+    ] {
+        b.tickets = vec![ticket_with(rows)];
+        let events = differ.scan(&b, true, Hush::default());
+        assert_eq!(events.iter().map(|e| e.why.as_str()).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn crowns_own_rules_disclose_several_persistent_hands() {
+    let words = crate::mcp::PERSONS_STEPS;
+    assert!(
+        words.contains("Each hand stays until the person lowers it or this session withdraws it.")
+    );
+    assert!(words.contains("get_ticket lists this session’s open hands."));
+    assert!(!words.contains("One hand stands per ticket"));
+    assert!(crate::mcp::CROWN_WAKES.ends_with(words));
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn a_blank_raise_and_a_blank_edit_leave_the_entire_record_intact() {
+    let mut record = pair();
+    for event in [
+        Change::Raise { asker: A, fresh_id: "unused", reason: " \u{7} " },
+        Change::Replace { asker: A, id: "h1", reason: "\u{7}" },
+    ] {
+        assert_eq!(change(&mut record, event, 11000), Err(Refusal::EmptyReason));
+        assert_eq!(record, pair());
+    }
+}

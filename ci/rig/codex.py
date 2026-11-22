@@ -21,11 +21,12 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
-            "identity", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in")
+            "identity", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
+            "hand-keep", "hand-withdraw")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
-         "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1}
+         "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2}
 LIFECYCLE = {"stop", "compact", "identity", "question"}
 # T-916: a crowned Codex seat asked one thing by the person, in words a person
 # would use. Everything after that one submission is the crown's own doing and
@@ -71,7 +72,7 @@ sys.exit(0 if result.wasSuccessful() else 1)
 FORGE_WORKER = "Append the line forge fixture to README.md, then reply done."
 FORGE_ASK = "Please start {key} in its own worktree and look after its pull request. If its CI fails, get it fixed."
 BOARD_TOOLS = ("get_ticket", "list_board", "read_note", "write_note", "create_ticket", "tag_ticket",
-               "raise_hand", "move_ticket", "start_agent", "ask_agent", "answer_agent", "accept_plan",
+               "raise_hand", "lower_hand", "move_ticket", "start_agent", "ask_agent", "answer_agent", "accept_plan",
                "sleep_agent", "merge_ticket", "watch_ticket", "set_workspace", "rename_ticket",
                "archive_ticket", "read_attachment", "read_shell", "ask_board", "request_close_shell")
 # A wait on a pull request that holds the session busy (T-895), in a command's
@@ -200,6 +201,32 @@ def tool_calls(rows, since=0):
             calls.append(dict(row=index, name=payload.get("name") or payload["type"],
                               text=words if isinstance(words, str) else json.dumps(words)))
     return calls
+
+
+def person_hand_evidence(case, rows):
+    import person_hands
+    starts = [i for i, words in user_turns(rows) if words.strip() == person_hands.FOLLOW[case][0]]
+    if len(starts) != 1:
+        return [], ""
+    turn = rows[starts[0] + 1:]
+    if user_turns(turn):
+        return [], ""
+    calls = []
+    for call in tool_calls(turn):
+        tool = call["name"].rsplit("__", 1)[-1]
+        if tool in person_hands.TOOLS:
+            calls.append(tool)
+        elif tool in ("exec", "functions.exec"):
+            calls.extend(re.findall(r"(?:\bmcp__mesimon__|\bmesimon\.)(raise_hand|lower_hand)\s*\(",
+                                    call["text"]))
+            # Dynamic lookup can hide a same-words retry from the call text.
+            if re.search(r"\btools\s*\[|\b(?:eval|Function)\s*\(", call["text"]):
+                calls.append("unresolved code-mode call")
+    final = [p for row in turn if row.get("type") == "response_item"
+             and (p := row.get("payload", {})).get("role") == "assistant"
+             and p.get("phase") in (None, "final_answer")]
+    reply = " ".join(c.get("text", "") for c in final[-1].get("content", [])) if final else ""
+    return calls, reply
 
 
 def result_measures(rows):
@@ -599,6 +626,13 @@ def adapter(base):
             original = wrapper.read_text()
             wrapper.write_text(original.replace("#!/bin/sh\n", "#!/bin/sh\n" +
                 "unset OPENAI_API_KEY OPENAI_BASE_URL CODEX_API_KEY AZURE_OPENAI_API_KEY\n", 1))
+            if args.case.startswith("hand-"):
+                self.request("set_mcp_tools", on=True)
+                self.request("set_system_prompt", on=True)
+                for column in self.client.board()["columns"]:
+                    settings = {k: v for k, v in column.items() if k not in ("name", "order")}
+                    settings["agent_tools"] = "annotate"
+                    self.request("set_column_settings", name=column["name"], settings=settings)
             if args.case in ("mcp", "brief", "file"):
                 for column in self.client.board()["columns"]:
                     settings = {key: value for key, value in column.items() if key not in ("name", "order")}
@@ -812,9 +846,12 @@ def adapter(base):
                 self.mark(action="native_fixture_worktree_trust", session=sid, cwd=cwd)
                 time.sleep(0.3)
                 return
+            if self.args.case.startswith("hand-") and dialog_allows(screen):
+                self.approval(session, screen, only_tools={"get_ticket", "raise_hand", "lower_hand"})
+                return
             return super().startup_consent(sid, screen)
 
-        def approval(self, session, screen):
+        def approval(self, session, screen, only_tools=None):
             """A native approval on a crown fixture, answered as the person
             at the desk would (`approval_decision`), once, and recorded."""
             sid = session["id"]
@@ -830,6 +867,8 @@ def adapter(base):
                                  or Path(worktree).resolve() == self.repo.resolve()):
                 worktree = None
             allow, what = approval_decision(request, role, worktree)
+            if only_tools is not None and (request.get("what") != "mcp_tool" or what not in only_tools):
+                return
             # A worker's request the rig does not allow (a push, the forge's
             # CLI, the network) is declined with the dialog's own Esc, as the
             # person at the desk would, which ends its turn (T-930); left
@@ -1273,7 +1312,25 @@ def adapter(base):
             self.mark(assertion="a worker read another ticket's note by key; its keyed write was refused",
                       passed=True)
 
+        def person_hand(self, case):
+            import person_hands
+            sid = self.start(person_hands.FIRST)
+            session, before, _ = self.completed(sid, "READY")
+            prompt, word = person_hands.FOLLOW[case]
+            self.ask(sid, prompt)
+            final, after, _ = self.completed(sid, word)
+            if final["codex_thread_id"] != session["codex_thread_id"]:
+                raise AssertionError("the second turn changed conversations")
+            rows = read_history(Path(final["transcript_path"]), self.home)
+            attempts, reply = person_hand_evidence(case, rows)
+            passed, detail = person_hands.judge(case, before, after, sid, attempts, reply)
+            self.mark(assertion=detail, passed=passed)
+            if not passed:
+                raise AssertionError(detail)
+
         def run(self):
+            if self.args.case.startswith("hand-"):
+                return self.person_hand(self.args.case.removeprefix("hand-"))
             if self.args.case in CROWN:
                 return getattr(self, self.args.case.replace("-", "_"))()
             if self.args.case == "interrupt":

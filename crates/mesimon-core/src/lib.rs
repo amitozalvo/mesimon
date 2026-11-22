@@ -35,6 +35,7 @@ pub mod links;
 pub mod mcp;
 pub mod mesophon;
 pub mod notify;
+pub mod person_hand;
 pub mod prefs;
 pub mod principal;
 pub mod prompts;
