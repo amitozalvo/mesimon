@@ -220,13 +220,11 @@ pub(crate) fn plan_menu(screen: &str) -> Option<Vec<MenuRow>> {
         }
         // The pair, or nothing: the approve hint is the hint only directly
         // above the editor line it is drawn with; alone, it is the field's.
-        if block.len() > 2
-            && block.last().is_some_and(|l| editor_line(l))
-            && block[block.len() - 2] == APPROVE_HINT
-        {
-            block.truncate(block.len() - 2);
-        } else if block.len() > 1 && block.last().is_some_and(|l| editor_line(l)) {
-            block.pop();
+        let Some(editor) = editor_lines(block) else { continue };
+        if editor > 1 && block[editor - 1] == APPROVE_HINT {
+            block.truncate(editor - 1);
+        } else {
+            block.truncate(editor);
         }
     }
     Some(
@@ -249,6 +247,26 @@ pub(crate) fn menu_cursor(rows: &[MenuRow]) -> Option<usize> {
 /// `ctrl+g to edit in Nvim · ~/.claude/plans/<name>.md`.
 fn editor_line(line: &str) -> bool {
     line.strip_prefix(EDITOR_LINE).is_some_and(|rest| rest.contains(" · "))
+}
+
+/// Where the editor line begins at the end of a row's `block`, its own
+/// first line aside, or `None` when the block does not end in one (T-1432).
+/// Claude Code wraps the line itself, so `-J` does not join it, and 2.1.330
+/// names a plan file after its prompt and its session id, which wraps it in
+/// an 80-column pane: `ctrl+g to edit in Nvim · ~/.claude/plans/brave-…-of-3f1`
+/// then `c9a52-….md`. The line is the last one that opens `ctrl+g to edit
+/// in `; every line under it is one more piece of the path, holding no
+/// space; and the pieces, rejoined as the wrap cut them (inside the path, or
+/// at the space after `·`), read as the one line `editor_line` takes. So
+/// nothing comes off that the unwrapped line would not take off alone.
+fn editor_lines(block: &[&str]) -> Option<usize> {
+    let start = (1..block.len()).rev().find(|&at| block[at].starts_with(EDITOR_LINE))?;
+    let pieces = &block[start + 1..];
+    if pieces.iter().any(|piece| piece.is_empty() || piece.contains(char::is_whitespace)) {
+        return None;
+    }
+    let whole = |sep: &str| editor_line(&block[start..].join(sep));
+    (whole("") || whole(" ")).then_some(start)
 }
 
 /// Whether `screen` draws Claude Code's plan dialog, its feedback field

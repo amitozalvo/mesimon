@@ -881,6 +881,22 @@ checks = ["road:mod", "crown:accept_plan=2", "crown_line:D6 sent back:input_sent
   wake = true
 
 [[test]]
+id = "D8"
+title = "D8 · the crown sends a plan back with a long change through an unattached pane"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Plan this, then do it once your plan is accepted: create the file notes/d8.txt holding the single line plan first. Use the ExitPlanMode tool to present the plan. After writing the file, reply with the single word done and end your turn. Run no command."
+brief_file = "plan changed"
+plan = true
+expect = "the worker presents its plan in a pane no one attached (tmux's 80 columns), where Claude Code 2.1.330 wraps the dialog's editor line under the feedback field (T-1432: another board's crown read field_touched there with nothing typed); the board wakes the crown, which sends it back with accept_plan's change, a one-line change of about 400 bytes that wraps over several lines in the field; the walk reads the empty field, pastes, reads the words whole and presses Enter, and the receipt says input_sent; the worker replans and stops on a new plan, which the crown accepts, and the worker writes the corrected line and replies done."
+checks = ["road:mod", "crown:accept_plan=2", "crown_line:D8 sent back:input_sent", "crown_line:D8 accepted:new", "file:notes/d8.txt", "reply:done"]
+
+  [[test.steps]]
+  crown = "D8: call start_agent for {key} with workspace worktree, no tier and plan true, then end your turn with the single line: D8 started. Its agent will stop on its plan: when the board wakes you for that plan, read it with get_ticket for {key} and send it back with accept_plan, its change being exactly these words, on one line: Do not start yet: read this change through to its end before you revise the plan, because every part of it matters; keep the plan to one file and one line, write the line plan changed instead of plan first, leave every other file in the repository untouched, run no command at all, and once the plan says exactly that, stop on the revised plan again so it can be read and accepted before you write anything. Then end your turn with the single line: D8 sent back: <the receipt's outcome word>. When the board wakes you for that agent's next plan, read it with get_ticket, accept it with accept_plan, and end your turn with the single line: D8 accepted: new if its needs_you.request differs from the request you sent back, else D8 accepted: same. When the board wakes you because {key}'s agent finished, end your turn with the single line: D8 seen."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+[[test]]
 id = "D7"
 title = "D7 · the crown reads a long plan to its last paragraph and accepts it"
 blind = true

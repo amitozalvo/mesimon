@@ -9289,10 +9289,19 @@ fn a_plan_sent_back_stops_at_any_hand_but_the_crown_s() {
     let needs = b.c.agent_read(b.sa, &b.kw.clone()).unwrap().needs_you.expect("still on its plan");
     assert_eq!(needs.request.as_deref(), Some("toolu_w8"), "the same request");
     assert_eq!(needs.plan.as_deref(), Some(BED_PLAN), "the same plan");
-    // The field holds the crown's words now: the next walk stops on them,
-    // but it is not refused at the call as a plan that changed.
+    // The field holds the crown's words now, unsent as far as the board saw
+    // (T-1432): the same change again is not refused at the call as a plan
+    // that changed, and presses Enter on them, never pasting them twice.
+    std::fs::remove_file(b.h.dir.join(format!("keep-{}", b.kw))).unwrap();
+    let (p0, e0) = (pastes(&b), enters(&b));
     let again = b.call("toolu_w8", words);
-    assert_eq!(revised(again), ("unknown".to_string(), Some("field_touched".to_string())));
+    wait_until(std::time::Duration::from_secs(10), "the second Enter", || enters(&b) == e0 + 1);
+    b.clear("toolu_r8");
+    assert_eq!(revised(again), ("input_sent".to_string(), None));
+    assert_eq!(pastes(&b), p0, "the words typed once");
+    let changed = std::fs::read_to_string(b.changed()).unwrap();
+    let changed: serde_json::Value = serde_json::from_str(&changed).unwrap();
+    assert_eq!(changed["text"], words, "the field held them once");
 }
 
 /// A plan sent back leaves needs-you with its dialog, and only on a screen

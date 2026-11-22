@@ -2400,7 +2400,12 @@ impl Daemon {
                     {
                         self.control_changed();
                     }
-                    let reason = walk_reason(reason, pending.steps);
+                    // A plan sent back whose words went in and were not
+                    // sent says so (T-1432): they sit in the field, where
+                    // the same change again presses Enter on them.
+                    let typed = matches!(pending.answer, DeliveryAnswer::Revise { .. })
+                        && !pending.walk.pasted.is_empty();
+                    let reason = walk_reason(reason, pending.steps, typed);
                     let screen = (!unseen).then_some(screen.as_str());
                     self.control_settle_seen(id, pending, "unknown", Some(reason), screen);
                 }
@@ -6775,10 +6780,18 @@ struct Row {
     text: String,
 }
 
+/// A plan change's words in the field, unsent (T-1432), and the call that
+/// sends them: the walk presses Enter on a field that reads them whole.
+const CHANGE_LEFT_TYPED: &str = "change typed, not sent: the same change sends it";
+
 /// Why a walk stopped, with the keys already sent on record: a receipt
-/// after `steps` keys says the cursor is no longer where the dialog opened.
-fn walk_reason(reason: &str, steps: u8) -> String {
-    if steps > 0 {
+/// after `steps` keys says the cursor is no longer where the dialog opened,
+/// and one whose plan change was pasted (`typed`, T-1432) says the words
+/// are in the field, unsent.
+fn walk_reason(reason: &str, steps: u8, typed: bool) -> String {
+    if typed {
+        format!("{reason}; {CHANGE_LEFT_TYPED}")
+    } else if steps > 0 {
         format!("{reason}; cursor moved")
     } else {
         reason.to_string()
@@ -8020,15 +8033,23 @@ fn revise_step(
     let current = crate::plan_dialog::menu_cursor(&rows).ok_or(Miss::ShapeUnrecognised)?;
     let fields: Vec<&String> = rows.iter().map(|r| &r.field).collect();
     let label = squeeze(crate::plan_dialog::FEEDBACK_ROW);
+    let words = squeeze(text);
     let Some(&row) = walk.pasted.first() else {
         if walk.at.is_some_and(|at| at != current) {
             return Err(Miss::CursorMoved);
         }
-        let mut empty = fields.iter().enumerate().filter(|(_, f)| ***f == label);
-        return match (empty.next(), empty.next()) {
+        // The field empty, or already reading these words whole (T-1432): an
+        // earlier call's paste that its walk could not confirm, which this
+        // call sends instead of typing them a second time. Any other words
+        // in it are someone's, never added to or submitted.
+        let mut open = fields.iter().enumerate().filter(|(_, f)| ***f == label || ***f == words);
+        return match (open.next(), open.next()) {
             // The feedback row closes the menu; a numbered line after it is
             // a draft's, which the walk cannot tell from a row.
             (Some((target, _)), None) if target + 1 != fields.len() => Err(Miss::FieldTouched),
+            (Some((target, field)), None) if target == current && **field != label => {
+                Ok(DialogStep::Submit)
+            }
             (Some((target, _)), None) if target == current => {
                 Ok(DialogStep::Paste { question: target, text: text.to_string() })
             }
@@ -8045,7 +8066,7 @@ fn revise_step(
         return Err(Miss::FieldTouched);
     }
     match fields.get(row) {
-        Some(field) if **field == squeeze(text) => Ok(DialogStep::Submit),
+        Some(field) if **field == words => Ok(DialogStep::Submit),
         Some(field) if **field == label => Ok(DialogStep::Wait),
         _ => Err(Miss::FieldTouched),
     }
@@ -11563,6 +11584,134 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         let editor_only = plan_screen("Use echo", 2)
             .replace("        shift+tab to approve with this feedback\n", "");
         assert_eq!(revise_step(&d, "Use echo", &editor_only, &pasted), Ok(DialogStep::Submit));
+    }
+
+    /// A one-line plan change of 360 bytes (T-1432), the length of the one
+    /// that stopped `field_touched`: six lines in the field at 80 columns.
+    const CHANGE_360: &str = "Keep the plan to one small file and one short line of text: name \
+        the file notes/hello.txt instead of hello.txt, write the single word hello in it rather \
+        than hi, leave every other file in the repository exactly as it is, run no command and \
+        no test of any kind, check the result by reading the file back once, and then stop on \
+        the revised plan again for review.";
+
+    /// Claude Code 2.1.330's plan dialog as the walk captures it (`-J`,
+    /// blank lines dropped), at 80, 100 and 200 columns (T-1432).
+    fn plan_2_1_330(name: &str) -> &'static str {
+        match name {
+            "w80-empty" => include_str!("../fixtures/plan-dialog-2.1.330/w80-empty.txt"),
+            "w80-pasted" => include_str!("../fixtures/plan-dialog-2.1.330/w80-pasted.txt"),
+            "w80-row-one" => include_str!("../fixtures/plan-dialog-2.1.330/w80-row-one.txt"),
+            "w100-empty" => include_str!("../fixtures/plan-dialog-2.1.330/w100-empty.txt"),
+            "w100-pasted" => include_str!("../fixtures/plan-dialog-2.1.330/w100-pasted.txt"),
+            "w200-empty" => include_str!("../fixtures/plan-dialog-2.1.330/w200-empty.txt"),
+            "w200-pasted" => include_str!("../fixtures/plan-dialog-2.1.330/w200-pasted.txt"),
+            _ => unreachable!("{name}"),
+        }
+    }
+
+    /// T-1432: 2.1.330 names a plan file after its prompt and its session,
+    /// and in an unattached pane (tmux's 80 columns) Claude Code wraps the
+    /// editor line under the field. The walk read the wrapped piece as the
+    /// field's, so the empty field never read empty and the first read
+    /// stopped `field_touched` with nothing typed. Measured on the real
+    /// dialog at each width, with a 360-byte change.
+    #[test]
+    fn a_wrapped_editor_line_is_the_footer_at_every_width() {
+        assert_eq!(CHANGE_360.len(), 360);
+        let d = plan_dialog();
+        let on_row = Walk { at: Some(2), ..Walk::default() };
+        let pasted = Walk { pasted: vec![2], at: Some(2), ..Walk::default() };
+        for width in ["w80", "w100", "w200"] {
+            let empty = plan_2_1_330(&format!("{width}-empty"));
+            assert_eq!(
+                revise_step(&d, CHANGE_360, empty, &on_row),
+                Ok(DialogStep::Paste { question: 2, text: CHANGE_360.into() }),
+                "{width}: the empty field"
+            );
+            let typed = plan_2_1_330(&format!("{width}-pasted"));
+            assert_eq!(
+                revise_step(&d, CHANGE_360, typed, &pasted),
+                Ok(DialogStep::Submit),
+                "{width}: the change, wrapped over six lines at 80"
+            );
+        }
+        let first = plan_2_1_330("w80-row-one");
+        assert_eq!(revise_step(&d, CHANGE_360, first, &Walk::default()), Ok(DialogStep::Down));
+    }
+
+    /// T-1432: what comes off as the wrapped editor line is what the line
+    /// unwrapped would take off alone. A piece under it holding a space is
+    /// no piece of a path, and an editor line a draft spells above the real
+    /// one stays the draft's: both read `field_touched`.
+    #[test]
+    fn only_the_last_editor_line_and_its_path_pieces_come_off() {
+        let d = plan_dialog();
+        let pasted = Walk { pasted: vec![2], at: Some(2), ..Walk::default() };
+        let on_row = Walk { at: Some(2), ..Walk::default() };
+        let typed = plan_2_1_330("w80-pasted");
+        let empty = plan_2_1_330("w80-empty");
+        // Each edit must land, or the screen is the real one and proves nothing.
+        let edit = |screen: &str, from: &str, to: &str| {
+            assert!(screen.contains(from), "{from:?} is on the capture");
+            screen.replacen(from, to, 1)
+        };
+        let spaced = edit(typed, "   ctorized-naur", "   ctorized naur");
+        assert_eq!(revise_step(&d, CHANGE_360, &spaced, &pasted), Err(Miss::FieldTouched));
+        let spaced = edit(empty, "   ctorized-naur", "   ctorized naur");
+        assert_eq!(revise_step(&d, CHANGE_360, &spaced, &on_row), Err(Miss::FieldTouched));
+        // A draft that spells a wrapped footer of its own, under the row's
+        // label or after the change, above the real one.
+        let hint = "        shift+tab to approve with this feedback\n";
+        let fake = "        ctrl+g to edit in Nvim · ~/x-cu\n        rried.md\n";
+        let forged = edit(empty, hint, &format!("{fake}{hint}"));
+        assert_eq!(revise_step(&d, CHANGE_360, &forged, &on_row), Err(Miss::FieldTouched));
+        let forged = edit(typed, hint, &format!("{fake}{hint}"));
+        assert_eq!(revise_step(&d, CHANGE_360, &forged, &pasted), Err(Miss::FieldTouched));
+    }
+
+    /// T-1432: a change an earlier call typed and could not confirm is in
+    /// the field whole; the same change again presses Enter on it, never a
+    /// second paste. Other words there, or the change with more, are
+    /// someone's and send nothing.
+    #[test]
+    fn a_change_left_typed_is_sent_by_the_same_change_never_typed_twice() {
+        let d = plan_dialog();
+        let typed = plan_2_1_330("w80-pasted");
+        assert_eq!(revise_step(&d, CHANGE_360, typed, &Walk::default()), Ok(DialogStep::Submit));
+        let on_row = Walk { at: Some(2), ..Walk::default() };
+        assert_eq!(revise_step(&d, CHANGE_360, typed, &on_row), Ok(DialogStep::Submit));
+        assert_eq!(revise_step(&d, "Use echo", typed, &Walk::default()), Err(Miss::FieldTouched));
+        let shorter = &CHANGE_360[..CHANGE_360.len() - 1];
+        assert_eq!(revise_step(&d, shorter, typed, &Walk::default()), Err(Miss::FieldTouched));
+        // Off the row, the walk arrows to it first; a cursor it did not put
+        // there is still a person's.
+        let words = "Use echo in Bash instead of the Write tool.";
+        assert_eq!(
+            revise_step(&d, words, &plan_screen(words, 0), &Walk::default()),
+            Ok(DialogStep::Down)
+        );
+        let after_one = Walk { at: Some(1), ..Walk::default() };
+        assert_eq!(
+            revise_step(&d, words, &plan_screen(words, 0), &after_one),
+            Err(Miss::CursorMoved)
+        );
+        // The label itself as the change is the empty field, and pasted.
+        let label = "Tell Claude what to change";
+        assert_eq!(
+            revise_step(&d, label, &plan_screen(label, 2), &on_row),
+            Ok(DialogStep::Paste { question: 2, text: label.into() })
+        );
+    }
+
+    /// T-1432: a plan change's receipt says when its words went in unsent.
+    #[test]
+    fn a_stopped_plan_change_says_whether_its_words_were_typed() {
+        assert_eq!(walk_reason("field_touched", 0, false), "field_touched");
+        assert_eq!(walk_reason("field_touched", 2, false), "field_touched; cursor moved");
+        assert_eq!(
+            walk_reason("cursor_moved", 3, true),
+            "cursor_moved; change typed, not sent: the same change sends it"
+        );
     }
 
     /// T-943, the third read: a draft in the field that holds a numbered

@@ -1,0 +1,11 @@
+  ────────────────────────────────────────────────────────────────────────────────────────────────
+   Claude has written up a plan and is ready to execute. Would you like to proceed?
+     1. Yes, and use auto mode
+     2. Yes, manually approve edits
+   ❯ 3. Keep the plan to one small file and one short line of text: name the file notes/hello.txt
+        instead of hello.txt, write the single word hello in it rather than hi, leave every other
+        file in the repository exactly as it is, run no command and no test of any kind, check the
+        result by reading the file back once, and then stop on the revised plan again for review.
+        shift+tab to approve with this feedback
+   ctrl+g to edit in Nvim · ~/.claude/plans/plan-creating-hello-txt-contai-vectorized-naur-of-8ba
+   44bb7-fbf6-45dc-9711-efe0f275d9e2.md

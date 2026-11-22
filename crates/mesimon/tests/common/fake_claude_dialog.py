@@ -24,7 +24,8 @@ from (the daemon's unit tests hold the captured screens themselves):
   row 6) — `1. Yes, auto-accept edits`, `2. Yes, manually approve edits`,
   `3. Tell Claude what to change` — the cursor on the first — and under them
   the two lines 2.1.310 draws (T-943): `shift+tab to approve with this
-  feedback` and `ctrl+g to edit in Nvim · <plan file>`. Enter on either `Yes`
+  feedback` and `ctrl+g to edit in Nvim · <plan file>`, the plan file named
+  and the line wrapped as 2.1.330 does (T-1432). Enter on either `Yes`
   row accepts it: the row's label is written to `accepted-<ticket>`. The
   third row is a field in place, as measured on 2.1.310: words typed or
   pasted with the cursor on it are drawn in place of its label, and Enter on
@@ -131,6 +132,21 @@ def load():
         return None
 
 
+# 2.1.330 names a plan file after its prompt and its session id (this one is
+# invented, of that shape and length; T-1432), and wraps the editor line itself at the pane's width, each piece
+# indented, so `-J` does not join it: at 80 columns this one is two lines.
+PLAN_FILE = "~/.claude/plans/brave-whistling-otter-of-3f1c9a52-7d04-4b8e-a6f1-2c9e5b0d7a43.md"
+
+
+def editor_line():
+    line = "ctrl+g to edit in Nvim · " + PLAN_FILE
+    try:
+        width = max(os.get_terminal_size(sys.stdout.fileno()).columns - 6, 20)
+    except OSError:
+        width = 74
+    return ["   " + line[at:at + width] for at in range(0, len(line), width)]
+
+
 class Plan:
     ROWS = ["Yes, auto-accept edits", "Yes, manually approve edits", "Tell Claude what to change"]
 
@@ -155,7 +171,7 @@ class Plan:
             label = self.field if i == 2 and self.field else row
             lines.append((" ❯ " if self.cursor == i else "   ") + f"{i + 1}. {label}")
         lines.append("      shift+tab to approve with this feedback")
-        lines.append(" ctrl+g to edit in Nvim · ~/.claude/plans/fake.md")
+        lines += editor_line()
         return lines
 
     def key(self, kind, text=""):
