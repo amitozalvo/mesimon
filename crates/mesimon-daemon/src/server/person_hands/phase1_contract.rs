@@ -157,13 +157,39 @@ retains!(focus_ends, |d, t, s| {
 
 #[test]
 #[ignore = "phase 1 contract"]
-fn archive_then_restore_has_no_open_hand() {
-    with_hand(|d, t, _| {
-        assert!(d.archive_one(t, "@200".into(), "local".into()));
+fn undoing_the_offered_archive_restores_both_askers_exactly() {
+    two_askers_after(|d, t, _| {
+        d.board.sessions.clear(); // The person's archive requires sleeping seats.
+        assert!(matches!(d.archive_ticket(t, &Principal::Local), Response::Ok));
+        assert!(d.board.ticket(t).unwrap().is_archived());
         assert!(!d.board.ticket(t).unwrap().hand_raised());
+        assert!(d.board.raised_tickets().is_empty());
+        // This is the ticket that the terminal's archive undo still offers.
+        assert!(matches!(d.unarchive_ticket(t), Response::Ok));
+        assert!(!d.board.ticket(t).unwrap().is_archived());
+    });
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn restoring_from_the_archive_after_undo_moves_on_has_no_open_hand() {
+    with_hand(|d, t, _| {
+        d.board.sessions.clear();
+        let newer = ulid::Ulid::from(2u128);
+        let mut ticket = worker_ticket(newer, "TODO", "b");
+        ticket.short_key = "T-2".into();
+        d.board.tickets.push(ticket);
+        assert!(matches!(d.archive_ticket(t, &Principal::Local), Response::Ok));
+        // Archiving another ticket replaces the terminal's LastUndo::Archive.
+        // Restoring T-1 now is a visit to the archive, independent of elapsed time.
+        assert!(matches!(d.archive_ticket(newer, &Principal::Local), Response::Ok));
         assert!(matches!(d.unarchive_ticket(t), Response::Ok));
         let disk = store::load(&d.paths).unwrap();
-        assert!(!disk.board.ticket(t).unwrap().hand_raised());
+        for board in [&d.board, &disk.board] {
+            let restored = board.ticket(t).unwrap();
+            assert!(!restored.is_archived() && !restored.hand_raised());
+            assert!(board.ticket(newer).unwrap().is_archived());
+        }
     });
 }
 
@@ -311,13 +337,14 @@ retains!(a_persons_shell_line_was_delivered, |d, t, s| {
 
 #[test]
 #[ignore = "phase 1 contract"]
-fn deleting_then_undoing_keeps_the_ticket_and_its_hands_down() {
-    with_hand(|d, t, _| {
+fn undoing_the_offered_delete_restores_both_askers_exactly() {
+    two_askers_after(|d, t, _| {
         assert!(matches!(d.delete_ticket(t, false), Response::Ok));
         assert!(d.board.ticket(t).is_none());
+        assert!(d.grace.contains_key(&t), "the delete undo is offered");
         assert!(matches!(d.restore_ticket(t), Response::Ok));
-        assert!(!d.board.ticket(t).unwrap().hand_raised());
-        assert!(!store::load(&d.paths).unwrap().board.ticket(t).unwrap().hand_raised());
+        assert!(!d.grace.contains_key(&t));
+        assert!(!d.board.ticket(t).unwrap().is_archived());
     });
 }
 
@@ -419,6 +446,26 @@ fn own_edit_tools_refuse_a_previous_askers_id_even_on_this_ticket() {
                 Response::Err { .. }
             ));
             assert_eq!(d.agent_state_view(t).unwrap().raised.as_deref(), Some("Date?"));
+        }
+    });
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn paired_lower_authority_grants_no_raise_replacement_or_asker_withdrawal() {
+    with_hand(|d, t, _| {
+        let by = Principal::Paired { device: "phone".into(), grant: "owner".into() };
+        let path = store::ticket_path(&d.paths, "T-1");
+        let file = std::fs::read(&path).unwrap();
+        let ticket = serde_json::to_value(d.board.ticket(t).unwrap()).unwrap();
+        for edit in [
+            Edit::Raise { reason: "New?", id: None },
+            Edit::Raise { reason: "Changed?", id: Some("legacy") },
+            Edit::Withdraw { id: "legacy" },
+        ] {
+            assert!(matches!(d.edit_person_hand(&by, t, edit), Response::Err { .. }));
+            assert_eq!(std::fs::read(&path).unwrap(), file);
+            assert_eq!(serde_json::to_value(d.board.ticket(t).unwrap()).unwrap(), ticket);
         }
     });
 }

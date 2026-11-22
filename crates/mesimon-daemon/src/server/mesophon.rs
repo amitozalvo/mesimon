@@ -12135,6 +12135,8 @@ mod crown_tests {
 
 #[cfg(test)]
 mod keys_resume_tests {
+    mod phase1_contract;
+
     use super::*;
     use mesimon_core::board::ExitReason;
 
@@ -12324,6 +12326,11 @@ mod keys_resume_tests {
     }
 
     fn pair_phone(d: &mut Daemon) -> (BoardId, DeviceId) {
+        let (grant, keys) = pair_phone_keys(d);
+        (grant, keys.id())
+    }
+
+    fn pair_phone_keys(d: &mut Daemon) -> (BoardId, mesimon_team::crypto::DeviceKeys) {
         use crate::team::device::DeviceFile;
         // A phone paired to this board, online.
         let keys = mesimon_team::crypto::DeviceKeys::generate();
@@ -12348,7 +12355,7 @@ mod keys_resume_tests {
         d.control.online = true;
         d.control.keys = Some(host);
         d.control_peer("p".into(), device, "p".into(), keys.public(), None, ObjectId::random());
-        (grant, device)
+        (grant, keys)
     }
 
     #[test]

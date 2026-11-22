@@ -50737,3 +50737,12 @@ Nothing here has been opened in a terminal by this ticket (the person drives the
 
 **Tests.** `python3 -B ci/demo/testboard_test.py` (14), and `ci/demo/testboard hands-that-stay
 --check` on main's binary, as above, run from `/`, leaving no runtime, state or temp directory.
+
+### T-1462 · Exact undo, new-hand notifications and paired lowering (2026-11-23)
+
+An offered archive or delete undo returns the exact hands. Restoring a ticket from
+the archive after that offer has moved on returns it with none. Each newly opened
+hand earns its own notification even when the ticket is already lit. Replays,
+rewording and partial closure stay quiet. The person approved one phone action:
+the owner's paired device can lower a visible ticket's selected hand by id. The
+contract now pins its authorization, refusals, close attribution and touch control.

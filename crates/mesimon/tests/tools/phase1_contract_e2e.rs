@@ -167,12 +167,16 @@ fn selected_local_id_survives_the_wire_and_an_agent_cannot_use_the_persons_comma
     let (_h, mut c, t, s, mut shim) = worker("ph-select");
     let one = id(&shim.call_ok("raise_hand", json!({"reason":"First?"})));
     let two = id(&shim.call_ok("raise_hand", json!({"reason":"Second?"})));
-    let command = || {
-        serde_json::from_value(json!({"cmd":"lower_hand_by_id","ticket":t,"hand":two}))
+    let command = |hand: &str| {
+        serde_json::from_value(json!({"cmd":"lower_hand_by_id","ticket":t,"hand":hand}))
             .expect("the selected-hand command")
     };
-    assert!(matches!(c.send(Principal::Agent { session: s }, command()), Response::Err { .. }));
-    assert!(matches!(c.request(command()), Response::Ok));
+    assert!(matches!(c.send(Principal::Agent { session: s }, command(&two)), Response::Err { .. }));
+    let forged = Principal::Paired { device: "phone".into(), grant: "owner".into() };
+    assert!(matches!(c.send(forged, command(&two)), Response::Err { .. }));
+    assert!(matches!(c.request(command("stale")), Response::Err { .. }));
+    assert!(matches!(c.request(command(&two)), Response::Ok));
+    assert!(matches!(c.request(command(&two)), Response::Err { .. }));
     let view = shim.call_ok("get_ticket", json!({}));
     let remaining = view["open_hands"].as_array().unwrap();
     assert_eq!(remaining.len(), 1);

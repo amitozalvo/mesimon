@@ -358,23 +358,64 @@ fn any_open_hand_keeps_the_ticket_on_attention_and_off_both_train_lanes() {
 
 #[test]
 #[ignore = "phase 1 contract"]
-fn notification_is_the_first_open_edge_and_partial_lowering_does_not_rearm_it() {
+fn every_new_id_notifies_with_its_reason_while_replays_edits_and_closes_are_quiet() {
     use crate::notify::{Differ, Hush};
-    let mut b = crate::board::Board::with_default_columns();
-    let hands = pair().open_hands;
+    let mut board = crate::board::Board::with_default_columns();
+    let first = hand("h1", "Pick a name", 1000);
+    let second = hand("h2", "Pick a date", 2000);
+    let edited = hand("h2", "Monday or Friday?", 2000);
+    let reopened = hand("h3", "Pick a name", 4000);
     let mut differ = Differ::default();
-    for (rows, expected) in [
-        (&hands[..0], vec![]),
-        (&hands[..1], vec!["Pick a name"]),
-        (&hands[..], vec![]),
-        (&hands[1..], vec![]),
-        (&hands[..0], vec![]),
-        (&hands[1..], vec!["Pick a date"]),
+    for (step, rows, expected) in [
+        ("seed", vec![], None),
+        ("open first", vec![&first], Some("Pick a name")),
+        ("open second", vec![&first, &second], Some("Pick a date")),
+        ("replay second", vec![&first, &second], None),
+        ("replace second", vec![&first, &edited], None),
+        ("close first", vec![&edited], None),
+        ("reopen the original words", vec![&edited, &reopened], Some("Pick a name")),
+        ("close all", vec![], None),
     ] {
-        b.tickets = vec![ticket_with(rows)];
-        let events = differ.scan(&b, true, Hush::default());
-        assert_eq!(events.iter().map(|e| e.why.as_str()).collect::<Vec<_>>(), expected);
+        let rows: Vec<_> = rows.into_iter().cloned().collect();
+        board.tickets = vec![ticket_with(&rows)];
+        let events = differ.scan(&board, true, Hush::default());
+        let observed: Vec<_> = events.iter().map(|e| (e.why.as_str(), e.quoted)).collect();
+        assert_eq!(
+            observed,
+            expected.map(|why| (why, true)).into_iter().collect::<Vec<_>>(),
+            "{step}"
+        );
     }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn two_hands_opened_between_scans_each_get_a_banner_and_the_needs_you_sound() {
+    use crate::notify::{Coalescer, Differ, Hush, Sound, Voice, WINDOW_MS};
+    let mut board = crate::board::Board::with_default_columns();
+    let mut differ = Differ::default();
+    board.tickets = vec![ticket_with(&[])];
+    assert!(differ.scan(&board, true, Hush::default()).is_empty());
+    board.tickets = vec![ticket_with(&pair().open_hands)];
+    let mut batch = Coalescer::default();
+    for event in differ.scan(&board, true, Hush::default()) {
+        batch.offer(event, 0);
+    }
+    let voice = Voice { board: "mesimon", needs_you: Sound::Glass, done: Sound::Tink, words: true };
+    let mut posts = Vec::new();
+    for now in [0, WINDOW_MS, 2 * WINDOW_MS] {
+        if let Some(post) = batch.due(now, &voice, &|_| None) {
+            posts.push((post.body, post.sound, post.needs_you));
+        }
+    }
+    assert_eq!(
+        posts,
+        [
+            ("needs you ∙ Pick a name".into(), Sound::Glass, true),
+            ("needs you ∙ Pick a date".into(), Sound::Glass, true)
+        ]
+    );
+    assert!(!batch.holding());
 }
 
 #[test]
@@ -399,5 +440,57 @@ fn a_blank_raise_and_a_blank_edit_leave_the_entire_record_intact() {
     ] {
         assert_eq!(change(&mut record, event, 11000), Err(Refusal::EmptyReason));
         assert_eq!(record, pair());
+    }
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn selected_hand_command_has_its_own_owner_only_ticket_authorization() {
+    use crate::{authorize, command::Command, Action, Decision, Principal, Resource};
+    let ticket = ulid::Ulid::from(1u128);
+    let wire = json!({"cmd":"lower_hand_by_id","ticket":ticket,"hand":"h2"});
+    let command: Command = serde_json::from_value(wire.clone()).expect("selected-hand command");
+    assert_eq!(serde_json::to_value(&command).unwrap(), wire);
+    let meta = command.meta();
+    assert_eq!(meta.subject, Some(ticket));
+    assert_eq!(format!("{:?}", meta.action), "LowerHand");
+    let paired = Principal::Paired { device: "owner-device".into(), grant: "owner-grant".into() };
+    let target = Resource::Ticket { id: ticket };
+    for owner in [&Principal::Local, &paired] {
+        assert_eq!(authorize(owner, &meta.action, &target), Decision::Allow);
+        for other in [
+            Resource::Board,
+            Resource::Session { id: A },
+            Resource::Shell { ticket, id: A },
+            Resource::Column { name: "TODO".into() },
+        ] {
+            assert!(authorize(owner, &meta.action, &other).denied());
+        }
+    }
+    for other in [
+        Principal::Agent { session: A },
+        Principal::Remote { member: "member".into() },
+        Principal::Automation { rule: "rule".into() },
+        Principal::Peer { board: "peer".into() },
+    ] {
+        assert!(authorize(&other, &meta.action, &target).denied());
+    }
+    assert!(authorize(&paired, &Action::Mutate, &target).denied());
+}
+
+#[test]
+#[ignore = "phase 1 contract"]
+fn phone_wire_names_the_selected_hand_and_grants_no_raise_or_edit() {
+    use crate::mesophon::Request;
+    let wire = json!({"op":"lower_hand_by_id","ticket":"t","hand":"h2"});
+    let request: Request = serde_json::from_value(wire.clone()).expect("selected phone hand");
+    assert_eq!(serde_json::to_value(request).unwrap(), wire);
+    for bad in [
+        json!({"op":"raise_hand","ticket":"t","reason":"New?"}),
+        json!({"op":"raise_hand","ticket":"t","id":"h2","reason":"Changed?"}),
+        json!({"op":"lower_hand_by_id","ticket":"t","hand":"h2","reason":"Changed?"}),
+        json!({"op":"lower_hand_by_id","ticket":"t","hand":"h2","by":"local"}),
+    ] {
+        assert!(serde_json::from_value::<Request>(bad.clone()).is_err(), "{bad}");
     }
 }
