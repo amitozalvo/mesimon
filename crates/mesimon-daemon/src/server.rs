@@ -122,6 +122,8 @@ mod mesophon;
 mod notified;
 mod peer;
 mod responsive;
+#[cfg(test)]
+mod same_column_move_tests;
 mod session_saves;
 mod shelf;
 mod shells;
@@ -9493,15 +9495,9 @@ impl Daemon {
                         Ok(t) => t,
                         Err(message) => return Response::Err { message },
                     };
-                // Position is priority: `before` lands above a named ticket
-                // in the destination; nothing named lands at the top, as
-                // every agent move did.
-                let pos = match before {
-                    None => Position::Top,
-                    Some(b) => match self.board.ticket_by_key(&b) {
-                        Some(t) => Position::Before(Some(t.id)),
-                        None => return Response::Err { message: format!("no such ticket: {b}") },
-                    },
+                let pos = match self.agent_move_position(target, &to_column, before.as_deref()) {
+                    Ok(pos) => pos,
+                    Err(message) => return Response::Err { message },
                 };
                 let by = Principal::Agent { session };
                 match self.place_ticket(target, &to_column, pos, &by, None, "agent_move") {
@@ -13542,6 +13538,49 @@ impl Daemon {
             }
         }
         None
+    }
+
+    /// Where an agent's `move_ticket` lands `target` in `dest` (T-1433).
+    /// Position is priority: `before` lands above a named ticket in the
+    /// destination, and nothing named lands at the top.
+    ///
+    /// `Position::Top` is the automatic movers' word, and `place_ticket`
+    /// rightly does nothing with it in the ticket's own column. So a
+    /// same-column top is said as the slot it means, above the column's first
+    /// other ticket, which takes the reorder road. `before` naming the ticket
+    /// itself keeps it where it is. A named ticket outside the destination
+    /// is refused rather than read as the column's foot.
+    fn agent_move_position(
+        &self,
+        target: ulid::Ulid,
+        dest: &str,
+        before: Option<&str>,
+    ) -> std::result::Result<Position, String> {
+        // An unknown column is `place_ticket`'s refusal to word.
+        if !self.board.columns.iter().any(|c| c.name == dest) {
+            return Ok(Position::Top);
+        }
+        let same = self.board.ticket(target).is_some_and(|t| t.column == dest);
+        let siblings = self.board.column_tickets(dest);
+        let Some(b) = before else {
+            if !same {
+                return Ok(Position::Top);
+            }
+            let first = siblings.iter().find(|t| t.id != target).map(|t| t.id);
+            return Ok(Position::Before(first));
+        };
+        let Some(named) = self.board.ticket_by_key(b) else {
+            return Err(format!("no such ticket: {b}"));
+        };
+        if named.id == target && same {
+            let at = siblings.iter().position(|t| t.id == target);
+            let next = at.and_then(|i| siblings.get(i + 1)).map(|t| t.id);
+            return Ok(Position::Before(next));
+        }
+        if !siblings.iter().any(|t| t.id == named.id) || named.id == target {
+            return Err(format!("{b} is not in {dest}: before names a ticket there"));
+        }
+        Ok(Position::Before(Some(named.id)))
     }
 
     /// The one function that moves a ticket between columns.

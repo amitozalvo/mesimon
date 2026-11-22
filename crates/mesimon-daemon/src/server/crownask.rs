@@ -1445,7 +1445,7 @@ pub(in crate::server) mod ledger_tests {
         pub(in crate::server) d: Daemon,
         pub(in crate::server) crown: ulid::Ulid,
         pub(in crate::server) worker: ulid::Ulid,
-        seat: uuid::Uuid,
+        pub(in crate::server) seat: uuid::Uuid,
         _dir: std::path::PathBuf,
     }
 
