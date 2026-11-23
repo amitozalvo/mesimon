@@ -4,7 +4,7 @@
 // changes, and only what was written since the last ask is asked again.
 import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
-import { ghostOf, receiptTick } from "./sessions.js";
+import { ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy } from "./markdown.js";
 import { keepAtEnd } from "./viewport.js";
 import { startLine } from "./lists.js";
@@ -330,7 +330,7 @@ export function Chat({ store, entry, agent, tail }) {
   // The runs unfolded by a press, by their first row's key.
   const [open, setOpen] = useState(() => new Set());
   const chat = entry?.chat;
-  const ghost = ghostOf(entry);
+  const ghosts = ghostsOf(entry);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node || !node.getClientRects().length) return;
@@ -381,8 +381,8 @@ export function Chat({ store, entry, agent, tail }) {
         onClick=${() => toggle(key)}><${Icon} name=${shown ? "chevronDown" : "chevronRight"} size=${12} width=${2.4} /><span>${foldWords(item.run)}</span></button>
         ${shown && item.run.map((row, n) => html`<${Row} key=${rowKey(rows, item.i + n, chat?.conversation)} row=${row} />`)}</${Fragment}>`;
     })}
-    ${ghost && html`<div class="chat-row chat-prompt chat-ghost" aria-label="Sent, not yet in the conversation">
-      <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`}
+    ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.id}`} class="chat-row chat-prompt chat-ghost" aria-label="Sent, not yet in the conversation">
+      <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
     ${!away && (doing && doing !== "thinking"

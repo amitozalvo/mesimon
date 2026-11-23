@@ -50559,3 +50559,23 @@ and `ux.test.js` additions in the ticket flow (closed column), the chat flow (th
 the attach test (pick and dismiss close the menu). Mesophon is served by the relay, so the hosted
 page changes with the relay's next ship. `core/src/mesophon.rs` and `server/mesophon.rs` are
 outside the post-merge suite's list.
+
+## Remote Control after use: the sticky title's gap, the card's words, two quick prompts (T-1476, 2026-11-23, the person, from the phone)
+
+**What changed.**
+- **No gap above a stuck column title.** A sticky box stops at its scroller's padding, so the
+  label stuck 6 px under `#tickets`' edge, with the cards showing above it. It now sticks at
+  `top: -6px`, which is the list's top padding.
+- **A working agent's card shows what it said over its step.** `Headline` (`lists.js`) drew the
+  step alone while one ran, so an agent's words never reached a busy card. It now draws `said`
+  and then `› step`, a line each, as the TUI's open card does: reply first, then the step.
+- **Two quick prompts are two ghosts.** A ticket's entry has one `receipt` slot, so a second send
+  overwrote the first one's ghost until the transcript took the first in. `Sessions.sent` now
+  moves a still-ghostly earlier receipt to `entry.ghosts`. `ghostsOf` returns all of them, oldest
+  first, and `land` lands as many as the conversation holds rows the person wrote past the oldest
+  one's `from`. `reply` reaches an earlier ghost by its id, so its ticks still move.
+
+Tests: the navigation flow measures the stuck label flush with the list's edge, which failed
+at 6 px in Chromium and WebKit before the fix, and checks a working card's two lines.
+`state.test.js` "two quick prompts are two ghosts until each lands". Full `ux.test.js` matrix
+once.

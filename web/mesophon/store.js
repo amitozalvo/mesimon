@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, digestOf, refusedBoardWords } from "./board.js";
-import { Sessions, answerBusy, answerWords, dropPictures, ghostly, landed, receiptTick } from "./sessions.js";
+import { Sessions, answerBusy, answerWords, dropPictures, ghostly, land, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox } from "./mailbox.js";
@@ -2649,7 +2649,7 @@ export class Store {
         this.placeLines(entry);
         entry.chatAt = Date.now();
         entry.chatError = "";
-        if (landed(entry)) entry.receipt.landed = true;
+        land(entry);
         if (original.body.before != null) entry.chatOlder = false;
         else if (!entry.chatFollowing && before && entry.chat.rows.length !== before.rows.length)
           entry.chatUnread = true;

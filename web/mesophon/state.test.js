@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Sessions, answerBusy, answerWords, ghostOf, landed, receiptTick, reasonText } from "./sessions.js";
+import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, land, landed, receiptTick, reasonText } from "./sessions.js";
 import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queue.js";
 import { BoardState, RECENT_MS, digestOf, digestWords, omittedWords, refusedBoardWords, stoppedUnasked } from "./board.js";
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
@@ -1589,4 +1589,30 @@ test("a closed column files into its nearest open neighbour", () => {
   assert.deepEqual(board.snapshot().closed_columns, ["REVIEW"], "remembered with the board");
   board.update({ title: "b", columns: ["TODO"], tickets: [] });
   assert.deepEqual(board.open(), ["TODO"], "an older host closes nothing");
+});
+
+// T-1476: a second prompt sent before the first is in the conversation
+// keeps the first one's ghost; each goes once its own row lands, in order.
+test("two quick prompts are two ghosts until each lands", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board-a", ticket("one", "session-a"));
+  entry.chat = { conversation: "c", rows: [{ at: 0, kind: "prompt", text: "old" }], end: 50, floor: null };
+  sessions.sent(entry, 1, "inc", "prompt", "first");
+  sessions.reply(entry, { result: "delivery", status: "submitted" }, 1);
+  sessions.sent(entry, 2, "inc", "prompt", "second");
+  assert.deepEqual(ghostsOf(entry).map((r) => r.text), ["first", "second"]);
+  // The earlier one's own answer still reaches it.
+  sessions.reply(entry, { result: "delivery", status: "submitted" }, 2);
+  sessions.reply(entry, { result: "delivery", status: "input_sent" }, 1);
+  assert.equal(ghostsOf(entry)[0].status, "input_sent");
+  entry.chat.rows.push({ at: 60, kind: "reply", text: "working" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map((r) => r.text), ["first", "second"], "a reply lands no prompt");
+  entry.chat.rows.push({ at: 70, kind: "prompt", text: "first" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map((r) => r.text), ["second"]);
+  entry.chat.rows.push({ at: 80, kind: "prompt", text: "second" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry), []);
+  assert.deepEqual(entry.ghosts, [], "landed ghosts are let go");
 });

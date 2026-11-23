@@ -57,6 +57,20 @@ export const ghostOf = (entry) => {
   const r = sentPrompt(entry);
   return r && !r.landed ? r : undefined;
 };
+// Every prompt this page sent that the conversation does not hold yet,
+// oldest first (T-1476): one sent while an earlier one still waits keeps
+// that one's ghost, so two quick sends read as two.
+export const ghostsOf = (entry) => [...(entry?.ghosts || []), entry?.receipt].filter((r) => ghostly(r) && !r.landed);
+// Lands the ghosts the conversation took in, oldest first: as many as it
+// holds rows the person wrote past where the oldest was sent.
+export function land(entry) {
+  const waiting = ghostsOf(entry);
+  if (!waiting.length || !entry.chat) return;
+  const from = waiting[0].from;
+  const taken = entry.chat.rows.filter((row) => row.at >= from && ["prompt", "notice"].includes(row.kind)).length;
+  for (const r of waiting.slice(0, taken)) r.landed = true;
+  entry.ghosts = (entry.ghosts || []).filter((r) => ghostly(r) && !r.landed);
+}
 // Has the conversation taken the ghost in? A prompt or a notice (a slash
 // command) at or past `from`.
 export const landed = (entry) => {
@@ -160,6 +174,9 @@ export class Sessions {
       // Where the conversation ended when this was sent (T-626).
       from: entry.chat?.end ?? 0,
     };
+    // An earlier prompt still on its way keeps its ghost (T-1476).
+    const before = entry[slotOf(op)];
+    if (slotOf(op) === "receipt" && ghostly(before) && !before.landed) (entry.ghosts ||= []).push(before);
     entry[slotOf(op)] = entry.latest = receipt;
     entry.delivery = "Sending…";
   }
@@ -167,7 +184,7 @@ export class Sessions {
   // receipt that is not the latest changes quietly: the line keeps saying
   // what was sent last.
   reply(entry, reply, id = entry?.latest?.id) {
-    const receipt = [entry?.receipt, entry?.answer].find((r) => r && r.id === id);
+    const receipt = [entry?.receipt, entry?.answer, ...(entry?.ghosts || [])].find((r) => r && r.id === id);
     if (!receipt) return;
     const said = receipt === entry.latest;
     if (reply.result === "taken_back") {

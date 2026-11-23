@@ -2022,10 +2022,12 @@ select {
   flex-direction: column;
   gap: 10px;
 }
-/* A column's title stays in sight while its cards scroll under it (T-1476). */
+/* A column's title stays in sight while its cards scroll under it (T-1476).
+   A sticky box stops at the list's padding, so it sits the list's 6px top
+   padding higher: flush with the edge, no cards showing above it. */
 .column-label {
   position: sticky;
-  top: 0;
+  top: -6px;
   z-index: 2;
   padding: 4px 0;
   background: var(--bg);

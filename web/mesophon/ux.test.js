@@ -4708,6 +4708,15 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert.equal(await page.locator('.ticket[data-id="ticket-0"] .spin').count(), 1);
     assert.equal(await page.locator('.ticket[data-id="ticket-0"] .card-age').textContent(), "5m");
     assert.equal(await page.locator('.ticket[data-id="ticket-4"] .headline').textContent(), "Fixed, and three tests pass.");
+    // A working agent's card says what it last said over its step, as the
+    // TUI's card does (T-1476): the step never hides the words.
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.said = "Reading the board's code.";
+      fixture.update();
+    });
+    await until(page, () => document.querySelectorAll('.ticket[data-id="ticket-0"] .headline').length === 2);
+    assert.deepEqual(await page.locator('.ticket[data-id="ticket-0"] .headline').allTextContents(),
+      ["Reading the board's code.", "› Bash(cargo test -p mesimon-daemon)"]);
     assert.equal(await page.locator('.ticket[data-id="ticket-4"] .mark-idle').count(), 1);
     assert.equal(await page.locator('.ticket[data-id="ticket-4"] .card-age').textContent(), "40m");
     // Now lists a stopped agent for an hour (T-560); the Board, always.
@@ -5212,6 +5221,24 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         "for work that can and should be done soon",
       );
       assert.equal(await page.locator(".column-about, .column-empty").count(), 0);
+      // T-1476: a column's title sticks flush to the list's top edge, with
+      // no strip of the cards scrolling under it showing above it.
+      await page.locator("#search").fill("");
+      const stuck = await page.evaluate(() => {
+        const list = document.querySelector("#tickets");
+        list.style.maxHeight = "140px";
+        list.scrollTop = 80;
+        const edge = list.getBoundingClientRect().top;
+        const label = document.querySelector('.column[aria-label="TODO"] .column-label').getBoundingClientRect();
+        const above = document.elementFromPoint(label.left + 4, edge + 1);
+        const out = { gap: label.top - edge, scrolled: list.scrollTop, hit: above?.closest(".column-label") ? "label" : above?.className };
+        list.style.maxHeight = "";
+        list.scrollTop = 0;
+        return out;
+      });
+      assert(stuck.scrolled > 0, "the list scrolled");
+      assert.deepEqual({ gap: Math.round(stuck.gap), hit: stuck.hit }, { gap: 0, hit: "label" }, JSON.stringify(stuck));
+      await page.locator("#search").fill("Agent task 3");
     }
     await select(3);
     assert.equal(

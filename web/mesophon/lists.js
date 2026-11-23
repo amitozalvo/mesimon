@@ -3,7 +3,7 @@
 // T-668), Board (every ticket, by column) and Sent
 // (the tickets this browser filed). A ticket is the same card in Now and on
 // the Board (T-533); a card is a button, and the pressed one is selected.
-import { html, useLayoutEffect, useRef, useState } from "./html.js";
+import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
 import { CodeBox, DIALOG_OMITTED, RequestFields, TrustAccept, answerable, optionButton, requestFields } from "./dialogs.js";
@@ -109,16 +109,19 @@ export function Tags({ ticket }) {
   return html`<span class="tags">${tags.map((t) => html`<span class=${`tag tint-${t.tint}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>`;
 }
 
-// What the agent is on (a tool step, mono) or last said, one line (T-497).
+// What the agent last said and the step it is on (a tool step, mono), a
+// line each (T-497).
 // Live only: a remembered board never has it.
 export function Headline({ agent }) {
   // A Codex agent still stopping (T-1218) says so on its card (T-1219): it
   // is neither idle nor ready for words yet.
   if (agent?.state === "stopping") return html`<span class="headline headline-stopping">Stopping…</span>`;
   if (agent?.startup_notice) return html`<span class="headline">${agent.startup_notice}</span>`;
-  if (agent?.doing) return html`<span class="headline headline-step">› ${agent.doing}</span>`;
-  if (agent?.said) return html`<span class="headline" dir="auto">${agent.said}</span>`;
-  return null;
+  // What it said and the step it is on now, both, as the TUI's card reads
+  // (T-1476): a working agent's step never hides its words.
+  const said = agent?.said && html`<span class="headline" dir="auto">${agent.said}</span>`;
+  const step = agent?.doing && html`<span class="headline headline-step">› ${agent.doing}</span>`;
+  return said || step ? html`<${Fragment}>${said}${step}</${Fragment}>` : null;
 }
 
 // Starting an agent from here (T-498): a clock while the host starts it,
