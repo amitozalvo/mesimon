@@ -66,7 +66,9 @@ impl Daemon {
     /// is no longer the crown's — off ends it, on makes it the person's.
     pub(super) fn person_touched_hold(&mut self, id: ulid::Ulid) {
         if self.crown_held.contains(&id) {
+            let marks = self.claimed_marks();
             self.crown_held.remove(&id);
+            self.promote_orphan_marks(marks);
             self.persist_crown();
         }
     }
@@ -152,7 +154,9 @@ impl Daemon {
             if hold {
                 self.crown_held.insert(target);
             } else {
+                let marks = self.claimed_marks();
                 self.crown_held.remove(&target);
+                self.promote_orphan_marks(marks);
             }
             self.persist_crown();
             self.with_ticket(target, |t| t.manual_merge = hold);

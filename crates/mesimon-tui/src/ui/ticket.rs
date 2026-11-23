@@ -1184,12 +1184,14 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         // The selected conversation's hands for the person under the rail
         // (phase 1): there is no zone here to hold them.
         let width = (area.width as usize).saturating_sub(4);
-        let rows = match app.rail_row() {
-            Some(RailRow::Session(rec)) => hand_blocks(app, rec, width),
-            _ => unheld_blocks(app, ticket_id, width),
+        let (rows, picked) = match app.rail_row() {
+            Some(RailRow::Session(rec)) => hand_blocks_picked(app, rec, width),
+            _ => unheld_blocks_picked(app, ticket_id, width),
         };
         let top = rail_y + rail_used + 1;
         let room = (rail_y + rail_h).saturating_sub(top);
+        // The selected hand stays on screen: what `X` lowers is shown.
+        let rows = showing_picked(rows, picked, room as usize);
         if !rows.is_empty() && room > 0 {
             f.render_widget(
                 Paragraph::new(rows),
@@ -1451,8 +1453,16 @@ fn draw_preview(
         // Two columns in from the pane's own left edge (`margin`), the
         // pane's `⏺` and `❯` marks out to their left.
         let width = (area.width as usize).saturating_sub(3);
+        let hands = standalone_hands(app, rec);
         let doc = match conversation(app, rec, width) {
             Some((key, rows)) => Some((key, rows, true)),
+            // No conversation to place them in (phase 1): the session's
+            // hands for the person are its rows over the pane, so the page
+            // shows what `X` lowers.
+            None if !hands.hands.is_empty() => {
+                let key = crate::text::hash64((rec.id, "hands", &hands.hands));
+                Some((key, Rc::new(hand_blocks(app, rec, width)), true))
+            }
             None => reply.map(|text| {
                 let key = doc_key(rec.id, Some(text));
                 (key, rendered(app, key, width, || text, Newline::Space), false)
@@ -1655,7 +1665,7 @@ fn draw_preview(
             let width = area.width as usize;
             lines.push(working_row(app, peek, compacting, width));
         }
-    } else if let Some(rec) = record.filter(|r| !standalone_hands(app, r).is_empty()) {
+    } else if let Some(rec) = record.filter(|r| !standalone_hands(app, r).hands.is_empty()) {
         // A conversation with no transcript to read whose agent raised
         // hands for the person (phase 1): they are its rows.
         word = Some("PREVIEW");
@@ -2732,8 +2742,15 @@ fn conversation(
             moved = rows.len();
         }
         let hand = t.person_hand(m);
-        let head =
-            message_head(theme, t.kind, m, width, now, hand.and_then(|h| h.closed.as_deref()));
+        let head = message_head(
+            theme,
+            t.kind,
+            m,
+            width,
+            now,
+            hand.and_then(|h| h.closed.as_deref()),
+            t.asker_of(m),
+        );
         if hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str())) {
             rows.push(picked_row(theme, head));
         } else {
@@ -2803,34 +2820,65 @@ fn hand_blocks(
     rec: &mesimon_core::board::SessionRecord,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let word = crate::transcript::agent_word(rec.kind);
-    let hands: Vec<_> = standalone_hands(app, rec).into_iter().map(|h| (h, word)).collect();
-    hand_rows(app, rec.ticket, &hands, width)
+    hand_blocks_picked(app, rec, width).0
+}
+
+/// `hand_blocks`, and the rows the selected hand takes among them.
+fn hand_blocks_picked(
+    app: &App,
+    rec: &mesimon_core::board::SessionRecord,
+    width: usize,
+) -> (Vec<Line<'static>>, Option<std::ops::Range<usize>>) {
+    let own = crate::transcript::agent_word(rec.kind);
+    let hands = standalone_hands(app, rec);
+    let named: Vec<_> =
+        hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(own))).collect();
+    hand_rows(app, rec.ticket, &named, width)
 }
 
 /// The ticket's hands no conversation on its rail holds (phase 1), drawn
 /// as `hand_blocks` draws a conversation's: the page still shows what its
 /// lower key acts on.
 fn unheld_blocks(app: &App, ticket: ulid::Ulid, width: usize) -> Vec<Line<'static>> {
-    hand_rows(app, ticket, &crate::transcript::unheld_hands(&app.board, ticket), width)
+    unheld_blocks_picked(app, ticket, width).0
 }
 
-/// Hands for the person, each its head (`word` names its asker's kind) and
-/// its words, in the order given, the selected one marked.
+fn unheld_blocks_picked(
+    app: &App,
+    ticket: ulid::Ulid,
+    width: usize,
+) -> (Vec<Line<'static>>, Option<std::ops::Range<usize>>) {
+    let hands = crate::transcript::unheld_hands(&app.board, ticket);
+    let named: Vec<_> =
+        hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(""))).collect();
+    hand_rows(app, ticket, &named, width)
+}
+
+/// The words a hand's head names its asker by: its agent's kind, or no
+/// agent at all where none is recorded (a legacy hand with no author).
+pub(super) fn asker_words(word: Option<&str>) -> &str {
+    word.filter(|w| !w.is_empty()).unwrap_or("an agent")
+}
+
+/// Hands for the person, each its head (`word` names its asker, `None`
+/// for nobody recorded) and its words, in the order given, the selected
+/// one marked; and the rows the selected one takes.
 fn hand_rows(
     app: &App,
     ticket: ulid::Ulid,
-    hands: &[(crate::transcript::PersonHand, &'static str)],
+    hands: &[(crate::transcript::PersonHand, Option<&'static str>)],
     width: usize,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Option<std::ops::Range<usize>>) {
     let theme = &app.theme;
     let picked = app.selected_hand(ticket);
     let now = mesimon_core::clock::now_ms();
     let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut span = None;
     for (h, word) in hands {
         if !rows.is_empty() {
             rows.push(Line::default());
         }
+        let start = rows.len();
         let raise =
             if h.up() { crate::transcript::Raise::Board } else { crate::transcript::Raise::Down };
         let mark = if h.up() { '!' } else { crate::glyphs::lowered_mark(theme.glyph_tier()) };
@@ -2839,12 +2887,13 @@ fn hand_rows(
         if let Some(clause) = &h.closed {
             time = format!("{time} ∙ {clause}");
         }
-        let who = format!("{mark} {word} raised a hand");
+        let who = format!("{mark} {} raised a hand", asker_words(*word));
         let head = Line::from(vec![
             Span::styled(who, ink.add_modifier(Modifier::BOLD)),
             Span::styled(format!("  {time}"), theme.dim2()),
         ]);
-        if !h.id.is_empty() && picked == Some(h.id.as_str()) {
+        let selected = !h.id.is_empty() && picked == Some(h.id.as_str());
+        if selected {
             rows.push(picked_row(theme, head));
         } else {
             let mut spans = vec![Span::raw(GUTTER)];
@@ -2854,17 +2903,33 @@ fn hand_rows(
         for row in crate::peek::wrap(&h.reason, width.max(8), usize::MAX) {
             rows.push(Line::from(vec![Span::raw(GUTTER), Span::styled(row, ink)]));
         }
+        if selected {
+            span = Some(start..rows.len());
+        }
+    }
+    (rows, span)
+}
+
+/// The rows of `rows` that fit `room`, from the top unless the selected
+/// hand (`span`) would fall below: then they end with it.
+fn showing_picked(
+    mut rows: Vec<Line<'static>>,
+    span: Option<std::ops::Range<usize>>,
+    room: usize,
+) -> Vec<Line<'static>> {
+    if let Some(span) = span.filter(|s| s.end > room) {
+        rows.drain(..span.end - room.min(span.end));
     }
     rows
 }
 
 /// A conversation's hands as `hand_blocks` draws them: the person's, and
 /// the crown's single worker mark where this session raised it, raise
-/// order.
+/// order, each with who asked it.
 fn standalone_hands(
     app: &App,
     rec: &mesimon_core::board::SessionRecord,
-) -> Vec<crate::transcript::PersonHand> {
+) -> crate::transcript::BoardHands {
     let mut hands = crate::transcript::hands_for(&app.board, rec);
     let raised = app.board.ticket(rec.ticket).and_then(|t| t.raised.as_ref());
     let newest = crate::transcript::orphans_holder(&app.board, rec.ticket);
@@ -2874,13 +2939,19 @@ fn standalone_hands(
     if let Some(r) = raised.filter(|r| {
         r.by == format!("agent:{}", rec.id) || (newest == Some(rec.id) && !asker_here(&r.by))
     }) {
-        hands.push(crate::transcript::PersonHand {
+        let mark = crate::transcript::PersonHand {
             id: String::new(),
             ms: mesimon_core::board::stamp_secs(&r.at).unwrap_or(0) * 1000,
             reason: r.reason.clone(),
             closed: None,
-        });
-        hands.sort_by_key(|h| h.ms);
+        };
+        fn order(h: &crate::transcript::PersonHand) -> (u64, bool, &str) {
+            mesimon_core::person_hand::raise_order(h.ms, &h.id)
+        }
+        let at =
+            hands.hands.iter().position(|h| order(h) > order(&mark)).unwrap_or(hands.hands.len());
+        hands.hands.insert(at, mark);
+        hands.askers.insert(at, crate::transcript::Asker::Own);
     }
     hands
 }
@@ -2902,6 +2973,7 @@ pub(super) fn who_word(
     theme: &crate::theme::Theme,
     m: &crate::transcript::Message,
     kind: SessionKind,
+    asker: crate::transcript::Asker,
     room: usize,
 ) -> String {
     use mesimon_core::mesophon::RowKind;
@@ -2920,7 +2992,8 @@ pub(super) fn who_word(
         (Some(raise), _) => {
             let mark =
                 if raise.up() { '!' } else { crate::glyphs::lowered_mark(theme.glyph_tier()) };
-            format!("{mark} {agent} raised a hand")
+            // Another asker's hand in this conversation names its own.
+            format!("{mark} {} raised a hand", asker_words(asker.word(agent)))
         }
         (_, RowKind::Prompt) => "you".into(),
         (_, RowKind::Notice) => String::new(),
@@ -3015,6 +3088,7 @@ pub(super) fn message_head(
     width: usize,
     now: u64,
     closed: Option<&str>,
+    asker: crate::transcript::Asker,
 ) -> Line<'static> {
     let mut time = super::transcript::when(m.ms, now);
     // A closed hand for the person keeps its row (phase 1): who closed it
@@ -3022,7 +3096,7 @@ pub(super) fn message_head(
     if let Some(clause) = closed {
         time = format!("{time} ∙ {clause}");
     }
-    let who = who_word(theme, m, kind, width.saturating_sub(time.width() + 2));
+    let who = who_word(theme, m, kind, asker, width.saturating_sub(time.width() + 2));
     let who_style = head_ink(theme, m);
     let steps = super::transcript::steps_word(m.steps, &m.tools);
     let mut head = Vec::new();

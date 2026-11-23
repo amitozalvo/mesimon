@@ -3298,7 +3298,10 @@ impl Daemon {
     }
 
     fn end_merge_watch(&mut self, worker: ulid::Ulid) {
-        if self.crown_watched.remove(&worker) {
+        let marks = self.claimed_marks();
+        let ended = self.crown_watched.remove(&worker);
+        self.promote_orphan_marks(marks);
+        if ended {
             self.hold_unwatched_sends(worker);
             self.feed.board("automation", "watch_ended", Some(worker));
         }

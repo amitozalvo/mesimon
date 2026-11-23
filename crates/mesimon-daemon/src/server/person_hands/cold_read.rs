@@ -92,7 +92,7 @@ fn putting_the_crown_back_on_cannot_silence_an_already_addressed_person_hand() {
 }
 
 #[test]
-fn removing_the_crown_leaves_its_pending_mark_transient() {
+fn removing_the_crown_makes_its_pending_mark_a_person_hand() {
     with_hand(|d, ticket, session| {
         watched(d, ticket);
         let by = Principal::Agent { session };
@@ -100,9 +100,12 @@ fn removing_the_crown_leaves_its_pending_mark_transient() {
         assert!(matches!(d.uncrown(), Response::Ok));
         d.on_hook(prompt_frame(session, Road::Hooks, "Count the notes."));
         let t = d.board.ticket(ticket).unwrap();
-        assert_eq!(t.open_hands.len(), 1);
-        assert_eq!(t.open_hands[0].reason, "Pick a date");
-        assert!(t.raised.is_none(), "the crown's mark stayed up with no id the person could lower");
+        let open: Vec<_> =
+            t.open_hands.iter().map(|h| (h.reason.as_str(), h.by.as_str())).collect();
+        let asker = format!("agent:{session}");
+        assert_eq!(open, [("Pick a date", asker.as_str()), ("Review?", asker.as_str())]);
+        assert!(t.open_hands[1].id != "legacy" && !t.open_hands[1].id.is_empty());
+        assert!(t.raised.is_none(), "the crown's mark is the person's hand now, not a mark");
     });
 }
 

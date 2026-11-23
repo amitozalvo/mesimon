@@ -6088,9 +6088,12 @@ fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         ..row(&c.hand)
     });
     let mut rows: Vec<_> = open.chain(closed).collect();
-    // Raise order: the clock, then the id, minted in order within one
-    // millisecond, so a closed row keeps its place among the open ones.
-    rows.sort_by(|a, b| (a.ms, &a.id).cmp(&(b.ms, &b.id)));
+    // Raise order (`person_hand::raise_order`), so a closed row keeps its
+    // place among the open ones.
+    rows.sort_by(|a, b| {
+        let order = mesimon_core::person_hand::raise_order;
+        order(a.ms, &a.id).cmp(&order(b.ms, &b.id))
+    });
     rows
 }
 

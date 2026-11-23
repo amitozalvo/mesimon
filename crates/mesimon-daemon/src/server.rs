@@ -1265,12 +1265,6 @@ pub struct Daemon {
     /// one undo slot does; undoing restores the hands exactly, and a later
     /// restore from the archive starts with none open. Memory only.
     archive_undo: Option<(ulid::Ulid, mesimon_core::person_hand::PersonHands)>,
-    /// Tickets whose `raised` is a crown's worker mark no crown claims any
-    /// more (phase 1, ruling 7): still the transient mark main's roads take
-    /// down (a prompt, a page left), never a hand for the person. Memory
-    /// only: after a restart an unclaimed mark loads as a legacy hand with
-    /// an id the person can lower.
-    orphan_marks: std::collections::HashSet<ulid::Ulid>,
     /// The session whose dialog the `answer_agent` call in hand queued an
     /// answer for (T-569): the writer loop parks that call's reply with the
     /// delivery (`control_park_reply`), which answers it when it settles.
@@ -2510,7 +2504,6 @@ impl Daemon {
             crown_watched: Default::default(),
             crown_held: Default::default(),
             archive_undo: None,
-            orphan_marks: Default::default(),
             answer_waits: None,
             column_reviews: Vec::new(),
             modroad,
@@ -10440,9 +10433,11 @@ impl Daemon {
                     return Response::Err { message: format!("denied: {reason}") };
                 }
                 let word = if unwatch {
+                    let marks = self.claimed_marks();
                     if !self.crown_watched.remove(&target) {
                         return Response::Err { message: format!("{key} is not watched") };
                     }
+                    self.promote_orphan_marks(marks);
                     self.hold_unwatched_sends(target);
                     "unwatched"
                 } else {
@@ -11421,7 +11416,7 @@ impl Daemon {
         let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = Some(id);
-        self.remember_orphan_marks(marks);
+        self.promote_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11437,7 +11432,7 @@ impl Daemon {
         let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = None;
-        self.remember_orphan_marks(marks);
+        self.promote_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11463,7 +11458,7 @@ impl Daemon {
             let marks = self.claimed_marks();
             self.crown_leaves();
             self.board.crown = None;
-            self.remember_orphan_marks(marks);
+            self.promote_orphan_marks(marks);
             self.persist_columns();
             self.feed.board("automation", "uncrown", Some(id));
         }
@@ -12496,6 +12491,14 @@ impl Daemon {
         let Some(reason) = mesimon_core::board::sanitize_reason(reason) else {
             return Response::Err { message: "reason is empty once sanitized".into() };
         };
+        // The same words already open for the person by this asker are that
+        // hand, on this older road too: deduplication comes first.
+        if let Principal::Agent { session } = by {
+            let by = mesimon_core::person_hand::author(*session);
+            if t.open_hands.iter().any(|h| h.by == by && h.reason == reason) {
+                return Response::AgentRaised { reason, board_version: self.board_version };
+            }
+        }
         // A hand for the person (phase 1) unless the crown claims this
         // worker: then main's single, transient mark and its wake. The older
         // receipt shape, for a reader that sends this command.
@@ -15077,6 +15080,24 @@ impl Daemon {
 
     /// Edit one ticket, save it and broadcast; `no such ticket` when it is
     /// not on the board.
+    /// `with_ticket`, refused whole when the ticket cannot be saved: memory
+    /// stays as it was and nothing is broadcast (phase 1: no success the
+    /// next restart would not find).
+    fn with_ticket_saved(&mut self, id: ulid::Ulid, f: impl FnOnce(&mut Ticket)) -> Response {
+        let Some(t) = self.board.ticket_mut(id) else { return no_such_ticket() };
+        let before = t.clone();
+        f(t);
+        let t = t.clone();
+        if let Err(e) = store::save_ticket(&self.paths, &t) {
+            if let Some(t) = self.board.ticket_mut(id) {
+                *t = before;
+            }
+            return Response::Err { message: format!("the ticket could not be saved: {e}") };
+        }
+        self.broadcast();
+        Response::Ok
+    }
+
     fn with_ticket(&mut self, id: ulid::Ulid, f: impl FnOnce(&mut Ticket)) -> Response {
         let Some(t) = self.board.ticket_mut(id) else { return no_such_ticket() };
         f(t);
@@ -15501,6 +15522,14 @@ impl Daemon {
     }
 
     fn delete_ticket(&mut self, id: ulid::Ulid, discard_worktree: bool) -> Response {
+        // Deleting the crowned ticket ends the crown's claims (ruling 7).
+        let marks = self.claimed_marks();
+        let done = self.delete_ticket_now(id, discard_worktree);
+        self.promote_orphan_marks(marks);
+        done
+    }
+
+    fn delete_ticket_now(&mut self, id: ulid::Ulid, discard_worktree: bool) -> Response {
         let Some(pos) = self.board.tickets.iter().position(|t| t.id == id) else {
             return no_such_ticket();
         };
@@ -19477,6 +19506,15 @@ impl Daemon {
     /// that keeps it, and does not come here), the reclaim. False when the
     /// ticket is not on the board.
     fn archive_one(&mut self, id: ulid::Ulid, at: String, by: String) -> bool {
+        // Archiving the crowned ticket ends the crown's claims: taken before
+        // the crown leaves the live board, promoted once it has (ruling 7).
+        let marks = self.claimed_marks();
+        let done = self.archive_one_now(id, at, by);
+        self.promote_orphan_marks(marks);
+        done
+    }
+
+    fn archive_one_now(&mut self, id: ulid::Ulid, at: String, by: String) -> bool {
         // An archive closes the person's open hands (ruling 3), and the
         // undo offered for it brings them back exactly (ruling A).
         if let Some(t) = self.board.ticket(id) {
@@ -19612,11 +19650,8 @@ impl Daemon {
         // Off the board until it wakes: the told hand goes as on an archive
         // (T-922); the crown keeps its seat, which a snooze never takes.
         self.forget_told_hand(id);
-        // The terminal's one undo slot is this snooze's now (ruling A): an
-        // earlier archive's restore is an ordinary one, with no open hand.
-        self.archive_undo = None;
         let at = now_iso();
-        let resp = self.with_ticket(id, |t| {
+        let resp = self.with_ticket_saved(id, |t| {
             t.woke_at = None;
             t.archived = Some(Archived {
                 at,
@@ -19625,6 +19660,12 @@ impl Daemon {
                 needs_you,
             });
         });
+        if matches!(resp, Response::Ok) {
+            // The terminal's one undo slot is this snooze's now (ruling A):
+            // an earlier archive's restore is an ordinary one, with no open
+            // hand. A snooze refused keeps the archive's offer.
+            self.archive_undo = None;
+        }
         self.archive_cache = self.archive_figures();
         resp
     }
@@ -19671,11 +19712,8 @@ impl Daemon {
         // Phase 1: an older client's idless departure lowers no hand for
         // the person; only the crown's transient worker mark comes off.
         match self.board.ticket(id) {
-            Some(t) if t.raised.is_none() || !self.crowns_mark(id) => Response::Ok,
-            _ => {
-                self.orphan_marks.remove(&id);
-                self.with_ticket(id, |t| t.raised = None)
-            }
+            Some(t) if t.raised.is_none() || !self.hand_is_the_crowns(id) => Response::Ok,
+            _ => self.with_ticket(id, |t| t.raised = None),
         }
     }
 
@@ -19710,10 +19748,9 @@ impl Daemon {
         // Phase 1: these roads take down only the crown's transient worker
         // mark. A hand for the person, a legacy one held in memory before its
         // first save included, stays until the person or its asker closes it.
-        if !self.crowns_mark(ticket) {
+        if !self.hand_is_the_crowns(ticket) {
             return false;
         }
-        self.orphan_marks.remove(&ticket);
         let Some(t) = self.board.ticket_mut(ticket) else { return false };
         if t.raised.take().is_none() {
             return false;
@@ -20053,7 +20090,9 @@ impl Daemon {
     /// watches. Judged at each call, and an off ends every watch standing:
     /// the row is the person's stop, not a gate on the next call alone.
     fn set_crown_watches(&mut self, on: bool) -> Response {
-        self.set_board_switch(
+        // Watches off ends the watch claims (ruling 7).
+        let marks = self.claimed_marks();
+        let done = self.set_board_switch(
             |b| &mut b.crown_watches,
             on,
             |d| {
@@ -20064,7 +20103,9 @@ impl Daemon {
                     d.feed.board("automation", "crown_watch_dropped", d.board.crown);
                 }
             },
-        )
+        );
+        self.promote_orphan_marks(marks);
+        done
     }
 
     /// `Command::SetReviewedPrs` (T-859): whether a PR someone else opened
@@ -20382,25 +20423,35 @@ impl Daemon {
             Some(t) if !t.is_archived() => return Response::Err { message: "not archived".into() },
             Some(_) => {}
         }
-        let undone = match self.archive_undo.take() {
-            Some((offered, hands)) if offered == id => Some(hands),
-            other => {
-                self.archive_undo = other;
+        let offer = self.archive_undo.take();
+        let undone = match &offer {
+            Some((offered, hands)) if *offered == id => Some(hands.clone()),
+            _ => {
+                self.archive_undo = offer.clone();
                 None
             }
         };
-        match self.unarchive(id, None, false) {
-            Some(()) => {
-                if let Some(hands) = undone {
-                    if let Err(message) = self.save_person_hands(id, hands) {
-                        return Response::Err { message };
-                    }
-                }
-                self.broadcast();
-                Response::Ok
-            }
-            None => no_such_ticket(),
+        let before = self.board.ticket(id).cloned();
+        if self.unarchive(id, None, false).is_none() {
+            return no_such_ticket();
         }
+        // The restore and the hands it brings back are one save: refused,
+        // the ticket stays archived and the offered undo stays offered.
+        let Some(t) = self.board.ticket_mut(id) else { return no_such_ticket() };
+        if let Some(hands) = undone {
+            t.open_hands = hands.open_hands;
+            t.closed_hands = hands.closed_hands;
+        }
+        let t = t.clone();
+        if let Err(e) = store::save_ticket(&self.paths, &t) {
+            if let (Some(t), Some(before)) = (self.board.ticket_mut(id), before) {
+                *t = before;
+            }
+            self.archive_undo = offer;
+            return Response::Err { message: format!("the ticket could not be saved: {e}") };
+        }
+        self.broadcast();
+        Response::Ok
     }
 
     /// The one road back from the archive, for a restore and a snooze's wake

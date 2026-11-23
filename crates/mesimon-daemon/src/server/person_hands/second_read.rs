@@ -103,8 +103,24 @@ fn the_compatible_plain_raise_replays_person_words_after_a_watch() {
     });
 }
 
+/// The crown's ruling on the second read: a crown's mark whose crown no
+/// longer stands over the worker is the person's hand from that moment,
+/// saved with a new id; leaving the page lowers nothing.
+fn the_mark_became_a_person_hand(d: &Daemon, t: ulid::Ulid, s: uuid::Uuid) {
+    let asker = format!("agent:{s}");
+    for board in [&d.board, &store::load(&d.paths).unwrap().board] {
+        let ticket = board.ticket(t).unwrap();
+        let open: Vec<_> =
+            ticket.open_hands.iter().map(|h| (h.reason.as_str(), h.by.as_str())).collect();
+        assert_eq!(open, [("Pick a date", asker.as_str()), ("Review?", asker.as_str())]);
+        assert_eq!(ticket.open_hands[0].id, "legacy");
+        assert!(!["", "legacy"].contains(&ticket.open_hands[1].id.as_str()));
+        assert!(ticket.raised.is_none());
+    }
+}
+
 #[test]
-fn ending_the_watch_leaves_its_worker_mark_clearable_by_page_departure() {
+fn ending_the_watch_makes_the_workers_mark_a_person_hand() {
     with_hand(|d, t, s| {
         watched(d, t);
         d.board.crown_watches = true;
@@ -112,9 +128,7 @@ fn ending_the_watch_leaves_its_worker_mark_clearable_by_page_departure() {
         assert!(matches!(d.agent_raise_hand(&by, t, "Review?"), Response::AgentRaised { .. }));
         assert!(matches!(d.set_crown_watches(false), Response::Ok));
         assert!(matches!(d.lower_hand(t), Response::Ok));
-        let ticket = d.board.ticket(t).unwrap();
-        assert_eq!(ticket.open_hands[0].id, "legacy");
-        assert_eq!(ticket.raised.as_ref().map(|mark| mark.reason.as_str()), None);
+        the_mark_became_a_person_hand(d, t, s);
     });
 }
 
@@ -167,8 +181,7 @@ fn restart_never_assigns_an_orphan_the_id_of_a_retained_closure() {
 }
 
 #[test]
-#[ignore = "does a restart promote a known orphan to a person hand?"]
-fn dispute_a_restart_does_not_change_the_addressee_of_an_orphan_mark() {
+fn a_restart_keeps_the_promoted_mark_as_the_persons_hand() {
     with_hand(|d, t, s| {
         watched(d, t);
         assert!(matches!(
@@ -176,11 +189,13 @@ fn dispute_a_restart_does_not_change_the_addressee_of_an_orphan_mark() {
             Response::AgentRaised { .. }
         ));
         assert!(matches!(d.uncrown(), Response::Ok));
+        let before = d.board.ticket(t).unwrap().open_hands.clone();
         let loaded = store::load(&d.paths).unwrap();
         let ticket = loaded.board.ticket(t).unwrap();
         let personal: Vec<_> = ticket.open_hands.iter().map(|h| h.reason.as_str()).collect();
-        assert_eq!(personal, ["Pick a date"]);
-        assert_eq!(ticket.raised.as_ref().unwrap().reason, "Review?");
+        assert_eq!(personal, ["Pick a date", "Review?"]);
+        assert_eq!(ticket.open_hands, before, "the same ids, askers and clocks after the restart");
+        assert!(ticket.raised.is_none());
     });
 }
 
@@ -214,19 +229,17 @@ fn worker_after_crown_removal(remove: impl FnOnce(&mut Daemon, ulid::Ulid) -> Re
         assert!(matches!(remove(d, crown), Response::Ok));
         assert_eq!(d.board.crown, None);
         assert!(matches!(d.lower_hand(t), Response::Ok));
-        let ticket = d.board.ticket(t).unwrap();
-        assert_eq!(ticket.open_hands[0].id, "legacy");
-        assert_eq!(ticket.raised.as_ref().map(|m| m.reason.as_str()), None);
+        the_mark_became_a_person_hand(d, t, s);
     });
 }
 
 #[test]
-fn archiving_the_crowned_ticket_preserves_page_departure_as_a_worker_mark_eraser() {
+fn archiving_the_crowned_ticket_makes_the_workers_mark_a_person_hand() {
     worker_after_crown_removal(|d, crown| d.archive_ticket(crown, &Principal::Local));
 }
 
 #[test]
-fn deleting_the_crowned_ticket_preserves_page_departure_as_a_worker_mark_eraser() {
+fn deleting_the_crowned_ticket_makes_the_workers_mark_a_person_hand() {
     worker_after_crown_removal(|d, crown| d.delete_ticket(crown, false));
 }
 

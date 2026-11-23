@@ -92,6 +92,18 @@ def matches(matcher, subject):
         return matcher == subject
 
 
+def receipt_words(text):
+    """A raise's receipt as the pane says it where it is the point: its
+    status and id, else the text as it came."""
+    try:
+        r = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(r, dict) or "status" not in r:
+        return text
+    return f"status {r['status']} ∙ id {r.get('id', '')} ∙ {r.get('open_count', '?')} open"
+
+
 class Pane:
     """The pane: a scrolling log above, Claude Code's composer below."""
 
@@ -223,7 +235,11 @@ class Agent:
         self.calls += 1
         tool = f"mcp__mesimon__{name}"
         use = f"toolu_scripted_{os.getpid()}_{self.calls}"
-        self.pane.say(f"● mesimon - {name} ({json.dumps(args, ensure_ascii=False)})")
+        # A raise is one plain line in the pane; the receipt is shown where
+        # the step asks for it (the repeated raise: its status and id).
+        plain = name == "raise_hand" and not show
+        if not plain:
+            self.pane.say(f"● mesimon - {name} ({json.dumps(args, ensure_ascii=False)})")
         self.hook("PreToolUse", {"tool_name": tool, "tool_use_id": use, "tool_input": args}, tool)
         try:
             reply = self.rpc("tools/call", {"name": name, "arguments": args,
@@ -237,7 +253,13 @@ class Agent:
             text, failed = str(e), True
         self.hook("PostToolUse", {"tool_name": tool, "tool_use_id": use, "tool_input": args,
                                   "tool_response": text}, tool)
-        if show or failed:
+        if plain and not failed:
+            self.pane.say(f"raised: {args.get('reason', '')}")
+        elif show and not failed and name == "raise_hand":
+            self.pane.say("  ⎿ " + receipt_words(text))
+        elif show or failed:
+            if plain:
+                self.pane.say(f"raise_hand: {args.get('reason', '')}")
             self.pane.say(("  ⎿ refused: " if failed else "  ⎿ ") + text)
         else:
             self.pane.say("  ⎿ done")

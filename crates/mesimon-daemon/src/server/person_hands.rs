@@ -246,20 +246,39 @@ impl Daemon {
     }
 
     /// The crown's worker marks on `claimed` that no crown claims any more
-    /// stay what they were (ruling 7): the transient mark, which main's
-    /// roads take down, never a hand nobody can lower by id.
-    pub(super) fn remember_orphan_marks(&mut self, claimed: Vec<ulid::Ulid>) {
+    /// become the person's hands at that moment (ruling 7, the crown's
+    /// ruling on the second read): the worker asked, and nobody else will
+    /// hear it. A new native id, the mark's asker, words and raise time, in
+    /// raise order, saved; the same words already open for that asker add
+    /// no row. From then on it is a hand like any other: it notifies once
+    /// as newly opened, and only the person or its asker closes it.
+    pub(super) fn promote_orphan_marks(&mut self, claimed: Vec<ulid::Ulid>) {
+        let mut moved = false;
         for id in claimed {
-            if !self.hand_is_the_crowns(id) {
-                self.orphan_marks.insert(id);
+            if self.hand_is_the_crowns(id) {
+                continue;
             }
+            let Some(t) = self.board.ticket_mut(id) else { continue };
+            let Some(mark) = t.raised.take() else { continue };
+            if !t.open_hands.iter().any(|h| h.by == mark.by && h.reason == mark.reason) {
+                let at_ms = mesimon_core::board::stamp_secs(&mark.at).unwrap_or(0) * 1000;
+                let at = t.open_hands.iter().position(|h| h.at_ms > at_ms);
+                let hand = mesimon_core::person_hand::OpenHand {
+                    id: fresh_id(),
+                    by: mark.by,
+                    at_ms,
+                    reason: mark.reason,
+                };
+                t.open_hands.insert(at.unwrap_or(t.open_hands.len()), hand);
+            }
+            let t = t.clone();
+            let _ = store::save_ticket(&self.paths, &t);
+            self.forget_told_hand(id);
+            moved = true;
         }
-    }
-
-    /// Whether the ticket's `raised` is a crown's transient worker mark: one
-    /// the crown claims now, or one a crown claimed and left behind.
-    pub(super) fn crowns_mark(&self, ticket: ulid::Ulid) -> bool {
-        self.orphan_marks.contains(&ticket) || self.hand_is_the_crowns(ticket)
+        if moved {
+            self.broadcast();
+        }
     }
 
     /// A v7 `[raised]` left on a ticket the crown does not claim becomes one

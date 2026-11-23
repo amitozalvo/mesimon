@@ -417,7 +417,16 @@ impl Coalescer {
     pub fn offer(&mut self, e: Event, _now: u64) {
         // A person hand is its own news (phase 1): two hands on one ticket
         // are two lines, whatever their words; the same hand twice is one.
-        if self.held.iter().any(|h| h.kind == e.kind && h.ticket == e.ticket && h.hand == e.hand) {
+        if let Some(h) = self
+            .held
+            .iter_mut()
+            .find(|h| h.kind == e.kind && h.ticket == e.ticket && h.hand == e.hand)
+        {
+            // The same hand offered again (a snooze's return) says its
+            // current words, not the ones it was first held with.
+            if !e.hand.is_empty() {
+                h.why = e.why;
+            }
             return;
         }
         self.held.push(e);

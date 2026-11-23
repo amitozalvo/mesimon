@@ -2757,7 +2757,10 @@ impl Ticket {
         let Some(r) = self.raised.take() else { return false };
         let at_ms = stamp_secs(&r.at).unwrap_or(0) * 1000;
         let mut id = String::from("legacy");
-        while self.open_hands.iter().any(|h| h.id == id) {
+        // Never an id a retained closure carries: that id names its hand.
+        while self.open_hands.iter().any(|h| h.id == id)
+            || self.closed_hands.iter().any(|c| c.hand.id == id)
+        {
             id.push('_');
         }
         let at =

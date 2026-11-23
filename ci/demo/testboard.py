@@ -146,8 +146,62 @@ def validate(sc):
     return sc
 
 
-def start_here_text(sc):
-    return "\n".join(f"{i}. {s}" for i, s in enumerate(sc["start_here"], 1)) + "\n"
+# The keys that leave a pane, as the board's footer spells them, where the
+# board's tmux cannot be asked: its conf binds both (ctrl+5 is the one no
+# keyboard layout moves).
+LEAVE_KEYS = "ctrl+5 (or ctrl+])"
+
+
+def start_here_text(sc, leave=LEAVE_KEYS):
+    """The numbered steps, `{leave}` in them naming the keys that leave a
+    pane on this board."""
+    return "\n".join(f"{i}. {s.replace('{leave}', leave)}"
+                     for i, s in enumerate(sc["start_here"], 1)) + "\n"
+
+
+def leave_keys(tmux, sock):
+    """The keys the board's tmux binds to leave a pane (`detach-client` in
+    its root table), as the footer spells them; None where it cannot say."""
+    out = subprocess.run([tmux, "-S", sock, "list-keys", "-T", "root"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        return None
+    keys = []
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        if "detach-client" in parts and len(parts) > 3:
+            key = parts[3]
+            if key.startswith("C-"):
+                keys.append("ctrl+" + key[2:])
+    # The layout-independent one first: ctrl+] is Esc on some layouts.
+    keys.sort(key=lambda k: k != "ctrl+5")
+    if not keys:
+        return None
+    return keys[0] + "".join(f" (or {k})" for k in keys[1:])
+
+
+def machine_lessons(state_root, real_root):
+    """A read-only copy of the person's own machine state the board's keys
+    and lessons read: `prefs.json` (their machine preferences) and
+    `welcomed` (the intro seen), and the first-focus practice marked passed
+    where they passed it on a board of their own, so no first-run lesson
+    stands in the way. Reads theirs, writes only the copy."""
+    if not os.path.isdir(real_root):
+        return None
+    copied = []
+    for name in ("prefs.json", "welcomed"):
+        src = os.path.join(real_root, name)
+        if os.path.isfile(src):
+            dst = os.path.join(state_root, name)
+            shutil.copyfile(src, dst)
+            os.chmod(dst, 0o444)
+            copied.append(name)
+    try:
+        passed = any(os.path.isfile(os.path.join(real_root, d, "gate-passed"))
+                     for d in os.listdir(real_root))
+    except OSError:
+        passed = False
+    return copied, passed
 
 
 # ---------------------------------------------------------------- ticket files
@@ -231,6 +285,9 @@ class TestBoard:
         self.ids = {}       # scenario name -> ticket id
         self.sessions = {}  # scenario name -> session id
         self.env = None
+        # A --check board reads nothing of the person's machine.
+        self.isolated = False
+        self.gate_passed = False
 
     # ---- lay
 
@@ -247,8 +304,12 @@ class TestBoard:
         # The intro plays once per machine; this HOME is a machine of its own.
         state_root = os.path.join(self.home, ".local", "state", "mesimon")
         os.makedirs(state_root)
-        with open(os.path.join(state_root, "welcomed"), "w") as f:
-            f.write("skipped board testboard\n")
+        real = os.path.join(os.path.expanduser("~"), ".local", "state", "mesimon")
+        lessons = machine_lessons(state_root, real) if not self.isolated else None
+        copied, self.gate_passed = lessons or ([], False)
+        if "welcomed" not in copied:
+            with open(os.path.join(state_root, "welcomed"), "w") as f:
+                f.write("skipped board testboard\n")
         claude = os.path.join(self.tmp, "bin", "claude")
         with open(claude, "w") as f:
             f.write(f"#!/bin/sh\nexec {quote(sys.executable)} -B {quote(AGENT)} "
@@ -275,6 +336,10 @@ class TestBoard:
         self.paths.state_dir = os.path.join(state_root, self.paths.proj16)
         self.paths.daemon_log = os.path.join(self.paths.state_dir, "daemon.log")
         os.makedirs(self.paths.state_dir, mode=0o700)
+        if self.gate_passed:
+            # The first-focus practice, passed on the person's own boards.
+            with open(os.path.join(self.paths.state_dir, "gate-passed"), "w") as f:
+                f.write("passed on the person's own board\n")
         log = open(self.paths.daemon_log, "ab")
         subprocess.Popen([self.bin, "daemon", "--repo", self.repo], stdin=subprocess.DEVNULL,
                          stdout=log, stderr=log, env=self.env, start_new_session=True,
@@ -307,7 +372,6 @@ class TestBoard:
             if t.get("description"):
                 w.write_note(tid, t["description"])
         start = w.create_ticket(first, START_HERE_TITLE)
-        w.write_note(start, start_here_text(self.sc))
         board = w.board()
         for t in board["tickets"]:
             for name, tid in self.ids.items():
@@ -328,6 +392,9 @@ class TestBoard:
             # start the turn its part plays in.
             r = w.spawn(self.ids[t["name"]], "claude", submit_prompt=True)
             self.sessions[t["name"]] = r.get("id")
+        # The steps once the board's tmux runs, naming the keys it binds.
+        leave = leave_keys(tmux_bin(self.bin, self.env.get("PATH")), self.paths.tmux_sock)
+        w.write_note(start, start_here_text(self.sc, leave or LEAVE_KEYS))
         # Start here last, so it is the top of the first column whatever a
         # spawn moved.
         w.move(start, first, None)
@@ -473,6 +540,7 @@ def main(argv=None):
         say(f"testboard: no mesimon binary at {binary}: build it, or name one with --bin")
         return 2
     board = TestBoard(sc, binary)
+    board.isolated = a.check
 
     def leave(*_):
         raise SystemExit(130)

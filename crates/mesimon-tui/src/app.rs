@@ -6774,7 +6774,7 @@ impl App {
             SessionKind,
             Option<String>,
             Option<crate::transcript::Hand>,
-            Vec<crate::transcript::PersonHand>,
+            crate::transcript::BoardHands,
         );
         let records: Vec<Record> = self
             .board

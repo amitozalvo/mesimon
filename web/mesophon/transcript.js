@@ -182,38 +182,76 @@ export function withHand(rows, hand) {
 }
 
 // A conversation's own hands from the board (phase 1): `{id, ms, reason}`,
-// with `closed_by` and `closed_ms` once closed. A recorded `raise_hand` call
-// is the board's row stamped nearest it within a second either way (the
-// board stamps the call as it hears it), drawn in the board's current words;
-// a hand with no recorded call is placed by its time: before the first row
-// dated after it (and that row's record), last in a conversation with no
-// clock. A recorded call no board row names is history, down.
+// with `closed_by` and `closed_ms` once closed. The recorded `raise_hand`
+// calls (file order) and the hands (raise order) pair without crossing, as
+// the terminal pairs them (`transcript::pair_in_order`): the most pairs,
+// then the least total distance, a call within a second of its hand either
+// way (the board stamps the call as it hears it), an undated call by its
+// words. A paired call is drawn in the board's current words; a hand with
+// no call is placed by its time, before the first row dated after it (and
+// that row's record), last in a conversation with no clock. A recorded call
+// no board row names is history, down.
 const MATCH_MS = 1000;
 function withHands(rows, hands) {
-  const left = [...hands].sort((a, b) => a.ms - b.ms);
+  const sorted = [...hands].sort((a, b) => a.ms - b.ms || legacyFirst(a.id, b.id));
   const out = rows.map((row, i) => {
     const step = rows[i - 1];
     if (row.kind !== "reply" || step?.kind !== "tool" || step.at !== row.at || !isRaiseHand(stepParts(step.text).name))
       return row;
-    let k = -1;
-    if (row.ms != null) {
-      for (let j = 0; j < left.length; j++) {
-        const gap = Math.abs(left[j].ms - row.ms);
-        if (gap < MATCH_MS && (k < 0 || gap < Math.abs(left[k].ms - row.ms))) k = j;
-      }
-    } else k = left.findIndex((h) => words(h.reason) === words(row.text));
-    if (k < 0) return { ...row, kind: "hand", up: false };
-    const [h] = left.splice(k, 1);
-    return handRow(row, h);
+    return { ...row, kind: "hand", up: false, call: true };
   });
-  for (const h of left) {
+  const calls = out.flatMap((row, i) => (row.call ? [i] : []));
+  const near = (c, h) => {
+    const row = out[calls[c]], hand = sorted[h];
+    if (row.ms == null) return words(hand.reason) === words(row.text) ? 0 : null;
+    const gap = Math.abs(hand.ms - row.ms);
+    return gap < MATCH_MS ? gap : null;
+  };
+  const taken = new Set();
+  for (const [c, h] of pairInOrder(calls.length, sorted.length, near)) {
+    out[calls[c]] = handRow(out[calls[c]], sorted[h]);
+    taken.add(h);
+  }
+  for (const row of out) delete row.call;
+  sorted.forEach((h, k) => {
+    if (taken.has(k)) return;
     let at = out.findIndex((r) => r.ms != null && r.ms > h.ms);
     if (at < 0) at = out.length;
-    while (at > 0 && at < out.length && out[at - 1].at === out[at].at) at--;
+    // Back to its record's first row, never past a board row placed before.
+    while (at > 0 && at < out.length && !out[at - 1].board && out[at - 1].at === out[at].at) at--;
     const record = (out[at - 1] || out[at])?.at;
     out.splice(at, 0, handRow({ at: record, board: true }, h));
-  }
+  });
   return out;
+}
+
+// A migrated v7 hand (`legacy…`) predates every native one at its time;
+// the rest keep the order the board minted their ids in.
+const legacyFirst = (a, b) => (b.startsWith("legacy") - a.startsWith("legacy")) || (a < b ? -1 : a > b ? 1 : 0);
+
+// Calls 0..n and hands 0..m paired without crossing: the most pairs, then
+// the least total distance; on a tie the earlier hand keeps the call.
+function pairInOrder(n, m, near) {
+  const best = Array.from({ length: n + 1 }, () => Array.from({ length: m + 1 }, () => [0, 0]));
+  const more = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1]);
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) {
+    let b = more(best[i][j - 1], best[i - 1][j]) ? best[i][j - 1] : best[i - 1][j];
+    const d = near(i - 1, j - 1);
+    if (d != null) {
+      const p = [best[i - 1][j - 1][0] + 1, best[i - 1][j - 1][1] - d];
+      if (more(p, b)) b = p;
+    }
+    best[i][j] = b;
+  }
+  const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+  const out = [];
+  let i = n, j = m;
+  while (i > 0 && j > 0) {
+    if (same(best[i][j], best[i][j - 1])) j--;
+    else if (same(best[i][j], best[i - 1][j])) i--;
+    else { out.push([i - 1, j - 1]); i--; j--; }
+  }
+  return out.reverse();
 }
 
 const handRow = (row, h) => ({

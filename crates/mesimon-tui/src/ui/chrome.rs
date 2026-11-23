@@ -708,8 +708,12 @@ pub(super) fn hand_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let more = ticket.hand_more();
     let room = width.saturating_sub(4);
     let suffix = if up && more > 0 { format!(" +{more}") } else { String::new() };
-    let mut wrapped = crate::peek::wrap(&format!("{reason}{suffix}"), room, HAND_ROWS_MAX);
-    if !suffix.is_empty() && !wrapped.last().is_some_and(|l| l.ends_with(&suffix)) {
+    let text = format!("{reason}{suffix}");
+    let mut wrapped = crate::peek::wrap(&text, room, HAND_ROWS_MAX);
+    // Whole when the rows say every word: the count may stand on a row of
+    // its own, and the reason keeps its first line.
+    let whole = wrapped.iter().flat_map(|l| l.split_whitespace()).eq(text.split_whitespace());
+    if !suffix.is_empty() && !whole {
         wrapped = crate::peek::wrap(reason, room, HAND_ROWS_MAX);
         if let Some(last) = wrapped.last_mut() {
             let fit = crate::text::truncate(last, room.saturating_sub(suffix.width()));

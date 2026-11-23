@@ -66,6 +66,14 @@ pub const MAX_OPEN: usize = 9;
 /// The closures a ticket keeps, newest last, across every asker.
 pub const MAX_CLOSED: usize = 16;
 
+/// A hand's place in raise order where only its clock and id are known (a
+/// closed row has left the open list): the clock, then a migrated v7 hand
+/// (`legacy…`, which predates every native hand on its ticket), then the
+/// id, which the daemon mints in order.
+pub fn raise_order(at_ms: u64, id: &str) -> (u64, bool, &str) {
+    (at_ms, !id.starts_with("legacy"), id)
+}
+
 /// Whole seconds from `at_ms` to `now_ms`, zero when the clock went back.
 pub fn age_secs(at_ms: u64, now_ms: u64) -> u64 {
     now_ms.saturating_sub(at_ms) / 1000
