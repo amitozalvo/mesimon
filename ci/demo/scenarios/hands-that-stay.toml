@@ -1,12 +1,13 @@
 # Phase 1 of hands and asks: a hand stays up until someone answers it.
 # On main a second raise replaces the first and a prompt lowers them all;
-# `--check` on the phase 1 build should pass.
+# `--check` on the phase 1 build should pass. Scripted agents, offline:
+# `hands-that-stay-live` is the operator demo on real agy.
 
 title = "Hands that stay"
 start_here = [
     "Watch three hands arrive on A, one every twenty seconds: its card keeps the oldest words and counts the rest.",
     "Open A's pane (Enter on its page), type: what is the weather, and leave the pane with {leave}.",
-    "A's card and page still show all three hands. On A's page ; picks a hand and X lowers it: lower one.",
+    "A's card and page still show all three hands. On A's page the down arrow walks into NEEDS YOU and X lowers the hand under the cursor: lower one.",
     "Open B: its one hand is up.",
     "To quit: Esc back to the board, Esc for the menu, choose Quit mesimon, Enter.",
 ]

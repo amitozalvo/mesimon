@@ -57,6 +57,14 @@ class Scenario(unittest.TestCase):
         b = next(t for t in sc["ticket"] if t["name"] == "B")
         self.assertFalse(b.get("crown"))
 
+    def test_every_scenario_names_the_arrows_and_never_the_retired_semicolon(self):
+        for name in ("hands-that-stay", "hands-that-stay-live"):
+            steps = testboard.start_here_text(testboard.load_scenario(
+                testboard.scenario_path(name)))
+            self.assertNotRegex(steps, r"(^|\s);(\s|$)", name)
+            self.assertIn("arrow", steps, name)
+            self.assertIn("NEEDS YOU", steps, name)
+
     def test_hands_that_stay_start_here_explains_how_to_quit(self):
         sc = testboard.load_scenario(testboard.scenario_path("hands-that-stay"))
         steps = testboard.start_here_text(sc).lower()
