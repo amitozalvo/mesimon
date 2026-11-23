@@ -58,6 +58,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 try:
@@ -141,6 +142,13 @@ def validate(sc):
         live.validate(sc)
     except live.LiveError as e:
         raise ScenarioError(str(e)) from None
+    files = sc.get("files") or {}
+    if not isinstance(files, dict):
+        raise ScenarioError("files is a table of path = text")
+    for path, text in files.items():
+        repo_path(path)
+        if not isinstance(text, str):
+            raise ScenarioError(f"files: {path} needs its text")
     if sum(1 for t in tickets if t.get("crown")) > 1:
         raise ScenarioError("a board has one crown")
     for c in sc.get("check") or []:
@@ -156,6 +164,18 @@ def validate(sc):
         if "type" in c and c.get("into") not in names:
             raise ScenarioError(f"type names no ticket to type into: {c}")
     return sc
+
+
+def repo_path(path):
+    """A `[files]` path as the repository-relative path it must be: plain,
+    inside the repository, and not under `.git` or the board's `.mesimon`.
+    A ScenarioError names one that is not."""
+    norm = os.path.normpath(path) if isinstance(path, str) and path else ""
+    parts = norm.split(os.sep)
+    if (not norm or os.path.isabs(path) or norm == "." or ".." in path.split("/")
+            or "\\" in path or parts[0] in (".git", ".mesimon")):
+        raise ScenarioError(f"files: {path!r} is not a path inside the repository")
+    return norm
 
 
 # The keys that leave a pane, as the board's footer spells them, where the
@@ -309,12 +329,29 @@ class TestBoard:
         self.isolated = False
         self.gate_passed = False
         self.live = sc.get("live")
+        self.groups = set()  # process groups the board's processes held
         self.agy = None     # (agy's path, the model's label) on a live board
 
     # ---- lay
 
     def tmux(self):
         return tmux_bin(self.bin, (self.env or {}).get("PATH"))
+
+    def roots(self):
+        """The board's own process roots: its daemon and its tmux server."""
+        roots = [self.pid] if self.pid else []
+        if self.paths and os.path.exists(self.paths.tmux_sock):
+            out = subprocess.run([self.tmux(), "-S", self.paths.tmux_sock, "display-message",
+                                  "-p", "#{pid}"], capture_output=True, text=True)
+            if out.stdout.strip().isdigit():
+                roots.append(int(out.stdout.strip()))
+        return roots
+
+    def remember(self):
+        """What the board owns now (`live.owned`); its process groups are
+        kept, so a helper that outlives its pane is still the board's."""
+        pids, self.groups = live.owned(live.process_table(), self.roots(), self.groups)
+        return pids
 
     def lay(self):
         if self.live:
@@ -362,7 +399,11 @@ class TestBoard:
         with open(os.path.join(self.repo, "README.md"), "w") as f:
             f.write(f"# {self.sc.get('title', 'test board')}\n\nA throwaway test board.\n")
         for rel, text in (self.sc.get("files") or {}).items():
-            path = os.path.join(self.repo, rel)
+            path = os.path.join(self.repo, repo_path(rel))
+            # Written only where it resolves inside the repository.
+            inside = os.path.realpath(os.path.dirname(path)) + os.sep
+            if not (inside + "x").startswith(os.path.realpath(self.repo) + os.sep):
+                raise ScenarioError(f"files: {rel!r} is not a path inside the repository")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 f.write(text)
@@ -447,9 +488,24 @@ class TestBoard:
         say("  quitting the board (Esc, then Quit mesimon) stops it and removes everything")
         tui = {k: v for k, v in self.env.items() if k != "MESIMON_DETACHED"}
         old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # While the board is open, what it owns is remembered every few
+        # seconds (`remember`), so its cleanup knows a pane's helpers.
+        done = threading.Event()
+
+        def watch():
+            while not done.wait(5):
+                try:
+                    self.remember()
+                except OSError:
+                    pass
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
         try:
             subprocess.run([self.bin], cwd=self.repo, env=tui)
         finally:
+            done.set()
+            watcher.join(timeout=10)
             signal.signal(signal.SIGINT, old)
 
     # ---- check
@@ -523,8 +579,12 @@ class TestBoard:
 
     def clean(self):
         """This board's daemon by its own socket, its tmux by its own
-        socket, then its runtime directory and the temp directory."""
+        socket, then whatever else the board owned, then its runtime
+        directory and the temp directory."""
+        owned = {}
         if self.paths:
+            table = live.process_table()
+            owned = {p: table[p][2] for p in self.remember() if p in table}
             try:
                 with self.wire(connect_for=0.5) as w:
                     self.pid = w.hello.get("daemon_pid") or self.pid
@@ -544,10 +604,13 @@ class TestBoard:
                 subprocess.run([self.tmux(), "-S", self.paths.tmux_sock, "kill-server"],
                                capture_output=True)
             shutil.rmtree(self.paths.rt_dir, ignore_errors=True)
-        # Whatever a live seat started that outlived its pane, by this
-        # board's own path on its command line.
+        # Whatever the board owned that outlived its daemon and tmux (an
+        # agy helper), by the process and command it had: never another
+        # process that happens to name the board's path.
         for sig in (signal.SIGTERM, signal.SIGKILL):
-            pids = live.own_processes(self.tmp)
+            table = live.process_table()
+            pids = [p for p, command in owned.items()
+                    if p in table and table[p][2] == command]
             for pid in pids:
                 try:
                     os.kill(pid, sig)

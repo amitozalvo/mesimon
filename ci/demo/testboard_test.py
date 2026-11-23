@@ -57,6 +57,14 @@ class Scenario(unittest.TestCase):
         b = next(t for t in sc["ticket"] if t["name"] == "B")
         self.assertFalse(b.get("crown"))
 
+    def test_page_visits_are_space_in_every_scenario(self):
+        for name in ("hands-that-stay", "hands-that-stay-live"):
+            steps = testboard.start_here_text(testboard.load_scenario(
+                testboard.scenario_path(name)))
+            self.assertIn("Space on A", steps, name)
+            self.assertIn("Space on B", steps, name)
+            self.assertNotIn("(Enter)", steps, name)
+
     def test_every_scenario_names_the_arrows_and_never_the_retired_semicolon(self):
         for name in ("hands-that-stay", "hands-that-stay-live"):
             steps = testboard.start_here_text(testboard.load_scenario(
@@ -92,6 +100,17 @@ class Scenario(unittest.TestCase):
         for what, sc in bad.items():
             with self.assertRaises(testboard.ScenarioError, msg=what):
                 testboard.validate(sc)
+
+    def test_files_stay_inside_the_repository_for_every_scenario_type(self):
+        testboard.validate(scenario(files={"src/a.py": "x", "README.md": ""}))
+        for bad in ("../x", "a/../../x", "/etc/x", ".git/config", ".mesimon/board/x",
+                    "", ".", "a\\b"):
+            with self.assertRaises(testboard.ScenarioError, msg=bad):
+                testboard.validate(scenario(files={bad: "y"}))
+        with self.assertRaises(testboard.ScenarioError):
+            testboard.validate(scenario(files={"a.txt": 3}))
+        with self.assertRaises(testboard.ScenarioError):
+            testboard.validate(scenario(files=["a.txt"]))
 
     def test_start_here_is_numbered(self):
         self.assertEqual(testboard.start_here_text(scenario()), "1. one\n2. two\n")
@@ -269,30 +288,93 @@ class Live(unittest.TestCase):
         self.assertEqual(live.box("────\n>\n────"), "")
         self.assertIsNone(live.box("Antigravity CLI 1.5.15"))
 
-    def test_the_sweep_spares_the_launcher_and_its_parents(self):
+    def test_the_board_owns_its_trees_and_groups_and_never_a_reader_of_its_path(self):
+        tmp = "/tmp/mesimon-testboard-x"
+        rows = {
+            5: (1, 5, "-zsh"),                          # the person's shell
+            10: (5, 10, "python3 testboard.py"),        # the launcher
+            100: (1, 100, "mesimon daemon --repo " + tmp + "/repo"),
+            101: (100, 101, "agy --add-dir " + tmp + "/home/x"),
+            102: (101, 101, "node lsp"),
+            200: (1, 101, "agy helper"),                # outlived its pane
+            300: (50, 300, "less " + tmp + "/repo/report.py"),  # another terminal
+            401: (1, 400, "agy worker"),                # a group seen earlier
+            11: (10, 10, "mesimon"),                    # the TUI, the launcher's
+        }
+        pids, groups = live.owned(rows, [100], {400}, me=10)
+        self.assertEqual(pids, {100, 101, 102, 200, 401})
+        self.assertEqual(groups, {100, 101, 400})
+        self.assertNotIn(300, live.owned(rows, [100], me=10)[0])
+
+    def test_ownership_holds_for_real_processes(self):
         import subprocess
         import tempfile
-        tmp = tempfile.mkdtemp(prefix="testboard-sweep-")
+        import time
+        tmp = tempfile.mkdtemp(prefix="testboard-owned-")
+        sleeper = [sys.executable, "-c", "import time; time.sleep(30)", tmp]
+        root = subprocess.Popen([sys.executable, "-c",
+                                 "import subprocess,sys,time;"
+                                 f"subprocess.Popen({sleeper!r}); time.sleep(30)", tmp],
+                                start_new_session=True)
+        reader = subprocess.Popen(sleeper, start_new_session=True)
         try:
-            # A child naming the path is found; this process and its
-            # parents are never in the sweep.
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", tmp])
-            try:
-                found = []
-                for _ in range(50):
-                    found = live.own_processes(tmp)
-                    if child.pid in found:
-                        break
-                    import time
-                    time.sleep(0.05)
-                self.assertIn(child.pid, found)
-                self.assertNotIn(os.getpid(), found)
-                self.assertNotIn(os.getppid(), found)
-            finally:
-                child.kill()
-                child.wait()
+            pids = set()
+            for _ in range(100):
+                pids, _ = live.owned(live.process_table(), [root.pid])
+                if len(pids) >= 2:
+                    break
+                time.sleep(0.05)
+            self.assertIn(root.pid, pids)
+            self.assertEqual(len(pids), 2, "the root and the child it started")
+            self.assertNotIn(reader.pid, pids, "a process naming the path is not the board's")
+            self.assertNotIn(os.getpid(), pids)
         finally:
+            for p in (root, reader):
+                p.kill()
+                p.wait()
+            subprocess.run(["pkill", "-f", tmp])
             os.rmdir(tmp)
+
+    def test_a_check_with_no_hand_left_to_lower_is_incomplete(self):
+        hand = {"id": "H1", "by": "agent:a", "reason": "Which columns?"}
+
+        class Board:
+            ids = {"A": "TA", "B": "TB"}
+            files = {"A": {"open_hands": [dict(hand)]},
+                     "B": {"open_hands": [{"id": "H9", "reason": "Rounding?"}]}}
+
+            def ticket_file(self, name):
+                return self.files[name]
+
+        board = Board()
+
+        class Wire:
+            lowered = []
+            prompted = False
+            polls = 0
+
+            def board(self):
+                state = "idle"
+                if self.prompted and self.polls == 0:
+                    state = "running"
+                    self.polls += 1
+                    # The agent withdraws its only hand in that turn.
+                    board.files["A"] = {"closed_hands": [dict(hand, closed_by="agent:a")]}
+                return {"sessions": [{"ticket": t, "state": {"state": state}}
+                                     for t in ("TA", "TB")]}
+
+            def prompt(self, ticket, text):
+                self.prompted = True
+
+            def request(self, cmd):
+                self.lowered.append(cmd)
+
+        said = []
+        w = Wire()
+        passed, failed = live.check(board, w, ["A", "B"], said.append)
+        self.assertEqual(w.lowered, [], "no lower was sent")
+        self.assertGreaterEqual(failed, 1, "\n".join(said))
+        self.assertTrue(any("incomplete" in line for line in said), "\n".join(said))
 
     def test_tier_names_fit_the_boards_rule(self):
         self.assertEqual(live.tier_name("Gemini 4 Hydrogen (Medium)"), "Hydrogen-Medium")

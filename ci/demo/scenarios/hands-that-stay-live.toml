@@ -7,9 +7,9 @@
 title = "Hands that stay, live on agy"
 start_here = [
     "A and B are real agy sessions on Gemini 4 Hydrogen (Medium). Each hand on them is a raise_hand call its agent made; A may raise more while it works.",
-    "Open A (Enter). The down arrow walks past the sessions into NEEDS YOU, one row per hand, and the conversation beside it shows where that agent asked.",
-    "On a hand row X lowers that hand: the row stays, dimmed, while you are on the page. Esc to the board, Enter on A again: only open hands are listed, and B's own hand is untouched.",
-    "To answer one in your own words: up arrow to A's agy session, Enter opens its pane; type, then leave with {leave}. The hands you did not answer stay up.",
+    "Space on A opens its page. The down arrow walks past the sessions into NEEDS YOU, one row per hand, and the conversation shows where that agent asked.",
+    "On a hand row X lowers that hand: the row stays, dimmed, while you are on the page. Esc to the board, Space on A again: only open hands are listed. Space on B: its own hand is untouched.",
+    "To answer one in your own words: on A's page, up arrow to its agy session, Enter opens its pane; type, then leave with {leave}. The hands you did not answer stay up.",
     "To quit: Esc back to the board, Esc for the menu, choose Quit mesimon, Enter. Both agy sessions stop and the board is removed.",
 ]
 
