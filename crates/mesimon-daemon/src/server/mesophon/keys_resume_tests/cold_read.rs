@@ -40,3 +40,6 @@ fn paired_lower_preserves_the_raise_order_of_simultaneous_rows() {
         ["first", "second"]
     );
 }
+
+#[path = "second_read.rs"]
+mod second_read;

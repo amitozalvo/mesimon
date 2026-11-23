@@ -152,3 +152,6 @@ fn receipt_counts_exclude_the_other_asker_on_the_same_ticket() {
         assert!(matches!(close, Response::AgentHandWithdrawn { open_count: 1, .. }), "{close:?}");
     });
 }
+
+#[path = "second_read.rs"]
+mod second_read;

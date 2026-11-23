@@ -122,3 +122,6 @@ fn a_snoozed_ticket_coming_back_announces_its_open_hands_again() {
     let back: Vec<_> = differ.scan(&b, true, Hush::default()).into_iter().map(|e| e.why).collect();
     assert_eq!(back, ["Where?"], "the snooze was the person asking to be reminded");
 }
+
+#[path = "second_read.rs"]
+mod second_read;

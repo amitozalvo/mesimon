@@ -188,3 +188,6 @@ fn a_hand_raised_before_the_first_recorded_message_is_still_on_the_page() {
     let words = frame.find("Next item.").expect("the transcript is displayed");
     assert!(frame[..words].contains("Which day?"), "{frame}");
 }
+
+#[path = "second_read.rs"]
+mod second_read;

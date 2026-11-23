@@ -55,6 +55,12 @@ class Scenario(unittest.TestCase):
         b = next(t for t in sc["ticket"] if t["name"] == "B")
         self.assertFalse(b.get("crown"))
 
+    def test_hands_that_stay_start_here_explains_how_to_quit(self):
+        sc = testboard.load_scenario(testboard.scenario_path("hands-that-stay"))
+        steps = testboard.start_here_text(sc).lower()
+        self.assertIn("quit", steps)
+        self.assertRegex(steps, r"\b(esc(?:ape)?|q)\b")
+
     def test_a_good_scenario_passes(self):
         testboard.validate(scenario())
 
