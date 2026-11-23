@@ -237,15 +237,21 @@ function Going({ label, up }) {
 // the picture icon and whatever `children` says beside it. A picker the
 // person dismisses fires a `cancel` that bubbles, and every sheet it sits
 // in takes a `cancel` for Escape and closes (T-1307): it stops here.
-export function PicturePick({ id, draft, caret, onAdd, label, capture, anyFile, children }) {
+// `onDone` hears the picker close, picked or dismissed: a menu it sits in
+// goes with it (T-1476).
+export function PicturePick({ id, draft, caret, onAdd, onDone, label, capture, anyFile, children }) {
   const busy = !!draft.sending;
   return html`<label class="btn btn-quiet note-pic-add" data-busy=${String(busy || draft.reading > 0)}
     aria-label=${label}>
     <input id=${id} type="file" accept=${anyFile ? undefined : "image/*"} multiple=${!capture} capture=${capture} class="sr-only" disabled=${busy}
-      onCancel=${(e) => e.stopPropagation()}
+      onCancel=${(e) => {
+        e.stopPropagation();
+        onDone?.();
+      }}
       onChange=${async (e) => {
         const files = [...e.currentTarget.files];
         e.currentTarget.value = "";
+        onDone?.();
         const at = await onAdd(files, caret.current);
         if (at !== undefined) caret.current = at;
       }} />

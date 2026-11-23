@@ -141,7 +141,7 @@ export function NewTicket({ store }) {
           onAdd=${addPictures} onRemove=${(n) => store.removeTicketPicture(n)} />
         <fieldset class="choices">
           <legend>Column</legend>
-          <div class="choice-row">${board.columns.map((column) => html`<label class="choice" key=${column}>
+          <div class="choice-row">${board.open().map((column) => html`<label class="choice" key=${column}>
             <input type="radio" name="new-column" value=${column} checked=${column === draft.column}
               onChange=${() => store.setComposer("column", column)} /><span>${column}</span></label>`)}</div>
           ${about && html`<p class="field-note" dir="auto">${about}</p>`}
@@ -179,7 +179,7 @@ export function QuickNew({ store }) {
   }}>
     <label class="quick-column"><span class="sr-only">Column</span>
       <select id="quick-column" value=${draft.column} onChange=${(e) => store.setComposer("column", e.currentTarget.value)}>
-        ${board.columns.map((column) => html`<option key=${column} value=${column}>${column}</option>`)}
+        ${board.open().map((column) => html`<option key=${column} value=${column}>${column}</option>`)}
       </select></label>
     <label class="quick-title"><span class="sr-only">New ticket title</span>
       <input id="quick-title" type="text" dir="auto" maxlength="500" autocomplete="off" enterkeyhint="send"

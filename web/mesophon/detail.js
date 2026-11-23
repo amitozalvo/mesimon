@@ -282,6 +282,17 @@ function Composer({ store, ticket, entry, live }) {
   // notes by name. A key or a name is typed into the words where the
   // cursor was; the agent reads the rest from the board.
   const [attach, setAttach] = useState("");
+  // A pick from the menu, a picture or a file, closes it (T-1476).
+  const closeAttach = () => setAttach("");
+  // So does a press anywhere outside the menu and its plus.
+  useLayoutEffect(() => {
+    if (!attach) return;
+    const away = (e) => {
+      if (!e.target.closest?.("#attach-menu, #attach")) setAttach("");
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [!!attach]);
   const others = attach === "ticket" ? (store.board?.found() || []).filter((t) => t.id !== ticket?.id).slice(0, 6) : [];
   const named = ticket && attach ? store.panesOf(ticket).filter((p) => p.kind === "note") : [];
   const put = (words) => {
@@ -373,11 +384,11 @@ function Composer({ store, ticket, entry, live }) {
           }}></textarea>
         ${entry?.pictures.length > 0 && html`<div class="composer-pics"><${PictureList} draft=${entry} onRemove=${(n) => store.removePromptPicture(n)} /></div>`}
         ${attaches && html`<div id="attach-menu" class="attach-menu" hidden=${!attach}>
-          ${pictures && html`<${PicturePick} id="prompt-camera" draft=${entry} caret=${caret} label="Take a photo" capture="environment"
+          ${pictures && html`<${PicturePick} id="prompt-camera" draft=${entry} caret=${caret} onDone=${closeAttach} label="Take a photo" capture="environment"
             onAdd=${(files, at) => store.addPromptPictures(files, at)}><span>Take a photo</span></${PicturePick}>
-          <${PicturePick} id="prompt-picture" draft=${entry} caret=${caret} label="Choose from library"
+          <${PicturePick} id="prompt-picture" draft=${entry} caret=${caret} onDone=${closeAttach} label="Choose from library"
             onAdd=${(files, at) => store.addPromptPictures(files, at)}><span>Choose from library</span></${PicturePick}>`}
-          ${store.offersAskFiles && html`<${PicturePick} id="prompt-file" draft=${entry} caret=${caret} anyFile=${true} label="Choose file"
+          ${store.offersAskFiles && html`<${PicturePick} id="prompt-file" draft=${entry} caret=${caret} onDone=${closeAttach} anyFile=${true} label="Choose file"
             onAdd=${(files, at) => store.addPromptFiles(files, at)}><span>Choose file</span></${PicturePick}>`}
           ${named.length > 0 && html`<button id="attach-note" type="button" class="btn btn-quiet attach-item" aria-expanded=${String(attach === "note")}
             onClick=${() => setAttach(attach === "note" ? "menu" : "note")}><${Icon} name="file" size=${17} /><span>A note on this ticket</span></button>`}

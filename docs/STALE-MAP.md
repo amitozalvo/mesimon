@@ -50518,3 +50518,44 @@ agy's history tests, `shin_tests::the_shin_tells_the_agents_moments_apart`, the 
 tests over all 31 animations, and thirteen reminted ticket-page goldens. Every new
 animation's frames were rendered from the engine and checked by eye at the rail's size, and
 compaction, plan and helpers at the medium size.
+
+## Remote Control: menu, thinking, live words, sticky columns, narrow cards, Filed here (T-1476, 2026-11-23, the person: "remote control UX")
+
+**What changed.** Six fixes from one list.
+- **The attach menu closes on a pick.** `PicturePick` (`notepad.js`) takes `onDone`, which runs
+  when its picker closes, picked or dismissed. The prompt's plus menu (`detail.js`) closes through
+  it, and on a press outside the menu and its plus. The T-1307 stop on the bubbling `cancel` stays:
+  the sheet around the picker still does not close.
+- **A turn reads as thinking from its first moment.** The conversation's tail (`transcript.js`
+  `Chat`) draws `Thinking…` with a breathing dot while the agent is `starting` or `working` and
+  the transcript holds no step yet, and also for the transcript's own `thinking` step. Before
+  this, nothing showed until the file held a tool call.
+- **Live words on the ticket page.** `api::Agent::live` carries the sentence the mod heard
+  (`SessionRecord::said`, T-1111) while `AgentPreview::with_said` still lays it over the file.
+  It is the whole text with its lines, scrubbed line by line and capped at `LIVE_MAX_BYTES`
+  (1,200). The conversation draws it as a reply row under the transcript's rows until the file
+  holds it. That matches the TUI's ticket page. The card keeps `said`, the first line.
+  `control_words` returns `AgentWords` (step, line, live).
+- **Column titles are sticky** inside `#tickets` on the stacked and side-by-side boards. The
+  kanban's least column width went from 196 px to 232 px.
+- **Narrow cards give the title the width.** A card is an inline-size container. At 300 px or
+  less, its corner (key, worktree mark, age) moves under the title, and the title wraps to
+  three lines. Before, a 196 px column cut a title to one word ("coordin…").
+- **Filed here.** The board answer's `closed_columns` lists the columns whose `refuses_new` is
+  set (T-764). The page's `BoardState.open()` and `filing()` mirror `Board::filing_column`:
+  the sheet and Sent's quick bar offer only open columns, and a closed column shows no "Add to".
+  A filing aimed at a closed column (the board's plus on a phone's current column) lands in its
+  nearest open neighbour, the left one first. Moving a ticket into a closed column is still
+  offered, as at the desk.
+
+Refuted: keeping the attach menu open after a dismissed picker, which T-1476's test used to
+assert. The person asked for it to close after any press inside it. Sending the live words in the
+transcript page instead of the board answer was also refuted: the page asks for the conversation
+again only when the file moves, so words the file lacks would never arrive.
+
+Tests: `t1476_tests` (daemon: `closed_columns` matches the board, and `live` rides until the file
+holds the same words), `state.test.js` "a closed column files into its nearest open neighbour",
+and `ux.test.js` additions in the ticket flow (closed column), the chat flow (thinking, live) and
+the attach test (pick and dismiss close the menu). Mesophon is served by the relay, so the hosted
+page changes with the relay's next ship. `core/src/mesophon.rs` and `server/mesophon.rs` are
+outside the post-merge suite's list.

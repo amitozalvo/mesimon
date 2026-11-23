@@ -1187,7 +1187,7 @@ export class Store {
       this.composer = emptyDraft(board);
     }
     const draft = this.composer;
-    if (this.board && !this.board.columns.includes(draft.column)) draft.column = this.board.landing();
+    if (this.board && !this.board.open().includes(draft.column)) draft.column = this.board.landing();
     if (this.board)
       draft.tags = draft.tags.filter((t) =>
         this.board.allowedTags.some((a) => a.group === t.group && a.name === t.name),
@@ -1197,7 +1197,9 @@ export class Store {
   openComposer(column) {
     if (!this.board) return;
     const draft = this.draft();
-    if (column && this.board.columns.includes(column)) draft.column = column;
+    // A column that takes no new tickets files where `o` there would (T-1476).
+    const files = column && this.board.filing(column);
+    if (files) draft.column = files;
     draft.error = "";
     draft.open = true;
     this.sheetOpen = false;

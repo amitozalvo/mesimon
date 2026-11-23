@@ -56,6 +56,9 @@ export class BoardState {
     // What the New ticket sheet offers; absent from an older host's reply.
     this.defaultColumn = "";
     this.columnDescriptions = {};
+    // The columns that take no new tickets (T-1476, the column's `Filed
+    // here` off): nothing is filed into one. Absent from an older host.
+    this.closedColumns = [];
     this.allowedTags = [];
     // The agent tiers a start or a prompt may pick (T-643): live only, as
     // the pick is, so a remembered board has none.
@@ -76,6 +79,7 @@ export class BoardState {
       columns: reply.columns,
       defaultColumn: reply.default_column || "",
       columnDescriptions: reply.column_descriptions || {},
+      closedColumns: Array.isArray(reply.closed_columns) ? reply.closed_columns : [],
       allowedTags: Array.isArray(reply.allowed_tags) ? reply.allowed_tags : [],
       tiers: Array.isArray(reply.tiers) ? reply.tiers : [],
       archived: Array.isArray(reply.archived) ? reply.archived : [],
@@ -171,9 +175,23 @@ export class BoardState {
   tierNamed(id) {
     return this.tiers.find((t) => t.id === id);
   }
-  // The column a new ticket starts in: the host's default, else the first.
+  // The column a new ticket starts in: the host's default, else the first,
+  // either one where it files (T-1476).
   landing() {
-    return this.columns.includes(this.defaultColumn) ? this.defaultColumn : this.columns[0] || "";
+    return this.filing(this.columns.includes(this.defaultColumn) ? this.defaultColumn : this.columns[0] || "");
+  }
+  // The columns a ticket may be filed into (T-1476), in board order.
+  open() {
+    return this.columns.filter((c) => !this.closedColumns.includes(c));
+  }
+  // Where a ticket filed from `column` goes, as `o` on the terminal files it
+  // (T-764): the column itself unless it takes no new tickets, then the
+  // nearest to its left that does, then to its right.
+  filing(column) {
+    const at = this.columns.indexOf(column);
+    if (at < 0 || !this.closedColumns.includes(column)) return column;
+    const takes = (c) => !this.closedColumns.includes(c);
+    return this.columns.slice(0, at).reverse().find(takes) || this.columns.slice(at + 1).find(takes) || "";
   }
   // What this browser may remember: keys, titles, columns, tags, note counts,
   // when each was created, the crown's seat, the worktree's branch and state
@@ -198,6 +216,7 @@ export class BoardState {
       columns: this.columns,
       default_column: this.defaultColumn,
       column_descriptions: this.columnDescriptions,
+      ...(this.closedColumns.length && { closed_columns: this.closedColumns }),
       allowed_tags: this.allowedTags.map(({ group, name, tint }) => ({ group, name, tint })),
       tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created }) => ({
         id,

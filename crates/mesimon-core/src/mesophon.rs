@@ -786,6 +786,13 @@ pub struct Agent {
     /// The first line of the agent's latest reply. Live only, like `doing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// The words the agent is writing now (T-1476): the sentence the mod
+    /// heard displayed while the transcript has nothing as new, whole up to
+    /// `LIVE_MAX_BYTES`, so the ticket page's conversation shows them as
+    /// the TUI's ticket page does. Live only, like `doing`; absent once the
+    /// file holds them, on any other road, and from an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<String>,
     /// The tier id this agent launched on (T-643). Beside a ticket `tier`
     /// that differs, the agent switches at its next idle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -824,6 +831,18 @@ pub fn pair_link(origin: &str, code: &str) -> String {
 
 /// The longest line of an agent's words a phone is sent (T-497): one row.
 pub const LINE_MAX_BYTES: usize = 200;
+/// The most of an agent's live words a phone is sent (T-1476): a few
+/// paragraphs, so a board of working agents stays well under its cap.
+pub const LIVE_MAX_BYTES: usize = 1200;
+
+/// Live words for a phone (T-1476): scrubbed where they leave for another
+/// process, capped, and nothing when blank.
+/// Its lines stay lines: the scrub runs on each, as a control character
+/// the newline is not kept by it.
+pub fn live_words(text: &str) -> Option<String> {
+    let text: Vec<String> = text.lines().map(crate::text::scrub_text).collect();
+    crate::text::nonblank(crate::text::cap_bytes(text.join("\n").trim(), LIVE_MAX_BYTES))
+}
 
 /// A reply's first line for a phone (T-497): the first line that says
 /// something, without its heading, quote or bullet marker or its emphasis,
@@ -1027,6 +1046,11 @@ pub enum Reply {
         /// What each column is for, in the owner's words (T-467).
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         column_descriptions: BTreeMap<String, String>,
+        /// The columns that take no new tickets (T-764's `Filed here` off),
+        /// in board order: a page files nothing into one (T-1476). Absent
+        /// where every column takes them, and from an older host.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        closed_columns: Vec<String>,
         /// The board's tag vocabulary: every tag a new ticket may wear.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allowed_tags: Vec<TagOption>,
@@ -1508,6 +1532,7 @@ mod tests {
             tickets: vec![],
             default_column: None,
             column_descriptions: BTreeMap::new(),
+            closed_columns: vec![],
             allowed_tags: vec![],
             tiers: vec![],
             archived: vec![],
@@ -1614,6 +1639,7 @@ mod tests {
                 since: None,
                 doing: None,
                 said: None,
+                live: None,
                 tier: None,
                 exit: None,
                 card_answers: None,

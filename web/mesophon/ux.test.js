@@ -270,6 +270,7 @@ function fixture() {
         tickets: this.tickets,
         ...(this.archived?.length ? { archived: this.archived } : {}),
         ...(this.omitted ? { omitted: this.omitted } : {}),
+        ...(this.closedColumns ? { closed_columns: this.closedColumns } : {}),
         default_column: "TODO",
         column_descriptions: { TODO: "for work that can and should be done soon" },
         allowed_tags: [
@@ -798,6 +799,22 @@ async function ticketFlow(browser, engineName, size, viewport) {
       assert(await sheet.locator('input[name="new-column"][value="DONE"]').isChecked());
       await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
       await sheet.waitFor({ state: "hidden" });
+      // T-1476: a column whose `Filed here` is off offers no new ticket,
+      // and the sheet lists only the columns that take one.
+      await page.evaluate(() => {
+        fixture.closedColumns = ["IN PROGRESS"];
+        fixture.update();
+      });
+      await until(page, () => !document.querySelector('.add-to-column[data-column="IN PROGRESS"]'));
+      await page.locator('.add-to-column[data-column="DONE"]').click();
+      await sheet.waitFor({ state: "visible" });
+      assert.deepEqual(await sheet.locator('input[name="new-column"]').evaluateAll((all) => all.map((n) => n.value)), ["TODO", "DONE"]);
+      await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+      await sheet.waitFor({ state: "hidden" });
+      await page.evaluate(() => {
+        fixture.closedColumns = undefined;
+        fixture.update();
+      });
     }
     await mode("sent");
     // A landed ticket is the board's card (T-665): the column it is in now
@@ -2931,6 +2948,21 @@ async function chatFlow(browser, engineName, size, viewport) {
     // reply's markdown drawn, and the page before waiting above.
     assert.equal(await rowCount(), 8);
     assert((await chat.locator(".chat-doing").textContent()).includes("Run the whole suite"));
+    // T-1476: a turn with no step yet reads as thinking, and the words the
+    // agent is writing show under the rows before the transcript has them.
+    const state = await page.evaluate(() => fixture.tickets[0].agent.state);
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0].agent, { doing: undefined, state: "working", live: "Reading **the code**.\n\nThen the fix." });
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#chat .chat-live strong")?.textContent === "the code");
+    assert.equal(await chat.locator(".chat-thinking").textContent(), "Thinking…");
+    assert.equal(await chat.locator(".chat-row").last().getAttribute("class"), "chat-row chat-doing chat-thinking");
+    await page.evaluate((was) => {
+      Object.assign(fixture.tickets[0].agent, { doing: "Run the whole suite", state: was, live: undefined });
+      fixture.update();
+    }, state);
+    await until(page, () => !document.querySelector("#chat .chat-live, #chat .chat-thinking"));
     assert(await chat.locator(".chat-reply strong").first().isVisible());
     // A reply's markdown reads as at the desk: a table, a quote, a list.
     assert.deepEqual(await chat.locator(".md-table th").allTextContents(), ["Check", "Result"]);
@@ -3767,11 +3799,15 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.locator("#attach").click();
     const picker = page.getByLabel("Choose file", { exact: true }).first();
     assert(await picker.isVisible());
+    // A pick from the menu closes it, a dismissed picker too (T-1476).
     await page.locator("#prompt-file").dispatchEvent("cancel");
+    await until(page, () => document.querySelector("#attach-menu").hidden);
+    await page.locator("#attach").click();
     assert(await page.locator("#attach-menu").isVisible());
     const data = Buffer.alloc(81 * 1024, 0xab);
     await page.locator("#prompt-file").setInputFiles({ name: "sample.dat", mimeType: "application/octet-stream", buffer: data });
     await until(page, () => document.querySelector("#prompt").value.includes("[sample.dat]"));
+    assert(await page.locator("#attach-menu").isHidden(), "the pick closed the menu");
     await page.getByRole("button", { name: "Remove sample.dat" }).click();
     assert(!(await page.locator("#prompt").inputValue()).includes("[sample.dat]"));
     await page.locator("#prompt-file").setInputFiles({ name: "sample.dat", mimeType: "application/octet-stream", buffer: data });

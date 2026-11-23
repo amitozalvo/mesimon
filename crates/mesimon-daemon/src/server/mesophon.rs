@@ -459,6 +459,10 @@ pub(super) struct TranscriptRead {
 /// window (a stalled process) receives the Escape and the next key in one
 /// read, as one key.
 const ESCAPE_QUIET: Duration = Duration::from_millis(500);
+/// What a phone is told an agent is doing and saying (T-497, T-1476): its
+/// step, its latest reply's first line, and the words heard live that the
+/// file does not hold yet.
+type AgentWords = (Option<String>, Option<String>, Option<String>);
 /// An agent's step and latest reply line, read from its transcript, and the
 /// file's length and mtime when read: a browser asks for the board every two
 /// seconds, and a transcript is re-read only when it changed.
@@ -5025,6 +5029,11 @@ impl Daemon {
                 .iter()
                 .filter_map(|c| Some((c.name.clone(), c.settings.description.clone()?)))
                 .collect(),
+            closed_columns: columns
+                .iter()
+                .filter(|c| c.settings.refuses_new)
+                .map(|c| c.name.clone())
+                .collect(),
             allowed_tags,
             // Board order, as the TUI draws it: a reorder moves a column's
             // `order`, not its place in the list.
@@ -5037,16 +5046,16 @@ impl Daemon {
                     row.queued = q.map(|q| q.text.clone());
                     row.queue = q.map(|q| self.control_queue(q, &order));
                     row.agent = self.board.live_agent(t.id).map(|s| {
-                        let (doing, said) = self.control_words(s);
-                        self.control_agent(t, s, doing, said)
+                        let words = self.control_words(s);
+                        self.control_agent(t, s, words)
                     });
                     // A stopped agent stays in sight (T-1208): the corpse
                     // the rail keeps, where no live agent holds the seat,
                     // so a phone can resume it. In a field of its own
                     // (T-1218): an older page keeps its Start there.
                     row.stopped = self.board.dead_agent(t.id).map(|s| {
-                        let (doing, said) = self.control_words(s);
-                        self.control_agent(t, s, doing, said)
+                        let words = self.control_words(s);
+                        self.control_agent(t, s, words)
                     });
                     row.shell =
                         projected_shell(&self.board, &self.terminals, &self.foregrounds, t.id);
@@ -5176,14 +5185,14 @@ impl Daemon {
         &self,
         t: &Ticket,
         s: &SessionRecord,
-        doing: Option<String>,
-        said: Option<String>,
+        (doing, said, live): AgentWords,
     ) -> api::Agent {
         api::Agent {
             tier: Some(Self::launched_tier(s)),
             since: s.state_changed_at,
             doing,
             said,
+            live,
             dialog: self.control_dialog_of(s).map(phone_dialog),
             dialog_omitted: false,
             pane_review: s.agy_pane_review(),
@@ -5417,11 +5426,12 @@ impl Daemon {
     }
 
     /// A live agent's step (while it works) and its latest reply's first
-    /// line, from the transcript the TUI's card reads (T-497). Re-read only
+    /// line, from the transcript the TUI's card reads (T-497), and the words
+    /// the mod heard that the file does not hold yet (T-1476). Re-read only
     /// when the file's length or mtime moved.
-    fn control_words(&self, s: &SessionRecord) -> (Option<String>, Option<String>) {
-        let Some(path) = preview_path(s) else { return (None, None) };
-        let Ok(meta) = std::fs::metadata(path) else { return (None, None) };
+    fn control_words(&self, s: &SessionRecord) -> AgentWords {
+        let Some(path) = preview_path(s) else { return (None, None, None) };
+        let Ok(meta) = std::fs::metadata(path) else { return (None, None, None) };
         let mtime_ms = meta.modified().ok().and_then(mesimon_core::clock::epoch_ms).unwrap_or(0);
         let mut words = self.control.words.borrow_mut();
         let fresh = words.get(path).is_some_and(|w| w.len == meta.len() && w.mtime_ms == mtime_ms);
@@ -5442,7 +5452,14 @@ impl Daemon {
         // transcript still ends in the last tool it ran.
         let working = matches!(s.state, SessionState::Running);
         let said = w.read.preview.clone().with_said(s.said.as_ref()).text;
-        (w.doing.clone().filter(|_| working), said.as_deref().and_then(api::reply_line))
+        // The live words are news while they lie over the file's (one rule,
+        // `with_said`): the conversation shows them until the file's row does.
+        let live = s
+            .said
+            .as_ref()
+            .filter(|_| said != w.read.preview.text)
+            .and_then(|heard| api::live_words(&heard.text));
+        (w.doing.clone().filter(|_| working), said.as_deref().and_then(api::reply_line), live)
     }
     fn control_target(&self, ticket: &str, session: &str) -> Option<uuid::Uuid> {
         let ticket = ulid::Ulid::from_string(ticket).ok()?;
@@ -9137,6 +9154,7 @@ mod tests {
                     since: None,
                     doing: None,
                     said: None,
+                    live: None,
                     tier: None,
                     exit: None,
                     card_answers: None,
@@ -9162,6 +9180,7 @@ mod tests {
                 tickets: (1..=2).map(ticket).collect(),
                 default_column: None,
                 column_descriptions: BTreeMap::new(),
+                closed_columns: vec![],
                 allowed_tags: vec![],
                 tiers: vec![],
                 archived: vec![],
@@ -13177,5 +13196,65 @@ Question 2/2: Crust?
             serde_json::json!({"conversation_id": conv, "agent_state": "tool_use", "tool_confirmation_pending": true}),
         ));
         assert_eq!(d.control.permissions[&id].projection.request, "c2");
+    }
+}
+
+#[cfg(test)]
+mod t1476_tests {
+    use super::*;
+
+    /// T-1476: the board answer names the columns that take no new
+    /// tickets, so a phone offers none of them to file into.
+    #[test]
+    fn the_board_answer_names_the_columns_that_take_no_new_tickets() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let closed: Vec<String> = d
+            .board
+            .sorted_columns()
+            .iter()
+            .filter(|c| c.settings.refuses_new)
+            .map(|c| c.name.clone())
+            .collect();
+        assert!(!closed.is_empty(), "the default board closes some column");
+        let (Reply::Board { closed_columns, .. }, _) = d.control_board() else { panic!() };
+        assert_eq!(closed_columns, closed);
+    }
+
+    /// T-1476: words the mod heard that the transcript does not hold yet
+    /// go to the phone whole, lines kept, as `live`; once the file holds
+    /// them they are the reply's line alone.
+    #[test]
+    fn live_words_ride_until_the_file_holds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let path = dir.path().join("transcript.jsonl");
+        let reply = |text: &str| {
+            serde_json::json!({
+                "type":"assistant", "uuid":"a", "timestamp":"2026-01-01T00:00:00Z",
+                "message":{"role":"assistant","content":[{"type":"text","text":text}]}
+            })
+        };
+        std::fs::write(&path, format!("{}\n", reply("older words"))).unwrap();
+        let rec = &mut d.board.sessions[0];
+        rec.transcript_path = Some(path.display().to_string());
+        rec.state = SessionState::Running;
+        rec.said = Some(mesimon_core::board::Said {
+            text: "Reading the code.\n\nThen the fix.".into(),
+            at_ms: now_ms(),
+        });
+        let rec = d.board.sessions[0].clone();
+        let (_, said, live) = d.control_words(&rec);
+        assert_eq!(said.as_deref(), Some("Reading the code."));
+        assert_eq!(live.as_deref(), Some("Reading the code.\n\nThen the fix."));
+        // The file catches up: the same words, now the file's.
+        std::fs::write(
+            &path,
+            format!("{}\n{}\n", reply("older words"), reply("Reading the code.\n\nThen the fix.")),
+        )
+        .unwrap();
+        let (_, said, live) = d.control_words(&rec);
+        assert_eq!(said.as_deref(), Some("Reading the code."));
+        assert_eq!(live, None, "the file holds them");
     }
 }

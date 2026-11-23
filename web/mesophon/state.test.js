@@ -1566,3 +1566,27 @@ test("the digest counts turns that finished, new questions and who still works",
   assert.equal(digestOf([t("a", "working")], [t("a", "working"), t("b", "working")]), undefined);
   assert.deepEqual(digestOf([t("a", "needs attention")], [t("a", "idle")]), { finished: 1, asked: 0, working: 0 });
 });
+
+// T-1476: a column whose `Filed here` is off takes no ticket from this page:
+// the sheet offers the columns that do, and filing from a closed one lands
+// where `o` there would, the nearest open column to its left, then right.
+test("a closed column files into its nearest open neighbour", () => {
+  const board = new BoardState();
+  board.update({
+    title: "b",
+    columns: ["TODO", "IN PROGRESS", "REVIEW", "DONE"],
+    closed_columns: ["IN PROGRESS", "REVIEW"],
+    default_column: "TODO",
+    tickets: [],
+  });
+  assert.deepEqual(board.open(), ["TODO", "DONE"]);
+  assert.equal(board.filing("REVIEW"), "TODO");
+  assert.equal(board.filing("DONE"), "DONE");
+  assert.equal(board.landing(), "TODO");
+  board.update({ title: "b", columns: ["REVIEW", "DONE"], closed_columns: ["REVIEW"], default_column: "REVIEW", tickets: [] });
+  assert.equal(board.filing("REVIEW"), "DONE", "none to its left: the right");
+  assert.equal(board.landing(), "DONE");
+  assert.deepEqual(board.snapshot().closed_columns, ["REVIEW"], "remembered with the board");
+  board.update({ title: "b", columns: ["TODO"], tickets: [] });
+  assert.deepEqual(board.open(), ["TODO"], "an older host closes nothing");
+});

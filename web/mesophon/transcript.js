@@ -321,7 +321,10 @@ function Row({ row }) {
 // page put on top keeps the rows under the reader's eye where they were.
 // `tail` is drawn after the rows: the dialog waiting on you (T-701).
 export function Chat({ store, entry, agent, tail }) {
-  const { doing, hand, provider } = agent || {};
+  const { doing, hand, provider, live } = agent || {};
+  // A turn under way says so from its first moment (T-1476): before the
+  // transcript holds a step, the agent is thinking.
+  const busy = ["starting", "working"].includes(agent?.state);
   const ref = useRef();
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.
@@ -380,8 +383,11 @@ export function Chat({ store, entry, agent, tail }) {
     })}
     ${ghost && html`<div class="chat-row chat-prompt chat-ghost" aria-label="Sent, not yet in the conversation">
       <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`}
+    ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
-    ${doing && !away && html`<p class="chat-row chat-doing" dir="auto"><span class="dot" aria-hidden="true"></span><${Step} text=${doing} /></p>`}
+    ${!away && (doing && doing !== "thinking"
+      ? html`<p class="chat-row chat-doing" dir="auto"><span class="dot" aria-hidden="true"></span><${Step} text=${doing} /></p>`
+      : (doing || busy) && html`<p class="chat-row chat-doing chat-thinking" role="status"><span class="dot" aria-hidden="true"></span><span>Thinking…</span></p>`)}
     ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
   </div>`;
 }
