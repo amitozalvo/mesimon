@@ -494,3 +494,6 @@ fn phone_wire_names_the_selected_hand_and_grants_no_raise_or_edit() {
         assert!(serde_json::from_value::<Request>(bad.clone()).is_err(), "{bad}");
     }
 }
+
+#[path = "cold_read.rs"]
+mod cold_read;

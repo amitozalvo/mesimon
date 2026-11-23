@@ -159,3 +159,6 @@ fn hand_rows_interleave_with_their_askers_words_once_at_raise_time() {
     }
     assert!(!page.contains("Original width?") && !page.contains("Another seat's question"));
 }
+
+#[path = "cold_read.rs"]
+mod cold_read;

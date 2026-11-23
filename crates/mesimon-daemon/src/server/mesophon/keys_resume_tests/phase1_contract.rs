@@ -170,3 +170,6 @@ fn an_unpaired_device_and_a_revoked_owner_channel_cannot_lower_a_hand() {
     assert_eq!(phone.send(&mut d, select(t, "h1")), json!({"result":"revoked"}));
     assert_eq!(std::fs::read(store::ticket_path(&d.paths, "T-1")).unwrap(), before);
 }
+
+#[path = "cold_read.rs"]
+mod cold_read;
