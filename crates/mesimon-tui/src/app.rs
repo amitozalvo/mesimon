@@ -8887,7 +8887,10 @@ impl App {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if self.open_hand_ids(ticket).len() > 1 {
+        // `;` while it would select another open hand: a second one, or
+        // the only one when none is selected.
+        let open = self.open_hand_ids(ticket).len();
+        if open > 1 || (open == 1 && self.selected_hand(ticket).is_none()) {
             out.push(&NEXT_HAND);
         }
         if self.hand_visible(ticket) {

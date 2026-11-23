@@ -176,3 +176,43 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     let body = sheet[..sheet.len() - 1].join("\n");
     assert!(body.contains("next hand") && body.contains("lower hand"), "{body}");
 }
+
+#[test]
+fn with_none_selected_the_footer_offers_the_key_that_selects_one() {
+    let ticket = ulid_n(5);
+    let mut b = board(2, false);
+    b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().state =
+        SessionState::Exited { reason: ExitReason::Killed };
+    b.sessions.push(session(52, ticket, SessionKind::Claude, SessionState::Running));
+    let t = b.ticket_mut(ticket).unwrap();
+    t.open_hands[1].by = format!("agent:{}", uuid_n(52));
+    // The first conversation's hand is closed: it has none open.
+    let first = t.open_hands.remove(0);
+    t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
+        hand: first,
+        closed_by: "local".into(),
+        closed_ms: 1730973780000,
+    });
+    let mut app = opened(b);
+    // Onto the first conversation by hand: the selection follows, to none.
+    for _ in 0..2 {
+        if matches!(app.rail_row(), Some(crate::app::RailRow::Session(rec)) if rec.id == uuid_n(51))
+        {
+            break;
+        }
+        press(&mut app, 'k');
+    }
+    assert!(
+        matches!(app.rail_row(), Some(crate::app::RailRow::Session(rec)) if rec.id == uuid_n(51))
+    );
+    let footer = render(&app, 120, 30).last().unwrap().clone();
+    assert_eq!(app.selected_hand(ticket), None);
+    assert!(!footer.contains("X lower hand"), "{footer}");
+    assert!(footer.contains("; next hand"), "{footer}");
+    press(&mut app, 'X');
+    assert_eq!(app.board.ticket(ticket).unwrap().open_hands.len(), 1, "X with none lowers nothing");
+    press(&mut app, ';');
+    assert_eq!(app.selected_hand(ticket), Some("h2"));
+    let frame = render(&app, 120, 30);
+    assert!(frame.last().unwrap().contains("X lower hand"));
+}
