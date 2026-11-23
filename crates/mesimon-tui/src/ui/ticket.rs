@@ -1178,8 +1178,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         // keeps the rows it needs; the rail's notes give them up.
         let width = (area.width as usize).saturating_sub(4);
         let (rows, picked) = match app.rail_row() {
-            Some(RailRow::Session(rec)) => hand_blocks_picked(app, rec, width),
-            _ => unheld_blocks_picked(app, ticket_id, width),
+            Some(RailRow::Session(rec)) => hand_blocks_picked(app, rec, width, rail_h as usize),
+            _ => unheld_blocks_picked(app, ticket_id, width, rail_h as usize),
         };
         let need = picked.as_ref().map_or(0, |s| s.len() as u16 + 1);
         let rail_used = draw_rail(
@@ -1207,6 +1207,12 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         }
         draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
     }
+
+    // What this frame shows of the selected hand (phase 1), read off the
+    // drawn buffer before the footer asks: `X` is offered, and acts, only
+    // for a hand whose `›` head and words are on screen.
+    let shown = shown_hand(app, f.buffer_mut(), area, ticket_id);
+    app.hand_shown.set(crate::app::HandShown::Drawn(shown.map(|id| (ticket_id, id))));
 
     // ---- footer -----------------------------------------------------------
     // Rendered from the keymap like every other screen (`m` stays out of it
@@ -1471,7 +1477,7 @@ fn draw_preview(
             // shows what `X` lowers.
             None if !hands.hands.is_empty() => {
                 let key = crate::text::hash64((rec.id, "hands", &hands.hands));
-                let (rows, span) = hand_blocks_picked(app, rec, width);
+                let (rows, span) = hand_blocks_picked(app, rec, width, usize::MAX);
                 picked = span;
                 Some((key, Rc::new(rows), true))
             }
@@ -1515,6 +1521,9 @@ fn draw_preview(
         // reads into the pane rather than hanging under the heading; two
         // rows or fewer is a heading over nothing.
         if top_n >= 2 {
+            if let Some((key, rows, true)) = &doc {
+                reveal_picked(app, *key, rows, top_n);
+            }
             let (shown, gutter) = match &doc {
                 Some((key, rows, true)) if picked.is_some() => {
                     let rows = Rc::new(in_view(rows.to_vec(), picked.clone(), top_n, true));
@@ -1660,6 +1669,9 @@ fn draw_preview(
                 }
             };
             if tail {
+                if let Some(key) = key {
+                    reveal_picked(app, key, &rows, budget);
+                }
                 let shown = window(app, key, &rows, budget, width + GUTTER.len(), true);
                 let drawn = !shown.is_empty();
                 lines.extend(shown);
@@ -1688,8 +1700,8 @@ fn draw_preview(
         lines.push(Line::default());
         lines.push(Line::default());
         let width = (area.width as usize).saturating_sub(3);
-        let (rows, picked) = hand_blocks_picked(app, rec, width);
         let room = (area.height as usize).saturating_sub(lines.len());
+        let (rows, picked) = hand_blocks_picked(app, rec, width, room);
         lines.extend(in_view(rows, picked, room, false));
     } else if let Some(rec) = record {
         // A session with nothing to read (T-308): the young one whose first
@@ -1704,13 +1716,15 @@ fn draw_preview(
         lines.push(Line::default());
         // Hands no conversation here holds (phase 1) above the empty seat:
         // the page shows what its lower key acts on.
-        let held = unheld_blocks(app, ticket.id, (area.width as usize).saturating_sub(3));
+        let seat_rows = empty_seat(app, ticket, area);
+        let room = (area.height as usize).saturating_sub(lines.len() + seat_rows.len() + 2);
+        let held = unheld_blocks(app, ticket.id, (area.width as usize).saturating_sub(3), room);
         if !held.is_empty() {
             lines.push(Line::default());
             lines.extend(held);
             lines.push(Line::default());
         }
-        lines.extend(empty_seat(app, ticket, area));
+        lines.extend(seat_rows);
         foot = Some(ticket.id);
     }
     // The box at the zone's foot (T-1156), on the rows the agent's own box
@@ -2838,30 +2852,53 @@ fn hand_blocks_picked(
     app: &App,
     rec: &mesimon_core::board::SessionRecord,
     width: usize,
+    room: usize,
 ) -> (Vec<Line<'static>>, Option<std::ops::Range<usize>>) {
     let own = crate::transcript::agent_word(rec.kind);
     let hands = standalone_hands(app, rec);
     let named: Vec<_> =
         hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(own))).collect();
-    hand_rows(app, rec.ticket, &named, width)
+    hand_rows(app, rec.ticket, &open_first(named, width, room), width)
 }
 
 /// The ticket's hands no conversation on its rail holds (phase 1), drawn
 /// as `hand_blocks` draws a conversation's: the page still shows what its
 /// lower key acts on.
-fn unheld_blocks(app: &App, ticket: ulid::Ulid, width: usize) -> Vec<Line<'static>> {
-    unheld_blocks_picked(app, ticket, width).0
+fn unheld_blocks(app: &App, ticket: ulid::Ulid, width: usize, room: usize) -> Vec<Line<'static>> {
+    unheld_blocks_picked(app, ticket, width, room).0
 }
 
 fn unheld_blocks_picked(
     app: &App,
     ticket: ulid::Ulid,
     width: usize,
+    room: usize,
 ) -> (Vec<Line<'static>>, Option<std::ops::Range<usize>>) {
     let hands = crate::transcript::unheld_hands(&app.board, ticket);
     let named: Vec<_> =
         hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(""))).collect();
-    hand_rows(app, ticket, &named, width)
+    hand_rows(app, ticket, &open_first(named, width, room), width)
+}
+
+/// Where `room` rows cannot hold them all (phase 1), open hands come before
+/// closed ones: the oldest closures give up their rows first, and a closed
+/// row never takes an open hand's place. Raise order is kept.
+fn open_first(
+    mut hands: Vec<(crate::transcript::PersonHand, Option<&'static str>)>,
+    width: usize,
+    room: usize,
+) -> Vec<(crate::transcript::PersonHand, Option<&'static str>)> {
+    // A head, its words, and the blank row between two hands.
+    let rows_of = |h: &crate::transcript::PersonHand| {
+        2 + crate::peek::wrap(&h.reason, width.max(8), usize::MAX).len()
+    };
+    let mut total: usize = hands.iter().map(|(h, _)| rows_of(h)).sum();
+    while total > room.saturating_add(1) {
+        let Some(at) = hands.iter().position(|(h, _)| !h.up()) else { break };
+        total -= rows_of(&hands[at].0);
+        hands.remove(at);
+    }
+    hands
 }
 
 /// The words a hand's head names its asker by: its agent's kind, or no
@@ -2922,6 +2959,54 @@ fn hand_rows(
 
 /// The rows of `rows` that fit `room`, from the top unless the selected
 /// hand (`span`) would fall below: then they end with it.
+/// The selected hand the frame drew whole enough to act on (phase 1): a
+/// `›` head that says a hand was raised, its words on the row under it.
+/// Read off the buffer itself, so it is what the person sees.
+fn shown_hand(
+    app: &App,
+    buf: &ratatui::buffer::Buffer,
+    area: Rect,
+    ticket: ulid::Ulid,
+) -> Option<String> {
+    let id = app.selected_hand(ticket)?.to_string();
+    let t = app.board.ticket(ticket)?;
+    let reason = t.open_hands.iter().find(|h| h.id == id)?.reason.clone();
+    let words: String = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let row = |y: u16| -> String {
+        (area.x..area.x + area.width).map(|x| buf[(x, y)].symbol().to_string()).collect()
+    };
+    // The footer's row is not the page's.
+    let rows: Vec<String> = (area.y..area.y + area.height.saturating_sub(1)).map(row).collect();
+    rows.windows(2)
+        .any(|pair| {
+            let head = pair[0].trim_start();
+            let under = pair[1].trim_start();
+            // The words' row ends where the rail's column begins.
+            let first = under.split("  ").next().unwrap_or("").trim_end().trim_end_matches('~');
+            head.starts_with("› ")
+                && head.contains("raised a hand")
+                && !first.is_empty()
+                && words.starts_with(first.trim_end())
+        })
+        .then_some(id)
+}
+
+/// `;` asked for the selected hand (phase 1): the conversation's window
+/// moves to its `›` head, so its head and words are inside it.
+fn reveal_picked(app: &App, key: u64, rows: &[Line<'static>], budget: usize) {
+    if !app.hand_reveal.get() {
+        return;
+    }
+    let Some(at) = rows.iter().position(|l| l.spans.first().is_some_and(|s| s.content == "› "))
+    else {
+        return;
+    };
+    app.hand_reveal.set(false);
+    // Head near the window's top, the conversation before it in view.
+    let top = at.saturating_sub(budget.saturating_sub(1) / 3);
+    app.preview.request.set(Some((key, top)));
+}
+
 /// The page's one rule for the selected hand (phase 1): whatever shares
 /// the space, its head and words are inside the visible window, and the
 /// window moves with the selection. `rows` are drawn in `room` rows, from

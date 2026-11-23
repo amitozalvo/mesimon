@@ -1,0 +1,178 @@
+//! The page's invariant for hands (the crown's ruling on the last read):
+//! `X` never lowers a hand the page is not showing as selected. Driven at
+//! the key handler across the read's three sequences and their mixes.
+use super::*;
+
+/// The `›`-marked hand's words in a drawn frame, as a person reads them.
+fn marked_reason(frame: &[String]) -> Option<String> {
+    frame.windows(2).find_map(|pair| {
+        let head = pair[0].trim_start();
+        (head.starts_with("› !") && head.contains("raised a hand"))
+            .then(|| pair[1].trim_start().split("  ").next().unwrap_or("").trim_end().to_string())
+    })
+}
+
+fn closed_ids(app: &App, ticket: ulid::Ulid) -> Vec<String> {
+    app.board.ticket(ticket).unwrap().closed_hands.iter().map(|c| c.hand.id.clone()).collect()
+}
+
+/// Press each key; render where `|` says (a frame the person sees), not
+/// between keys a fast hand types in one batch. Every lower `X` sends must
+/// be the hand the last drawn frame marked, words and all.
+fn drive(mut app: App, size: (u16, u16), script: &str) -> usize {
+    let ticket = ulid_n(5);
+    let mut frame = render(&app, size.0, size.1);
+    let mut lowered = 0;
+    for key in script.chars() {
+        if key == '|' {
+            frame = render(&app, size.0, size.1);
+            continue;
+        }
+        let before = closed_ids(&app, ticket);
+        press(&mut app, key);
+        let after = closed_ids(&app, ticket);
+        if after.len() > before.len() {
+            assert_eq!(key, 'X', "only X lowers");
+            let id = after.last().unwrap();
+            let reason =
+                app.board.ticket(ticket).unwrap().closed_hands.last().unwrap().hand.reason.clone();
+            let shown = marked_reason(&frame);
+            assert!(
+                shown.as_deref().is_some_and(|w| !w.is_empty() && reason.starts_with(w)),
+                "{script:?}: X lowered {id} ({reason:?}) while the frame marked {shown:?}\n{}",
+                frame.join("\n")
+            );
+            assert!(frame.last().unwrap().contains("X lower hand"), "X acted unoffered");
+            lowered += 1;
+        }
+    }
+    lowered
+}
+
+fn opened(b: Board) -> App {
+    let mut app = app_graphite(b);
+    app.cursor_col = 2;
+    app.cursor_row = Some(0);
+    press(&mut app, ' ');
+    app
+}
+
+fn two_sessions() -> Board {
+    let ticket = ulid_n(5);
+    let mut b = board(3, false);
+    b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().state =
+        SessionState::Exited { reason: ExitReason::Killed };
+    b.sessions.push(session(52, ticket, SessionKind::Claude, SessionState::Running));
+    b.ticket_mut(ticket).unwrap().open_hands[1].by = format!("agent:{}", uuid_n(52));
+    b
+}
+
+fn closed_rows_no_rail() -> Board {
+    let ticket = ulid_n(5);
+    let mut b = board(2, false);
+    b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().state =
+        SessionState::Exited { reason: ExitReason::Dismissed };
+    let t = b.ticket_mut(ticket).unwrap();
+    let original = t.open_hands[0].clone();
+    for n in 1..=5 {
+        t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
+            hand: mesimon_core::person_hand::OpenHand {
+                id: format!("old-{n}"),
+                at_ms: original.at_ms - 600_000 + n * 60_000,
+                by: original.by.clone(),
+                reason: format!("Keep illustration {n}?"),
+            },
+            closed_by: "local".into(),
+            closed_ms: original.at_ms,
+        });
+    }
+    b
+}
+
+fn nine() -> Board {
+    let mut b = board(1, false);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let first = t.open_hands[0].clone();
+    for n in 2..=9 {
+        let mut h = first.clone();
+        h.id = format!("h{n}");
+        h.reason = format!("Question {n}?");
+        h.at_ms += n;
+        t.open_hands.push(h);
+    }
+    b
+}
+
+const SCRIPTS: [&str; 6] = [
+    "|;|k|X|",           // the read's first sequence
+    "|;|X|;|X|",         // cycle and lower, frame by frame
+    "|;X|",              // a key typed before its frame: X must not act on it
+    "|k|X|j|X|;|X|",     // the rail moved by hand moves the selection
+    "|;;;|X|k|;|X|j|X|", // mixes across conversations
+    "|X|X|X|",           // lowering down to none
+];
+
+#[test]
+fn x_only_lowers_the_hand_the_drawn_frame_marks() {
+    let mut lowered = 0;
+    for script in SCRIPTS {
+        // Two conversations, one of them a corpse on the rail.
+        lowered += drive(opened(two_sessions()), (120, 30), script);
+        // Closed rows on a ticket with no session on its rail, short space.
+        lowered += drive(opened(closed_rows_no_rail()), (120, 24), script);
+        // Nine hands over a live pane.
+        let mut app = opened(nine());
+        app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+        lowered += drive(app, (120, 30), script);
+        // The narrow page.
+        lowered += drive(opened(nine()), (80, 24), script);
+    }
+    assert!(lowered > 20, "the scripts lowered only {lowered} hands");
+}
+
+#[test]
+fn x_in_a_long_conversation_lowers_only_a_marked_hand() {
+    let mut b = board(2, false);
+    let mut rows = Vec::new();
+    for (id, minute, reason) in [("one", "00", "Keep the accent?"), ("two", "01", "Which width?")] {
+        rows.push(json!({
+            "uuid": id, "type": "assistant", "timestamp": format!("2024-11-07T10:{minute}:00Z"),
+            "message": {"role": "assistant", "content": [{
+                "type": "tool_use", "id": id, "name": "mcp__mesimon__raise_hand",
+                "input": {"reason": reason}
+            }]}
+        }));
+    }
+    for n in 0..16 {
+        rows.push(json!({
+            "uuid": format!("prompt-{n}"), "type": "user",
+            "timestamp": format!("2024-11-07T10:02:{n:02}Z"),
+            "message": {"role": "user", "content": format!("Review proof {n}.")}
+        }));
+    }
+    let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    let path = write_transcript("hand-invariant-long", &text);
+    b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+        Some(path.to_string_lossy().into_owned());
+    let mut lowered = 0;
+    for script in SCRIPTS {
+        let mut app = opened(b.clone());
+        app.poll_page_transcript();
+        app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+        lowered += drive(app, (120, 30), script);
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    assert!(lowered >= 6, "the scripts lowered only {lowered} hands");
+}
+
+#[test]
+fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
+    let mut app = opened(board(2, false));
+    let page = render(&app, 120, 30);
+    let footer = page.last().unwrap().clone();
+    assert!(footer.contains("; next hand") && footer.contains("X lower hand"), "{footer}");
+    press(&mut app, '?');
+    let sheet = render(&app, 120, 30);
+    let body = sheet[..sheet.len() - 1].join("\n");
+    assert!(body.contains("next hand") && body.contains("lower hand"), "{body}");
+}

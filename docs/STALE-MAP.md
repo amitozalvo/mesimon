@@ -50855,3 +50855,16 @@ lesson passed only under a board's own sixteen-hex directory.
 nine claim-ending roads): each road was a place for the mark's meaning to change, and three reads
 found faults there; it is removed. Failure-path atomicity for archive undo, delete undo and
 snooze is main's (T-1473), not phase 1's; its tests are kept, ignored.
+
+### T-1470 · Phase 1 fix round 5: the last read (2026-11-23)
+
+**What changed.** One invariant, held by construction: `X` never lowers a hand the page is not
+showing as selected. The ticket page's draw reads its own buffer (`ui::ticket::shown_hand`: a `›`
+head that says a hand was raised, the selected hand's words under it) and stores the answer
+(`App::hand_shown`); the footer offers `X`, and the key acts, only on that answer, and any other
+key clears it until the next frame. `;` asks the next draw to scroll the conversation to the
+selected hand (`hand_reveal`). Moving the rail by hand moves the selection to the first open hand
+the shown conversation draws, or to none. Where space is short, closed rows give up their place
+before open ones (`open_first`). The `?` sheet lists the page's hand keys where the footer offers
+them; the tenth raise's refusal puts no stop after a reason that ends a sentence; `raise_hand`'s
+reason is "the words the person reads".

@@ -165,3 +165,6 @@ mod cold_read;
 
 #[path = "last_read.rs"]
 mod last_read;
+
+#[path = "hand_invariant.rs"]
+mod hand_invariant;

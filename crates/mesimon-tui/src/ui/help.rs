@@ -37,7 +37,20 @@ const GAP: usize = 3;
 pub(super) fn draw(f: &mut Frame, app: &App) {
     let theme = &app.theme;
     let scope = app.scope();
-    let groups = keymap::overlay(scope, &app.frame_ctx());
+    let ctx = app.frame_ctx();
+    let mut groups = keymap::overlay(scope, &ctx);
+    // The ticket page's hand keys (phase 1), where the footer offers them:
+    // they are the page's own, outside the scope's table.
+    let hands: Vec<(&'static str, &'static str)> =
+        app.hand_hints().into_iter().map(|b| (b.show, (b.hint)(&ctx))).collect();
+    if !hands.is_empty() {
+        match groups.iter_mut().find(|(g, _)| *g == keymap::Group::Ticket) {
+            Some((_, rows)) => {
+                rows.splice(0..0, hands);
+            }
+            None => groups.insert(0, (keymap::Group::Ticket, hands)),
+        }
+    }
     if groups.is_empty() {
         return;
     }

@@ -44,6 +44,17 @@ use crate::client::Transport;
 /// The ticket page's two hand keys (phase 1), page-local picks outside the
 /// ticket scope's table: the footer spells them, `App::on_scoped_key`
 /// handles them.
+/// What a ticket page's last frame showed of its selected hand (phase 1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HandShown {
+    /// No frame drawn since the page opened (a headless key test).
+    #[default]
+    Undrawn,
+    /// Drawn: the ticket and hand whose `›` head and words were on screen,
+    /// or none, or a key since that may have moved the view.
+    Drawn(Option<(ulid::Ulid, String)>),
+}
+
 pub(crate) static NEXT_HAND: keymap::Binding = keymap::Binding {
     keys: &[Key::Char(';')],
     verb: Verb::Help,
@@ -2371,8 +2382,16 @@ pub struct App {
     /// sent, its page left — which is before the words were always read.
     pub(crate) lowered: std::collections::HashMap<ulid::Ulid, LoweredHand>,
     /// The ticket page's selected hand for the person (phase 1), by id:
-    /// `;` moves it, `X` lowers it.
-    pub(crate) hand_pick: Option<(ulid::Ulid, String)>,
+    /// `;` moves it, `X` lowers it, the rail moved by hand moves it to the
+    /// first open hand of the conversation now shown, or to none (`None`).
+    pub(crate) hand_pick: Option<(ulid::Ulid, Option<String>)>,
+    /// What the last frame drew of the selected hand (phase 1): whether its
+    /// head and words were on screen. The draw decides it; the footer and
+    /// `X` read it, so `X` never lowers a hand the page is not showing.
+    pub(crate) hand_shown: std::cell::Cell<HandShown>,
+    /// `;` (or an `X` that moved the selection) asks the next draw to scroll
+    /// the conversation to the selected hand.
+    pub(crate) hand_reveal: std::cell::Cell<bool>,
     /// The archived tickets while something shows them (T-842): the
     /// archived list, the picker ranking them, or the page on one. The
     /// snapshot leaves every archived ticket out, so `poll_archive` asks
@@ -2904,6 +2923,8 @@ impl App {
             held: None,
             lowered: std::collections::HashMap::new(),
             hand_pick: None,
+            hand_shown: std::cell::Cell::new(HandShown::Undrawn),
+            hand_reveal: std::cell::Cell::new(false),
             archive: None,
             archived: snap.archived,
             burnt: Vec::new(),
@@ -8807,14 +8828,52 @@ impl App {
     }
 
     /// The page's selected hand (phase 1): the one `;` last chose while it
-    /// is open, else the oldest open.
+    /// is open; none where the rail was moved to a conversation without one;
+    /// else the first open hand the shown conversation draws (the oldest
+    /// open off the page).
     pub(crate) fn selected_hand(&self, ticket: ulid::Ulid) -> Option<&str> {
         let open = self.open_hand_ids(ticket);
         match &self.hand_pick {
-            Some((t, id)) if *t == ticket && open.contains(&id.as_str()) => {
+            Some((t, Some(id))) if *t == ticket && open.contains(&id.as_str()) => {
                 open.into_iter().find(|h| *h == id)
             }
-            _ => open.first().copied(),
+            Some((t, None)) if *t == ticket => None,
+            _ => match self.first_shown_open(ticket) {
+                Some(first) => open.into_iter().find(|h| *h == first),
+                None if self.ticket_page() == Some(ticket) => None,
+                None => open.first().copied(),
+            },
+        }
+    }
+
+    /// The first open hand, raise order, that the ticket page's shown
+    /// conversation draws: the rail's session's (its orphans with it), or
+    /// the hands no rail conversation holds.
+    fn first_shown_open(&self, ticket: ulid::Ulid) -> Option<String> {
+        if self.ticket_page() != Some(ticket) {
+            return None;
+        }
+        let hands = match self.rail_row() {
+            Some(RailRow::Session(rec)) => crate::transcript::hands_for(&self.board, rec),
+            _ => crate::transcript::unheld_hands(&self.board, ticket),
+        };
+        hands.hands.into_iter().find(|h| h.up()).map(|h| h.id)
+    }
+
+    /// Whether the selected hand was on screen in the last frame (phase 1):
+    /// the footer offers `X`, and `X` acts, only then.
+    pub(crate) fn hand_visible(&self, ticket: ulid::Ulid) -> bool {
+        let Some(selected) = self.selected_hand(ticket) else { return false };
+        match self.hand_shown.take() {
+            HandShown::Undrawn => {
+                self.hand_shown.set(HandShown::Undrawn);
+                true
+            }
+            HandShown::Drawn(shown) => {
+                let seen = shown.as_ref().is_some_and(|(t, id)| *t == ticket && id == selected);
+                self.hand_shown.set(HandShown::Drawn(shown));
+                seen
+            }
         }
     }
 
@@ -8831,7 +8890,7 @@ impl App {
         if self.open_hand_ids(ticket).len() > 1 {
             out.push(&NEXT_HAND);
         }
-        if self.selected_hand(ticket).is_some() {
+        if self.hand_visible(ticket) {
             out.push(&LOWER_HAND);
         }
         out
@@ -8848,7 +8907,8 @@ impl App {
         let at = self.selected_hand(ticket).and_then(|id| open.iter().position(|h| h == id));
         let next = open[at.map_or(0, |i| (i + 1) % open.len())].clone();
         self.show_hand_asker(ticket, &next);
-        self.hand_pick = Some((ticket, next));
+        self.hand_pick = Some((ticket, Some(next)));
+        self.hand_reveal.set(true);
     }
 
     /// The selected hand's conversation on the rail, where its asker sits.
@@ -8887,8 +8947,9 @@ impl App {
         let next = (1..open.len()).map(|k| &open[(at + k) % open.len()]).next().cloned();
         if let Some(next) = &next {
             self.show_hand_asker(ticket, next);
+            self.hand_reveal.set(true);
         }
-        self.hand_pick = next.map(|n| (ticket, n));
+        self.hand_pick = Some((ticket, next));
         self.acknowledge(background::Ack::Hand(ticket, id))
     }
 
@@ -9906,6 +9967,36 @@ impl App {
     /// verb it returns is matched exhaustively below — so a binding with no
     /// handler is a compile error, not a dead key.
     pub fn handle_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+        // Phase 1: what the last frame showed of the selected hand holds for
+        // an `X` alone; any other key may move the view, so until the next
+        // frame draws it, nothing is shown. And the rail moved by hand moves
+        // the selection to the first open hand the conversation now shown
+        // draws, or to none.
+        let before = match self.screen {
+            Screen::Ticket { ticket, rail_idx } => Some((ticket, rail_idx)),
+            _ => None,
+        };
+        let hand_key = matches!(code, KeyCode::Char('X') | KeyCode::Char(';'));
+        let done = self.handle_key_phase1(code, mods);
+        if !matches!(code, KeyCode::Char('X')) {
+            if let HandShown::Drawn(_) = self.hand_shown.get_mut() {
+                self.hand_shown.set(HandShown::Drawn(None));
+            }
+        }
+        if let (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) =
+            (before, &self.screen)
+        {
+            if ticket == *now && was != *rail_idx && !hand_key {
+                let first = self.first_shown_open(ticket);
+                self.hand_pick = Some((ticket, first));
+                self.hand_reveal.set(true);
+            }
+        }
+        done
+    }
+
+    /// `handle_key`'s own dispatch, before phase 1's hand bookkeeping.
+    fn handle_key_phase1(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
         // Terminal.app's Shift+Enter is ESC CR, which crossterm decodes as
         // Alt+Enter. Admit that explicit chord without pretending the terminal
         // supports key releases or any other Shift+Control combination.
@@ -10106,7 +10197,8 @@ impl App {
                     self.next_hand(ticket);
                     return Ok(());
                 }
-                if key == Key::Char('X') && self.selected_hand(ticket).is_some() {
+                // Only a hand the page is showing as selected (phase 1).
+                if key == Key::Char('X') && self.hand_visible(ticket) {
                     return self.lower_selected_hand(ticket);
                 }
             }

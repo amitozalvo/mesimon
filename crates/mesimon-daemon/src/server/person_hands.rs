@@ -32,8 +32,10 @@ fn refused(r: Refusal, hands: &PersonHands) -> Response {
         }
         Refusal::Full { oldest } => {
             let words = hands.open(&oldest).map(|h| h.reason.as_str()).unwrap_or_default();
+            // A question already ends its sentence: no "?." after it.
+            let stop = if words.ends_with(['?', '!', '.']) { "" } else { "." };
             format!(
-                "Nine hands are open. Oldest: {oldest} — {words}. You can replace the words of \
+                "Nine hands are open. Oldest: {oldest} — {words}{stop} You can replace the words of \
                  one of your own open hands with raise_hand(id, reason), or withdraw it with \
                  lower_hand(id)."
             )
@@ -277,3 +279,26 @@ impl Daemon {
 
 #[cfg(test)]
 mod phase1_contract;
+
+#[cfg(test)]
+mod refusal_words {
+    use super::*;
+
+    #[test]
+    fn a_full_ticket_names_a_question_without_a_second_stop() {
+        let hands = PersonHands {
+            open_hands: vec![person_hand::OpenHand {
+                id: "h1".into(),
+                by: String::new(),
+                at_ms: 0,
+                reason: "Which date?".into(),
+            }],
+            closed_hands: Vec::new(),
+        };
+        let Response::Err { message } = refused(Refusal::Full { oldest: "h1".into() }, &hands)
+        else {
+            panic!()
+        };
+        assert!(message.contains("Oldest: h1 — Which date? You can"), "{message}");
+    }
+}

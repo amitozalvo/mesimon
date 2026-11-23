@@ -855,7 +855,7 @@ pub fn tools() -> Vec<Value> {
                 "properties": {
                     "reason": {
                         "type": "string",
-                        "description": "One line, the words shown on the card.",
+                        "description": "One line, the words the person reads.",
                     },
                     "id": {
                         "type": "string",
