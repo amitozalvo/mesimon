@@ -50779,3 +50779,30 @@ tests set that field directly, so they passed for the wrong reason until the era
 narrowed. Authorizing the local lower against `Resource::Board`: the chokepoint maps commands
 to resources, and `LowerHand` allows only a ticket. A phone answer waits on a sessions save,
 which a unit bed with no save worker never finishes.
+
+### T-1470 · Phase 1 fix round: the cold read's 24 findings (2026-11-23)
+
+**What changed.** A raise, a reword, a withdrawal and a paired lower whose ticket save fails
+answer an error and leave memory as it was (`save_person_hands` returns the save's result): no
+receipt or `edited` promises a hand the next restart would not find. The same words by the same
+asker replay that open hand before the crown road is considered. A snooze takes the daemon's
+`archive_undo`, as it takes the terminal's one undo slot. A crown worker mark whose crown left
+(uncrown, a crown moved, the crowned ticket gone) is remembered in memory (`orphan_marks`) as
+the transient mark main's erasers still take down; a restart loads it as a legacy hand with an
+id. Any hand up keeps the ticket's agents out of inactivity parking. The notifier gives each
+person hand an identity (`Event::hand`): one banner each, its own words, never folded into
+another ticket's line, never swallowed by a crown that claims the ticket after it opened; an
+aggregate body withholds a hand's words when the preference does. A snoozed ticket's return
+announces its open hands again (ruled). Tool text uses the plain apostrophe; `doctor --mcp`
+substitutes nothing again; `MAX_TOOL_BYTES` stays 880 (869 bytes largest). The cursor reason
+keeps `+N` when it wraps. Terminal and phone place a board hand by its own millisecond, before
+the first message when every message is later, in raise order (clock, then the id, which the
+daemon mints monotonically), and match a recorded call to the nearest board hand. A hand whose
+asker is off the rail (dismissed, gone) shows in the rail's orphan holder, or on the page above
+the empty seat; `;` and `X` bring its words on screen; the footer offers hand keys only in the
+ticket scope where they act.
+
+**Refuted.** Clearing an orphaned crown mark at uncrown: on main it stays on the card until the
+person's next prompt or page departure. Matching a recorded call to the first board hand in its
+window: an older call took a later call's row. Second-granularity placement on the phone and
+terminal: a hand drew after a reply raised later in its second.
