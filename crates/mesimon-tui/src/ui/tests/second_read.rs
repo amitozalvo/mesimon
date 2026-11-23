@@ -5,7 +5,7 @@ use crate::transcript::{PersonHand, Raise, Transcript};
 fn a_live_pane_without_a_native_transcript_shows_what_x_will_lower() {
     let mut app = page(board(3, false));
     app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
-    press(&mut app, ';');
+    select_hand_from_top(&mut app, 1);
     let frame = render(&app, 120, 30).join("\n");
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
     assert!(frame.contains("X lower hand"));
@@ -18,8 +18,8 @@ fn a_dismissed_codex_ask_keeps_its_author_on_the_claude_rail() {
     b.sessions.iter_mut().find(|s| s.id == uuid_n(52)).unwrap().state =
         SessionState::Exited { reason: ExitReason::Dismissed };
     let mut app = page(b);
-    press(&mut app, ';');
-    let rows = render(&app, 120, 30);
+    select_hand_from_top(&mut app, 1);
+    let rows = wide_preview(&app, 30);
     let words = rows.iter().position(|r| r.contains("Which width?")).unwrap();
     assert!(rows[words - 1].contains("codex raised a hand"), "{}", rows[words - 1]);
 }
@@ -37,9 +37,7 @@ fn selecting_the_ninth_hand_on_a_narrow_page_shows_its_words() {
         });
     }
     let mut app = page(b);
-    for _ in 0..8 {
-        press(&mut app, ';');
-    }
+    select_hand_from_top(&mut app, 8);
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h9"));
     let frame = render(&app, 80, 24).join("\n");
     assert!(frame.contains("Question 9?"), "{frame}");
@@ -140,7 +138,7 @@ fn an_unattributed_legacy_hand_above_an_empty_seat_has_no_invented_asker() {
     let h = &mut b.ticket_mut(t).unwrap().open_hands[0];
     h.by.clear();
     h.id = "legacy".into();
-    let frame = render(&page(b), 120, 30);
+    let frame = wide_preview(&page(b), 30);
     let words = frame.iter().position(|r| r.contains("Keep the accent?")).unwrap();
     let header = &frame[words - 1];
     assert!(!["claude", "codex", "agy"].iter().any(|name| header.contains(name)), "{header}");
@@ -154,7 +152,7 @@ fn a_legacy_hand_keeps_its_equal_time_position_on_the_terminal() {
     hands[0].id = "legacy".into();
     hands[1].id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".into();
     hands[1].at_ms = hands[0].at_ms;
-    let frame = render(&page(b), 120, 30);
+    let frame = wide_preview(&page(b), 30);
     let old = frame.iter().position(|r| r.contains("Keep the accent?")).unwrap();
     let new = frame.iter().position(|r| r.contains("Which width?")).unwrap();
     assert!(old < new, "legacy row {old}, newer native row {new}");

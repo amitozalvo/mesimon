@@ -14,7 +14,7 @@ A hand addressed to the person survives unrelated work. In the two-board observa
 6. **Cap.** Nine open person hands on the entire ticket across all askers. Deduplicate before checking capacity. Edits and withdrawals still work at nine. The tenth distinct raise names the oldest open id and its reason and describes both operations on the caller's own hands. Closing one releases a slot. Checks are `tenth_refused_but_replay_replace_and_withdraw_still_work_at_nine` and `tenth_raise_names_oldest_and_both_available_moves`.
 7. **Crown.** Determine whose hand it is when raised. A holder's own hand and a worker hand outside main's crown claim are for the person. Preserve the existing single, transient worker mark and crown wake for workers the crown started, watches or holds. Main already treats a hold as a watch here. Preserve delivery, retries, its quoted reason and the separate told-hand receipt. The crown's acknowledgement consumes its worker mark alone, even if that ticket also has earlier person hands. A later watch cannot take a person's outstanding request. Checks include `the_crowns_own_and_an_unclaimed_workers_asks_stay_with_the_person`, `acknowledging_a_watched_worker_leaves_its_earlier_person_hand_open`, the existing `told_hand_e2e` suite and crown wake tests.
 8. **Card.** Show the **oldest** open reason. Main gives the card one short reason line and the cursor card a whole-width line above its name. Keeping that first request visible prevents the observed displacement; ` +2` on both lines accounts for the later requests. Reserve room for the suffix when clipping. One hand has no `+0`. A partial close promotes the oldest survivor. `!1` still means one ticket, including when the same ticket has another needs-you cause. Checks include `card_one`, `card_three`, `any_open_hand_keeps_the_ticket_on_attention_and_off_both_train_lanes` and the phone card case.
-9. **Conversation.** Put a hand at its raise time in its asker's conversation. Merge a recorded tool call with the board's row at that position. The reason can change while the row keeps its place. A board-only hand has a row even without a native transcript. Show other askers' words in their own conversations. The state row contains column and creation information. On closing, retain the original row, faded, with the actor and closure time. The ticket retains its latest sixteen closures in closure order across all askers. Native historical transcripts remain the provider's. On a narrow ticket the selected conversation's hands appear underneath the session on the rail. Checks are the three page frames, `hand_rows_interleave_with_their_askers_words_once_at_raise_time`, `person_lower_then_asker_withdraw_records_actor_time_and_original_row` and `sixteen_most_recent_closures_survive_across_askers`.
+9. **Conversation.** Put a hand at its raise time in its asker's conversation. Merge a recorded tool call with the board's row at that position. The reason can change while the row keeps its place. A board-only hand has a row even without a native transcript. Show other askers' words in their own conversations. The state row contains column and creation information. On closing, retain the original row, faded, with the actor and closure time. The ticket retains its latest sixteen closures in closure order across all askers. Native historical transcripts remain the provider's. At either width, each outstanding ask has its own ticket rail row. Selecting it reveals its raise and surrounding words in the asker's conversation. Checks are the three page frames, `hand_rows_interleave_with_their_askers_words_once_at_raise_time`, `person_lower_then_asker_withdraw_records_actor_time_and_original_row` and `sixteen_most_recent_closures_survive_across_askers`.
 10. **Phone (C).** The shared card receives `hand: {reason, more}`. The displayed asker’s conversation receives `hands: [{id, ms, reason}]` while open. One tap on a row’s Lower button sends that hand’s id. The row keeps its words and position, loses its button and shows “lowered by you” and the closure time. Preserve scalar reads on older clients. A host advertises `lower_hand_by_id` before a phone offers the control. Checks are `phone_card_counts_the_ticket_while_its_conversation_lists_only_its_asker`, the three phone tests in `web/mesophon/person-hands.test.js` and the paired authorization and writer tests below.
 11. **Existing side effects.** The reader and event inventory below covers the distinctions between a person's hand, the crown's worker mark and its already-told memo. Preserve the other board effects of each event.
 12. **On disk.** New fields have serde defaults. Flat `open_hands` and `closed_hands` arrays follow the ticket's existing serde conventions. Closed rows keep the original id, author, words and raise time, plus `closed_by` and `closed_ms`. An unclaimed v7 `[raised]` becomes one ticket-local `legacy` hand, with its original author, its original reason and its seconds converted to milliseconds. No hand becomes an empty list. A missing legacy author remains unknown and only the person can explicitly lower it. For a crown-claimed pending mark preserve main's existing crown delivery, including after restart. Save native hand data under per-ticket schema 8 whenever either array is nonempty. A v7 binary skips that ticket with its existing future-version notice and leaves the file alone. **It shows no card for a ticket with three hands.** The next new binary sees all three again. An empty ticket with no retained closures stays readable at v7. Checks include the three-hands downgrade, old-empty, missing-author and closed-only restart scripts. The downgrade oracle freezes the old ticket-header rule; the upgrade uses the actual store.
@@ -69,9 +69,11 @@ Here A and B are distinct ids; A is older. Each cell gives the resulting open id
 
 The phone success reply is `{"result":"edited","ticket":"T"}`. A refusal is `{"result":"rejected","message":"…"}`: missing or empty id → `hand id is required`; stale, closed or wrong-ticket id → `hand is not open on this ticket`; hidden or unknown ticket → `ticket unavailable`. Refusals preserve ticket memory and files. An unpaired device gets no channel. A revoked grant gets `{"result":"revoked"}`. The writer records `device:<authenticated id>` as the person and stamps the close time. The phone projects `closed_by:"person"` and `closed_ms`. Tests cover the authorization table, exact wire shape, real paired channel, rejected writer edits, local socket impersonation and the tapped browser row. The crown accepted the rest of this inventory.
 
-## Keys for the person to confirm
+## Ticket page navigation
 
-On the ticket page, `;` moves to the next open hand in raise order and wraps, starting with the oldest. `X` lowers the selected id; after it closes, selection advances to a surviving open row. Cycling across askers brings the selected hand’s conversation into view. Navigation leaves all hands open. Show `;` when there is another open hand and `X` when there is a selection. Lowercase `x` remains session sleep. The selection marker is geometric (`›`); open words use existing needs-you ink, closed words use the existing faded hand style. These page-local picks have no conflict with main's session rail. The keys remain provisional until the person confirms them on the test board.
+Space opens the ticket page with its normal session selection. Enter on a session enters its pane, and detaching returns to that session row. Up and Down (or `k` and `j`) walk from SESSIONS through each NEEDS YOU row in raise order into NOTES and back. Selecting a hand brings its asker's transcript and the words around that raise into view on the first frame. The separate `;` shortcut is retired.
+
+On an open hand row, `X` sends the selected ticket and hand ID. The cursor, rail order and transcript reading position stay put. The row takes the existing faded hand ink, and the transcript keeps its “lowered by you” attribution and time. Revisiting the row during the same visit shows it there, including after the last hand closes. Leaving and reopening lists only outstanding hands. With none outstanding, NOTES sits at its ordinary distance from SESSIONS. The conversation keeps the closure. Lowercase `x` still sleeps an eligible session.
 
 ## Two complete expected screens
 
@@ -125,16 +127,105 @@ The five hand-written files live in `crates/mesimon-tui/testdata/golden/person_h
 
    ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
    Keep the accent?                                                                       ◦ $ bash                 >1y
-                                                                                           x sleep
- › ! claude raised a hand  >1y
+
+ › ! claude raised a hand  >1y                                                             NEEDS YOU                 3
    Which width?
+                                                                                           ! Keep the accent?
+   ! claude raised a hand  >1y                                                             › Which width?
+   Ship the change?                                                                        ! Ship the change?
 
-   ! claude raised a hand  >1y
-   Ship the change?
 
 
+ X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
+```
 
- ; next hand ∙ X lower hand ∙ jk select session ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                 ? keys
+### Reading a just-lowered hand
+
+On the agy test ticket, the live session raised the first and third hands. The stopped session raised the middle one. These excerpts show the middle hand immediately after `X`. The terminal paints its rail words and transcript body in faded hand ink. The time beside “lowered by you” is the person's local clock.
+
+```text
+120 × 30
+
+ PREVIEW                                                    SESSIONS
+   you                                                        ᐱ agy
+ ❯ Read the width proof.                                      ᐱ agy
+                                                                enter resumes
+   ¡ agy raised a hand  >1y ∙ lowered by you 10:04
+   Which width?                                             NEEDS YOU
+                                                              ! Keep the accent?
+   agy                                                      › ¡ Which width?
+   Width proof complete.                                      ! Ship the change?
+
+                                                            NOTES
+                                                              ≡ description
+```
+
+```text
+80 × 24
+
+ SESSIONS
+   ᐱ agy
+   ᐱ agy
+     enter resumes
+ NEEDS YOU
+   ! Keep the accent?
+ › ¡ Which width?
+   ! Ship the change?
+ NOTES
+   ≡ description
+
+ PREVIEW
+   ¡ agy raised a hand  >1y ∙ lowered by you 10:04
+   Which width?
+   agy
+   Width proof complete.
+```
+
+The tests read these facts from rendered cells, including the position of surrounding text before and after lowering. The complete narrow frame and the frame with earlier closures are also checked in. [80 × 24](../crates/mesimon-tui/testdata/golden/person_hands/ticket_three_80x24.txt) · [120 × 30](../crates/mesimon-tui/testdata/golden/person_hands/ticket_closed_120x30.txt)
+
+### Handoff for the revised page
+
+Integration commit `9befb0f90132a090bcb7e47ad9e4abb355b83e3a` has main `ebb8abda` and held Phase 1 `2a4b4571` as parents. The phone conversation kept both the live/thinking/queued-prompt display and the per-hand controls. The integration base passed all 3,578 active workspace unit tests. The independent change above it touches the ticket-page tests, fixtures, expected screens and contract.
+
+| Earlier assertion | Revised expectation |
+| --- | --- |
+| `lowering_the_selected_hand_shows_the_next_askers_conversation` | Lowering the first hand leaves the first asker's conversation in place. The other ID stays open. |
+| `lower_names_the_selected_id_and_cycle_wraps`, `with_none_selected_the_footer_offers_the_key_that_selects_one`, and the help sheet | Walk the rail to the named hand, including when two askers used identical words. Semicolon has no effect on a session or hand row and appears in neither footer nor help. |
+| `cycling_to_a_different_asker_shows_their_conversation` and `after_switching_sessions_x_lowers_a_visibly_selected_hand` | The selected index belongs to the hand row. Its asker's conversation appears beside it. One ordinary step up from the second hand selects the first. |
+| `x_only_lowers_the_hand_the_drawn_frame_marks`, its long-conversation case, the ninth-hand and empty-seat cases | Read the selection from the visibly marked rail row. Preserve fast-key safety, full words in the preview, orphan authorship and visibility with crowded notes. |
+| Chronology and native-call pairing cases | Count a reason once within the transcript. Its second appearance on the rail is expected. |
+| Three page frames, `golden_ticket_live_hand_120`, and `narrow_frame_keeps_the_existing_rename_and_delete_keys` | Paint the hand section at either width. The session still offers focus and sleep. Lower belongs to the selected open hand. Keep rename and delete on the narrow footer. |
+| `acknowledgement_waits_do_not_block_navigation_or_each_typed_character` and `a_raised_hand_survives_the_board_and_is_lowered_by_leaving_its_page` | Select and draw the hand before X in the fixture. Preserve the existing acknowledgement, page-exit, board-count and fading assertions. |
+
+The normal entry point is `cargo test -p mesimon-tui --lib`. The two new green controls establish that the real agy reader pairs each call to the intended ID and that zero hands preserve the original geometry. The selected-ID daemon wire test also passes. The operator demo uses real agy Hydrogen. Its earlier scenario cue in `ci/demo/scenarios/hands-that-stay.toml` still advertises semicolon and needs the rail directions when the demo is updated.
+
+**24 expected TUI failures on the integration implementation**
+
+```text
+ui::tests::golden_ticket_live_hand_120
+ui::tests::phase1_contract::cold_read::lowering_the_selected_hand_keeps_its_askers_conversation
+ui::tests::phase1_contract::cold_read::second_read::a_live_pane_without_a_native_transcript_shows_what_x_will_lower
+ui::tests::phase1_contract::cold_read::second_read::selecting_the_ninth_hand_on_a_narrow_page_shows_its_words
+ui::tests::phase1_contract::cold_read::second_read::third_read::a_full_narrow_note_rail_leaves_room_for_the_selected_ninth_hand
+ui::tests::phase1_contract::cold_read::second_read::third_read::cycling_to_an_early_hand_over_a_live_pane_shows_its_words
+ui::tests::phase1_contract::hand_invariant::semicolon_leaves_the_cursor_and_only_the_rail_selects_the_other_ask
+ui::tests::phase1_contract::hand_invariant::the_key_sheet_lists_the_hand_keys_the_footer_offers
+ui::tests::phase1_contract::hand_invariant::x_in_a_long_conversation_lowers_only_a_marked_hand
+ui::tests::phase1_contract::hand_invariant::x_only_lowers_the_hand_the_drawn_frame_marks
+ui::tests::phase1_contract::hand_rail::arrows_walk_from_sessions_through_each_hand_into_notes_and_back
+ui::tests::phase1_contract::hand_rail::lower_by_id_keeps_cursor_rows_and_reading_position
+ui::tests::phase1_contract::hand_rail::lowered_rows_last_the_visit_and_reentry_reclaims_the_space
+ui::tests::phase1_contract::hand_rail::lowering_while_reading_further_down_keeps_the_same_lines_on_screen
+ui::tests::phase1_contract::hand_rail::narrow_selection_reveals_the_matching_agy_raise
+ui::tests::phase1_contract::hand_rail::session_focus_returns_to_its_row_and_lower_and_sleep_have_distinct_targets
+ui::tests::phase1_contract::hand_rail::wide_selection_reveals_the_matching_agy_raise
+ui::tests::phase1_contract::last_read::after_switching_sessions_x_lowers_a_visibly_selected_hand
+ui::tests::phase1_contract::last_read::an_empty_session_rail_shows_the_open_hand_after_earlier_closures
+ui::tests::phase1_contract::last_read::cycling_hands_in_a_long_conversation_shows_the_selected_question
+ui::tests::phase1_contract::lower_names_the_selected_id_even_when_two_askers_used_the_same_words
+ui::tests::phase1_contract::page_narrow
+ui::tests::phase1_contract::page_person_lowered_and_asker_withdrew
+ui::tests::phase1_contract::page_second_selected
 ```
 
 ## Departures from main's tests

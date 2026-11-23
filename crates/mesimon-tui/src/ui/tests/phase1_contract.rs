@@ -25,6 +25,46 @@ fn board(n: usize, closed: bool) -> Board {
     b
 }
 
+/// From the first rail row, walk past every session/offer to the nth hand.
+fn select_hand_from_top(app: &mut App, n: usize) {
+    let Screen::Ticket { ticket, rail_idx: 0 } = app.screen else { panic!("start at top of rail") };
+    let sessions = app.rail_sessions(ticket).len()
+        + usize::from(app.terminal_of(ticket).is_some())
+        + usize::from(app.new_agent_row(ticket));
+    for _ in 0..sessions + n {
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    app.poll_page_transcript();
+}
+
+/// Words on the marked row of the hand rail in the last painted frame.
+fn marked_rail_reason(frame: &[String]) -> Option<String> {
+    let (at, head) = frame.iter().enumerate().find(|(_, row)| row.contains("NEEDS YOU"))?;
+    let left = head[..head.find("NEEDS YOU")?].width().saturating_sub(2);
+    frame[at + 1..]
+        .iter()
+        .map(|line| line.chars().skip(left).collect::<String>())
+        .take_while(|line| {
+            !["NOTES", "PREVIEW", "raised a hand"].iter().any(|word| line.contains(word))
+        })
+        .find_map(|line| {
+            line.trim_start()
+                .strip_prefix('›')
+                .map(|s| s.trim_start_matches([' ', '!', '¡']).trim_end().to_string())
+        })
+}
+
+// Session transcript assertions read the left pane alone: the same reason
+// legitimately appears a second time on its new rail row.
+fn wide_preview(app: &App, height: u16) -> Vec<String> {
+    let lines = render(app, 120, height);
+    let rail = spot_of(&lines, "SESSIONS").0.saturating_sub(1) as usize;
+    lines.iter().map(|l| l.chars().take(rail).collect::<String>().trim_end().to_owned()).collect()
+}
+
+#[path = "hand_rail.rs"]
+mod hand_rail;
+
 fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
     let mut fixture = board(n, closed);
     // At the supported 20-row height, a shell on the rail leaves the whole
@@ -36,11 +76,8 @@ fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
     app.cursor_col = 2;
     app.cursor_row = Some(0);
     if page {
-        app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
-        app.poll_page_transcript();
-        if !closed {
-            press(&mut app, ';');
-        }
+        press(&mut app, ' ');
+        select_hand_from_top(&mut app, usize::from(!closed));
     }
     let buffer = cells(&app, w, h);
     let actual = lines_of(&buffer);
@@ -62,9 +99,9 @@ fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
 }
 
 macro_rules! screen {
-    ($name:ident,$n:expr,$page:expr,$closed:expr,$w:expr,$h:expr,$file:literal) => {
+    ($(#[$attr:meta])* $name:ident,$n:expr,$page:expr,$closed:expr,$w:expr,$h:expr,$file:literal) => {
         #[test]
-        #[ignore = "phase 1 contract"]
+        $(#[$attr])*
         fn $name() {
             frame(
                 $n,
@@ -77,8 +114,26 @@ macro_rules! screen {
         }
     };
 }
-screen!(card_one, 1, false, false, 120, 30, "board_one_120x30");
-screen!(card_three, 3, false, false, 120, 30, "board_three_120x30");
+screen!(
+    #[ignore = "phase 1 contract"]
+    card_one,
+    1,
+    false,
+    false,
+    120,
+    30,
+    "board_one_120x30"
+);
+screen!(
+    #[ignore = "phase 1 contract"]
+    card_three,
+    3,
+    false,
+    false,
+    120,
+    30,
+    "board_three_120x30"
+);
 screen!(page_second_selected, 3, true, false, 120, 20, "ticket_three_120x20");
 screen!(page_person_lowered_and_asker_withdrew, 3, true, true, 120, 30, "ticket_closed_120x30");
 screen!(page_narrow, 3, true, false, 80, 24, "ticket_three_80x24");
@@ -98,18 +153,25 @@ fn leaving_a_page_does_not_acknowledge_a_hand() {
 }
 
 #[test]
-#[ignore = "phase 1 contract"]
-fn lower_names_the_selected_id_and_cycle_wraps() {
-    for (steps, id) in [(0, "h1"), (1, "h2"), (2, "h3"), (3, "h1")] {
-        let (mut app, sent) = App::for_test_logged(
-            board(3, false),
-            Theme::new(Flavor::Graphite, Profile::TrueColor),
-            false,
-        );
-        app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
-        for _ in 0..steps {
-            press(&mut app, ';');
-        }
+fn lower_names_the_selected_id_even_when_two_askers_used_the_same_words() {
+    for (steps, id) in [(0, "h1"), (1, "h2"), (2, "h3")] {
+        let mut b = board(3, false);
+        b.sessions.push(session(
+            52,
+            ulid_n(5),
+            SessionKind::Codex,
+            SessionState::Exited { reason: ExitReason::Killed },
+        ));
+        let t = b.ticket_mut(ulid_n(5)).unwrap();
+        t.open_hands[1].reason = t.open_hands[0].reason.clone();
+        t.open_hands[1].by = format!("agent:{}", uuid_n(52));
+        let (mut app, sent) =
+            App::for_test_logged(b, Theme::new(Flavor::Graphite, Profile::TrueColor), false);
+        app.cursor_col = 2;
+        app.cursor_row = Some(0);
+        press(&mut app, ' ');
+        select_hand_from_top(&mut app, steps);
+        render(&app, 120, 30);
         assert!(!sent.borrow().iter().any(|s| s.starts_with("LowerHand")));
         press(&mut app, 'X');
         let log = sent.borrow();
@@ -144,7 +206,7 @@ fn hand_rows_interleave_with_their_askers_words_once_at_raise_time() {
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     app.poll_page_transcript();
-    let page = render(&app, 120, 50).join("\n");
+    let page = wide_preview(&app, 50).join("\n");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     let mut cursor = 0;
     for words in [

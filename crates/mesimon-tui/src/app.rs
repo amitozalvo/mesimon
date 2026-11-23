@@ -20093,6 +20093,10 @@ mod tests {
         app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
         let hold = hold_background(&mut app);
         // The person lowers the hand by its id (phase 1), then leaves.
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
         app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Board));
@@ -32032,6 +32036,10 @@ mod tests {
         assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 2);
         // The person lowers it by its id.
         app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
         app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
         assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "lowered by its id");

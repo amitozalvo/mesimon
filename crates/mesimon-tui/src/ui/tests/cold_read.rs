@@ -30,7 +30,7 @@ fn closing_the_first_of_two_simultaneous_hands_keeps_its_row_first() {
         closed_by: "local".into(),
         closed_ms: 1730973780000,
     });
-    let frame = render(&page(b), 120, 30).join("\n");
+    let frame = wide_preview(&page(b), 30).join("\n");
     let first = frame.find("Keep the accent?").unwrap();
     let second = frame.find("Which width?").unwrap();
     assert!(first < second, "{frame}");
@@ -52,17 +52,23 @@ fn two_conversations() -> Board {
 #[test]
 fn cycling_to_a_different_asker_shows_their_conversation() {
     let mut app = page(two_conversations());
-    press(&mut app, ';');
-    assert!(matches!(app.screen, Screen::Ticket { rail_idx: 1, .. }));
-    assert!(render(&app, 120, 30).join("\n").contains("Which width?"));
+    select_hand_from_top(&mut app, 1);
+    assert!(wide_preview(&app, 30).join("\n").contains("Which width?"));
 }
 
 #[test]
-fn lowering_the_selected_hand_shows_the_next_askers_conversation() {
+fn lowering_the_selected_hand_keeps_its_askers_conversation() {
     let mut app = page(two_conversations());
+    select_hand_from_top(&mut app, 0);
+    render(&app, 120, 30);
     press(&mut app, 'X');
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
-    assert!(render(&app, 120, 30).join("\n").contains("Which width?"));
+    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2"]);
+    let preview = wide_preview(&app, 30).join("\n");
+    assert!(
+        preview.contains("lowered by you") && preview.contains("Keep the accent?"),
+        "{preview}"
+    );
+    assert!(!preview.contains("Which width?"), "{preview}");
 }
 
 #[test]
@@ -84,12 +90,7 @@ fn the_merge_dialog_footer_only_offers_hand_keys_that_work() {
     assert_eq!(app.scope(), mesimon_core::keymap::Scope::MergeChord);
     let rows = render(&app, 120, 30);
     let footer = rows.last().unwrap();
-    press(&mut app, ';');
-    let selected = app.selected_hand(ulid_n(5));
-    assert!(
-        !footer.contains("; next hand") || selected == Some("h2"),
-        "the footer offered a key that left {selected:?} selected: {footer}"
-    );
+    assert!(!footer.contains("next hand") && !footer.contains("lower hand"), "{footer}");
 }
 
 fn conversation_with_hand(
@@ -111,7 +112,7 @@ fn conversation_with_hand(
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     app.poll_page_transcript();
-    let frame = render(&app, 120, 40).join("\n");
+    let frame = wide_preview(&app, 40).join("\n");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     frame
 }
@@ -133,7 +134,9 @@ fn board_hand_between_two_messages_stays_before_the_later_message_in_its_second(
 fn a_ticket_without_a_session_still_shows_the_hand_its_lower_key_targets() {
     let mut b = board(1, false);
     b.sessions.retain(|s| s.ticket != ulid_n(5));
-    let frame = render(&page(b), 120, 30).join("\n");
+    let mut app = page(b);
+    select_hand_from_top(&mut app, 0);
+    let frame = render(&app, 120, 30).join("\n");
     assert!(frame.contains("X lower hand"));
     assert!(frame.contains("Keep the accent?"), "{frame}");
 }
@@ -163,8 +166,7 @@ fn cycling_to_a_dismissed_asker_shows_the_selected_words() {
     b.sessions.iter_mut().find(|s| s.id == uuid_n(52)).unwrap().state =
         SessionState::Exited { reason: ExitReason::Dismissed };
     let mut app = page(b);
-    press(&mut app, ';');
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+    select_hand_from_top(&mut app, 1);
     let frame = render(&app, 120, 30).join("\n");
     assert!(frame.contains("Which width?"), "{frame}");
 }
@@ -172,12 +174,10 @@ fn cycling_to_a_dismissed_asker_shows_the_selected_words() {
 #[test]
 fn narrow_frame_keeps_the_existing_rename_and_delete_keys() {
     let mut app = page(board(3, false));
-    press(&mut app, ';');
+    select_hand_from_top(&mut app, 1);
     let rows = render(&app, 80, 24);
-    let original = include_str!("../../../testdata/golden/person_hands/ticket_three_80x24.txt");
-    assert_eq!(rows[..23].join("\n"), original.lines().take(23).collect::<Vec<_>>().join("\n"));
-    let footer = rows[23].split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(footer, "; next hand ∙ X lower hand ∙ enter focus ∙ r rename ∙ d delete ? keys");
+    let footer = rows.last().unwrap();
+    assert!(footer.contains("r rename") && footer.contains("d delete"), "{footer}");
 }
 
 #[test]

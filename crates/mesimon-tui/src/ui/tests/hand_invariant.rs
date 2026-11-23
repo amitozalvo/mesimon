@@ -3,15 +3,6 @@
 //! the key handler across the read's three sequences and their mixes.
 use super::*;
 
-/// The `›`-marked hand's words in a drawn frame, as a person reads them.
-fn marked_reason(frame: &[String]) -> Option<String> {
-    frame.windows(2).find_map(|pair| {
-        let head = pair[0].trim_start();
-        (head.starts_with("› !") && head.contains("raised a hand"))
-            .then(|| pair[1].trim_start().split("  ").next().unwrap_or("").trim_end().to_string())
-    })
-}
-
 fn closed_ids(app: &App, ticket: ulid::Ulid) -> Vec<String> {
     app.board.ticket(ticket).unwrap().closed_hands.iter().map(|c| c.hand.id.clone()).collect()
 }
@@ -36,7 +27,7 @@ fn drive(mut app: App, size: (u16, u16), script: &str) -> usize {
             let id = after.last().unwrap();
             let reason =
                 app.board.ticket(ticket).unwrap().closed_hands.last().unwrap().hand.reason.clone();
-            let shown = marked_reason(&frame);
+            let shown = marked_rail_reason(&frame);
             assert!(
                 shown.as_deref().is_some_and(|w| !w.is_empty() && reason.starts_with(w)),
                 "{script:?}: X lowered {id} ({reason:?}) while the frame marked {shown:?}\n{}",
@@ -104,12 +95,12 @@ fn nine() -> Board {
 }
 
 const SCRIPTS: [&str; 6] = [
-    "|;|k|X|",           // the read's first sequence
-    "|;|X|;|X|",         // cycle and lower, frame by frame
-    "|;X|",              // a key typed before its frame: X must not act on it
-    "|k|X|j|X|;|X|",     // the rail moved by hand moves the selection
-    "|;;;|X|k|;|X|j|X|", // mixes across conversations
-    "|X|X|X|",           // lowering down to none
+    "|j|j|k|X|",       // cross the first hand from either neighbor
+    "|j|j|X|j|X|",     // lower two different rows, with a frame between
+    "|j|jX|",          // moved again before the next frame
+    "|j|k|X|j|X|j|X|", // back onto a session, then into the hands
+    "|jjj|X|k|X|j|X|", // cross askers, revisit a retained row
+    "|j|X|X|j|X|j|X|", // repeated X cannot take the next hand
 ];
 
 #[test]
@@ -168,17 +159,22 @@ fn x_in_a_long_conversation_lowers_only_a_marked_hand() {
 #[test]
 fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     let mut app = opened(board(2, false));
+    select_hand_from_top(&mut app, 0);
     let page = render(&app, 120, 30);
     let footer = page.last().unwrap().clone();
-    assert!(footer.contains("; next hand") && footer.contains("X lower hand"), "{footer}");
+    assert!(!footer.contains("next hand") && footer.contains("X lower hand"), "{footer}");
+    let cursor = app.screen.clone();
+    press(&mut app, ';');
+    assert_eq!(app.screen, cursor);
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
     press(&mut app, '?');
     let sheet = render(&app, 120, 30);
     let body = sheet[..sheet.len() - 1].join("\n");
-    assert!(body.contains("next hand") && body.contains("lower hand"), "{body}");
+    assert!(!body.contains("next hand") && body.contains("lower hand"), "{body}");
 }
 
 #[test]
-fn with_none_selected_the_footer_offers_the_key_that_selects_one() {
+fn semicolon_leaves_the_cursor_and_only_the_rail_selects_the_other_ask() {
     let ticket = ulid_n(5);
     let mut b = board(2, false);
     b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().state =
@@ -208,10 +204,14 @@ fn with_none_selected_the_footer_offers_the_key_that_selects_one() {
     let footer = render(&app, 120, 30).last().unwrap().clone();
     assert_eq!(app.selected_hand(ticket), None);
     assert!(!footer.contains("X lower hand"), "{footer}");
-    assert!(footer.contains("; next hand"), "{footer}");
     press(&mut app, 'X');
     assert_eq!(app.board.ticket(ticket).unwrap().open_hands.len(), 1, "X with none lowers nothing");
+    assert!(!footer.contains("next hand"), "{footer}");
+    let session_row = app.screen.clone();
     press(&mut app, ';');
+    assert_eq!(app.screen, session_row);
+    assert_eq!(app.selected_hand(ticket), None);
+    select_hand_from_top(&mut app, 0);
     assert_eq!(app.selected_hand(ticket), Some("h2"));
     let frame = render(&app, 120, 30);
     assert!(frame.last().unwrap().contains("X lower hand"));

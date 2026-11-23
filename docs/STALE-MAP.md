@@ -50868,3 +50868,19 @@ the shown conversation draws, or to none. Where space is short, closed rows give
 before open ones (`open_first`). The `?` sheet lists the page's hand keys where the footer offers
 them; the tenth raise's refusal puts no stop after a reason that ends a sentence; `raise_hand`'s
 reason is "the words the person reads".
+
+## Ticket-page hand rows and their lifetime (T-1478, 2026-11-24)
+
+The independent tests and expected frames sit above integration base
+`9befb0f9` (main `ebb8abda` and the held Phase 1 tip `2a4b4571`).
+The accepted page puts one hand per row between SESSIONS and NOTES.
+Arrows reveal the raise in its asker's conversation. Lowering by ID
+retains the row and the reader's place for this visit, including the
+last closure. The person retired the semicolon shortcut. This
+supersedes Phase 1's independent hand cursor and automatic advance
+after a lower. The hand's transcript history keeps its attribution
+and faded ink.
+
+The tests drive the normal page and pane keys and read real agy-format
+files. The build handoff names the exact red tests, earlier assertions
+and the demo cue that needs updating. [Revised ticket-page contract](phase-1-person-hands.md#handoff-for-the-revised-page)

@@ -7,11 +7,11 @@
   PREVIEW                                                                                  SESSIONS                  1
 
    ¡ claude raised a hand  >1y ∙ lowered by you >1y                                       ✓ ✻ claude               >1y
-   Keep the accent?                                                                        x sleep
+   Keep the accent?
 
-   ¡ claude raised a hand  >1y ∙ withdrawn by claude >1y
+   ¡ claude raised a hand  >1y ∙ withdrawn by claude >1y                                   NEEDS YOU                 1
    Which width?
-
+                                                                                           › Ship the change?
  › ! claude raised a hand  >1y
    Ship the change?
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- X lower hand ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                                                   ? keys
+ X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys

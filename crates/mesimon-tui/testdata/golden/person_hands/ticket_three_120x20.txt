@@ -8,13 +8,13 @@
 
    ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
    Keep the accent?                                                                       ◦ $ bash                 >1y
-                                                                                           x sleep
- › ! claude raised a hand  >1y
+
+ › ! claude raised a hand  >1y                                                             NEEDS YOU                 3
    Which width?
+                                                                                           ! Keep the accent?
+   ! claude raised a hand  >1y                                                             › Which width?
+   Ship the change?                                                                        ! Ship the change?
 
-   ! claude raised a hand  >1y
-   Ship the change?
 
 
-
- ; next hand ∙ X lower hand ∙ jk select session ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                 ? keys
+ X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
