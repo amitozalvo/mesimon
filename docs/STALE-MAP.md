@@ -50938,3 +50938,40 @@ A driver's `tmux send-keys ';'`, even with `-l`, is tmux's command separator and
 send `'\;'`. Reading the parent shell's command line in the sweep killed it.
 
 **Tests.** `python3 -B ci/demo/testboard_test.py` (25, offline), the scripted `hands-that-stay --check` (PASS on this build), and the three live runs above.
+
+## Ticket page: NEEDS YOU rail rows, arrows, a lowered row kept for the visit (T-1479, 2026-11-24)
+
+**What changed.** The page T-1478 pinned at `9772ec05` is built, and its tests and frames are
+unchanged. The rail is sessions, the terminal, the offer, then **NEEDS YOU**, then notes:
+`RailRow::Hand(i)` indexes `App::visit`. That list is the open hands at entry, plus every raise
+since, appended in order. A row lowered during the visit keeps its place and draws `¡` in
+`attn_faded`, `› ¡` under the cursor. Leaving the page (`handle_key`, or any frame off it,
+`ui::draw`) calls `end_visit`, so the next visit lists only open hands. A hand row shows its
+asker's conversation (`App::hand_asker`; an asker off the rail shows the hands no conversation
+holds). `poll_page_transcript` loads that conversation, and landing on an open row reveals the
+raise once (`hand_reveal`). `X` acts only on an open hand row that this frame's rail drew marked:
+`draw_rail` sets `hand_shown`, replacing the conversation-buffer scan `shown_hand`. The cursor,
+rows and reading position stay. `;` and `NEXT_HAND` are gone, and the footer reads
+`jk select row` whenever the page lists hands (`Ctx::ticket_has_hands`). On a narrow page, a hand
+row gives its rail's last rows to a PREVIEW of the raise. Its window is fixed per hand and visit
+(`App::visit_tops`), so lowering moves nothing. Every other narrow row keeps the old hand
+blocks.
+
+**Fitted to the frames, for the cold read.** The blank under SESSIONS that holds the absent
+`x sleep` is kept over a NEEDS YOU section only where the rail and the shin still fit
+(`RAIL_SHIN_ROWS`). It is kept at 120×30 and dropped at 120×20 and 80×24. The 80×24 hand-row
+footer leaves `n describe` to the `?` sheet. By the footer's own arithmetic it fits, but the
+expected frame omits it: the frame reads as the old narrow footer edited by hand.
+
+**Live, the frozen `e894ba8d` on two Gemini 4 Hydrogen (Medium) seats in a private tmux
+socket.** A raised three hands of its own and B one. Arrows walked `›` through NEEDS YOU, and
+the conversation marked each matching raise. `X` on the second hand kept the cursor, rows and
+lines: the heading went 3 → 2, the row read `› ¡` in the faded ink (39,128,60) against the
+open rows' (69,230,107), and the conversation read "lowered by you". Leaving and reopening
+listed the two open hands, and the card read `+1`. B's one hand was a rail row on open, and one
+Down revealed its raise. Quitting cleaned up.
+
+**Tests.** `cargo test -p mesimon-tui --lib`: 1,561 passed, up from 1,537 with the 24 expected
+reds. `cargo ut`: 3,591 passed. The gated `phase1_contract -- --ignored` (TUI): 4 passed, and
+1 red, `a_refused_archive_undo_can_be_retried_with_the_same_key`, which is main's (T-1473).
+`ci/demo/testboard_test.py`: 26.
