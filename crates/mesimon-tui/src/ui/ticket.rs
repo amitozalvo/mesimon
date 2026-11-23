@@ -1173,25 +1173,32 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         // the field takes the page's last rows over the footer — the one
         // place a field can sit here without moving the row under the cursor.
         rail_h -= field_rows;
-        let rail_used = draw_rail(
-            f,
-            Rect { x: area.x + 1, y: rail_y, width: area.width.saturating_sub(2), height: rail_h },
-            app,
-            ticket_id,
-            rail_idx,
-            now,
-        ) as u16;
         // The selected conversation's hands for the person under the rail
-        // (phase 1): there is no zone here to hold them.
+        // (phase 1): there is no zone here to hold them. The selected one
+        // keeps the rows it needs; the rail's notes give them up.
         let width = (area.width as usize).saturating_sub(4);
         let (rows, picked) = match app.rail_row() {
             Some(RailRow::Session(rec)) => hand_blocks_picked(app, rec, width),
             _ => unheld_blocks_picked(app, ticket_id, width),
         };
+        let need = picked.as_ref().map_or(0, |s| s.len() as u16 + 1);
+        let rail_used = draw_rail(
+            f,
+            Rect {
+                x: area.x + 1,
+                y: rail_y,
+                width: area.width.saturating_sub(2),
+                height: rail_h.saturating_sub(need).max(rail_h.min(3)),
+            },
+            app,
+            ticket_id,
+            rail_idx,
+            now,
+        ) as u16;
         let top = rail_y + rail_used + 1;
         let room = (rail_y + rail_h).saturating_sub(top);
         // The selected hand stays on screen: what `X` lowers is shown.
-        let rows = showing_picked(rows, picked, room as usize);
+        let rows = in_view(rows, picked, room as usize, false);
         if !rows.is_empty() && room > 0 {
             f.render_widget(
                 Paragraph::new(rows),
@@ -1454,6 +1461,9 @@ fn draw_preview(
         // pane's `⏺` and `❯` marks out to their left.
         let width = (area.width as usize).saturating_sub(3);
         let hands = standalone_hands(app, rec);
+        // Where the selected hand sits among the hand rows, when they are
+        // the conversation here.
+        let mut picked = None;
         let doc = match conversation(app, rec, width) {
             Some((key, rows)) => Some((key, rows, true)),
             // No conversation to place them in (phase 1): the session's
@@ -1461,7 +1471,9 @@ fn draw_preview(
             // shows what `X` lowers.
             None if !hands.hands.is_empty() => {
                 let key = crate::text::hash64((rec.id, "hands", &hands.hands));
-                Some((key, Rc::new(hand_blocks(app, rec, width)), true))
+                let (rows, span) = hand_blocks_picked(app, rec, width);
+                picked = span;
+                Some((key, Rc::new(rows), true))
             }
             None => reply.map(|text| {
                 let key = doc_key(rec.id, Some(text));
@@ -1504,6 +1516,10 @@ fn draw_preview(
         // rows or fewer is a heading over nothing.
         if top_n >= 2 {
             let (shown, gutter) = match &doc {
+                Some((key, rows, true)) if picked.is_some() => {
+                    let rows = Rc::new(in_view(rows.to_vec(), picked.clone(), top_n, true));
+                    (window(app, Some(*key), &rows, top_n, width + GUTTER.len(), true), true)
+                }
                 Some((key, rows, true)) => {
                     (window(app, Some(*key), rows, top_n, width + GUTTER.len(), true), true)
                 }
@@ -1672,7 +1688,9 @@ fn draw_preview(
         lines.push(Line::default());
         lines.push(Line::default());
         let width = (area.width as usize).saturating_sub(3);
-        lines.extend(hand_blocks(app, rec, width));
+        let (rows, picked) = hand_blocks_picked(app, rec, width);
+        let room = (area.height as usize).saturating_sub(lines.len());
+        lines.extend(in_view(rows, picked, room, false));
     } else if let Some(rec) = record {
         // A session with nothing to read (T-308): the young one whose first
         // words have not landed, the corpse that never spoke, the shell whose
@@ -2814,16 +2832,8 @@ fn picked_row(theme: &crate::theme::Theme, head: Line<'static>) -> Line<'static>
 
 /// A conversation's hands for the person with no transcript to place them
 /// in (phase 1): each its head and its words, raise order, the selected
-/// one marked. Empty when the conversation raised none.
-fn hand_blocks(
-    app: &App,
-    rec: &mesimon_core::board::SessionRecord,
-    width: usize,
-) -> Vec<Line<'static>> {
-    hand_blocks_picked(app, rec, width).0
-}
-
-/// `hand_blocks`, and the rows the selected hand takes among them.
+/// one marked; and the rows the selected one takes among them. Empty when
+/// the conversation raised none.
 fn hand_blocks_picked(
     app: &App,
     rec: &mesimon_core::board::SessionRecord,
@@ -2912,13 +2922,25 @@ fn hand_rows(
 
 /// The rows of `rows` that fit `room`, from the top unless the selected
 /// hand (`span`) would fall below: then they end with it.
-fn showing_picked(
+/// The page's one rule for the selected hand (phase 1): whatever shares
+/// the space, its head and words are inside the visible window, and the
+/// window moves with the selection. `rows` are drawn in `room` rows, from
+/// the top, or from the foot where `foot` (a zone that rests on its last
+/// rows); `span` is where the selected hand sits among them.
+fn in_view(
     mut rows: Vec<Line<'static>>,
     span: Option<std::ops::Range<usize>>,
     room: usize,
+    foot: bool,
 ) -> Vec<Line<'static>> {
-    if let Some(span) = span.filter(|s| s.end > room) {
-        rows.drain(..span.end - room.min(span.end));
+    let Some(span) = span else { return rows };
+    if foot {
+        // The last `room` rows show: end the rows where the hand is in them.
+        if rows.len() > room && span.start < rows.len() - room {
+            rows.truncate((span.start + room).min(rows.len()).max(span.end));
+        }
+    } else if span.end > room {
+        rows.drain(..(span.end - room).min(span.start));
     }
     rows
 }
@@ -2950,8 +2972,17 @@ fn standalone_hands(
         }
         let at =
             hands.hands.iter().position(|h| order(h) > order(&mark)).unwrap_or(hands.hands.len());
+        // The mark's asker as recorded: nobody where no author is recorded,
+        // another agent on the board by its kind, else this seat.
+        let asker = match crate::transcript::asker_of(&app.board, &r.by) {
+            _ if r.by.is_empty() => crate::transcript::Asker::Unknown,
+            other @ crate::transcript::Asker::Other(_) if r.by != format!("agent:{}", rec.id) => {
+                other
+            }
+            _ => crate::transcript::Asker::Own,
+        };
         hands.hands.insert(at, mark);
-        hands.askers.insert(at, crate::transcript::Asker::Own);
+        hands.askers.insert(at, asker);
     }
     hands
 }

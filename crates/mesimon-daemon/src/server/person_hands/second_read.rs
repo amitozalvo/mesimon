@@ -103,43 +103,43 @@ fn the_compatible_plain_raise_replays_person_words_after_a_watch() {
     });
 }
 
-/// The crown's ruling on the second read: a crown's mark whose crown no
-/// longer stands over the worker is the person's hand from that moment,
-/// saved with a new id; leaving the page lowers nothing.
-fn the_mark_became_a_person_hand(d: &Daemon, t: ulid::Ulid, s: uuid::Uuid) {
-    let asker = format!("agent:{s}");
+/// The crown's ruling on the third read: a mark for the crown stays the
+/// crown's from raise to end. Its crown gone, it is still a mark with its
+/// words; leaving the page takes it down as on main; the person's own hand
+/// on that ticket is untouched, in memory and on disk.
+fn the_mark_stays_the_crowns_until_main_takes_it_down(d: &mut Daemon, t: ulid::Ulid) {
+    let mark = d.board.ticket(t).unwrap().raised.clone().expect("still a mark");
+    assert_eq!((mark.reason.as_str(), mark.for_crown), ("Review?", true));
+    assert!(matches!(d.lower_hand(t), Response::Ok));
     for board in [&d.board, &store::load(&d.paths).unwrap().board] {
         let ticket = board.ticket(t).unwrap();
+        assert!(ticket.raised.is_none(), "leaving the page takes the mark down");
         let open: Vec<_> =
-            ticket.open_hands.iter().map(|h| (h.reason.as_str(), h.by.as_str())).collect();
-        assert_eq!(open, [("Pick a date", asker.as_str()), ("Review?", asker.as_str())]);
-        assert_eq!(ticket.open_hands[0].id, "legacy");
-        assert!(!["", "legacy"].contains(&ticket.open_hands[1].id.as_str()));
-        assert!(ticket.raised.is_none());
+            ticket.open_hands.iter().map(|h| (h.id.as_str(), h.reason.as_str())).collect();
+        assert_eq!(open, [("legacy", "Pick a date")]);
     }
 }
 
 #[test]
-fn ending_the_watch_makes_the_workers_mark_a_person_hand() {
+fn ending_the_watch_leaves_the_workers_mark_for_main_to_take_down() {
     with_hand(|d, t, s| {
         watched(d, t);
         d.board.crown_watches = true;
         let by = Principal::Agent { session: s };
         assert!(matches!(d.agent_raise_hand(&by, t, "Review?"), Response::AgentRaised { .. }));
         assert!(matches!(d.set_crown_watches(false), Response::Ok));
-        assert!(matches!(d.lower_hand(t), Response::Ok));
-        the_mark_became_a_person_hand(d, t, s);
+        the_mark_stays_the_crowns_until_main_takes_it_down(d, t);
     });
 }
 
 #[test]
-fn a_second_crown_and_page_departure_leave_the_promoted_mark_open_as_a_person_hand() {
+fn a_second_crown_and_page_departure_take_the_mark_down_and_leave_the_persons_closure() {
     with_hand(|d, t, s| {
         watched(d, t);
         let by = Principal::Agent { session: s };
         assert!(matches!(d.agent_raise_hand(&by, t, "Review?"), Response::AgentRaised { .. }));
         assert!(matches!(d.uncrown(), Response::Ok));
-        // The mark is the person's hand now: lowering `legacy` leaves it lit.
+        // The person lowers their own hand; the crown's mark still lights the card.
         assert!(matches!(
             d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy" }),
             Response::Ok
@@ -153,11 +153,8 @@ fn a_second_crown_and_page_departure_leave_the_promoted_mark_open_as_a_person_ha
         let saved = store::load(&d.paths).unwrap();
         for board in [&d.board, &saved.board] {
             let ticket = board.ticket(t).unwrap();
-            let open: Vec<_> =
-                ticket.open_hands.iter().map(|h| (h.reason.as_str(), h.by.as_str())).collect();
-            assert_eq!(open, [("Review?", format!("agent:{s}").as_str())]);
-            assert!(!["", "legacy"].contains(&ticket.open_hands[0].id.as_str()));
-            assert!(ticket.raised.is_none(), "no mark: the hand stays until someone closes it");
+            assert!(!ticket.hand_raised(), "leaving the page took the crown's mark down");
+            assert!(ticket.raised.is_none() && ticket.open_hands.is_empty());
             assert_eq!(ticket.closed_hands[0].hand.id, "legacy");
         }
     });
@@ -185,7 +182,7 @@ fn restart_never_assigns_an_orphan_the_id_of_a_retained_closure() {
 }
 
 #[test]
-fn a_restart_keeps_the_promoted_mark_as_the_persons_hand() {
+fn a_restart_keeps_the_mark_a_mark_for_the_crown() {
     with_hand(|d, t, s| {
         watched(d, t);
         assert!(matches!(
@@ -193,13 +190,12 @@ fn a_restart_keeps_the_promoted_mark_as_the_persons_hand() {
             Response::AgentRaised { .. }
         ));
         assert!(matches!(d.uncrown(), Response::Ok));
-        let before = d.board.ticket(t).unwrap().open_hands.clone();
         let loaded = store::load(&d.paths).unwrap();
         let ticket = loaded.board.ticket(t).unwrap();
         let personal: Vec<_> = ticket.open_hands.iter().map(|h| h.reason.as_str()).collect();
-        assert_eq!(personal, ["Pick a date", "Review?"]);
-        assert_eq!(ticket.open_hands, before, "the same ids, askers and clocks after the restart");
-        assert!(ticket.raised.is_none());
+        assert_eq!(personal, ["Pick a date"], "the person's own hand, untouched");
+        let mark = ticket.raised.as_ref().expect("still a mark after the restart");
+        assert_eq!((mark.reason.as_str(), mark.for_crown), ("Review?", true));
     });
 }
 
@@ -232,18 +228,17 @@ fn worker_after_crown_removal(remove: impl FnOnce(&mut Daemon, ulid::Ulid) -> Re
         ));
         assert!(matches!(remove(d, crown), Response::Ok));
         assert_eq!(d.board.crown, None);
-        assert!(matches!(d.lower_hand(t), Response::Ok));
-        the_mark_became_a_person_hand(d, t, s);
+        the_mark_stays_the_crowns_until_main_takes_it_down(d, t);
     });
 }
 
 #[test]
-fn archiving_the_crowned_ticket_makes_the_workers_mark_a_person_hand() {
+fn archiving_the_crowned_ticket_leaves_the_workers_mark_for_main_to_take_down() {
     worker_after_crown_removal(|d, crown| d.archive_ticket(crown, &Principal::Local));
 }
 
 #[test]
-fn deleting_the_crowned_ticket_makes_the_workers_mark_a_person_hand() {
+fn deleting_the_crowned_ticket_leaves_the_workers_mark_for_main_to_take_down() {
     worker_after_crown_removal(|d, crown| d.delete_ticket(crown, false));
 }
 

@@ -35,6 +35,7 @@ fn a_migrated_hand_precedes_a_native_hand_opened_in_the_same_millisecond() {
     let (_dir, mut d, _rx, t, s) = bed(true);
     let ticket = d.board.ticket_mut(t).unwrap();
     ticket.raised = Some(mesimon_core::board::Raised {
+        for_crown: false,
         by: format!("agent:{s}"),
         at: "@1".into(),
         reason: "First?".into(),

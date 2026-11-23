@@ -235,66 +235,28 @@ impl Daemon {
         Ok(())
     }
 
-    /// The tickets whose crown worker mark the crown claims now.
-    pub(super) fn claimed_marks(&self) -> Vec<ulid::Ulid> {
-        self.board
-            .tickets
-            .iter()
-            .filter(|t| t.raised.is_some() && self.hand_is_the_crowns(t.id))
-            .map(|t| t.id)
-            .collect()
-    }
-
-    /// The crown's worker marks on `claimed` that no crown claims any more
-    /// become the person's hands at that moment (ruling 7, the crown's
-    /// ruling on the second read): the worker asked, and nobody else will
-    /// hear it. A new native id, the mark's asker, words and raise time, in
-    /// raise order, saved; the same words already open for that asker add
-    /// no row. From then on it is a hand like any other: it notifies once
-    /// as newly opened, and only the person or its asker closes it.
-    pub(super) fn promote_orphan_marks(&mut self, claimed: Vec<ulid::Ulid>) {
-        let mut moved = false;
-        for id in claimed {
-            if self.hand_is_the_crowns(id) {
-                continue;
-            }
-            let Some(t) = self.board.ticket_mut(id) else { continue };
-            let Some(mark) = t.raised.take() else { continue };
-            if !t.open_hands.iter().any(|h| h.by == mark.by && h.reason == mark.reason) {
-                let at_ms = mesimon_core::board::stamp_secs(&mark.at).unwrap_or(0) * 1000;
-                let at = t.open_hands.iter().position(|h| h.at_ms > at_ms);
-                let hand = mesimon_core::person_hand::OpenHand {
-                    id: fresh_id(),
-                    by: mark.by,
-                    at_ms,
-                    reason: mark.reason,
-                };
-                t.open_hands.insert(at.unwrap_or(t.open_hands.len()), hand);
-            }
-            let t = t.clone();
-            let _ = store::save_ticket(&self.paths, &t);
-            self.forget_told_hand(id);
-            moved = true;
-        }
-        if moved {
-            self.broadcast();
-        }
-    }
-
     /// A v7 `[raised]` left on a ticket the crown does not claim becomes one
     /// `legacy` hand for the person, saved once (ruling 12). A claimed mark
     /// keeps main's crown delivery.
     pub(super) fn adopt_unclaimed_hands(&mut self) {
-        let unclaimed: Vec<_> = self
+        // Decided once, here: an unflagged v7 `[raised]` the crown claims at
+        // load is a mark for the crown from now on; any other is the
+        // person's `legacy` hand. A flagged mark is the crown's already.
+        let unflagged: Vec<_> = self
             .board
             .tickets
             .iter()
-            .filter(|t| t.raised.is_some() && !self.hand_is_the_crowns(t.id))
-            .map(|t| t.id)
+            .filter(|t| t.raised.as_ref().is_some_and(|r| !r.for_crown))
+            .map(|t| (t.id, self.hand_is_the_crowns(t.id)))
             .collect();
-        for id in unclaimed {
+        for (id, claimed) in unflagged {
             if let Some(t) = self.board.ticket_mut(id) {
-                t.adopt_legacy_hand();
+                match (claimed, t.raised.as_mut()) {
+                    (true, Some(mark)) => mark.for_crown = true,
+                    _ => {
+                        t.adopt_legacy_hand();
+                    }
+                }
                 let t = t.clone();
                 let _ = store::save_ticket(&self.paths, &t);
             }

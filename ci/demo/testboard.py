@@ -47,6 +47,7 @@ a process name.
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -196,8 +197,11 @@ def machine_lessons(state_root, real_root):
             shutil.copyfile(src, dst)
             os.chmod(dst, 0o444)
             copied.append(name)
+    # Only a board's own directory (its sixteen-hex-digit project key)
+    # says the person passed the practice there.
+    board = re.compile(r"[0-9a-f]{16}")
     try:
-        passed = any(os.path.isfile(os.path.join(real_root, d, "gate-passed"))
+        passed = any(board.fullmatch(d) and os.path.isfile(os.path.join(real_root, d, "gate-passed"))
                      for d in os.listdir(real_root))
     except OSError:
         passed = False

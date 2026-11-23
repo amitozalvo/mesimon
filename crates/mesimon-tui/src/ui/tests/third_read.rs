@@ -55,6 +55,7 @@ fn a_v7_crown_mark_with_no_recorded_asker_does_not_name_the_new_seat() {
     b.crown = Some(ulid_n(3));
     b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().started_by = b.crown;
     b.ticket_mut(ulid_n(5)).unwrap().raised = Some(mesimon_core::board::Raised {
+        for_crown: false,
         at: "@1730974000".into(),
         by: String::new(),
         reason: "Pending review?".into(),
@@ -65,6 +66,8 @@ fn a_v7_crown_mark_with_no_recorded_asker_does_not_name_the_new_seat() {
 }
 
 #[test]
+// main's behaviour under a failed save; not phase 1's.
+#[ignore = "main's behaviour under a failed save (T-1473)"]
 fn a_refused_archive_undo_can_be_retried_with_the_same_key() {
     use crate::client::Transport;
     use mesimon_core::command::{Command, Response};

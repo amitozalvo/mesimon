@@ -183,15 +183,17 @@ export function withHand(rows, hand) {
 
 // A conversation's own hands from the board (phase 1): `{id, ms, reason}`,
 // with `closed_by` and `closed_ms` once closed. The recorded `raise_hand`
-// calls (file order) and the hands (raise order) pair without crossing, as
-// the terminal pairs them (`transcript::pair_in_order`): the most pairs,
-// then the least total distance, a call within a second of its hand either
-// way (the board stamps the call as it hears it), an undated call by its
-// words. A paired call is drawn in the board's current words; a hand with
-// no call is placed by its time, before the first row dated after it (and
-// that row's record), last in a conversation with no clock. A recorded call
-// no board row names is history, down.
-const MATCH_MS = 1000;
+// calls (file order) and the hands (raise order) pair without crossing, by
+// the terminal's rule (`transcript::pair_in_order` and its window): the
+// most pairs, then the least total distance; a board hand from 5 s before
+// its call's record to 2 min after it (the record is dated when the call
+// finished streaming, the board's when it ran); an undated call by its
+// words. A paired call is drawn in the board's current words at the
+// board's raise time; a hand with no call is placed by its time, before the
+// first row dated after it (and that row's record), last in a conversation
+// with no clock. A recorded call no board row names is history, down.
+const MATCH_BEFORE_MS = 5000;
+const MATCH_AFTER_MS = 120000;
 function withHands(rows, hands) {
   const sorted = [...hands].sort((a, b) => a.ms - b.ms || legacyFirst(a.id, b.id));
   const out = rows.map((row, i) => {
@@ -204,12 +206,15 @@ function withHands(rows, hands) {
   const near = (c, h) => {
     const row = out[calls[c]], hand = sorted[h];
     if (row.ms == null) return words(hand.reason) === words(row.text) ? 0 : null;
-    const gap = Math.abs(hand.ms - row.ms);
-    return gap < MATCH_MS ? gap : null;
+    const near = hand.ms + MATCH_BEFORE_MS >= row.ms && hand.ms <= row.ms + MATCH_AFTER_MS;
+    return near ? Math.abs(hand.ms - row.ms) : null;
   };
   const taken = new Set();
   for (const [c, h] of pairInOrder(calls.length, sorted.length, near)) {
     out[calls[c]] = handRow(out[calls[c]], sorted[h]);
+    // The call's step is the hand's record: it reads the board's time too.
+    const step = out[calls[c] - 1];
+    if (step?.kind === "tool") out[calls[c] - 1] = { ...step, ms: sorted[h].ms };
     taken.add(h);
   }
   for (const row of out) delete row.call;

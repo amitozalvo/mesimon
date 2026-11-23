@@ -186,7 +186,7 @@ fn selected_local_id_survives_the_wire_and_an_agent_cannot_use_the_persons_comma
 }
 
 #[test]
-fn third_read_a_published_promotion_id_survives_a_real_daemon_restart() {
+fn third_read_a_crowns_mark_stays_the_crowns_across_a_real_daemon_restart() {
     use mesimon_core::command::{Command, Response};
     use mesimon_core::Principal;
 
@@ -231,8 +231,8 @@ fn third_read_a_published_promotion_id_survives_a_real_daemon_restart() {
             restored.open_hands
         );
     }
-    assert!(
-        restored.raised.as_ref().is_some_and(|r| r.reason == "Review?")
-            || restored.open_hands.iter().any(|h| h.reason == "Review?")
-    );
+    // A mark for the crown stays the crown's from raise to end (the crown's
+    // ruling on the third read): no person row, and still a mark.
+    assert!(restored.raised.as_ref().is_some_and(|r| r.reason == "Review?" && r.for_crown));
+    assert!(restored.open_hands.iter().all(|h| h.reason != "Review?"));
 }

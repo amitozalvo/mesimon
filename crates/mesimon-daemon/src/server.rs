@@ -10433,11 +10433,9 @@ impl Daemon {
                     return Response::Err { message: format!("denied: {reason}") };
                 }
                 let word = if unwatch {
-                    let marks = self.claimed_marks();
                     if !self.crown_watched.remove(&target) {
                         return Response::Err { message: format!("{key} is not watched") };
                     }
-                    self.promote_orphan_marks(marks);
                     self.hold_unwatched_sends(target);
                     "unwatched"
                 } else {
@@ -11413,10 +11411,8 @@ impl Daemon {
         // one's words go nowhere on their own (T-550); its train holds stand
         // as the person's (T-919). The workers it started are the new
         // crown's from here (T-927): their next news wakes it.
-        let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = Some(id);
-        self.promote_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11429,10 +11425,8 @@ impl Daemon {
         if self.columns_barred {
             return Response::Err { message: self.barred_message("columns") };
         }
-        let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = None;
-        self.promote_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11455,10 +11449,8 @@ impl Daemon {
             self.crown_held.remove(&id);
         }
         if self.board.crown == Some(id) {
-            let marks = self.claimed_marks();
             self.crown_leaves();
             self.board.crown = None;
-            self.promote_orphan_marks(marks);
             self.persist_columns();
             self.feed.board("automation", "uncrown", Some(id));
         }
@@ -12517,6 +12509,7 @@ impl Daemon {
             return Response::AgentRaised { reason, board_version: self.board_version };
         }
         let raised = mesimon_core::board::Raised {
+            for_crown: true,
             at: now_iso(),
             by: by.note_author(),
             reason: reason.clone(),
@@ -15522,14 +15515,6 @@ impl Daemon {
     }
 
     fn delete_ticket(&mut self, id: ulid::Ulid, discard_worktree: bool) -> Response {
-        // Deleting the crowned ticket ends the crown's claims (ruling 7).
-        let marks = self.claimed_marks();
-        let done = self.delete_ticket_now(id, discard_worktree);
-        self.promote_orphan_marks(marks);
-        done
-    }
-
-    fn delete_ticket_now(&mut self, id: ulid::Ulid, discard_worktree: bool) -> Response {
         let Some(pos) = self.board.tickets.iter().position(|t| t.id == id) else {
             return no_such_ticket();
         };
@@ -19506,15 +19491,6 @@ impl Daemon {
     /// that keeps it, and does not come here), the reclaim. False when the
     /// ticket is not on the board.
     fn archive_one(&mut self, id: ulid::Ulid, at: String, by: String) -> bool {
-        // Archiving the crowned ticket ends the crown's claims: taken before
-        // the crown leaves the live board, promoted once it has (ruling 7).
-        let marks = self.claimed_marks();
-        let done = self.archive_one_now(id, at, by);
-        self.promote_orphan_marks(marks);
-        done
-    }
-
-    fn archive_one_now(&mut self, id: ulid::Ulid, at: String, by: String) -> bool {
         // An archive closes the person's open hands (ruling 3), and the
         // undo offered for it brings them back exactly (ruling A).
         if let Some(t) = self.board.ticket(id) {
@@ -19712,7 +19688,7 @@ impl Daemon {
         // Phase 1: an older client's idless departure lowers no hand for
         // the person; only the crown's transient worker mark comes off.
         match self.board.ticket(id) {
-            Some(t) if t.raised.is_none() || !self.hand_is_the_crowns(id) => Response::Ok,
+            Some(t) if !t.raised.as_ref().is_some_and(|r| r.for_crown) => Response::Ok,
             _ => self.with_ticket(id, |t| t.raised = None),
         }
     }
@@ -19748,10 +19724,10 @@ impl Daemon {
         // Phase 1: these roads take down only the crown's transient worker
         // mark. A hand for the person, a legacy one held in memory before its
         // first save included, stays until the person or its asker closes it.
-        if !self.hand_is_the_crowns(ticket) {
+        let Some(t) = self.board.ticket_mut(ticket) else { return false };
+        if !t.raised.as_ref().is_some_and(|r| r.for_crown) {
             return false;
         }
-        let Some(t) = self.board.ticket_mut(ticket) else { return false };
         if t.raised.take().is_none() {
             return false;
         }
@@ -20090,9 +20066,7 @@ impl Daemon {
     /// watches. Judged at each call, and an off ends every watch standing:
     /// the row is the person's stop, not a gate on the next call alone.
     fn set_crown_watches(&mut self, on: bool) -> Response {
-        // Watches off ends the watch claims (ruling 7).
-        let marks = self.claimed_marks();
-        let done = self.set_board_switch(
+        self.set_board_switch(
             |b| &mut b.crown_watches,
             on,
             |d| {
@@ -20103,9 +20077,7 @@ impl Daemon {
                     d.feed.board("automation", "crown_watch_dropped", d.board.crown);
                 }
             },
-        );
-        self.promote_orphan_marks(marks);
-        done
+        )
     }
 
     /// `Command::SetReviewedPrs` (T-859): whether a PR someone else opened

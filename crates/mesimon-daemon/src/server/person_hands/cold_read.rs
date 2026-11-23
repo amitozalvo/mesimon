@@ -92,20 +92,20 @@ fn putting_the_crown_back_on_cannot_silence_an_already_addressed_person_hand() {
 }
 
 #[test]
-fn removing_the_crown_makes_its_pending_mark_a_person_hand() {
+fn removing_the_crown_leaves_its_mark_for_the_persons_prompt_to_take_down() {
     with_hand(|d, ticket, session| {
         watched(d, ticket);
         let by = Principal::Agent { session };
         assert!(matches!(d.agent_raise_hand(&by, ticket, "Review?"), Response::AgentRaised { .. }));
         assert!(matches!(d.uncrown(), Response::Ok));
+        let mark = d.board.ticket(ticket).unwrap().raised.clone().expect("still a mark");
+        assert_eq!((mark.reason.as_str(), mark.for_crown), ("Review?", true));
         d.on_hook(prompt_frame(session, Road::Hooks, "Count the notes."));
         let t = d.board.ticket(ticket).unwrap();
+        assert!(t.raised.is_none(), "the person's prompt takes the crown's mark down, as on main");
         let open: Vec<_> =
-            t.open_hands.iter().map(|h| (h.reason.as_str(), h.by.as_str())).collect();
-        let asker = format!("agent:{session}");
-        assert_eq!(open, [("Pick a date", asker.as_str()), ("Review?", asker.as_str())]);
-        assert!(t.open_hands[1].id != "legacy" && !t.open_hands[1].id.is_empty());
-        assert!(t.raised.is_none(), "the crown's mark is the person's hand now, not a mark");
+            t.open_hands.iter().map(|h| (h.id.as_str(), h.reason.as_str())).collect();
+        assert_eq!(open, [("legacy", "Pick a date")], "the person's own hand is untouched");
     });
 }
 

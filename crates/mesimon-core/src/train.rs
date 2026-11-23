@@ -928,6 +928,7 @@ mod tests {
         assert_eq!(run(&b, &flags).merge, vec![ulid::Ulid(1)]);
         for t in b.tickets.iter_mut() {
             t.raised = Some(crate::board::Raised {
+                for_crown: false,
                 at: "@1".into(),
                 by: "agent:x".into(),
                 reason: "is this the right layer?".into(),

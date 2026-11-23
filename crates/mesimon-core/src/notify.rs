@@ -1612,6 +1612,7 @@ mod tests {
     fn a_raised_hand_is_announced_with_the_agents_own_words() {
         let raise = |why: &str| {
             Some(crate::board::Raised {
+                for_crown: false,
                 at: "@1000".into(),
                 by: "agent:x".into(),
                 reason: why.into(),
@@ -1701,6 +1702,7 @@ mod tests {
         );
         let (mut d, mut b) = crowned(SessionState::Running);
         b.tickets[0].raised = Some(crate::board::Raised {
+            for_crown: false,
             at: "@1000".into(),
             by: "agent:x".into(),
             reason: "stuck".into(),
@@ -1745,6 +1747,7 @@ mod tests {
         let mut b = moved(&b, blocked(), Confidence::High);
         b.tickets[1].woke_at = Some("@1000".into());
         b.tickets[2].raised = Some(crate::board::Raised {
+            for_crown: false,
             at: "@1000".into(),
             by: "agent:x".into(),
             reason: "which provider".into(),

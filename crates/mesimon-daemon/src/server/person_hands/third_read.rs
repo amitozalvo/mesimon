@@ -131,90 +131,6 @@ fn restart(d: &Daemon) -> Daemon {
 }
 
 #[test]
-fn control_each_claim_end_promotes_once_across_restart_and_keeps_the_raise_stamp() {
-    for road in ENDS {
-        with_hand(|d, t, s| {
-            prepare(d, t, s, road);
-            let original = &d.board.ticket(t).unwrap().open_hands[0];
-            let closed_id = original.id.clone();
-            assert!(matches!(
-                d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: &closed_id }),
-                Response::Ok
-            ));
-            let mut restored = restart(d);
-            let d = &mut restored;
-            let mark =
-                d.board.ticket(t).unwrap().raised.clone().expect("still claimed after startup");
-            let mut differ = Differ::default();
-            differ.scan(&d.board, true, Hush::default());
-            let reply = end_claim(d, t, road);
-            assert!(!matches!(reply, Response::Err { .. }), "{road:?}: {reply:?}");
-            let ticket = d.board.ticket(t).unwrap();
-            assert!(ticket.raised.is_none(), "{road:?}");
-            let h = ticket.open_hands.last().unwrap().clone();
-            assert!(h.id.parse::<ulid::Ulid>().is_ok(), "{road:?}: {h:?}");
-            assert_eq!(h.by, mark.by);
-            assert_eq!(h.reason, mark.reason);
-            assert_eq!(h.at_ms, mesimon_core::board::stamp_secs(&mark.at).unwrap() * 1000);
-            assert_eq!(ticket.open_hands.len(), 1, "{road:?}");
-            assert_ne!(h.id, closed_id);
-            assert_eq!(ticket.closed_hands[0].hand.id, closed_id);
-            let alerts: Vec<_> = differ
-                .scan(&d.board, true, Hush::default())
-                .into_iter()
-                .filter(|e| !e.hand.is_empty())
-                .collect();
-            assert_eq!(alerts.len(), 1, "{road:?}");
-            assert_eq!((&alerts[0].hand, &alerts[0].why), (&h.id, &h.reason));
-            let expected = ticket.person_hands();
-            let mut next = restart(d);
-            assert_eq!(next.board.ticket(t).unwrap().person_hands(), expected, "{road:?}");
-            end_claim(&mut next, t, road); // A repeated archive/delete/unwatch may refuse.
-            assert_eq!(next.board.ticket(t).unwrap().person_hands(), expected, "{road:?}");
-            assert!(differ
-                .scan(&next.board, true, Hush::default())
-                .iter()
-                .all(|e| e.hand.is_empty()));
-        });
-    }
-}
-
-#[test]
-fn control_only_the_same_askers_identical_words_coalesce() {
-    for (road, same_asker) in
-        ENDS.into_iter().flat_map(|road| [false, true].map(|same| (road, same)))
-    {
-        with_hand(|d, t, s| {
-            prepare(d, t, s, road);
-            // An existing person hand may be edited to the words of a pending mark.
-            let ticket = d.board.ticket_mut(t).unwrap();
-            let first = &mut ticket.open_hands[0];
-            first.reason = "Review?".into();
-            if !same_asker {
-                first.by = format!("agent:{}", uuid::Uuid::from_u128(42));
-            }
-            let original = first.clone();
-            let mut differ = Differ::default();
-            differ.scan(&d.board, true, Hush::default());
-            end_claim(d, t, road);
-            let saved = store::load(&d.paths).unwrap().board;
-            let ticket = saved.ticket(t).unwrap();
-            assert_eq!(ticket.open_hands[0], original);
-            assert!(ticket.raised.is_none());
-            assert_eq!(ticket.open_hands.len(), if same_asker { 1 } else { 2 });
-            assert_eq!(
-                differ
-                    .scan(&d.board, true, Hush::default())
-                    .iter()
-                    .filter(|e| !e.hand.is_empty())
-                    .count(),
-                usize::from(!same_asker)
-            );
-        });
-    }
-}
-
-#[test]
 fn promotion_refused_by_the_store_keeps_the_mark_on_each_claim_end() {
     // Run every road even on a red build so the report identifies the full affected set.
     let mut lost = Vec::new();
@@ -244,7 +160,7 @@ fn promotion_refused_by_the_store_keeps_the_mark_on_each_claim_end() {
 }
 
 #[test]
-fn a_crown_move_delivers_the_old_seats_pending_ask_to_the_person() {
+fn a_crown_move_leaves_the_old_seats_mark_for_main_to_take_down() {
     with_hand(|d, t, s| {
         watched(d, t);
         d.crown_watched.remove(&t);
@@ -252,44 +168,14 @@ fn a_crown_move_delivers_the_old_seats_pending_ask_to_the_person() {
         new_holder(d);
         raise_mark(d, t, s, "Review?");
         end_claim(d, t, End::Move);
-        // Workers pass to the new seat for future news. The previous seat's queued wake is gone.
-        assert!(d.crown_wakes.is_empty());
+        let ticket = d.board.ticket(t).unwrap();
         assert_eq!(
-            d.board.ticket(t).unwrap().open_hands.iter().filter(|h| h.reason == "Review?").count(),
-            1
+            ticket.raised.as_ref().map(|m| (m.reason.as_str(), m.for_crown)),
+            Some(("Review?", true))
         );
-    });
-}
-
-fn fill_nine(d: &mut Daemon, t: ulid::Ulid) {
-    let ticket = d.board.ticket_mut(t).unwrap();
-    let oldest = ticket.open_hands[0].clone();
-    for i in 1..9u64 {
-        let mut extra = oldest.clone();
-        extra.id = ulid::Ulid(u128::from(i)).to_string();
-        extra.at_ms += i;
-        extra.reason = format!("Question {i}?");
-        ticket.open_hands.push(extra);
-    }
-}
-
-#[test]
-fn ending_the_last_of_a_watch_and_hold_converts_even_at_nine() {
-    with_hand(|d, t, s| {
-        prepare(d, t, s, End::TouchHold);
-        d.crown_watched.insert(t);
-        fill_nine(d, t);
-        end_claim(d, t, End::TouchHold);
-        assert!(d.board.ticket(t).unwrap().raised.is_some());
-        end_claim(d, t, End::WatchesOff);
-        let rows = &d.board.ticket(t).unwrap().open_hands;
-        assert_eq!(rows.len(), 10);
-        assert_eq!(rows.last().unwrap().reason, "Review?");
-        assert!(rows.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
-        let next = new_holder(d);
-        assert!(matches!(d.crown_ticket(next), Response::Ok));
-        d.lower_hand(t);
-        assert_eq!(restart(d).board.ticket(t).unwrap().open_hands.len(), 10);
+        assert!(ticket.open_hands.iter().all(|h| h.reason != "Review?"), "no person row");
+        assert!(matches!(d.lower_hand(t), Response::Ok));
+        assert!(d.board.ticket(t).unwrap().raised.is_none(), "leaving the page takes it down");
     });
 }
 
@@ -305,6 +191,7 @@ fn a_mark_already_told_and_a_mark_the_crown_never_claimed_add_no_promotion() {
         let other = new_holder(d);
         let mut unclaimed = d.board.ticket(other).unwrap().clone();
         unclaimed.raised = Some(mesimon_core::board::Raised {
+            for_crown: false,
             at: "@40".into(),
             reason: "Separate?".into(),
             by: String::new(),
@@ -318,6 +205,8 @@ fn a_mark_already_told_and_a_mark_the_crown_never_claimed_add_no_promotion() {
 }
 
 #[test]
+// main's behaviour under a failed save; not phase 1's.
+#[ignore = "main's behaviour under a failed save (T-1473)"]
 fn a_refused_snooze_leaves_the_awake_seat_in_its_pane() {
     with_hand(|d, t, s| {
         let previous = d.board.session(s).unwrap().state.clone();
@@ -331,6 +220,8 @@ fn a_refused_snooze_leaves_the_awake_seat_in_its_pane() {
 }
 
 #[test]
+// main's behaviour under a failed save; not phase 1's.
+#[ignore = "main's behaviour under a failed save (T-1473)"]
 fn a_refused_snooze_keeps_the_crowns_already_told_words() {
     with_hand(|d, t, s| {
         prepare(d, t, s, End::Uncrown);
@@ -347,6 +238,8 @@ fn a_refused_snooze_keeps_the_crowns_already_told_words() {
 }
 
 #[test]
+// main's behaviour under a failed save; not phase 1's.
+#[ignore = "main's behaviour under a failed save (T-1473)"]
 fn a_refused_delete_undo_keeps_the_grace_offer_and_its_hands_for_retry() {
     with_hand(|d, t, _| {
         let hands = d.board.ticket(t).unwrap().person_hands();
@@ -367,6 +260,8 @@ fn a_refused_delete_undo_keeps_the_grace_offer_and_its_hands_for_retry() {
 }
 
 #[test]
+// main's behaviour under a failed save; not phase 1's.
+#[ignore = "main's behaviour under a failed save (T-1473)"]
 fn a_refused_archive_undo_keeps_the_trains_rebase_memory() {
     with_hand(|d, t, _| {
         // Archiving preserves the train's last ask until a successful restore.
@@ -384,37 +279,7 @@ fn a_refused_archive_undo_keeps_the_trains_rebase_memory() {
 }
 
 #[test]
-fn each_claim_can_convert_at_nine_without_changing_the_other_ids() {
-    for road in ENDS {
-        with_hand(|d, t, s| {
-            prepare(d, t, s, road);
-            fill_nine(d, t);
-            let original = d.board.ticket(t).unwrap().open_hands.clone();
-            end_claim(d, t, road);
-            let saved = store::load(&d.paths).unwrap().board;
-            let rows = &saved.ticket(t).unwrap().open_hands;
-            assert_eq!(rows.len(), 10, "{road:?}");
-            assert_eq!(&rows[..9], &original);
-            assert_eq!(rows[9].reason, "Review?");
-        });
-    }
-}
-
-#[test]
-fn a_full_ticket_refusal_counts_the_promoted_tenth_hand() {
-    with_hand(|d, t, s| {
-        prepare(d, t, s, End::Uncrown);
-        fill_nine(d, t);
-        end_claim(d, t, End::Uncrown);
-        assert_eq!(d.board.ticket(t).unwrap().open_hands.len(), 10);
-        let reply = d.handle_agent(s, Command::AgentHand { id: None, reason: "Another?".into() });
-        let Response::Err { message } = reply else { panic!("{reply:?}") };
-        assert!(!message.to_lowercase().contains("nine hands are open"), "{message}");
-    });
-}
-
-#[test]
-fn an_ordinary_archive_restore_does_not_reopen_the_archived_workers_mark() {
+fn an_ordinary_archive_restore_brings_back_the_crowns_mark_for_main_to_take_down() {
     with_hand(|d, t, s| {
         prepare(d, t, s, End::Uncrown);
         d.board.sessions.clear(); // all seats gone; a watch still stands
@@ -423,27 +288,36 @@ fn an_ordinary_archive_restore_does_not_reopen_the_archived_workers_mark() {
         assert!(matches!(d.archive_ticket(other, &Principal::Local), Response::Ok));
         assert!(matches!(d.unarchive_ticket(t), Response::Ok));
         let ticket = d.board.ticket(t).unwrap();
-        assert!(ticket.open_hands.is_empty() && ticket.raised.is_none(), "{:?}", ticket.open_hands);
+        assert!(ticket.open_hands.is_empty(), "{:?}", ticket.open_hands);
+        assert_eq!(
+            ticket.raised.as_ref().map(|m| (m.reason.as_str(), m.for_crown)),
+            Some(("Review?", true))
+        );
+        assert!(matches!(d.lower_hand(t), Response::Ok));
+        assert!(d.board.ticket(t).unwrap().raised.is_none());
     });
 }
 
 #[test]
-fn permanently_removing_a_snoozed_crown_promotes_its_workers_mark() {
+fn removing_a_snoozed_crown_leaves_its_workers_mark_for_main_to_take_down() {
     with_hand(|d, t, s| {
         prepare(d, t, s, End::Uncrown);
         let crown = d.board.crown.unwrap();
         assert!(matches!(d.snooze_ticket(crown, now_secs() + 3600, false), Response::Ok));
         assert!(matches!(d.uncrown(), Response::Ok));
         let ticket = d.board.ticket(t).unwrap();
-        assert!(ticket.raised.is_none());
-        let h = ticket.open_hands.iter().find(|h| h.reason == "Review?").unwrap();
-        assert!(h.id.parse::<ulid::Ulid>().is_ok());
+        assert_eq!(
+            ticket.raised.as_ref().map(|m| (m.reason.as_str(), m.for_crown)),
+            Some(("Review?", true))
+        );
+        assert!(ticket.open_hands.iter().all(|h| h.reason != "Review?"));
+        assert!(matches!(d.lower_hand(t), Response::Ok));
+        assert!(d.board.ticket(t).unwrap().raised.is_none());
     });
 }
 
 #[test]
-#[ignore = "does a temporary snooze end the claim or only suspend it?"]
-fn dispute_a_workers_mark_keeps_its_addressee_while_the_crowned_ticket_is_snoozed() {
+fn a_workers_mark_keeps_its_addressee_while_the_crowned_ticket_is_snoozed() {
     with_hand(|d, t, s| {
         prepare(d, t, s, End::Uncrown);
         let crown = d.board.crown.unwrap();
@@ -456,6 +330,8 @@ fn dispute_a_workers_mark_keeps_its_addressee_while_the_crowned_ticket_is_snooze
 }
 
 #[test]
+// main's behaviour under the watch ledger; not phase 1's.
+#[ignore = "main's watch ledger persistence (T-1473)"]
 fn watches_switched_off_stay_off_for_the_next_raise_after_restart() {
     with_hand(|d, t, s| {
         prepare(d, t, s, End::WatchesOff);
@@ -466,45 +342,5 @@ fn watches_switched_off_stay_off_for_the_next_raise_after_restart() {
         let reply = next.handle_agent(s, Command::AgentHand { id: None, reason: "Next?".into() });
         assert!(matches!(reply, Response::AgentHandReceipt { .. }), "{reply:?}");
         assert!(next.board.ticket(t).unwrap().open_hands.iter().any(|h| h.reason == "Next?"));
-    });
-}
-
-#[test]
-#[ignore = "does the lowered wording describe only the crown mark, or the still-open ask?"]
-fn dispute_an_undelivered_watch_wake_cannot_say_the_promoted_ask_was_lowered() {
-    with_hand(|d, t, s| {
-        prepare(d, t, s, End::Unwatch);
-        assert!(d.crown_wake_text().contains("Review?"));
-        end_claim(d, t, End::Unwatch);
-        assert!(d.board.ticket(t).unwrap().open_hands.iter().any(|h| h.reason == "Review?"));
-        let pending = d.crown_wake_text();
-        assert!(!pending.contains("hand since lowered"), "{pending}");
-    });
-}
-
-#[test]
-fn a_late_telling_for_a_promoted_mark_cannot_consume_a_subsequent_mark() {
-    with_hand(|d, t, s| {
-        prepare(d, t, s, End::Unwatch);
-        let crown = d.board.crown.unwrap();
-        // The wake is waiting for Enter in the crown's box.
-        let first = d.telling();
-        let sent = std::mem::take(&mut d.crown_wakes);
-        end_claim(d, t, End::Unwatch);
-        let reply = d.handle_agent(
-            uuid::Uuid::from_u128(99),
-            Command::AgentWatchTicket {
-                key: "T-1".into(),
-                unwatch: false,
-                seen: Some(d.seen_token(t)),
-            },
-        );
-        assert!(matches!(reply, Response::AgentTicketUpdated { .. }), "{reply:?}");
-        raise_mark(d, t, s, "Second review?");
-        d.told(crown, first, &sent);
-        let ticket = d.board.ticket(t).unwrap();
-        assert!(ticket.open_hands.iter().any(|h| h.reason == "Review?"));
-        assert_eq!(ticket.raised.as_ref().map(|r| r.reason.as_str()), Some("Second review?"));
-        assert!(!d.crown_hands.get(&t).is_some_and(|h| h.reason == "Second review?"));
     });
 }

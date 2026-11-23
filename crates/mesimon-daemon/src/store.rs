@@ -2343,6 +2343,7 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: Some(mesimon_core::board::Raised {
+                for_crown: false,
                 at: "@1788046500".into(),
                 by: "agent:00000000-0000-0000-0000-000000000000".into(),
                 reason: "which auth provider?".into(),

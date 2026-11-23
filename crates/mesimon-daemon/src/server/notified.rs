@@ -14,7 +14,12 @@ const NOTIFICATION: &str = "<task-notification>\n<task-id>bqvffdb91</task-id>\n\
     (exit code 0)</summary>\n</task-notification>";
 
 fn raised() -> Raised {
-    Raised { at: "@0".into(), by: "agent:x".into(), reason: "Ship is yours".into() }
+    Raised {
+        for_crown: false,
+        at: "@0".into(),
+        by: "agent:x".into(),
+        reason: "Ship is yours".into(),
+    }
 }
 
 /// The fixture's daemon (one Claude pane, an ask queued at it) with its

@@ -9113,6 +9113,7 @@ mod tests {
                 let mut t = super::super::board_fit_tests::ticket(1, "IN PROGRESS");
                 t.id = d.board.session(id).unwrap().ticket;
                 t.raised = Some(mesimon_core::board::Raised {
+                    for_crown: false,
                     at: now_iso(),
                     by: format!("agent:{id}"),
                     reason: "Review the branch".into(),
@@ -11964,6 +11965,7 @@ mod board_fit_tests {
         let (s, other) = (seat(&t), seat(&t));
         assert_eq!(phone_hand(&t, &s), None, "no hand up");
         t.raised = Some(mesimon_core::board::Raised {
+            for_crown: false,
             at: "@1790000000".into(),
             by: format!("agent:{}", s.id),
             reason: "pick a name\u{202e}".into(),

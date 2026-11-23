@@ -50837,3 +50837,21 @@ Round 3 (the crown's rulings): a closed hand's clause gives its closure time in 
 form (`ui::transcript::when`), never a UTC date beside a local raise time; id-first pairing is
 a recorded limit of phase 1, whose road is the in-order pairing; a promotion at nine open hands
 makes a tenth row, a conversion rather than a raise.
+
+### T-1470 · Phase 1 fix round 4: the third cold read (2026-11-23)
+
+**What changed.** A mark for the crown is the crown's from raise to end: decided once, at the
+raise (a worker the crown started, watches or holds), and saved as `Raised::for_crown`
+(`#[serde(default)]`, false). Nothing looks up a live crown afterwards; main's erasers (the crown
+told, a prompt, the page left, the next turn) take a flagged mark down whatever its crown did.
+An unflagged `[raised]` from before is decided once at load (`adopt_unclaimed_hands`: claimed
+then, flagged; else the person's `legacy` hand). The page keeps the selected hand's head and words
+inside the visible window wherever it is drawn (`ui::ticket::in_view`), and a narrow rail gives
+up note rows to it. The phone pairs by the terminal's window, and a paired row reads the board's
+raise time on both clients. A mark with no recorded asker names no one. The test board counts a
+lesson passed only under a board's own sixteen-hex directory.
+
+**Refuted.** Round 2's promotion of an orphaned mark (`promote_orphan_marks`, its snapshots on
+nine claim-ending roads): each road was a place for the mark's meaning to change, and three reads
+found faults there; it is removed. Failure-path atomicity for archive undo, delete undo and
+snooze is main's (T-1473), not phase 1's; its tests are kept, ignored.

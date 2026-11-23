@@ -3298,10 +3298,7 @@ impl Daemon {
     }
 
     fn end_merge_watch(&mut self, worker: ulid::Ulid) {
-        let marks = self.claimed_marks();
-        let ended = self.crown_watched.remove(&worker);
-        self.promote_orphan_marks(marks);
-        if ended {
+        if self.crown_watched.remove(&worker) {
             self.hold_unwatched_sends(worker);
             self.feed.board("automation", "watch_ended", Some(worker));
         }
@@ -5333,6 +5330,7 @@ pub(in crate::server) mod tests {
         let reason = r#"I need "emulator yours" at C:\tmp"#;
         b.d.board.tickets.iter_mut().find(|t| t.id == w).unwrap().raised =
             Some(mesimon_core::board::Raised {
+                for_crown: false,
                 at: "2026-11-15T00:00:00Z".into(),
                 by: "agent".into(),
                 reason: reason.into(),

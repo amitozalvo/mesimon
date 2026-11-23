@@ -1033,6 +1033,7 @@ mod tests {
         r.change(|b| b.tickets[0].title = "renamed".into());
         r.change(|b| {
             b.tickets[0].raised = Some(mesimon_core::board::Raised {
+                for_crown: false,
                 at: "@2000".into(),
                 by: "agent:x".into(),
                 reason: "which one".into(),
@@ -1079,6 +1080,7 @@ mod tests {
         r.change(|b| b.tickets[0].title = "Add auth to the API".into());
         r.change(|b| {
             b.tickets[0].raised = Some(mesimon_core::board::Raised {
+                for_crown: false,
                 at: "@1000".into(),
                 by: "agent:x".into(),
                 reason: "pick an auth provider".into(),
@@ -1093,6 +1095,7 @@ mod tests {
         r.change(|b| b.tickets[0].title = "Add auth to the API".into());
         r.change(|b| {
             b.tickets[0].raised = Some(mesimon_core::board::Raised {
+                for_crown: false,
                 at: "@1000".into(),
                 by: "agent:x".into(),
                 reason: "pick an auth provider".into(),

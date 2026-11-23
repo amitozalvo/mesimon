@@ -263,6 +263,7 @@ fn fixture_raised() -> Board {
     let mut b = fixture(false);
     if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(5)) {
         t.raised = Some(mesimon_core::board::Raised {
+            for_crown: false,
             at: "@100".into(),
             by: "agent:00000000-0000-0000-0000-000000000000".into(),
             reason: "Auth0 or cookie?".into(),
@@ -7354,6 +7355,7 @@ fn raise_t3(app: &mut App, reason: &str) {
     let b = std::sync::Arc::make_mut(&mut app.board);
     b.tickets.iter_mut().find(|t| t.id == ulid_n(3)).expect("T-3").raised =
         Some(mesimon_core::board::Raised {
+            for_crown: false,
             at: "@100".into(),
             by: format!("agent:{}", uuid_n(31)),
             reason: reason.into(),

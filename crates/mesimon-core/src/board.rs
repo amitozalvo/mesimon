@@ -2572,6 +2572,13 @@ pub struct Raised {
     /// One line, why. Sanitized and capped by [`sanitize_reason`], and never
     /// empty: a hand is raised WITH words or not at all.
     pub reason: String,
+    /// A mark for the crown (phase 1): decided once, at the raise, for a
+    /// worker the crown started, watches or holds, and kept from then on
+    /// whatever the crown does. Main's erasers (the crown told, a prompt, the
+    /// page left, the next turn) take such a mark down. False: a v7 file's
+    /// hand, decided once at load.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_crown: bool,
 }
 
 impl Raised {
@@ -2754,6 +2761,10 @@ impl Ticket {
     /// with its author, its words and its clock in milliseconds. True when
     /// one moved.
     pub fn adopt_legacy_hand(&mut self) -> bool {
+        // A mark for the crown stays the crown's.
+        if self.raised.as_ref().is_some_and(|r| r.for_crown) {
+            return false;
+        }
         let Some(r) = self.raised.take() else { return false };
         let at_ms = stamp_secs(&r.at).unwrap_or(0) * 1000;
         let mut id = String::from("legacy");
@@ -5457,6 +5468,7 @@ mod tests {
 
         let mut t = ticket(2, "REVIEW", "b");
         t.raised = Some(Raised {
+            for_crown: false,
             at: "@20".into(),
             by: "agent:00000000-0000-0000-0000-000000000000".into(),
             reason: "which auth provider?".into(),
@@ -5502,8 +5514,12 @@ mod tests {
     fn the_needs_you_count_never_counts_a_ticket_twice() {
         let mut t = ticket(1, "TODO", "a");
         t.woke_at = Some("@20".into());
-        t.raised =
-            Some(Raised { at: "@21".into(), by: "agent:x".into(), reason: "which one?".into() });
+        t.raised = Some(Raised {
+            for_crown: false,
+            at: "@21".into(),
+            by: "agent:x".into(),
+            reason: "which one?".into(),
+        });
         let mut b = Board::default();
         b.tickets.push(t);
         assert_eq!(b.woke_tickets().len(), 1);

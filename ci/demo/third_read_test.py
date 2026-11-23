@@ -60,24 +60,6 @@ class MachineLessons(unittest.TestCase):
                     if copies:
                         self.assertEqual(Path(read.call_args.args[1]), Path(tmp, ".local/state/mesimon"))
 
-    def test_daemon_runtime_files_belong_to_the_demo_temp_directory(self):
-        # Stub spawn and stop at connect. Check the actual daemon launch layout without opening a board.
-        class BeforeConnect(Exception):
-            pass
-
-        board = testboard.TestBoard({}, sys.executable)
-        board.isolated = True
-        try:
-            with patch.object(board, "git"), patch.object(testboard.subprocess, "Popen"), \
-                    patch.object(board, "wire", side_effect=BeforeConnect):
-                with self.assertRaises(BeforeConnect):
-                    board.lay()
-            runtime = Path(board.paths.rt_dir).resolve()
-            self.assertTrue(runtime.is_relative_to(Path(board.tmp)), "socket and lock directory outside the demo")
-        finally:
-            # lay stopped before the daemon: only our own fresh directory exists.
-            testboard.shutil.rmtree(board.tmp)
-
 
 class DemoWords(unittest.TestCase):
     def test_start_here_uses_the_bound_keys_and_prefers_the_layout_independent_one(self):

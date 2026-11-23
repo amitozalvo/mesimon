@@ -202,7 +202,7 @@ impl From<Vec<PersonHand>> for BoardHands {
 }
 
 /// The asker an author names on `board`: its session's kind, else nobody.
-fn asker_of(board: &mesimon_core::board::Board, by: &str) -> Asker {
+pub(crate) fn asker_of(board: &mesimon_core::board::Board, by: &str) -> Asker {
     match board.sessions.iter().find(|s| format!("agent:{}", s.id) == by) {
         Some(s) => Asker::Other(agent_word(s.kind)),
         None => Asker::Unknown,
@@ -323,6 +323,8 @@ fn place_person_hands(
         let (k, j) = (calls[k], own[j]);
         out[k].person = Some(j);
         out[k].hand = Some(if hands[j].up() { Raise::Up } else { Raise::Down });
+        // The board's raise time, not the recording's: the row is the hand.
+        out[k].ms = Some(hands[j].ms);
     }
     let taken: std::collections::HashSet<usize> = out.iter().filter_map(|m| m.person).collect();
     for (j, h) in hands.iter().enumerate() {
