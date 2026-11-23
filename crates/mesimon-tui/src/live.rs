@@ -606,14 +606,17 @@ fn cut_hints(row: &Row, bare: bool) -> Row {
         i = close + 1;
     }
     if bare {
-        // The row's own segments, outside any parentheses.
+        // The row's own segments, outside any parentheses. A padded gap
+        // also separates columns, e.g. Codex's shortcuts and warning count.
         let mut segs: Vec<(usize, usize)> = Vec::new();
         let (mut from, mut depth) = (0, 0u32);
         for (j, c) in chars.iter().enumerate() {
+            let column_gap =
+                *c == ' ' && j > from && chars[j - 1] != ' ' && chars.get(j + 1) == Some(&' ');
             match c {
                 '(' => depth += 1,
                 ')' => depth = depth.saturating_sub(1),
-                '·' | '∙' if depth == 0 => {
+                _ if depth == 0 && (matches!(c, '·' | '∙') || column_gap) => {
                     segs.push((from, j));
                     from = j + 1;
                 }
@@ -687,7 +690,7 @@ fn is_hint(seg: &str) -> bool {
     is_key(key)
 }
 
-/// One key as an agent spells it: `esc`, `ctrl+o`, `shift+tab`, `↑`, `?`.
+/// One key as an agent spells it: `esc`, `ctrl+o`, `shift+tab`, `↑`, `?`, `f2`.
 fn is_key(key: &str) -> bool {
     let mut parts: Vec<&str> = key.split('+').collect();
     let last = parts.pop().unwrap_or_default();
@@ -711,7 +714,9 @@ fn is_key(key: &str) -> bool {
         "arrow",
         "?",
     ];
-    parts.iter().all(|m| mods.contains(m)) && (named.contains(&last) || last.chars().count() == 1)
+    let function_key = matches!(last.as_bytes(), [b'f', b'1'..=b'9'] | [b'f', b'1', b'0'..=b'2']);
+    parts.iter().all(|m| mods.contains(m))
+        && (named.contains(&last) || last.chars().count() == 1 || function_key)
 }
 
 /// A dialog's own key row (T-1167): Claude Code's `Enter to confirm · Esc
@@ -1458,6 +1463,7 @@ mod tests {
         s.cursor = Some((2, 26));
         assert_eq!(s.anchor(), 25, "the blank row over the composer");
         assert_eq!(s.prompt_row(), Some(26));
+        assert_eq!(s.for_page().rows[29].text.trim(), "⚠ 2 warnings");
         // Without the cursor (hidden mid-redraw) the `›` row is read as a
         // dialog's marker, and the window opens under the last bullet.
         s.cursor = None;
@@ -2236,6 +2242,26 @@ mod tests {
         assert!(is_survey_question("● How is Claude doing this session? (optional)"));
         assert!(is_survey_question("  Rate this session?"));
         assert!(!is_survey_question("⏺ Done."));
+    }
+
+    #[test]
+    fn codex_warning_keeps_its_text_without_the_function_key_hint() {
+        let mut s = shot(&[
+            "› Ask Codex to do anything",
+            "",
+            "  GPT-6.2-Astra high · /workspace",
+            "  available in /workspace…",
+            "  · \x1b[1mf2\x1b[0m to view",
+        ]);
+        s.cursor = Some((2, 0));
+        let page = s.for_page();
+        assert_eq!(page.rows[2].text, s.rows[2].text);
+        assert_eq!(page.rows[3].text, s.rows[3].text);
+        assert!(page.rows[4].blank(), "{:?}", page.rows[4]);
+
+        s.rows[3] = parse_row("  ⚠ 2 warnings · \x1b[1mf2\x1b[0m to view");
+        s.rows.truncate(4);
+        assert_eq!(s.for_page().rows[3].text, "  ⚠ 2 warnings");
     }
 
     #[test]

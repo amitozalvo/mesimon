@@ -50579,3 +50579,11 @@ Tests: the navigation flow measures the stuck label flush with the list's edge, 
 at 6 px in Chromium and WebKit before the fix, and checks a working card's two lines.
 `state.test.js` "two quick prompts are two ghosts until each lands". Full `ux.test.js` matrix
 once.
+
+## Codex's warning shortcut on the ticket page (T-1477, 2026-11-24)
+
+The live preview now strips Codex's `f2 to view` with the same hint filter used for Claude
+Code. The filter missed function keys, so even a wrapped row containing only `· f2 to view`
+survived. It now recognizes F1 through F12. On a wider pane Codex can put the warning count
+beside `? for shortcuts` with padding between them. The filter reads those as separate columns,
+so the warning survives when the keys on either side go. Both layouts are covered in `live.rs`.
