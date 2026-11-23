@@ -1259,10 +1259,13 @@ impl Observation {
         }
         if let Some(activity) = update.activity {
             self.preview.activity = Some(AgentActivity::Tool(bound_text(activity, 512)));
+            self.preview.step = update.step;
         } else if !matches!(self.snapshot.state, SessionState::Running) {
             self.preview.activity = None;
+            self.preview.step = None;
         } else if self.preview.activity.is_none() {
             self.preview.activity = Some(AgentActivity::Thinking);
+            self.preview.step = None;
         }
         if self.snapshot.state
             == (SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn })

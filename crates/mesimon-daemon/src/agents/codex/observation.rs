@@ -348,6 +348,8 @@ pub struct Update {
     /// Only a completed `plan` item supplies authoritative plan text.
     pub plan: Option<String>,
     pub activity: Option<String>,
+    /// The kind of `activity`'s item (T-1467), where one fits.
+    pub step: Option<mesimon_core::step::StepKind>,
     /// The request that waits on a person, with its content (T-846): the
     /// oldest open one of this thread, else of a known descendant. `None`
     /// once every such request is resolved. Reported on every update, so
@@ -492,6 +494,7 @@ impl Ledger {
             reply_key: None,
             plan: None,
             activity: None,
+            step: None,
             released: None,
             ask: self.open_ask(),
         }
@@ -1017,6 +1020,7 @@ impl Ledger {
                         .insert(id.into(), PendingItem::new(item, self.active_turn.as_deref()));
                 }
                 update.activity = Some(kind.chars().take(80).collect());
+                update.step = mesimon_core::step::of_codex_item(item);
             }
         }
         for child in child_ids(item) {
@@ -1539,6 +1543,11 @@ mod tests {
         );
         let working = ledger.observe(7, &frame("item/started", json!({"turnId":"turn-1","item":{"id":"late","type":"commandExecution","status":"inProgress"}})));
         assert_eq!(working.signals, vec![Signal::TurnStarted]);
+        assert_eq!(
+            working.step,
+            Some(mesimon_core::step::StepKind::Run),
+            "a command, kind unparsed"
+        );
         let done = ledger.observe(7, &frame("item/completed", json!({"turnId":"turn-1","item":{"id":"late","type":"commandExecution","status":"completed"}})));
         assert!(done.observation_hold, "late work needs independent idle proof");
         assert!(done.signals.is_empty());
@@ -2416,5 +2425,31 @@ mod tests {
         let update = ledger.reconcile(7, &snapshot(json!({"type":"idle"})), true);
         assert_eq!(update.ask, None);
         assert_eq!(update.signals, vec![Signal::Ready]);
+    }
+
+    /// T-1467: an item's kind of step rides with its activity, read from
+    /// the item as Codex 0.169's app-server schema writes it: a command by
+    /// the actions Codex parsed out of it, a web search, a sub-agent.
+    #[test]
+    fn an_items_step_kind_rides_with_its_activity() {
+        use mesimon_core::step::StepKind;
+        let mut ledger = ready();
+        start(&mut ledger, "turn-1");
+        let mut seen = |item: Value| {
+            ledger.observe(7, &frame("item/started", json!({"turnId":"turn-1","item":item}))).step
+        };
+        let read = json!({"id":"c1","type":"commandExecution","status":"inProgress",
+            "command":"bash -lc 'cat src/lib.rs'",
+            "commandActions":[{"type":"read","command":"cat src/lib.rs","name":"lib.rs","path":"src/lib.rs"}]});
+        assert_eq!(seen(read), Some(StepKind::Read));
+        let tests = json!({"id":"c2","type":"commandExecution","status":"inProgress",
+            "command":"bash -lc 'cargo test -p core'",
+            "commandActions":[{"type":"unknown","command":"cargo test -p core"}]});
+        assert_eq!(seen(tests), Some(StepKind::Test));
+        assert_eq!(seen(json!({"id":"w1","type":"webSearch","query":"q"})), Some(StepKind::Search));
+        assert_eq!(
+            seen(json!({"id":"e1","type":"fileChange","status":"inProgress","changes":[]})),
+            None
+        );
     }
 }

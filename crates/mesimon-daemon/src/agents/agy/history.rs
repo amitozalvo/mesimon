@@ -113,6 +113,8 @@ struct Tail {
     key: Option<u64>,
     said_ms: Option<u64>,
     activity: Option<AgentActivity>,
+    /// The kind of `activity`'s call (T-1467).
+    step: Option<mesimon_core::step::StepKind>,
 }
 
 /// Walk `text`'s steps from the newest: the newest tool call is what the
@@ -125,6 +127,7 @@ fn walk(text: &str) -> Tail {
         if tail.activity.is_none() {
             if let Some(call) = calls_of(&v).last() {
                 tail.activity = Some(AgentActivity::Tool(tool_label(call)));
+                tail.step = mesimon_core::step::of_agy_call(call);
             }
         }
         if let Some(words) = reply_of(&v) {
@@ -160,6 +163,7 @@ pub(super) fn preview(path: &Path) -> Option<AgentPreview> {
         activity: tail.activity,
         reply_key: tail.key,
         said_ms: tail.said_ms,
+        step: tail.step,
     })
 }
 
@@ -276,12 +280,14 @@ mod tests {
         let p = preview(&file(dir.path(), &(cut.join("\n") + "\n"))).unwrap();
         assert_eq!(p.text.as_deref(), Some("> Answer the question on this ticket"));
         assert_eq!(p.activity, Some(AgentActivity::Tool("get_ticket".into())));
+        assert_eq!(p.step, None, "a board tool is no kind of step the shin acts out");
         assert_eq!(p.reply_key, None);
 
         // A shell command reads by the summary agy's model gave it.
         let cut: Vec<&str> = SHELL.lines().take(2).collect();
         let p = preview(&file(dir.path(), &(cut.join("\n") + "\n"))).unwrap();
         assert_eq!(p.activity, Some(AgentActivity::Tool("Echo hi".into())));
+        assert_eq!(p.step, Some(mesimon_core::step::StepKind::Run), "run_command, by its line");
         assert_eq!(preview(&file(dir.path(), SHELL)).unwrap().text.as_deref(), Some("DONE"));
 
         // The prompt alone: thinking.

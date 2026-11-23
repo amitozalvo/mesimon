@@ -35,6 +35,8 @@ pub(crate) use mesimon_daemon::agents::AgentActivity as Doing;
 pub(crate) struct Peek {
     pub text: Option<String>,
     pub activity: Option<Doing>,
+    /// The kind of `activity`'s call (T-1467): what the shin acts out.
+    pub step: Option<mesimon_core::step::StepKind>,
     pub reply_key: Option<u64>,
     /// `card_words` of `text`, `None` exactly when `text` is.
     pub card: Option<String>,
@@ -161,6 +163,7 @@ impl PeekCache {
             activity: None,
             reply_key: file.reply_key,
             said_ms: file.said_ms,
+            step: None,
         }
         .with_said(Some(&clean));
         let peek = if laid.text == file.text {
@@ -171,6 +174,7 @@ impl PeekCache {
                 card: text.as_deref().map(card_words),
                 text,
                 activity: file.activity.clone(),
+                step: file.step,
                 reply_key: file.reply_key,
                 said_ms: file.said_ms,
             })
@@ -195,7 +199,14 @@ impl PeekCache {
     pub(crate) fn stage(&self, path: &str, text: &str) {
         let text = sanitize(text);
         let card = Some(card_words(&text));
-        let peek = Peek { text: Some(text), activity: None, reply_key: None, card, said_ms: None };
+        let peek = Peek {
+            text: Some(text),
+            activity: None,
+            step: None,
+            reply_key: None,
+            card,
+            said_ms: None,
+        };
         self.staged.borrow_mut().insert(path.to_string(), Rc::new(peek));
     }
 
@@ -236,6 +247,7 @@ impl PeekCache {
                 Doing::Tool(t) => Doing::Tool(crate::text::one_line(&sanitize(t))),
                 Doing::Thinking => Doing::Thinking,
             }),
+            step: raw.step,
             reply_key: raw.reply_key,
             said_ms: raw.said_ms,
         });
@@ -408,6 +420,7 @@ mod tests {
             activity: Some(AgentActivity::Tool("checking\nfiles".into())),
             reply_key: Some(42),
             said_ms: None,
+            step: Some(mesimon_core::step::StepKind::Search),
         };
         std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
         let cache = PeekCache::default();
@@ -416,6 +429,7 @@ mod tests {
         assert_eq!(codex.reply_key, Some(42));
         assert!(!codex.text.as_ref().unwrap().contains('\u{1b}'));
         assert_eq!(codex.activity, Some(Doing::Tool("checking files".into())));
+        assert_eq!(codex.step, Some(mesimon_core::step::StepKind::Search), "the step kind rides");
         // Same path and metadata must not return another provider's cached
         // record. Claude's own reader cannot interpret this artifact.
         assert_eq!(cache.peek_for(SessionKind::Claude, name).unwrap().reply_key, None);

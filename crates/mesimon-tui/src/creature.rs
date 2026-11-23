@@ -11,7 +11,8 @@
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
-use mesimon_core::board::{ExitReason, SessionState, StopReason};
+use mesimon_core::board::{ExitReason, Reason, SessionState, StopReason};
+use mesimon_core::step::StepKind;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -300,10 +301,12 @@ enum Prop {
     Light,
     /// The sweat drop, by rung down its path.
     Drop(usize),
+    /// A sparkle over the pressed pile, a compaction done (T-1467).
+    Tidy,
 }
 
 /// What stands beside the body and widens the stage for it: the laptop the
-/// creature types at, or the cloud it thinks in.
+/// creature types at, the cloud it thinks in, and the props of T-1467.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scene {
     /// The laptop with line `line` of its code being typed, `chars` of it
@@ -311,6 +314,17 @@ enum Scene {
     Laptop { line: u8, chars: u8, press: bool },
     /// The thought cloud with its first n dots filled in.
     Cloud(u8),
+    /// Pages piling up and pressed into a block: a compaction.
+    Pile(Pile),
+    /// Something held out in the hand.
+    Held(Item),
+    /// A helper typing at its own laptop (`t` keys in), or waiting for work
+    /// while a note is handed to it: held out (`Some(1)`), let go (`Some(0)`).
+    Helper { t: u8, typing: bool, note: Option<u8> },
+    /// The hourglass, `n` grains through.
+    Hourglass { n: u8, falling: bool, tap: bool },
+    /// The laptop with nobody typing at it.
+    Screen(Screen),
 }
 
 // -- frames and timelines ---------------------------------------------------------
@@ -330,6 +344,8 @@ pub(crate) struct Frame {
     wig: i16,
     /// The arms, leaned together.
     tilt: i16,
+    /// Squeezed down a pixel: the arms sink into the body's first row.
+    squash: bool,
     faded: bool,
     blush: bool,
     props: &'static [Prop],
@@ -346,6 +362,7 @@ const fn f(ms: u32) -> Frame {
         wave: 0,
         wig: 0,
         tilt: 0,
+        squash: false,
         faded: false,
         blush: true,
         props: &[],
@@ -375,6 +392,9 @@ impl Frame {
     }
     const fn tilt(self, tilt: i16) -> Self {
         Frame { tilt, ..self }
+    }
+    const fn squash(self) -> Self {
+        Frame { squash: true, ..self }
     }
     const fn props(self, props: &'static [Prop]) -> Self {
         Frame { props, ..self }
@@ -571,6 +591,185 @@ const UNKNOWN: &[Frame] = &[
     plain(400),
     plain(900).tilt(-1).look(-1, 0).props(ASK),
     plain(500),
+];
+
+// -- T-1467: what else the shin can tell apart --------------------------------------
+
+/// A pile of `sheets` loose pages, or pressed to `pressed`, the hand on it
+/// at `palm`; eyes on the pile.
+const fn piled(ms: u32, sheets: u8, pressed: u8, palm: u8) -> Frame {
+    f(ms).look(1, 0).scene(Scene::Pile(Pile { sheets, pressed, palm }))
+}
+/// A press: eyes squeezed shut, the arms sunk a pixel, the hand on the
+/// pile pressed down to `top`.
+const fn pressing(ms: u32, top: u8) -> Frame {
+    f(ms).eyes(Eyes::Closed).mouth(Mouth::Flat).squash().scene(Scene::Pile(Pile {
+        sheets: 0,
+        pressed: top,
+        palm: top,
+    }))
+}
+/// A compaction: loose pages land beside it one by one; it lays its hand on
+/// the pile and presses twice, eyes squeezed shut, until the pages are one
+/// neat block; a sparkle over it and a quiet smile.
+const COMPACTING: &[Frame] = &[
+    piled(500, 1, 0, 0),
+    piled(500, 2, 0, 0),
+    piled(700, 3, 0, 0),
+    piled(100, 3, 0, 0).eyes(Eyes::Blink),
+    piled(500, 3, 0, 5).mouth(Mouth::Flat),
+    pressing(600, 6),
+    piled(300, 0, 6, 6).mouth(Mouth::Flat),
+    pressing(700, 8),
+    piled(400, 0, 8, 8).mouth(Mouth::Flat),
+    piled(500, 0, 8, 0).look(0, 0).eyes(Eyes::Happy).props(&[Prop::Tidy]),
+    piled(1500, 0, 8, 0).look(0, 0).eyes(Eyes::Happy),
+    piled(400, 0, 8, 0),
+];
+
+const BANG_ASK: &[Prop] = &[Prop::Bang, Prop::Ask];
+/// Waiting on the person, calmly: eyes on them and a smile, the "!"
+/// pulsing, `item` held out; a glance at it and a blink.
+const fn gentle(item: Item) -> [Frame; 7] {
+    let held = Some(Scene::Held(item));
+    [
+        Frame { scene: held, ..f(900).props(BANG) },
+        Frame { scene: held, ..f(400) },
+        Frame { scene: held, ..f(700).look(1, 0).props(BANG) },
+        Frame { scene: held, ..BLINK.look(1, 0).props(BANG) },
+        Frame { scene: held, ..f(500).look(1, 0) },
+        Frame { scene: held, ..f(900).props(BANG) },
+        Frame { scene: held, ..f(400) },
+    ]
+}
+/// A question for the person: the head tilted away from the "!" (which
+/// the right arm would cover), a "?" over it.
+const ASKING: &[Frame] = &[
+    f(900).tilt(-1).props(BANG_ASK),
+    f(400).tilt(-1).props(ASK),
+    BLINK.tilt(-1).props(BANG_ASK),
+    f(800).tilt(-1).props(BANG_ASK),
+    f(900).props(BANG_ASK),
+    f(400).props(ASK),
+];
+/// A plan waiting for approval: the page held out.
+const PLAN: &[Frame] = &gentle(Item::Page(0));
+/// A sign-in or a secret: the key held out.
+const SIGN_IN: &[Frame] = &gentle(Item::Key);
+/// Words that never reached the agent: the envelope held out.
+const UNSENT: &[Frame] = &gentle(Item::Envelope);
+
+const fn helping(ms: u32, t: u8) -> Frame {
+    f(ms).look(1, 0).scene(Scene::Helper { t, typing: true, note: None })
+}
+/// Helpers at work: a small shin types at its own laptop; the shin sits
+/// back and watches it.
+const HELPERS: &[Frame] = &[
+    helping(300, 0),
+    helping(300, 1),
+    helping(300, 2),
+    helping(300, 3),
+    helping(300, 4),
+    helping(300, 5),
+    helping(100, 6).eyes(Eyes::Blink),
+    helping(300, 7),
+    helping(300, 8),
+    helping(300, 9),
+];
+
+const fn timing(ms: u32, n: u8, falling: bool, tap: bool) -> Frame {
+    f(ms).look(1, 0).mouth(Mouth::Flat).scene(Scene::Hourglass { n, falling, tap })
+}
+/// Waiting on the checks that run at a turn's end: sand runs through an
+/// hourglass grain by grain while the hand taps the floor beside it.
+const CHECKS: &[Frame] = &[
+    timing(500, 0, true, false),
+    timing(300, 0, true, true),
+    timing(400, 1, true, false),
+    timing(500, 1, true, false),
+    timing(300, 1, true, false),
+    timing(400, 2, true, false),
+    timing(500, 2, true, false),
+    timing(300, 2, true, true),
+    timing(400, 3, true, false).eyes(Eyes::Blink),
+    timing(500, 3, true, false),
+    timing(300, 3, true, false),
+    timing(400, 4, false, false),
+    timing(800, 4, false, false),
+    timing(100, 4, false, false).eyes(Eyes::Blink),
+];
+
+const fn watching(ms: u32, step: u8) -> Frame {
+    f(ms)
+        .look(1, 0)
+        .mouth(Mouth::Flat)
+        .scene(Scene::Screen(Screen::Output { step, cursor: step % 2 == 0 }))
+}
+/// A command running: hands off the keys, it watches the output scroll.
+const COMMAND: &[Frame] = &[
+    watching(400, 0),
+    watching(400, 1),
+    watching(400, 2),
+    watching(400, 3),
+    watching(400, 4),
+    watching(100, 5).eyes(Eyes::Blink),
+    watching(400, 6),
+    watching(400, 7),
+];
+
+const fn reading(ms: u32, line: u8) -> Frame {
+    f(ms).look(1, 0).mouth(Mouth::Flat).scene(Scene::Held(Item::Page(line)))
+}
+/// Reading: a page held up, a line lit at a time as it reads down it.
+const READING: &[Frame] =
+    &[reading(800, 1), reading(800, 2), reading(800, 3), reading(100, 3).eyes(Eyes::Blink)];
+
+const fn bar(ms: u32, filled: u8, passed: bool) -> Frame {
+    f(ms).look(1, 0).mouth(Mouth::Flat).scene(Scene::Screen(Screen::Bar { filled, passed }))
+}
+/// Tests running: the bar fills, then turns green and the shin smiles.
+const TESTING: &[Frame] = &[
+    bar(500, 0, false),
+    bar(500, 1, false),
+    bar(500, 2, false),
+    bar(500, 3, false),
+    bar(500, 4, false),
+    bar(400, 4, true).look(0, 0).eyes(Eyes::Happy).mouth(Mouth::Smile),
+    bar(1200, 4, true).look(0, 0).eyes(Eyes::Happy).mouth(Mouth::Smile),
+    bar(300, 0, false),
+];
+
+const fn sweep(ms: u32, dx: i16) -> Frame {
+    f(ms).look(1, 0).mouth(Mouth::Hmm).scene(Scene::Held(Item::Lens(dx)))
+}
+/// Searching: a magnifier held out, swept a pixel to and fro.
+const SEARCHING: &[Frame] =
+    &[sweep(600, 0), sweep(600, 1), sweep(100, 1).eyes(Eyes::Blink), sweep(600, 0), sweep(600, 0)];
+
+/// Handing work to a helper: a note held out over its head, let go, and
+/// the helper starts typing.
+const DELEGATING: &[Frame] = &[
+    f(700).look(1, 0).mouth(Mouth::Flat).scene(Scene::Helper {
+        t: 0,
+        typing: false,
+        note: Some(1),
+    }),
+    f(400).look(1, 0).scene(Scene::Helper { t: 0, typing: false, note: Some(0) }),
+    f(300).eyes(Eyes::Happy).scene(Scene::Helper { t: 1, typing: true, note: None }),
+    f(300).eyes(Eyes::Happy).scene(Scene::Helper { t: 2, typing: true, note: None }),
+    helping(300, 3),
+    helping(400, 4),
+];
+
+/// Done a long while: heavy eyes close, the head nods, the eyes come half
+/// open, and it nods off again. No z: a z is a parked seat's.
+const DOZING: &[Frame] = &[
+    f(2200).eyes(Eyes::Lid).mouth(Mouth::Flat),
+    f(1600).eyes(Eyes::Closed).mouth(Mouth::Flat),
+    f(1800).eyes(Eyes::Closed).mouth(Mouth::Flat).tilt(1),
+    f(1400).eyes(Eyes::Lid).mouth(Mouth::Flat),
+    f(2400).eyes(Eyes::Closed).mouth(Mouth::Flat).tilt(1),
+    f(900).eyes(Eyes::Lid).mouth(Mouth::Flat),
 ];
 
 /// Half asleep, the cheeks not yet showing: the waking shin's first poses.
@@ -852,11 +1051,32 @@ pub(crate) enum Anim {
     /// The agent ready, the launch over: a smile, a wave, the happy hop;
     /// then `IDLE`.
     Ready,
+    /// T-1467: a compaction in flight.
+    Compacting,
+    /// Needs-you, by what it needs: a question or a form, a plan to
+    /// approve, a sign-in or a secret, words that never reached the agent.
+    Asking,
+    Plan,
+    SignIn,
+    Unsent,
+    /// The lead parked while its helpers work.
+    Helpers,
+    /// A turn over, its end-of-turn checks still running.
+    Checks,
+    /// A command running: the person's own `!`, or the agent's step.
+    Command,
+    /// Working, by the kind of step (`StepKind`).
+    Reading,
+    Searching,
+    Testing,
+    Delegating,
+    /// Done a long while (`DOZE_AFTER_MS`).
+    Dozing,
 }
 
 impl Anim {
     #[cfg(test)]
-    pub(crate) const ALL: [Anim; 18] = [
+    pub(crate) const ALL: [Anim; 31] = [
         Anim::Seat,
         Anim::Spawning,
         Anim::Idle,
@@ -875,6 +1095,19 @@ impl Anim {
         Anim::Rocking,
         Anim::Waking,
         Anim::Ready,
+        Anim::Compacting,
+        Anim::Asking,
+        Anim::Plan,
+        Anim::SignIn,
+        Anim::Unsent,
+        Anim::Helpers,
+        Anim::Checks,
+        Anim::Command,
+        Anim::Reading,
+        Anim::Searching,
+        Anim::Testing,
+        Anim::Delegating,
+        Anim::Dozing,
     ];
 
     /// A session's animation. Exhaustive: a new state does not compile until
@@ -885,11 +1118,19 @@ impl Anim {
             SessionState::Spawning => Anim::Spawning,
             SessionState::Running if thinking => Anim::Thinking,
             SessionState::Running => Anim::Working,
-            SessionState::RequiresAction { .. } => Anim::NeedsYou,
+            SessionState::RequiresAction { reason } => match reason {
+                Reason::Question | Reason::Elicitation => Anim::Asking,
+                Reason::Plan => Anim::Plan,
+                Reason::Auth | Reason::Secret => Anim::SignIn,
+                Reason::Permission
+                | Reason::QuotaResume
+                | Reason::Trust
+                | Reason::StartupModal
+                | Reason::ResumeDialog => Anim::NeedsYou,
+            },
             SessionState::Idle { stop_reason: StopReason::EndTurn } => Anim::Done,
-            SessionState::Idle { stop_reason: StopReason::Background | StopReason::Monitoring } => {
-                Anim::Monitoring
-            }
+            SessionState::Idle { stop_reason: StopReason::Background } => Anim::Helpers,
+            SessionState::Idle { stop_reason: StopReason::Monitoring } => Anim::Monitoring,
             SessionState::Idle { stop_reason: StopReason::Interrupted } => Anim::Interrupted,
             SessionState::Idle { stop_reason: StopReason::Unknown } => Anim::Idle,
             SessionState::Sleeping => Anim::Sleeping,
@@ -899,6 +1140,26 @@ impl Anim {
             }
             SessionState::Exited { .. } => Anim::Exited,
             SessionState::Unknown { .. } => Anim::Unknown,
+        }
+    }
+
+    /// The poses that wait on the person, and the only ones that wear
+    /// `attn`.
+    #[cfg(test)]
+    pub(crate) fn needs_you(self) -> bool {
+        matches!(self, Anim::NeedsYou | Anim::Asking | Anim::Plan | Anim::SignIn | Anim::Unsent)
+    }
+
+    /// A working agent's animation by its step's kind: typing at the
+    /// laptop where the kind is unknown or an edit.
+    pub(crate) fn of_step(step: Option<StepKind>) -> Anim {
+        match step {
+            Some(StepKind::Read) => Anim::Reading,
+            Some(StepKind::Search) => Anim::Searching,
+            Some(StepKind::Run) => Anim::Command,
+            Some(StepKind::Test) => Anim::Testing,
+            Some(StepKind::Delegate) => Anim::Delegating,
+            None => Anim::Working,
         }
     }
 
@@ -931,6 +1192,19 @@ impl Anim {
             Anim::Egg | Anim::Rocking => (&[], IDLE),
             Anim::Waking => (WAKING, IDLE),
             Anim::Ready => (READY, IDLE),
+            Anim::Compacting => (&[], COMPACTING),
+            Anim::Asking => (&[], ASKING),
+            Anim::Plan => (&[], PLAN),
+            Anim::SignIn => (&[], SIGN_IN),
+            Anim::Unsent => (&[], UNSENT),
+            Anim::Helpers => (&[], HELPERS),
+            Anim::Checks => (&[], CHECKS),
+            Anim::Command => (&[], COMMAND),
+            Anim::Reading => (&[], READING),
+            Anim::Searching => (&[], SEARCHING),
+            Anim::Testing => (&[], TESTING),
+            Anim::Delegating => (&[], DELEGATING),
+            Anim::Dozing => (&[], DOZING),
         }
     }
 }
@@ -1059,8 +1333,37 @@ impl Picture {
 /// fits this size.
 fn scene_pad(size: Size, fr: &Frame) -> Option<i16> {
     match fr.scene? {
-        Scene::Laptop { .. } => laptop(size).map(|l| l.pad),
+        Scene::Laptop { .. } | Scene::Screen(_) => laptop(size).map(|l| l.pad),
         Scene::Cloud(_) => cloud(size).map(|c| c.pad),
+        scene => {
+            // As wide as its rightmost pixel, against this size's side.
+            let mut right = 0;
+            draw_prop(scene, &mut |x, _, _| right = right.max(x + 1));
+            Some(right - Body::get(Size::Small).w)
+        }
+    }
+}
+
+/// A T-1467 prop in the small shin's pixels.
+fn draw_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
+    match scene {
+        Scene::Pile(pile) => pile.draw(put),
+        Scene::Held(item) => item.draw(put),
+        Scene::Helper { t, typing, note } => {
+            helper(put, t, typing);
+            if let Some(held) = note {
+                // A note three pixels square over the helper's head: held
+                // out in the hand, then let go a pixel on, to the helper.
+                let x = if held > 0 { 14 } else { 15 };
+                fill(put, x..=x + 2, 2..=4, Role::Shell);
+                put(x + 1, 3, Role::Dim);
+                if held > 0 {
+                    hand(put, 12, 3);
+                }
+            }
+        }
+        Scene::Hourglass { n, falling, tap } => hourglass(put, n, falling, tap),
+        Scene::Laptop { .. } | Scene::Cloud(_) | Scene::Screen(_) => {}
     }
 }
 
@@ -1150,6 +1453,14 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
     if fr.tilt != 0 {
         shift(&mut grid, w, 0..=b.top / 2, |_| true, fr.tilt);
     }
+    if fr.squash {
+        // Each arm row down one, over the body's first row.
+        for y in (1..=b.top).rev() {
+            let from = ((y - 1) * w) as usize;
+            grid.copy_within(from..from + w as usize, (y * w) as usize);
+        }
+        grid[..w as usize].fill(None);
+    }
 
     let stamp = |grid: &mut Vec<Option<Role>>, pat: &[&str], ax: i16, ay: i16| {
         for (dy, line) in pat.iter().enumerate() {
@@ -1215,6 +1526,7 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
                     px[i] = Some(Role::Calm);
                 }
             }
+            Prop::Tidy => mark((bw + 2, b.h / 2 - 2), '✦', Role::Calm),
             Prop::Drop(i) => {
                 let at = b.drops.get(i).or(b.drops.last()).and_then(|&(x, y)| idx(x, y));
                 if let Some(i) = at.filter(|&i| px[i].is_none()) {
@@ -1244,6 +1556,12 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
             if let Some(c) = cloud(size) {
                 c.draw(dots as usize, &mut put);
             }
+        }
+        Some(Scene::Screen(screen)) => screen.draw(size, &mut put),
+        Some(scene) => {
+            let (dx, dy) = prop_at(size);
+            let mut put = |x: i16, y: i16, role: Role| put(x + dx, y + dy, role);
+            draw_prop(scene, &mut put);
         }
         None => {}
     }
@@ -1418,6 +1736,283 @@ impl Cloud {
             for dy in 0..self.dot {
                 for dx in 0..self.dot {
                     put(ax + x + dx, ay + y + dy, Role::Eye);
+                }
+            }
+        }
+    }
+}
+
+// -- the props (T-1467) -----------------------------------------------------------
+
+/// A pile of pages being compacted: `sheets` loose ones landed (of three,
+/// a little askew), or, once `pressed` (the top row, 6 or 8), squeezed into
+/// a block that tall; `palm`, the top row the hand lies flat on, or 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pile {
+    sheets: u8,
+    pressed: u8,
+    palm: u8,
+}
+
+/// Something held out in the hand toward the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Item {
+    /// A page of three lines, line `lit` (1 to 3) lit as it is read, or 0.
+    Page(u8),
+    Key,
+    Envelope,
+    /// A magnifier, swept `dx` pixels out.
+    Lens(i16),
+}
+
+/// What the laptop's screen shows while nobody types at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// Output scrolling, `step` lines along, the cursor lit or not.
+    Output { step: u8, cursor: bool },
+    /// A test run's bar, `filled` of four, green once `passed`.
+    Bar { filled: u8, passed: bool },
+}
+
+/// The props in the small shin's own pixels, its floor on row 9 and its
+/// right side at column 11. A bigger shin draws them the same size against
+/// its own side and floor (`prop_at`).
+fn prop_at(size: Size) -> (i16, i16) {
+    let b = Body::get(size);
+    let small = Body::get(Size::Small);
+    (b.w - small.w, b.h - small.h)
+}
+
+fn fill(
+    put: &mut impl FnMut(i16, i16, Role),
+    xs: RangeInclusive<i16>,
+    ys: RangeInclusive<i16>,
+    role: Role,
+) {
+    for y in ys {
+        for x in xs.clone() {
+            put(x, y, role);
+        }
+    }
+}
+
+/// The hand: two pixels square out of the body's right side, as the
+/// laptop's is, lit on top.
+fn hand(put: &mut impl FnMut(i16, i16, Role), x: i16, y: i16) {
+    fill(put, x..=x + 1, y..=y, Role::Hi);
+    put(x, y + 1, Role::Body);
+    put(x + 1, y + 1, Role::Shade);
+}
+
+/// The loose sheets as (row, first column, last column): askew, each with a
+/// shaded right end.
+const SHEETS: [(i16, i16, i16); 3] = [(9, 13, 17), (7, 14, 18), (5, 13, 17)];
+
+impl Pile {
+    fn draw(&self, put: &mut impl FnMut(i16, i16, Role)) {
+        if self.pressed == 0 {
+            for &(y, from, to) in SHEETS.iter().take(usize::from(self.sheets)) {
+                fill(put, from..=to - 1, y..=y, Role::ShellHi);
+                put(to, y, Role::ShellShade);
+            }
+        } else {
+            // Pages pressed together, face and edge in turn down to the floor.
+            for y in i16::from(self.pressed)..=9 {
+                let face = (9 - y) % 2 == 1;
+                fill(put, 13..=17, y..=y, if face { Role::ShellHi } else { Role::ShellShade });
+            }
+        }
+        if self.palm > 0 {
+            // The arm out of the body's side to a palm three wide on the pile.
+            let top = i16::from(self.palm);
+            fill(put, 12..=14, top - 1..=top - 1, Role::Hi);
+            fill(put, 15..=17, top - 2..=top - 2, Role::Hi);
+            fill(put, 15..=16, top - 1..=top - 1, Role::Body);
+            put(17, top - 1, Role::Shade);
+        }
+    }
+}
+
+impl Item {
+    fn draw(&self, put: &mut impl FnMut(i16, i16, Role)) {
+        match *self {
+            Item::Page(lit) => {
+                fill(put, 14..=17, 1..=7, Role::Shell);
+                fill(put, 18..=18, 2..=8, Role::ShellShade);
+                fill(put, 14..=18, 8..=8, Role::ShellShade);
+                for (i, (y, len)) in [(2, 3), (4, 2), (6, 3)].into_iter().enumerate() {
+                    let role = if usize::from(lit) == i + 1 { Role::Calm } else { Role::Dim };
+                    fill(put, 15..=14 + len, y..=y, role);
+                }
+                hand(put, 12, 5);
+            }
+            Item::Key => {
+                // A ring with a hole, a shaft, two teeth.
+                for (x, y) in
+                    [(14, 4), (15, 4), (16, 4), (14, 5), (16, 5), (14, 6), (15, 6), (16, 6)]
+                {
+                    put(x, y, Role::ShellHi);
+                }
+                fill(put, 17..=20, 5..=5, Role::ShellHi);
+                fill(put, 19..=20, 6..=6, Role::ShellShade);
+                hand(put, 12, 5);
+            }
+            Item::Envelope => {
+                fill(put, 14..=19, 4..=6, Role::Shell);
+                fill(put, 14..=19, 7..=7, Role::ShellShade);
+                for (x, y) in [(15, 4), (16, 5), (17, 5), (18, 4)] {
+                    put(x, y, Role::Dim);
+                }
+                hand(put, 12, 5);
+            }
+            Item::Lens(dx) => {
+                for y in 0..=3 {
+                    for x in 16..=19 {
+                        let edge = y == 0 || y == 3 || x == 16 || x == 19;
+                        let role = match (edge, x, y) {
+                            (true, _, 0) | (true, 16, _) => Role::Hi,
+                            (true, ..) => Role::Shade,
+                            (false, 17, 1) => Role::Glint,
+                            _ => Role::Drop,
+                        };
+                        put(x + dx, y, role);
+                    }
+                }
+                put(15 + dx, 4, Role::Bezel);
+                put(14 + dx, 5, Role::Bezel);
+                if dx > 0 {
+                    // The arm reaching out after it.
+                    put(12, 5, Role::Hi);
+                    put(12, 6, Role::Shade);
+                }
+                hand(put, 12 + dx, 5);
+            }
+        }
+    }
+}
+
+/// A small shin, the letter's three stems over a face with two eyes, lit as
+/// the body is.
+const HELPER: [&str; 5] = ["#.#.#", "#####", "#o#o#", "#####", ".###."];
+
+/// The helper at column 14 on the floor, its own small laptop at its right:
+/// `t` keys typed (the screen fills four cells and clears) with its hand on
+/// the keys, or waiting with its hands off when not `typing`.
+fn helper(put: &mut impl FnMut(i16, i16, Role), t: u8, typing: bool) {
+    let (x0, y0) = (14, 5);
+    let solid = |x: i16, y: i16| {
+        HELPER
+            .get(y as usize)
+            .and_then(|r| r.as_bytes().get(x as usize))
+            .is_some_and(|c| *c != b'.')
+            && x >= 0
+            && y >= 0
+    };
+    for (y, row) in HELPER.iter().enumerate() {
+        for (x, c) in row.bytes().enumerate() {
+            let (x, y) = (x as i16, y as i16);
+            let role = match c {
+                b'.' => continue,
+                b'o' => Role::Eye,
+                _ if !solid(x, y + 1) => Role::Deep,
+                _ if !solid(x, y - 1) || !solid(x - 1, y) => Role::Hi,
+                _ if !solid(x + 1, y) => Role::Shade,
+                _ => Role::Body,
+            };
+            put(x0 + x, y0 + y, role);
+        }
+    }
+    for y in 4..=7 {
+        for x in 20..=23 {
+            let edge = y == 4 || y == 7 || x == 20 || x == 23;
+            put(x, y, if edge { Role::Bezel } else { Role::Screen });
+        }
+    }
+    fill(put, 19..=23, 8..=8, Role::Bezel);
+    fill(put, 19..=23, 9..=9, Role::Deep);
+    if typing {
+        for &(x, y) in [(21, 5), (22, 5), (21, 6), (22, 6)].iter().take(usize::from(t % 5)) {
+            put(x, y, Role::Add);
+        }
+        put(19, if t % 2 == 1 { 7 } else { 6 }, Role::Hi);
+    }
+}
+
+/// The hourglass: a frame top and bottom, the glass between, sand in the
+/// bulbs. `n` of its four grains have run through, one falling in the neck
+/// or not; the hand on the floor beside it tapping or still.
+fn hourglass(put: &mut impl FnMut(i16, i16, Role), n: u8, falling: bool, tap: bool) {
+    const GLASS: [&str; 7] = ["FFFFF", "gTTTg", ".gTg.", "..N..", ".gBg.", "gBBBg", "FFFFF"];
+    // The top drains from its surface; the bottom fills from the floor up.
+    const TOPS: [(i16, i16); 4] = [(1, 1), (3, 1), (2, 1), (2, 2)];
+    const BOTS: [(i16, i16); 4] = [(2, 5), (1, 5), (3, 5), (2, 4)];
+    let n = usize::from(n.min(4));
+    for (y, row) in GLASS.iter().enumerate() {
+        for (x, c) in row.bytes().enumerate() {
+            let at = (x as i16, y as i16);
+            let role = match c {
+                b'F' => Some(Role::Bezel),
+                b'g' => Some(Role::Dim),
+                b'N' => Some(if falling { Role::ShellHi } else { Role::Dim }),
+                b'T' => TOPS[n..].contains(&at).then_some(Role::ShellHi),
+                b'B' => BOTS[..n].contains(&at).then_some(Role::ShellHi),
+                _ => None,
+            };
+            if let Some(role) = role {
+                put(14 + at.0, 3 + at.1, role);
+            }
+        }
+    }
+    hand(put, 12, if tap { 8 } else { 7 });
+}
+
+impl Screen {
+    fn draw(&self, size: Size, put: &mut impl FnMut(i16, i16, Role)) {
+        let Some(l) = laptop(size) else { return };
+        let (x0, y0, x1, y1) = l.screen;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let edge = y == y0 || y == y1 || x == x0 || x == x1;
+                put(x, y, if edge { Role::Bezel } else { Role::Screen });
+            }
+        }
+        for &(from, to, y, role) in l.deck {
+            fill(put, from..=to, y..=y, role);
+        }
+        let inner = x1 - x0 - 1;
+        match *self {
+            Screen::Output { step, cursor } => {
+                // A line on every other row, as the typed code is, each
+                // step scrolling them up one; the newest in `add`.
+                const OUT: [i16; 8] = [3, 1, 2, 3, 1, 3, 2, 1];
+                let lines = (y1 - y0) / 2;
+                for k in 0..lines {
+                    let len = OUT[(usize::from(step) + k as usize) % OUT.len()].min(inner - 1);
+                    let newest = k == lines - 1;
+                    let y = y0 + 1 + 2 * k;
+                    fill(
+                        put,
+                        x0 + 1..=x0 + len,
+                        y..=y,
+                        if newest { Role::Add } else { Role::Code },
+                    );
+                    if cursor && newest {
+                        put(x0 + 1 + len, y, Role::Glint);
+                    }
+                }
+            }
+            Screen::Bar { filled, passed } => {
+                let label = (inner - 1).min(3);
+                fill(put, x0 + 1..=x0 + label, y0 + 1..=y0 + 1, Role::Code);
+                let bar = (y0 + y1) / 2 + 1;
+                for i in 0..inner {
+                    let lit = i * 4 < i16::from(filled) * inner;
+                    let role = match (lit, passed) {
+                        (true, true) => Role::Calm,
+                        (true, false) => Role::Add,
+                        _ => Role::Bezel,
+                    };
+                    put(x0 + 1 + i, bar, role);
                 }
             }
         }
@@ -1964,7 +2559,7 @@ mod tests {
                     pic.marks.iter().any(|m| m.role == Role::Attn)
                         || pic.px.contains(&Some(Role::Attn))
                 });
-                assert_eq!(lit, anim == Anim::NeedsYou, "{size:?} {anim:?}");
+                assert_eq!(lit, anim.needs_you(), "{size:?} {anim:?}");
             }
         }
     }
@@ -1978,8 +2573,14 @@ mod tests {
             (S::Running, false, Anim::Working),
             (S::Running, true, Anim::Thinking),
             (S::RequiresAction { reason: Reason::Permission }, false, Anim::NeedsYou),
+            (S::RequiresAction { reason: Reason::QuotaResume }, false, Anim::NeedsYou),
+            (S::RequiresAction { reason: Reason::Question }, false, Anim::Asking),
+            (S::RequiresAction { reason: Reason::Elicitation }, false, Anim::Asking),
+            (S::RequiresAction { reason: Reason::Plan }, false, Anim::Plan),
+            (S::RequiresAction { reason: Reason::Auth }, false, Anim::SignIn),
+            (S::RequiresAction { reason: Reason::Secret }, false, Anim::SignIn),
             (idle(StopReason::EndTurn), false, Anim::Done),
-            (idle(StopReason::Background), false, Anim::Monitoring),
+            (idle(StopReason::Background), false, Anim::Helpers),
             (idle(StopReason::Monitoring), false, Anim::Monitoring),
             (idle(StopReason::Interrupted), false, Anim::Interrupted),
             (idle(StopReason::Unknown), false, Anim::Idle),
@@ -2002,9 +2603,12 @@ mod tests {
     #[test]
     fn the_states_are_told_apart() {
         let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        // Every stage as wide as the widest, so a prop beside the body
+        // tells two states apart as plainly as the face does (T-1467).
+        let pad = Anim::ALL.into_iter().map(|a| anim_pad(Size::Medium, a)).max().unwrap_or(0);
         let glyphs = |fr: &Frame| {
             let ink = theme.creature_ink(fr.faded).expect("ink");
-            stage(&compose(Size::Medium, fr, 0), &ink, false).cells
+            stage(&compose(Size::Medium, fr, pad), &ink, false).cells
         };
         // The egg's two (T-1252) are pixels, not poses: `egg_beat`.
         let posed: Vec<Anim> =

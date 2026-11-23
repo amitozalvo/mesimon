@@ -393,6 +393,14 @@ pub fn tool_activity(v: &Value) -> Option<String> {
     Some(tool_label(b))
 }
 
+/// The kind of the call `tool_activity` names (T-1467): the same first
+/// `tool_use` block, by its tool and, for `Bash`, its command.
+pub fn tool_step(v: &Value) -> Option<crate::step::StepKind> {
+    let blocks = v.get("message").and_then(|m| m.get("content")).and_then(Value::as_array)?;
+    let b = blocks.iter().find(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))?;
+    crate::step::of_claude_tool(b.get("name").and_then(Value::as_str)?, b.get("input"))
+}
+
 /// `tool_activity`'s label for one `tool_use` block (T-626: a transcript
 /// row per call).
 pub fn tool_label(b: &Value) -> String {

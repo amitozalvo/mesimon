@@ -45,6 +45,7 @@ pub mod road;
 pub mod search;
 pub mod shellenv;
 pub mod snooze;
+pub mod step;
 pub mod summary;
 pub mod team;
 pub mod text;

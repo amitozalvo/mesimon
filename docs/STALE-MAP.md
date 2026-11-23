@@ -50463,3 +50463,58 @@ Only a whole action is drawn. The count is the contact when no name letter fits.
 The proposed horizontal caption needed space outside the one-cell column. The person
 chose to keep the word with its column. Rendering uses the current frame's geometry for
 both pinned and width-folded columns, and the retained ticket for a fresh archive.
+
+## The shin tells thirteen more moments apart (T-1467, 2026-11-23, the author: "add mascot animation for different agent states in ticket page … for example, compact, but think about more"; on the proposal: "go for all … make sure you certain on them and that you support agy and codex as well")
+
+**Chosen.** A proposal page (artifact `FotoTYkL7js6v6qmKFYpoZ`) previewed seven groups beside
+what the shin did then. The author rejected round one as awkward: eyes stepping below their
+row, alarmed faces, an hourglass that did not read, helpers hopping in time with the shin.
+Round two was calm faces, props held in the shin's hand (the laptop's hand pose), a real
+squeeze and a real hourglass. The author said "go for all". `Anim` gains thirteen
+animations, and the ticket page's `agent_anim` picks them in this order:
+- a wait on the person, by `Reason`: Question and Elicitation ask (the "?" with the "!"),
+  Plan holds a page, Auth and Secret hold a key; Permission and the rest keep the old pose;
+- a compaction presses a pile of pages into a block (`Pile`, and `Frame::squash`, which
+  sinks the arms a pixel);
+- words that never went (`unsent_words`) hold an envelope with the "!";
+- checks held at a turn's end (`hook_wait`) watch an hourglass;
+- a person's `!` command (`foreground` while not Running) watches output scroll;
+- `Idle{Background}` watches a small helper shin type at its own laptop (it played
+  Monitoring's watch before);
+- a working agent acts out its step's kind: Reading, Searching, Command, Testing or
+  Delegating; an edit or an unknown kind keeps typing;
+- done for `DOZE_AFTER_MS` (20 min) dozes: lids, a nod, no z (z stays a parked seat's).
+
+Only the needs-you five wear `attn` (`Anim::needs_you`). Props are drawn in the small shin's
+pixels and placed against a bigger shin's side and floor (`prop_at`), so the medium shin
+draws them at the same size. The widest stage is 28 columns, which fits the 30-column rail.
+
+**The step's kind** is `mesimon_core::step::StepKind`, carried on
+`AgentPreview::step` (`serde(default)`, so the Codex preview artifact stays readable both
+ways). Each adapter maps its own names, from evidence:
+- Claude: `tool_use` names (`adopt::tool_step`). Bash, Read, Agent and WebSearch were
+  counted in local transcripts, and search mostly runs through Bash `rg`/`grep`.
+- Codex: thread items as Codex 0.169's generated app-server schema writes them:
+  `commandActions` (read, listFiles, search, unknown), `webSearch`, `imageView`,
+  `collabAgentToolCall` and `subAgentActivity`.
+- agy: tool names counted in 81 local transcripts: `read_file`, `run_command` with
+  `CommandLine`, `search_web`, `invoke_subagent` and `manage_subagents`.
+
+A command line's kind is `step::of_command`: tests where any command in it runs a test
+runner, else what its first real command does (search, read), else a run. A miss
+degrades to the command or typing pose, never to a wrong state.
+
+**Changed test.** `the_states_are_told_apart` compares first frames at the widest pad, not
+at pad 0. A prop now tells states apart as plainly as a face does (the person's approved
+design), and pad 0 cut every prop off.
+
+**Refuted.** A count mark ("×3") beside the helper: frames are static and carry no session
+data, and the rail row already counts tasks. Turning the hourglass on its side: it read as
+a broken shape.
+
+**Tests.** `step::tests` (commands, Claude, Codex and agy calls),
+`observation::an_items_step_kind_rides_with_its_activity`, the step asserts in Claude's and
+agy's history tests, `shin_tests::the_shin_tells_the_agents_moments_apart`, the creature
+tests over all 31 animations, and thirteen reminted ticket-page goldens. Every new
+animation's frames were rendered from the engine and checked by eye at the rail's size, and
+compaction, plan and helpers at the medium size.

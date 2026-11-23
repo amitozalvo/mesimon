@@ -6,9 +6,10 @@
 use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 use mesimon_core::adopt::{
     assistant_text, is_compact_summary, is_interrupt, narration, peer_said, record_ms,
-    tool_activity, tool_label, user_prompt, user_said, user_text, Said,
+    tool_activity, tool_label, tool_step, user_prompt, user_said, user_text, Said,
 };
 use mesimon_core::mesophon::{RowKind, TranscriptRow};
+use mesimon_core::step::StepKind;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -98,6 +99,7 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
                 tail.preview()
             } else {
                 AgentPreview {
+                    step: if tail.activity.is_some() { tail.step } else { prior.preview.step },
                     activity: tail.activity.or_else(|| prior.preview.activity.clone()),
                     ..prior.preview.clone()
                 }
@@ -183,6 +185,8 @@ struct Tail {
     /// The `last-prompt` latch — a turn stale, so only ever a last resort.
     latch_prompt: Option<String>,
     activity: Option<AgentActivity>,
+    /// The kind of `activity`'s call (T-1467).
+    step: Option<StepKind>,
 }
 
 impl Tail {
@@ -197,6 +201,7 @@ impl Tail {
             activity: self.activity,
             reply_key: self.assistant_key,
             said_ms: self.said_ms,
+            step: self.step,
         }
     }
 }
@@ -226,6 +231,7 @@ fn walk(text: &str) -> Tail {
         // call is the later of the two.
         if tail.activity.is_none() {
             tail.activity = tool_activity(&v).map(AgentActivity::Tool);
+            tail.step = tool_step(&v);
         }
         // A message from the user ends the walk. Whatever the agent said
         // below it answers an older question — showing that reply next to a
@@ -654,6 +660,7 @@ mod tests {
         let pk = latest_preview(&p).expect("peek");
         assert_eq!(pk.text.as_deref(), Some("> now do the other thing"));
         assert_eq!(pk.activity, Some(AgentActivity::Tool("Read card.rs".into())));
+        assert_eq!(pk.step, Some(StepKind::Read), "the call's kind rides with it (T-1467)");
 
         // And once it answers, the reply is current again.
         let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();

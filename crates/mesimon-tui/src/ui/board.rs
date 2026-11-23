@@ -90,7 +90,7 @@ pub(super) fn card_peek(
     Some(if s.state == SessionState::Running || pk.activity.is_none() {
         pk
     } else {
-        std::rc::Rc::new(crate::peek::Peek { activity: None, ..(*pk).clone() })
+        std::rc::Rc::new(crate::peek::Peek { activity: None, step: None, ..(*pk).clone() })
     })
 }
 

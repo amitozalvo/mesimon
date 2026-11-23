@@ -248,6 +248,7 @@ pub fn read_preview(path: &Path) -> Option<super::super::AgentPreview> {
         activity: None,
         reply_key: parsed.key,
         said_ms: None,
+        step: None,
     })
 }
 

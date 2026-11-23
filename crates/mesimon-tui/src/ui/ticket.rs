@@ -1034,7 +1034,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 _ if app.launch_ready_ms(ticket_id).is_some() => {
                     (Anim::Ready, crate::text::hash64(rec.id))
                 }
-                _ => (agent_anim(rec, shin_peek.as_deref()), crate::text::hash64(rec.id)),
+                _ => (agent_anim(rec, shin_peek.as_deref(), now), crate::text::hash64(rec.id)),
             }),
             None if launch.is_some() => Some((Anim::Rocking, crate::text::hash64(ticket_id))),
             // Only where a start is offered: an archived ticket has no seat.
@@ -1959,7 +1959,8 @@ fn quiet_session(
     // draws no second one.
     let mut lines = if rec.kind.is_agent() && !shin_on_rail {
         let crown = app.shin_crown(rec.ticket);
-        creature_rows(app, area, block_w, text.len(), agent_anim(rec, peek), rec.id, crown)
+        let anim = agent_anim(rec, peek, mesimon_core::clock::now_ms());
+        creature_rows(app, area, block_w, text.len(), anim, rec.id, crown)
     } else {
         vec![Line::default()]
     };
@@ -1967,17 +1968,49 @@ fn quiet_session(
     lines
 }
 
-/// What the shin acts out for an agent session: its state, with the peek's
-/// word for a turn thinking rather than calling a tool.
-fn agent_anim(rec: &mesimon_core::board::SessionRecord, peek: Option<&crate::peek::Peek>) -> Anim {
-    // A compaction (T-894) is the engine summarizing the conversation: the
-    // shin thinks, whatever the state under it says.
-    if glyphs::is_compacting(rec) {
-        return Anim::Thinking;
+/// How long a turn stays done before the shin dozes off over it (T-1467).
+pub(crate) const DOZE_AFTER_MS: u64 = 20 * 60 * 1000;
+
+/// What the shin acts out for an agent session: its state, told apart where
+/// the record or the peek says more (T-1467). A wait on the person comes
+/// first; then a compaction, words that never went, checks running at the
+/// turn's end, and a `!` command the person runs; a working agent by its
+/// step's kind (thinking where no tool is in flight); a long done dozes.
+fn agent_anim(
+    rec: &mesimon_core::board::SessionRecord,
+    peek: Option<&crate::peek::Peek>,
+    now: u64,
+) -> Anim {
+    let state = glyphs::display_state(rec);
+    if matches!(rec.state, SessionState::RequiresAction { .. }) {
+        return Anim::of(&rec.state, false);
     }
-    let thinking =
-        matches!(peek.and_then(|p| p.activity.as_ref()), Some(crate::peek::Doing::Thinking));
-    Anim::of(glyphs::display_state(rec), thinking)
+    // A compaction (T-894) is the engine summarizing the conversation,
+    // whatever the state under it says.
+    if glyphs::is_compacting(rec) {
+        return Anim::Compacting;
+    }
+    if rec.unsent_words().is_some() {
+        return Anim::Unsent;
+    }
+    if rec.hook_wait.is_some() && rec.state.has_pane() {
+        return Anim::Checks;
+    }
+    let paned = rec.state.has_pane();
+    if paned && rec.foreground.is_some() && rec.state != SessionState::Running {
+        return Anim::Command;
+    }
+    let activity = peek.and_then(|p| p.activity.as_ref());
+    let thinking = matches!(activity, Some(crate::peek::Doing::Thinking));
+    match Anim::of(state, thinking) {
+        Anim::Working => Anim::of_step(peek.and_then(|p| p.step)),
+        Anim::Done
+            if rec.state_changed_at.is_some_and(|at| now.saturating_sub(at) >= DOZE_AFTER_MS) =>
+        {
+            Anim::Dozing
+        }
+        anim => anim,
+    }
 }
 
 /// Why there is nothing to read, and what the session is doing instead. Pure
@@ -3538,5 +3571,89 @@ mod rail_tests {
         // A rail with one row: the cursor alone, no cue.
         assert_eq!(notes_window(0, Some(80), 1, total), 80);
         assert_eq!(notes_window(5, Some(80), 0, total), 0);
+    }
+}
+
+#[cfg(test)]
+mod shin_tests {
+    use super::{agent_anim, DOZE_AFTER_MS};
+    use crate::creature::Anim;
+    use crate::peek::{Doing, Peek};
+    use mesimon_core::board::{
+        HookWait, Reason, SessionKind, SessionRecord, SessionState, StopReason, Unsent,
+    };
+    use mesimon_core::step::StepKind;
+
+    const NOW: u64 = 10_000_000_000;
+
+    fn rec(state: SessionState) -> SessionRecord {
+        let mut r = SessionRecord::new(
+            uuid::Uuid::nil(),
+            SessionKind::Claude,
+            ulid::Ulid::nil(),
+            vec!["claude".into()],
+            "/repo".into(),
+            state,
+        );
+        r.state_changed_at = Some(NOW);
+        r
+    }
+
+    fn peek(activity: Doing, step: Option<StepKind>) -> Peek {
+        Peek { activity: Some(activity), step, ..Peek::default() }
+    }
+
+    /// T-1467: what the ticket page's shin acts out, from the record and
+    /// the peek. A wait on the person outranks everything; a working
+    /// agent is told apart by its step's kind; a long done dozes.
+    #[test]
+    fn the_shin_tells_the_agents_moments_apart() {
+        let running = rec(SessionState::Running);
+        let tool = |step| peek(Doing::Tool("x".into()), step);
+        for (step, want) in [
+            (Some(StepKind::Read), Anim::Reading),
+            (Some(StepKind::Search), Anim::Searching),
+            (Some(StepKind::Run), Anim::Command),
+            (Some(StepKind::Test), Anim::Testing),
+            (Some(StepKind::Delegate), Anim::Delegating),
+            (None, Anim::Working),
+        ] {
+            assert_eq!(agent_anim(&running, Some(&tool(step)), NOW), want, "{step:?}");
+        }
+        assert_eq!(agent_anim(&running, Some(&peek(Doing::Thinking, None)), NOW), Anim::Thinking);
+        assert_eq!(agent_anim(&running, None, NOW), Anim::Working);
+
+        let mut compacting = rec(SessionState::Running);
+        compacting.compacting = true;
+        assert_eq!(
+            agent_anim(&compacting, Some(&tool(Some(StepKind::Read))), NOW),
+            Anim::Compacting
+        );
+
+        let done = rec(SessionState::Idle { stop_reason: StopReason::EndTurn });
+        assert_eq!(agent_anim(&done, None, NOW + DOZE_AFTER_MS - 1), Anim::Done);
+        assert_eq!(agent_anim(&done, None, NOW + DOZE_AFTER_MS), Anim::Dozing);
+
+        let mut command = done.clone();
+        command.foreground = Some("cargo test".into());
+        assert_eq!(agent_anim(&command, None, NOW), Anim::Command, "the person's ! command");
+
+        let mut checks = rec(SessionState::Running);
+        checks.hook_wait = Some(HookWait { count: 1, since_ms: NOW });
+        assert_eq!(agent_anim(&checks, None, NOW), Anim::Checks);
+
+        let mut unsent = rec(SessionState::Idle { stop_reason: StopReason::Unknown });
+        unsent.unsent = Some(Unsent { text: String::new(), brief: true });
+        assert_eq!(agent_anim(&unsent, None, NOW), Anim::Unsent);
+
+        let helpers = rec(SessionState::Idle { stop_reason: StopReason::Background });
+        assert_eq!(agent_anim(&helpers, None, NOW), Anim::Helpers);
+
+        let mut asking = rec(SessionState::RequiresAction { reason: Reason::Question });
+        asking.compacting = true;
+        asking.unsent = Some(Unsent::default());
+        assert_eq!(agent_anim(&asking, None, NOW), Anim::Asking, "the wait on the person first");
+        let plan = rec(SessionState::RequiresAction { reason: Reason::Plan });
+        assert_eq!(agent_anim(&plan, None, NOW), Anim::Plan);
     }
 }

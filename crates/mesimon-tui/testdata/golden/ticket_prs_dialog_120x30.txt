@@ -20,11 +20,11 @@
   │                            titles                                                                                │
   ╰──────────────────────────────────────────────────────────────────── jk select ∙ enter open ∙ c copy ∙ esc close ─╯
 
-                                                                                            ▄▄  ▄▄   ▄▄
-                                                                                             █▄▀▀    ██
-                                                                                            ████▀▀▀▀▀██▀✦
-                                                                                            ██▀▀████▀▀██
-                                                                                           ✦▀▀███▀▀███▀▀
-                                                                                             ▀▀▀▀▀▀▀▀▀▀
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
  https://github.com/amitozalvo/mesimon/pull/43
  PULL REQUESTS  jk select ∙ enter open ∙ c copy ∙ esc close                                                      ? keys

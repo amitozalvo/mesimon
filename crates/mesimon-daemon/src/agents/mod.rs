@@ -21,6 +21,11 @@ pub struct AgentPreview {
     /// record without one, a latch, or a provider that keeps no dates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said_ms: Option<u64>,
+    /// What kind of step `activity`'s tool call is (T-1467), where its
+    /// adapter can tell: the ticket page's shin acts it out. `None` beside
+    /// `Thinking`, or a call no kind fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<mesimon_core::step::StepKind>,
 }
 
 /// A record dated this close before the live words is the block they were
@@ -461,6 +466,7 @@ mod tests {
             activity: Some(AgentActivity::Tool("Read x".into())),
             reply_key: Some(7),
             said_ms: ms,
+            step: None,
         };
         // Nothing said yet, or an older reply, or the turn's own prompt:
         // the live words, over the file's step and key.

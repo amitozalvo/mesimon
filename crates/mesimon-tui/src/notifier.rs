@@ -1260,6 +1260,7 @@ mod tests {
             activity: None,
             reply_key: Some(7),
             said_ms: None,
+            step: None,
         };
         std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
         let rig = rig(on());
