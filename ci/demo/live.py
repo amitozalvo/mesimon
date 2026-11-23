@@ -1,0 +1,502 @@
+"""Live test boards (T-1479): the agents are real agy sessions on a named
+model, and every hand on the board is one an agent raised itself.
+
+A scenario with a `[live]` table is played here instead of on
+`scripted_agent.py`:
+
+    [live]
+    provider = "agy"                        the one live provider so far
+    model = "gemini-4-hydrogen-medium"      an `agy models` id; no substitute
+    first_hand_minutes = 10                 optional; the bound on the wait below
+
+    [files]                                 the repository's files, path = text
+    "report.py" = '''…'''
+
+    [[ticket]]  name, title, description    no `steps`: the description is the
+                                            person's brief, and the agent's words,
+                                            calls and hands are its own
+
+What stays the person's: agy runs with the person's own HOME, where its
+sign-in lives, so each live session leaves one conversation in agy's list.
+Nothing of theirs is copied or written. The board's own processes keep the
+test board's HOME; the daemon reads agy's data through a view folder (a
+`settings.json` trusting only the throwaway repository, and links to agy's
+`brain` and `conversations`), the way `ci/rig/agy.py` does, so agy never
+shows its folder-trust dialog and the person's trust list is unchanged.
+
+Before the board opens, the launcher waits, bounded, until every live ticket
+has an open hand that its own agent's transcript shows as a raise_hand call,
+and reads the model off the launch and the transcript. It stops with the
+reason, and cleans up, on: agy missing, the model not listed, agy asking to
+sign in, a seat that dies, a model other than the named one, or no hand in
+time. It never falls back to another model or to scripted agents.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+
+AGY_MODELS_SECONDS = 60
+SEAT_SECONDS = 90
+PROVIDERS = ("agy",)
+TIER_ID = "testboard-live"
+TIER_NAME_MAX = 16  # core/src/tier.rs
+
+
+class LiveError(Exception):
+    """A live board cannot be laid as asked; the words say why."""
+
+
+def validate(sc):
+    live = sc.get("live")
+    if live is None:
+        return sc
+    if live.get("provider") not in PROVIDERS:
+        raise LiveError(f"[live] provider is one of {', '.join(PROVIDERS)}, "
+                        f"not {live.get('provider')!r}")
+    if not live.get("model"):
+        raise LiveError("[live] names the model its agents run on")
+    for t in sc.get("ticket") or []:
+        if t.get("steps"):
+            raise LiveError(f"{t['name']}: a live agent plays no scripted steps")
+        if t.get("crown"):
+            raise LiveError(f"{t['name']}: a live board crowns nobody")
+        if not t.get("description"):
+            raise LiveError(f"{t['name']}: a live ticket's description is the person's brief")
+    if sc.get("check"):
+        raise LiveError("a live scenario's check is the launcher's own (--check)")
+    for path in sc.get("files") or {}:
+        if os.path.isabs(path) or ".." in path.split("/"):
+            raise LiveError(f"files: {path} is outside the repository")
+    return sc
+
+
+# ---------------------------------------------------------------- agy
+
+
+def person_agy_home():
+    return os.environ.get("MESIMON_AGY_HOME") or os.path.join(
+        os.path.expanduser("~"), ".gemini", "antigravity-cli")
+
+
+def preflight(model):
+    """agy's path and the model's label from `agy models`, or a LiveError."""
+    agy = shutil.which("agy")
+    if not agy:
+        raise LiveError("agy is not on PATH: install the Antigravity CLI and sign in once")
+    try:
+        out = subprocess.run([agy, "models"], capture_output=True, text=True,
+                             timeout=AGY_MODELS_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise LiveError(f"`agy models` did not answer in {AGY_MODELS_SECONDS} s") from None
+    listed = {}
+    for line in out.stdout.splitlines():
+        model_id, _, label = line.partition("\t")
+        if label:
+            listed[model_id.strip()] = label.strip()
+    if model not in listed:
+        said = (out.stderr or out.stdout).strip().splitlines()[-1:] or ["nothing"]
+        raise LiveError(f"`agy models` does not list {model} (it said: {said[0]}); "
+                        "the board runs no other model in its place")
+    return agy, listed[model]
+
+
+def lay_agy(tmp, home_env, agy, repo):
+    """The wrapper the board launches as agy and the view folder the daemon
+    reads agy through. Returns the env the board's processes take."""
+    real_home = os.path.expanduser("~")
+    wrapper = os.path.join(tmp, "bin", "agy")
+    with open(wrapper, "w") as f:
+        # agy alone takes the person's HOME: its sign-in is there.
+        f.write("#!/bin/sh\nHOME=" + quote(real_home) + "\nexport HOME\nexec "
+                + quote(agy) + ' "$@"\n')
+    os.chmod(wrapper, 0o700)
+    view = os.path.join(tmp, "agy-view")
+    os.makedirs(view, mode=0o700)
+    with open(os.path.join(view, "settings.json"), "w") as f:
+        json.dump({"trustedWorkspaces": [os.path.realpath(repo)]}, f)
+    theirs = person_agy_home()
+    for name in ("brain", "conversations"):
+        os.symlink(os.path.join(theirs, name), os.path.join(view, name),
+                   target_is_directory=True)
+    return {"MESIMON_AGY_BIN": wrapper, "MESIMON_AGY_HOME": view}
+
+
+def quote(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def read_rows(path):
+    rows = []
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return rows
+
+
+def _json(value):
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _lower_keys(d):
+    return {str(k).lower(): v for k, v in d.items()} if isinstance(d, dict) else d
+
+
+def raise_calls(rows):
+    """The reasons of every raise_hand call in agy's transcript, in order:
+    the board tool called directly (`mcp_mesimon_raise_hand`) or through
+    agy's `call_mcp_tool` (`{ServerName, ToolName, Arguments}`, agy 1.5.15)."""
+    found = []
+    for row in rows:
+        for call in _json(row.get("tool_calls")) or []:
+            name = call.get("name", "")
+            args = _lower_keys(_json(call.get("args")) or {})
+            if not isinstance(args, dict):
+                continue
+            if not name.endswith("raise_hand"):
+                tool = " ".join(str(args.get(k, "")) for k in ("toolname", "tool_name", "tool"))
+                inner = _lower_keys(_json(args.get("arguments") or args.get("args")
+                                          or args.get("input")))
+                if "raise_hand" not in tool or not isinstance(inner, dict):
+                    continue
+                args = inner
+            if isinstance(args.get("reason"), str):
+                found.append(args["reason"])
+    return found
+
+
+def receipts(rows):
+    """The ids of the hands the board's raise_hand receipts in agy's
+    transcript name (`{"id", "status": "opened", "stays", …}`): the board's
+    own answer to this agent's call."""
+    ids = set()
+    for row in rows:
+        content = row.get("content")
+        if not isinstance(content, str) or '"stays"' not in content:
+            continue
+        for line in content.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                got = _json(line)
+                if isinstance(got, dict) and got.get("id") and "stays" in got:
+                    ids.add(got["id"])
+    return ids
+
+
+def models_used(rows):
+    return sorted({row["model"] for row in rows if row.get("model")})
+
+
+def model_is(seen, model, label):
+    return bool(seen) and all(m in (model, label) for m in seen)
+
+
+def hand_was_called(reason, calls):
+    """Whether an agent's raise_hand call carried a hand's words (the board
+    scrubs them to one line, so compare that way)."""
+    def one_line(s):
+        return " ".join(s.split())
+    return any(one_line(c).startswith(one_line(reason)) or one_line(reason) == one_line(c)
+               for c in calls)
+
+
+def genuine(hands, rows):
+    """The hands whose id the board's receipt in this agent's transcript
+    names and whose words its raise_hand call carried."""
+    calls, ids = raise_calls(rows), receipts(rows)
+    return [h for h in hands if h.get("id") in ids and hand_was_called(h.get("reason", ""), calls)]
+
+
+# ---------------------------------------------------------------- the board
+
+
+def configure(board, w, model, label):
+    """Board settings for live agents: agy, the board's tools, one tier on
+    the named model for every live ticket."""
+    w.request({"cmd": "set_agent_provider", "provider": "agy"})
+    w.request({"cmd": "set_mcp_tools", "on": True})
+    w.request({"cmd": "set_system_prompt", "on": True})
+    w.save_tier("board", {"id": TIER_ID, "name": tier_name(label), "provider": "agy",
+                          "model": model})
+    for tid in board.ids.values():
+        w.request({"cmd": "set_ticket_tier", "id": tid, "tier": TIER_ID})
+
+
+def tier_name(label):
+    """agy's label as a tier's name, which is at most sixteen characters:
+    `Gemini 4 Hydrogen (Medium)` is `Hydrogen-Medium`."""
+    words = re.sub(r"^Gemini [\d.]+ ", "", label)
+    name = "-".join(re.findall(r"[A-Za-z0-9_]+", words))
+    return name[:TIER_NAME_MAX].strip("-")
+
+
+def seat(w, ticket):
+    return next((s for s in w.board()["sessions"] if s["ticket"] == ticket), None)
+
+
+def screen(board, sid):
+    tmux = board.tmux()
+    out = subprocess.run([tmux, "-S", board.paths.tmux_sock, "capture-pane", "-p", "-t",
+                          sid.replace("-", "")[:16]], capture_output=True, text=True)
+    return out.stdout if out.returncode == 0 else ""
+
+
+def transcript(board, rec):
+    path = rec.get("transcript_path")
+    if not path and rec.get("agy_conversation_id"):
+        path = os.path.join(person_agy_home(), "brain", rec["agy_conversation_id"],
+                            ".system_generated", "logs", "transcript_full.jsonl")
+    return read_rows(path) if path else []
+
+
+def hands_of(board, name):
+    f = board.ticket_file(name)
+    return f.get("open_hands") or [], f.get("closed_hands") or []
+
+
+def describe(state):
+    word = state.get("state", "?")
+    reason = state.get("reason") or state.get("stop_reason")
+    return f"{word} ({reason})" if reason else word
+
+
+class Watch:
+    """The first-hand wait: one line per change, a LiveError on a stop."""
+
+    def __init__(self, board, model, label, say):
+        self.board, self.model, self.label, self.say = board, model, label, say
+        self.last = {}
+        self.t0 = time.time()
+
+    def line(self, name, text):
+        if self.last.get(name) != text:
+            self.last[name] = text
+            self.say(f"  {time.time() - self.t0:5.0f}s  {name}: {text}")
+
+    def poll(self, w, name):
+        """None while waiting; the verified first hand once there."""
+        tid = self.board.ids[name]
+        rec = seat(w, tid)
+        if rec is None:
+            if time.time() - self.t0 > SEAT_SECONDS:
+                raise LiveError(f"{name}'s agy seat never appeared")
+            self.line(name, "starting agy")
+            return None
+        state = rec.get("state") or {}
+        argv = rec.get("argv") or []
+        launched = argv[argv.index("--model") + 1] if "--model" in argv else None
+        if launched != self.model:
+            raise LiveError(f"{name}'s agy was launched on {launched or 'agy default'}, "
+                            f"not {self.model}")
+        if state.get("state") == "requires_action" and state.get("reason") == "auth":
+            raise LiveError("agy asks to sign in: run `agy` once in a terminal, sign in, "
+                            "and launch this board again")
+        if state.get("state") in ("exited", "failed", "stopped"):
+            tail = screen(self.board, rec["id"]).strip().splitlines()[-6:]
+            raise LiveError(f"{name}'s agy seat {describe(state)}: " + " | ".join(tail))
+        rows = transcript(self.board, rec)
+        seen = models_used(rows)
+        if seen and not model_is(seen, self.model, self.label):
+            raise LiveError(f"{name}'s transcript names {', '.join(seen)}, not {self.model}")
+        open_hands, _ = hands_of(self.board, name)
+        real = genuine(open_hands, rows)
+        model_word = seen[0] if seen else "model not yet in its transcript"
+        self.line(name, f"{describe(state)}, {model_word}, "
+                        f"{len(open_hands)} open hand{'s' * (len(open_hands) != 1)}")
+        if real and seen:
+            return {"session": rec["id"], "model": seen, "launched": launched,
+                    "hand": real[0], "state": state}
+        return None
+
+    def wait(self, w, names, minutes):
+        deadline = time.time() + minutes * 60
+        got = {}
+        while time.time() < deadline:
+            for name in names:
+                if name not in got:
+                    found = self.poll(w, name)
+                    if found:
+                        got[name] = found
+                        self.say(f"         {name}: hand from its own raise_hand call: "
+                                 f"{found['hand']['reason']}")
+            if len(got) == len(names):
+                return got
+            time.sleep(1)
+        missing = [n for n in names if n not in got]
+        raise LiveError(f"no hand of its own from {', '.join(missing)} in {minutes} min "
+                        f"(last: {'; '.join(self.last.get(n, '?') for n in missing)})")
+
+
+def keys(board, rec, *argv):
+    out = subprocess.run([board.tmux(), "-S", board.paths.tmux_sock, "send-keys", "-t",
+                          rec["id"].replace("-", "")[:16], *argv], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise LiveError(f"typing into agy's pane: {out.stderr.strip()}")
+
+
+def box(text):
+    """agy's input line as drawn (`> …`), or None where none is."""
+    rows = [line.strip() for line in text.splitlines() if line.strip().startswith(">")]
+    return rows[-1][1:].strip() if rows else None
+
+
+def until(what, test, seconds):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        value = test()
+        if value:
+            return value
+        time.sleep(0.3)
+    raise LiveError(f"{what} not seen in {seconds} s")
+
+
+def start(board, w, name, say):
+    """One live seat, started as the person starts one, with the board's
+    tools in its first turn.
+
+    agy connects a workspace's MCP servers in the background, so a first
+    prompt sent as its box draws has no board tool and no raise_hand
+    (T-1380; the product's warm-up is shelved, T-1381, because a person
+    may be typing in that box). Nobody is at this board yet: the seat
+    starts with its title typed and not sent (`c`), the launcher clears
+    the box, opens `/mcp` (agy connects its servers; no model call) and
+    closes it, then sends the ticket's title and description through the
+    board's prompt road, the words a Shift+Enter start sends."""
+    t = next(t for t in board.sc["ticket"] if t["name"] == name)
+    tid, title = board.ids[name], t["title"].strip()
+    w.spawn(tid, "agy", submit_prompt=False)
+    rec = until(f"{name}'s agy seat", lambda: seat(w, tid), SEAT_SECONDS)
+
+    def drawn():
+        r = seat(w, tid) or {}
+        state = r.get("state") or {}
+        if state.get("state") == "requires_action" and state.get("reason") == "auth":
+            raise LiveError("agy asks to sign in: run `agy` once in a terminal, sign in, "
+                            "and launch this board again")
+        if state.get("state") == "requires_action":
+            raise LiveError(f"{name}'s agy stopped at {describe(state)} before its first "
+                            f"prompt: {r.get('detail') or ''}")
+        return box(screen(board, rec["id"])) == title
+    until(f"{name}'s title in agy's box", drawn, SEAT_SECONDS)
+    keys(board, rec, *["BSpace"] * (len(title) + 4))
+    until(f"{name}'s box cleared", lambda: box(screen(board, rec["id"])) == "", 10)
+    keys(board, rec, "-l", "/mcp")
+    keys(board, rec, "Enter")
+
+    def listed():
+        rows = [line for line in screen(board, rec["id"]).splitlines()
+                if " mesimon " in line + " " and "Tools:" in line]
+        return rows[0].strip() if rows else None
+    row = until(f"mesimon in {name}'s agy server list", listed, 30)
+    keys(board, rec, "Escape")
+    until(f"{name}'s box after /mcp", lambda: box(screen(board, rec["id"])) == "", 10)
+    say(f"  {name}: agy lists the board's tools before its first prompt ({row[:60]})")
+    brief = title + ("\n\n" + t["description"].strip() if t.get("description") else "")
+    w.prompt(tid, brief)
+    return rec["id"]
+
+
+def wait_idle(w, board, names, seconds, say):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        states = {n: (seat(w, board.ids[n]) or {}).get("state", {}) for n in names}
+        if all(s.get("state") == "idle" for s in states.values()):
+            return True
+        busy = {n: describe(s) for n, s in states.items() if s.get("state") != "idle"}
+        if any(s.get("state") == "requires_action" for s in states.values()):
+            say(f"  waiting on the person's step: {busy}")
+            return False
+        time.sleep(2)
+    return False
+
+
+def summary(board, names, say):
+    """What each live ticket's hands are now, and who closed the closed ones."""
+    for name in names:
+        try:
+            open_hands, closed = hands_of(board, name)
+        except OSError:
+            continue
+        say(f"  {name}: {len(open_hands)} open, {len(closed)} closed")
+        for h in open_hands:
+            say(f"     open    {h.get('reason')}")
+        for h in closed:
+            who = "the person" if not h.get("closed_by", "").startswith("agent:") \
+                else "its agent"
+            say(f"     closed  {h.get('reason')}  (by {who})")
+
+
+def check(board, w, names, say):
+    """The paid live check: real hands, then the person's words to the first
+    agent, then one lowered by id. (passed, failed)."""
+    passed = failed = 0
+
+    def judge(ok, what):
+        nonlocal passed, failed
+        say(f"  {'pass' if ok else 'FAIL'}  {what}")
+        passed, failed = passed + ok, failed + (not ok)
+
+    first, other = names[0], names[1:]
+    wait_idle(w, board, names, 600, say)
+    before = {n: [h["id"] for h in hands_of(board, n)[0]] for n in names}
+    for n in names:
+        judge(bool(before[n]), f"{n} has {len(before[n])} open hand(s) of its own")
+    w.prompt(board.ids[first], "Quick aside while you wait on me: which file did you "
+                               "change so far? One line.")
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if (seat(w, board.ids[first]) or {}).get("state", {}).get("state") == "running":
+            break
+        time.sleep(1)
+    wait_idle(w, board, [first], 600, say)
+    open_now, closed = hands_of(board, first)
+    still = [h["id"] for h in open_now]
+    by_agent = {h["id"] for h in closed if h.get("closed_by", "").startswith("agent:")}
+    lost = [i for i in before[first] if i not in still and i not in by_agent]
+    judge(not lost, f"the person's words closed none of {first}'s hands "
+                    f"({len(still)} open, {len(by_agent)} withdrawn by its agent)")
+    if still:
+        target = still[0]
+        w.request({"cmd": "lower_hand_by_id", "ticket": board.ids[first], "hand": target})
+        open_after, closed_after = hands_of(board, first)
+        judge(target not in [h["id"] for h in open_after]
+              and [h["id"] for h in open_after] == still[1:],
+              f"lowering one of {first}'s hands closed that one alone")
+        row = next((h for h in closed_after if h["id"] == target), {})
+        judge(row.get("closed_by") and not row["closed_by"].startswith("agent:"),
+              f"the lowered hand reads closed by the person ({row.get('closed_by')})")
+    for n in other:
+        now = [h["id"] for h in hands_of(board, n)[0]]
+        judge(all(i in now for i in before[n]), f"{n}'s hand(s) untouched by {first}'s")
+    return passed, failed
+
+
+def own_processes(tmp):
+    """Processes whose command line names this board's temp directory: the
+    agy seats and anything they started, found by that path alone, never
+    this launcher or what started it."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True)
+    rows = {}
+    for line in out.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows[int(parts[0])] = (int(parts[1]), parts[2])
+    mine, pid = set(), os.getpid()
+    while pid and pid not in mine:
+        mine.add(pid)
+        pid = rows.get(pid, (0, ""))[0]
+    return sorted(p for p, (_, command) in rows.items() if tmp in command and p not in mine)

@@ -462,7 +462,18 @@ the launch's own hook commands and speaks to `mesimon mcp` as Claude Code does. 
 `--check` it opens the board and cleans up when the board is quit; with it, it plays the
 scenario's `[[check]]` steps headless and asserts on the ticket files. The scenario format is
 the docstring of `ci/demo/testboard.py` and `hands-that-stay.toml`; tests in
-`ci/demo/testboard_test.py`.
+`ci/demo/testboard_test.py`. The default binary is the running checkout's build.
+
+**Live test boards** (T-1479): a scenario with a `[live]` table (`hands-that-stay-live.toml`)
+runs real agy sessions on the model it names and scripts nothing; its `[files]` lay the
+repository. agy alone takes the person's own HOME (its sign-in), through a wrapper named by
+`MESIMON_AGY_BIN`; the daemon reads agy through a view folder (`MESIMON_AGY_HOME`) that trusts
+only the throwaway repository and links agy's `brain` and `conversations`, as `ci/rig/agy.py`
+does. The board opens only once each ticket has a hand its own agent's transcript shows as a
+raise_hand call, on the named model; any other outcome stops with its reason and cleans up,
+and nothing substitutes. Each run leaves one conversation per seat in agy's list. Its
+`--check` is a paid live run (`ci/demo/live.py::check`); the scripted scenarios stay the
+offline checks.
 
 ## Release notes
 

@@ -1,0 +1,135 @@
+# Phase 1 of hands and asks, live (T-1479): two real agy sessions on
+# Gemini 4 Hydrogen (Medium) work a small shop's sales report, and every
+# hand on the board is one they raised themselves. Nothing here says what
+# a hand should read; the tickets are the person's briefs. A paid run:
+# `hands-that-stay` is the scripted, offline one.
+
+title = "Hands that stay, live on agy"
+start_here = [
+    "A and B are real agy sessions on Gemini 4 Hydrogen (Medium). Each hand on them is a raise_hand call its agent made; A may raise more while it works.",
+    "Open A (Enter): ; steps through its open hands, oldest first, and the conversation follows the selected one.",
+    "Answer one in A's pane (Enter on its page), in your own words, and leave with {leave}. The hands you did not answer stay up.",
+    "On A's page pick a hand with ; and lower it with X. Esc to the board, then Enter on A again: the others are still there, and B's own hand is untouched.",
+    "To quit: Esc back to the board, Esc for the menu, choose Quit mesimon, Enter. Both agy sessions stop and the board is removed.",
+]
+
+[live]
+provider = "agy"
+model = "gemini-4-hydrogen-medium"
+first_hand_minutes = 10
+
+[[ticket]]
+name = "A"
+title = "A: CSV export for the accountant"
+description = """
+Our accountant wants the monthly report as a CSV she can import into her books. Add `--csv PATH` to report.py, writing one row per invoice line for the month asked.
+
+Three things in this are mine to decide, not yours, and they don't depend on each other:
+- the columns and their header names: her import may expect a fixed template, so don't guess;
+- whether amounts go out in cents or as decimals with two places;
+- whether `--xls` can go away now. It has been broken since xlwt was dropped, but someone may still have it in a script.
+
+Put all three to me now, each on its own, so I can answer them in any order; meanwhile build whatever doesn't hang on them. I'm not watching this pane. Don't commit.
+"""
+
+[[ticket]]
+name = "B"
+title = "B: invoice totals are a cent off"
+description = """
+Two customers say our invoices come out a cent away from their own sums (Harbor Cafe on 1001, North Yard on 1004). Find out why, from tax.py and sales.csv.
+
+How we round is an accounting policy, so it's my call once you've shown me the options; ask me before you change the rounding. I'm not watching this pane. Don't commit.
+"""
+
+[files]
+"README.md" = """
+# corner-shop report
+
+The monthly sales report for a small coffee wholesaler.
+
+    python3 report.py 2026-10            totals per product for October 2026
+    python3 report.py 2026-10 --xls out  the old spreadsheet export (broken)
+
+Sales come from `sales.csv`, one row per invoice line. Prices are net; VAT is
+added in `tax.py`.
+"""
+
+"sales.csv" = """
+date,invoice,customer,product,qty,unit_price
+2026-10-03,1001,Harbor Cafe,Espresso beans 1kg,3,18.45
+2026-10-03,1001,Harbor Cafe,Oat milk 6-pack,2,11.15
+2026-10-09,1002,Linden Books,Gift card,1,25.00
+2026-10-14,1003,Harbor Cafe,Espresso beans 1kg,1,18.45
+2026-10-21,1004,North Yard,Cold brew keg,1,64.35
+2026-10-21,1004,North Yard,Paper cups 500,4,9.85
+2026-11-02,1005,Linden Books,Espresso beans 1kg,2,18.45
+"""
+
+"tax.py" = """
+VAT_RATE = 0.17
+
+
+def line_total(qty, unit_price):
+    \"\"\"A line's price with VAT, as printed on the invoice.\"\"\"
+    return round(qty * unit_price * (1 + VAT_RATE), 2)
+
+
+def invoice_total(lines):
+    \"\"\"An invoice's total: its lines with VAT, summed.\"\"\"
+    return round(sum(line_total(qty, price) for qty, price in lines), 2)
+"""
+
+"report.py" = """
+import argparse
+import csv
+import sys
+from collections import defaultdict
+
+from tax import line_total
+
+SALES = "sales.csv"
+
+
+def lines_for(month):
+    with open(SALES, newline="") as f:
+        for row in csv.DictReader(f):
+            if row["date"].startswith(month):
+                row["qty"] = int(row["qty"])
+                row["unit_price"] = float(row["unit_price"])
+                yield row
+
+
+def totals(month):
+    out = defaultdict(float)
+    for row in lines_for(month):
+        out[row["product"]] += line_total(row["qty"], row["unit_price"])
+    return dict(out)
+
+
+def write_xls(month, path):
+    import xlwt  # dropped from requirements in 2025
+
+    book = xlwt.Workbook()
+    sheet = book.add_sheet(month)
+    for i, (product, total) in enumerate(sorted(totals(month).items())):
+        sheet.write(i, 0, product)
+        sheet.write(i, 1, total)
+    book.save(path)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Monthly sales report")
+    ap.add_argument("month", help="YYYY-MM")
+    ap.add_argument("--xls", metavar="PATH", help="write the old spreadsheet export")
+    a = ap.parse_args(argv)
+    if a.xls:
+        write_xls(a.month, a.xls)
+        return 0
+    for product, total in sorted(totals(a.month).items()):
+        print(f"{product:24} {total:10.2f}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+"""

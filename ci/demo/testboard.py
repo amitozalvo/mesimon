@@ -7,8 +7,13 @@ of a roadmap before approving it.
     ci/demo/testboard <scenario> --check [--bin B]   no terminal: play, assert, print, clean up
     ci/demo/testboard --list                         the scenarios under ci/demo/scenarios/
 
+A scenario with a `[live]` table runs real agents instead (T-1479, `live.py`):
+real agy sessions on the model it names, whose hands are their own calls. Its
+`--check` is a paid live run; the scripted scenarios are the offline checks.
+
 `<scenario>` is a name under `ci/demo/scenarios/` or a path to a `.toml`.
-The default binary is the main checkout's `target/debug/mesimon`.
+The default binary is this checkout's `target/debug/mesimon`, else the main
+checkout's.
 
 A scenario is one TOML file:
 
@@ -63,6 +68,8 @@ except ImportError:  # Python before 3.11
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "rig"))
 from wire import BoardPaths, Wire, WireError  # noqa: E402
+sys.path.insert(0, HERE)
+import live  # noqa: E402
 
 SCENARIOS = os.path.join(HERE, "scenarios")
 AGENT = os.path.join(HERE, "scripted_agent.py")
@@ -130,6 +137,10 @@ def validate(sc):
             if "turn" in s and s["turn"] != "end":
                 raise ScenarioError(f"{t['name']}: a part's turn starts on its launch words; "
                                     f"the one turn step is end: {s}")
+    try:
+        live.validate(sc)
+    except live.LiveError as e:
+        raise ScenarioError(str(e)) from None
     if sum(1 for t in tickets if t.get("crown")) > 1:
         raise ScenarioError("a board has one crown")
     for c in sc.get("check") or []:
@@ -254,6 +265,11 @@ def judge(c, reasons):
 
 
 def default_bin():
+    """This checkout's build (a ticket worktree tries its own phase), else
+    the main checkout's."""
+    own = os.path.join(HERE, "..", "..", "target", "debug", "mesimon")
+    if os.access(own, os.X_OK):
+        return os.path.realpath(own)
     out = subprocess.run(["git", "-C", HERE, "rev-parse", "--path-format=absolute",
                           "--git-common-dir"], capture_output=True, text=True)
     if out.returncode != 0:
@@ -292,10 +308,17 @@ class TestBoard:
         # A --check board reads nothing of the person's machine.
         self.isolated = False
         self.gate_passed = False
+        self.live = sc.get("live")
+        self.agy = None     # (agy's path, the model's label) on a live board
 
     # ---- lay
 
+    def tmux(self):
+        return tmux_bin(self.bin, (self.env or {}).get("PATH"))
+
     def lay(self):
+        if self.live:
+            self.agy = live.preflight(self.live["model"])
         os.makedirs(self.home)
         os.makedirs(self.repo)
         os.makedirs(os.path.join(self.tmp, "bin"))
@@ -331,9 +354,18 @@ class TestBoard:
             "MESIMON_NO_UPDATE_CHECK": "1", "MESIMON_NO_DAEMON_RESTART": "1",
             "MESIMON_DETACHED": "1",
         })
+        if self.live:
+            # No scripted agent on a live board: its seats are agy's alone.
+            self.env["MESIMON_CLAUDE_BIN"] = none
+            self.env.update(live.lay_agy(self.tmp, self.home, self.agy[0], self.repo))
         self.git("init", "-q", "-b", "main")
         with open(os.path.join(self.repo, "README.md"), "w") as f:
             f.write(f"# {self.sc.get('title', 'test board')}\n\nA throwaway test board.\n")
+        for rel, text in (self.sc.get("files") or {}).items():
+            path = os.path.join(self.repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "a test board")
         self.paths = BoardPaths(self.repo)
@@ -389,8 +421,13 @@ class TestBoard:
         for t in tickets:
             if t.get("crown"):
                 w.crown(self.ids[t["name"]])
+        if self.live:
+            live.configure(self, w, self.live["model"], self.agy[1])
         for t in tickets:
             if t.get("agent") is False:
+                continue
+            if self.live:
+                self.sessions[t["name"]] = live.start(self, w, t["name"], say)
                 continue
             # Launched as Shift+Enter launches: its words submitted, which
             # start the turn its part plays in.
@@ -436,7 +473,7 @@ class TestBoard:
         sid = self.sessions.get(name)
         if not sid:
             raise RuntimeError(f"{name} has no session to type into")
-        tmux = tmux_bin(self.bin, self.env.get("PATH"))
+        tmux = self.tmux()
         # `SessionRecord::sid16`: the id's first sixteen hex digits.
         target = sid.replace("-", "")[:16]
         for keys in (["-l", text], ["Enter"]):
@@ -504,10 +541,24 @@ class TestBoard:
                 if alive(self.pid):
                     os.kill(self.pid, signal.SIGTERM)
             if os.path.exists(self.paths.tmux_sock):
-                tmux = tmux_bin(self.bin, (self.env or {}).get("PATH"))
-                subprocess.run([tmux, "-S", self.paths.tmux_sock, "kill-server"],
+                subprocess.run([self.tmux(), "-S", self.paths.tmux_sock, "kill-server"],
                                capture_output=True)
             shutil.rmtree(self.paths.rt_dir, ignore_errors=True)
+        # Whatever a live seat started that outlived its pane, by this
+        # board's own path on its command line.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            pids = live.own_processes(self.tmp)
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            deadline = time.time() + 5
+            while pids and time.time() < deadline:
+                pids = [p for p in pids if alive(p)]
+                time.sleep(0.1)
+            if not pids:
+                break
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
@@ -557,12 +608,36 @@ def main(argv=None):
         board.lay()
         say("  " + ", ".join(f"{n} is {k}" for n, k in board.keys.items())
             + f"; board {board.paths.proj16}")
-        if a.check:
+        names = [t["name"] for t in sc["ticket"] if t.get("agent") is not False]
+        if board.live:
+            say(f"  live: agy on {board.agy[1]} ({board.live['model']}); waiting for each "
+                f"ticket's first hand of its own (Ctrl+C stops and cleans up)")
+            with board.wire() as w:
+                got = live.Watch(board, board.live["model"], board.agy[1], say).wait(
+                    w, names, float(board.live.get("first_hand_minutes", 10)))
+            for n, g in got.items():
+                say(f"  verified {n}: agy launched --model {g['launched']}; transcript model "
+                    f"{', '.join(g['model'])}; hand {g['hand']['id']} from its raise_hand call")
+        if a.check and board.live:
+            with board.wire() as w:
+                passed, failed = live.check(board, w, names, say)
+            live.summary(board, names, say)
+            say(f"{'PASS' if not failed else 'FAIL'}: {passed} passed, {failed} failed")
+            code = 1 if failed else 0
+        elif a.check:
             passed, failed = board.check()
             say(f"{'PASS' if not failed else 'FAIL'}: {passed} passed, {failed} failed")
             code = 1 if failed else 0
         else:
             board.open()
+            if board.live:
+                live.summary(board, names, say)
+    except KeyboardInterrupt:
+        say("  stopped")
+        code = 130
+    except live.LiveError as e:
+        say(f"testboard: live board stopped: {e}")
+        code = 1
     except (WireError, RuntimeError, OSError) as e:
         say(f"testboard: {e}")
         code = 1
