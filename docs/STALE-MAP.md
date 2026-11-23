@@ -50937,4 +50937,4 @@ hand without scrolling.
 A driver's `tmux send-keys ';'`, even with `-l`, is tmux's command separator and sends nothing:
 send `'\;'`. Reading the parent shell's command line in the sweep killed it.
 
-**Tests.** `python3 -B ci/demo/testboard_test.py` (26, offline) and the three live runs above.
+**Tests.** `python3 -B ci/demo/testboard_test.py` (25, offline), the scripted `hands-that-stay --check` (PASS on this build), and the three live runs above.
