@@ -50806,3 +50806,30 @@ ticket scope where they act.
 person's next prompt or page departure. Matching a recorded call to the first board hand in its
 window: an older call took a later call's row. Second-granularity placement on the phone and
 terminal: a hand drew after a reply raised later in its second.
+
+### T-1470 · Phase 1 fix round 2: the second cold read (2026-11-23)
+
+**What changed.** A crown's mark whose crown stops standing over the worker (uncrown, the crown
+moved, its ticket archived or deleted, a watch or a hold ended) becomes the person's hand at that
+moment (`promote_orphan_marks`): a new native id, the mark's asker, words and raise time, in raise
+order, saved, notified once; the same words already open for that asker add no row. Each road
+that ends a claim snapshots the claimed marks before it acts (`claimed_marks`), since every claim
+check needs a live crown holder. The memory-only `orphan_marks` is gone. A restore, an offered
+undo and a snooze whose save fails change nothing in memory and keep the offered undo
+(`with_ticket_saved`). The compatible plain raise replays the person's words before the crown
+road. A held banner offered again takes the hand's current words. Raise order is
+`person_hand::raise_order` (clock, a migrated `legacy` hand first, then the minted id), on the
+terminal and the phone. Calls and hands pair without crossing (`transcript::pair_in_order`, the
+phone's `pairInOrder`): the most pairs, then the least total distance; only a conversation's own
+hands pair with its calls (`transcript::BoardHands` carries each hand's `Asker`), and a row names
+its real asker, or "an agent" where none is recorded. The page shows the session's hands over a
+live pane with no transcript, and a narrow page ends its hand rows at the selected one. The test
+board's start-here says how to quit and names the leave keys its tmux binds, reads the person's
+`prefs.json` and `welcomed` as a read-only copy and marks the first-focus practice passed where
+they passed it on a board of their own, and its scripted agent prints `raised: <reason>`.
+
+**Refuted.** Pairing by nearest pair first: a constant clock offset crossed a withdraw and a
+re-raise. Keeping an orphaned mark transient (round 1): nobody is left to hear it, which is the
+loss this phase stops (the crown's ruling). **Open.** Pairing by the receipt's id: no history
+reader keeps a call's result, and carrying it needs a `TranscriptRow` field the TUI's own test
+helpers build exhaustively.
