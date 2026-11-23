@@ -958,8 +958,15 @@ pub(super) fn footer_line(app: &App, width: u16) -> Line<'static> {
         Vec::new()
     } else {
         // The page's hand keys lead (phase 1): the open asks are the page's
-        // first business.
-        app.hand_hints().into_iter().chain(own).collect()
+        // first business. A narrow page on a hand row keeps that row's keys
+        // and the ticket's rename and delete; `n` is the `?` sheet's there.
+        let narrow_hand = matches!(app.screen, Screen::Ticket { .. })
+            && width < super::ticket::TWO_ZONE_MIN_W as usize
+            && app.rail_hand().is_some();
+        app.hand_hints()
+            .into_iter()
+            .chain(own.into_iter().filter(|b| !(narrow_hand && b.verb == keymap::Verb::NoteEdit)))
+            .collect()
     };
 
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".to_string())];

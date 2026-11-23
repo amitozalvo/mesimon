@@ -1315,6 +1315,9 @@ pub struct Ctx {
     pub multi_column: bool,
     /// The selected ticket has at least one session record.
     pub ticket_has_sessions: bool,
+    /// The ticket page lists hands for the person (phase 1): its rail is
+    /// sessions and more than sessions to walk.
+    pub ticket_has_hands: bool,
     /// The selected ticket has a live claude session.
     pub ticket_has_agent: bool,
     /// One of those claude sessions holds a PANE — so there is a box a
@@ -3301,13 +3304,19 @@ static TICKET: &[Binding] = &[
         // A vertical list takes ↓ ↑ and nothing sideways. Gated on the rail
         // having somewhere to go rather than on there being sessions
         // (T-300): the rail is sessions, then the `+ agent session` row,
-        // then the notes, and a ticket with no session at all still holds
+        // then the hands for the person (phase 1), then the notes, and a ticket with no session at all still holds
         // two rows to walk. One row is not a list, and the key is inert
         // there — which is what keeps the hint honest.
         keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
         verb: Verb::CursorDown,
         show: "jk",
-        hint: |c| if c.ticket_has_sessions { "select session" } else { "select row" },
+        hint: |c| {
+            if c.ticket_has_sessions && !c.ticket_has_hands {
+                "select session"
+            } else {
+                "select row"
+            }
+        },
         avail: |c| c.ticket_rail_rows > 1,
         class: Class::Plain,
         group: Group::Navigate,

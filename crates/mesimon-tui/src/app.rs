@@ -55,17 +55,6 @@ pub(crate) enum HandShown {
     Drawn(Option<(ulid::Ulid, String)>),
 }
 
-pub(crate) static NEXT_HAND: keymap::Binding = keymap::Binding {
-    keys: &[Key::Char(';')],
-    verb: Verb::Help,
-    show: ";",
-    hint: |_| "next hand",
-    avail: |_| true,
-    class: keymap::Class::Plain,
-    group: keymap::Group::Ticket,
-    mutates: false,
-    prio: 1,
-};
 pub(crate) static LOWER_HAND: keymap::Binding = keymap::Binding {
     keys: &[Key::Char('X')],
     verb: Verb::Help,
@@ -1393,7 +1382,19 @@ pub enum RailRow<'a> {
     /// Enter again adopts it as a shell session of the ticket, and then it
     /// is a `Session` row like any other.
     Terminal(&'a mesimon_core::command::TerminalItem),
+    /// A hand for the person (phase 1), by its place in this visit's list
+    /// (`App::visit_hands`): open, or lowered since the page opened, which
+    /// keeps its row until the person leaves.
+    Hand(usize),
     Note(&'a NoteMeta),
+}
+
+/// One row of the ticket page's NEEDS YOU list for this visit (phase 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitHand {
+    pub id: String,
+    pub by: String,
+    pub reason: String,
 }
 
 /// Where a link in a note goes (T-256), resolved against the live board
@@ -2381,16 +2382,23 @@ pub struct App {
     /// moment someone deals with the agent — its pane entered, a prompt
     /// sent, its page left — which is before the words were always read.
     pub(crate) lowered: std::collections::HashMap<ulid::Ulid, LoweredHand>,
-    /// The ticket page's selected hand for the person (phase 1), by id:
-    /// `;` moves it, `X` lowers it, the rail moved by hand moves it to the
-    /// first open hand of the conversation now shown, or to none (`None`).
-    pub(crate) hand_pick: Option<(ulid::Ulid, Option<String>)>,
+    /// The ticket page's NEEDS YOU rows for this visit (phase 1): the open
+    /// hands when the page opened, in raise order, and each one raised
+    /// since, after them. A row lowered during the visit keeps its place,
+    /// faded, so the cursor and the rows under it stay put; leaving the
+    /// page forgets the list, and the next visit lists only open hands.
+    pub(crate) visit: std::cell::RefCell<Option<(ulid::Ulid, Vec<VisitHand>)>>,
+    /// Where the narrow page's preview of each hand row stands in its
+    /// conversation, for this visit (phase 1): chosen as the row is first
+    /// shown, so lowering the hand moves no line.
+    pub(crate) visit_tops:
+        std::cell::RefCell<std::collections::HashMap<(ulid::Ulid, String), usize>>,
     /// What the last frame drew of the selected hand (phase 1): whether its
     /// head and words were on screen. The draw decides it; the footer and
     /// `X` read it, so `X` never lowers a hand the page is not showing.
     pub(crate) hand_shown: std::cell::Cell<HandShown>,
-    /// `;` (or an `X` that moved the selection) asks the next draw to scroll
-    /// the conversation to the selected hand.
+    /// The cursor landing on a hand row asks the next draw to bring that
+    /// raise into view in its asker's conversation.
     pub(crate) hand_reveal: std::cell::Cell<bool>,
     /// The archived tickets while something shows them (T-842): the
     /// archived list, the picker ranking them, or the page on one. The
@@ -2922,7 +2930,8 @@ impl App {
             summary_pulses: std::collections::HashMap::new(),
             held: None,
             lowered: std::collections::HashMap::new(),
-            hand_pick: None,
+            visit: std::cell::RefCell::new(None),
+            visit_tops: std::cell::RefCell::default(),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
             archive: None,
@@ -6784,12 +6793,18 @@ impl App {
             self.page_composed.borrow_mut().clear();
             self.page_transcript_tried = None;
         }
-        let selected = match self.rail_row() {
-            Some(RailRow::Session(s)) if s.kind.is_agent() && s.transcript_path.is_some() => {
-                Some(s.clone())
-            }
+        // The conversation the zone shows: the session row's, or a hand
+        // row's asker's (phase 1).
+        let shown = match self.rail_row() {
+            Some(RailRow::Session(s)) => Some(s),
+            Some(RailRow::Hand(i)) => self
+                .visit_hands(ticket)
+                .into_iter()
+                .nth(i)
+                .and_then(|h| self.hand_asker(ticket, &h)),
             _ => None,
         };
+        let selected = shown.filter(|s| s.kind.is_agent() && s.transcript_path.is_some()).cloned();
         type Record = (
             uuid::Uuid,
             SessionKind,
@@ -7002,7 +7017,7 @@ impl App {
             RailRow::Session(s) => (s.kind == SessionKind::Bash && s.state.has_pane())
                 .then_some(TailKey::Session(s.id)),
             RailRow::Terminal(t) => t.ticket.map(TailKey::Terminal),
-            RailRow::NewAgent | RailRow::Note(_) => None,
+            RailRow::NewAgent | RailRow::Hand(_) | RailRow::Note(_) => None,
         }
     }
 
@@ -7045,7 +7060,9 @@ impl App {
     fn selected_note(&self) -> Option<ulid::Ulid> {
         match self.rail_row()? {
             RailRow::Note(n) => Some(n.id),
-            RailRow::NewAgent | RailRow::Terminal(_) | RailRow::Session(_) => None,
+            RailRow::NewAgent | RailRow::Terminal(_) | RailRow::Session(_) | RailRow::Hand(_) => {
+                None
+            }
         }
     }
 
@@ -8827,37 +8844,15 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// The page's selected hand (phase 1): the one `;` last chose while it
-    /// is open; none where the rail was moved to a conversation without one;
-    /// else the first open hand the shown conversation draws (the oldest
-    /// open off the page).
+    /// The page's selected hand (phase 1): the open hand whose NEEDS YOU
+    /// row the cursor is on. A lowered row, any other row, or anywhere but
+    /// its page selects none.
     pub(crate) fn selected_hand(&self, ticket: ulid::Ulid) -> Option<&str> {
-        let open = self.open_hand_ids(ticket);
-        match &self.hand_pick {
-            Some((t, Some(id))) if *t == ticket && open.contains(&id.as_str()) => {
-                open.into_iter().find(|h| *h == id)
-            }
-            Some((t, None)) if *t == ticket => None,
-            _ => match self.first_shown_open(ticket) {
-                Some(first) => open.into_iter().find(|h| *h == first),
-                None if self.ticket_page() == Some(ticket) => None,
-                None => open.first().copied(),
-            },
-        }
-    }
-
-    /// The first open hand, raise order, that the ticket page's shown
-    /// conversation draws: the rail's session's (its orphans with it), or
-    /// the hands no rail conversation holds.
-    fn first_shown_open(&self, ticket: ulid::Ulid) -> Option<String> {
         if self.ticket_page() != Some(ticket) {
             return None;
         }
-        let hands = match self.rail_row() {
-            Some(RailRow::Session(rec)) => crate::transcript::hands_for(&self.board, rec),
-            _ => crate::transcript::unheld_hands(&self.board, ticket),
-        };
-        hands.hands.into_iter().find(|h| h.up()).map(|h| h.id)
+        let (row, true) = self.rail_hand()? else { return None };
+        self.open_hand_ids(ticket).into_iter().find(|h| *h == row.id)
     }
 
     /// Whether the selected hand was on screen in the last frame (phase 1):
@@ -8877,82 +8872,42 @@ impl App {
         }
     }
 
-    /// The page's hand keys for the footer (phase 1): `;` while another
-    /// open hand is there to go to, `X` while one is selected.
+    /// The page's hand key for the footer (phase 1): `X` while the cursor
+    /// is on an open hand's row and the last frame drew it marked.
     pub(crate) fn hand_hints(&self) -> Vec<&'static keymap::Binding> {
         let Screen::Ticket { ticket, .. } = self.screen else { return Vec::new() };
-        // Only where `on_scoped_key` takes them: a chord or a dialog over
-        // the page has keys of its own.
+        // Only where `on_scoped_key` takes it: a chord or a dialog over the
+        // page has keys of its own.
         if !matches!(self.mode, Mode::Normal) || self.scope() != Scope::Ticket {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        // `;` while it would select another open hand: a second one, or
-        // the only one when none is selected.
-        let open = self.open_hand_ids(ticket).len();
-        if open > 1 || (open == 1 && self.selected_hand(ticket).is_none()) {
-            out.push(&NEXT_HAND);
-        }
         if self.hand_visible(ticket) {
-            out.push(&LOWER_HAND);
+            vec![&LOWER_HAND]
+        } else {
+            Vec::new()
         }
-        out
     }
 
-    /// `;` on a ticket page (phase 1): the next open hand in raise order,
-    /// wrapping, its asker's conversation brought into view. Lowers nothing.
-    fn next_hand(&mut self, ticket: ulid::Ulid) {
-        let open: Vec<String> =
-            self.open_hand_ids(ticket).into_iter().map(str::to_string).collect();
-        if open.is_empty() {
-            return;
-        }
-        let at = self.selected_hand(ticket).and_then(|id| open.iter().position(|h| h == id));
-        let next = open[at.map_or(0, |i| (i + 1) % open.len())].clone();
-        self.show_hand_asker(ticket, &next);
-        self.hand_pick = Some((ticket, Some(next)));
-        self.hand_reveal.set(true);
-    }
-
-    /// The selected hand's conversation on the rail, where its asker sits.
-    fn show_hand_asker(&mut self, ticket: ulid::Ulid, id: &str) {
-        let Some(by) = self
-            .board
-            .ticket(ticket)
-            .and_then(|t| t.open_hands.iter().find(|h| h.id == id))
-            .map(|h| h.by.clone())
-        else {
-            return;
-        };
-        // An asker off the rail (dismissed, gone, a legacy hand) has its
-        // hands in the conversation that holds the rail's orphans.
-        let holder = crate::transcript::orphans_holder(&self.board, ticket);
+    /// The conversation a hand row shows beside it (phase 1): its asker's on
+    /// the rail, or, for an asker off the rail (dismissed, gone, a legacy
+    /// hand), the conversation that holds the rail's orphans.
+    pub(crate) fn hand_asker<'a>(
+        &'a self,
+        ticket: ulid::Ulid,
+        row: &VisitHand,
+    ) -> Option<&'a mesimon_core::board::SessionRecord> {
         let rail = self.rail_sessions(ticket);
-        let Some(at) = rail
-            .iter()
-            .position(|s| format!("agent:{}", s.id) == by)
-            .or_else(|| holder.and_then(|h| rail.iter().position(|s| s.id == h)))
-        else {
-            return;
-        };
-        if let Screen::Ticket { rail_idx, .. } = &mut self.screen {
-            *rail_idx = at;
-        }
+        rail.iter().find(|s| format!("agent:{}", s.id) == row.by).copied().or_else(|| {
+            let holder = crate::transcript::orphans_holder(&self.board, ticket)?;
+            rail.into_iter().find(|s| s.id == holder)
+        })
     }
 
     /// `X` on a ticket page (phase 1): the person lowers the selected hand,
-    /// by its id; the selection moves on to the next survivor.
+    /// by its id. The cursor, the rows and the reading position stay; the
+    /// row is faded until the person leaves the page.
     fn lower_selected_hand(&mut self, ticket: ulid::Ulid) -> Result<()> {
         let Some(id) = self.selected_hand(ticket).map(str::to_string) else { return Ok(()) };
-        let open: Vec<String> =
-            self.open_hand_ids(ticket).into_iter().map(str::to_string).collect();
-        let at = open.iter().position(|h| *h == id).unwrap_or(0);
-        let next = (1..open.len()).map(|k| &open[(at + k) % open.len()]).next().cloned();
-        if let Some(next) = &next {
-            self.show_hand_asker(ticket, next);
-            self.hand_reveal.set(true);
-        }
-        self.hand_pick = Some((ticket, next));
         self.acknowledge(background::Ack::Hand(ticket, id))
     }
 
@@ -9396,6 +9351,9 @@ impl App {
             copy_step: subject.map_or(0, |id| self.copy_step(id)),
             multi_column: self.columns().len() > 1,
             ticket_has_sessions: !sessions.is_empty(),
+            ticket_has_hands: self
+                .ticket_page()
+                .is_some_and(|t| subject == Some(t) && !self.visit_hands(t).is_empty()),
             // The daemon's spawn gate, the same fact: `live_agent` counts a
             // parked one, which holds the seat.
             ticket_has_agent: subject.is_some_and(|t| self.board.live_agent(t).is_some()),
@@ -9972,28 +9930,26 @@ impl App {
     pub fn handle_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
         // Phase 1: what the last frame showed of the selected hand holds for
         // an `X` alone; any other key may move the view, so until the next
-        // frame draws it, nothing is shown. And the rail moved by hand moves
-        // the selection to the first open hand the conversation now shown
-        // draws, or to none.
+        // frame draws it, nothing is shown. The cursor landing on a hand row
+        // brings that raise into view, and leaving the page ends its visit.
         let before = match self.screen {
             Screen::Ticket { ticket, rail_idx } => Some((ticket, rail_idx)),
             _ => None,
         };
-        let hand_key = matches!(code, KeyCode::Char('X') | KeyCode::Char(';'));
         let done = self.handle_key_phase1(code, mods);
         if !matches!(code, KeyCode::Char('X')) {
             if let HandShown::Drawn(_) = self.hand_shown.get_mut() {
                 self.hand_shown.set(HandShown::Drawn(None));
             }
         }
-        if let (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) =
-            (before, &self.screen)
-        {
-            if ticket == *now && was != *rail_idx && !hand_key {
-                let first = self.first_shown_open(ticket);
-                self.hand_pick = Some((ticket, first));
-                self.hand_reveal.set(true);
+        match (before, &self.screen) {
+            (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) if ticket == *now => {
+                if was != *rail_idx && matches!(self.rail_row(), Some(RailRow::Hand(_))) {
+                    self.hand_reveal.set(true);
+                }
             }
+            (Some(_), _) => self.end_visit(),
+            _ => {}
         }
         done
     }
@@ -10196,10 +10152,6 @@ impl App {
         // `X` lowers the picked one. Neither key is the ticket scope's.
         if scope == Scope::Ticket {
             if let Screen::Ticket { ticket, .. } = self.screen {
-                if key == Key::Char(';') && !self.open_hand_ids(ticket).is_empty() {
-                    self.next_hand(ticket);
-                    return Ok(());
-                }
                 // Only a hand the page is showing as selected (phase 1).
                 if key == Key::Char('X') && self.hand_visible(ticket) {
                     return self.lower_selected_hand(ticket);
@@ -12202,7 +12154,7 @@ impl App {
     fn selected_session(&self) -> Option<uuid::Uuid> {
         match self.rail_row()? {
             RailRow::Session(s) => Some(s.id),
-            RailRow::NewAgent | RailRow::Terminal(_) | RailRow::Note(_) => None,
+            RailRow::NewAgent | RailRow::Terminal(_) | RailRow::Hand(_) | RailRow::Note(_) => None,
         }
     }
 
@@ -17753,10 +17705,69 @@ impl App {
         if self.new_agent_row(ticket) {
             rows.push(RailRow::NewAgent);
         }
+        // The hands for the person (phase 1), between the sessions and the
+        // notes: what the ticket asks of the person, row by row.
+        rows.extend((0..self.visit_hands(ticket).len()).map(RailRow::Hand));
         if let Some(t) = self.board.ticket(ticket) {
             rows.extend(t.notes.iter().map(RailRow::Note));
         }
         rows
+    }
+
+    /// The NEEDS YOU rows of `ticket`'s page (phase 1). On its page: this
+    /// visit's list, every hand raised since it opened added after the rest.
+    /// Anywhere else: the open hands, raise order.
+    pub(crate) fn visit_hands(&self, ticket: ulid::Ulid) -> Vec<VisitHand> {
+        let open: Vec<VisitHand> = self
+            .board
+            .ticket(ticket)
+            .map(|t| {
+                t.open_hands
+                    .iter()
+                    .map(|h| VisitHand {
+                        id: h.id.clone(),
+                        by: h.by.clone(),
+                        reason: h.reason.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.ticket_page() != Some(ticket) {
+            return open;
+        }
+        let mut visit = self.visit.borrow_mut();
+        match visit.as_mut() {
+            Some((t, rows)) if *t == ticket => {
+                for h in open {
+                    match rows.iter_mut().find(|r| r.id == h.id) {
+                        // Reworded by its asker: the row reads the new words.
+                        Some(row) => row.reason = h.reason,
+                        None => rows.push(h),
+                    }
+                }
+                rows.clone()
+            }
+            _ => {
+                *visit = Some((ticket, open.clone()));
+                open
+            }
+        }
+    }
+
+    /// Forget the page's NEEDS YOU rows (phase 1): the person left it.
+    pub(crate) fn end_visit(&self) {
+        self.visit.borrow_mut().take();
+        self.visit_tops.borrow_mut().clear();
+    }
+
+    /// The hand row under the ticket page's cursor (phase 1), and whether
+    /// it is still open.
+    pub(crate) fn rail_hand(&self) -> Option<(VisitHand, bool)> {
+        let Some(RailRow::Hand(i)) = self.rail_row() else { return None };
+        let ticket = self.ticket_page()?;
+        let row = self.visit_hands(ticket).into_iter().nth(i)?;
+        let open = self.open_hand_ids(ticket).contains(&row.id.as_str());
+        Some((row, open))
     }
 
     /// Whether the ticket's claude has never taken a prompt (T-603): the

@@ -193,6 +193,9 @@ fn draw_screen(f: &mut Frame, app: &App) {
         }
         return;
     }
+    // Off the ticket page: its NEEDS YOU rows for that visit are gone
+    // (phase 1), and the next visit lists only the open hands.
+    app.end_visit();
     if matches!(app.screen, Screen::Diff) {
         diff::draw(f, app);
         if app.help {
