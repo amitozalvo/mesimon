@@ -1536,9 +1536,7 @@ fn render_mcp(repo: &std::path::Path) -> Result<String> {
             mcp::SERVER_NAME,
             t["name"].as_str().unwrap_or("")
         )?;
-        // The page is plain ASCII; a tool's typographic apostrophe reads as one.
-        let description = t["description"].as_str().unwrap_or("").replace('\u{2019}', "'");
-        for line in wrap(&description, 70) {
+        for line in wrap(t["description"].as_str().unwrap_or(""), 70) {
             writeln!(out, "      {line}")?;
         }
     }

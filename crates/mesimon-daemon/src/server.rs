@@ -11411,8 +11411,10 @@ impl Daemon {
         // one's words go nowhere on their own (T-550); its train holds stand
         // as the person's (T-919). The workers it started are the new
         // crown's from here (T-927): their next news wakes it.
+        let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = Some(id);
+        self.drop_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11425,8 +11427,10 @@ impl Daemon {
         if self.columns_barred {
             return Response::Err { message: self.barred_message("columns") };
         }
+        let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = None;
+        self.drop_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11449,8 +11453,10 @@ impl Daemon {
             self.crown_held.remove(&id);
         }
         if self.board.crown == Some(id) {
+            let marks = self.claimed_marks();
             self.crown_leaves();
             self.board.crown = None;
+            self.drop_orphan_marks(marks);
             self.persist_columns();
             self.feed.board("automation", "uncrown", Some(id));
         }
@@ -19599,6 +19605,9 @@ impl Daemon {
         // Off the board until it wakes: the told hand goes as on an archive
         // (T-922); the crown keeps its seat, which a snooze never takes.
         self.forget_told_hand(id);
+        // The terminal's one undo slot is this snooze's now (ruling A): an
+        // earlier archive's restore is an ordinary one, with no open hand.
+        self.archive_undo = None;
         let at = now_iso();
         let resp = self.with_ticket(id, |t| {
             t.woke_at = None;
@@ -20372,7 +20381,9 @@ impl Daemon {
         match self.unarchive(id, None, false) {
             Some(()) => {
                 if let Some(hands) = undone {
-                    self.save_person_hands(id, hands);
+                    if let Err(message) = self.save_person_hands(id, hands) {
+                        return Response::Err { message };
+                    }
                 }
                 self.broadcast();
                 Response::Ok
@@ -23591,7 +23602,9 @@ impl Daemon {
     fn inactive_candidate(&self, rec: &SessionRecord, now: u64) -> Option<(&'static str, u64)> {
         let (rule, timeout) = self.board.idle_park_due(rec, now, inactivity_minute_ms())?;
         let id = rec.id;
-        let eligible = self.board.ticket(rec.ticket).is_some_and(|t| t.raised.is_none())
+        // Any hand up keeps the ticket's agents awake, a hand for the person
+        // as main's single hand did (phase 1).
+        let eligible = self.board.ticket(rec.ticket).is_some_and(|t| !t.hand_raised())
             && !self.foregrounds.contains_key(&id)
             && !self.pending_resumes.iter().any(|p| p.session == id)
             && !self.owed_on(rec.ticket)

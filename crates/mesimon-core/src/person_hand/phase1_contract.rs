@@ -302,13 +302,13 @@ fn tool_words_describe_ownership_persistence_and_the_crown_exception() {
             .and_then(|t| t["description"].as_str())
             .unwrap_or("")
     };
-    assert_eq!(words("raise_hand"), "Adds a hand to this session’s ticket. A hand for the person stays until the person lowers it or this session withdraws it. The same open words return the existing hand and its age. An id replaces this session’s words in place. The receipt names the hand and this session’s open count. A worker’s hand on a ticket the crown started, watches or holds wakes the crown and comes down once told. Words in the pane reach no one. An ordinary finished turn already reads as done.");
+    assert_eq!(words("raise_hand"), "Adds a hand to this session's ticket. A hand for the person stays until the person lowers it or this session withdraws it. The same open words return the existing hand and its age. An id replaces this session's words in place. The receipt names the hand and this session's open count. A worker's hand on a ticket the crown started, watches or holds wakes the crown and comes down once told. Words in the pane reach no one. An ordinary finished turn already reads as done.");
     assert_eq!(
         words("lower_hand"),
-        "Withdraws one of this session’s open hands for the person by id."
+        "Withdraws one of this session's open hands for the person by id."
     );
     assert!(
-        words("get_ticket").contains("This session’s own open hands include id, reason and age.")
+        words("get_ticket").contains("This session's own open hands include id, reason and age.")
     );
 }
 
@@ -425,7 +425,7 @@ fn crowns_own_rules_disclose_several_persistent_hands() {
     assert!(
         words.contains("Each hand stays until the person lowers it or this session withdraws it.")
     );
-    assert!(words.contains("get_ticket lists this session’s open hands."));
+    assert!(words.contains("get_ticket lists this session's open hands."));
     assert!(!words.contains("One hand stands per ticket"));
     assert!(crate::mcp::CROWN_WAKES.ends_with(words));
 }

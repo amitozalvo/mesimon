@@ -110,23 +110,15 @@ fn the_notification_words_preference_also_applies_beside_a_finished_turn() {
 }
 
 #[test]
-#[ignore = "Should a quiet snooze return reannounce the same open hand?"]
-fn dispute_a_snooze_return_is_not_a_second_opening_of_the_same_id() {
+fn a_snoozed_ticket_coming_back_announces_its_open_hands_again() {
     let mut b = crate::board::Board::with_default_columns();
     let mut differ = Differ::default();
     differ.scan(&b, true, Hush::default());
     b.tickets.push(ticket_with(&[hand("h1", "Where?", 1000)]));
     assert_eq!(differ.scan(&b, true, Hush::default()).len(), 1);
     b.tickets[0].archived = Some(serde_json::from_value(json!({"at":"@2", "until":"@3"})).unwrap());
-    differ.scan(&b, true, Hush::default());
+    assert!(differ.scan(&b, true, Hush::default()).is_empty(), "a snooze says nothing");
     b.tickets[0].archived = None;
-    assert!(differ.scan(&b, true, Hush::default()).is_empty());
-}
-
-#[test]
-#[ignore = "Should an explicitly null edit id be rejected like other non-string ids?"]
-fn dispute_a_null_edit_id_cannot_turn_an_edit_into_an_append() {
-    assert!(
-        crate::mcp::parse_tool_call("raise_hand", &json!({"id":null,"reason":"Later?"})).is_err()
-    );
+    let back: Vec<_> = differ.scan(&b, true, Hush::default()).into_iter().map(|e| e.why).collect();
+    assert_eq!(back, ["Where?"], "the snooze was the person asking to be reminded");
 }

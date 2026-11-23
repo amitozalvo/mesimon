@@ -110,7 +110,7 @@ macro_rules! persons_steps {
          that card and counts in the board's attention. The person reads the board's cards and \
          that count, not this session's pane, so a step left to a person in this session's \
          words alone ends unheard and reads as done. Each hand stays until the person lowers it \
-         or this session withdraws it. get_ticket lists this session’s open hands."
+         or this session withdraws it. get_ticket lists this session's open hands."
     };
 }
 
@@ -605,7 +605,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "get_ticket",
-            "description": "Returns this session's brief, or with key a ticket's facts (crown only): title, column, workspace, branch, who merges (merge), PRs, notes, the summary, state, context and cost (crown only: Crown reads context / cost), and seen. This session’s own open hands include id, reason and age. With key, full adds the description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. On the crown's own read, full repeats its rules. The prompt is often the title alone; notes hold the rest of the brief. The first note is the description.",
+            "description": "Returns this session's brief, or with key a ticket's facts (crown only): title, column, workspace, branch, who merges (merge), PRs, notes, the summary, state, context and cost (crown only: Crown reads context / cost), and seen. This session's own open hands include id, reason and age. With key, full adds the description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. On the crown's own read, full repeats its rules. The prompt is often the title alone; notes hold the rest of the brief. The first note is the description.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -842,11 +842,11 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "raise_hand",
-            "description": "Adds a hand to this session’s ticket. A hand for the person \
+            "description": "Adds a hand to this session's ticket. A hand for the person \
                             stays until the person lowers it or this session withdraws it. \
                             The same open words return the existing hand and its age. An id \
-                            replaces this session’s words in place. The receipt names the \
-                            hand and this session’s open count. A worker’s hand on a ticket \
+                            replaces this session's words in place. The receipt names the \
+                            hand and this session's open count. A worker's hand on a ticket \
                             the crown started, watches or holds wakes the crown and comes \
                             down once told. Words in the pane reach no one. An ordinary \
                             finished turn already reads as done.",
@@ -859,7 +859,7 @@ pub fn tools() -> Vec<Value> {
                     },
                     "id": {
                         "type": "string",
-                        "description": "Optional. One of this session’s open hands, whose words this replaces.",
+                        "description": "Optional. One of this session's open hands, whose words this replaces.",
                     },
                 },
                 "required": ["reason"],
@@ -868,7 +868,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "lower_hand",
-            "description": "Withdraws one of this session’s open hands for the person by id.",
+            "description": "Withdraws one of this session's open hands for the person by id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

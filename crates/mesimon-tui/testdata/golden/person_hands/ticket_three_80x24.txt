@@ -21,4 +21,4 @@
 
 
 
- ; next hand ∙ X lower hand ∙ enter focus                                ? keys
+ ; next hand ∙ X lower hand ∙ enter focus ∙ r rename ∙ d delete          ? keys

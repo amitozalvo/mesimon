@@ -82,11 +82,21 @@ pub struct Event {
     /// ours, from a fixed set, and says nothing about the work; a raised
     /// hand's sentence is the agent talking. Only [`Event::raised`] sets it.
     pub quoted: bool,
+    /// The person hand this event opened (phase 1), empty for everything
+    /// else: each such hand is its own banner, in its own words.
+    pub hand: String,
 }
 
 impl Event {
     pub fn needs_you(ticket: Ulid, key: impl Into<String>, why: impl Into<String>) -> Event {
-        Event { kind: Kind::NeedsYou, ticket, key: key.into(), why: why.into(), quoted: false }
+        Event {
+            kind: Kind::NeedsYou,
+            ticket,
+            key: key.into(),
+            why: why.into(),
+            quoted: false,
+            hand: String::new(),
+        }
     }
 
     /// A raised hand (T-107): needs-you, and `why` is the agent's own words.
@@ -94,8 +104,26 @@ impl Event {
         Event { quoted: true, ..Event::needs_you(ticket, key, reason) }
     }
 
+    /// A newly opened person hand (phase 1): a raised hand that is its own
+    /// banner, never folded into another ticket's or another hand's line.
+    pub fn person_hand(
+        ticket: Ulid,
+        key: impl Into<String>,
+        hand: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Event {
+        Event { hand: hand.into(), ..Event::raised(ticket, key, reason) }
+    }
+
     pub fn turn_done(ticket: Ulid, key: impl Into<String>) -> Event {
-        Event { kind: Kind::TurnDone, ticket, key: key.into(), why: String::new(), quoted: false }
+        Event {
+            kind: Kind::TurnDone,
+            ticket,
+            key: key.into(),
+            why: String::new(),
+            quoted: false,
+            hand: String::new(),
+        }
     }
 }
 
@@ -387,13 +415,9 @@ impl Coalescer {
     /// event: a session that flickers back into the attention set must not
     /// buy a second line in the aggregate.
     pub fn offer(&mut self, e: Event, _now: u64) {
-        // A hand's own words are their own news (phase 1): two hands on one
-        // ticket are two lines, the same words twice are one.
-        if self
-            .held
-            .iter()
-            .any(|h| h.kind == e.kind && h.ticket == e.ticket && (!e.quoted || h.why == e.why))
-        {
+        // A person hand is its own news (phase 1): two hands on one ticket
+        // are two lines, whatever their words; the same hand twice is one.
+        if self.held.iter().any(|h| h.kind == e.kind && h.ticket == e.ticket && h.hand == e.hand) {
             return;
         }
         self.held.push(e);
@@ -432,16 +456,18 @@ impl Coalescer {
             return None;
         }
         self.said_at = Some(now);
-        // One hand per ticket per line (phase 1): a second hand opened on
-        // the same ticket is its own line, in its own words, next window.
-        let mut held = Vec::new();
-        for e in std::mem::take(&mut self.held) {
-            if e.quoted && held.iter().any(|h: &Event| h.quoted && h.ticket == e.ticket) {
-                self.held.push(e);
-            } else {
-                held.push(e);
+        // A person hand is a line of its own, in its own words (phase 1):
+        // the first one held goes alone, the rest wait their window. The
+        // other news keeps its one aggregate line.
+        let held = match self.held.iter().position(|e| !e.hand.is_empty()) {
+            Some(0) => vec![self.held.remove(0)],
+            _ => {
+                let (hands, rest) =
+                    std::mem::take(&mut self.held).into_iter().partition(|e| !e.hand.is_empty());
+                self.held = hands;
+                rest
             }
-        }
+        };
         let loudest = held.iter().map(|e| e.kind).min().unwrap_or(Kind::TurnDone);
         let sound = match loudest {
             Kind::NeedsYou => v.needs_you,
@@ -452,7 +478,7 @@ impl Coalescer {
                 let d = look(one.ticket);
                 (names(one, d.as_ref()), said(one, d.as_ref(), v.words))
             }
-            many => (String::new(), body(many)),
+            many => (String::new(), body(many, v.words)),
         };
         Some(Post {
             needs_you: loudest == Kind::NeedsYou,
@@ -489,7 +515,7 @@ impl Coalescer {
 /// subtitle to carry the ticket and room for what the agent said
 /// ([`names`], [`said`]) — but a single needs-you beside a single done
 /// still does, and keeps its keys inline.
-fn body(held: &[Event]) -> String {
+fn body(held: &[Event], words: bool) -> String {
     let mut waiting: Vec<&Event> = held.iter().filter(|e| e.kind == Kind::NeedsYou).collect();
     let mut done: Vec<&Event> = held.iter().filter(|e| e.kind == Kind::TurnDone).collect();
     waiting.sort_by_key(|e| e.ticket);
@@ -498,7 +524,9 @@ fn body(held: &[Event]) -> String {
     let mut parts: Vec<String> = Vec::new();
     match waiting.as_slice() {
         [] => {}
-        [one] if one.why.is_empty() => parts.push(format!("{} needs you", one.key)),
+        [one] if one.why.is_empty() || (one.quoted && !words) => {
+            parts.push(format!("{} needs you", one.key))
+        }
         [one] => parts.push(format!("{} needs you ∙ {}", one.key, one.why)),
         many => parts.push(format!("{} agents need you ∙ {}", many.len(), keys(many))),
     }
@@ -696,12 +724,20 @@ impl Differ {
         // a replay, a reworded hand and a partial close are not.
         let mut raised: std::collections::HashSet<(Ulid, String)> = Default::default();
         for t in next.raised_tickets() {
-            let mark = t.raised.as_ref().map(|r| (String::new(), r.reason.as_str()));
-            let hands = t.open_hands.iter().map(|h| (h.id.clone(), h.reason.as_str()));
-            for (id, why) in mark.into_iter().chain(hands) {
-                let key = (t.id, id);
+            // The crown's single worker mark (id "") is the crown's on a
+            // ticket it started; a person hand is the person's whoever holds
+            // the crown now, so a re-crown cannot swallow it.
+            if let Some(r) = &t.raised {
+                let key = (t.id, String::new());
                 if !self.raised.contains(&key) && !crowns(t.id) {
-                    events.push(Event::raised(t.id, t.short_key.clone(), why));
+                    events.push(Event::raised(t.id, t.short_key.clone(), r.reason.clone()));
+                }
+                raised.insert(key);
+            }
+            for h in &t.open_hands {
+                let key = (t.id, h.id.clone());
+                if !self.raised.contains(&key) {
+                    events.push(Event::person_hand(t.id, t.short_key.clone(), &h.id, &h.reason));
                 }
                 raised.insert(key);
             }

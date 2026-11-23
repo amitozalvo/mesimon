@@ -702,11 +702,20 @@ pub(super) fn hand_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     } else {
         (crate::glyphs::lowered_mark(theme.glyph_tier()), theme.attn_faded())
     };
-    // The oldest open hand, and ` +N` for the later ones (phase 1).
+    // The oldest open hand, and ` +N` for the later ones (phase 1). ` ! `
+    // before the words, one cell of page padding after them; a reason too
+    // long for the rows gives up the cells the count needs on the last.
     let more = ticket.hand_more();
-    let reason = if up && more > 0 { format!("{reason} +{more}") } else { reason.to_string() };
-    // ` ! ` before the words, one cell of page padding after them.
-    let wrapped = crate::peek::wrap(&reason, width.saturating_sub(4), HAND_ROWS_MAX);
+    let room = width.saturating_sub(4);
+    let suffix = if up && more > 0 { format!(" +{more}") } else { String::new() };
+    let mut wrapped = crate::peek::wrap(&format!("{reason}{suffix}"), room, HAND_ROWS_MAX);
+    if !suffix.is_empty() && !wrapped.last().is_some_and(|l| l.ends_with(&suffix)) {
+        wrapped = crate::peek::wrap(reason, room, HAND_ROWS_MAX);
+        if let Some(last) = wrapped.last_mut() {
+            let fit = crate::text::truncate(last, room.saturating_sub(suffix.width()));
+            *last = format!("{fit}{suffix}");
+        }
+    }
     wrapped
         .into_iter()
         .enumerate()

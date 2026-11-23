@@ -10,6 +10,15 @@ pub(super) enum Edit<'a> {
     Lower { id: &'a str },
 }
 
+/// A fresh hand id, later than every id this daemon minted before, so two
+/// hands raised in one millisecond keep their raise order by id.
+fn fresh_id() -> String {
+    static GENERATOR: std::sync::Mutex<ulid::Generator> =
+        std::sync::Mutex::new(ulid::Generator::new());
+    let mut generator = GENERATOR.lock().unwrap_or_else(|e| e.into_inner());
+    generator.generate().unwrap_or_else(|_| ulid::Ulid::new()).to_string()
+}
+
 /// What every receipt says a hand for the person does.
 pub(super) const STAYS: &str = "This hand stays until the person lowers it or you withdraw it.";
 
@@ -77,9 +86,16 @@ impl Daemon {
                             .into(),
                     };
                 }
+                // The same words already open for the person by this asker
+                // are that hand, whoever claims the ticket since (the crown's
+                // ruling on the cold read): deduplication comes first.
+                let mut replay = t.person_hands();
+                let fresh = Change::Raise { asker, fresh_id: "", reason };
+                let replays =
+                    matches!(change(&mut replay, fresh, now), Ok(Outcome::AlreadyOpen { .. }));
                 // A worker the crown claims keeps main's single, transient
                 // mark and the crown's wake (ruling 7).
-                if self.hand_is_the_crowns(ticket) {
+                if !replays && self.hand_is_the_crowns(ticket) {
                     return self.agent_raise_hand(by, ticket, reason);
                 }
                 self.raise_person_hand(by, asker, ticket, reason, now)
@@ -92,7 +108,9 @@ impl Daemon {
                         let open_count = hands.count_for(asker) as u64;
                         let changed = t.open_hands != hands.open_hands;
                         if changed {
-                            self.save_person_hands(ticket, hands);
+                            if let Err(message) = self.save_person_hands(ticket, hands) {
+                                return Response::Err { message };
+                            }
                             self.feed.board(by.actor(), "raise_hand", Some(ticket));
                         }
                         Response::AgentHandReceipt {
@@ -113,7 +131,9 @@ impl Daemon {
                 match change(&mut hands, Change::Withdraw { asker, id }, now) {
                     Ok(_) => {
                         let open_count = hands.count_for(asker) as u64;
-                        self.save_person_hands(ticket, hands);
+                        if let Err(message) = self.save_person_hands(ticket, hands) {
+                            return Response::Err { message };
+                        }
                         self.feed.board(by.actor(), "lower_hand", Some(ticket));
                         Response::AgentHandWithdrawn {
                             id: id.to_string(),
@@ -129,7 +149,9 @@ impl Daemon {
                 let person = by.note_author();
                 match change(&mut hands, Change::Lower { id, person: &person }, now) {
                     Ok(_) => {
-                        self.save_person_hands(ticket, hands);
+                        if let Err(message) = self.save_person_hands(ticket, hands) {
+                            return Response::Err { message };
+                        }
                         self.feed.board(by.actor(), "lower_hand", Some(ticket));
                         Response::Ok
                     }
@@ -153,7 +175,7 @@ impl Daemon {
             return Response::Err { message: "no such ticket".into() };
         };
         let mut hands = t.person_hands();
-        let fresh = ulid::Ulid::new().to_string();
+        let fresh = fresh_id();
         let outcome = change(&mut hands, Change::Raise { asker, fresh_id: &fresh, reason }, now);
         let (id, status, age_secs) = match outcome {
             Ok(Outcome::Added) => (fresh, "opened", 0),
@@ -164,7 +186,9 @@ impl Daemon {
         let reason = hands.open(&id).map(|h| h.reason.clone()).unwrap_or_default();
         let open_count = hands.count_for(asker) as u64;
         if status == "opened" {
-            self.save_person_hands(ticket, hands);
+            if let Err(message) = self.save_person_hands(ticket, hands) {
+                return Response::Err { message };
+            }
             self.feed.board(by.actor(), "raise_hand", Some(ticket));
         }
         Response::AgentHandReceipt {
@@ -186,15 +210,56 @@ impl Daemon {
             .is_some_and(|c| self.crown_claims(ticket, c.id, super::crownwake::WakeCause::Raised))
     }
 
-    /// Write the ticket's hands, save and broadcast once.
-    pub(super) fn save_person_hands(&mut self, ticket: ulid::Ulid, hands: PersonHands) {
-        if let Some(t) = self.board.ticket_mut(ticket) {
-            t.open_hands = hands.open_hands;
-            t.closed_hands = hands.closed_hands;
-            let t = t.clone();
-            let _ = store::save_ticket(&self.paths, &t);
+    /// Write the ticket's hands, save and broadcast once. A save that fails
+    /// leaves memory as it was and says why: no receipt promises a hand the
+    /// next restart would not find.
+    pub(super) fn save_person_hands(
+        &mut self,
+        ticket: ulid::Ulid,
+        hands: PersonHands,
+    ) -> Result<(), String> {
+        let Some(t) = self.board.ticket_mut(ticket) else {
+            return Err("no such ticket".into());
+        };
+        let before = t.clone();
+        t.open_hands = hands.open_hands;
+        t.closed_hands = hands.closed_hands;
+        let saved = t.clone();
+        if let Err(e) = store::save_ticket(&self.paths, &saved) {
+            if let Some(t) = self.board.ticket_mut(ticket) {
+                *t = before;
+            }
+            return Err(format!("the ticket could not be saved: {e}"));
         }
         self.broadcast();
+        Ok(())
+    }
+
+    /// The tickets whose crown worker mark the crown claims now.
+    pub(super) fn claimed_marks(&self) -> Vec<ulid::Ulid> {
+        self.board
+            .tickets
+            .iter()
+            .filter(|t| t.raised.is_some() && self.hand_is_the_crowns(t.id))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The crown's worker marks on `claimed` that no crown claims any more
+    /// come down (ruling 7): the mark was the crown's transient one, and
+    /// nobody is left to be told it or to lower it by id.
+    pub(super) fn drop_orphan_marks(&mut self, claimed: Vec<ulid::Ulid>) {
+        for id in claimed {
+            if self.hand_is_the_crowns(id) {
+                continue;
+            }
+            if let Some(t) = self.board.ticket_mut(id) {
+                if t.raised.take().is_some() {
+                    let t = t.clone();
+                    let _ = store::save_ticket(&self.paths, &t);
+                }
+            }
+        }
     }
 
     /// A v7 `[raised]` left on a ticket the crown does not claim becomes one

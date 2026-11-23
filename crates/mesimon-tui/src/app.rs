@@ -8822,7 +8822,9 @@ impl App {
     /// open hand is there to go to, `X` while one is selected.
     pub(crate) fn hand_hints(&self) -> Vec<&'static keymap::Binding> {
         let Screen::Ticket { ticket, .. } = self.screen else { return Vec::new() };
-        if !matches!(self.mode, Mode::Normal) {
+        // Only where `on_scoped_key` takes them: a chord or a dialog over
+        // the page has keys of its own.
+        if !matches!(self.mode, Mode::Normal) || self.scope() != Scope::Ticket {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -8859,8 +8861,14 @@ impl App {
         else {
             return;
         };
-        let Some(at) =
-            self.rail_sessions(ticket).iter().position(|s| format!("agent:{}", s.id) == by)
+        // An asker off the rail (dismissed, gone, a legacy hand) has its
+        // hands in the conversation that holds the rail's orphans.
+        let holder = crate::transcript::orphans_holder(&self.board, ticket);
+        let rail = self.rail_sessions(ticket);
+        let Some(at) = rail
+            .iter()
+            .position(|s| format!("agent:{}", s.id) == by)
+            .or_else(|| holder.and_then(|h| rail.iter().position(|s| s.id == h)))
         else {
             return;
         };
@@ -8877,6 +8885,9 @@ impl App {
             self.open_hand_ids(ticket).into_iter().map(str::to_string).collect();
         let at = open.iter().position(|h| *h == id).unwrap_or(0);
         let next = (1..open.len()).map(|k| &open[(at + k) % open.len()]).next().cloned();
+        if let Some(next) = &next {
+            self.show_hand_asker(ticket, next);
+        }
         self.hand_pick = next.map(|n| (ticket, n));
         self.acknowledge(background::Ack::Hand(ticket, id))
     }

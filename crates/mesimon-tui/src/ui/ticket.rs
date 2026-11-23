@@ -1183,22 +1183,18 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         ) as u16;
         // The selected conversation's hands for the person under the rail
         // (phase 1): there is no zone here to hold them.
-        if let Some(RailRow::Session(rec)) = app.rail_row() {
-            let width = (area.width as usize).saturating_sub(4);
-            let rows = hand_blocks(app, rec, width);
-            let top = rail_y + rail_used + 1;
-            let room = (rail_y + rail_h).saturating_sub(top);
-            if !rows.is_empty() && room > 0 {
-                f.render_widget(
-                    Paragraph::new(rows),
-                    Rect {
-                        x: area.x + 1,
-                        y: top,
-                        width: area.width.saturating_sub(2),
-                        height: room,
-                    },
-                );
-            }
+        let width = (area.width as usize).saturating_sub(4);
+        let rows = match app.rail_row() {
+            Some(RailRow::Session(rec)) => hand_blocks(app, rec, width),
+            _ => unheld_blocks(app, ticket_id, width),
+        };
+        let top = rail_y + rail_used + 1;
+        let room = (rail_y + rail_h).saturating_sub(top);
+        if !rows.is_empty() && room > 0 {
+            f.render_widget(
+                Paragraph::new(rows),
+                Rect { x: area.x + 1, y: top, width: area.width.saturating_sub(2), height: room },
+            );
         }
         draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
     }
@@ -1678,6 +1674,14 @@ fn draw_preview(
     } else if let Some(ticket) = seat.and_then(|id| app.board.ticket(id)) {
         word = Some("PREVIEW");
         lines.push(Line::default());
+        // Hands no conversation here holds (phase 1) above the empty seat:
+        // the page shows what its lower key acts on.
+        let held = unheld_blocks(app, ticket.id, (area.width as usize).saturating_sub(3));
+        if !held.is_empty() {
+            lines.push(Line::default());
+            lines.extend(held);
+            lines.push(Line::default());
+        }
         lines.extend(empty_seat(app, ticket, area));
         foot = Some(ticket.id);
     }
@@ -2799,12 +2803,31 @@ fn hand_blocks(
     rec: &mesimon_core::board::SessionRecord,
     width: usize,
 ) -> Vec<Line<'static>> {
+    let word = crate::transcript::agent_word(rec.kind);
+    let hands: Vec<_> = standalone_hands(app, rec).into_iter().map(|h| (h, word)).collect();
+    hand_rows(app, rec.ticket, &hands, width)
+}
+
+/// The ticket's hands no conversation on its rail holds (phase 1), drawn
+/// as `hand_blocks` draws a conversation's: the page still shows what its
+/// lower key acts on.
+fn unheld_blocks(app: &App, ticket: ulid::Ulid, width: usize) -> Vec<Line<'static>> {
+    hand_rows(app, ticket, &crate::transcript::unheld_hands(&app.board, ticket), width)
+}
+
+/// Hands for the person, each its head (`word` names its asker's kind) and
+/// its words, in the order given, the selected one marked.
+fn hand_rows(
+    app: &App,
+    ticket: ulid::Ulid,
+    hands: &[(crate::transcript::PersonHand, &'static str)],
+    width: usize,
+) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let hands = standalone_hands(app, rec);
-    let picked = app.selected_hand(rec.ticket);
+    let picked = app.selected_hand(ticket);
     let now = mesimon_core::clock::now_ms();
     let mut rows: Vec<Line<'static>> = Vec::new();
-    for h in &hands {
+    for (h, word) in hands {
         if !rows.is_empty() {
             rows.push(Line::default());
         }
@@ -2816,7 +2839,7 @@ fn hand_blocks(
         if let Some(clause) = &h.closed {
             time = format!("{time} ∙ {clause}");
         }
-        let who = format!("{mark} {} raised a hand", crate::transcript::agent_word(rec.kind));
+        let who = format!("{mark} {word} raised a hand");
         let head = Line::from(vec![
             Span::styled(who, ink.add_modifier(Modifier::BOLD)),
             Span::styled(format!("  {time}"), theme.dim2()),

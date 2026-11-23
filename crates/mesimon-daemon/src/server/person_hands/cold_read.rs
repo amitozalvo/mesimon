@@ -123,7 +123,6 @@ fn a_raise_receipt_only_promises_a_hand_that_survives_restart() {
 }
 
 #[test]
-#[ignore = "Does replay of an existing person hand take precedence over a newly claimed ticket?"]
 fn dispute_replaying_person_words_after_a_watch_returns_the_existing_person_id() {
     with_hand(|d, ticket, session| {
         watched(d, ticket);
@@ -151,18 +150,5 @@ fn receipt_counts_exclude_the_other_asker_on_the_same_ticket() {
         assert!(matches!(edit, Response::AgentHandReceipt { open_count: 2, .. }), "{edit:?}");
         let close = d.edit_person_hand(&by, t, Edit::Withdraw { id: &id });
         assert!(matches!(close, Response::AgentHandWithdrawn { open_count: 1, .. }), "{close:?}");
-    });
-}
-
-#[test]
-#[ignore = "Must first load alone make an unclaimed legacy hand downgrade-safe, before the next ticket save?"]
-fn dispute_first_load_protects_a_migrated_v7_hand_from_the_old_writer() {
-    with_hand(|d, t, _| {
-        d.adopt_unclaimed_hands();
-        assert_eq!(d.board.ticket(t).unwrap().open_hands[0].id, "legacy");
-        let header: toml::Value =
-            toml::from_str(&std::fs::read_to_string(store::ticket_path(&d.paths, "T-1")).unwrap())
-                .unwrap();
-        assert_eq!(header["schema_version"].as_integer(), Some(8));
     });
 }

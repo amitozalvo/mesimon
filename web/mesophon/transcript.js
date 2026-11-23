@@ -183,32 +183,35 @@ export function withHand(rows, hand) {
 
 // A conversation's own hands from the board (phase 1): `{id, ms, reason}`,
 // with `closed_by` and `closed_ms` once closed. A recorded `raise_hand` call
-// is the board's row raised in the same second, drawn in the board's current
-// words; a hand with no recorded call is placed by its time, as `withHand`
-// places one. A recorded call no board row names is history, down.
+// is the board's row stamped nearest it within a second either way (the
+// board stamps the call as it hears it), drawn in the board's current words;
+// a hand with no recorded call is placed by its time: before the first row
+// dated after it (and that row's record), last in a conversation with no
+// clock. A recorded call no board row names is history, down.
+const MATCH_MS = 1000;
 function withHands(rows, hands) {
   const left = [...hands].sort((a, b) => a.ms - b.ms);
-  const second = (ms) => Math.floor(ms / 1000);
   const out = rows.map((row, i) => {
     const step = rows[i - 1];
     if (row.kind !== "reply" || step?.kind !== "tool" || step.at !== row.at || !isRaiseHand(stepParts(step.text).name))
       return row;
-    const k = left.findIndex((h) => (row.ms != null ? second(h.ms) === second(row.ms) : words(h.reason) === words(row.text)));
+    let k = -1;
+    if (row.ms != null) {
+      for (let j = 0; j < left.length; j++) {
+        const gap = Math.abs(left[j].ms - row.ms);
+        if (gap < MATCH_MS && (k < 0 || gap < Math.abs(left[k].ms - row.ms))) k = j;
+      }
+    } else k = left.findIndex((h) => words(h.reason) === words(row.text));
     if (k < 0) return { ...row, kind: "hand", up: false };
     const [h] = left.splice(k, 1);
     return handRow(row, h);
   });
   for (const h of left) {
-    const upTo = h.ms + 999;
-    let before = -1;
-    for (let i = out.length - 1; i >= 0; i--) if (out[i].ms != null && out[i].ms <= upTo) { before = i; break; }
-    if (before < 0) {
-      if (!out.length || out.some((r) => r.ms != null)) continue;
-      before = out.length - 1;
-    }
-    let at = before;
-    while (at + 1 < out.length && out[at + 1].at === out[before].at) at++;
-    out.splice(at + 1, 0, handRow({ at: out[before].at, board: true }, h));
+    let at = out.findIndex((r) => r.ms != null && r.ms > h.ms);
+    if (at < 0) at = out.length;
+    while (at > 0 && at < out.length && out[at - 1].at === out[at].at) at--;
+    const record = (out[at - 1] || out[at])?.at;
+    out.splice(at, 0, handRow({ at: record, board: true }, h));
   }
   return out;
 }

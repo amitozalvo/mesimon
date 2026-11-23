@@ -183,14 +183,7 @@ pub(crate) fn person_hands_of(
     // with no author, a session long gone) is the newest conversation's to
     // show, so the page still carries it.
     let newest = orphans_holder(board, ticket) == Some(session);
-    let orphan = |asker: &str| {
-        newest
-            && !board
-                .sessions
-                .iter()
-                .any(|s| s.ticket == ticket && format!("agent:{}", s.id) == asker)
-    };
-    let mine = |asker: &str| asker == by || orphan(asker);
+    let mine = |asker: &str| asker == by || (newest && !asker_on_rail(board, ticket, asker));
     let mut out: Vec<PersonHand> = t
         .open_hands
         .iter()
@@ -208,7 +201,9 @@ pub(crate) fn person_hands_of(
             closed: Some(closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, asker)),
         }))
         .collect();
-    out.sort_by_key(|h| h.ms);
+    // Raise order: the clock, then the id, which the board mints in order
+    // within one millisecond, so a closed row keeps its place.
+    out.sort_by(|a, b| (a.ms, &a.id).cmp(&(b.ms, &b.id)));
     out
 }
 
@@ -240,32 +235,40 @@ const HAND_MATCH_AFTER_MS: u64 = 120_000;
 /// win: the reason can change while the row keeps its place), else a row
 /// of its own at its raise time.
 fn place_person_hands(out: &mut Vec<Message>, rows: &[TranscriptRow], hands: &[PersonHand]) {
-    let mut taken = vec![false; hands.len()];
-    for k in 0..out.len() {
-        if out[k].hand != Some(Raise::Down) || out[k].person.is_some() {
+    // Every call and board hand near enough to be it, nearest pairs first:
+    // an older call cannot take the row of a later call that is its match.
+    let mut pairs: Vec<(u64, usize, usize)> = Vec::new();
+    for (k, m) in out.iter().enumerate() {
+        if m.hand != Some(Raise::Down) || m.person.is_some() {
             continue;
         }
-        let ms = out[k].ms;
-        let text = &rows[out[k].row].text;
-        let near = |h: &PersonHand| match ms {
-            Some(ms) => h.ms + HAND_MATCH_BEFORE_MS >= ms && h.ms <= ms + HAND_MATCH_AFTER_MS,
-            None => same_words(text, &h.reason),
-        };
-        let pick = (0..hands.len())
-            .filter(|&j| !taken[j] && near(&hands[j]))
-            .min_by_key(|&j| ms.map_or(0, |ms| hands[j].ms.abs_diff(ms)));
-        if let Some(j) = pick {
-            taken[j] = true;
-            out[k].person = Some(j);
-            out[k].hand = Some(if hands[j].up() { Raise::Up } else { Raise::Down });
+        let text = &rows[m.row].text;
+        for (j, h) in hands.iter().enumerate() {
+            let near = match m.ms {
+                Some(ms) => h.ms + HAND_MATCH_BEFORE_MS >= ms && h.ms <= ms + HAND_MATCH_AFTER_MS,
+                None => same_words(text, &h.reason),
+            };
+            if near {
+                pairs.push((m.ms.map_or(0, |ms| h.ms.abs_diff(ms)), k, j));
+            }
         }
+    }
+    pairs.sort();
+    let mut taken = vec![false; hands.len()];
+    for (_, k, j) in pairs {
+        if taken[j] || out[k].person.is_some() {
+            continue;
+        }
+        taken[j] = true;
+        out[k].person = Some(j);
+        out[k].hand = Some(if hands[j].up() { Raise::Up } else { Raise::Down });
     }
     for (j, h) in hands.iter().enumerate() {
         if taken[j] {
             continue;
         }
         let raise = if h.up() { Raise::Board } else { Raise::Down };
-        insert_hand(out, h.ms, raise, Some(j), usize::MAX - 1 - hands.len() + j);
+        insert_person_hand(out, h.ms, raise, j, usize::MAX - 1 - hands.len() + j);
     }
 }
 
@@ -274,13 +277,50 @@ fn place_person_hands(out: &mut Vec<Message>, rows: &[TranscriptRow], hands: &[P
 /// conversation with no clock has it last; one whose every message is
 /// later never held the ask (an earlier page, another conversation).
 fn place_hand(out: &mut Vec<Message>, hand: &Hand) {
-    insert_hand(out, hand.ms, Raise::Board, None, usize::MAX);
+    insert_hand(out, hand.ms, hand.ms + 999, Raise::Board, None, usize::MAX);
 }
 
-/// A hand's own row at `ms`, keyed `nth` under its record.
-fn insert_hand(out: &mut Vec<Message>, ms: u64, raise: Raise, person: Option<usize>, nth: usize) {
+/// A board hand for the person at its own millisecond (phase 1): after the
+/// last message written by then and that message's record, before the
+/// first one when every message is later, last with no clock at all.
+fn insert_person_hand(out: &mut Vec<Message>, ms: u64, raise: Raise, person: usize, nth: usize) {
+    let after = out.iter().rposition(|m| m.ms.is_some_and(|at| at <= ms));
+    if after.is_some() || out.iter().all(|m| m.ms.is_none()) {
+        return insert_hand(out, ms, ms, raise, Some(person), nth);
+    }
+    let (key, row) = match out.first() {
+        // Under the first message's record, which no other message's key
+        // reaches: the keys stay in order.
+        Some(first) => ((first.key.0.saturating_sub(1), nth), first.row),
+        None => return,
+    };
+    out.insert(
+        0,
+        Message {
+            key,
+            kind: RowKind::Reply,
+            row,
+            ms: Some(ms),
+            steps: 0,
+            tools: Vec::new(),
+            hand: Some(raise),
+            person: Some(person),
+            crown: None,
+        },
+    );
+}
+
+/// A hand's own row at `ms`, after the messages written by `up_to`, keyed
+/// `nth` under its record.
+fn insert_hand(
+    out: &mut Vec<Message>,
+    ms: u64,
+    up_to: u64,
+    raise: Raise,
+    person: Option<usize>,
+    nth: usize,
+) {
     let hand_ms = ms;
-    let up_to = ms + 999;
     let before = match out.iter().rposition(|m| m.ms.is_some_and(|ms| ms <= up_to)) {
         Some(i) => i,
         None if out.iter().all(|m| m.ms.is_none()) && !out.is_empty() => out.len() - 1,
@@ -366,16 +406,89 @@ pub(crate) fn session_of(
         .or_else(|| board.sessions.iter().rev().find(|s| s.ticket == ticket && readable(s)))
 }
 
-/// The conversation that shows a ticket's hands whose asker has no
-/// session on it (phase 1): the seat holder, else the newest agent's.
+/// Whether `s` is a row on its ticket page's rail: live, or the rail's
+/// one corpse (`App::rail_sessions`' rule).
+fn on_rail(board: &mesimon_core::board::Board, s: &SessionRecord) -> bool {
+    s.state.is_live() || board.rail_corpse(s.ticket).is_some_and(|c| c.id == s.id)
+}
+
+/// Whether the hand author `asker` is a conversation on `ticket`'s rail.
+pub(crate) fn asker_on_rail(
+    board: &mesimon_core::board::Board,
+    ticket: ulid::Ulid,
+    asker: &str,
+) -> bool {
+    board
+        .sessions
+        .iter()
+        .any(|s| s.ticket == ticket && format!("agent:{}", s.id) == asker && on_rail(board, s))
+}
+
+/// The conversation that shows a ticket's hands whose asker is not on its
+/// rail (phase 1: a legacy hand with no author, a session gone or
+/// dismissed): the seat holder, else the newest agent's on the rail.
 pub(crate) fn orphans_holder(
     board: &mesimon_core::board::Board,
     ticket: ulid::Ulid,
 ) -> Option<uuid::Uuid> {
     board
         .live_agent(ticket)
-        .or_else(|| board.sessions.iter().rev().find(|s| s.ticket == ticket && s.kind.is_agent()))
+        .or_else(|| {
+            board
+                .sessions
+                .iter()
+                .rev()
+                .find(|s| s.ticket == ticket && s.kind.is_agent() && on_rail(board, s))
+        })
         .map(|s| s.id)
+}
+
+/// A ticket's hands for the person when no conversation on its rail can
+/// hold them (phase 1): every hand whose asker is off the rail, with the
+/// word for its asker's kind, raise order. Empty while a rail conversation
+/// holds them.
+pub(crate) fn unheld_hands(
+    board: &mesimon_core::board::Board,
+    ticket: ulid::Ulid,
+) -> Vec<(PersonHand, &'static str)> {
+    let Some(t) = board.ticket(ticket) else { return Vec::new() };
+    if orphans_holder(board, ticket).is_some() {
+        return Vec::new();
+    }
+    let word = |asker: &str| {
+        board
+            .sessions
+            .iter()
+            .find(|s| format!("agent:{}", s.id) == asker)
+            .map_or("claude", |s| agent_word(s.kind))
+    };
+    let off = |asker: &str| !asker_on_rail(board, ticket, asker);
+    let mut out: Vec<(PersonHand, &'static str)> = t
+        .open_hands
+        .iter()
+        .filter(|h| off(&h.by))
+        .map(|h| {
+            let hand = PersonHand {
+                id: h.id.clone(),
+                ms: h.at_ms,
+                reason: h.reason.clone(),
+                closed: None,
+            };
+            (hand, word(&h.by))
+        })
+        .chain(t.closed_hands.iter().filter(|c| off(&c.hand.by)).map(|c| {
+            let asker = word(&c.hand.by);
+            let hand = PersonHand {
+                id: c.hand.id.clone(),
+                ms: c.hand.at_ms,
+                reason: c.hand.reason.clone(),
+                closed: Some(closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, asker)),
+            };
+            (hand, asker)
+        }))
+        .collect();
+    out.sort_by(|(a, _), (b, _)| (a.ms, &a.id).cmp(&(b.ms, &b.id)));
+    out
 }
 
 /// A page as the reader answers it.
