@@ -360,3 +360,6 @@ fn lowering_while_reading_further_down_keeps_the_same_lines_on_screen() {
     app.poll_page_transcript();
     assert_eq!(samples(&render(&app, 120, 30)), reading);
 }
+
+#[path = "hand_rail_review.rs"]
+mod review;
