@@ -241,6 +241,20 @@ class Live(unittest.TestCase):
         self.assertFalse(live.model_is([], "m-medium", "M (Medium)"))
         self.assertFalse(live.model_is(["m-medium", "m-flash"], "m-medium", "M (Medium)"))
 
+    def test_hands_read_from_phase_1_and_from_an_older_build(self):
+        new = {"open_hands": [{"id": "H1", "reason": "a"}],
+               "closed_hands": [{"id": "H0", "reason": "z", "closed_by": "local"}]}
+        self.assertEqual(live.file_hands(new), (new["open_hands"], new["closed_hands"]))
+        old = {"raised": {"at": "@1", "by": "agent:x", "reason": "Which one?"}}
+        self.assertEqual(live.file_hands(old),
+                         ([{"id": "", "by": "agent:x", "reason": "Which one?"}], []))
+        self.assertEqual(live.file_hands({"title": "t"}), ([], []))
+        self.assertEqual(live.key({"id": "", "reason": "Which one?"}), "Which one?")
+        call = {"tool_calls": [{"name": "mcp_mesimon_raise_hand",
+                                "args": {"reason": "Which one?"}}]}
+        self.assertEqual(live.genuine(live.file_hands(old)[0], [call]),
+                         live.file_hands(old)[0], "an older build's hand has no receipt id")
+
     def test_the_box_is_the_last_prompt_line(self):
         drawn = "> A: earlier prompt\n  words\n────\n> A: CSV export\n────\n? for shortcuts"
         self.assertEqual(live.box(drawn), "A: CSV export")

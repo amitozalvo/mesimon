@@ -50884,3 +50884,57 @@ and faded ink.
 The tests drive the normal page and pane keys and read real agy-format
 files. The build handoff names the exact red tests, earlier assertions
 and the demo cue that needs updating. [Revised ticket-page contract](phase-1-person-hands.md#handoff-for-the-revised-page)
+## Live test boards: real agy on Gemini 4 Hydrogen (Medium), hands from their own calls (T-1479, 2026-11-24)
+
+**What shipped.** `ci/demo/testboard hands-that-stay-live`: a test board whose two tickets are
+worked by real agy sessions on `gemini-4-hydrogen-medium`. Nothing is scripted. The tickets are
+the person's briefs: A, a CSV export holding three independent decisions; B, a cent-off
+rounding question. Every hand is a raise_hand call the agent made. A scenario's `[live]` table
+selects `ci/demo/live.py`; its `[files]` lay the repository. agy alone gets the person's HOME,
+where its sign-in lives, through a wrapper named by `MESIMON_AGY_BIN`. The daemon reads agy
+through a view folder (`MESIMON_AGY_HOME`: a `settings.json` trusting only the throwaway repo,
+plus links to `brain` and `conversations`), as `ci/rig/agy.py` does, so nothing of the person's
+is copied or written. Each run leaves one agy conversation per seat in their list. The board
+opens only once each ticket has an open hand whose id the board's receipt in that agent's own
+transcript names and whose words its call carried, on the launched `--model` and the
+transcript's model. Anything else stops with its reason and cleans up: agy missing, the model
+unlisted, sign-in, a dead seat, another model, or no hand in `first_hand_minutes`. No other
+model or scripted agent stands in. `--check` on a live scenario is a paid run
+(`live.check`): first hands, then the person's words to A, then one hand lowered by id, then
+B checked. Cleanup adds a sweep of processes naming the board's temp path, never the launcher's
+ancestors. The default binary is the running checkout's build.
+
+**agy's first turn has no board tool (T-1380/T-1381), so the launcher warms it.** The first run
+asked its question in the pane and ended its turn, with no tool to raise a hand. The product's
+`/mcp` warm-up was shelved because a person may be typing in the box. A launcher whose panes
+nobody has attached to does not carry that risk. Each seat starts with its title typed and not
+sent (`submit_prompt: false`). The launcher clears the box, types `/mcp` and closes it once
+mesimon is listed (no model call), then sends title + description through `prompt_session`.
+That is the same road and the same words as a Shift+Enter start.
+
+**Measured, agy 1.5.15, Hydrogen Medium.** agy routes the board's tools through
+`call_mcp_tool` with `{ServerName, ToolName, Arguments}`, capitalised. Told "ask me about each
+as you reach it", Hydrogen raised one hand and waited. Told "put all three to me now, each on
+its own", it raised three. Answered in the pane, it withdrew the answered hand itself
+(`lower_hand`, closed by its session).
+
+- **This build (2a4b4571 + this branch), `--check`: PASS 6/6.** A had 3 open and B 1. The
+  person's aside to A closed none. Lowering one by id closed that one alone, closed by `local`.
+  B was untouched.
+- **Main's build (ebb8abda), `--check`: FAIL 3/4.** A had one hand (main keeps one), and the
+  aside left it with none.
+- **The interactive demo, driven in a private tmux socket.** The card read "+2". `;` cycled and
+  wrapped. `X` lowered the selected hand, which stayed faded as "lowered by you". Words typed
+  in A's pane reached agy. Re-entering A kept the rest. Quit from the menu cleaned up: no
+  temp dir, runtime dir or process left.
+
+**Open, for the ticket-page stage.** On B (one hand, a long reply after it), the page opens
+scrolled to the foot. The hand is off screen and the footer offers neither `;` (one hand,
+counted as selected) nor `X` (only while shown), so the person cannot reach the ticket's only
+hand without scrolling.
+
+**Refuted.** A tier name of agy's label (at most 16 of `[A-Za-z0-9_-]`, so `Hydrogen-Medium`).
+A driver's `tmux send-keys ';'`, even with `-l`, is tmux's command separator and sends nothing:
+send `'\;'`. Reading the parent shell's command line in the sweep killed it.
+
+**Tests.** `python3 -B ci/demo/testboard_test.py` (26, offline) and the three live runs above.

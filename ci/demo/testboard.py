@@ -617,7 +617,8 @@ def main(argv=None):
                     w, names, float(board.live.get("first_hand_minutes", 10)))
             for n, g in got.items():
                 say(f"  verified {n}: agy launched --model {g['launched']}; transcript model "
-                    f"{', '.join(g['model'])}; hand {g['hand']['id']} from its raise_hand call")
+                    f"{', '.join(g['model'])}; hand {g['hand']['id'] or '(no id on this build)'} "
+                    f"from its raise_hand call")
         if a.check and board.live:
             with board.wire() as w:
                 passed, failed = live.check(board, w, names, say)

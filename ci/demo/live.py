@@ -39,6 +39,8 @@ import shutil
 import subprocess
 import time
 
+from wire import WireError
+
 AGY_MODELS_SECONDS = 60
 SEAT_SECONDS = 90
 PROVIDERS = ("agy",)
@@ -215,10 +217,12 @@ def hand_was_called(reason, calls):
 
 
 def genuine(hands, rows):
-    """The hands whose id the board's receipt in this agent's transcript
-    names and whose words its raise_hand call carried."""
+    """The hands whose words this agent's raise_hand call carried and whose
+    id the board's receipt in its transcript names (an older build's hand
+    has no id to match)."""
     calls, ids = raise_calls(rows), receipts(rows)
-    return [h for h in hands if h.get("id") in ids and hand_was_called(h.get("reason", ""), calls)]
+    return [h for h in hands if (not h.get("id") or h["id"] in ids)
+            and hand_was_called(h.get("reason", ""), calls)]
 
 
 # ---------------------------------------------------------------- the board
@@ -264,8 +268,23 @@ def transcript(board, rec):
 
 
 def hands_of(board, name):
-    f = board.ticket_file(name)
-    return f.get("open_hands") or [], f.get("closed_hands") or []
+    """A ticket's (open, closed) hands as its file holds them: phase 1's
+    `open_hands` and `closed_hands`, or an older build's single `[raised]`
+    as one open hand with no id."""
+    return file_hands(board.ticket_file(name))
+
+
+def file_hands(f):
+    open_hands = f.get("open_hands") or []
+    raised = f.get("raised")
+    if not open_hands and isinstance(raised, dict) and raised.get("reason"):
+        open_hands = [{"id": "", "by": raised.get("by", ""), "reason": raised["reason"]}]
+    return open_hands, f.get("closed_hands") or []
+
+
+def key(hand):
+    """A hand's identity: its id, or an older build's words."""
+    return hand.get("id") or hand.get("reason", "")
 
 
 def describe(state):
@@ -452,7 +471,7 @@ def check(board, w, names, say):
 
     first, other = names[0], names[1:]
     wait_idle(w, board, names, 600, say)
-    before = {n: [h["id"] for h in hands_of(board, n)[0]] for n in names}
+    before = {n: [key(h) for h in hands_of(board, n)[0]] for n in names}
     for n in names:
         judge(bool(before[n]), f"{n} has {len(before[n])} open hand(s) of its own")
     w.prompt(board.ids[first], "Quick aside while you wait on me: which file did you "
@@ -464,23 +483,27 @@ def check(board, w, names, say):
         time.sleep(1)
     wait_idle(w, board, [first], 600, say)
     open_now, closed = hands_of(board, first)
-    still = [h["id"] for h in open_now]
-    by_agent = {h["id"] for h in closed if h.get("closed_by", "").startswith("agent:")}
+    still = [key(h) for h in open_now]
+    by_agent = {key(h) for h in closed if h.get("closed_by", "").startswith("agent:")}
     lost = [i for i in before[first] if i not in still and i not in by_agent]
     judge(not lost, f"the person's words closed none of {first}'s hands "
                     f"({len(still)} open, {len(by_agent)} withdrawn by its agent)")
     if still:
         target = still[0]
-        w.request({"cmd": "lower_hand_by_id", "ticket": board.ids[first], "hand": target})
-        open_after, closed_after = hands_of(board, first)
-        judge(target not in [h["id"] for h in open_after]
-              and [h["id"] for h in open_after] == still[1:],
-              f"lowering one of {first}'s hands closed that one alone")
-        row = next((h for h in closed_after if h["id"] == target), {})
-        judge(row.get("closed_by") and not row["closed_by"].startswith("agent:"),
-              f"the lowered hand reads closed by the person ({row.get('closed_by')})")
+        try:
+            w.request({"cmd": "lower_hand_by_id", "ticket": board.ids[first], "hand": target})
+        except (WireError, OSError) as e:
+            judge(False, f"this build lowers no hand by id: {e}")
+        else:
+            open_after, closed_after = hands_of(board, first)
+            judge(target not in [key(h) for h in open_after]
+                  and [key(h) for h in open_after] == still[1:],
+                  f"lowering one of {first}'s hands closed that one alone")
+            row = next((h for h in closed_after if key(h) == target), {})
+            judge(row.get("closed_by") and not row["closed_by"].startswith("agent:"),
+                  f"the lowered hand reads closed by the person ({row.get('closed_by')})")
     for n in other:
-        now = [h["id"] for h in hands_of(board, n)[0]]
+        now = [key(h) for h in hands_of(board, n)[0]]
         judge(all(i in now for i in before[n]), f"{n}'s hand(s) untouched by {first}'s")
     return passed, failed
 
