@@ -138,7 +138,7 @@ pub(crate) struct PersonHand {
     /// When it went up, epoch ms.
     pub ms: u64,
     pub reason: String,
-    /// Closed: the head's clause, `lowered by you 2024-11-07 10:03 UTC`.
+    /// Closed: the head's clause, `lowered by you 05:29`.
     pub closed: Option<String>,
 }
 
@@ -148,16 +148,12 @@ impl PersonHand {
     }
 }
 
-/// `when` as the closure clause spells it: `2024-11-07 10:03 UTC`.
-pub(crate) fn utc_minute(ms: u64) -> String {
-    let t = mesimon_core::usage::utc_of(ms / 1000);
-    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min)
-}
-
-/// Who closed a hand, as its head says: the person, else the agent that
-/// asked (`asker` is its kind's word).
+/// Who closed a hand and when, as its head says it: the person, else the
+/// agent that asked (`asker` is its kind's word). The time in the form the
+/// row gives its raise time (`ui::transcript::when`: the local clock, or
+/// an age once old), so one row never reads two clocks.
 pub(crate) fn closed_clause(by: &str, closed_by: &str, closed_ms: u64, asker: &str) -> String {
-    let when = utc_minute(closed_ms);
+    let when = crate::ui::transcript_when(Some(closed_ms), mesimon_core::clock::now_ms());
     if closed_by == "local" {
         format!("lowered by you {when}")
     } else if closed_by.starts_with("device:") {

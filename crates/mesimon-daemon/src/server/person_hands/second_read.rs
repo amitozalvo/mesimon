@@ -133,13 +133,13 @@ fn ending_the_watch_makes_the_workers_mark_a_person_hand() {
 }
 
 #[test]
-fn a_second_crown_and_page_departure_clear_only_the_orphan_mark() {
+fn a_second_crown_and_page_departure_leave_the_promoted_mark_open_as_a_person_hand() {
     with_hand(|d, t, s| {
         watched(d, t);
         let by = Principal::Agent { session: s };
         assert!(matches!(d.agent_raise_hand(&by, t, "Review?"), Response::AgentRaised { .. }));
         assert!(matches!(d.uncrown(), Response::Ok));
-        // Only the scalar mark is left lit while its original person hand is lowered.
+        // The mark is the person's hand now: lowering `legacy` leaves it lit.
         assert!(matches!(
             d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy" }),
             Response::Ok
@@ -153,7 +153,11 @@ fn a_second_crown_and_page_departure_clear_only_the_orphan_mark() {
         let saved = store::load(&d.paths).unwrap();
         for board in [&d.board, &saved.board] {
             let ticket = board.ticket(t).unwrap();
-            assert!(!ticket.hand_raised());
+            let open: Vec<_> =
+                ticket.open_hands.iter().map(|h| (h.reason.as_str(), h.by.as_str())).collect();
+            assert_eq!(open, [("Review?", format!("agent:{s}").as_str())]);
+            assert!(!["", "legacy"].contains(&ticket.open_hands[0].id.as_str()));
+            assert!(ticket.raised.is_none(), "no mark: the hand stays until someone closes it");
             assert_eq!(ticket.closed_hands[0].hand.id, "legacy");
         }
     });

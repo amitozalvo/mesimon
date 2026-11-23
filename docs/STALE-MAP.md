@@ -50833,3 +50833,7 @@ re-raise. Keeping an orphaned mark transient (round 1): nobody is left to hear i
 loss this phase stops (the crown's ruling). **Open.** Pairing by the receipt's id: no history
 reader keeps a call's result, and carrying it needs a `TranscriptRow` field the TUI's own test
 helpers build exhaustively.
+Round 3 (the crown's rulings): a closed hand's clause gives its closure time in the row's own
+form (`ui::transcript::when`), never a UTC date beside a local raise time; id-first pairing is
+a recorded limit of phase 1, whose road is the in-order pairing; a promotion at nine open hands
+makes a tenth row, a conversion rather than a raise.

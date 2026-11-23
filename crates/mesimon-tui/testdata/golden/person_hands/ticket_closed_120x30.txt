@@ -6,10 +6,10 @@
 
   PREVIEW                                                                                  SESSIONS                  1
 
-   ¡ claude raised a hand  >1y ∙ lowered by you 2024-11-07 10:03 UTC                      ✓ ✻ claude               >1y
+   ¡ claude raised a hand  >1y ∙ lowered by you >1y                                       ✓ ✻ claude               >1y
    Keep the accent?                                                                        x sleep
 
-   ¡ claude raised a hand  >1y ∙ withdrawn by claude 2024-11-07 10:04 UTC
+   ¡ claude raised a hand  >1y ∙ withdrawn by claude >1y
    Which width?
 
  › ! claude raised a hand  >1y

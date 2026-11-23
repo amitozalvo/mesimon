@@ -31,7 +31,7 @@ pub(super) const WIDTH: u16 = 68;
 const PAD: &str = super::ticket::GUTTER;
 
 /// When a message was written: the clock today, how long ago before that.
-pub(super) fn when(ms: Option<u64>, now_ms: u64) -> String {
+pub(crate) fn when(ms: Option<u64>, now_ms: u64) -> String {
     match ms {
         Some(ms) if crate::frame_clock::before(now_ms, ms.saturating_add(20 * 3_600_000)) => {
             crate::localtime::clock_word(ms / 1000).unwrap_or_default()

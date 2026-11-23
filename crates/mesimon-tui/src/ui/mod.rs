@@ -26,6 +26,8 @@ mod themes;
 mod ticket;
 mod tour;
 mod transcript;
+/// A message's time as the page spells it, for a closed hand's clause.
+pub(crate) use transcript::when as transcript_when;
 pub(crate) mod usage;
 
 pub(crate) use card::{CrownMark, Land};
