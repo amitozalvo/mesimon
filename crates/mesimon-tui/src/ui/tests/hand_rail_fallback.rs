@@ -1,0 +1,36 @@
+//! A hand whose asker the board keeps no record of (T-1479): the page shows
+//! that hand alone and says so, at either width, and still lowers it.
+use super::*;
+
+fn orphaned() -> App {
+    let mut b = proofs(3);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands[1].by = format!("agent:{}", uuid_n(77));
+    let mut app = app_graphite(b);
+    open_ticket(&mut app);
+    select_hand_from_top(&mut app, 1);
+    app
+}
+
+#[test]
+fn a_hand_with_no_record_of_its_asker_shows_alone_and_borrows_no_history() {
+    for (w, h) in SIZES {
+        let mut app = orphaned();
+        let lines = render(&app, w, h);
+        let page = lines.join("\n");
+        assert_eq!(marked_rail_reason(&lines).as_deref(), Some("Which width?"), "{page}");
+        // The narrow page's rail lists the other hands: read its preview.
+        let preview = if w >= 120 {
+            wide_preview(&app, h).join("\n")
+        } else {
+            let at = lines.iter().position(|l| l.trim_start().starts_with("PREVIEW")).unwrap();
+            lines[at..lines.len() - 1].join("\n")
+        };
+        assert!(preview.contains("no longer on this board"), "{page}");
+        let text = preview.to_lowercase();
+        for other in ["accent", "release", "width proof", "width sample"] {
+            assert!(!text.contains(other), "{other} in\n{page}");
+        }
+        key(&mut app, KeyCode::Char('X'));
+        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"], "{page}");
+    }
+}

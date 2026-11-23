@@ -363,3 +363,6 @@ fn lowering_while_reading_further_down_keeps_the_same_lines_on_screen() {
 
 #[path = "hand_rail_review.rs"]
 mod review;
+
+#[path = "hand_rail_fallback.rs"]
+mod fallback;

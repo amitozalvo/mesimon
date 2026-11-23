@@ -1482,6 +1482,9 @@ pub(crate) struct Composed {
     pub selected: Option<LinkAt>,
     pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
     pub doc: PageDoc,
+    /// Each hand's head row among `rows`, by the hand's id (phase 1): where
+    /// the page reads a hand, open or lowered.
+    pub heads: std::rc::Rc<Vec<(String, usize)>>,
 }
 
 /// One message's rows and links, rendered once for its words, width and
@@ -2388,11 +2391,13 @@ pub struct App {
     /// faded, so the cursor and the rows under it stay put; leaving the
     /// page forgets the list, and the next visit lists only open hands.
     pub(crate) visit: std::cell::RefCell<Option<(ulid::Ulid, Vec<VisitHand>)>>,
-    /// Where the narrow page's preview of each hand row stands in its
-    /// conversation, for this visit (phase 1): chosen as the row is first
-    /// shown, so lowering the hand moves no line.
-    pub(crate) visit_tops:
-        std::cell::RefCell<std::collections::HashMap<(ulid::Ulid, String), usize>>,
+    /// Where the reader left each hand row's document this visit (phase 1),
+    /// by hand id: the pager's key and offset as the cursor left the row.
+    /// Coming back restores it; a row first landed on reveals its raise.
+    pub(crate) visit_reads: std::cell::RefCell<std::collections::HashMap<String, (u64, usize)>>,
+    /// The hand whose document the last frame's preview drew, and that
+    /// document's pager key (phase 1): what leaving the row may keep.
+    pub(crate) read_at: std::cell::RefCell<Option<(String, u64)>>,
     /// What the last frame drew of the selected hand (phase 1): whether its
     /// head and words were on screen. The draw decides it; the footer and
     /// `X` read it, so `X` never lowers a hand the page is not showing.
@@ -2931,7 +2936,8 @@ impl App {
             held: None,
             lowered: std::collections::HashMap::new(),
             visit: std::cell::RefCell::new(None),
-            visit_tops: std::cell::RefCell::default(),
+            visit_reads: std::cell::RefCell::default(),
+            read_at: std::cell::RefCell::new(None),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
             archive: None,
@@ -8888,19 +8894,28 @@ impl App {
         }
     }
 
-    /// The conversation a hand row shows beside it (phase 1): its asker's on
-    /// the rail, or, for an asker off the rail (dismissed, gone, a legacy
-    /// hand), the conversation that holds the rail's orphans.
+    /// The conversation a hand row shows beside it (phase 1): its asker's
+    /// own record, on the rail or not (a dismissed asker's conversation is
+    /// still its own), and nobody else's. `None` where the board keeps no
+    /// record of who asked (a legacy hand, a session gone from the board):
+    /// the page then says so rather than show another session's words.
     pub(crate) fn hand_asker<'a>(
         &'a self,
         ticket: ulid::Ulid,
         row: &VisitHand,
     ) -> Option<&'a mesimon_core::board::SessionRecord> {
-        let rail = self.rail_sessions(ticket);
-        rail.iter().find(|s| format!("agent:{}", s.id) == row.by).copied().or_else(|| {
-            let holder = crate::transcript::orphans_holder(&self.board, ticket)?;
-            rail.into_iter().find(|s| s.id == holder)
-        })
+        let id = row.by.strip_prefix("agent:")?;
+        self.board.sessions.iter().find(|s| s.ticket == ticket && s.id.to_string() == id)
+    }
+
+    /// The hand the page is reading (phase 1): the one whose NEEDS YOU row
+    /// the cursor is on, open or lowered during this visit. What `X` can
+    /// lower is `selected_hand`, which is open only.
+    pub(crate) fn reading_hand(&self, ticket: ulid::Ulid) -> Option<String> {
+        if self.ticket_page() != Some(ticket) {
+            return None;
+        }
+        self.rail_hand().map(|(row, _)| row.id)
     }
 
     /// `X` on a ticket page (phase 1): the person lowers the selected hand,
@@ -9133,7 +9148,7 @@ impl App {
 
     /// The ticket whose PAGE is open, and only that — the board's cursor and
     /// a diff's subject are not a page. `subject()`'s narrower sibling.
-    fn ticket_page(&self) -> Option<ulid::Ulid> {
+    pub(crate) fn ticket_page(&self) -> Option<ulid::Ulid> {
         match &self.screen {
             Screen::Ticket { ticket, .. } => Some(*ticket),
             _ => None,
@@ -9936,6 +9951,13 @@ impl App {
             Screen::Ticket { ticket, rail_idx } => Some((ticket, rail_idx)),
             _ => None,
         };
+        // The hand row the cursor may be leaving, and where its document's
+        // reader stands, if the last frame drew it.
+        let leaving = self.rail_hand().map(|(row, _)| row.id).and_then(|id| {
+            let (shown, key) = self.read_at.borrow().clone()?;
+            let v = self.preview.view.get();
+            (shown == id && v.key == Some(key)).then_some((id, (key, v.offset)))
+        });
         let done = self.handle_key_phase1(code, mods);
         if !matches!(code, KeyCode::Char('X')) {
             if let HandShown::Drawn(_) = self.hand_shown.get_mut() {
@@ -9944,8 +9966,19 @@ impl App {
         }
         match (before, &self.screen) {
             (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) if ticket == *now => {
-                if was != *rail_idx && matches!(self.rail_row(), Some(RailRow::Hand(_))) {
-                    self.hand_reveal.set(true);
+                if was != *rail_idx {
+                    if let Some((id, at)) = leaving {
+                        self.visit_reads.borrow_mut().insert(id, at);
+                    }
+                    // Back on a row read this visit: where the reader left
+                    // it. A row first landed on: its raise, once drawn.
+                    let landed = self.rail_hand().map(|(row, _)| row.id);
+                    let kept =
+                        landed.as_ref().and_then(|id| self.visit_reads.borrow().get(id).copied());
+                    self.hand_reveal.set(landed.is_some() && kept.is_none());
+                    if let Some(at) = kept {
+                        self.preview.request.set(Some(at));
+                    }
                 }
             }
             (Some(_), _) => self.end_visit(),
@@ -17757,7 +17790,8 @@ impl App {
     /// Forget the page's NEEDS YOU rows (phase 1): the person left it.
     pub(crate) fn end_visit(&self) {
         self.visit.borrow_mut().take();
-        self.visit_tops.borrow_mut().clear();
+        self.visit_reads.borrow_mut().clear();
+        self.read_at.borrow_mut().take();
     }
 
     /// The hand row under the ticket page's cursor (phase 1), and whether
