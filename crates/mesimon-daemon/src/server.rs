@@ -1265,6 +1265,12 @@ pub struct Daemon {
     /// one undo slot does; undoing restores the hands exactly, and a later
     /// restore from the archive starts with none open. Memory only.
     archive_undo: Option<(ulid::Ulid, mesimon_core::person_hand::PersonHands)>,
+    /// Tickets whose `raised` is a crown's worker mark no crown claims any
+    /// more (phase 1, ruling 7): still the transient mark main's roads take
+    /// down (a prompt, a page left), never a hand for the person. Memory
+    /// only: after a restart an unclaimed mark loads as a legacy hand with
+    /// an id the person can lower.
+    orphan_marks: std::collections::HashSet<ulid::Ulid>,
     /// The session whose dialog the `answer_agent` call in hand queued an
     /// answer for (T-569): the writer loop parks that call's reply with the
     /// delivery (`control_park_reply`), which answers it when it settles.
@@ -2504,6 +2510,7 @@ impl Daemon {
             crown_watched: Default::default(),
             crown_held: Default::default(),
             archive_undo: None,
+            orphan_marks: Default::default(),
             answer_waits: None,
             column_reviews: Vec::new(),
             modroad,
@@ -11414,7 +11421,7 @@ impl Daemon {
         let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = Some(id);
-        self.drop_orphan_marks(marks);
+        self.remember_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11430,7 +11437,7 @@ impl Daemon {
         let marks = self.claimed_marks();
         self.crown_leaves();
         self.board.crown = None;
-        self.drop_orphan_marks(marks);
+        self.remember_orphan_marks(marks);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -11456,7 +11463,7 @@ impl Daemon {
             let marks = self.claimed_marks();
             self.crown_leaves();
             self.board.crown = None;
-            self.drop_orphan_marks(marks);
+            self.remember_orphan_marks(marks);
             self.persist_columns();
             self.feed.board("automation", "uncrown", Some(id));
         }
@@ -19664,8 +19671,11 @@ impl Daemon {
         // Phase 1: an older client's idless departure lowers no hand for
         // the person; only the crown's transient worker mark comes off.
         match self.board.ticket(id) {
-            Some(t) if t.raised.is_none() || !self.hand_is_the_crowns(id) => Response::Ok,
-            _ => self.with_ticket(id, |t| t.raised = None),
+            Some(t) if t.raised.is_none() || !self.crowns_mark(id) => Response::Ok,
+            _ => {
+                self.orphan_marks.remove(&id);
+                self.with_ticket(id, |t| t.raised = None)
+            }
         }
     }
 
@@ -19700,9 +19710,10 @@ impl Daemon {
         // Phase 1: these roads take down only the crown's transient worker
         // mark. A hand for the person, a legacy one held in memory before its
         // first save included, stays until the person or its asker closes it.
-        if !self.hand_is_the_crowns(ticket) {
+        if !self.crowns_mark(ticket) {
             return false;
         }
+        self.orphan_marks.remove(&ticket);
         let Some(t) = self.board.ticket_mut(ticket) else { return false };
         if t.raised.take().is_none() {
             return false;

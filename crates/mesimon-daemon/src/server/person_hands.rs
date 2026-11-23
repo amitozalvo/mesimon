@@ -246,20 +246,20 @@ impl Daemon {
     }
 
     /// The crown's worker marks on `claimed` that no crown claims any more
-    /// come down (ruling 7): the mark was the crown's transient one, and
-    /// nobody is left to be told it or to lower it by id.
-    pub(super) fn drop_orphan_marks(&mut self, claimed: Vec<ulid::Ulid>) {
+    /// stay what they were (ruling 7): the transient mark, which main's
+    /// roads take down, never a hand nobody can lower by id.
+    pub(super) fn remember_orphan_marks(&mut self, claimed: Vec<ulid::Ulid>) {
         for id in claimed {
-            if self.hand_is_the_crowns(id) {
-                continue;
-            }
-            if let Some(t) = self.board.ticket_mut(id) {
-                if t.raised.take().is_some() {
-                    let t = t.clone();
-                    let _ = store::save_ticket(&self.paths, &t);
-                }
+            if !self.hand_is_the_crowns(id) {
+                self.orphan_marks.insert(id);
             }
         }
+    }
+
+    /// Whether the ticket's `raised` is a crown's transient worker mark: one
+    /// the crown claims now, or one a crown claimed and left behind.
+    pub(super) fn crowns_mark(&self, ticket: ulid::Ulid) -> bool {
+        self.orphan_marks.contains(&ticket) || self.hand_is_the_crowns(ticket)
     }
 
     /// A v7 `[raised]` left on a ticket the crown does not claim becomes one
