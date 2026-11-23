@@ -1130,10 +1130,15 @@ fn post_with(
                     }
                     // No terminal-notifier: `osascript`'s banner would wear
                     // Script Editor's icon (T-605). The same words go to a
-                    // Mesimon applet; a failed build keeps `osascript`.
+                    // Mesimon applet; a failed build keeps `osascript`, and
+                    // so does a Control key held past the wait, which would
+                    // open the applet's startup screen (T-1481).
                     if cfg!(target_os = "macos") && ch.banner == Banner::Osascript {
                         match crate::notification_app::prepare_applet(dir) {
-                            Ok(program) => argv = applet_argv(&program, &f),
+                            Ok(program) if crate::notification_app::control_released() => {
+                                argv = applet_argv(&program, &f)
+                            }
+                            Ok(_) => {}
                             Err(e) => icon_error = Some(io_error_without_icon(e)),
                         }
                     }

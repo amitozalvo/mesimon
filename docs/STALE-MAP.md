@@ -50587,3 +50587,25 @@ Code. The filter missed function keys, so even a wrapped row containing only `·
 survived. It now recognizes F1 through F12. On a wider pane Codex can put the warning count
 beside `? for shortcuts` with padding between them. The filter reads those as separate columns,
 so the warning survives when the keys on either side go. Both layouts are covered in `live.rs`.
+
+## A held Control no longer opens the notification applet's startup screen (T-1481, 2026-11-24, the author: "im getting a weird prompt from mesimon since i started working on this new machine")
+
+**Seen.** On a Mac without terminal-notifier (a new machine, macOS 27.2.1), a window titled
+Mesimon read "Press Run to run this script, or Quit to quit." That is an AppleScript applet's
+startup screen, and the applet is T-605's banner sender. Its Info.plist already has
+`OSAAppletShowStartupScreen = false`. The applet runtime still shows the screen when Control is
+held at launch, and a person at the board holds Control often. Measured: a launch with nothing
+held quits in under half a second. A launch while the author held Control opened the window. The
+system log showed real banners on that day staying up 3 to 10 seconds, one per window seen.
+
+**Shipped.** `notification_app::control_released` reads the session's modifier state
+(`CGEventSourceFlagsState`, combined session, `kCGEventFlagMaskControl`; no permission needed)
+and waits up to 2 s for Control to be let go before `post_with` hands the words to the applet.
+Still held at the deadline, that banner keeps the plain `osascript` rung (Script Editor's icon,
+no window). The wait runs on the notifier's worker, never the board's loop. The terminal-notifier
+copy is a Cocoa app with no startup screen and is not gated.
+
+**Refuted.** Rebuilding the applet with the startup screen off (it already was). Waiting a fixed
+delay (the key can be held longer than any delay; the deadline falls back instead).
+
+**Tests.** `the_applet_waits_for_a_held_control_and_gives_up_past_the_wait`.

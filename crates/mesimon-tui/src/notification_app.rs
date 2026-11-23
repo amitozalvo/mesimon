@@ -155,6 +155,54 @@ fn prepare_applet_with(
     publish(home, &generation, APPLET, &icon, |staged_app| build(staged_app, &icon))
 }
 
+/// How long a banner waits for a held Control key before it takes the
+/// `osascript` rung instead of the applet.
+const CONTROL_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether the applet may be launched now. An applet started while Control
+/// is held shows its startup screen ("Press Run to run this script, or Quit
+/// to quit.") whatever `OSAAppletShowStartupScreen` says, and a person at the
+/// board holds Control often (T-1481, measured on macOS 27). Waits for the
+/// key to be let go; still held at [`CONTROL_WAIT`], the caller keeps
+/// `osascript`, whose banner wears Script Editor's icon but opens no window.
+/// Runs on the notifier's worker, so the wait never holds the board.
+pub(crate) fn control_released() -> bool {
+    wait_for_release(control_held, CONTROL_WAIT, Duration::from_millis(20))
+}
+
+fn wait_for_release(held: impl Fn() -> bool, wait: Duration, poll: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while held() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+    true
+}
+
+/// The session's modifier state, which any process may read without a
+/// permission (unlike posting events).
+#[cfg(target_os = "macos")]
+fn control_held() -> bool {
+    #[allow(non_snake_case)]
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceFlagsState(state: i32) -> u64;
+    }
+    /// `kCGEventSourceStateCombinedSessionState`.
+    const COMBINED_SESSION: i32 = 0;
+    /// `kCGEventFlagMaskControl`.
+    const CONTROL: u64 = 0x0004_0000;
+    // SAFETY: a pure read of the window server's modifier state.
+    unsafe { CGEventSourceFlagsState(COMBINED_SESSION) & CONTROL != 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn control_held() -> bool {
+    false
+}
+
 fn build_applet(app: &Path, icon: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let parent = app.parent().ok_or_else(|| io::Error::other("applet has no parent"))?;
@@ -410,6 +458,28 @@ mod tests {
             prepare_applet_with(&home, |_, _| panic!("must reuse a sealed applet")).unwrap(),
             first
         );
+    }
+
+    /// T-1481: the applet starts only once Control is up; a key held past
+    /// the wait gives up on it rather than opening its startup screen.
+    #[test]
+    fn the_applet_waits_for_a_held_control_and_gives_up_past_the_wait() {
+        let poll = Duration::from_millis(1);
+        let wait = Duration::from_millis(200);
+        assert!(wait_for_release(|| false, wait, poll), "nothing held starts at once");
+        let reads = std::cell::Cell::new(0);
+        let released = wait_for_release(
+            || {
+                reads.set(reads.get() + 1);
+                reads.get() <= 3
+            },
+            wait,
+            poll,
+        );
+        assert!(released && reads.get() == 4, "let go mid-wait starts it ({} reads)", reads.get());
+        let start = Instant::now();
+        assert!(!wait_for_release(|| true, Duration::from_millis(30), poll), "held throughout");
+        assert!(start.elapsed() >= Duration::from_millis(30));
     }
 
     #[cfg(target_os = "macos")]
