@@ -158,3 +158,6 @@ fn receipt_counts_exclude_the_other_asker_on_the_same_ticket() {
 
 #[path = "second_read.rs"]
 mod second_read;
+
+#[path = "third_read.rs"]
+mod third_read;

@@ -206,3 +206,6 @@ fn a_constant_recording_clock_offset_keeps_withdraw_then_reraise_in_order() {
         .collect();
     assert_eq!(rows, [(Some("a"), Some(Raise::Down)), (Some("b"), Some(Raise::Up))]);
 }
+
+#[path = "third_read.rs"]
+mod third_read;

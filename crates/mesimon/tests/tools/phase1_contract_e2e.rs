@@ -184,3 +184,55 @@ fn selected_local_id_survives_the_wire_and_an_agent_cannot_use_the_persons_comma
     assert_eq!(remaining[0]["reason"], "First?");
     assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
 }
+
+#[test]
+fn third_read_a_published_promotion_id_survives_a_real_daemon_restart() {
+    use mesimon_core::command::{Command, Response};
+    use mesimon_core::Principal;
+
+    let Some(h) = Harness::boot("ph-promotion-restart", Some("#!/bin/sh\ncat >/dev/null\n")) else {
+        return;
+    };
+    let mut client = h.client("ph-promotion-restart");
+    client.open_to_new("TODO");
+    let ticket = client.create_ticket("Worker");
+    let worker_session = client.spawn_claude(ticket);
+    let crown = client.create_ticket("Coordinate");
+    let crown_session = client.spawn_claude(crown);
+    assert!(matches!(client.request(Command::CrownTicket { id: crown }), Response::Ok));
+    h.prompt_turn(&mut client, crown_session);
+    let key = client.key_of(ticket);
+    let seen = client.agent_read(crown_session, &key).unwrap().seen;
+    let watch = client.send(
+        Principal::Agent { session: crown_session },
+        Command::AgentWatchTicket { key: key.clone(), unwatch: false, seen },
+    );
+    assert!(matches!(watch, Response::AgentTicketUpdated { .. }), "{watch:?}");
+    let mark = client.send(
+        Principal::Agent { session: worker_session },
+        Command::AgentRaiseHand { reason: "Review?".into() },
+    );
+    assert!(matches!(mark, Response::AgentRaised { .. }), "{mark:?}");
+    let file = h.paths.board_dir.join("board/tickets").join(key).join("ticket.toml");
+    assert!(client.board().ticket(ticket).unwrap().raised.is_some());
+    let blocked = file.with_extension("tmp");
+    fs::create_dir(&blocked).unwrap();
+    client.request(Command::Uncrown);
+    let before = client.board().ticket(ticket).unwrap().open_hands.clone();
+    drop(client);
+    // Storage is available again to the replacement daemon.
+    h.restart_after(|| fs::remove_dir(blocked).unwrap());
+    let board = h.client("ph-promotion-restored").board();
+    let restored = board.ticket(ticket).unwrap();
+    for published in before {
+        assert!(
+            restored.open_hands.contains(&published),
+            "published {published:?}, restarted with {:?}",
+            restored.open_hands
+        );
+    }
+    assert!(
+        restored.raised.as_ref().is_some_and(|r| r.reason == "Review?")
+            || restored.open_hands.iter().any(|h| h.reason == "Review?")
+    );
+}

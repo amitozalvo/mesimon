@@ -1,0 +1,38 @@
+[
+  {
+    "name": "replay, withdrawal, new raise and reword",
+    "calls": [[100, "Name?"], [360, "Name?"], [700, "Name?"]],
+    "hands": [["a", 230, "Name?", true], ["b", 830, "New name?", false]],
+    "shown": [["a", "Name?", false], [null, "Name?", false], ["b", "New name?", true]]
+  },
+  {
+    "name": "a migrated hand before a native hand at the same instant",
+    "calls": [[0, "Old?"]],
+    "hands": [["legacy", 0, "Old?", false], ["01ARZ3NDEKTSV4RRFFQ69G5FAV", 0, "New?", false]],
+    "shown": [["legacy", "Old?", true], ["01ARZ3NDEKTSV4RRFFQ69G5FAV", "New?", true]]
+  },
+  {
+    "name": "a call with no board hand",
+    "calls": [[500, "Historical?"]],
+    "hands": [],
+    "shown": [[null, "Historical?", false]]
+  },
+  {
+    "name": "a hand with no matching call",
+    "calls": [[300, "Historical?"]],
+    "hands": [["b", 181000, "Board only?", false]],
+    "shown": [[null, "Historical?", false], ["b", "Board only?", true]]
+  },
+  {
+    "name": "a call two seconds before its edited hand",
+    "calls": [[100, "Original?"]],
+    "hands": [["a", 2100, "Reworded?", false]],
+    "shown": [["a", "Reworded?", true]]
+  },
+  {
+    "name": "a later recording does not put an equal-clock board-only row above its migrated predecessor",
+    "calls": [[100, "Original?"]],
+    "hands": [["legacy", 0, "Earlier?", false], ["01ARZ3NDEKTSV4RRFFQ69G5FAV", 0, "Later?", false]],
+    "shown": [["legacy", "Earlier?", true], ["01ARZ3NDEKTSV4RRFFQ69G5FAV", "Later?", true]]
+  }
+]
