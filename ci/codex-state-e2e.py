@@ -470,19 +470,8 @@ class Verification:
         if close_hooks and sid in self.hook_trusted:
             self.tm("send-keys", "-t", target, "Escape")
             return
-        # Only the explicitly requested, read-only scoped tool can be approved.
-        # Unknown permissions or hook-trust screens remain visible/inconclusive.
-        if self.args.case in ("mcp", "brief") and "get_ticket" in screen and "mesimon" in screen.lower() and "Allow" in screen:
-            self.tm("send-keys", "-t", target, "Enter")
-            self.mark(action="native_allow_scoped_get_ticket_once", session=sid)
-            time.sleep(0.3)
-        # T-1089: the two note tools the read-other prompt names, keyed to
-        # another ticket; the daemon, not this dialog, judges each.
-        elif (self.args.case == "read-other" and ("read_note" in screen or "write_note" in screen)
-              and "mesimon" in screen.lower() and "Allow" in screen):
-            self.tm("send-keys", "-t", target, "Enter")
-            self.mark(action="native_allow_keyed_note_tool", session=sid)
-            time.sleep(0.3)
+        if 'Allow the mesimon MCP server to run tool "' in screen:
+            raise AssertionError("Codex requested approval for a preapproved Mesimon board tool")
 
     def wait(self, sid, description, predicate, timeout=55, consent=True):
         end = time.monotonic() + min(timeout, self.args.timeout)
@@ -559,7 +548,8 @@ class Verification:
             return
         sentinel = "MESIMON_CODEX_ACCEPTED"
         if self.args.case == "mcp":
-            prompt = "Call mesimon get_ticket once to read this ticket, then answer in chat exactly " + sentinel + ". Do not write notes, modify files, or call other board tools."
+            prompt = ("Read this ticket with get_ticket and use write_note to add a note containing "
+                      "exactly MESIMON_MCP_WRITE. Then reply exactly " + sentinel + ".")
         elif self.args.case == "interrupt":
             prompt = "Run sleep 25 in the terminal, wait until it finishes, then reply exactly " + sentinel + "."
         else:
@@ -572,11 +562,14 @@ class Verification:
             self.wait(sid, "interruption never promotes to REVIEW", lambda session, ticket, screen:
                       session["state"] == {"state":"idle", "stop_reason":"interrupted"} and ticket["column"] == "IN PROGRESS")
             return
-        session, _, _ = self.completed(sid, sentinel)
+        session, ticket, _ = self.completed(sid, sentinel)
         if self.args.case == "mcp":
             if not session.get("ticket_read"):
                 raise AssertionError("native reply completed but scoped get_ticket did not mark the ticket read")
-            self.mark(assertion="scoped MCP reached the actual Codex session principal", passed=True)
+            if not any(self.request("read_note", ticket=ticket["id"], note=note["id"]).get("text", "").strip()
+                       == "MESIMON_MCP_WRITE" for note in ticket["notes"]):
+                raise AssertionError("the scoped MCP write did not create the requested note")
+            self.mark(assertion="Codex read its ticket and wrote its note without MCP approval", passed=True)
         if self.args.case == "handover":
             thread = session.get("codex_thread_id")
             target = sid.replace("-", "")[:16]

@@ -128,6 +128,7 @@ fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything(
     assert_eq!(code, 0, "{mcp}");
     assert!(mcp.is_ascii(), "{mcp}");
     for needle in [
+        "default_tools_approval_mode=\"approve\"",
         "/agy/<session>/.agents/hooks.json",
         "/agy/<session>.json",
         "/agy/<session>/.agents/mcp_config.json",

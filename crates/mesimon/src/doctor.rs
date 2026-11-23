@@ -1480,7 +1480,7 @@ fn render_mcp(repo: &std::path::Path) -> Result<String> {
     let bin = mesimon_daemon::hook_settings::mesimon_bin();
     // A fixed nil uuid: the real blob differs only in the session id, and a
     // fresh one on every run would make this output impossible to diff.
-    let blob = mesimon_daemon::hook_settings::mcp_config_json(
+    let config = mesimon_daemon::hook_settings::mcp_config(
         &paths,
         &bin,
         uuid::Uuid::nil(),
@@ -1490,20 +1490,14 @@ fn render_mcp(repo: &std::path::Path) -> Result<String> {
     let mut out = String::new();
     writeln!(out, "Mesimon MCP launch configuration (when agent tools are enabled)")?;
     writeln!(out, "Claude Code:")?;
-    writeln!(out, "  --mcp-config '{blob}'")?;
+    writeln!(out, "  --mcp-config '{config}'")?;
     writeln!(
         out,
         "  --allowedTools {}",
         mcp::allowed_tool_names(mesimon_core::board::AgentTools::Full).join(",")
     )?;
-    let value: serde_json::Value = serde_json::from_str(&blob)?;
-    let server = &value["mcpServers"][mcp::SERVER_NAME];
     writeln!(out, "Codex app-server and native TUI:")?;
-    writeln!(
-        out,
-        "  -c 'mcp_servers.mesimon={{command={},args={}}}'",
-        server["command"], server["args"]
-    )?;
+    writeln!(out, "  -c '{}'", mesimon_daemon::agents::codex::mcp_config_flag(&config))?;
     let agy_root = paths.state_dir.join("agy");
     writeln!(out, "agy:")?;
     writeln!(
@@ -1520,7 +1514,7 @@ fn render_mcp(repo: &std::path::Path) -> Result<String> {
     )?;
     writeln!(out)?;
     writeln!(out, "  --strict-mcp-config is NOT passed: your own MCP servers still load.")?;
-    writeln!(out, "  --allowedTools pre-approves the read tools only; writers still prompt.")?;
+    writeln!(out, "  Claude Code's --allowedTools pre-approves read tools. Writers still prompt on the hooks road.")?;
     writeln!(out, "  <session> above is the per-session uuid; nothing else varies.")?;
     writeln!(out, "Claude Code 2.1.287 and newer, with mesimon's mod (see `claude road`):")?;
     writeln!(out, "  no --mcp-config and no --allowedTools. The mod registers the same tools,")?;

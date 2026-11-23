@@ -448,13 +448,6 @@ def heard_the_ask(heard, asked):
     return not asked or any(flat(text) in flat(heard) for text in asked)
 
 
-# What the rig allows, matched exactly (a live model writes these requests):
-# Codex's one-tool approval for mesimon's own server, as 0.163 words it, and a
-# worker committing in its own folder (its worktree, or the checkout for a
-# worker on the shared checkout) in one of three plain shapes.
-MCP_APPROVAL = re.compile(r'Allow the mesimon MCP server to run tool "([a-z_]+)"\?')
-
-
 def plain_git(tokens):
     """`git status`, `git add <paths>` (no option, no path outside the
     worktree), or `git commit -m <message>` / `-am <message>`: nothing else."""
@@ -484,9 +477,7 @@ PLAIN_MESSAGE = re.compile(r"[A-Za-z0-9 ._,:/@+-]+")
 def approval_decision(request, role, worktree):
     """What the rig, as the person at the desk, does with a native approval
     on a crown fixture: (True, what) to allow it once, (False, why) to leave
-    it standing. A board tool is allowed when the request names mesimon's
-    server exactly and one of BOARD_TOOLS (the daemon's authorize is their
-    gate); a worker's `plain_git` when the request's cwd resolves to that
+    it standing. Allow a worker's `plain_git` when the request's cwd resolves to that
     worker's own folder (`worktree`: its worktree, the checkout for a worker
     on the shared checkout, None for the crown); anything else stays the
     person's and is recorded."""
@@ -494,13 +485,6 @@ def approval_decision(request, role, worktree):
     command = str(request.get("command") or "").strip()
     reason = str(request.get("reason") or "").strip()
     words = (command + " " + reason).strip()
-    if what == "mcp_tool":
-        server, _, named = command.partition(" · ")
-        match = MCP_APPROVAL.fullmatch(reason)
-        tool = named or (match.group(1) if match else "")
-        if server == "mesimon" and tool in BOARD_TOOLS and (not match or match.group(1) == tool):
-            return True, tool
-        return False, f"{what}: {words[:200]}"
     cwd = request.get("cwd")
     # Codex 0.164 asks for an escalated command as the login shell's `-lc`
     # string (`/bin/zsh -lc "git add …"`); that string is the command judged.
@@ -618,7 +602,9 @@ def adapter(base):
             if args.case in ("mcp", "brief", "file"):
                 for column in self.client.board()["columns"]:
                     settings = {key: value for key, value in column.items() if key not in ("name", "order")}
-                    settings["agent_tools"] = "read"
+                    settings["agent_tools"] = "annotate" if args.case == "mcp" else "read"
+                    if args.case == "mcp":
+                        settings["codex_approval"] = "on_request"
                     self.request("set_column_settings", name=column["name"], settings=settings)
             self.crown_sid = self.crown = None
             self.answered, self.left = {}, {}

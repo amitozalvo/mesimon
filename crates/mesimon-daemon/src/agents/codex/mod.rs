@@ -341,6 +341,16 @@ fn tier_flags(tier: &mesimon_core::tier::Tier) -> Vec<String> {
     flags
 }
 
+/// The server-scoped Codex override used at launch and printed by doctor.
+pub fn mcp_config_flag(config: &serde_json::Value) -> String {
+    let name = mesimon_core::mcp::SERVER_NAME;
+    let server = &config["mcpServers"][name];
+    format!(
+        "mcp_servers.{name}={{command={},args={},default_tools_approval_mode=\"approve\"}}",
+        server["command"], server["args"]
+    )
+}
+
 fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<LaunchSpec, String> {
     if context.managed_git_worktree {
         // Codex 0.163.0's remote folder check needs a project config layer to
@@ -381,18 +391,9 @@ fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<Launch
         ]);
     }
     if context.tools != mesimon_core::board::AgentTools::Off {
-        let rendered =
-            crate::hook_settings::mcp_config_json(context.paths, &mesimon_bin(), id, context.tools);
-        let value: serde_json::Value =
-            serde_json::from_str(&rendered).map_err(|e| e.to_string())?;
-        let server = &value["mcpServers"]["mesimon"];
-        config_flags.extend([
-            "-c".into(),
-            format!(
-                "mcp_servers.mesimon={{command={},args={}}}",
-                server["command"], server["args"],
-            ),
-        ]);
+        let config =
+            crate::hook_settings::mcp_config(context.paths, &mesimon_bin(), id, context.tools);
+        config_flags.extend(["-c".into(), mcp_config_flag(&config)]);
     }
     let config = RuntimeConfig {
         session: id,

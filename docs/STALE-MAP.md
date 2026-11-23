@@ -50609,3 +50609,16 @@ copy is a Cocoa app with no startup screen and is not gated.
 delay (the key can be held longer than any delay; the deadline falls back instead).
 
 **Tests.** `the_applet_waits_for_a_held_control_and_gives_up_past_the_wait`.
+
+## Codex preapproves Mesimon's board tools on launch and resume (T-1480)
+
+A crown using `ask_agent` stopped for Codex's per-tool MCP approval. The decision here
+supersedes T-916's choice to leave board writes to the native reviewer. The launcher
+sets `default_tools_approval_mode="approve"` on the session's `mcp_servers.mesimon`
+entry. The daemon still authorizes each call against the current ticket and tool tier.
+`doctor --mcp` prints the same launch argument.
+
+The live MCP rig read its ticket and wrote a note with Codex 0.171.0, GPT-6.2-Astra
+high, on-request approvals and the Annotate tier. The fixture fails on a Mesimon MCP
+approval dialog. An initial run with the Read tier could read the ticket and had no
+`write_note` tool, as intended.

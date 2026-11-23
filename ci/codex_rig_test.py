@@ -294,14 +294,14 @@ class CrownTests(unittest.TestCase):
         self.assertEqual((got["results"], got["failed"], len(got["rules_bytes"])), (2, 1, 1))
         self.assertEqual(got["bytes"], sum(got["rules_bytes"]) + len("Script failed: boom"))
 
-    def test_the_rig_allows_the_board_s_tools_and_a_worker_s_git_alone(self):
+    def test_the_rig_only_approves_a_worker_s_scoped_git(self):
         own = "/owned/state/worktrees/T-2-greet"
         # Codex 0.163's one-tool approval, as the forge run carried it.
         mcp = {"what": "mcp_tool", "command": "mesimon",
                "reason": 'Allow the mesimon MCP server to run tool "start_agent"?'}
-        self.assertEqual(rig.approval_decision(mcp, "crown", None), (True, "start_agent"))
-        self.assertEqual(rig.approval_decision({"what": "mcp_tool", "command": "mesimon · ask_agent"},
-                                               "crown", None), (True, "ask_agent"))
+        self.assertFalse(rig.approval_decision(mcp, "crown", None)[0])
+        self.assertFalse(rig.approval_decision({"what": "mcp_tool", "command": "mesimon · ask_agent"},
+                                               "crown", None)[0])
         for command in ("git commit -m greet", "git commit -am 'add greet'", "git add greet.py test_greet.py",
                         "git add README.md && git commit -m 'Append forge fixture to README'",
                         "/bin/zsh -lc \"git add README.md && git commit -m 'Append forge fixture'\"",

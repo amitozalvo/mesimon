@@ -187,12 +187,12 @@ the verdict reads the board, the feed and the native histories, never the
 crown's prose. Each starts a crowned seat on the checkout of a board whose
 columns run Codex in workspace-write with on-request approvals, so the crown
 could do the work itself with no dialog in its way; the board's tools and its
-brief are on. The rig answers approvals as the person at the desk: a call to
-a board tool, and a worker's plain `git` in its own folder (its worktree, or
+brief are on. Codex preapproves the board tools. The rig answers approvals for
+a worker's plain `git` in its own folder (its worktree, or
 the checkout for a worker on the shared checkout; plain shapes joined by `&&`,
 as Sol writes `git add`, `git commit` and `git status`, count as one, inside a login
-shell's `-lc` too, with paths and messages that hold nothing a shell expands), are
-allowed once each and listed in the manifest (`approvals`); any other request of a
+shell's `-lc` too, with paths and messages that hold nothing a shell expands). Each allowed
+command is listed in the manifest (`approvals`); any other request of a
 worker's (a push, the forge's CLI, the network) is declined with the dialog's own
 Esc, as the person at the desk would, and listed (`declined`, T-930: Sol's forge
 worker pushes and calls `gh` to open its PR, and the fixture reaches no forge); anything else is left standing

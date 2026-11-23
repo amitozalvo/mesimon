@@ -1045,7 +1045,9 @@ installed nowhere: no `.mcp.json`, no `~/.claude.json`, no `settings.local.json`
 your Claude Code configuration. A session you start yourself never sees them, and your own MCP
 servers still load alongside. Through the mod, Claude Code asks no permission before a board tool
 runs, in any mode, plan mode included: the board checks the tier and the ticket at every call,
-and that check is the whole gate.
+and that check is the whole gate. When mesimon starts or resumes Codex, it preapproves the
+tools served by its own MCP server. The board checks the ticket's permissions on each call,
+including calls from the crown.
 
 One tool is about mesimon rather than the board: `help` searches this build's docs and its key,
 Settings, column settings and Esc menu tables, so an agent can answer "how do I make new tickets
