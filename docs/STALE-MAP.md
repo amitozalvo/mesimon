@@ -50975,3 +50975,54 @@ Down revealed its raise. Quitting cleaned up.
 reds. `cargo ut`: 3,591 passed. The gated `phase1_contract -- --ignored` (TUI): 4 passed, and
 1 red, `a_refused_archive_undo_can_be_retried_with_the_same_key`, which is main's (T-1473).
 `ci/demo/testboard_test.py`: 26.
+
+## T-1479 · fix round on T-1482's review (2026-11-24)
+
+**Launcher.** Start here opens pages with Space, because Enter on a working agent's card enters
+its pane. A live `--check` that never got to exercise a person's lower (its agent withdrew the
+last hand) now fails as `incomplete` instead of passing 4/4. Cleanup kills only what the board
+owns. That is the descendants of its daemon and tmux server, plus every process in a group they
+held (`live.owned`). Groups are remembered while the board runs (`TestBoard.remember`, on each
+poll and every 5 s under the TUI), and a process is killed only while it still has its recorded
+command. **Refuted:** matching the board's temp path in argv. A `tail -f` of the demo's README in
+another terminal survived a real run. `[files]` paths are checked for every scenario type before
+anything is written (`repo_path`: relative, no `..`, not under `.git` or `.mesimon`, resolving
+inside the repository).
+
+**Page, against T-1478's regressions (`2c33ae24`).**
+- **Rail at 80×24 with the description expanded.** The narrow preview's reserve leaves the rail
+  `RAIL_HAND_MIN` rows. When the cursor's hand row is past the rail's end, the hand window takes
+  the rail's height under its heading and the rail scrolls the sessions away
+  (`draw_rail`'s `skip`, capped at the heading). `X` still acts only on the row the frame drew.
+- **Narrow preview.** It runs through the page's pager under the conversation's own key, so
+  `}` reaches a 392-byte question's last words, and `X` moves no line.
+- **Dismissed askers.** `hand_asker` reads the asker's own record among all of the ticket's
+  sessions, whether or not it is on the rail. **Refuted:** the orphans-holder fallback, which
+  showed another session's words. With no record at all, the page shows that hand alone and the
+  line "The session that asked this is no longer on this board." (`alone_rows`).
+- **Returning to a row.** What the page reads (`reading_hand`, open or dim) is now separate from
+  what `X` lowers (`selected_hand`, open only). Leaving a hand row saves the pager's key and
+  offset if the frame drew it (`read_at`, then `visit_reads`). Returning restores them, and a
+  first landing reveals the raise by its head row (`Composed::heads`).
+
+**Live, the frozen `63c53456`, Gemini 4 Hydrogen (Medium), private tmux.**
+- **80×24, A's description expanded with Tab:** Down from the single session marked
+  "› Which columns…" with `X lower hand` offered. `X` closed that hand alone (`closed_by =
+  "local"`), the row read `› ¡`, and the count went 3 → 2. `}` paged the preview to "line_total."
+- **Resized to 160×45:**
+  - Lowering the second hand and then the third, the last open one, left NEEDS YOU at 0 with all
+    three rows dimmed and the cursor still on the last.
+  - `X` on a dimmed row sent nothing.
+  - Re-entry dropped the section, SESSIONS→NOTES spacing returned, and the conversation kept all
+    three "lowered by you" rows.
+  - B's one hand was still open and selectable.
+  - Quit cleaned up.
+- **Not covered live:** this conversation fit the zone, so the paged-return position was not
+  visible live. T-1478's offline test pins it.
+
+**Tests.**
+- `cargo test -p mesimon-tui --lib`: 1,567 passed, including the five `hand_rail::review::` tests
+  and `hand_rail::fallback`.
+- `cargo ut`: 3,597 passed.
+- Gated `phase1_contract -- --ignored`: unchanged (T-1473's red).
+- `ci/demo/testboard_test.py`: 30 passed. The scripted `hands-that-stay --check` passed.
