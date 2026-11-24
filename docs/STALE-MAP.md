@@ -51059,3 +51059,44 @@ restores it only at that width (`hand_restore`); otherwise the raise is revealed
   the fix.
 - `cargo ut`: 3,598.
 - The scripted `hands-that-stay --check` passed.
+
+## T-1479 · newest-first NEEDS YOU, the focused ask, edge cues (2026-11-24)
+
+**What changed** (T-1478's `679731d8`: 19 reds green, tests and frames untouched).
+- **Order and identity.** NEEDS YOU is newest first, and a raise since the page opened lands on
+  top. Each snapshot keeps the cursor on the session, hand or note it was on
+  (`App::rail_key` / `follow_rail_key`), so the selected ID and the reading position hold while
+  rows arrive above.
+- **Emphasis.** With an open hand focused, its head and every wrapped word keep the needs-you
+  ink and the rest of that conversation is DIM in its own ink (`conversation`, `hand_rows`).
+  Leaving the rail or lowering restores the plain styles.
+- **Edge cues.** `↑ N asks above` sits on the conversation's top edge (wide: the row under
+  PREVIEW; narrow: its first row) and `N asks below ↓` on its last row. They count this
+  conversation's open asks whose heads lie outside the view (`asks_outside`), in the needs-you
+  ink with a blank cell before them. A click (`Target::Ask`) selects the nearest one's row and
+  reveals its raise. The jump-to-foot pill is untouched.
+
+**Live, frozen `f4e0cbb0` then `fc23fa39`, the three-step Hydrogen Medium demo, private tmux.**
+- **120×30, clicks at the rendered glyphs.** On step 2: `↑ 1 ask above` and `1 ask below ↓`.
+  Paged down: `↑ 2 asks above`, and its click went to step 2's own raise, the nearest above.
+  `↑ 1 ask above` → step 1, then `below ↓` → step 2, then `below ↓` → step 3. Each time the
+  rail's `›` and the transcript's marked raise matched.
+- **Inks.** The cue, the focused marker and its words were (69,230,107) without DIM; the rest
+  kept their own inks with DIM.
+- **Lowering.** `X` after paging left the preview identical except `↑ 3` → `↑ 2` (the closed
+  ask stops counting) and the footer.
+- **80×24, same conversation.** Both cues clicked through step 1 ↔ step 2. The last-hand close
+  left NEEDS YOU at 0 with the rows dimmed, and re-entry removed the section.
+- **Fixed from this run:** a narrow cue ran into the row's words; it now has a blank cell
+  before it.
+- **Limit:** on a 4-row narrow preview the cue still covers the end of its row; `}` pages past
+  it. Cues are not drawn over a live pane's window (session rows); hand rows show the
+  conversation alone.
+
+**Tests.**
+- `cargo test -p mesimon-tui --lib`: 1,575.
+- `hand_rail::fallback::a_new_raise_leaves_the_cursor_on_its_note`: fails without
+  `follow_rail_key`.
+- `cargo ut --no-fail-fast`: 3,605 passed, 0 failed.
+- Gated TUI: T-1473's red only.
+- `node` is not on this shell's PATH, so the phone test was not run (no web change).
