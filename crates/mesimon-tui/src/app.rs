@@ -1393,6 +1393,10 @@ pub enum RailRow<'a> {
     Note(&'a NoteMeta),
 }
 
+/// The page and row before a move, and the hand row being left with its
+/// document's reading place (`App::rail_before`).
+type RailBefore = (Option<(ulid::Ulid, usize)>, Option<(String, (u64, usize, u16))>);
+
 /// A ticket-page rail row by what it is, not where (phase 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RailKey {
@@ -6088,10 +6092,13 @@ impl App {
         if rail_idx == to {
             return self.press(&[Key::Enter]);
         }
-        self.person(|app| {
+        let before = self.rail_before();
+        let done = self.person(|app| {
             app.screen = Screen::Ticket { ticket, rail_idx: to };
             Ok(())
-        })
+        });
+        self.rail_after(before);
+        done
     }
 
     /// The wheel: a dialog's list walks under it, a board column walks its
@@ -7055,7 +7062,9 @@ impl App {
         if to == rail_idx || since.elapsed() < HOVER_PEEK {
             return false;
         }
+        let before = self.rail_before();
         self.screen = Screen::Ticket { ticket, rail_idx: to };
+        self.rail_after(before);
         true
     }
 
@@ -9988,23 +9997,38 @@ impl App {
         // an `X` alone; any other key may move the view, so until the next
         // frame draws it, nothing is shown. The cursor landing on a hand row
         // brings that raise into view, and leaving the page ends its visit.
-        let before = match self.screen {
-            Screen::Ticket { ticket, rail_idx } => Some((ticket, rail_idx)),
-            _ => None,
-        };
-        // The hand row the cursor may be leaving, and where its document's
-        // reader stands, if the last frame drew it.
-        let leaving = self.rail_hand().map(|(row, _)| row.id).and_then(|id| {
-            let (shown, key, width) = self.read_at.borrow().clone()?;
-            let v = self.preview.view.get();
-            (shown == id && v.key == Some(key)).then_some((id, (key, v.offset, width)))
-        });
+        let before = self.rail_before();
         let done = self.handle_key_phase1(code, mods);
         if !matches!(code, KeyCode::Char('X')) {
             if let HandShown::Drawn(_) = self.hand_shown.get_mut() {
                 self.hand_shown.set(HandShown::Drawn(None));
             }
         }
+        self.rail_after(before);
+        done
+    }
+
+    /// Where the ticket page's cursor stands before a key or a click may move
+    /// it (phase 1): the page and row, and the hand row it may be leaving
+    /// with where its document's reader stands, if the last frame drew it.
+    fn rail_before(&self) -> RailBefore {
+        let before = match self.screen {
+            Screen::Ticket { ticket, rail_idx } => Some((ticket, rail_idx)),
+            _ => None,
+        };
+        let leaving = self.rail_hand().map(|(row, _)| row.id).and_then(|id| {
+            let (shown, key, width) = self.read_at.borrow().clone()?;
+            let v = self.preview.view.get();
+            (shown == id && v.key == Some(key)).then_some((id, (key, v.offset, width)))
+        });
+        (before, leaving)
+    }
+
+    /// Phase 1's hand bookkeeping once the cursor may have moved, however it
+    /// moved (a key, a click on a drawn rail row, the hover's peek): the row
+    /// left keeps its reading place, a hand row landed on brings its raise
+    /// into view, and leaving the page ends its visit.
+    fn rail_after(&mut self, (before, leaving): RailBefore) {
         match (before, &self.screen) {
             (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) if ticket == *now => {
                 if was != *rail_idx {
@@ -10028,7 +10052,6 @@ impl App {
             (Some(_), _) => self.end_visit(),
             _ => {}
         }
-        done
     }
 
     /// `handle_key`'s own dispatch, before phase 1's hand bookkeeping.
@@ -10529,8 +10552,8 @@ impl App {
                 };
             }
             Verb::TicketScreen => {
-                if let Some(t) = self.selected_ticket() {
-                    self.screen = Screen::Ticket { ticket: t.id, rail_idx: 0 };
+                if let Some(t) = self.selected_ticket().map(|t| t.id) {
+                    self.open_page(t);
                 }
             }
             Verb::Rename => {
@@ -12687,7 +12710,7 @@ impl App {
                     self.costly_tickets().iter().map(|c| c.ticket).collect();
                 if let Some(id) = list.get(idx.min(list.len().saturating_sub(1))).copied() {
                     self.mode = Mode::Normal;
-                    self.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+                    self.open_page(id);
                 }
                 Ok(())
             }
@@ -12699,7 +12722,7 @@ impl App {
                     self.board.archived_tickets().iter().map(|t| t.id).collect();
                 if let Some(id) = list.get(idx.min(list.len().saturating_sub(1))).copied() {
                     self.mode = Mode::Normal;
-                    self.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+                    self.open_page(id);
                 }
                 Ok(())
             }
@@ -14043,22 +14066,21 @@ impl App {
         };
         let ticket = t.id;
         let fresh = self.just_created.take() == Some(ticket);
-        let hot = self.rail_sessions(ticket).iter().position(|s| is_hot(s));
-        if let Some(rail_idx) = hot.filter(|_| self.prefs.enter_ticket_page) {
+        let hot = self.rail_sessions(ticket).into_iter().find(|s| is_hot(s)).map(|s| s.id);
+        if let Some(sid) = hot.filter(|_| self.prefs.enter_ticket_page) {
             // The page, its rail on the agent Enter would have gone to.
-            self.screen = Screen::Ticket { ticket, rail_idx };
-        } else if let Some(rail_idx) = hot {
-            let sid = self.rail_sessions(ticket)[rail_idx].id;
+            self.page_on_session(ticket, sid);
+        } else if let Some(sid) = hot {
             self.focus_session(sid)?;
             if self.pending_attach.is_none() && self.focus_ask.is_none() {
                 // Focus refused: fall open to the ticket page, where the
                 // status explains itself.
-                self.screen = Screen::Ticket { ticket, rail_idx };
+                self.page_on_session(ticket, sid);
             }
         } else if fresh {
             self.spawn_and_focus(ticket, self.agent_kind_for(ticket))?;
         } else {
-            self.screen = Screen::Ticket { ticket, rail_idx: 0 };
+            self.open_page(ticket);
         }
         Ok(())
     }
@@ -14359,8 +14381,7 @@ impl App {
             Response::Spawned { id, .. } => {
                 self.status = "terminal adopted as this ticket's shell".into();
                 self.refresh()?;
-                let idx = self.rail_sessions(ticket).iter().position(|s| s.id == id).unwrap_or(0);
-                self.screen = Screen::Ticket { ticket, rail_idx: idx };
+                self.page_on_session(ticket, id);
             }
             Response::Err { message } => self.status = message,
             _ => {}
@@ -17763,16 +17784,19 @@ impl App {
             .collect()
     }
 
-    /// The ticket page's rail: `rail_sessions` first, then the
+    /// The ticket page's rail: the hands for the person first (phase 1,
+    /// NEEDS YOU, newest first), then `rail_sessions`, then the
     /// `+ agent session` row while there is a seat to fill, then every note
     /// of the ticket in creation order — the description included, so a long
-    /// one can be paged in the preview zone. Sessions-first is what keeps a
-    /// position in `rail_sessions` a valid `rail_idx` (`board_enter`, the
-    /// focus return), and it is also what puts the offer at index 0 on a
-    /// ticket that has no session: the rail opens on it, notes or not.
+    /// one can be paged in the preview zone. The page opens on the first row
+    /// past the hands (`rail_home`): Up from the first session is the oldest
+    /// hand. A session's `rail_idx` is found by its id (`page_on_session`).
     pub fn rail_rows(&self, ticket: ulid::Ulid) -> Vec<RailRow<'_>> {
+        // The hands for the person (phase 1), above the sessions: what the
+        // ticket asks of the person, row by row.
         let mut rows: Vec<RailRow<'_>> =
-            self.rail_sessions(ticket).into_iter().map(RailRow::Session).collect();
+            (0..self.visit_hands(ticket).len()).map(RailRow::Hand).collect();
+        rows.extend(self.rail_sessions(ticket).into_iter().map(RailRow::Session));
         // The ticket's terminal, under the sessions and before the offer
         // (T-366): it is a shell the ticket already has, not one it could
         // start.
@@ -17782,13 +17806,36 @@ impl App {
         if self.new_agent_row(ticket) {
             rows.push(RailRow::NewAgent);
         }
-        // The hands for the person (phase 1), between the sessions and the
-        // notes: what the ticket asks of the person, row by row.
-        rows.extend((0..self.visit_hands(ticket).len()).map(RailRow::Hand));
         if let Some(t) = self.board.ticket(ticket) {
             rows.extend(t.notes.iter().map(RailRow::Note));
         }
         rows
+    }
+
+    /// Where `ticket`'s page opens (phase 1): the first row past the hands,
+    /// so entry keeps its session and a hand is chosen with Up.
+    pub(crate) fn rail_home(&self, ticket: ulid::Ulid) -> usize {
+        self.rail_rows(ticket).iter().position(|r| !matches!(r, RailRow::Hand(_))).unwrap_or(0)
+    }
+
+    /// Opens `ticket`'s page on its home row (`rail_home`).
+    pub(crate) fn open_page(&mut self, ticket: ulid::Ulid) {
+        self.screen = Screen::Ticket { ticket, rail_idx: 0 };
+        let home = self.rail_home(ticket);
+        self.screen = Screen::Ticket { ticket, rail_idx: home };
+    }
+
+    /// Opens `ticket`'s page with the cursor on session `sid`, by identity;
+    /// the home row where the rail has no such session.
+    pub(crate) fn page_on_session(&mut self, ticket: ulid::Ulid, sid: uuid::Uuid) {
+        self.open_page(ticket);
+        let at = self
+            .rail_rows(ticket)
+            .iter()
+            .position(|r| matches!(r, RailRow::Session(s) if s.id == sid));
+        if let Some(rail_idx) = at {
+            self.screen = Screen::Ticket { ticket, rail_idx };
+        }
     }
 
     /// The NEEDS YOU rows of `ticket`'s page (phase 1). On its page: this
@@ -18084,14 +18131,7 @@ impl App {
                 self.select_ticket(ticket);
                 match origin {
                     FocusOrigin::Board => self.to_board(),
-                    FocusOrigin::Ticket => {
-                        let idx = self
-                            .rail_sessions(ticket)
-                            .iter()
-                            .position(|s| s.id == sid)
-                            .unwrap_or(0);
-                        self.screen = Screen::Ticket { ticket, rail_idx: idx };
-                    }
+                    FocusOrigin::Ticket => self.page_on_session(ticket, sid),
                 }
             }
             return Ok(());
@@ -18388,7 +18428,7 @@ impl App {
                     self.select_ticket(id);
                     self.status = format!("cursor on {key}");
                 } else {
-                    self.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+                    self.open_page(id);
                 }
             }
         }

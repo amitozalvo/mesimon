@@ -3969,30 +3969,93 @@ fn draw_rail(
     let rail = app.rail_sessions(ticket_id);
     let notes: &[NoteMeta] = app.board.ticket(ticket_id).map(|t| t.notes.as_slice()).unwrap_or(&[]);
     let w = area.width as usize;
-    // `rail_rows` is sessions, then the offer, then the notes, and THAT is
-    // what `rail_idx` counts — so every row this function paints has to
-    // measure its own index the same way. `notes_start` is the one place the
-    // offer's row is added to the offset; getting it from `rail.len()` alone
-    // painted the first note and the offer together, and then nothing at all
-    // one press down (dogfood, minutes after T-300 shipped).
+    // `rail_rows` is the hands (phase 1), the sessions, the terminal, the
+    // offer, then the notes, and THAT is what `rail_idx` counts — so every
+    // row this function paints has to measure its own index the same way.
+    // Getting an offset from `rail.len()` alone once painted the first note
+    // and the offer together, and then nothing at all one press down
+    // (dogfood, minutes after T-300 shipped).
+    let hands = app.visit_hands(ticket_id);
+    let sessions_start = hands.len();
     let offer = app.new_agent_row(ticket_id);
     // The ticket's terminal (T-366) sits between the sessions and the offer.
     let ghost = app.terminal_of(ticket_id);
-    let offer_at = rail.len() + usize::from(ghost.is_some());
-    // The hands for the person (phase 1) sit between the offer and the
-    // notes: `rail_rows` counts them there.
-    let hands = app.visit_hands(ticket_id);
-    let hands_start = offer_at + usize::from(offer);
-    let notes_start = hands_start + hands.len();
+    let ghost_at = sessions_start + rail.len();
+    let offer_at = ghost_at + usize::from(ghost.is_some());
+    let notes_start = offer_at + usize::from(offer);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    // Each row's lines and its `rail_idx`, for the mouse (T-716).
+    let mut owners: Vec<(usize, usize, usize)> = Vec::new();
+
+    // ---- what the ticket asks of the person (phase 1) ----------------------
+    // NEEDS YOU, above the sessions: one row per hand, newest first, `!` and
+    // the words while it is up, `¡` and the faded words once lowered during
+    // this visit (the row keeps its place until the person leaves the page),
+    // `›` on the cursor's. Up from the first session is the oldest hand. The
+    // list scrolls under its heading, so the cursor's row is always drawn:
+    // `X` lowers only a row the frame shows marked. With the cursor below
+    // it, the list takes at most half the rail, so the sessions stay drawn.
+    let mut cursor_line: Option<(usize, Option<String>)> = None;
+    if !hands.is_empty() {
+        let open = app.open_hand_ids(ticket_id);
+        let mut head = vec![Span::styled(" NEEDS YOU", theme.dim1().add_modifier(Modifier::BOLD))];
+        let right = hands.iter().filter(|h| open.contains(&h.id.as_str())).count().to_string();
+        let used: usize = 10 + right.width() + 1;
+        head.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+        head.push(Span::styled(right, theme.dim2()));
+        lines.push(Line::from(head));
+        lines.push(Line::default());
+        let cursor = Some(rail_idx).filter(|c| *c < hands.len());
+        let under = (area.height as usize).saturating_sub(lines.len()).max(1);
+        let room = if cursor.is_some() { under } else { (under / 2).max(1) };
+        let top = match cursor {
+            Some(c) if c >= room => c + 1 - room,
+            _ => 0,
+        };
+        let lowered = crate::glyphs::lowered_mark(tier);
+        for (j, h) in hands.iter().enumerate().skip(top).take(room) {
+            let selected = cursor == Some(j);
+            let up = open.contains(&h.id.as_str());
+            let at = lines.len();
+            owners.push((at, at + 1, j));
+            let ink = if up { theme.attn_text() } else { theme.attn_faded() };
+            let mark = match (selected, up) {
+                (true, true) => "› ".to_string(),
+                (true, false) => format!("› {lowered} "),
+                (false, true) => "! ".to_string(),
+                (false, false) => format!("{lowered} "),
+            };
+            let budget = w.saturating_sub(2 + mark.width());
+            let words = truncate(&h.reason, budget);
+            let mark_style = if selected {
+                Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
+            } else {
+                ink
+            };
+            let used = 1 + mark.width() + words.width();
+            let spans = vec![
+                Span::raw(" "),
+                Span::styled(mark, mark_style),
+                Span::styled(words, ink),
+                Span::raw(" ".repeat(w.saturating_sub(used))),
+            ];
+            let row_style = if selected { theme.selected_row() } else { Style::default() };
+            lines.push(Line::from(spans).style(row_style));
+            if selected {
+                cursor_line = Some((at, up.then(|| h.id.clone())));
+            }
+        }
+        lines.push(Line::default());
+    }
 
     let mut head = vec![Span::styled(" SESSIONS", theme.dim1().add_modifier(Modifier::BOLD))];
     let right = rail.len().to_string();
     let used: usize = 9 + right.width() + 1;
     head.push(Span::raw(" ".repeat(w.saturating_sub(used))));
     head.push(Span::styled(right, theme.dim2()));
-    let mut lines: Vec<Line<'static>> = vec![Line::from(head), Line::default()];
-    // Each row's lines and its `rail_idx`, for the mouse (T-716).
-    let mut owners: Vec<(usize, usize, usize)> = Vec::new();
+    lines.push(Line::from(head));
+    lines.push(Line::default());
 
     // The sessions' keys sit under the sessions (T-158): the empty state
     // names the two spawn verbs (07 §16.2) and a populated rail adds the
@@ -4033,7 +4096,7 @@ fn draw_rail(
             .collect()
     };
     for (i, s) in rail.iter().enumerate() {
-        let selected = i == rail_idx;
+        let selected = sessions_start + i == rail_idx;
         let at = lines.len();
         let (g, reg) = glyphs::session_glyph(s, tier, app.spin_frame());
         let glyph_style = super::card::register_style(theme, reg);
@@ -4124,7 +4187,7 @@ fn draw_rail(
                 );
             }
         }
-        owners.push((at, lines.len(), i));
+        owners.push((at, lines.len(), sessions_start + i));
     }
 
     // The ticket's `!` terminal, alive and not yet adopted (T-366): a ghost
@@ -4134,7 +4197,7 @@ fn draw_rail(
     // the same busy the card shows), and its second line says what Enter
     // does: adopt it, on the second press.
     if let Some(t) = ghost {
-        let selected = rail.len() == rail_idx;
+        let selected = ghost_at == rail_idx;
         let at = lines.len();
         let busy = t.foreground.is_some();
         let g = if busy {
@@ -4169,7 +4232,7 @@ fn draw_rail(
             Line::from(vec![Span::styled(text, theme.dim2()), Span::raw(" ".repeat(pad))])
                 .style(row_style),
         );
-        owners.push((at, lines.len(), rail.len()));
+        owners.push((at, lines.len(), ghost_at));
     }
 
     // The offer to start the ticket's claude (T-300), under the sessions and
@@ -4204,92 +4267,12 @@ fn draw_rail(
     // shows on a session row alone, and the notes slid up a row under the
     // cursor as it crossed from the sessions into them.
     let keys = trailer(&[keymap::Verb::Shell, keymap::Verb::Sleep]);
-    // The NEEDS YOU section's rows (phase 1): a blank, its heading, a
-    // blank, a row per hand.
-    let hand_rows = if hands.is_empty() { 0 } else { 3 + hands.len() };
-    let notes_rows = if notes.is_empty() { 0 } else { 3 + notes.len() };
     // The empty trailer's row keeps what is under it from sliding up as
-    // the cursor leaves a session (T-975). Over a NEEDS YOU section it is
-    // kept only where the rail has the room for it and the shin under it.
-    let keep = if hands.is_empty() {
-        !notes.is_empty()
-    } else {
-        lines.len() + 1 + hand_rows + notes_rows + RAIL_SHIN_ROWS <= area.height as usize
-    };
-    if keys.is_empty() && keep {
+    // the cursor leaves a session (T-975).
+    if keys.is_empty() && !notes.is_empty() {
         lines.push(Line::default());
     }
     lines.extend(keys);
-
-    // ---- what the ticket asks of the person (phase 1) ----------------------
-    // One row per hand, raise order: `!` and the words while it is up, `¡`
-    // and the faded words once lowered during this visit (the row keeps its
-    // place until the person leaves the page), `›` on the cursor's. The
-    // list scrolls under its heading as the notes do, so the cursor's row
-    // is always drawn: `X` lowers only a row the frame shows marked.
-    // The heading's line, and the cursor's hand line with its id while it is
-    // open: what the rail scrolls to keep, and what `X` may act on.
-    let mut needs_at = 0usize;
-    let mut cursor_line: Option<(usize, Option<String>)> = None;
-    if !hands.is_empty() {
-        let open = app.open_hand_ids(ticket_id);
-        lines.push(Line::default());
-        needs_at = lines.len();
-        let mut head = vec![Span::styled(" NEEDS YOU", theme.dim1().add_modifier(Modifier::BOLD))];
-        let right = hands.iter().filter(|h| open.contains(&h.id.as_str())).count().to_string();
-        let used: usize = 10 + right.width() + 1;
-        head.push(Span::raw(" ".repeat(w.saturating_sub(used))));
-        head.push(Span::styled(right, theme.dim2()));
-        lines.push(Line::from(head));
-        lines.push(Line::default());
-        // What fits under the sessions, or, where that is less than the
-        // cursor's row needs, the rail's height under the heading: the rail
-        // then scrolls the sessions away to keep the heading and the row.
-        let cursor = rail_idx.checked_sub(hands_start).filter(|c| *c < hands.len());
-        let under = (area.height as usize).saturating_sub(lines.len());
-        let room = if cursor.is_some_and(|c| c >= under) {
-            (area.height as usize).saturating_sub(2).max(1)
-        } else {
-            under.max(1)
-        };
-        let top = match cursor {
-            Some(c) if c >= room => c + 1 - room,
-            _ => 0,
-        };
-        let lowered = crate::glyphs::lowered_mark(tier);
-        for (j, h) in hands.iter().enumerate().skip(top).take(room) {
-            let selected = cursor == Some(j);
-            let up = open.contains(&h.id.as_str());
-            let at = lines.len();
-            owners.push((at, at + 1, hands_start + j));
-            let ink = if up { theme.attn_text() } else { theme.attn_faded() };
-            let mark = match (selected, up) {
-                (true, true) => "› ".to_string(),
-                (true, false) => format!("› {lowered} "),
-                (false, true) => "! ".to_string(),
-                (false, false) => format!("{lowered} "),
-            };
-            let budget = w.saturating_sub(2 + mark.width());
-            let words = truncate(&h.reason, budget);
-            let mark_style = if selected {
-                Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
-            } else {
-                ink
-            };
-            let used = 1 + mark.width() + words.width();
-            let spans = vec![
-                Span::raw(" "),
-                Span::styled(mark, mark_style),
-                Span::styled(words, ink),
-                Span::raw(" ".repeat(w.saturating_sub(used))),
-            ];
-            let row_style = if selected { theme.selected_row() } else { Style::default() };
-            lines.push(Line::from(spans).style(row_style));
-            if selected {
-                cursor_line = Some((at, up.then(|| h.id.clone())));
-            }
-        }
-    }
 
     // ---- the notes, under the sessions ------------------------------------
     // Same shape as the sessions: a heading with the count, one row each —
@@ -4359,11 +4342,11 @@ fn draw_rail(
         }
     }
 
-    // A hand row the rail has no room left for: the rail scrolls, the
-    // sessions going up out of it, until the row is drawn with its heading.
+    // A hand row the rail has no room left for: the rail scrolls until the
+    // row is drawn (the window above keeps it under its heading).
     let height = area.height as usize;
     let skip = match &cursor_line {
-        Some((at, _)) if *at >= height => (at + 1 - height).min(needs_at),
+        Some((at, _)) if *at >= height => at + 1 - height,
         _ => 0,
     };
     lines.drain(..skip.min(lines.len()));
@@ -4396,8 +4379,6 @@ fn draw_rail(
 /// the window's last row is the `below` cue and holds no note; the `above`
 /// cue costs nothing, it takes the blank under the heading. A list that
 /// fits is home.
-/// The rows the rail's shin stands in, with the row over it.
-const RAIL_SHIN_ROWS: usize = 6;
 
 pub(crate) fn notes_window(top: usize, cursor: Option<usize>, rows: usize, total: usize) -> usize {
     if rows == 0 || total <= rows {

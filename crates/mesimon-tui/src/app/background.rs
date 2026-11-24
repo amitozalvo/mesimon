@@ -412,12 +412,7 @@ impl App {
                         if let FocusTarget::Session(sid, FocusOrigin::Board) = ask.target {
                             if let Some(rec) = self.board.session(sid) {
                                 let ticket = rec.ticket;
-                                let rail_idx = self
-                                    .rail_sessions(ticket)
-                                    .iter()
-                                    .position(|s| s.id == sid)
-                                    .unwrap_or(0);
-                                self.screen = Screen::Ticket { ticket, rail_idx };
+                                self.page_on_session(ticket, sid);
                             }
                         }
                     }

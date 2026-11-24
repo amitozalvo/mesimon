@@ -1437,6 +1437,15 @@ fn ease(t: f32) -> f32 {
     0.5 - 0.5 * (std::f32::consts::PI * t.clamp(0.0, 1.0)).cos()
 }
 
+/// The selected question's crest crosses its words in this long, whatever
+/// their length, at a steady reading pace, then rests `QUESTION_REST_MS`
+/// (phase 1, the person: slower and more highlighted than the heading's
+/// glint, which nobody could see).
+pub(crate) const QUESTION_SWEEP_MS: u64 = 2_200;
+const QUESTION_REST_MS: u64 = 400;
+/// Cells either side of the question's crest that it brightens.
+const QUESTION_BAND: f32 = 6.0;
+
 /// A picked link's crest (T-1192, the author: "a slight constant shimmer
 /// to prevent users from forgetting it's this state") crosses it in this
 /// long, whatever its length, then rests `PICK_SHIMMER_REST_MS`.
@@ -2527,15 +2536,36 @@ impl Theme {
         }
     }
 
-    /// A picked link's surface with no crest on it (T-1479): the resting
-    /// frame of `link_pick`, which books no wake, for a surface held still
-    /// (motion off). Where the profile cannot mix, the drag selection's
-    /// inversion, as `link_pick` draws there too.
-    pub fn link_rest(&self) -> Style {
-        match self.pick_inks() {
-            Some((ground, _, letters)) => Style::default().bg(ground).fg(letters),
-            None => self.selection(),
+    /// The selected open question's letters at rest (phase 1): the
+    /// needs-you ink on the transcript's own ground, bold where the profile
+    /// has no colour. What motion off and a profile that cannot mix show.
+    pub fn question_rest(&self) -> Style {
+        self.attn_text()
+    }
+
+    /// One letter of the selected open question (phase 1), the `cell`th of
+    /// `cells` in reading order across its wrapped rows, at `now_ms`: the
+    /// needs-you ink, a broad crest brightening it toward the palette's
+    /// brightest ink as it crosses the words in `QUESTION_SWEEP_MS`, then a
+    /// short rest, again. Foreground only: the ground is the transcript's,
+    /// never a selection's (the person: a link's surface reads as its
+    /// keys). Books its own next frame. Below truecolour, `question_rest`.
+    pub fn question_ink(&self, now_ms: u64, cells: usize, cell: usize) -> Style {
+        let (Profile::TrueColor, ink @ Color::Rgb(..), peak @ Color::Rgb(..)) =
+            (self.profile, self.attn, self.sel.base)
+        else {
+            return self.question_rest();
+        };
+        let cycle = QUESTION_SWEEP_MS + QUESTION_REST_MS;
+        let at = now_ms % cycle;
+        crate::frame_clock::after_ms(if at >= QUESTION_SWEEP_MS { cycle - at } else { 50 });
+        if at >= QUESTION_SWEEP_MS || cells == 0 {
+            return Style::default().fg(ink);
         }
+        let span = cells as f32 + 2.0 * QUESTION_BAND;
+        let front = -QUESTION_BAND + span * at as f32 / QUESTION_SWEEP_MS as f32;
+        let k = crest(front, cell, QUESTION_BAND, 1.0);
+        Style::default().fg(mix(peak, ink, k))
     }
 
     /// One cell of a picked link (T-1192), the `cell`th of `cells`, at

@@ -7,7 +7,7 @@ title = "Hands that stay"
 start_here = [
     "Watch three hands arrive on A, one every twenty seconds: its card keeps the oldest words and counts the rest.",
     "Space on A opens its page; Enter on its session opens the pane. Type: what is the weather, and leave the pane with {leave}.",
-    "A's card and page still show all three hands. On A's page the down arrow walks into NEEDS YOU and X lowers the hand under the cursor: lower one.",
+    "A's card and page still show all three hands. On A's page NEEDS YOU sits above the sessions: the up arrow from the session enters it, and X lowers the hand under the cursor: lower one.",
     "Esc to the board, Space on B: its one hand is up.",
     "To quit: Esc back to the board, Esc for the menu, choose Quit mesimon, Enter.",
 ]

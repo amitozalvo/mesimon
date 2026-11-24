@@ -89,12 +89,13 @@ pub(super) fn paint(f: &mut Frame, app: &App) {
 }
 
 /// The selected open ask's question on the ticket page (T-1479): the
-/// renderers mark its cells (`rich::QUESTION_MARK`), and they wear the
-/// live pick's surface and crest (`Theme::link_pick`, its clock and its
-/// wake) in reading order across the wrapped rows, without the pick's
-/// recess: the rest of the page stays as drawn. A row's blanks before its
-/// first word and after its last are not the question's. With motion off
-/// the surface rests (`Theme::link_rest`) and books no frame.
+/// renderers mark its cells (`rich::QUESTION_MARK`), and their letters wear
+/// the question's crest (`Theme::question_ink`, its own clock and wake) in
+/// reading order across the wrapped rows. Foreground only: the transcript's
+/// ground stays, no inversion, nothing of a picked link's, and no other
+/// cell changes. A row's blanks before its first word and after its last
+/// are not the question's. With motion off the letters rest
+/// (`Theme::question_rest`) and book no frame.
 fn question(f: &mut Frame, app: &App) {
     let area = f.area();
     let buf = f.buffer_mut();
@@ -125,7 +126,10 @@ fn question(f: &mut Frame, app: &App) {
     let now = (app.now)();
     let n = cells.len();
     for (i, at) in cells.into_iter().enumerate() {
-        let style = if app.motion() { theme.link_pick(now, n, i) } else { theme.link_rest() };
-        buf[at].set_style(style);
+        let style =
+            if app.motion() { theme.question_ink(now, n, i) } else { theme.question_rest() };
+        let cell = &mut buf[at];
+        cell.modifier.remove(Modifier::UNDERLINED | Modifier::DIM | Modifier::REVERSED);
+        cell.set_style(style);
     }
 }

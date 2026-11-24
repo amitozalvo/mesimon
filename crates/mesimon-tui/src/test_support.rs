@@ -34,7 +34,7 @@ pub fn preview_then_enter(
         .position(|c| &c.name == column)
         .context("ticket column missing")?;
     app.cursor_row = Some(0);
-    app.screen = Screen::Ticket { ticket, rail_idx: 0 };
+    app.open_page(ticket);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
