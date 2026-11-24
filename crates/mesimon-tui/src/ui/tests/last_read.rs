@@ -13,9 +13,9 @@ fn after_switching_sessions_x_lowers_a_visibly_selected_hand() {
     app.cursor_col = 2;
     app.cursor_row = Some(0);
     press(&mut app, ' ');
-    select_hand_from_top(&mut app, 1);
+    select_open_hand(&mut app, "h2");
     assert_eq!(marked_rail_reason(&render(&app, 120, 30)).as_deref(), Some("Which width?"));
-    press(&mut app, 'k');
+    press(&mut app, 'j');
     let before_x = render(&app, 120, 30);
     assert!(before_x.last().unwrap().contains("X lower hand"));
     press(&mut app, 'X');
@@ -56,7 +56,7 @@ fn cycling_hands_in_a_long_conversation_shows_the_selected_question() {
     app.poll_page_transcript();
     app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
     render(&app, 120, 30);
-    select_hand_from_top(&mut app, 1);
+    select_open_hand(&mut app, "h2");
     let frame = render(&app, 120, 30);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));

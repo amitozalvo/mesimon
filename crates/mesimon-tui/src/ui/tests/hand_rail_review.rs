@@ -3,7 +3,7 @@ use super::*;
 
 // Use ticket A's shipped brief as the fetched note body. A title or unread
 // note leaves the description band empty and gives the rail extra rows.
-fn csv_ticket() -> App {
+pub(super) fn csv_ticket() -> App {
     const SCENARIO: &str =
         include_str!("../../../../../ci/demo/scenarios/hands-that-stay-live.toml");
     let title = "A: CSV export for the accountant";
@@ -55,11 +55,11 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
     assert!(app.prefs.page_description);
     assert_eq!(
         (
-            marked.as_deref().is_some_and(|s| s.starts_with("Which columns")),
+            marked.as_deref().is_some_and(|s| s.starts_with("Does anyone")),
             offered,
             app.open_hand_ids(ulid_n(5))
         ),
-        (true, true, vec!["h2", "h3"]),
+        (true, true, vec!["h1", "h2"]),
         "marked row, lower hint, and surviving IDs\n{}",
         selected.join("\n")
     );
@@ -71,7 +71,7 @@ fn a_paged_csv_question_keeps_its_final_words_at_the_same_row_across_lower() {
     render(&app, 80, 24);
     key(&mut app, KeyCode::Tab);
     assert!(!app.prefs.page_description);
-    key(&mut app, KeyCode::Down);
+    select_open_hand(&mut app, "h1");
     let mut lines = render(&app, 80, 24);
     assert!(marked_rail_reason(&lines).is_some_and(|s| s.starts_with("Which columns")));
     // Join wraps only in the preview. The rail repeats the start of the
@@ -82,7 +82,7 @@ fn a_paged_csv_question_keeps_its_final_words_at_the_same_row_across_lower() {
         for (y, line) in lines.iter().enumerate().take(lines.len() - 1).skip(preview + 1) {
             words.push(' ');
             words.push_str(line.trim());
-            if words.ends_with("corrections into a separate adjustment row?") {
+            if words.contains("corrections into a separate adjustment row?") {
                 return Some(y);
             }
         }
@@ -99,9 +99,16 @@ fn a_paged_csv_question_keeps_its_final_words_at_the_same_row_across_lower() {
     let row = ending(&lines).unwrap_or_else(|| {
         panic!("the final choice never reached the preview:\n{}", lines.join("\n"))
     });
+    let (x, _) = spot_of(&lines[row..=row], "row?");
+    let final_word = (x, row as u16);
+    let focused = cells(&app, 80, 24);
+    assert_eq!(focused[final_word].fg, app.theme.attn);
+    assert!(!focused[final_word].modifier.contains(Modifier::DIM));
     key(&mut app, KeyCode::Char('X'));
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2", "h3"]);
-    assert_eq!(ending(&render(&app, 80, 24)), Some(row));
+    let closed = cells(&app, 80, 24);
+    assert_eq!(ending(&lines_of(&closed)), Some(row));
+    assert_eq!(Some(closed[final_word].fg), app.theme.attn_faded().fg);
 }
 
 fn check_dismissed_ask(native: bool) {
@@ -174,10 +181,10 @@ fn revisiting_the_dim_hand_restores_its_paged_location_and_cannot_close_it_twice
     key(&mut app, KeyCode::Char('X'));
     key(&mut app, KeyCode::Down);
     let neighbor = wide_preview(&app, 30);
-    transcript_head(&neighbor, REASONS[2]);
+    transcript_head(&neighbor, REASONS[0]);
     key(&mut app, KeyCode::Up);
     let returned = wide_preview(&app, 30);
-    expect_rail(&app, (120, 30), &REASONS, Some(REASONS[1]));
+    expect_rail(&app, (120, 30), &RAIL_ORDER, Some(REASONS[1]));
     key(&mut app, KeyCode::Char('X'));
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
     let log = sent.borrow();

@@ -37,6 +37,20 @@ fn select_hand_from_top(app: &mut App, n: usize) {
     app.poll_page_transcript();
 }
 
+/// Walk the rail as a reader would when a test needs a particular ask.
+fn select_open_hand(app: &mut App, id: &str) {
+    let ticket = app.ticket_page().unwrap();
+    select_hand_from_top(app, 0);
+    for _ in 0..app.open_hand_ids(ticket).len() {
+        if app.selected_hand(ticket) == Some(id) {
+            return;
+        }
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        app.poll_page_transcript();
+    }
+    panic!("missing open hand {id}");
+}
+
 /// Words on the marked row of the hand rail in the last painted frame.
 fn marked_rail_reason(frame: &[String]) -> Option<String> {
     let (at, head) = frame.iter().enumerate().find(|(_, row)| row.contains("NEEDS YOU"))?;
@@ -87,13 +101,24 @@ fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
         for (index, reason) in
             ["Keep the accent?", "Which width?", "Ship the change?"].iter().enumerate()
         {
-            let (x, y) = spot_of(&actual, reason);
-            let ink = if closed && index < 2 {
-                app.theme.attn_faded().fg.unwrap()
+            // A wide page repeats the words on the rail. Inspect the
+            // conversation itself for its focused and historical inks.
+            let (x, y) = if w >= 120 {
+                spot_of(&wide_preview(&app, h), reason)
             } else {
-                app.theme.attn
+                spot_of(&actual, reason)
             };
-            assert_eq!(buffer[(x, y)].fg, ink, "{reason}");
+            let cell = &buffer[(x, y)];
+            if closed && index < 2 {
+                assert_eq!(Some(cell.fg), app.theme.attn_faded().fg, "{reason}");
+            } else if !closed && w >= 120 && index != 1 {
+                assert!(
+                    cell.fg != app.theme.attn || cell.modifier.contains(Modifier::DIM),
+                    "{reason}"
+                );
+            } else {
+                assert_eq!(cell.fg, app.theme.attn, "{reason}");
+            }
         }
     }
 }
@@ -154,7 +179,7 @@ fn leaving_a_page_does_not_acknowledge_a_hand() {
 
 #[test]
 fn lower_names_the_selected_id_even_when_two_askers_used_the_same_words() {
-    for (steps, id) in [(0, "h1"), (1, "h2"), (2, "h3")] {
+    for (steps, id) in [(0, "h3"), (1, "h2"), (2, "h1")] {
         let mut b = board(3, false);
         b.sessions.push(session(
             52,

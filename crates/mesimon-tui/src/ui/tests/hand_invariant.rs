@@ -164,9 +164,10 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     let footer = page.last().unwrap().clone();
     assert!(!footer.contains("next hand") && footer.contains("X lower hand"), "{footer}");
     let cursor = app.screen.clone();
+    let selected = app.selected_hand(ulid_n(5)).unwrap().to_owned();
     press(&mut app, ';');
     assert_eq!(app.screen, cursor);
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
+    assert_eq!(app.selected_hand(ulid_n(5)), Some(selected.as_str()));
     press(&mut app, '?');
     let sheet = render(&app, 120, 30);
     let body = sheet[..sheet.len() - 1].join("\n");
@@ -174,7 +175,7 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
 }
 
 #[test]
-fn semicolon_leaves_the_cursor_and_only_the_rail_selects_the_other_ask() {
+fn semicolon_leaves_the_cursor_and_arrows_select_the_other_ask() {
     let ticket = ulid_n(5);
     let mut b = board(2, false);
     b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().state =

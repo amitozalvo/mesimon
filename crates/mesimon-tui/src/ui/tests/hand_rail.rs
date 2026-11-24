@@ -6,6 +6,8 @@ use mesimon_core::command::Command;
 const SIZES: [(u16, u16); 2] = [(80, 24), (120, 30)];
 const REASONS: [&str; 3] = ["Keep the accent?", "Which width?", "Ship the change?"];
 
+const RAIL_ORDER: [&str; 3] = [REASONS[2], REASONS[1], REASONS[0]];
+
 fn proofs(n: usize) -> Board {
     let ticket = ulid_n(5);
     let mut b = board(n, false);
@@ -96,15 +98,15 @@ fn arrows_walk_from_sessions_through_each_hand_into_notes_and_back() {
         let initial = render(&app, size.0, size.1);
         assert!(spot_of(&initial, "SESSIONS").1 < spot_of(&initial, "NEEDS YOU").1);
         assert!(spot_of(&initial, "NEEDS YOU").1 < spot_of(&initial, "NOTES").1);
-        for reason in REASONS {
+        for reason in RAIL_ORDER {
             key(&mut app, KeyCode::Down);
-            expect_rail(&app, size, &REASONS, Some(reason));
+            expect_rail(&app, size, &RAIL_ORDER, Some(reason));
         }
         key(&mut app, KeyCode::Down);
         assert!(matches!(app.rail_row(), Some(RailRow::Note(_))));
-        for reason in REASONS.into_iter().rev() {
+        for reason in RAIL_ORDER.into_iter().rev() {
             key(&mut app, KeyCode::Up);
-            expect_rail(&app, size, &REASONS, Some(reason));
+            expect_rail(&app, size, &RAIL_ORDER, Some(reason));
         }
         key(&mut app, KeyCode::Up);
         assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
@@ -126,7 +128,7 @@ fn check_reveal(size: (u16, u16)) {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
     key(&mut app, KeyCode::Down);
-    for (reason, topic) in REASONS.into_iter().zip(["accent", "width", "release"]) {
+    for (reason, topic) in RAIL_ORDER.into_iter().zip(["release", "width", "accent"]) {
         key(&mut app, KeyCode::Down);
         let lines = render(&app, size.0, size.1);
         let head = transcript_head(&lines, reason);
@@ -172,7 +174,7 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
         drop(log);
         app.poll_page_transcript();
         assert_eq!(app.screen, old_screen);
-        expect_rail(&app, size, &REASONS, Some(REASONS[1]));
+        expect_rail(&app, size, &RAIL_ORDER, Some(REASONS[1]));
         let after = cells(&app, size.0, size.1);
         let after_entries = rail_entries(&after);
         assert_eq!(
@@ -203,13 +205,13 @@ fn lowered_rows_last_the_visit_and_reentry_reclaims_the_space() {
     for size in SIZES {
         let mut app = app_graphite(proofs(2));
         open_ticket(&mut app);
-        select_hand_from_top(&mut app, 0);
+        select_open_hand(&mut app, "h1");
         render(&app, size.0, size.1);
         key(&mut app, KeyCode::Char('X'));
-        key(&mut app, KeyCode::Up);
-        expect_rail(&app, size, &REASONS[..2], None);
         key(&mut app, KeyCode::Down);
-        expect_rail(&app, size, &REASONS[..2], Some(REASONS[0]));
+        expect_rail(&app, size, &RAIL_ORDER[1..], None);
+        key(&mut app, KeyCode::Up);
+        expect_rail(&app, size, &RAIL_ORDER[1..], Some(REASONS[0]));
         key(&mut app, KeyCode::Char('q'));
         assert_eq!(app.screen, Screen::Board);
         open_ticket(&mut app);
@@ -366,3 +368,6 @@ mod review;
 
 #[path = "hand_rail_fallback.rs"]
 mod fallback;
+
+#[path = "hand_viewport.rs"]
+mod viewport;

@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Grapheme truncation
+ REVIEW for >1y ∙ created >1y ago ∙ description unread
+
+
+  PREVIEW                                                              { } page preview    SESSIONS                  2
+                                                                         ↑ 2 asks above
+   agy  >1y                                                                               ✓ ᐱ agy                  >1y
+   Accent proof complete.                                                                 ✓ ᐱ agy                  >1y
+                                                                                              enter resumes
+   agy  >1y
+   • Accent sample 01                                                                      NEEDS YOU                 5
+   • Accent sample 02
+   • Accent sample 03                                                                      ! Archive the signed proof?
+   • Accent sample 04                                                                      ! Ship the change?
+   • Accent sample 05                                                                      ! Which width?
+   • Accent sample 06                                                                      › Keep the accent?
+   • Accent sample 07                                                                      ! Use the printer proof?
+   • Accent sample 08
+   • Accent sample 09                                                                      NOTES                     1
+   • Accent sample 10
+   • Accent sample 11                                                                      ≡ description          you
+   • Accent sample 12                                                                      N new note
+   • Accent sample 13
+   • Accent sample 14
+   • Accent sample 15
+   • Accent sample 16~          Jump to bottom (click) ↓                 2 asks below ↓
+
+ X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys

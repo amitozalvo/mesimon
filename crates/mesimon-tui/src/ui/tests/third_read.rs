@@ -18,7 +18,7 @@ fn nine_hands() -> Board {
 fn cycling_to_an_early_hand_over_a_live_pane_shows_its_words() {
     let mut app = page(nine_hands());
     app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
-    select_hand_from_top(&mut app, 1);
+    select_open_hand(&mut app, "h2");
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
     let frame = render(&app, 120, 30).join("\n");
     assert!(frame.contains("X lower hand"));
@@ -41,10 +41,10 @@ fn a_full_narrow_note_rail_leaves_room_for_the_selected_ninth_hand() {
     let mut app = page(b);
     select_hand_from_top(&mut app, 8);
     app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
-    assert_eq!(app.selected_hand(ticket), Some("h9"));
+    assert_eq!(app.selected_hand(ticket), Some("h1"));
     let frame = render(&app, 80, 24).join("\n");
     assert!(frame.contains("X lower hand"));
-    assert!(frame.contains("Question 9?"), "{frame}");
+    assert!(frame.contains("Keep the accent?"), "{frame}");
 }
 
 #[test]

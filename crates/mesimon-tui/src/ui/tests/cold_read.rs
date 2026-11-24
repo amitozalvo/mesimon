@@ -52,14 +52,14 @@ fn two_conversations() -> Board {
 #[test]
 fn cycling_to_a_different_asker_shows_their_conversation() {
     let mut app = page(two_conversations());
-    select_hand_from_top(&mut app, 1);
+    select_open_hand(&mut app, "h2");
     assert!(wide_preview(&app, 30).join("\n").contains("Which width?"));
 }
 
 #[test]
 fn lowering_the_selected_hand_keeps_its_askers_conversation() {
     let mut app = page(two_conversations());
-    select_hand_from_top(&mut app, 0);
+    select_open_hand(&mut app, "h1");
     render(&app, 120, 30);
     press(&mut app, 'X');
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2"]);
@@ -166,7 +166,7 @@ fn cycling_to_a_dismissed_asker_shows_the_selected_words() {
     b.sessions.iter_mut().find(|s| s.id == uuid_n(52)).unwrap().state =
         SessionState::Exited { reason: ExitReason::Dismissed };
     let mut app = page(b);
-    select_hand_from_top(&mut app, 1);
+    select_open_hand(&mut app, "h2");
     let frame = render(&app, 120, 30).join("\n");
     assert!(frame.contains("Which width?"), "{frame}");
 }

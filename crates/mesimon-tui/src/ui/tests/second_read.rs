@@ -18,7 +18,7 @@ fn a_dismissed_codex_ask_keeps_its_author_on_the_claude_rail() {
     b.sessions.iter_mut().find(|s| s.id == uuid_n(52)).unwrap().state =
         SessionState::Exited { reason: ExitReason::Dismissed };
     let mut app = page(b);
-    select_hand_from_top(&mut app, 1);
+    select_open_hand(&mut app, "h2");
     let rows = wide_preview(&app, 30);
     let words = rows.iter().position(|r| r.contains("Which width?")).unwrap();
     assert!(rows[words - 1].contains("codex raised a hand"), "{}", rows[words - 1]);
@@ -38,9 +38,9 @@ fn selecting_the_ninth_hand_on_a_narrow_page_shows_its_words() {
     }
     let mut app = page(b);
     select_hand_from_top(&mut app, 8);
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h9"));
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
     let frame = render(&app, 80, 24).join("\n");
-    assert!(frame.contains("Question 9?"), "{frame}");
+    assert!(frame.contains("Keep the accent?"), "{frame}");
 }
 
 #[test]

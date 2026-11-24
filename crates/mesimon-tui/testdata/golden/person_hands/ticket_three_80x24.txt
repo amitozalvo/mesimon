@@ -10,9 +10,9 @@
 
   NEEDS YOU                                                                  3
 
-  ! Keep the accent?
-  › Which width?
   ! Ship the change?
+  › Which width?
+  ! Keep the accent?
 
   PREVIEW
 
