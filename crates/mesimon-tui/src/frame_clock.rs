@@ -6,6 +6,18 @@ use std::time::Duration;
 
 thread_local! {
     static NEXT: Cell<Option<Duration>> = const { Cell::new(None) };
+    static STEP_MS: Cell<u64> = const { Cell::new(crate::glyphs::SPIN_STEP_MS) };
+}
+
+/// How long one redraw tick is: every moving glyph steps once per tick
+/// and asks for the frame of its next step. `ui::draw` sets it from
+/// `App::tick_ms` at the top of each frame.
+pub(crate) fn step_ms() -> u64 {
+    STEP_MS.get()
+}
+
+pub(crate) fn set_step_ms(ms: u64) {
+    STEP_MS.set(ms.max(1));
 }
 
 pub(crate) fn collect<T>(draw: impl FnOnce() -> T) -> (T, Option<Duration>) {
@@ -41,6 +53,6 @@ pub(crate) fn during(start: std::time::Instant, duration: Duration) -> bool {
 }
 
 pub(crate) fn phase(frame: usize, steps: usize) -> usize {
-    after_ms((steps - frame % steps) as u64 * crate::glyphs::SPIN_STEP_MS);
+    after_ms((steps - frame % steps) as u64 * step_ms());
     frame / steps
 }

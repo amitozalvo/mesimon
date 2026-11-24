@@ -71,3 +71,11 @@ debug = "line-tables-only"
 # ticket worktrees do, through the config `.mesimon-worktree-init.sh` writes
 # beside them: an edit there rebuilds in 8 s where this takes 31 (T-1193).
 incremental = false
+
+# Third-party crates build optimized even in dev (T-1485): the board's draw is
+# ratatui and unicode-segmentation, and at opt-level 0 a debug board spent
+# 10-20% of a core redrawing at the spinner's 10 fps. The workspace's own
+# crates stay unoptimized, so an edit rebuilds as fast as before; only a cold
+# dependency build pays.
+[profile.dev.package."*"]
+opt-level = 2

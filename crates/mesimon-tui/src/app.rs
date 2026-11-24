@@ -654,6 +654,14 @@ pub(crate) const SNAPSHOT_FRAME: Duration = Duration::from_millis(8);
 /// this is waited for at the idle pace, not rendered for every 8 ms.
 pub(crate) const SNAPSHOT_SOON: Duration = Duration::from_secs(1);
 
+/// The redraw tick while the terminal reports it has lost focus (T-1485):
+/// every moving glyph turns this many milliseconds a step instead of
+/// `SPIN_STEP_MS`, so a board nobody is looking at draws a working
+/// spinner's frames at a quarter of the rate (each frame recomposes the
+/// whole board) and still visibly moves in a window left open beside the
+/// one in use.
+pub(crate) const UNFOCUSED_STEP_MS: u64 = 400;
+
 /// A change this board sent and the daemon took (T-910, T-911), as it sent
 /// it. Held in `App::laid` until the first board asked after it lands.
 #[derive(Debug, Clone, PartialEq)]
@@ -3955,7 +3963,21 @@ impl App {
             self.spin_epoch.set(Some(e));
             e
         });
-        (epoch.elapsed().as_millis() as u64 / crate::glyphs::SPIN_STEP_MS) as usize
+        (epoch.elapsed().as_millis() as u64 / crate::frame_clock::step_ms()) as usize
+    }
+
+    /// The redraw tick this frame runs on: the spinner's own while the
+    /// terminal has focus, `UNFOCUSED_STEP_MS` while it does not (T-1485).
+    /// Every moving glyph keeps its shape and its place in the cycle and
+    /// only turns slower, so a board in a visible window nobody is typing
+    /// into still reads as alive; a terminal that never reports focus
+    /// stays focused.
+    pub(crate) fn tick_ms(&self) -> u64 {
+        if self.focused {
+            crate::glyphs::SPIN_STEP_MS
+        } else {
+            UNFOCUSED_STEP_MS
+        }
     }
 
     /// The board, now: the fetch waits on this thread, so this is for the

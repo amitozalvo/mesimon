@@ -533,6 +533,22 @@ fn only_visible_card_clocks_wake_the_board() {
 }
 
 #[test]
+fn an_unfocused_board_turns_its_spinner_slower_and_never_stops_it() {
+    use ratatui::crossterm::event::Event;
+    let mut b = fixture(false);
+    b.sessions.clear();
+    b.sessions.push(session(100, ulid_n(1), SessionKind::Claude, SessionState::Running));
+    let mut app = app_graphite(b);
+    let next = |app: &App| crate::frame_clock::collect(|| render(app, 120, 30)).1;
+    let ms = std::time::Duration::from_millis;
+    assert_eq!(next(&app), Some(ms(crate::glyphs::SPIN_STEP_MS)));
+    app.on_event(Event::FocusLost).unwrap();
+    assert_eq!(next(&app), Some(ms(crate::app::UNFOCUSED_STEP_MS)), "slower, still asked");
+    app.on_event(Event::FocusGained).unwrap();
+    assert_eq!(next(&app), Some(ms(crate::glyphs::SPIN_STEP_MS)), "full pace on return");
+}
+
+#[test]
 fn golden_calm_board_120() {
     let mut app = app_graphite(fixture(false));
     app.cursor_col = 1;

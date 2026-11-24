@@ -99,6 +99,7 @@ pub(crate) struct Description {
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
+    crate::frame_clock::set_step_ms(app.tick_ms());
     app.peek_cache.begin_frame();
     app.hits.borrow_mut().clear(f.area());
     crate::mouse::forget_hints();

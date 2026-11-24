@@ -50670,3 +50670,29 @@ composer, draft guard, roster and status on each frame.
   Releasing T-2 delivered the local menu command once (in flight at 16.81 s, cleared at
   18.56 s). The roster and draft sequences were deterministic tests. The live run used no
   model prompt.
+
+## The board idles cheaper: optimized dependencies, a slower tick while unfocused (T-1485, 2026-11-24)
+
+Two board TUIs (`mesimon`, no arguments; the daemons sat at 0.5–3%) read 10–20% CPU in
+Activity Monitor while agents worked, 1.5% and 2.1% averaged over 18 hours. It was no runaway
+poll. `sample` put ~97% on the main thread, ~95% of that asleep in `kevent`, and the rest in
+`ui::draw`, mostly ratatui reflow and unicode-segmentation. The working spinner asks for a
+whole-board frame every `SPIN_STEP_MS` (100 ms) while a working card is visible. The binary
+is `target/debug`, where third-party crates ran at opt-level 0. The 100 ms idle wire poll
+costs under 0.1%.
+
+- **`[profile.dev.package."*"] opt-level = 2`.** A board frame (80 cards, 220×55, test
+  backend) fell from 2.74 ms to 1.24 ms. Workspace crates stay at opt-level 0, so an edit
+  rebuilds as before. Only a cold dependency build pays, and it took 1 min 13 s here. Most of
+  the remaining cost is the TUI's own composition, which rebuilds every card, off-screen
+  layout included, on every tick. Caching it is separate work.
+- **`UNFOCUSED_STEP_MS` = 400 while the terminal reports focus lost.** `ui::draw` sets
+  `frame_clock::step_ms` from `App::tick_ms`. `spin_frame` and `frame_clock::phase` read it,
+  so every moving glyph keeps its shape and its place in the cycle and turns a quarter as
+  fast. The spinner's frames drop by 75%. Pushes still redraw at once. A terminal that never
+  reports focus stays focused.
+- Refuted: **stopping the clock while unfocused.** A board in a visible window beside the
+  one in use would freeze its spinners and read as a dead board. The person chose slowing.
+  Also refuted: **clamping the loop's deadline instead.** A 1 s clamp aliases the ten-frame
+  spinner onto one glyph, so it reads as stopped. Pinned by
+  `an_unfocused_board_turns_its_spinner_slower_and_never_stops_it`.
