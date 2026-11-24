@@ -2394,10 +2394,16 @@ pub struct App {
     /// Where the reader left each hand row's document this visit (phase 1),
     /// by hand id: the pager's key and offset as the cursor left the row.
     /// Coming back restores it; a row first landed on reveals its raise.
-    pub(crate) visit_reads: std::cell::RefCell<std::collections::HashMap<String, (u64, usize)>>,
+    pub(crate) visit_reads:
+        std::cell::RefCell<std::collections::HashMap<String, (u64, usize, u16)>>,
     /// The hand whose document the last frame's preview drew, and that
     /// document's pager key (phase 1): what leaving the row may keep.
-    pub(crate) read_at: std::cell::RefCell<Option<(String, u64)>>,
+    pub(crate) read_at: std::cell::RefCell<Option<(String, u64, u16)>>,
+    /// A row landed on again (phase 1): where it was read, for the next
+    /// draw to restore while the page is the width it was read at.
+    pub(crate) hand_restore: std::cell::Cell<Option<(u64, usize, u16)>>,
+    /// The ticket page's width in the last frame it drew.
+    pub(crate) page_width: std::cell::Cell<u16>,
     /// What the last frame drew of the selected hand (phase 1): whether its
     /// head and words were on screen. The draw decides it; the footer and
     /// `X` read it, so `X` never lowers a hand the page is not showing.
@@ -2938,6 +2944,8 @@ impl App {
             visit: std::cell::RefCell::new(None),
             visit_reads: std::cell::RefCell::default(),
             read_at: std::cell::RefCell::new(None),
+            hand_restore: std::cell::Cell::new(None),
+            page_width: std::cell::Cell::new(0),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
             archive: None,
@@ -9954,9 +9962,9 @@ impl App {
         // The hand row the cursor may be leaving, and where its document's
         // reader stands, if the last frame drew it.
         let leaving = self.rail_hand().map(|(row, _)| row.id).and_then(|id| {
-            let (shown, key) = self.read_at.borrow().clone()?;
+            let (shown, key, width) = self.read_at.borrow().clone()?;
             let v = self.preview.view.get();
-            (shown == id && v.key == Some(key)).then_some((id, (key, v.offset)))
+            (shown == id && v.key == Some(key)).then_some((id, (key, v.offset, width)))
         });
         let done = self.handle_key_phase1(code, mods);
         if !matches!(code, KeyCode::Char('X')) {
@@ -9971,14 +9979,13 @@ impl App {
                         self.visit_reads.borrow_mut().insert(id, at);
                     }
                     // Back on a row read this visit: where the reader left
-                    // it. A row first landed on: its raise, once drawn.
+                    // it, at the width it was read (the next draw checks).
+                    // A row first landed on: its raise, once drawn.
                     let landed = self.rail_hand().map(|(row, _)| row.id);
                     let kept =
                         landed.as_ref().and_then(|id| self.visit_reads.borrow().get(id).copied());
-                    self.hand_reveal.set(landed.is_some() && kept.is_none());
-                    if let Some(at) = kept {
-                        self.preview.request.set(Some(at));
-                    }
+                    self.hand_reveal.set(landed.is_some());
+                    self.hand_restore.set(kept);
                 }
             }
             (Some(_), _) => self.end_visit(),
@@ -17792,6 +17799,7 @@ impl App {
         self.visit.borrow_mut().take();
         self.visit_reads.borrow_mut().clear();
         self.read_at.borrow_mut().take();
+        self.hand_restore.set(None);
     }
 
     /// The hand row under the ticket page's cursor (phase 1), and whether

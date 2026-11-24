@@ -277,6 +277,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let now = mesimon_core::clock::now_ms();
     // Nothing of a hand is shown until the rail draws its row (phase 1).
     app.hand_shown.set(crate::app::HandShown::Drawn(None));
+    app.page_width.set(area.width);
     // The conversation's zone, where the page's bolt lands (T-1162).
     let mut page_zone: Option<Rect> = None;
     // ---- row 0: the header (chip + breadcrumb, `chrome::draw_header`);
@@ -1772,8 +1773,8 @@ fn draw_preview(
         let width = (area.width as usize).saturating_sub(3);
         let rows = alone_rows(app, ticket, hand, None, width);
         let key = crate::text::hash64((ticket, "hand", &hand.id));
-        *app.read_at.borrow_mut() = Some((hand.id.clone(), key));
         let budget = (area.height as usize).saturating_sub(lines.len());
+        reveal_hand(app, ticket, key, budget, false, |_| Some(0));
         lines.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), false));
     } else if let Some(ticket) = seat.and_then(|id| app.board.ticket(id)) {
         word = Some("PREVIEW");
@@ -2995,7 +2996,7 @@ fn narrow_hand_preview(
         None => {
             let rows = alone_rows(app, ticket, hand, asker, width);
             let key = crate::text::hash64((ticket, "hand", &hand.id));
-            *app.read_at.borrow_mut() = Some((hand.id.clone(), key));
+            reveal_hand(app, ticket, key, budget, true, |_| Some(0));
             out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), false));
         }
     }
@@ -3152,9 +3153,18 @@ fn reveal_hand(
 ) {
     let Some(id) = app.reading_hand(ticket) else { return };
     let head = at(&id);
-    *app.read_at.borrow_mut() = Some((id, key));
+    let width = app.page_width.get();
+    *app.read_at.borrow_mut() = Some((id, key, width));
     if !app.hand_reveal.get() {
         return;
+    }
+    // Back on a row read this visit, at the width it was read: there.
+    if let Some((k, offset, w)) = app.hand_restore.take() {
+        if k == key && w == width {
+            app.hand_reveal.set(false);
+            app.preview.request.set(Some((key, offset)));
+            return;
+        }
     }
     let Some(head) = head else { return };
     app.hand_reveal.set(false);

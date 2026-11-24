@@ -34,3 +34,22 @@ fn a_hand_with_no_record_of_its_asker_shows_alone_and_borrows_no_history() {
         assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"], "{page}");
     }
 }
+
+/// A hand read and paged at one width, left, and returned to at another
+/// (T-1479, seen live after a resize): its saved place was rows of the old
+/// width, so the page shows the raise again instead of a stranger's rows.
+#[test]
+fn returning_to_a_hand_at_another_width_shows_its_raise() {
+    let mut app = app_graphite(proofs(3));
+    open_ticket(&mut app);
+    select_hand_from_top(&mut app, 1);
+    transcript_head(&render(&app, 120, 30), REASONS[1]);
+    page(&mut app, '}');
+    render(&app, 120, 30);
+    key(&mut app, KeyCode::Down);
+    render(&app, 120, 30);
+    key(&mut app, KeyCode::Up);
+    let narrow = render(&app, 80, 24);
+    assert_eq!(marked_rail_reason(&narrow).as_deref(), Some(REASONS[1]));
+    transcript_head(&narrow, REASONS[1]);
+}
