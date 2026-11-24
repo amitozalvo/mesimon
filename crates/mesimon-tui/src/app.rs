@@ -1119,6 +1119,9 @@ pub struct Pager {
     /// The page turn in motion, if one is (see `Glide`). Armed by the
     /// press, read and retired by the draw.
     pub glide: Cell<Option<Glide>>,
+    /// A key or the mouse moved the window since the draw last asked
+    /// (phase 1): a reader's own move, which ends a hand's pin.
+    pub moved: Cell<bool>,
 }
 
 impl Pager {
@@ -1232,6 +1235,7 @@ impl Pager {
     /// measurement moved with it — the next press may land before the next
     /// frame (a held key queues several), so it cannot wait for the draw.
     fn land(&self, key: u64, v: View, next: usize) {
+        self.moved.set(true);
         self.request.set(if v.follows_tail && next >= v.max { None } else { Some((key, next)) });
         self.view.set(View { offset: next, ..v });
     }
@@ -2421,6 +2425,11 @@ pub struct App {
     pub(crate) hand_restore: std::cell::Cell<Option<(u64, usize, u16)>>,
     /// The ticket page's width in the last frame it drew.
     pub(crate) page_width: std::cell::Cell<u16>,
+    /// The hand whose raise the page holds in view (phase 1): the document's
+    /// pager key, the hand's id, and how many rows over its head the window
+    /// starts. Rows landing below the raise or around it keep the head
+    /// there; the reader's own paging, End or a jump lets it go.
+    pub(crate) hand_pin: std::cell::RefCell<Option<(u64, String, usize)>>,
     /// The conversation's edge cues as the last frame drew them (phase 1).
     pub(crate) ask_cues: std::cell::RefCell<Option<AskCues>>,
     /// What the last frame drew of the selected hand (phase 1): whether its
@@ -2965,6 +2974,7 @@ impl App {
             read_at: std::cell::RefCell::new(None),
             hand_restore: std::cell::Cell::new(None),
             page_width: std::cell::Cell::new(0),
+            hand_pin: std::cell::RefCell::new(None),
             ask_cues: std::cell::RefCell::new(None),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
@@ -3361,8 +3371,20 @@ impl App {
             || self.summary_pulsing()
             || self.settings_striking()
             || self.reply_revealing()
+            || self.hand_sweeping()
             || self.tour.as_ref().is_some_and(|t| t.animating())
             || self.setup.as_ref().is_some_and(|s| s.animating())
+    }
+
+    /// Is the selected open ask's title sweeping (phase 1)? Frames are asked
+    /// for only while it moves; at rest the page's ordinary pace draws it.
+    fn hand_sweeping(&self) -> bool {
+        self.motion()
+            && self.ticket_page().is_some_and(|t| self.selected_hand(t).is_some())
+            && self
+                .spin_epoch
+                .get()
+                .is_some_and(|e| crate::ui::ticket_sweeping(e.elapsed().as_millis() as u64))
     }
 
     /// Is the Appearance page's preview striking (T-717)? Once, from the
@@ -10004,9 +10026,13 @@ impl App {
                     // Back on a row read this visit: where the reader left
                     // it, at the width it was read (the next draw checks).
                     // A row first landed on: its raise, once drawn.
-                    let landed = self.rail_hand().map(|(row, _)| row.id);
-                    let kept =
-                        landed.as_ref().and_then(|id| self.visit_reads.borrow().get(id).copied());
+                    // An open ask is revealed again; a lowered row, where the
+                    // reader left it.
+                    let landed = self.rail_hand();
+                    let kept = landed
+                        .as_ref()
+                        .filter(|(_, open)| !*open)
+                        .and_then(|(row, _)| self.visit_reads.borrow().get(&row.id).copied());
                     self.hand_reveal.set(landed.is_some());
                     self.hand_restore.set(kept);
                 }
@@ -17882,6 +17908,7 @@ impl App {
         self.visit_reads.borrow_mut().clear();
         self.read_at.borrow_mut().take();
         self.hand_restore.set(None);
+        self.hand_pin.borrow_mut().take();
     }
 
     /// The hand row under the ticket page's cursor (phase 1), and whether

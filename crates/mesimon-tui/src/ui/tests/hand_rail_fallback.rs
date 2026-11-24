@@ -74,3 +74,25 @@ fn a_new_raise_leaves_the_cursor_on_its_note() {
     assert!(matches!(app.rail_row(), Some(RailRow::Note(n)) if n.id == note));
     expect_rail(&app, (120, 30), &RAIL_ORDER, None);
 }
+
+/// The selected title's sweep asks for fast frames only while it moves
+/// (T-1479): at rest, and off the hand rows, the page keeps its idle pace.
+#[test]
+fn the_title_sweep_asks_for_frames_only_while_it_moves() {
+    use std::time::{Duration, Instant};
+    let mut app = app_graphite(proofs(3));
+    open_ticket(&mut app);
+    select_open_hand(&mut app, "h2");
+    render(&app, 120, 30);
+    let at = |app: &App, ms: u64| {
+        app.spin_epoch.set(Some(Instant::now() - Duration::from_millis(ms)));
+        app.animating()
+    };
+    assert!(at(&app, 400), "mid-sweep");
+    assert!(!at(&app, 2_500), "at rest");
+    assert!(at(&app, 4_300), "the next sweep");
+    while app.rail_hand().is_some() {
+        key(&mut app, KeyCode::Up);
+    }
+    assert!(!at(&app, 400), "no hand selected");
+}

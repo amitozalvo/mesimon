@@ -1256,9 +1256,30 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 };
                 f.render_widget(Paragraph::new(rows), rect);
                 if let Some((rec, offset, budget, first, last)) = cues {
-                    let (top, bottom) = (top + first as u16, top + last as u16);
-                    draw_ask_cues(f, app, ticket_id, rec, (offset, budget), rect, top, bottom);
+                    let (mut cue_top, bottom) = (top + first as u16, top + last as u16);
+                    // The first row is a raised hand's heading (the
+                    // selected one with its lower key, or one lowered by
+                    // you): the upper pill takes the PREVIEW row instead.
+                    let buf = f.buffer_mut();
+                    let row: String =
+                        (rect.x..rect.x + rect.width).map(|x| buf[(x, cue_top)].symbol()).collect();
+                    if row.contains("raised a hand") {
+                        cue_top = top;
+                    }
+                    let top = cue_top;
+                    draw_ask_cues(
+                        f,
+                        app,
+                        ticket_id,
+                        rec,
+                        (offset, budget),
+                        rect,
+                        top,
+                        bottom,
+                        None,
+                    );
                 }
+                shimmer_selected(f, app, rect);
             }
         }
         draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
@@ -1858,12 +1879,17 @@ fn draw_preview(
         lines[0] = heading(w);
     }
     f.render_widget(Paragraph::new(lines), area);
-    if let Some((y, p)) = pill {
-        draw_foot_pill(f, app, area, y, p);
+    match (cues, app.ticket_page()) {
+        (Some((rec, offset, budget, top, bottom)), Some(ticket)) => {
+            draw_ask_cues(f, app, ticket, rec, (offset, budget), area, top, bottom, pill);
+        }
+        _ => {
+            if let Some((y, p)) = pill {
+                draw_foot_pill(f, app, area, y, p);
+            }
+        }
     }
-    if let (Some((rec, offset, budget, top, bottom)), Some(ticket)) = (cues, app.ticket_page()) {
-        draw_ask_cues(f, app, ticket, rec, (offset, budget), area, top, bottom);
-    }
+    shimmer_selected(f, app, area);
     (used, None)
 }
 
@@ -1893,10 +1919,12 @@ fn asks_outside(
     (above, below)
 }
 
-/// The conversation's edge cues (phase 1), in the needs-you ink at the
-/// right of `area`: `↑ N asks above` on row `top`, `N asks below ↓` on row
-/// `bottom`. A click goes to the nearest open ask that way (`App::
-/// point_ask`).
+/// The conversation's edge cues (phase 1): `↑ N asks above` on row `top`
+/// and `N asks below ↓` on row `bottom`, each a padded pill on the jump
+/// pill's surface with the needs-you ink, centred on `area`. On the bottom
+/// row the jump pill (`foot`), where it stands, sits beside the ask pill and
+/// the two are centred as a pair; each keeps its own target. A click on an
+/// ask pill goes to the nearest open ask that way (`App::point_ask`).
 #[allow(clippy::too_many_arguments)] // two call sites, each with its own rows
 fn draw_ask_cues(
     f: &mut Frame,
@@ -1907,29 +1935,104 @@ fn draw_ask_cues(
     area: Rect,
     top: u16,
     bottom: u16,
+    foot: Option<(u16, Line<'static>)>,
 ) {
     let (above, below) = asks_outside(app, ticket, session, view);
     let asks = |n: usize| if n == 1 { "ask" } else { "asks" };
-    let mut paint = |text: String, y: u16, up: bool| {
-        // A blank cell before it, so the cue never runs into the row's words.
-        let text = format!(" {text}");
+    let hovered = |rect: Rect| {
+        app.prefs.mouse
+            && app
+                .pointer
+                .get()
+                .is_some_and(|(x, y)| rect.contains(ratatui::layout::Position { x, y }))
+    };
+    let ask_pill = |f: &mut Frame, label: &str, x: u16, y: u16, up: bool| {
+        let text = format!(" {label} ");
         let w = (text.width() as u16).min(area.width);
-        let rect = Rect { x: area.x + area.width - w, y, width: w, height: 1 };
-        let style = Style::default().fg(app.theme.attn);
-        f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), rect);
+        let rect = Rect { x, y, width: w, height: 1 };
+        let ground = app.theme.pill(hovered(rect));
+        let line = Line::from(Span::styled(text, ground.fg(app.theme.attn)));
+        f.render_widget(Paragraph::new(line).style(ground), rect);
         app.hits.borrow_mut().record(rect, crate::mouse::Target::Ask(up));
     };
+    let centre = |w: u16| area.x + area.width.saturating_sub(w) / 2;
     if !above.is_empty() {
-        paint(format!("↑ {} {} above", above.len(), asks(above.len())), top, true);
+        let label = format!("↑ {} {} above", above.len(), asks(above.len()));
+        ask_pill(f, &label, centre(label.width() as u16 + 2), top, true);
     }
-    if !below.is_empty() && bottom != top {
-        paint(format!("{} {} below ↓", below.len(), asks(below.len())), bottom, false);
+    let below_label = (!below.is_empty() && bottom != top)
+        .then(|| format!("{} {} below ↓", below.len(), asks(below.len())));
+    match (below_label, foot) {
+        (Some(label), Some((y, pill))) if y == bottom => {
+            let jump_w = super::spans_width(&pill.spans) as u16;
+            let ask_w = label.width() as u16 + 2;
+            let x = centre(jump_w + 1 + ask_w);
+            draw_pill_at(f, app, x, y, pill);
+            ask_pill(f, &label, x + jump_w + 1, y, false);
+        }
+        (label, foot) => {
+            if let Some((y, pill)) = foot {
+                draw_foot_pill(f, app, area, y, pill);
+            }
+            if let Some(label) = label {
+                ask_pill(f, &label, centre(label.width() as u16 + 2), bottom, false);
+            }
+        }
     }
     *app.ask_cues.borrow_mut() = Some(crate::app::AskCues {
         ticket,
         above: above.last().cloned(),
         below: below.first().cloned(),
     });
+}
+
+/// The selected open ask's title (phase 1): a gentle local sweep across its
+/// letters, `SWEEP_MS` in every `SWEEP_EVERY_MS`, then at rest. Read off the
+/// drawn rows of `area` (its `›` head), so the cached conversation stays as
+/// it is; nothing else on the page moves with it.
+const SWEEP_EVERY_MS: u64 = 4000;
+const SWEEP_MS: u64 = 1200;
+
+pub(crate) fn sweeping(ms: u64) -> bool {
+    ms % SWEEP_EVERY_MS < SWEEP_MS
+}
+
+fn shimmer_selected(f: &mut Frame, app: &App, area: Rect) {
+    let Some(ticket) = app.ticket_page() else { return };
+    if app.selected_hand(ticket).is_none() || !app.motion() {
+        return;
+    }
+    let ms = app.spin_epoch.get().map_or(0, |e| e.elapsed().as_millis() as u64) % SWEEP_EVERY_MS;
+    if ms >= SWEEP_MS {
+        return;
+    }
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        let row: String = (area.x..area.x + area.width).map(|x| buf[(x, y)].symbol()).collect();
+        let Some(rest) = row.strip_prefix("› ! ") else { continue };
+        let Some(end) = rest.find("  ") else { continue };
+        let title = &rest[..end];
+        if !title.ends_with("raised a hand") {
+            continue;
+        }
+        let x0 = area.x + "› ! ".width() as u16;
+        let w = title.width() as f32;
+        // A band a few cells wide, entering on the left, leaving on the right.
+        let centre = -2.0 + (w + 4.0) * ms as f32 / SWEEP_MS as f32;
+        for i in 0..title.width() as u16 {
+            let d = (i as f32 - centre).abs();
+            if d >= 2.5 {
+                continue;
+            }
+            let lift = 0.35 * (1.0 - d / 2.5);
+            let cell = &mut buf[(x0 + i, y)];
+            if let ratatui::style::Color::Rgb(r, g, b) = cell.fg {
+                let up = |c: u8| c + ((255 - c) as f32 * lift) as u8;
+                cell.set_fg(ratatui::style::Color::Rgb(up(r), up(g), up(b)));
+            }
+        }
+        return;
+    }
 }
 
 /// The pane's composer, where the ask field is typed (T-1143): the row's
@@ -2944,7 +3047,7 @@ fn conversation(
             t.asker_of(m),
         );
         if hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str())) {
-            rows.push(picked_row(theme, head));
+            rows.push(picked_row(theme, lower_hint(theme, head)));
         } else {
             rows.push(gutter(head));
         }
@@ -3017,6 +3120,33 @@ fn conversation(
         },
     );
     Some((key, rows))
+}
+
+/// The selected open ask's head with the key that lowers it (phase 1),
+/// after its time: `X lower`, inside the head's own row, ahead of the steps
+/// that sit at its right.
+fn lower_hint(theme: &crate::theme::Theme, head: Line<'static>) -> Line<'static> {
+    let hint = [
+        Span::raw("  "),
+        Span::styled("X", Style::default().fg(theme.rest.base).add_modifier(Modifier::BOLD)),
+        Span::styled(" lower", theme.dim2()),
+    ];
+    let need = 2 + "X lower".width();
+    let mut spans = head.spans;
+    // The gap before the steps gives its cells up; a head with none grows.
+    let at = spans.iter().position(|s| !s.content.is_empty() && s.content.trim().is_empty());
+    match at {
+        Some(i) if spans[i].content.width() > need => {
+            let rest = spans[i].content.width() - need;
+            spans[i] = Span::raw(" ".repeat(rest));
+            spans.splice(i..i, hint);
+        }
+        _ => {
+            let at = at.unwrap_or(spans.len());
+            spans.splice(at..at, hint);
+        }
+    }
+    Line::from(spans)
 }
 
 /// A selected hand's head (phase 1): the page's geometric mark in the
@@ -3228,7 +3358,7 @@ fn hand_rows(
         ]);
         let selected = !h.id.is_empty() && picked == Some(h.id.as_str());
         if selected {
-            rows.push(picked_row(theme, head));
+            rows.push(picked_row(theme, lower_hint(theme, head)));
         } else {
             let mut spans = vec![Span::raw(GUTTER)];
             spans.extend(head.spans);
@@ -3279,30 +3409,43 @@ fn reveal_hand(
     let Some(id) = app.reading_hand(ticket) else { return };
     let head = at(&id);
     let width = app.page_width.get();
-    *app.read_at.borrow_mut() = Some((id, key, width));
-    if !app.hand_reveal.get() {
-        return;
+    *app.read_at.borrow_mut() = Some((id.clone(), key, width));
+    // The reader's own move lets the pinned raise go.
+    if app.preview.moved.take() {
+        app.hand_pin.borrow_mut().take();
     }
-    // Back on a row read this visit, at the width it was read: there.
-    if let Some((k, offset, w)) = app.hand_restore.take() {
-        if k == key && w == width {
-            app.hand_reveal.set(false);
-            app.preview.request.set(Some((key, offset)));
-            return;
+    if app.hand_reveal.get() {
+        // Back on a lowered row read this visit, at the width it was read:
+        // where the reader left it.
+        if let Some((k, offset, w)) = app.hand_restore.take() {
+            if k == key && w == width {
+                app.hand_reveal.set(false);
+                app.hand_pin.borrow_mut().take();
+                app.preview.request.set(Some((key, offset)));
+                return;
+            }
         }
-    }
-    let Some(head) = head else { return };
-    app.hand_reveal.set(false);
-    let lead = if narrow {
-        if budget >= 4 {
-            2
+        let Some(head) = head else { return };
+        app.hand_reveal.set(false);
+        let lead = if narrow {
+            if budget >= 4 {
+                2
+            } else {
+                0
+            }
         } else {
-            0
+            budget.saturating_sub(1) / 3
+        };
+        *app.hand_pin.borrow_mut() = Some((key, id.clone(), lead.min(head)));
+    }
+    // A pinned raise keeps its head where the reveal put it, whatever lands
+    // below it or around it: the window follows the head, not the tail.
+    let pin = app.hand_pin.borrow().clone();
+    if let (Some((k, pinned, rel)), Some(head)) = (pin, head) {
+        if k == key && pinned == id {
+            app.preview.request.set(Some((key, head.saturating_sub(rel))));
         }
-    } else {
-        budget.saturating_sub(1) / 3
-    };
-    app.preview.request.set(Some((key, head.saturating_sub(lead))));
+    }
 }
 
 /// The page's one rule for the selected hand (phase 1): whatever shares
@@ -3825,7 +3968,14 @@ fn unseen(messages: &[crate::transcript::Message], mark: (u64, usize)) -> usize 
 /// ground lightens, as Claude Code's does (`Theme::pill`).
 fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'static>) {
     let w = (super::spans_width(&pill.spans) as u16).min(area.width);
-    let rect = Rect { x: area.x + (area.width - w) / 2, y, width: w, height: 1 };
+    draw_pill_at(f, app, area.x + (area.width - w) / 2, y, pill);
+}
+
+/// The jump pill at `(x, y)`: lit under the pointer, the `end` key for the
+/// mouse.
+fn draw_pill_at(f: &mut Frame, app: &App, x: u16, y: u16, pill: Line<'static>) {
+    let w = super::spans_width(&pill.spans) as u16;
+    let rect = Rect { x, y, width: w, height: 1 };
     let hovered = app.prefs.mouse
         && app
             .pointer
