@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ CSV export for the accountant
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                              { } page preview    SESSIONS                  1
+                                      ↑ 1 ask above
+   • Header sample 22: invoice, date, net, tax.                                           ✓ ᐱ agy                  >1y
+   • Header sample 23: invoice, date, net, tax.
+   • Header sample 24: invoice, date, net, tax.
+   • Header sample 25: invoice, date, net, tax.                                            NEEDS YOU                 3
+   • Header sample 26: invoice, date, net, tax.
+                                                                                           ! Step 3: Confirm removal ~
+ › ! agy raised a hand  >1y  X lower                                                       › Step 2: Confirm integer ~
+   Step 2: Confirm integer cents or two-place decimals?                                    ! Step 1: Confirm the CSV ~
+
+   agy  >1y
+   October rounding checks
+   • Invoice 1001: unit price 9.85, net 39.40, tax 6.70.
+   • Invoice 1002: unit price 9.85, net 39.40, tax 6.70.
+   • Invoice 1003: unit price 9.85, net 39.40, tax 6.70.
+   • Invoice 1004: unit price 9.85, net 39.40, tax 6.70.
+   • Invoice 1005: unit price 9.85, net 39.40, tax 6.70.                                    ▀█ ▄▀▀   █▀
+   • Invoice 1006: unit price 9.85, net 39.40, tax 6.70.                                    ▄▀▀▀▄▄▄▄▄▀▀▄
+   • Invoice 1007: unit price 9.85, net 39.40, tax 6.70.                                    ████████████
+   • Invoice 1008: unit price 9.85, net 39.40, tax 6.70.                                    █▀▀▀█▀▀█▀▀▀█
+   • Invoice 1009: unit Jump to bottom (click) ↓   1 ask below ↓                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys

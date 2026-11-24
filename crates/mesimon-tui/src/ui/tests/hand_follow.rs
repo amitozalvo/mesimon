@@ -1,0 +1,210 @@
+//! A small agy conversation in the shape of the three-step CSV demo.
+//! Only files created by this fixture are ever appended to.
+use super::*;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const HISTORY: &str = include_str!("../../../testdata/person_hands/three_steps.jsonl");
+const STEP_TWO: &str = "Step 2: Confirm integer cents or two-place decimals?";
+const STEP_THREE: &str = "Step 3: Confirm removal of the old --xls export?";
+
+struct History(PathBuf);
+
+impl Drop for History {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
+    }
+}
+
+// The fake daemon holds the completed board. Its earlier two-hand snapshot
+// stays on screen until refresh. Native output arrives independently.
+fn csv(name: &str, records: usize, hands: usize) -> (App, History) {
+    let initial = HISTORY.split_inclusive('\n').take(records).collect::<String>();
+    let history = History(write_transcript(name, &initial));
+    let mut b = board(3, false);
+    let session = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    session.kind = SessionKind::Agy;
+    session.transcript_path = Some(history.0.to_str().unwrap().into());
+    let ticket = b.ticket_mut(ulid_n(5)).unwrap();
+    ticket.title = "CSV export for the accountant".into();
+    let open = &mut ticket.open_hands;
+    for (h, reason) in
+        open.iter_mut().zip(["Step 1: Confirm the CSV headers?", STEP_TWO, STEP_THREE])
+    {
+        h.reason = reason.into();
+    }
+    let mut app = app_graphite(b);
+    app.board_mut().ticket_mut(ulid_n(5)).unwrap().open_hands.truncate(hands);
+    open_ticket(&mut app);
+    (app, history)
+}
+
+fn append(app: &mut App, history: &History, from: usize, to: usize, arrived: &str) {
+    let mut file = std::fs::OpenOptions::new().append(true).open(&history.0).unwrap();
+    for line in HISTORY.lines().take(to).skip(from) {
+        writeln!(file, "{line}").unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(4);
+    loop {
+        app.poll_page_transcript();
+        let doc = &app.page_transcripts[&uuid_n(51)];
+        if doc.messages().iter().any(|m| doc.text(m).contains(arrived)) {
+            break;
+        }
+        assert!(Instant::now() < until, "native transcript never delivered {arrived}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// Check the preview alone: the rail and the agent's prose also name the task.
+fn at_two(app: &App, w: u16) {
+    let buf = cells(app, w, 30);
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+    assert!(marked_rail_reason(&lines_of(&buf)).unwrap().starts_with("Step 2:"));
+    let lines = preview(&buf);
+    let head = transcript_head(&lines, STEP_TWO);
+    assert!(lines[head].contains('›'), "wrong raised-hand marker\n{}", lines.join("\n"));
+}
+
+#[test]
+fn arrows_land_on_the_middle_native_raise_at_both_widths() {
+    for w in [120, 80] {
+        let (mut app, _history) = csv("csv-arrow", usize::MAX, 3);
+        key(&mut app, KeyCode::Down);
+        transcript_head(&preview(&cells(&app, w, 30)), STEP_THREE);
+        key(&mut app, KeyCode::Down);
+        at_two(&app, w);
+    }
+}
+
+#[test]
+fn reselecting_a_paged_open_ask_reveals_its_raise_again() {
+    let (mut app, _history) = csv("csv-reselect", usize::MAX, 3);
+    select_open_hand(&mut app, "h2");
+    at_two(&app, 120);
+    key(&mut app, KeyCode::End);
+    settle_preview(&mut app);
+    let away = preview(&cells(&app, 120, 30));
+    transcript_head(&away, STEP_THREE);
+    assert!(!away.join("\n").contains(STEP_TWO));
+    assert!(away.join("\n").contains("↑ 2 asks above"));
+    key(&mut app, KeyCode::Up);
+    transcript_head(&preview(&cells(&app, 120, 30)), STEP_THREE);
+    key(&mut app, KeyCode::Down);
+    at_two(&app, 120);
+}
+
+#[test]
+fn fresh_output_and_a_third_raise_keep_the_followed_second_raise_in_view() {
+    let (mut app, history) = csv("csv-append", 6, 2);
+    key(&mut app, KeyCode::Down);
+    at_two(&app, 120);
+    let doc = &app.page_transcripts[&uuid_n(51)];
+    assert!(doc.messages().iter().any(|m| m.hand == Some(crate::transcript::Raise::Up)
+        && doc.person_hand(m).is_some_and(|h| h.id == "h2")));
+    assert_eq!(app.preview.view.get().offset, app.preview.view.get().max);
+    // A 19-line reply from Step 2 lands, then Step 3's prompt and raise.
+    append(&mut app, &history, 6, 7, "Invoice 1018");
+    let after_reply = preview(&cells(&app, 120, 30));
+    append(&mut app, &history, 7, 10, "Review the old workbook export.");
+    app.refresh().unwrap();
+    app.poll_page_transcript();
+    let after_third_raise = preview(&cells(&app, 120, 30));
+    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
+    // The rail now has all three IDs when the final 24-line reply arrives.
+    append(&mut app, &history, 10, 11, "Workbook review complete.");
+    at_two(&app, 120);
+    transcript_head(&after_reply, STEP_TWO);
+    transcript_head(&after_third_raise, STEP_TWO);
+}
+
+#[test]
+fn late_native_history_keeps_the_already_selected_board_ask_in_view() {
+    let (mut app, history) = csv("csv-late", 3, 2);
+    key(&mut app, KeyCode::Down);
+    at_two(&app, 120);
+    // Native rows arrive on both sides of the formerly board-only raise.
+    append(&mut app, &history, 3, 7, "Invoice 1018");
+    let doc = &app.page_transcripts[&uuid_n(51)];
+    assert!(doc.messages().iter().any(|m| m.hand == Some(crate::transcript::Raise::Up)
+        && doc.person_hand(m).is_some_and(|h| h.id == "h2")));
+    at_two(&app, 120);
+}
+
+#[test]
+fn new_output_does_not_undo_a_manual_page_turn() {
+    let (mut app, history) = csv("csv-manual", 7, 2);
+    key(&mut app, KeyCode::Down);
+    at_two(&app, 120);
+    for _ in 0..4 {
+        page(&mut app, '{');
+        if !preview(&cells(&app, 120, 30)).join("\n").contains(STEP_TWO) {
+            break;
+        }
+    }
+    let samples = |app: &App| {
+        preview(&cells(app, 120, 30))
+            .into_iter()
+            .enumerate()
+            .filter_map(|(y, l)| Some((y, l.split_once("Header sample ")?.1.get(..2)?.to_owned())))
+            .collect::<Vec<_>>()
+    };
+    let before = samples(&app);
+    assert!(before.len() >= 3);
+    assert!(!preview(&cells(&app, 120, 30)).join("\n").contains(STEP_TWO));
+    append(&mut app, &history, 7, 11, "Workbook review complete.");
+    assert_eq!(samples(&app), before);
+}
+
+#[test]
+fn explicit_end_and_jump_continue_following_fresh_output() {
+    for (jump, records) in [(false, 6), (false, 7), (true, 7)] {
+        let (mut app, history) = csv("csv-end", records, 2);
+        key(&mut app, KeyCode::Down);
+        at_two(&app, 120);
+        // End even at the clamped foot explicitly opts into following it.
+        if records == 7 {
+            page(&mut app, '{');
+        }
+        let lines = preview(&cells(&app, 120, 30));
+        if jump {
+            click(&mut app, spot_of(&lines, "Jump to bottom"));
+        } else {
+            key(&mut app, KeyCode::End);
+        }
+        settle_preview(&mut app);
+        cells(&app, 120, 30);
+        assert_eq!(app.preview.view.get().offset, app.preview.view.get().max);
+        append(&mut app, &history, records, 11, "Workbook review complete.");
+        let foot = preview(&cells(&app, 120, 30)).join("\n");
+        assert!(
+            foot.contains("Workbook review complete.") && !foot.contains("Jump to bottom"),
+            "{foot}"
+        );
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+    }
+}
+
+#[test]
+fn a_followed_open_raise_stays_visible_when_the_preview_narrows() {
+    let (mut app, _history) = csv("csv-resize", usize::MAX, 3);
+    select_open_hand(&mut app, "h2");
+    at_two(&app, 120);
+    at_two(&app, 80);
+}
+
+#[test]
+fn selecting_before_the_first_native_history_opens_lands_on_the_raise() {
+    let (initial, _history) = csv("csv-first-load", usize::MAX, 3);
+    let mut app = app_graphite((*initial.board).clone());
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+        None;
+    open_ticket(&mut app);
+    select_open_hand(&mut app, "h2");
+    // No native history has been composed yet when the arrow lands.
+    assert!(!app.page_transcripts.contains_key(&uuid_n(51)));
+    app.refresh().unwrap();
+    assert!(app.poll_page_transcript());
+    at_two(&app, 120);
+}

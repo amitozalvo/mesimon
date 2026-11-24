@@ -9,7 +9,7 @@
    ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
    Keep the accent?                                                                       ◦ $ bash                 >1y
 
- › ! claude raised a hand  >1y                                                             NEEDS YOU                 3
+ › ! claude raised a hand  >1y  X lower                                                    NEEDS YOU                 3
    Which width?
                                                                                            ! Ship the change?
    ! claude raised a hand  >1y                                                             › Which width?

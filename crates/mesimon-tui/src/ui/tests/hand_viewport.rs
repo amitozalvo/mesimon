@@ -237,8 +237,8 @@ fn click_direction(w: u16, h: u16, above: bool) {
         .map(|(y, _)| y as u16)
         .collect();
     // The expected screens show both controls alongside the text they page.
-    // Check the edge relative to the transcript, and click the actual glyphs:
-    // horizontal alignment can follow the available space.
+    // Check the vertical edge here. The pill tests measure horizontal centering
+    // and exercise the padding and hover surface.
     let expected = if w == 80 {
         include_str!("../../../testdata/golden/person_hands/viewport_80x24.txt")
     } else {
@@ -349,3 +349,9 @@ fn resizing_recounts_only_asks_outside_the_new_viewport() {
     assert!(!visible.contains("ask below") && !visible.contains("asks below"));
     assert!(!visible.contains(REASONS[1]));
 }
+
+#[path = "hand_follow.rs"]
+mod follow;
+
+#[path = "hand_pills.rs"]
+mod pills;
