@@ -2070,7 +2070,10 @@ fn composer_row(
             let used = lead + words.width();
             spans.push(words);
             spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
-            Line::from(spans)
+            // The pane's cells keep their attributes under a colour-only
+            // style: the agent's dim placeholder greyed the typed words as
+            // far as it reached (T-1491). The ground stays the pane's.
+            Line::from(spans).style(Style::default().remove_modifier(Modifier::all()))
         })
         .collect();
     // A cursor before the `!` stands on it.
@@ -4565,5 +4568,41 @@ mod shin_tests {
         assert_eq!(agent_anim(&asking, None, NOW), Anim::Asking, "the wait on the person first");
         let plan = rec(SessionState::RequiresAction { reason: Reason::Plan });
         assert_eq!(agent_anim(&plan, None, NOW), Anim::Plan);
+    }
+}
+
+#[cfg(test)]
+mod composer_tests {
+    use super::{composer_row, Composer};
+    use crate::text::EditBuffer;
+    use crate::theme::{Flavor, Profile, Theme};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::{Modifier, Style};
+    use ratatui::widgets::{Paragraph, Widget};
+
+    /// Typed over the agent's dim placeholder (T-1491), every word cell
+    /// is drawn plain: the placeholder's dim used to stay on the cells it
+    /// covered, so the first words read grey and the rest white.
+    #[test]
+    fn typed_words_drop_the_panes_dim_placeholder() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let c = Composer { x: 0, words_x: 2, right: 40, bare: false, rule: Some('─') };
+        let area = Rect::new(0, 0, 40, 1);
+        let mut buf = Buffer::empty(area);
+        buf.set_string(0, 0, "› ", Style::default());
+        let dim = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
+        buf.set_string(2, 0, "Summarize recent commits", dim);
+        let typed = EditBuffer::from_text("a b c d e f g h i j k l m n o p".into(), 256);
+        let (rows, _, _) = composer_row(&theme, c, &typed, "› ask agent");
+        Paragraph::new(rows).render(Rect { x: 2, width: 38, ..area }, &mut buf);
+        let cells: Vec<_> = (2..40).map(|x| &buf[(x, 0)]).collect();
+        let row: String = cells.iter().map(|c| c.symbol()).collect();
+        assert!(row.starts_with(" a b c d e f g h i j k l m n o p"), "{row:?}");
+        let marked: Vec<_> =
+            cells.iter().filter(|c| !c.modifier.is_empty()).map(|c| c.symbol()).collect();
+        assert!(marked.is_empty(), "cells kept the pane's attributes: {marked:?}");
+        let ink = cells[1].fg;
+        assert!(cells.iter().filter(|c| c.symbol() != " ").all(|c| c.fg == ink), "{row:?}");
     }
 }

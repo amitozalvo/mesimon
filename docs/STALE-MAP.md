@@ -51398,3 +51398,18 @@ crest, `X` and keyboard and mouse selection are unchanged.
   a selected open row read `! …` highlighted, and after `X` the same row read `¡ …`
   highlighted, with only that ask "lowered by you". Up and a click moved the highlight. `q`
   left nothing (0.54 s, exit 0).
+
+## T-1491 · Ticket page ask field: one colour over the agent's dim placeholder
+
+The ask field typed on the ticket page is drawn over the agent's own composer with a
+colour-only style, and ratatui keeps a cell's attributes under such a style. The agent's
+placeholder is drawn dim (SGR 2), so the typed words were grey as far as it reached and white
+past it ("Summarize recent commits", 24 cells, in the report). `composer_row` now clears every
+attribute on its rows; the ground stays the pane's, as before.
+
+- **Refuted.** A theme ink or the edit buffer's own styling: the grey run's length matched the
+  placeholder under it, not anything typed.
+- **Tests.** `ui::ticket::composer_tests` types over a dim, italic placeholder and requires
+  plain cells in one ink; it fails without the fix on exactly `a`…`l`. `cargo ut
+  --no-fail-fast`: mesimon-tui 1,617, no golden moved. `help::tests::questions_in_a_persons_
+  words_find_their_passage` (mesimon-core, untouched here) fails on the base commit too.
