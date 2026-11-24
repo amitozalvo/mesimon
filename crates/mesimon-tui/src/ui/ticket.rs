@@ -4044,7 +4044,8 @@ fn draw_rail(
     // NEEDS YOU, above the sessions: one row per hand, raise order, the
     // latest on the row over SESSIONS, `!` and the words while it is up, `¡`
     // and the faded words once lowered during this visit (the row keeps its
-    // place until the person leaves the page), `›` on the cursor's. Up from
+    // place until the person leaves the page), the cursor's row highlighted
+    // as a session's or a note's is, with no glyph of its own. Up from
     // the first session is the latest hand. The list scrolls under its
     // heading, so the cursor's row is always drawn: `X` lowers only a row
     // the frame shows marked. With the cursor below it, the list takes at
@@ -4077,23 +4078,16 @@ fn draw_rail(
             let at = lines.len();
             owners.push((at, at + 1, j));
             let ink = if up { theme.attn_text() } else { theme.attn_faded() };
-            let mark = match (selected, up) {
-                (true, true) => "› ".to_string(),
-                (true, false) => format!("› {lowered} "),
-                (false, true) => "! ".to_string(),
-                (false, false) => format!("{lowered} "),
-            };
+            // The hand's own mark, selected or not: the row's highlight says
+            // which is selected, as the sessions' and notes' rows do (the
+            // person: no `›` on the rail).
+            let mark = if up { "! ".to_string() } else { format!("{lowered} ") };
             let budget = w.saturating_sub(2 + mark.width());
             let words = truncate(&h.reason, budget);
-            let mark_style = if selected {
-                Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
-            } else {
-                ink
-            };
             let used = 1 + mark.width() + words.width();
             let spans = vec![
                 Span::raw(" "),
-                Span::styled(mark, mark_style),
+                Span::styled(mark, ink),
                 Span::styled(words, ink),
                 Span::raw(" ".repeat(w.saturating_sub(used))),
             ];

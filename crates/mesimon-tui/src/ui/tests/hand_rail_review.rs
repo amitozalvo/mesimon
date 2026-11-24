@@ -43,13 +43,14 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
     let initial = render(&app, 80, 24);
     assert!(initial.join("\n").contains("Three things in this are mine"), "{}", initial.join("\n"));
     select_open_hand(&mut app, "h3");
-    let selected = render(&app, 80, 24);
+    let shown = cells(&app, 80, 24);
+    let selected = lines_of(&shown);
     assert!(
         selected.iter().any(|line| line.contains("one row per invoice line")),
         "{}",
         selected.join("\n")
     );
-    let marked = marked_rail_reason(&selected);
+    let marked = marked_rail_reason(&shown);
     let offered = selected.last().unwrap().contains("X lower hand");
     key(&mut app, KeyCode::Char('X'));
     assert!(app.prefs.page_description);
@@ -72,8 +73,9 @@ fn a_long_question_can_be_read_to_its_final_words_in_the_askers_session() {
     key(&mut app, KeyCode::Tab);
     assert!(!app.prefs.page_description);
     select_open_hand(&mut app, "h1");
-    let mut lines = render(&app, 80, 24);
-    assert!(marked_rail_reason(&lines).is_some_and(|s| s.starts_with("Which columns")));
+    let shown = cells(&app, 80, 24);
+    let mut lines = lines_of(&shown);
+    assert!(marked_rail_reason(&shown).is_some_and(|s| s.starts_with("Which columns")));
     // Join wraps only in the preview. The rail repeats the start of the
     // question, and a wrap can split the final choice over two rows.
     let ending = |lines: &[String]| {

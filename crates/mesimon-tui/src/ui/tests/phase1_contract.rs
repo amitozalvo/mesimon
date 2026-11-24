@@ -52,23 +52,25 @@ fn select_open_hand(app: &mut App, id: &str) {
     assert_eq!(app.selected_hand(ticket), Some(id));
 }
 
-/// Words on the marked row of the hand rail in the last painted frame.
-fn marked_rail_reason(frame: &[String]) -> Option<String> {
+/// Words on the selected row of the hand rail in a painted frame: the row
+/// wearing the selection's highlight (no glyph says which; the person), its
+/// hand's own `!` or `¡` mark taken off.
+fn marked_rail_reason(buf: &ratatui::buffer::Buffer) -> Option<String> {
+    let frame = lines_of(buf);
     let (at, head) = frame.iter().enumerate().find(|(_, row)| row.contains("NEEDS YOU"))?;
-    let left = head[..head.find("NEEDS YOU")?].width().saturating_sub(2);
+    let x = head[..head.find("NEEDS YOU")?].width() as u16;
+    let ground = buf[(x, at as u16)].bg;
     frame[at + 1..]
         .iter()
-        .map(|line| line.chars().skip(left).collect::<String>())
-        .take_while(|line| {
+        .enumerate()
+        .map(|(i, line)| (at + 1 + i, line.chars().skip(x as usize).collect::<String>()))
+        .take_while(|(_, line)| {
             !["SESSIONS", "NOTES", "PREVIEW", "raised a hand"]
                 .iter()
                 .any(|word| line.contains(word))
         })
-        .find_map(|line| {
-            line.trim_start()
-                .strip_prefix('›')
-                .map(|s| s.trim_start_matches([' ', '!', '¡']).trim_end().to_string())
-        })
+        .find(|(y, line)| !line.trim().is_empty() && buf[(x, *y as u16)].bg != ground)
+        .map(|(_, line)| line.trim_start_matches([' ', '!', '¡']).trim_end().to_string())
 }
 
 fn rail_heading_x(lines: &[String]) -> u16 {

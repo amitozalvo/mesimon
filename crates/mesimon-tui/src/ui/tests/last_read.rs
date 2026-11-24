@@ -14,10 +14,10 @@ fn after_switching_sessions_x_lowers_a_visibly_selected_hand() {
     app.cursor_row = Some(0);
     press(&mut app, ' ');
     select_open_hand(&mut app, "h2");
-    assert_eq!(marked_rail_reason(&render(&app, 120, 30)).as_deref(), Some("Which width?"));
+    assert_eq!(marked_rail_reason(&cells(&app, 120, 30)).as_deref(), Some("Which width?"));
     press(&mut app, 'k');
-    let before_x = render(&app, 120, 30);
-    assert!(before_x.last().unwrap().contains("X lower hand"));
+    let before_x = cells(&app, 120, 30);
+    assert!(lines_of(&before_x).last().unwrap().contains("X lower hand"));
     press(&mut app, 'X');
     let closed = &app.board.ticket(ticket).unwrap().closed_hands;
     assert_eq!(closed.len(), 1);
@@ -57,13 +57,14 @@ fn cycling_hands_in_a_long_conversation_shows_the_selected_question() {
     app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
     render(&app, 120, 30);
     select_open_hand(&mut app, "h2");
-    let frame = render(&app, 120, 30);
+    let shown = cells(&app, 120, 30);
+    let frame = lines_of(&shown);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
     assert!(wide_preview(&app, 30)
         .windows(2)
         .any(|p| p[0].contains("raised a hand") && p[1].contains("Which width?")));
-    assert_eq!(marked_rail_reason(&frame).as_deref(), Some("Which width?"), "{}", frame.join("\n"));
+    assert_eq!(marked_rail_reason(&shown).as_deref(), Some("Which width?"), "{}", frame.join("\n"));
 }
 
 #[test]
@@ -94,8 +95,8 @@ fn an_empty_session_rail_shows_the_open_hand_after_earlier_closures() {
     app.cursor_row = Some(0);
     press(&mut app, ' ');
     select_hand_from_top(&mut app, 0);
-    let frame = render(&app, 120, 24);
-    assert!(frame.last().unwrap().contains("X lower hand"));
+    let shown = cells(&app, 120, 24);
+    assert!(lines_of(&shown).last().unwrap().contains("X lower hand"));
     assert!(wide_preview(&app, 24).join("\n").contains("Release the remaining illustration?"));
-    assert!(marked_rail_reason(&frame).unwrap().starts_with("Release the remaining"));
+    assert!(marked_rail_reason(&shown).unwrap().starts_with("Release the remaining"));
 }

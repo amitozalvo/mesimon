@@ -63,7 +63,7 @@ fn assert_ask_controls(lowered: bool) {
             key(&mut app, KeyCode::Char('X'));
             frame = cells(&app, w, h);
         }
-        assert_eq!(marked_rail_reason(&lines_of(&frame)).as_deref(), Some(REASONS[2]));
+        assert_eq!(marked_rail_reason(&frame).as_deref(), Some(REASONS[2]));
         assert_eq!(app.open_hand_ids(ulid_n(5)).contains(&"h3"), !lowered);
         let seen = jump_control(&app, &frame);
 

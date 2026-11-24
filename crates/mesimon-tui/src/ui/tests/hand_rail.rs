@@ -175,7 +175,7 @@ fn arrows_and_clicks_resolve_visible_ids_in_a_scrolled_hand_list() {
         key(&mut app, KeyCode::Up);
         let bottom = cells(&app, w, h);
         assert_eq!(app.selected_hand(ticket), Some("print-30"));
-        assert_eq!(marked_rail_reason(&lines_of(&bottom)).as_deref(), Some("Approve proof 30?"));
+        assert_eq!(marked_rail_reason(&bottom).as_deref(), Some("Approve proof 30?"));
         transcript_head(&viewport::preview(&bottom), "Approve proof 30?");
         let lines = lines_of(&bottom);
         let (x, header) = spot_of(&lines, "NEEDS YOU");
@@ -196,14 +196,14 @@ fn arrows_and_clicks_resolve_visible_ids_in_a_scrolled_hand_list() {
         }
         let top = cells(&app, w, h);
         assert_eq!(app.selected_hand(ticket), Some("h1"));
-        assert_eq!(marked_rail_reason(&lines_of(&top)).as_deref(), Some(REASONS[0]));
+        assert_eq!(marked_rail_reason(&top).as_deref(), Some(REASONS[0]));
         transcript_head(&viewport::preview(&top), REASONS[0]);
         let (_, x, y) = rail_entries(&top).into_iter().find(|r| r.0 == REASONS[1]).unwrap();
         click(&mut app, (x, y));
         app.poll_page_transcript();
         let clicked = cells(&app, w, h);
         assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
-        assert_eq!(marked_rail_reason(&lines_of(&clicked)).as_deref(), Some(REASONS[1]));
+        assert_eq!(marked_rail_reason(&clicked).as_deref(), Some(REASONS[1]));
         transcript_head(&viewport::preview(&clicked), REASONS[1]);
     }
 }
@@ -220,7 +220,7 @@ fn clicking_either_asker_and_the_session_uses_the_drawn_rail_rows() {
             app.poll_page_transcript();
             let selected = cells(&app, w, h);
             assert_eq!(app.selected_hand(ulid_n(5)), Some(id));
-            assert_eq!(marked_rail_reason(&lines_of(&selected)).as_deref(), Some(reason));
+            assert_eq!(marked_rail_reason(&selected).as_deref(), Some(reason));
             transcript_head(&viewport::preview(&selected), reason);
         }
         let frame = render(&app, w, h);

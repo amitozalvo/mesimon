@@ -61,7 +61,7 @@ fn append(app: &mut App, history: &History, from: usize, to: usize, arrived: &st
 fn at_two(app: &App, w: u16) {
     let buf = cells(app, w, 30);
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
-    assert!(marked_rail_reason(&lines_of(&buf)).unwrap().starts_with("Step 2:"));
+    assert!(marked_rail_reason(&buf).unwrap().starts_with("Step 2:"));
     let lines = preview(&buf);
     let head = transcript_head(&lines, STEP_TWO);
     assert!(lines[head].contains('›'), "wrong raised-hand marker\n{}", lines.join("\n"));
@@ -279,7 +279,7 @@ fn shrinking_from_120x30_to_80x24_keeps_the_followed_raise_in_the_first_frame() 
     assert!(app.on_event(ratatui::crossterm::event::Event::Resize(80, 24)).unwrap());
     let narrow = term.draw(|f| crate::ui::draw(f, &app)).unwrap();
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
-    assert!(marked_rail_reason(&lines_of(narrow.buffer)).unwrap().starts_with("Step 2:"));
+    assert!(marked_rail_reason(narrow.buffer).unwrap().starts_with("Step 2:"));
     let lines = preview(narrow.buffer);
     let head = transcript_head(&lines, STEP_TWO);
     assert!(lines[head].contains("› ! agy raised a hand"));

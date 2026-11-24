@@ -7,7 +7,7 @@
   NEEDS YOU                                                                  3
 
   ! Keep the accent?
-  › Which width?
+  ! Which width?
   ! Ship the change?
 
   SESSIONS                                                                   1

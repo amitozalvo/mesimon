@@ -75,7 +75,7 @@ fn new_raise_appends_without_moving_the_reader() {
             assert_eq!(rail(&after), window, "the scrolled rail stays put");
             select_first_session(&mut app);
             key(&mut app, KeyCode::Up);
-            assert_eq!(marked_rail_reason(&render(&app, w, h)).as_deref(), Some(REASONS[2]));
+            assert_eq!(marked_rail_reason(&cells(&app, w, h)).as_deref(), Some(REASONS[2]));
         } else {
             expect_rail(&app, (w, h), &REASONS, Some(REASONS[1]));
         }
@@ -251,7 +251,9 @@ fn click_direction(w: u16, h: u16, above: bool) {
         include_str!("../../../testdata/golden/person_hands/viewport_120x30.txt")
     };
     let frame: Vec<_> = expected.lines().map(String::from).collect();
-    assert_eq!(marked_rail_reason(&lines_of(&buf)), marked_rail_reason(&frame));
+    // The cursor is on the session: no hand row wears the highlight (the
+    // expected frame's text cannot carry it; the chevron that did is gone).
+    assert_eq!(marked_rail_reason(&buf), None);
     assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     let foot = spot_of(&frame, "2 asks below ↓").1;
     assert!(by.abs_diff(foot) <= 1, "bottom edge: {lines:#?}");
@@ -267,7 +269,7 @@ fn click_direction(w: u16, h: u16, above: bool) {
     click(&mut app, at);
     app.poll_page_transcript();
     let new = cells(&app, w, h);
-    assert_eq!(marked_rail_reason(&lines_of(&new)).as_deref(), Some(words));
+    assert_eq!(marked_rail_reason(&new).as_deref(), Some(words));
     assert_eq!(app.selected_hand(ulid_n(5)), Some(id));
     transcript_head(&preview(&new), words);
 }
@@ -293,7 +295,7 @@ fn a_closed_ask_and_a_foreign_ask_do_not_count_and_keyboard_end_still_works() {
     transcript_head(&preview(&landed), REASONS[2]);
     key(&mut app, KeyCode::Char('X'));
     let closed = cells(&app, 120, 30);
-    assert_eq!(marked_rail_reason(&lines_of(&closed)).as_deref(), Some(REASONS[2]));
+    assert_eq!(marked_rail_reason(&closed).as_deref(), Some(REASONS[2]));
     let buf = closed;
     let lines = preview(&buf);
     assert!(lines.iter().any(|l| l.contains("lowered by you")));
@@ -312,7 +314,7 @@ fn a_closed_ask_and_a_foreign_ask_do_not_count_and_keyboard_end_still_works() {
             && !visible.contains("asks below")
             && !visible.contains("Jump to bottom")
     );
-    assert_eq!(marked_rail_reason(&lines_of(&foot)).as_deref(), Some(REASONS[2]));
+    assert_eq!(marked_rail_reason(&foot).as_deref(), Some(REASONS[2]));
     assert_eq!(jump_control(&app, &foot), (None, None));
     let up = hint(&foot, "↑ 2 asks above", &app);
     click(&mut app, up);

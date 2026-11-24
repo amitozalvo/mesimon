@@ -7,7 +7,7 @@
   PREVIEW                                                              { } page preview    NEEDS YOU                 3
                                       ↑ 1 ask above
    • Header sample 22: invoice, date, net, tax.                                            ! Step 1: Confirm the CSV ~
-   • Header sample 23: invoice, date, net, tax.                                            › Step 2: Confirm integer ~
+   • Header sample 23: invoice, date, net, tax.                                            ! Step 2: Confirm integer ~
    • Header sample 24: invoice, date, net, tax.                                            ! Step 3: Confirm removal ~
    • Header sample 25: invoice, date, net, tax.
    • Header sample 26: invoice, date, net, tax.                                            SESSIONS                  1

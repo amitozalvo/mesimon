@@ -12,11 +12,11 @@ fn closed_ids(app: &App, ticket: ulid::Ulid) -> Vec<String> {
 /// be the hand the last drawn frame marked, words and all.
 fn drive(mut app: App, size: (u16, u16), script: &str) -> usize {
     let ticket = ulid_n(5);
-    let mut frame = render(&app, size.0, size.1);
+    let mut frame = cells(&app, size.0, size.1);
     let mut lowered = 0;
     for key in script.chars() {
         if key == '|' {
-            frame = render(&app, size.0, size.1);
+            frame = cells(&app, size.0, size.1);
             continue;
         }
         let before = closed_ids(&app, ticket);
@@ -31,9 +31,9 @@ fn drive(mut app: App, size: (u16, u16), script: &str) -> usize {
             assert!(
                 shown.as_deref().is_some_and(|w| !w.is_empty() && reason.starts_with(w)),
                 "{script:?}: X lowered {id} ({reason:?}) while the frame marked {shown:?}\n{}",
-                frame.join("\n")
+                lines_of(&frame).join("\n")
             );
-            assert!(frame.last().unwrap().contains("X lower hand"), "X acted unoffered");
+            assert!(lines_of(&frame).last().unwrap().contains("X lower hand"), "X acted unoffered");
             lowered += 1;
         }
     }

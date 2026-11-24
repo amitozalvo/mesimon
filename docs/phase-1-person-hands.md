@@ -126,7 +126,7 @@ The five hand-written files live in `crates/mesimon-tui/testdata/golden/person_h
   PREVIEW                                                                                  NEEDS YOU                 3
 
    ! claude raised a hand  >1y                                                             ! Keep the accent?
-   Keep the accent?                                                                        › Which width?
+   Keep the accent?                                                                        ! Which width?
                                                                                            ! Ship the change?
  › ! claude raised a hand  >1y  X lower
    Which width?                                                                            SESSIONS                  2
@@ -148,7 +148,7 @@ On the agy test ticket, the live session raised the first and third hands. The s
 
  PREVIEW                                                    NEEDS YOU
    you                                                        ! Keep the accent?
- ❯ Read the width proof.                                    › ¡ Which width?
+ ❯ Read the width proof.                                      ¡ Which width?
                                                               ! Ship the change?
    ¡ agy raised a hand  >1y ∙ lowered by you 10:04
    Which width?                                             SESSIONS
@@ -165,7 +165,7 @@ On the agy test ticket, the live session raised the first and third hands. The s
 
  NEEDS YOU
    ! Keep the accent?
- › ¡ Which width?
+   ¡ Which width?
    ! Ship the change?
  SESSIONS
    ᐱ agy
