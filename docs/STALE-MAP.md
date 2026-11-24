@@ -51026,3 +51026,36 @@ inside the repository).
 - `cargo ut`: 3,597 passed.
 - Gated `phase1_contract -- --ignored`: unchanged (T-1473's red).
 - `ci/demo/testboard_test.py`: 30 passed. The scripted `hands-that-stay --check` passed.
+
+## T-1479 · the live demo opens at once, and A's task makes a conversation (2026-11-24)
+
+**Board opening.** The operator saw logs and no board: the interactive launcher waited for
+every ticket's first hand, and their B raised none. Now the interactive board opens as soon as
+its seats are ready, in about 10 s measured. Ready means: launched on the named model (read off
+argv as each seat starts), tools listed by `/mcp`, the brief sent. No hand or model call is
+awaited. The gates before it are all bounded and none waits on a model: `agy models` (60 s), the
+daemon (30 s), each seat's box (90 s), its `/mcp` listing (30 s), and a stop on sign-in or any
+dialog. `--check` alone keeps the first-hand gate. On leaving, the launcher reports each agent's
+model and how many hands came from its own calls (`live.report`). `--no-briefs` starts and warms
+the seats with no model call, which made the TTY smoke free.
+
+**A's task.** **Refuted:** "put all three to me now", which fit every hand in one view. A's
+brief is now step one of three (columns), and `followups` hold the next two (amounts with worked
+cents-versus-decimals tables; the old `--xls`). Each goes in through the queued prompt road once
+A's previous turn has ended, never while a client is in A's pane, and none after the person
+speaks to A (`live.Followups`). A works on provisional choices, so the earlier hands stay open.
+Measured live: brief → raise 1 → 24-line reply → step 2 → raise 2 → 19-line reply → step 3 →
+raise 3 → 22-line reply. At 160×45 and at 120×30, each hand row's viewport showed exactly one
+raise head among different exchanges.
+
+**Seen live and fixed:** after a resize, returning to a hand restored a row offset from the
+wider layout and showed no raise. The saved place now carries the page width, and the draw
+restores it only at that width (`hand_restore`); otherwise the raise is revealed again.
+
+**Tests.**
+- `ci/demo/testboard_test.py`: 37, including the open-before-any-hand order (fails on the
+  previous launcher), the check's bounded wait naming a silent B, and the follow-up timing.
+- `hand_rail::fallback::returning_to_a_hand_at_another_width_shows_its_raise`: fails without
+  the fix.
+- `cargo ut`: 3,598.
+- The scripted `hands-that-stay --check` passed.
