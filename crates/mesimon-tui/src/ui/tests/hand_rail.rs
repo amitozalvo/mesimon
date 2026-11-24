@@ -37,7 +37,7 @@ fn key(app: &mut App, code: KeyCode) {
     app.poll_page_transcript();
 }
 
-fn open_ticket(app: &mut App) {
+pub(super) fn open_ticket(app: &mut App) {
     app.cursor_col = 2;
     app.cursor_row = Some(0);
     key(app, KeyCode::Char(' '));
@@ -54,7 +54,11 @@ fn rail_entries(buf: &ratatui::buffer::Buffer) -> Vec<(String, u16, u16)> {
     let mut entries = Vec::new();
     for row in y as u16 + 1..buf.area().height - 1 {
         let text: String = (left..buf.area().width).map(|x| buf[(x, row)].symbol()).collect();
-        if text.contains("NOTES") || text.contains("raised a hand") || text.contains("PREVIEW") {
+        if text.contains("SESSIONS")
+            || text.contains("NOTES")
+            || text.contains("raised a hand")
+            || text.contains("PREVIEW")
+        {
             break;
         }
         for reason in REASONS {
@@ -88,30 +92,159 @@ fn transcript_head(lines: &[String], reason: &str) -> usize {
 }
 
 #[test]
-fn arrows_walk_from_sessions_through_each_hand_into_notes_and_back() {
-    for size in SIZES {
+fn up_from_the_first_session_walks_oldest_to_newest_and_down_retraces_the_rail() {
+    for (w, h) in SIZES {
         let mut app = app_graphite(proofs(3));
         open_ticket(&mut app);
         assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
-        key(&mut app, KeyCode::Down);
-        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
-        let initial = render(&app, size.0, size.1);
-        assert!(spot_of(&initial, "SESSIONS").1 < spot_of(&initial, "NEEDS YOU").1);
-        assert!(spot_of(&initial, "NEEDS YOU").1 < spot_of(&initial, "NOTES").1);
-        for reason in RAIL_ORDER {
-            key(&mut app, KeyCode::Down);
-            expect_rail(&app, size, &RAIL_ORDER, Some(reason));
-        }
-        key(&mut app, KeyCode::Down);
-        assert!(matches!(app.rail_row(), Some(RailRow::Note(_))));
-        for reason in RAIL_ORDER.into_iter().rev() {
+        let entry = render(&app, w, h);
+        let sessions = spot_of(&entry, "SESSIONS").1;
+        assert!(spot_of(&entry, "NEEDS YOU").1 < sessions && sessions < spot_of(&entry, "NOTES").1);
+        for reason in REASONS {
             key(&mut app, KeyCode::Up);
-            expect_rail(&app, size, &RAIL_ORDER, Some(reason));
+            expect_rail(&app, (w, h), &RAIL_ORDER, Some(reason));
+            transcript_head(&viewport::preview(&cells(&app, w, h)), reason);
         }
-        key(&mut app, KeyCode::Up);
-        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
-        assert_eq!(app.board.ticket(ulid_n(5)).unwrap().open_hands.len(), 3);
+        for reason in &RAIL_ORDER[1..] {
+            key(&mut app, KeyCode::Down);
+            expect_rail(&app, (w, h), &RAIL_ORDER, Some(reason));
+        }
+        for sid in [51, 52] {
+            key(&mut app, KeyCode::Down);
+            assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(sid)));
+        }
+        key(&mut app, KeyCode::Down);
+        assert!(matches!(app.rail_row(), Some(RailRow::Note(n)) if n.id == ulid_n(90)));
     }
+}
+
+#[test]
+fn a_new_hand_section_keeps_the_session_under_the_cursor() {
+    for (w, h) in SIZES {
+        let mut app = app_graphite(proofs(3));
+        app.board_mut().ticket_mut(ulid_n(5)).unwrap().open_hands.clear();
+        open_ticket(&mut app);
+        key(&mut app, KeyCode::Down);
+        let before = cells(&app, w, h);
+        assert!(!lines_of(&before).join("\n").contains("NEEDS YOU"));
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
+        app.refresh().unwrap();
+        let after = cells(&app, w, h);
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
+        let session_row = |frame: &ratatui::buffer::Buffer| {
+            let lines = lines_of(frame);
+            let (x, head) = spot_of(&lines, "SESSIONS");
+            let y = (head + 1..h)
+                .filter(|&y| {
+                    lines[y as usize].chars().skip(x as usize).collect::<String>().contains("agy")
+                })
+                .nth(1)
+                .expect("second session");
+            assert_eq!(Some(frame[(x, y)].bg), app.theme.selected_bg);
+            y
+        };
+        assert!(
+            session_row(&after) > session_row(&before),
+            "hands appeared above the focused session"
+        );
+    }
+}
+
+#[test]
+fn arrows_and_clicks_resolve_visible_ids_in_a_scrolled_hand_list() {
+    for (w, h) in SIZES {
+        let ticket = ulid_n(5);
+        let mut app = app_graphite(proofs(3));
+        open_ticket(&mut app);
+        // Five batches of six printer proofs arrive in this visit. Each
+        // earlier batch has closed by the next snapshot, leaving its dim
+        // rows. Only the three native asks and one batch are open at once.
+        for batch in 0..5 {
+            let hands = &mut app.board_mut().ticket_mut(ticket).unwrap().open_hands;
+            hands.truncate(3);
+            let latest = hands[2].clone();
+            for i in (6 * batch + 1)..=(6 * batch + 6) {
+                let mut hand = latest.clone();
+                hand.id = format!("print-{i}");
+                hand.reason = format!("Approve proof {i}?");
+                hand.at_ms += i;
+                hands.push(hand);
+            }
+            app.visit_hands(ticket);
+        }
+        select_first_session(&mut app);
+        key(&mut app, KeyCode::Up);
+        let bottom = cells(&app, w, h);
+        assert_eq!(marked_rail_reason(&lines_of(&bottom)).as_deref(), Some(REASONS[0]));
+        assert!(!lines_of(&bottom).join("\n").contains("Approve proof 30?"));
+        let (_, x, y) = rail_entries(&bottom).into_iter().find(|r| r.0 == REASONS[1]).unwrap();
+        click(&mut app, (x, y));
+        app.poll_page_transcript();
+        let clicked = cells(&app, w, h);
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+        assert_eq!(marked_rail_reason(&lines_of(&clicked)).as_deref(), Some(REASONS[1]));
+        transcript_head(&viewport::preview(&clicked), REASONS[1]);
+        for _ in 0..31 {
+            key(&mut app, KeyCode::Up);
+        }
+        let top = cells(&app, w, h);
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("print-30"));
+        assert_eq!(marked_rail_reason(&lines_of(&top)).as_deref(), Some("Approve proof 30?"));
+        transcript_head(&viewport::preview(&top), "Approve proof 30?");
+    }
+}
+
+#[test]
+fn clicking_either_asker_and_the_session_uses_the_drawn_rail_rows() {
+    for (w, h) in SIZES {
+        let mut app = app_graphite(proofs(3));
+        open_ticket(&mut app);
+        for (id, reason) in [("h2", REASONS[1]), ("h3", REASONS[2])] {
+            let frame = cells(&app, w, h);
+            let (_, x, y) = rail_entries(&frame).into_iter().find(|r| r.0 == reason).unwrap();
+            click(&mut app, (x, y));
+            app.poll_page_transcript();
+            let selected = cells(&app, w, h);
+            assert_eq!(app.selected_hand(ulid_n(5)), Some(id));
+            assert_eq!(marked_rail_reason(&lines_of(&selected)).as_deref(), Some(reason));
+            transcript_head(&viewport::preview(&selected), reason);
+        }
+        let frame = render(&app, w, h);
+        let (x, header) = spot_of(&frame, "SESSIONS");
+        let y = (header + 1..h)
+            .find(|&y| {
+                frame[y as usize].chars().skip(x as usize).collect::<String>().contains("agy")
+            })
+            .unwrap();
+        click(&mut app, (x, y));
+        app.poll_page_transcript();
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
+        let agent = render(&app, w, h);
+        assert!(!agent.last().unwrap().contains("X lower hand"));
+    }
+}
+
+#[test]
+fn after_the_hands_down_visits_shell_terminal_offer_and_note() {
+    let mut b = proofs(1);
+    b.sessions.retain(|s| s.id != uuid_n(52));
+    b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().kind = SessionKind::Bash;
+    let mut app = app_graphite(b);
+    let ticket = ulid_n(5);
+    app.terminals
+        .push(mesimon_core::command::TerminalItem { ticket: Some(ticket), foreground: None });
+    open_ticket(&mut app);
+    select_first_session(&mut app);
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.selected_hand(ticket), Some("h1"));
+    key(&mut app, KeyCode::Down);
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
+    key(&mut app, KeyCode::Down);
+    assert!(matches!(app.rail_row(), Some(RailRow::Terminal(t)) if t.ticket == Some(ticket)));
+    key(&mut app, KeyCode::Down);
+    assert!(matches!(app.rail_row(), Some(RailRow::NewAgent)));
+    key(&mut app, KeyCode::Down);
+    assert!(matches!(app.rail_row(), Some(RailRow::Note(n)) if n.id == ulid_n(90)));
 }
 
 #[test]
@@ -127,9 +260,8 @@ fn wide_selection_reveals_the_matching_agy_raise() {
 fn check_reveal(size: (u16, u16)) {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
-    key(&mut app, KeyCode::Down);
-    for (reason, topic) in RAIL_ORDER.into_iter().zip(["release", "width", "accent"]) {
-        key(&mut app, KeyCode::Down);
+    for (reason, topic) in REASONS.into_iter().zip(["accent", "width", "release"]) {
+        key(&mut app, KeyCode::Up);
         let lines = render(&app, size.0, size.1);
         let head = transcript_head(&lines, reason);
         // Either side of the native call is context. The long sample after
@@ -222,7 +354,7 @@ fn lowered_rows_last_the_visit_and_reentry_reclaims_the_space() {
         assert!(app.open_hand_ids(ulid_n(5)).is_empty());
         expect_rail(&app, size, &REASONS[1..2], Some(REASONS[1]));
         key(&mut app, KeyCode::Down);
-        assert!(matches!(app.rail_row(), Some(RailRow::Note(_))));
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
         expect_rail(&app, size, &REASONS[1..2], None);
         key(&mut app, KeyCode::Up);
         expect_rail(&app, size, &REASONS[1..2], Some(REASONS[1]));
@@ -282,7 +414,7 @@ fn session_focus_returns_to_its_row_and_lower_and_sleep_have_distinct_targets() 
     assert!(session.contains("x sleep") && !session.contains("X lower hand"), "{session}");
     press(&mut app, 'X');
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1"]);
-    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Up);
     let hand = render(&app, 120, 30).join("\n");
     assert!(hand.contains("X lower hand") && !hand.contains("x sleep"), "{hand}");
     press(&mut app, 'x');
@@ -291,7 +423,7 @@ fn session_focus_returns_to_its_row_and_lower_and_sleep_have_distinct_targets() 
         .borrow()
         .iter()
         .any(|s| s.starts_with("SleepSession") || s.starts_with("KillSession")));
-    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Down);
     press(&mut app, 'x');
     assert!(sent.borrow().contains(&format!("{:?}", Command::SleepSession { id: uuid_n(51) })));
 }
@@ -326,6 +458,7 @@ fn no_outstanding_hands_keeps_the_original_sessions_to_notes_spacing() {
         open_ticket(&mut app);
         let lines = render(&app, w, h);
         assert!(!lines.join("\n").contains("NEEDS YOU"));
+        assert_eq!(spot_of(&lines, "SESSIONS").1, 6, "no blank hand section above the rail");
         assert_eq!(
             spot_of(&lines, "NOTES").1 - spot_of(&lines, "SESSIONS").1,
             7,

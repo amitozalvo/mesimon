@@ -114,7 +114,10 @@ class Scenario(unittest.TestCase):
             steps = testboard.start_here_text(testboard.load_scenario(
                 testboard.scenario_path(name)))
             self.assertNotRegex(steps, r"(^|\s);(\s|$)", name)
-            self.assertIn("arrow", steps, name)
+            with self.subTest(scenario=name):
+                instruction = next(line.lower() for line in steps.splitlines() if "NEEDS YOU" in line)
+                self.assertRegex(instruction, r"\bup\b")
+                self.assertNotRegex(steps.lower(), r"up arrow to (?:its |the )?agy session")
             self.assertIn("NEEDS YOU", steps, name)
 
     def test_hands_that_stay_start_here_explains_how_to_quit(self):

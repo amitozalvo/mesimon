@@ -36,7 +36,7 @@ fn centered_edge_pills_share_the_jump_surface_and_hover_only_under_the_pointer()
     for (w, h) in SIZES {
         let mut app = proof_reader("h1");
         let buf = middle(&mut app, w, h);
-        let pane_end = if w == 80 { w - 1 } else { spot_of(&lines_of(&buf), "SESSIONS").0 - 3 };
+        let pane_end = if w == 80 { w - 1 } else { rail_heading_x(&lines_of(&buf)) - 3 };
         let up = "↑ 2 asks above";
         let down = "2 asks below ↓";
         let (x, end, y) = bounds(&buf, up);
@@ -78,7 +78,7 @@ fn assert_ask_controls(lowered: bool) {
         hint(&unseen, above, &app);
         let down = "2 asks below ↓";
         let (x, end, y) = bounds(&unseen, down);
-        let pane_end = if w == 80 { w - 1 } else { spot_of(&lines_of(&unseen), "SESSIONS").0 - 3 };
+        let pane_end = if w == 80 { w - 1 } else { rail_heading_x(&lines_of(&unseen)) - 3 };
         let pad = (end - 1, y);
         mouse(&mut app, MouseEventKind::Moved, pad);
         let over = cells(&app, w, h);
@@ -122,9 +122,7 @@ fn the_inline_lower_hint_tracks_the_actionable_heading_at_both_sizes() {
         let closed = preview(&cells(&app, w, h)).join("\n");
         assert!(!closed.contains("X lower") && closed.contains("lowered by you"), "{closed}");
         assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
-        while app.rail_hand().is_some() {
-            key(&mut app, KeyCode::Up);
-        }
+        select_first_session(&mut app);
         let ordinary = render(&app, w, h).join("\n");
         assert!(!ordinary.contains("X lower"), "{ordinary}");
     }

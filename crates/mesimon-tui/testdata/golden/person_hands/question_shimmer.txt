@@ -1,33 +1,23 @@
-Selected question in the transcript at 120×30, cropped to its native raise.
-The line below the question shows each character’s background.
-= resting selection    ^ moving band    . ordinary page
+Green dark · selected open question, cropped from the transcript.
+Each frame keeps the ordinary green-black transcript background. A caret
+below a letter shows brighter ink. The other letters keep the needs-you
+green. Samples illustrate a crossing of about 2–3 seconds; the exact
+gradient, cell boundaries and turnaround time may vary.
 
-350 ms
+Early
  › ! agy raised a hand  >1y  X lower
    Which width?
-   ^^^=========
+   ^^^^
 
-700 ms
+Middle
  › ! agy raised a hand  >1y  X lower
    Which width?
-   ==^^^^^^^^==
+      ^^ ^^
 
-1050 ms
+Late
  › ! agy raised a hand  >1y  X lower
    Which width?
-   =========^^^
+           ^^^^
 
-1400 ms
- › ! agy raised a hand  >1y  X lower
-   Which width?
-   ============
-
-1999 ms
- › ! agy raised a hand  >1y  X lower
-   Which width?
-   ============
-
-2350 ms
- › ! agy raised a hand  >1y  X lower
-   Which width?
-   ^^^=========
+The crest continues in reading order onto wrapped lines and repeats while
+idle. With motion off, every frame shows the steady needs-you ink.

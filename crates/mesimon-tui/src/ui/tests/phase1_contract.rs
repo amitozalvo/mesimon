@@ -25,30 +25,31 @@ fn board(n: usize, closed: bool) -> Board {
     b
 }
 
-/// From the first rail row, walk past every session/offer to the nth hand.
-fn select_hand_from_top(app: &mut App, n: usize) {
-    let Screen::Ticket { ticket, rail_idx: 0 } = app.screen else { panic!("start at top of rail") };
-    let sessions = app.rail_sessions(ticket).len()
-        + usize::from(app.terminal_of(ticket).is_some())
-        + usize::from(app.new_agent_row(ticket));
-    for _ in 0..sessions + n {
-        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+// Fixture setup for tests about transcript content and actions. Navigation
+// tests below the fixture use literal arrow sequences and visible labels.
+fn walk_to_row(app: &mut App, wanted: impl Fn(&crate::app::RailRow<'_>) -> bool) {
+    let Screen::Ticket { ticket, rail_idx } = app.screen else { panic!("ticket page") };
+    let to = app.rail_rows(ticket).iter().position(wanted).expect("fixture row");
+    let key = if to < rail_idx { KeyCode::Up } else { KeyCode::Down };
+    for _ in 0..to.abs_diff(rail_idx) {
+        app.handle_key(key, KeyModifiers::NONE).unwrap();
     }
     app.poll_page_transcript();
 }
 
-/// Walk the rail as a reader would when a test needs a particular ask.
+fn select_hand_from_top(app: &mut App, n: usize) {
+    walk_to_row(app, |row| matches!(row, crate::app::RailRow::Hand(i) if *i == n));
+}
+
+fn select_first_session(app: &mut App) {
+    walk_to_row(app, |row| matches!(row, crate::app::RailRow::Session(_)));
+}
+
 fn select_open_hand(app: &mut App, id: &str) {
     let ticket = app.ticket_page().unwrap();
-    select_hand_from_top(app, 0);
-    for _ in 0..app.open_hand_ids(ticket).len() {
-        if app.selected_hand(ticket) == Some(id) {
-            return;
-        }
-        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-        app.poll_page_transcript();
-    }
-    panic!("missing open hand {id}");
+    let at = app.visit_hands(ticket).iter().position(|h| h.id == id).expect("fixture hand");
+    select_hand_from_top(app, at);
+    assert_eq!(app.selected_hand(ticket), Some(id));
 }
 
 /// Words on the marked row of the hand rail in the last painted frame.
@@ -59,7 +60,9 @@ fn marked_rail_reason(frame: &[String]) -> Option<String> {
         .iter()
         .map(|line| line.chars().skip(left).collect::<String>())
         .take_while(|line| {
-            !["NOTES", "PREVIEW", "raised a hand"].iter().any(|word| line.contains(word))
+            !["SESSIONS", "NOTES", "PREVIEW", "raised a hand"]
+                .iter()
+                .any(|word| line.contains(word))
         })
         .find_map(|line| {
             line.trim_start()
@@ -68,16 +71,40 @@ fn marked_rail_reason(frame: &[String]) -> Option<String> {
         })
 }
 
+fn rail_heading_x(lines: &[String]) -> u16 {
+    let header =
+        if lines.iter().any(|s| s.contains("NEEDS YOU")) { "NEEDS YOU" } else { "SESSIONS" };
+    spot_of(lines, header).0
+}
+
 // Session transcript assertions read the left pane alone: the same reason
 // legitimately appears a second time on its new rail row.
 fn wide_preview(app: &App, height: u16) -> Vec<String> {
     let lines = render(app, 120, height);
-    let rail = spot_of(&lines, "SESSIONS").0.saturating_sub(1) as usize;
+    let rail = rail_heading_x(&lines).saturating_sub(1) as usize;
     lines.iter().map(|l| l.chars().take(rail).collect::<String>().trim_end().to_owned()).collect()
 }
 
 #[path = "hand_rail.rs"]
 mod hand_rail;
+
+fn assert_question_ink(cell: &ratatui::buffer::Cell, theme: &Theme) {
+    assert_eq!(cell.bg, theme.bg.unwrap_or(Color::Reset), "question changed the transcript ground");
+    assert!(
+        !cell.modifier.intersects(
+            Modifier::REVERSED
+                | Modifier::UNDERLINED
+                | Modifier::DIM
+                | Modifier::HIDDEN
+                | Modifier::SLOW_BLINK
+                | Modifier::RAPID_BLINK
+        ),
+        "question ink: {cell:?}"
+    );
+    if cell.fg != Color::Reset {
+        assert_ne!(cell.fg, cell.bg, "question letters disappeared");
+    }
+}
 
 fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
     let mut fixture = board(n, closed);
@@ -117,7 +144,7 @@ fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
                     "{reason}"
                 );
             } else if w >= 120 {
-                assert!(picked_cell(cell, &app.theme), "{reason}");
+                assert_question_ink(cell, &app.theme);
             } else {
                 assert_eq!(cell.fg, app.theme.attn, "{reason}");
             }
@@ -232,7 +259,7 @@ fn hand_rows_interleave_with_their_askers_words_once_at_raise_time() {
     attach_transcript(&mut b, &path);
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    app.poll_page_transcript();
+    select_first_session(&mut app);
     let page = wide_preview(&app, 50).join("\n");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     let mut cursor = 0;

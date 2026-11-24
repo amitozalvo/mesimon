@@ -42,7 +42,7 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
     let mut app = csv_ticket();
     let initial = render(&app, 80, 24);
     assert!(initial.join("\n").contains("Three things in this are mine"), "{}", initial.join("\n"));
-    key(&mut app, KeyCode::Down);
+    select_open_hand(&mut app, "h3");
     let selected = render(&app, 80, 24);
     assert!(
         selected.iter().any(|line| line.contains("one row per invoice line")),
@@ -102,7 +102,7 @@ fn a_paged_csv_question_keeps_its_final_words_at_the_same_row_across_lower() {
     let (x, _) = spot_of(&lines[row..=row], "row?");
     let final_word = (x, row as u16);
     let focused = cells(&app, 80, 24);
-    assert!(picked_cell(&focused[final_word], &app.theme), "paged question ending");
+    assert_question_ink(&focused[final_word], &app.theme);
     assert!(!focused[final_word].modifier.contains(Modifier::DIM));
     key(&mut app, KeyCode::Char('X'));
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2", "h3"]);

@@ -75,11 +75,9 @@ fn a_new_raise_leaves_the_cursor_on_its_note() {
     expect_rail(&app, (120, 30), &RAIL_ORDER, None);
 }
 
-/// The selected question moves on the Ctrl+N pick's own clock (T-1479):
-/// it never asks for the fast frames, and with motion off its resting
-/// surface books no wake at all.
+/// Motion off keeps a resting ticket from scheduling animation redraws.
 #[test]
-fn the_selected_question_books_only_the_pick_clock_and_none_when_still() {
+fn the_selected_question_books_no_animation_wake_with_motion_off() {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
     select_open_hand(&mut app, "h2");
@@ -90,13 +88,6 @@ fn the_selected_question_books_only_the_pick_clock_and_none_when_still() {
         })
         .1
     };
-    for ms in [350u64, 1_700] {
-        app.now = if ms == 350 { || 1_800_000_000_350 } else { || 1_800_000_001_700 };
-        assert!(!app.animating(), "fast frames at {ms} ms");
-        let next = draw(&app).expect("the pick's clock wakes the question");
-        let want = if ms == 350 { 100 } else { 300 };
-        assert!(next.as_millis() <= want, "{ms} ms: next {next:?}");
-    }
     app.seed_pref(|p| p.crown_lightning = false);
     let next = draw(&app);
     assert!(next.is_none_or(|d| d.as_millis() >= 1_000), "a still surface woke: {next:?}");

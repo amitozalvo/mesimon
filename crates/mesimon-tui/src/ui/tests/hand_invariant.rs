@@ -95,12 +95,12 @@ fn nine() -> Board {
 }
 
 const SCRIPTS: [&str; 6] = [
-    "|j|j|k|X|",       // cross the first hand from either neighbor
-    "|j|j|X|j|X|",     // lower two different rows, with a frame between
-    "|j|jX|",          // moved again before the next frame
-    "|j|k|X|j|X|j|X|", // back onto a session, then into the hands
-    "|jjj|X|k|X|j|X|", // cross askers, revisit a retained row
-    "|j|X|X|j|X|j|X|", // repeated X cannot take the next hand
+    "|k|k|j|X|",       // cross the first hand from either neighbor
+    "|k|k|X|k|X|",     // lower two different rows, with a frame between
+    "|k|kX|",          // moved again before the next frame
+    "|k|j|X|k|X|k|X|", // back onto a session, then into the hands
+    "|kkk|X|j|X|k|X|", // cross askers, revisit a retained row
+    "|k|X|X|k|X|k|X|", // repeated X cannot take the next hand
 ];
 
 #[test]

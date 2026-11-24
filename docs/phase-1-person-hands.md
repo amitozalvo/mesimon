@@ -71,7 +71,7 @@ The phone success reply is `{"result":"edited","ticket":"T"}`. A refusal is `{"r
 
 ## Ticket page navigation
 
-Space opens the ticket page with its normal session selection. Enter on a session enters its pane, and detaching returns to that session row. Up and Down (or `k` and `j`) walk from SESSIONS through each NEEDS YOU row in raise order into NOTES and back. Selecting a hand brings its asker's transcript and the words around that raise into view on the first frame. The separate `;` shortcut is retired.
+Space opens the ticket page with its normal session selection. Enter on a session enters its pane, and detaching returns to that session row. From the first session, Up (or `k`) selects the oldest hand in NEEDS YOU immediately above it. Further Up walks toward the newest. Down (or `j`) retraces the rows into SESSIONS, then continues through the remaining rail. Selecting a hand brings its asker's transcript and the words around that raise into view on the first frame. The separate `;` shortcut is retired.
 
 On an open hand row, `X` sends the selected ticket and hand ID. The cursor, rail order and transcript reading position stay put. The row takes the existing faded hand ink, and the transcript keeps its “lowered by you” attribution and time. Revisiting the row during the same visit shows it there, including after the last hand closes. Leaving and reopening lists only outstanding hands. With none outstanding, NOTES sits at its ordinary distance from SESSIONS. The conversation keeps the closure. Lowercase `x` still sleeps an eligible session.
 
@@ -123,16 +123,16 @@ The five hand-written files live in `crates/mesimon-tui/testdata/golden/person_h
  REVIEW for >1y ∙ created >1y ago
 
 
-  PREVIEW                                                                                  SESSIONS                  2
+  PREVIEW                                                                                  NEEDS YOU                 3
+
+   ! claude raised a hand  >1y                                                             ! Ship the change?
+   Keep the accent?                                                                        › Which width?
+                                                                                           ! Keep the accent?
+ › ! claude raised a hand  >1y  X lower
+   Which width?                                                                            SESSIONS                  2
 
    ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
-   Keep the accent?                                                                       ◦ $ bash                 >1y
-
- › ! claude raised a hand  >1y                                                             NEEDS YOU                 3
-   Which width?
-                                                                                           ! Keep the accent?
-   ! claude raised a hand  >1y                                                             › Which width?
-   Ship the change?                                                                        ! Ship the change?
+   Ship the change?                                                                       ◦ $ bash                 >1y
 
 
 
@@ -146,15 +146,15 @@ On the agy test ticket, the live session raised the first and third hands. The s
 ```text
 120 × 30
 
- PREVIEW                                                    SESSIONS
-   you                                                        ᐱ agy
- ❯ Read the width proof.                                      ᐱ agy
-                                                                enter resumes
-   ¡ agy raised a hand  >1y ∙ lowered by you 10:04
-   Which width?                                             NEEDS YOU
+ PREVIEW                                                    NEEDS YOU
+   you                                                        ! Ship the change?
+ ❯ Read the width proof.                                    › ¡ Which width?
                                                               ! Keep the accent?
-   agy                                                      › ¡ Which width?
-   Width proof complete.                                      ! Ship the change?
+   ¡ agy raised a hand  >1y ∙ lowered by you 10:04
+   Which width?                                             SESSIONS
+                                                              ᐱ agy
+   agy                                                        ᐱ agy
+   Width proof complete.                                        enter resumes
 
                                                             NOTES
                                                               ≡ description
@@ -163,14 +163,14 @@ On the agy test ticket, the live session raised the first and third hands. The s
 ```text
 80 × 24
 
+ NEEDS YOU
+   ! Ship the change?
+ › ¡ Which width?
+   ! Keep the accent?
  SESSIONS
    ᐱ agy
    ᐱ agy
      enter resumes
- NEEDS YOU
-   ! Keep the accent?
- › ¡ Which width?
-   ! Ship the change?
  NOTES
    ≡ description
 

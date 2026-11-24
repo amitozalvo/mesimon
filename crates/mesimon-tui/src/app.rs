@@ -20240,10 +20240,11 @@ mod tests {
         let id = b.tickets[0].id;
         let mut app = App::for_test(b, theme());
         app.select_ticket(id);
-        app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+        let offer = app.rail_rows(id).iter().position(|r| matches!(r, RailRow::NewAgent)).unwrap();
+        app.screen = Screen::Ticket { ticket: id, rail_idx: offer };
         let hold = hold_background(&mut app);
         // The person lowers the hand by its id (phase 1), then leaves.
-        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
@@ -32186,7 +32187,9 @@ mod tests {
         assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 2);
         // The person lowers it by its id.
         app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
-        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        if app.selected_hand(ulid::Ulid(1)).is_none() {
+            app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        }
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();

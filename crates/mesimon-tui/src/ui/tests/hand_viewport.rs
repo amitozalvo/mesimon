@@ -3,9 +3,9 @@ use super::*;
 use ratatui::buffer::Buffer;
 
 // Keep screen coordinates, but exclude duplicate words in the rail or footer.
-fn preview(buf: &Buffer) -> Vec<String> {
+pub(super) fn preview(buf: &Buffer) -> Vec<String> {
     let mut lines = lines_of(buf);
-    let rail = if buf.area.width >= 120 { spot_of(&lines, "SESSIONS").0 } else { 0 };
+    let rail = if buf.area.width >= 120 { rail_heading_x(&lines) } else { 0 };
     let (_, head) = spot_of(&lines, "PREVIEW");
     for (y, line) in lines.iter_mut().enumerate() {
         if y < head as usize || y + 1 == buf.area.height as usize {
@@ -79,10 +79,8 @@ fn new_raise_prepends_without_moving_the_reader() {
             let window = rail(&reading);
             assert!(window.len() > 1 && window.len() < 31);
             assert_eq!(rail(&after), window, "the scrolled rail stays put");
-            while app.rail_hand().is_some() {
-                key(&mut app, KeyCode::Up);
-            }
-            key(&mut app, KeyCode::Down);
+            select_first_session(&mut app);
+            select_hand_from_top(&mut app, 0);
             assert_eq!(marked_rail_reason(&render(&app, w, h)).as_deref(), Some(REASONS[2]));
         } else {
             expect_rail(&app, (w, h), &RAIL_ORDER, Some(REASONS[1]));
@@ -133,7 +131,7 @@ fn focused_marker_and_every_wrapped_word_stand_out_until_leaving_or_lowering() {
         for dx in 0..row.width() as u16 {
             let cell = &active[(x + dx, y)];
             if !cell.symbol().trim().is_empty() {
-                assert!(picked_cell(cell, &app.theme), "selected question at ({}, {y})", x + dx);
+                assert_question_ink(cell, &app.theme);
                 assert!(!cell.modifier.contains(Modifier::DIM));
             }
         }
@@ -147,9 +145,7 @@ fn focused_marker_and_every_wrapped_word_stand_out_until_leaving_or_lowering() {
     assert_eq!(active[other_mark].symbol(), "!");
     // Leave the rail for the session. Its open asks and ordinary prose
     // recover their ordinary inks. Repeat the check after X in place.
-    while app.rail_hand().is_some() {
-        key(&mut app, KeyCode::Up);
-    }
+    select_first_session(&mut app);
     let restored = cells(&app, 120, 55);
     let restored_lines = preview(&restored);
     select_open_hand(&mut app, "h1");

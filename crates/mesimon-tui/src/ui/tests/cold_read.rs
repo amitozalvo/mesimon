@@ -2,7 +2,7 @@ use super::*;
 
 fn page(b: Board) -> App {
     let mut app = app_graphite(b);
-    app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    hand_rail::open_ticket(&mut app);
     app
 }
 
@@ -111,7 +111,7 @@ fn conversation_with_hand(
     attach_transcript(&mut b, &path);
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    app.poll_page_transcript();
+    select_first_session(&mut app);
     let frame = wide_preview(&app, 40).join("\n");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     frame

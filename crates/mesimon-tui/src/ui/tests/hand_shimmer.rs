@@ -1,4 +1,4 @@
-//! Compare the question a reader sees with the existing Ctrl+N surface.
+//! The selected question carries a moving highlight in its own letters.
 use super::*;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -24,34 +24,18 @@ fn word_cells(buf: &Buffer, words: &str) -> Vec<(u16, u16)> {
     (x..x + words.width() as u16).map(|x| (x, y)).collect()
 }
 
-fn matches_pick(buf: &Buffer, points: &[(u16, u16)], app: &App, ms: u64) {
-    for (i, &at) in points.iter().enumerate() {
-        let cell = &buf[at];
-        let pick = app.theme.link_pick(ms, points.len(), i);
-        if let Some(bg) = pick.bg {
-            assert_eq!(cell.bg, bg, "question ground at {at:?}, {ms} ms");
-        }
-        if let Some(fg) = pick.fg {
-            assert_eq!(cell.fg, fg, "question letters at {at:?}, {ms} ms");
-        }
-        assert!(cell.modifier.contains(pick.add_modifier), "selection at {at:?}, {ms} ms");
-        assert!(!cell
-            .modifier
-            .intersects(Modifier::DIM | Modifier::SLOW_BLINK | Modifier::RAPID_BLINK));
-    }
-}
-
 #[test]
-fn the_wrapped_question_has_one_ctrl_n_surface_across_its_lines() {
+fn a_bright_foreground_crest_crosses_the_wrapped_question_at_reading_speed() {
+    use crate::live::{contrast, fixed_rgb};
     let mut app = review::csv_ticket();
+    app.theme = Theme::new(Flavor::Green, Profile::TrueColor);
     select_open_hand(&mut app, "h1");
     let first = cells(&app, 120, 55);
     let rows = preview(&first);
     let (_, start) = spot_of(&rows, "Which columns");
     let (_, end) = spot_of(&rows, "adjustment row?");
     assert!(end > start);
-    // Same order as the painted cells of a wrapped Ctrl+N link. The gutter
-    // and the space dropped at a word wrap aren't cells in that selection.
+    // Follow the actual letters across line breaks, excluding the gutter.
     let mut points = Vec::new();
     for y in start..=end {
         let line = &rows[y as usize];
@@ -59,10 +43,63 @@ fn the_wrapped_question_has_one_ctrl_n_surface_across_its_lines() {
         let x = line[..line.find(words).unwrap()].width() as u16;
         points.extend((x..x + words.width() as u16).map(|x| (x, y)));
     }
-    for ms in [0, 350, 700, 1050, 1399, 1400, 1700, 1999, 2000, 2350, 2700, 3050] {
+    let ground = fixed_rgb(app.theme.bg.unwrap()).unwrap();
+    let base = contrast(fixed_rgb(app.theme.attn).unwrap(), ground);
+    // Half the perceptual lift from needs-you green to this palette's bright
+    // text. The former 1.15x heading glint falls below this threshold.
+    let bright = (base + contrast(fixed_rgb(app.theme.sel.base).unwrap(), ground)) / 2.0;
+    let mut early = None;
+    let mut crossings = Vec::new();
+    let mut middle_seen = false;
+    let mut widest = 0;
+    let mut reached = vec![false; usize::from(end - start + 1)];
+    for ms in (0..=8000).step_by(100) {
         clock(&mut app, ms);
         let frame = cells(&app, 120, 55);
-        matches_pick(&frame, &points, &app, ms);
+        let mut lit = Vec::new();
+        let mut base_letters = 0;
+        let mut adjacent = 0;
+        for (i, &at) in points.iter().enumerate() {
+            let cell = &frame[at];
+            assert_question_ink(cell, &app.theme);
+            if cell.symbol() == " " {
+                continue;
+            }
+            let ink = contrast(fixed_rgb(cell.fg).expect("truecolor letter"), ground);
+            assert!(ink >= 4.5, "low contrast at {at:?}, {ms} ms");
+            base_letters += usize::from(cell.fg == app.theme.attn);
+            if ink >= bright {
+                lit.push(i);
+                reached[usize::from(at.1 - start)] = true;
+                adjacent += 1;
+                widest = widest.max(adjacent);
+            } else {
+                adjacent = 0;
+            }
+        }
+        assert!(base_letters > points.len() / 4, "the whole question flashed at {ms} ms");
+        if lit.is_empty() {
+            continue;
+        }
+        let center = lit[lit.len() / 2];
+        if center < points.len() / 10 {
+            early.get_or_insert(ms);
+            middle_seen = false;
+        } else if (points.len() / 3..2 * points.len() / 3).contains(&center) {
+            middle_seen = true;
+        } else if center > 9 * points.len() / 10 && middle_seen {
+            if let Some(began) = early.take() {
+                crossings.push((began, ms));
+            }
+        }
+    }
+    assert!(reached.iter().all(|r| *r) && widest >= 4, "a broad crest reaches every wrapped line");
+    assert!(crossings.len() >= 2, "incomplete crossings: {crossings:?}");
+    for pair in crossings.windows(2) {
+        let (start, near_end) = pair[0];
+        let period = pair[1].0 - start;
+        assert!((1800..=3500).contains(&period), "crossing and brief turnaround: {pair:?}");
+        assert!(near_end - start >= 1200, "fast crossing followed by a long rest: {pair:?}");
     }
 }
 
@@ -73,6 +110,13 @@ fn only_the_open_question_moves() {
     let words = "Does the import expect integer cents or decimal amounts with two places?";
     clock(&mut app, 1700);
     let rest = cells(&app, 120, 55);
+    let footer = lines_of(&rest).pop().unwrap();
+    assert!(
+        footer.contains("X lower hand")
+            && !footer.contains("enter open")
+            && !footer.contains("c copy")
+    );
+    assert!(!app.ctx().link_picked);
     let points = word_cells(&rest, words);
     let rows = preview(&rest);
     let mark = spot_of(&rows, "› ! agy raised a hand");
@@ -113,9 +157,7 @@ fn leaving_and_lowering_restore_still_transcript_cells() {
         if close {
             key(&mut app, KeyCode::Char('X'));
         } else {
-            while app.rail_hand().is_some() {
-                key(&mut app, KeyCode::Up);
-            }
+            select_first_session(&mut app);
         }
         let first = cells(&app, 120, 55);
         let inactive = word_cells(&first, words);
@@ -146,44 +188,53 @@ fn leaving_and_lowering_restore_still_transcript_cells() {
 }
 
 #[test]
-fn turning_motion_off_keeps_the_resting_selected_surface() {
-    static_surface(Profile::TrueColor, false);
+fn motion_off_keeps_steady_needs_you_ink_on_the_transcript_ground() {
+    static_question(Profile::TrueColor);
 }
 
 #[test]
-fn terminals_with_limited_color_use_the_static_link_selection() {
+fn limited_color_keeps_a_readable_question_without_link_inversion() {
     for profile in [Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono] {
-        static_surface(profile, true);
+        static_question(profile);
     }
 }
 
-fn static_surface(profile: Profile, motion: bool) {
+fn static_question(profile: Profile) {
     let mut app = marked_width();
-    app.theme = Theme::new(Flavor::Graphite, profile);
-    app.seed_pref(|p| p.crown_lightning = motion);
-    let mut last = None;
-    for ms in [350, 1050, 1700] {
+    app.theme = Theme::new(Flavor::Green, profile);
+    app.seed_pref(|p| p.crown_lightning = profile != Profile::TrueColor);
+    let mut previous = None;
+    for ms in [0, 350, 900, 1700, 2700] {
         clock(&mut app, ms);
         let frame = cells(&app, 120, 30);
         let points = word_cells(&frame, REASONS[1]);
-        matches_pick(&frame, &points, &app, 1700);
-        let styles: Vec<_> = points.iter().map(|&at| frame[at].style()).collect();
-        if let Some(old) = last {
+        let mut styles = Vec::new();
+        for at in points {
+            let cell = &frame[at];
+            assert_question_ink(cell, &app.theme);
+            let base = app.theme.attn_text();
+            if let Some(fg) = base.fg {
+                assert_eq!(cell.fg, fg, "{profile:?}");
+            }
+            assert!(cell.modifier.contains(base.add_modifier), "{profile:?}");
+            styles.push(cell.style());
+        }
+        if let Some(old) = previous {
             assert_eq!(styles, old, "{profile:?}");
         }
-        last = Some(styles);
+        previous = Some(styles);
     }
 }
 
 #[test]
-fn the_rest_deadline_redraws_a_moving_question_without_another_key() {
+fn idle_redraws_keep_the_question_letters_moving_without_a_long_flat_wait() {
     let mut app = marked_width();
-    let mut ms = 1700;
+    app.theme = Theme::new(Flavor::Green, Profile::TrueColor);
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    // One terminal across the whole sequence. After the first paint, advance
-    // only to deadlines requested by the draw, just as the idle loop does.
-    let mut resting = None;
-    while ms <= 2700 {
+    let mut previous = Vec::new();
+    let mut last_change = 0;
+    let mut ms = 0;
+    while ms <= 6500 {
         clock(&mut app, ms);
         let (_, next) = crate::frame_clock::collect(|| {
             if app.fast_frames() {
@@ -192,50 +243,18 @@ fn the_rest_deadline_redraws_a_moving_question_without_another_key() {
             terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
         });
         let frame = terminal.backend().buffer();
-        let grounds: Vec<_> =
-            word_cells(frame, REASONS[1]).iter().map(|&at| frame[at].bg).collect();
-        let first = resting.get_or_insert_with(|| grounds.clone());
-        if ms >= 2000 && grounds != *first {
-            return;
+        let letters: Vec<_> = word_cells(frame, REASONS[1])
+            .into_iter()
+            .filter(|&at| frame[at].symbol() != " ")
+            .map(|at| frame[at].fg)
+            .collect();
+        assert!(ms - last_change < 1000, "question letters stayed still for a second at {ms} ms");
+        if letters != previous {
+            previous = letters;
+            last_change = ms;
         }
-        assert_eq!(grounds, *first, "the 600 ms rest ended early");
-        let delay = next.expect("nothing scheduled to wake the selected question from rest");
+        let delay = next.expect("no idle redraw scheduled for the open question");
         ms += u64::try_from(delay.as_millis()).unwrap().max(1);
+        assert!(ms - last_change < 1000, "next idle redraw misses the sweep");
     }
-    panic!("no background band was redrawn by the middle of the next sweep");
-}
-
-#[test]
-fn selected_question_frames() {
-    use std::fmt::Write;
-    let mut app = marked_width();
-    let mut frames = String::new();
-    let resting = app.theme.link_pick(1700, REASONS[1].len(), 0).bg.unwrap();
-    for ms in [350, 700, 1050, 1400, 1999, 2350] {
-        clock(&mut app, ms);
-        let frame = cells(&app, 120, 30);
-        let rows = preview(&frame);
-        let (_, y) = spot_of(&rows, "› ! agy raised a hand");
-        let points = word_cells(&frame, REASONS[1]);
-        let mask = |bg| {
-            if bg == resting {
-                '='
-            } else if Some(bg) == app.theme.bg {
-                '.'
-            } else {
-                '^'
-            }
-        };
-        let drawn: String = points.iter().map(|&at| mask(frame[at].bg)).collect();
-        writeln!(
-            frames,
-            "{ms} ms\n{}\n{}\n   {drawn}\n",
-            rows[y as usize], rows[points[0].1 as usize]
-        )
-        .unwrap();
-    }
-    let (_, expected) = include_str!("../../../testdata/golden/person_hands/question_shimmer.txt")
-        .split_once("\n\n")
-        .unwrap();
-    assert_eq!(frames.trim_end(), expected.trim_end(), "selected ticket question");
 }

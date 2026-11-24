@@ -71,9 +71,9 @@ fn at_two(app: &App, w: u16) {
 fn arrows_land_on_the_middle_native_raise_at_both_widths() {
     for w in [120, 80] {
         let (mut app, _history) = csv("csv-arrow", usize::MAX, 3);
-        key(&mut app, KeyCode::Down);
-        transcript_head(&preview(&cells(&app, w, 30)), STEP_THREE);
-        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Up);
+        transcript_head(&preview(&cells(&app, w, 30)), "Step 1: Confirm the CSV headers?");
+        key(&mut app, KeyCode::Up);
         at_two(&app, w);
     }
 }
@@ -98,7 +98,7 @@ fn reselecting_a_paged_open_ask_reveals_its_raise_again() {
 #[test]
 fn fresh_output_and_a_third_raise_keep_the_followed_second_raise_in_view() {
     let (mut app, history) = csv("csv-append", 6, 2);
-    key(&mut app, KeyCode::Down);
+    select_open_hand(&mut app, "h2");
     at_two(&app, 120);
     let doc = &app.page_transcripts[&uuid_n(51)];
     assert!(doc.messages().iter().any(|m| m.hand == Some(crate::transcript::Raise::Up)
@@ -122,7 +122,7 @@ fn fresh_output_and_a_third_raise_keep_the_followed_second_raise_in_view() {
 #[test]
 fn late_native_history_keeps_the_already_selected_board_ask_in_view() {
     let (mut app, history) = csv("csv-late", 3, 2);
-    key(&mut app, KeyCode::Down);
+    select_open_hand(&mut app, "h2");
     at_two(&app, 120);
     // Native rows arrive on both sides of the formerly board-only raise.
     append(&mut app, &history, 3, 7, "Invoice 1018");
@@ -135,7 +135,7 @@ fn late_native_history_keeps_the_already_selected_board_ask_in_view() {
 #[test]
 fn new_output_does_not_undo_a_manual_page_turn() {
     let (mut app, history) = csv("csv-manual", 7, 2);
-    key(&mut app, KeyCode::Down);
+    select_open_hand(&mut app, "h2");
     at_two(&app, 120);
     for _ in 0..4 {
         page(&mut app, '{');
@@ -166,10 +166,10 @@ fn new_output_does_not_undo_a_manual_page_turn() {
 fn explicit_end_and_jump_continue_following_fresh_output() {
     for (jump, records) in [(false, 6), (false, 7), (true, 7)] {
         let (mut app, history) = csv("csv-end", records, 2);
-        key(&mut app, KeyCode::Down);
+        select_open_hand(&mut app, "h2");
         at_two(&app, 120);
         if jump {
-            key(&mut app, KeyCode::Up);
+            select_first_session(&mut app);
             assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
             cells(&app, 120, 30);
         }
@@ -203,9 +203,9 @@ fn explicit_end_and_jump_continue_following_fresh_output() {
 #[test]
 fn switching_from_an_ask_to_the_agent_counts_new_replies_and_back_hides_jump() {
     let (mut app, history) = csv("csv-agent-jump", 6, 2);
-    key(&mut app, KeyCode::Down);
+    select_open_hand(&mut app, "h2");
     at_two(&app, 120);
-    key(&mut app, KeyCode::Up);
+    select_first_session(&mut app);
     assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     cells(&app, 120, 30);
     page(&mut app, '{');
@@ -223,7 +223,7 @@ fn switching_from_an_ask_to_the_agent_counts_new_replies_and_back_hides_jump() {
     settle_preview(&mut app);
     let foot = preview(&cells(&app, 120, 30)).join("\n");
     assert!(foot.contains("Workbook review complete.") && !foot.contains("(click) ↓"), "{foot}");
-    key(&mut app, KeyCode::Down);
+    select_open_hand(&mut app, "h2");
     at_two(&app, 120);
     let ask = cells(&app, 120, 30);
     assert!(app.preview.view.get().offset < app.preview.view.get().max);

@@ -15955,6 +15955,15 @@ fn golden_ticket_live_hand_120() {
         .find(|t| t.id == ulid_n(3))
         .expect("T-3")
         .open_hands = vec![raised.clone()];
+    // This fixture changes the local board directly, bypassing the normal
+    // snapshot that preserves the selected session by ID.
+    let ticket = ulid_n(3);
+    let rail_idx = app
+        .rail_rows(ticket)
+        .iter()
+        .position(|r| matches!(r, crate::app::RailRow::Session(s) if s.id == uuid_n(31)))
+        .unwrap();
+    app.screen = Screen::Ticket { ticket, rail_idx };
     assert!(app.poll_page_transcript(), "the raised hand moves the page");
     let lines = render(&app, 120, 30);
     let head = lines.iter().position(|l| l.contains("! claude raised a hand")).expect("the head");
