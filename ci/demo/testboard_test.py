@@ -117,6 +117,9 @@ class Scenario(unittest.TestCase):
             with self.subTest(scenario=name):
                 instruction = next(line.lower() for line in steps.splitlines() if "NEEDS YOU" in line)
                 self.assertRegex(instruction, r"\bup\b")
+                if name == "hands-that-stay-live":
+                    self.assertNotRegex(instruction, r"newest (?:hand )?first")
+                    self.assertRegex(instruction, r"\bup\b[^.;]*(?:newest|latest|most recent)")
                 self.assertNotRegex(steps.lower(), r"up arrow to (?:its |the )?agy session")
             self.assertIn("NEEDS YOU", steps, name)
 

@@ -6,8 +6,6 @@ use mesimon_core::command::Command;
 const SIZES: [(u16, u16); 2] = [(80, 24), (120, 30)];
 const REASONS: [&str; 3] = ["Keep the accent?", "Which width?", "Ship the change?"];
 
-const RAIL_ORDER: [&str; 3] = [REASONS[2], REASONS[1], REASONS[0]];
-
 fn proofs(n: usize) -> Board {
     let ticket = ulid_n(5);
     let mut b = board(n, false);
@@ -92,7 +90,7 @@ fn transcript_head(lines: &[String], reason: &str) -> usize {
 }
 
 #[test]
-fn up_from_the_first_session_walks_oldest_to_newest_and_down_retraces_the_rail() {
+fn up_from_the_first_session_walks_newest_to_oldest_and_down_retraces_the_rail() {
     for (w, h) in SIZES {
         let mut app = app_graphite(proofs(3));
         open_ticket(&mut app);
@@ -100,14 +98,15 @@ fn up_from_the_first_session_walks_oldest_to_newest_and_down_retraces_the_rail()
         let entry = render(&app, w, h);
         let sessions = spot_of(&entry, "SESSIONS").1;
         assert!(spot_of(&entry, "NEEDS YOU").1 < sessions && sessions < spot_of(&entry, "NOTES").1);
-        for reason in REASONS {
+        for (id, reason) in ["h3", "h2", "h1"].into_iter().zip(REASONS.into_iter().rev()) {
             key(&mut app, KeyCode::Up);
-            expect_rail(&app, (w, h), &RAIL_ORDER, Some(reason));
+            assert_eq!(app.selected_hand(ulid_n(5)), Some(id));
+            expect_rail(&app, (w, h), &REASONS, Some(reason));
             transcript_head(&viewport::preview(&cells(&app, w, h)), reason);
         }
-        for reason in &RAIL_ORDER[1..] {
+        for reason in &REASONS[1..] {
             key(&mut app, KeyCode::Down);
-            expect_rail(&app, (w, h), &RAIL_ORDER, Some(reason));
+            expect_rail(&app, (w, h), &REASONS, Some(reason));
         }
         for sid in [51, 52] {
             key(&mut app, KeyCode::Down);
@@ -175,22 +174,37 @@ fn arrows_and_clicks_resolve_visible_ids_in_a_scrolled_hand_list() {
         select_first_session(&mut app);
         key(&mut app, KeyCode::Up);
         let bottom = cells(&app, w, h);
-        assert_eq!(marked_rail_reason(&lines_of(&bottom)).as_deref(), Some(REASONS[0]));
-        assert!(!lines_of(&bottom).join("\n").contains("Approve proof 30?"));
-        let (_, x, y) = rail_entries(&bottom).into_iter().find(|r| r.0 == REASONS[1]).unwrap();
+        assert_eq!(app.selected_hand(ticket), Some("print-30"));
+        assert_eq!(marked_rail_reason(&lines_of(&bottom)).as_deref(), Some("Approve proof 30?"));
+        transcript_head(&viewport::preview(&bottom), "Approve proof 30?");
+        let lines = lines_of(&bottom);
+        let (x, header) = spot_of(&lines, "NEEDS YOU");
+        let rail: Vec<_> = lines[header as usize..]
+            .iter()
+            .map(|line| line.chars().skip(x as usize).collect::<String>())
+            .take_while(|line| !line.contains("SESSIONS") && !line.contains("PREVIEW"))
+            .collect();
+        assert!(!rail.iter().any(|line| line.contains(REASONS[0])));
+        let (_, row) = spot_of(&rail, "Approve proof 29?");
+        click(&mut app, (x, header + row));
+        app.poll_page_transcript();
+        let previous = cells(&app, w, h);
+        assert_eq!(app.selected_hand(ticket), Some("print-29"));
+        transcript_head(&viewport::preview(&previous), "Approve proof 29?");
+        for _ in 0..31 {
+            key(&mut app, KeyCode::Up);
+        }
+        let top = cells(&app, w, h);
+        assert_eq!(app.selected_hand(ticket), Some("h1"));
+        assert_eq!(marked_rail_reason(&lines_of(&top)).as_deref(), Some(REASONS[0]));
+        transcript_head(&viewport::preview(&top), REASONS[0]);
+        let (_, x, y) = rail_entries(&top).into_iter().find(|r| r.0 == REASONS[1]).unwrap();
         click(&mut app, (x, y));
         app.poll_page_transcript();
         let clicked = cells(&app, w, h);
         assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
         assert_eq!(marked_rail_reason(&lines_of(&clicked)).as_deref(), Some(REASONS[1]));
         transcript_head(&viewport::preview(&clicked), REASONS[1]);
-        for _ in 0..31 {
-            key(&mut app, KeyCode::Up);
-        }
-        let top = cells(&app, w, h);
-        assert_eq!(app.selected_hand(ulid_n(5)), Some("print-30"));
-        assert_eq!(marked_rail_reason(&lines_of(&top)).as_deref(), Some("Approve proof 30?"));
-        transcript_head(&viewport::preview(&top), "Approve proof 30?");
     }
 }
 
@@ -260,7 +274,7 @@ fn wide_selection_reveals_the_matching_agy_raise() {
 fn check_reveal(size: (u16, u16)) {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
-    for (reason, topic) in REASONS.into_iter().zip(["accent", "width", "release"]) {
+    for (reason, topic) in REASONS.into_iter().zip(["accent", "width", "release"]).rev() {
         key(&mut app, KeyCode::Up);
         let lines = render(&app, size.0, size.1);
         let head = transcript_head(&lines, reason);
@@ -306,7 +320,7 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
         drop(log);
         app.poll_page_transcript();
         assert_eq!(app.screen, old_screen);
-        expect_rail(&app, size, &RAIL_ORDER, Some(REASONS[1]));
+        expect_rail(&app, size, &REASONS, Some(REASONS[1]));
         let after = cells(&app, size.0, size.1);
         let after_entries = rail_entries(&after);
         assert_eq!(
@@ -341,9 +355,9 @@ fn lowered_rows_last_the_visit_and_reentry_reclaims_the_space() {
         render(&app, size.0, size.1);
         key(&mut app, KeyCode::Char('X'));
         key(&mut app, KeyCode::Down);
-        expect_rail(&app, size, &RAIL_ORDER[1..], None);
+        expect_rail(&app, size, &REASONS[..2], Some(REASONS[1]));
         key(&mut app, KeyCode::Up);
-        expect_rail(&app, size, &RAIL_ORDER[1..], Some(REASONS[0]));
+        expect_rail(&app, size, &REASONS[..2], Some(REASONS[0]));
         key(&mut app, KeyCode::Char('q'));
         assert_eq!(app.screen, Screen::Board);
         open_ticket(&mut app);

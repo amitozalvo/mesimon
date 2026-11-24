@@ -72,7 +72,7 @@ fn arrows_land_on_the_middle_native_raise_at_both_widths() {
     for w in [120, 80] {
         let (mut app, _history) = csv("csv-arrow", usize::MAX, 3);
         key(&mut app, KeyCode::Up);
-        transcript_head(&preview(&cells(&app, w, 30)), "Step 1: Confirm the CSV headers?");
+        transcript_head(&preview(&cells(&app, w, 30)), STEP_THREE);
         key(&mut app, KeyCode::Up);
         at_two(&app, w);
     }
@@ -89,9 +89,9 @@ fn reselecting_a_paged_open_ask_reveals_its_raise_again() {
     transcript_head(&away, STEP_THREE);
     assert!(!away.join("\n").contains(STEP_TWO));
     assert!(away.join("\n").contains("↑ 2 asks above"));
-    key(&mut app, KeyCode::Up);
-    transcript_head(&preview(&cells(&app, 120, 30)), STEP_THREE);
     key(&mut app, KeyCode::Down);
+    transcript_head(&preview(&cells(&app, 120, 30)), STEP_THREE);
+    key(&mut app, KeyCode::Up);
     at_two(&app, 120);
 }
 

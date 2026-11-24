@@ -15,7 +15,7 @@ fn after_switching_sessions_x_lowers_a_visibly_selected_hand() {
     press(&mut app, ' ');
     select_open_hand(&mut app, "h2");
     assert_eq!(marked_rail_reason(&render(&app, 120, 30)).as_deref(), Some("Which width?"));
-    press(&mut app, 'j');
+    press(&mut app, 'k');
     let before_x = render(&app, 120, 30);
     assert!(before_x.last().unwrap().contains("X lower hand"));
     press(&mut app, 'X');

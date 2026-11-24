@@ -41,10 +41,10 @@ fn a_full_narrow_note_rail_leaves_room_for_the_selected_ninth_hand() {
     let mut app = page(b);
     select_hand_from_top(&mut app, 8);
     app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
-    assert_eq!(app.selected_hand(ticket), Some("h1"));
+    assert_eq!(app.selected_hand(ticket), Some("h9"));
     let frame = render(&app, 80, 24).join("\n");
     assert!(frame.contains("X lower hand"));
-    assert!(frame.contains("Keep the accent?"), "{frame}");
+    assert!(frame.contains("Question 9?"), "{frame}");
 }
 
 #[test]

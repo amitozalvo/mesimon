@@ -54,7 +54,7 @@ fn returning_to_a_hand_at_another_width_shows_its_raise() {
     transcript_head(&narrow, REASONS[1]);
 }
 
-/// A raise arriving on top of NEEDS YOU while the cursor reads a note
+/// A raise appended to NEEDS YOU while the cursor reads a note
 /// (T-1479): the rows under it move down a row, the cursor stays on the
 /// note it was on.
 #[test]
@@ -72,7 +72,7 @@ fn a_new_raise_leaves_the_cursor_on_its_note() {
     render(&app, 120, 30);
     app.refresh().unwrap();
     assert!(matches!(app.rail_row(), Some(RailRow::Note(n)) if n.id == note));
-    expect_rail(&app, (120, 30), &RAIL_ORDER, None);
+    expect_rail(&app, (120, 30), &REASONS, None);
 }
 
 /// Motion off keeps a resting ticket from scheduling animation redraws.

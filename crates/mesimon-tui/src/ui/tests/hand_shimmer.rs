@@ -1,4 +1,4 @@
-//! The selected question carries a moving highlight in its own letters.
+//! Only the selected open transcript heading carries the moving highlight.
 use super::*;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -24,25 +24,36 @@ fn word_cells(buf: &Buffer, words: &str) -> Vec<(u16, u16)> {
     (x..x + words.width() as u16).map(|x| (x, y)).collect()
 }
 
+// Other asks from the same provider have identical headings.
+fn heading_cells(buf: &Buffer, actor: &str) -> Vec<(u16, u16)> {
+    let label = format!("{actor} raised a hand");
+    let (x, y) = spot_of(&preview(buf), &format!("› ! {label}"));
+    let start = x + "› ! ".width() as u16;
+    (start..start + label.width() as u16).map(|x| (x, y)).collect()
+}
+
 #[test]
-fn a_bright_foreground_crest_crosses_the_wrapped_question_at_reading_speed() {
-    use crate::live::{contrast, fixed_rgb};
-    let mut app = review::csv_ticket();
-    app.theme = Theme::new(Flavor::Green, Profile::TrueColor);
+fn a_bright_foreground_crest_crosses_the_selected_agy_heading_at_reading_speed() {
+    let app = marked_width();
+    check_heading_sweep(app, "agy");
+}
+
+#[test]
+fn the_fallback_actor_and_raise_words_share_the_heading_sweep() {
+    let mut b = board(1, false);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands[0].by.clear();
+    b.sessions.retain(|s| s.ticket != ulid_n(5));
+    let mut app = app_graphite(b);
+    open_ticket(&mut app);
     select_open_hand(&mut app, "h1");
-    let first = cells(&app, 120, 55);
-    let rows = preview(&first);
-    let (_, start) = spot_of(&rows, "Which columns");
-    let (_, end) = spot_of(&rows, "adjustment row?");
-    assert!(end > start);
-    // Follow the actual letters across line breaks, excluding the gutter.
-    let mut points = Vec::new();
-    for y in start..=end {
-        let line = &rows[y as usize];
-        let words = line.trim();
-        let x = line[..line.find(words).unwrap()].width() as u16;
-        points.extend((x..x + words.width() as u16).map(|x| (x, y)));
-    }
+    check_heading_sweep(app, "an agent");
+}
+
+fn check_heading_sweep(mut app: App, actor: &str) {
+    use crate::live::{contrast, fixed_rgb};
+    app.theme = Theme::new(Flavor::Green, Profile::TrueColor);
+    let first = cells(&app, 120, 30);
+    let points = heading_cells(&first, actor);
     let ground = fixed_rgb(app.theme.bg.unwrap()).unwrap();
     let base = contrast(fixed_rgb(app.theme.attn).unwrap(), ground);
     // Half the perceptual lift from needs-you green to this palette's bright
@@ -52,15 +63,20 @@ fn a_bright_foreground_crest_crosses_the_wrapped_question_at_reading_speed() {
     let mut crossings = Vec::new();
     let mut middle_seen = false;
     let mut widest = 0;
-    let mut reached = vec![false; usize::from(end - start + 1)];
+    let letters = points.iter().filter(|&&at| first[at].symbol() != " ").count();
+    let mut reached = vec![false; points.len()];
+    let mut rest_seen = false;
     for ms in (0..=8000).step_by(100) {
         clock(&mut app, ms);
-        let frame = cells(&app, 120, 55);
+        let frame = cells(&app, 120, 30);
         let mut lit = Vec::new();
         let mut base_letters = 0;
         let mut adjacent = 0;
         for (i, &at) in points.iter().enumerate() {
             let cell = &frame[at];
+            let mut expected = first[at].clone();
+            expected.fg = cell.fg;
+            assert_eq!(*cell, expected, "only foreground may vary at {at:?}");
             assert_question_ink(cell, &app.theme);
             if cell.symbol() == " " {
                 continue;
@@ -70,44 +86,49 @@ fn a_bright_foreground_crest_crosses_the_wrapped_question_at_reading_speed() {
             base_letters += usize::from(cell.fg == app.theme.attn);
             if ink >= bright {
                 lit.push(i);
-                reached[usize::from(at.1 - start)] = true;
+                reached[i] = true;
                 adjacent += 1;
                 widest = widest.max(adjacent);
             } else {
                 adjacent = 0;
             }
         }
-        assert!(base_letters > points.len() / 4, "the whole question flashed at {ms} ms");
+        rest_seen |= base_letters == letters;
+        assert!(base_letters > 0, "the whole heading flashed at {ms} ms");
         if lit.is_empty() {
             continue;
         }
         let center = lit[lit.len() / 2];
-        if center < points.len() / 10 {
+        if center <= points.len() / 8 {
             early.get_or_insert(ms);
             middle_seen = false;
         } else if (points.len() / 3..2 * points.len() / 3).contains(&center) {
             middle_seen = true;
-        } else if center > 9 * points.len() / 10 && middle_seen {
+        } else if center >= 7 * points.len() / 8 && middle_seen {
             if let Some(began) = early.take() {
                 crossings.push((began, ms));
             }
         }
     }
-    assert!(reached.iter().all(|r| *r) && widest >= 4, "a broad crest reaches every wrapped line");
+    assert!(rest_seen, "the heading never rested in the base ink");
+    assert!(
+        points.iter().enumerate().all(|(i, &at)| first[at].symbol() == " " || reached[i])
+            && widest >= 4,
+        "the crest must reach both the actor and the whole phrase"
+    );
     assert!(crossings.len() >= 2, "incomplete crossings: {crossings:?}");
     for pair in crossings.windows(2) {
         let (start, near_end) = pair[0];
         let period = pair[1].0 - start;
         assert!((1800..=3500).contains(&period), "crossing and brief turnaround: {pair:?}");
-        assert!(near_end - start >= 1200, "fast crossing followed by a long rest: {pair:?}");
+        assert!(near_end - start >= 1000, "fast crossing followed by a long rest: {pair:?}");
     }
 }
 
 #[test]
-fn only_the_open_question_moves() {
+fn only_the_selected_heading_letters_may_change() {
     let mut app = review::csv_ticket();
     select_open_hand(&mut app, "h2");
-    let words = "Does the import expect integer cents or decimal amounts with two places?";
     clock(&mut app, 1700);
     let rest = cells(&app, 120, 55);
     let footer = lines_of(&rest).pop().unwrap();
@@ -117,28 +138,70 @@ fn only_the_open_question_moves() {
             && !footer.contains("c copy")
     );
     assert!(!app.ctx().link_picked);
-    let points = word_cells(&rest, words);
+    let points = heading_cells(&rest, "agy");
     let rows = preview(&rest);
     let mark = spot_of(&rows, "› ! agy raised a hand");
     assert_eq!(rest[(mark.0 + 2, mark.1)].fg, app.theme.attn);
     assert!(rows[mark.1 as usize].contains("X lower"));
     let other = word_cells(&rest, "Which columns")[0];
     assert!(rest[other].modifier.contains(Modifier::DIM));
-    for ms in [350, 700, 1050, 1700] {
+    for ms in (0..=3200).step_by(100) {
         clock(&mut app, ms);
         let frame = cells(&app, 120, 55);
         for (y, line) in rows.iter().enumerate() {
             for x in 0..line.width() as u16 {
                 let at = (x, y as u16);
                 if !points.contains(&at) {
-                    assert_eq!(frame[at], rest[at], "outside question at {at:?}, {ms} ms");
+                    assert_eq!(frame[at], rest[at], "outside heading at {at:?}, {ms} ms");
                 }
             }
         }
-        let rail_y = spot_of(&lines_of(&rest), "NEEDS YOU").1;
-        for y in rail_y + 2..rail_y + 5 {
-            for x in 91..118 {
+        let (rail_x, rail_y) = spot_of(&lines_of(&rest), "NEEDS YOU");
+        for y in rail_y..rail_y + 5 {
+            for x in rail_x.saturating_sub(2)..rest.area.width {
                 assert_eq!(frame[(x, y)], rest[(x, y)], "rail at {x},{y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_entire_wrapped_question_keeps_steady_selected_ink_at_80x24() {
+    check_wrapped_question(80, 24);
+}
+
+#[test]
+fn the_entire_wrapped_question_keeps_steady_selected_ink_at_120x30() {
+    check_wrapped_question(120, 30);
+}
+
+fn check_wrapped_question(w: u16, h: u16) {
+    // A realistic two-line question fits even the 80×24 preview. Check every
+    // word, including the end of the wrap, through a complete sweep and rest.
+    let reason = "For a corrected invoice, should the CSV put the original amount and credit in adjacent columns or use a separate adjustment row?";
+    let mut b = board(1, false);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands[0].reason = reason.into();
+    let mut app = app_graphite(b);
+    app.theme = Theme::new(Flavor::Green, Profile::TrueColor);
+    open_ticket(&mut app);
+    select_open_hand(&mut app, "h1");
+    clock(&mut app, 0);
+    let initial = cells(&app, w, h);
+    let rows = preview(&initial);
+    let first = spot_of(&rows, "For a corrected invoice").1;
+    let last = spot_of(&rows, "adjustment row?").1;
+    assert!(first < last);
+    let wrapped = &rows[first as usize..=last as usize];
+    assert_eq!(wrapped.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "), reason);
+    for ms in (0..=3500).step_by(100) {
+        clock(&mut app, ms);
+        let frame = cells(&app, w, h);
+        for (dy, line) in wrapped.iter().enumerate() {
+            for (x, c) in line.chars().enumerate().filter(|(_, c)| !c.is_whitespace()) {
+                let at = (x as u16, first + dy as u16);
+                assert_eq!(frame[at], initial[at], "{c} at {at:?} in {w}×{h}, {ms} ms");
+                assert_question_ink(&frame[at], &app.theme);
+                assert_eq!(frame[at].fg, app.theme.attn, "{c} in the selected reason");
             }
         }
     }
@@ -207,7 +270,8 @@ fn static_question(profile: Profile) {
     for ms in [0, 350, 900, 1700, 2700] {
         clock(&mut app, ms);
         let frame = cells(&app, 120, 30);
-        let points = word_cells(&frame, REASONS[1]);
+        let mut points = heading_cells(&frame, "agy");
+        points.extend(word_cells(&frame, REASONS[1]));
         let mut styles = Vec::new();
         for at in points {
             let cell = &frame[at];
@@ -227,7 +291,7 @@ fn static_question(profile: Profile) {
 }
 
 #[test]
-fn idle_redraws_keep_the_question_letters_moving_without_a_long_flat_wait() {
+fn idle_redraws_keep_the_heading_letters_moving_without_a_long_flat_wait() {
     let mut app = marked_width();
     app.theme = Theme::new(Flavor::Green, Profile::TrueColor);
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -243,17 +307,17 @@ fn idle_redraws_keep_the_question_letters_moving_without_a_long_flat_wait() {
             terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
         });
         let frame = terminal.backend().buffer();
-        let letters: Vec<_> = word_cells(frame, REASONS[1])
+        let letters: Vec<_> = heading_cells(frame, "agy")
             .into_iter()
             .filter(|&at| frame[at].symbol() != " ")
             .map(|at| frame[at].fg)
             .collect();
-        assert!(ms - last_change < 1000, "question letters stayed still for a second at {ms} ms");
+        assert!(ms - last_change < 1000, "heading letters stayed still for a second at {ms} ms");
         if letters != previous {
             previous = letters;
             last_change = ms;
         }
-        let delay = next.expect("no idle redraw scheduled for the open question");
+        let delay = next.expect("no idle redraw scheduled for the open heading");
         ms += u64::try_from(delay.as_millis()).unwrap().max(1);
         assert!(ms - last_change < 1000, "next idle redraw misses the sweep");
     }

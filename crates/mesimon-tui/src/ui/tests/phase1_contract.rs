@@ -208,7 +208,7 @@ fn leaving_a_page_does_not_acknowledge_a_hand() {
 
 #[test]
 fn lower_names_the_selected_id_even_when_two_askers_used_the_same_words() {
-    for (steps, id) in [(0, "h3"), (1, "h2"), (2, "h1")] {
+    for (steps, id) in [(0, "h1"), (1, "h2"), (2, "h3")] {
         let mut b = board(3, false);
         b.sessions.push(session(
             52,

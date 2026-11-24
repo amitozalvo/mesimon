@@ -201,12 +201,12 @@ fn revisiting_the_dim_hand_restores_its_paged_location_and_cannot_close_it_twice
     key(&mut app, KeyCode::Char('X'));
     assert_eq!(samples(&wide_preview(&app, 30)), reading);
     key(&mut app, KeyCode::Char('X'));
-    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Up);
     let neighbor = wide_preview(&app, 30);
     transcript_head(&neighbor, REASONS[0]);
-    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Down);
     let returned = wide_preview(&app, 30);
-    expect_rail(&app, (120, 30), &RAIL_ORDER, Some(REASONS[1]));
+    expect_rail(&app, (120, 30), &REASONS, Some(REASONS[1]));
     key(&mut app, KeyCode::Char('X'));
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
     let log = sent.borrow();

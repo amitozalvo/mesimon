@@ -6,11 +6,11 @@
 
   PREVIEW                                                              { } page preview    NEEDS YOU                 5
                                      ↑ 2 asks above
-   agy  >1y                                                                                ! Archive the signed proof?
-   Accent proof complete.                                                                  ! Ship the change?
+   agy  >1y                                                                                ! Use the printer proof?
+   Accent proof complete.                                                                  ! Keep the accent?
                                                                                            ! Which width?
-   agy  >1y                                                                                ! Keep the accent?
-   • Accent sample 01                                                                      ! Use the printer proof?
+   agy  >1y                                                                                ! Ship the change?
+   • Accent sample 01                                                                      ! Archive the signed proof?
    • Accent sample 02
    • Accent sample 03                                                                      SESSIONS                  2
    • Accent sample 04

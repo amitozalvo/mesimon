@@ -71,7 +71,7 @@ The phone success reply is `{"result":"edited","ticket":"T"}`. A refusal is `{"r
 
 ## Ticket page navigation
 
-Space opens the ticket page with its normal session selection. Enter on a session enters its pane, and detaching returns to that session row. From the first session, Up (or `k`) selects the oldest hand in NEEDS YOU immediately above it. Further Up walks toward the newest. Down (or `j`) retraces the rows into SESSIONS, then continues through the remaining rail. Selecting a hand brings its asker's transcript and the words around that raise into view on the first frame. The separate `;` shortcut is retired.
+Space opens the ticket page with its normal session selection. Enter on a session enters its pane, and detaching returns to that session row. From the first session, Up (or `k`) selects the newest hand in NEEDS YOU immediately above it. Further Up walks toward the oldest. Down (or `j`) retraces the rows into SESSIONS, then continues through the remaining rail. Selecting a hand brings its asker's transcript and the words around that raise into view on the first frame. The separate `;` shortcut is retired.
 
 On an open hand row, `X` sends the selected ticket and hand ID. The cursor, rail order and transcript reading position stay put. The row takes the existing faded hand ink, and the transcript keeps its “lowered by you” attribution and time. Revisiting the row during the same visit shows it there, including after the last hand closes. Leaving and reopening lists only outstanding hands. With none outstanding, NOTES sits at its ordinary distance from SESSIONS. The conversation keeps the closure. Lowercase `x` still sleeps an eligible session.
 
@@ -125,9 +125,9 @@ The five hand-written files live in `crates/mesimon-tui/testdata/golden/person_h
 
   PREVIEW                                                                                  NEEDS YOU                 3
 
-   ! claude raised a hand  >1y                                                             ! Ship the change?
+   ! claude raised a hand  >1y                                                             ! Keep the accent?
    Keep the accent?                                                                        › Which width?
-                                                                                           ! Keep the accent?
+                                                                                           ! Ship the change?
  › ! claude raised a hand  >1y  X lower
    Which width?                                                                            SESSIONS                  2
 
@@ -147,9 +147,9 @@ On the agy test ticket, the live session raised the first and third hands. The s
 120 × 30
 
  PREVIEW                                                    NEEDS YOU
-   you                                                        ! Ship the change?
+   you                                                        ! Keep the accent?
  ❯ Read the width proof.                                    › ¡ Which width?
-                                                              ! Keep the accent?
+                                                              ! Ship the change?
    ¡ agy raised a hand  >1y ∙ lowered by you 10:04
    Which width?                                             SESSIONS
                                                               ᐱ agy
@@ -164,9 +164,9 @@ On the agy test ticket, the live session raised the first and third hands. The s
 80 × 24
 
  NEEDS YOU
-   ! Ship the change?
- › ¡ Which width?
    ! Keep the accent?
+ › ¡ Which width?
+   ! Ship the change?
  SESSIONS
    ᐱ agy
    ᐱ agy

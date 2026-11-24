@@ -38,9 +38,9 @@ fn selecting_the_ninth_hand_on_a_narrow_page_shows_its_words() {
     }
     let mut app = page(b);
     select_hand_from_top(&mut app, 8);
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h9"));
     let frame = render(&app, 80, 24).join("\n");
-    assert!(frame.contains("Keep the accent?"), "{frame}");
+    assert!(frame.contains("Question 9?"), "{frame}");
 }
 
 #[test]

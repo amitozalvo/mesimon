@@ -1,4 +1,4 @@
-//! The hand rail looks newest first. Its transcript is still read forwards.
+//! The hand rail lists asks oldest first. Its transcript is still read forwards.
 use super::*;
 use ratatui::buffer::Buffer;
 
@@ -23,7 +23,7 @@ pub(super) fn preview(buf: &Buffer) -> Vec<String> {
 }
 
 #[test]
-fn new_raise_prepends_without_moving_the_reader() {
+fn new_raise_appends_without_moving_the_reader() {
     for (w, h) in SIZES {
         // The fake daemon already has the new raise. First display the prior
         // snapshot, then let a normal refresh deliver the complete board.
@@ -74,10 +74,10 @@ fn new_raise_prepends_without_moving_the_reader() {
             assert!(window.len() > 1 && window.len() < 31);
             assert_eq!(rail(&after), window, "the scrolled rail stays put");
             select_first_session(&mut app);
-            select_hand_from_top(&mut app, 0);
+            key(&mut app, KeyCode::Up);
             assert_eq!(marked_rail_reason(&render(&app, w, h)).as_deref(), Some(REASONS[2]));
         } else {
-            expect_rail(&app, (w, h), &RAIL_ORDER, Some(REASONS[1]));
+            expect_rail(&app, (w, h), &REASONS, Some(REASONS[1]));
         }
     }
 }

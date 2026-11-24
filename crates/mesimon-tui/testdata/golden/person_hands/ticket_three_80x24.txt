@@ -6,9 +6,9 @@
 
   NEEDS YOU                                                                  3
 
-  ! Ship the change?
-  › Which width?
   ! Keep the accent?
+  › Which width?
+  ! Ship the change?
 
   SESSIONS                                                                   1
 

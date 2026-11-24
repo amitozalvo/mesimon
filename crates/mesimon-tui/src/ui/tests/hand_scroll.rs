@@ -120,8 +120,8 @@ fn wheel_over_a_hand_row_walks_the_rail() {
     mouse(&mut app, ScrollUp, (x, y));
     app.poll_page_transcript();
     let next = cells(&app, 120, 30);
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h3"));
-    transcript_head(&preview(&next), REASONS[2]);
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
+    transcript_head(&preview(&next), REASONS[0]);
 }
 
 #[test]

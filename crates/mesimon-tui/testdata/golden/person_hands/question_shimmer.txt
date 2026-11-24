@@ -1,23 +1,33 @@
-Green dark · selected open question, cropped from the transcript.
-Each frame keeps the ordinary green-black transcript background. A caret
-below a letter shows brighter ink. The other letters keep the needs-you
-green. Samples illustrate a crossing of about 2–3 seconds; the exact
-gradient, cell boundaries and turnaround time may vary.
+Green dark · selected open hand in the transcript
+
+The carets mark the brightest letters at three points in the same slow
+sweep. Only the foreground of the asker and “raised a hand” varies.
 
 Early
  › ! agy raised a hand  >1y  X lower
-   Which width?
-   ^^^^
-
+     ^^^
 Middle
  › ! agy raised a hand  >1y  X lower
-   Which width?
-      ^^ ^^
-
+          ^^^^
 Late
  › ! agy raised a hand  >1y  X lower
-   Which width?
-           ^^^^
+                  ^^^^
+Rest
+ › ! agy raised a hand  >1y  X lower
 
-The crest continues in reading order onto wrapped lines and repeats while
-idle. With motion off, every frame shows the steady needs-you ink.
+The heading rests in needs-you ink between crossings. “an agent raised
+a hand” follows the same pattern when the asker is unknown. The marker,
+clock and X keep their ordinary styles on the transcript background.
+
+The complete reason stays in steady selected ink in every frame.
+These crops show the same question at each size.
+
+80 × 24
+ › ! claude raised a hand  >1y  X lower
+   For a corrected invoice, should the CSV put the original amount and credit
+   in adjacent columns or use a separate adjustment row?
+
+120 × 30
+ › ! claude raised a hand  >1y  X lower
+   For a corrected invoice, should the CSV put the original amount and credit in
+   adjacent columns or use a separate adjustment row?
