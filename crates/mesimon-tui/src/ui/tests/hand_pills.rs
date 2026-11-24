@@ -9,7 +9,7 @@ fn bounds(buf: &Buffer, label: &str) -> (u16, u16, u16) {
     (x - 1, x + label.width() as u16 + 1, y)
 }
 
-fn painted(buf: &Buffer, label: &str, app: &App, ask: bool, hovered: bool) {
+fn painted(buf: &Buffer, label: &str, app: &App, hovered: bool) {
     let (left, end, y) = bounds(buf, label);
     let style = app.theme.pill(hovered);
     for x in left..end {
@@ -18,8 +18,7 @@ fn painted(buf: &Buffer, label: &str, app: &App, ask: bool, hovered: bool) {
         if x == left || x + 1 == end {
             assert_eq!(cell.symbol(), " ", "{label} padding");
         } else if cell.symbol() != " " {
-            let fg = if ask { app.theme.attn } else { style.fg.unwrap() };
-            assert_eq!(cell.fg, fg, "{label} ink at {x},{y}");
+            assert_eq!(cell.fg, app.theme.attn, "{label} ink at {x},{y}");
         }
     }
 }
@@ -42,70 +41,66 @@ fn centered_edge_pills_share_the_jump_surface_and_hover_only_under_the_pointer()
         let down = "2 asks below ↓";
         let (x, end, y) = bounds(&buf, up);
         centered(x, end, pane_end);
-        painted(&buf, up, &app, true, false);
-        painted(&buf, down, &app, true, false);
-        if !preview(&buf).join("\n").contains("Jump to bottom") {
-            let (x, end, _) = bounds(&buf, down);
-            centered(x, end, pane_end);
-        }
+        painted(&buf, up, &app, false);
+        painted(&buf, down, &app, false);
+        let (left, right, _) = bounds(&buf, down);
+        centered(left, right, pane_end);
         mouse(&mut app, MouseEventKind::Moved, (x, y));
         let over = cells(&app, w, h);
-        painted(&over, up, &app, true, true);
-        painted(&over, down, &app, true, false);
+        painted(&over, up, &app, true);
+        painted(&over, down, &app, false);
         click(&mut app, (x, y));
         app.poll_page_transcript();
         transcript_head(&preview(&cells(&app, w, h)), REASONS[0]);
     }
 }
 
-#[test]
-fn bottom_ask_and_jump_center_as_a_pair_with_independent_click_targets() {
-    for unseen in [false, true] {
-        for choose_ask in [true, false] {
-            let mut app = proof_reader("h1");
-            let mut buf = middle(&mut app, 120, 30);
-            if unseen {
-                let (key, _) = app.page_unseen.get().unwrap();
-                app.page_unseen
-                    .set(Some((key, app.page_transcripts[&uuid_n(51)].messages()[0].key)));
-                buf = cells(&app, 120, 30);
-            }
-            let lines = preview(&buf);
-            let down = "2 asks below ↓";
-            // Read the rendered jump label including the actual message count.
-            let (x, y) = spot_of(&lines, "(click) ↓");
-            let prefix = lines[y as usize].chars().take(x as usize).collect::<String>();
-            let word = if unseen {
-                let words: Vec<_> = prefix.trim_end().split_whitespace().collect();
-                format!("{} new {} (click) ↓", words[words.len() - 3], words.last().unwrap())
-            } else {
-                "Jump to bottom (click) ↓".to_owned()
-            };
-            let jump = bounds(&buf, &word);
-            let ask = bounds(&buf, down);
-            let (a, b) = if ask.0 < jump.0 { (ask, jump) } else { (jump, ask) };
-            assert_eq!(a.2, b.2);
-            assert!((a.1..=a.1 + 1).contains(&b.0), "two adjacent padded targets: {a:?} {b:?}");
-            centered(a.0, b.1, spot_of(&lines_of(&buf), "SESSIONS").0 - 3);
-            let hit = if choose_ask { ask } else { jump };
-            mouse(&mut app, MouseEventKind::Moved, (hit.1 - 1, hit.2));
-            let over = cells(&app, 120, 30);
-            painted(&over, &word, &app, false, !choose_ask);
-            painted(&over, down, &app, true, choose_ask);
-            click(&mut app, (hit.1 - 1, hit.2));
-            settle_preview(&mut app);
-            app.poll_page_transcript();
-            let landed = preview(&cells(&app, 120, 30));
-            if choose_ask {
-                assert_eq!(app.selected_hand(ulid_n(5)), Some("h3"));
-                transcript_head(&landed, REASONS[2]);
-            } else {
-                assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
-                assert!(landed.join("\n").contains("Keep the crop marks?"));
-                assert!(!landed.iter().any(|l| l.contains("below ↓") || l.contains("(click)")));
-            }
+fn assert_ask_controls(lowered: bool) {
+    for (w, h) in SIZES {
+        let mut app = proof_reader("h1");
+        let mut frame = middle(&mut app, w, h);
+        if lowered {
+            key(&mut app, KeyCode::Char('X'));
+            frame = cells(&app, w, h);
         }
+        assert_eq!(marked_rail_reason(&lines_of(&frame)).as_deref(), Some(REASONS[0]));
+        assert_eq!(app.open_hand_ids(ulid_n(5)).contains(&"h1"), !lowered);
+        let seen = jump_control(&app, &frame);
+
+        // Repaint with unread native replies as well. Use the document key
+        // of the measured preview; ask rows need not maintain an unread mark.
+        let doc = app.preview.view.get().key.unwrap();
+        let first = app.page_transcripts[&uuid_n(51)].messages()[0].key;
+        app.page_unseen.set(Some((doc, first)));
+        let unseen = cells(&app, w, h);
+        let unread = jump_control(&app, &unseen);
+        let above = if lowered { "↑ 1 ask above" } else { "↑ 2 asks above" };
+        hint(&unseen, above, &app);
+        let down = "2 asks below ↓";
+        let (x, end, y) = bounds(&unseen, down);
+        let pane_end = if w == 80 { w - 1 } else { spot_of(&lines_of(&unseen), "SESSIONS").0 - 3 };
+        let pad = (end - 1, y);
+        mouse(&mut app, MouseEventKind::Moved, pad);
+        let over = cells(&app, w, h);
+        painted(&over, down, &app, true);
+        click(&mut app, pad);
+        app.poll_page_transcript();
+        let landed = cells(&app, w, h);
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("h3"));
+        transcript_head(&preview(&landed), REASONS[2]);
+        assert_eq!([seen, unread], [(None, None), (None, None)], "jump label and End target");
+        centered(x, end, pane_end);
     }
+}
+
+#[test]
+fn an_open_ask_offers_a_centered_direction_without_a_jump_target() {
+    assert_ask_controls(false);
+}
+
+#[test]
+fn a_retained_lowered_ask_offers_a_centered_direction_without_a_jump_target() {
+    assert_ask_controls(true);
 }
 
 #[test]

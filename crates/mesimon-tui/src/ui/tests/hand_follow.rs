@@ -163,6 +163,11 @@ fn explicit_end_and_jump_continue_following_fresh_output() {
         let (mut app, history) = csv("csv-end", records, 2);
         key(&mut app, KeyCode::Down);
         at_two(&app, 120);
+        if jump {
+            key(&mut app, KeyCode::Up);
+            assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
+            cells(&app, 120, 30);
+        }
         // End even at the clamped foot explicitly opts into following it.
         if records == 7 {
             page(&mut app, '{');
@@ -182,8 +187,43 @@ fn explicit_end_and_jump_continue_following_fresh_output() {
             foot.contains("Workbook review complete.") && !foot.contains("Jump to bottom"),
             "{foot}"
         );
-        assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+        if jump {
+            assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
+        } else {
+            assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+        }
     }
+}
+
+#[test]
+fn switching_from_an_ask_to_the_agent_counts_new_replies_and_back_hides_jump() {
+    let (mut app, history) = csv("csv-agent-jump", 6, 2);
+    key(&mut app, KeyCode::Down);
+    at_two(&app, 120);
+    key(&mut app, KeyCode::Up);
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
+    cells(&app, 120, 30);
+    page(&mut app, '{');
+    let agent = cells(&app, 120, 30);
+    spot_of(&preview(&agent), "Jump to bottom (click) ↓");
+    // A reply, then another after the person's next prompt. Count replies,
+    // independent of the number of wrapped lines, tool calls or rail hands.
+    append(&mut app, &history, 6, 7, "Invoice 1018");
+    let one = cells(&app, 120, 30);
+    spot_of(&preview(&one), "1 new message (click) ↓");
+    append(&mut app, &history, 7, 11, "Workbook review complete.");
+    let two = cells(&app, 120, 30);
+    let at = spot_of(&preview(&two), "2 new messages (click) ↓");
+    click(&mut app, at);
+    settle_preview(&mut app);
+    let foot = preview(&cells(&app, 120, 30)).join("\n");
+    assert!(foot.contains("Workbook review complete.") && !foot.contains("(click) ↓"), "{foot}");
+    key(&mut app, KeyCode::Down);
+    at_two(&app, 120);
+    let ask = cells(&app, 120, 30);
+    assert!(app.preview.view.get().offset < app.preview.view.get().max);
+    assert!(!preview(&ask).iter().any(|l| l.contains("below ↓")), "no open ask below");
+    assert_eq!(jump_control(&app, &ask), (None, None), "jump returned on the ask row");
 }
 
 #[test]

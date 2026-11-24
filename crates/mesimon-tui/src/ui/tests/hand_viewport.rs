@@ -224,6 +224,22 @@ fn middle(app: &mut App, w: u16, h: u16) -> Buffer {
     panic!("never reached the gap between the two asks");
 }
 
+// Inspect the last frame's actual click map, including cells where the
+// old jump pill could still intercept a click after its label disappears.
+fn jump_control(app: &App, buf: &Buffer) -> (Option<String>, Option<(u16, u16)>) {
+    use crate::mouse::{Hit, Target};
+    let label = preview(buf)
+        .into_iter()
+        .find(|l| l.contains("Jump to bottom") || l.contains("new message"));
+    let hits = app.hits.borrow();
+    let end = buf.area.positions().find(|p| {
+        matches!(hits.at(p.x, p.y),
+            Hit::Spot(s) if s.target == Target::Key(mesimon_core::keymap::Key::End)
+        )
+    });
+    (label, end.map(|p| (p.x, p.y)))
+}
+
 fn click_direction(w: u16, h: u16, above: bool) {
     let mut app = proof_reader("h1");
     let buf = middle(&mut app, w, h);
@@ -280,7 +296,7 @@ fn opposite_edge_hints_click_the_nearest_ask_in_each_direction_narrow() {
 }
 
 #[test]
-fn a_closed_ask_and_a_foreign_ask_do_not_count_and_the_jump_to_bottom_still_works() {
+fn a_closed_ask_and_a_foreign_ask_do_not_count_and_keyboard_end_still_works() {
     let mut app = proof_reader("h3");
     let landed = cells(&app, 120, 30);
     transcript_head(&preview(&landed), REASONS[2]);
@@ -291,15 +307,9 @@ fn a_closed_ask_and_a_foreign_ask_do_not_count_and_the_jump_to_bottom_still_work
     let buf = cells(&app, 120, 30);
     let lines = preview(&buf);
     assert!(lines.iter().any(|l| l.contains("Release sample")));
-    spot_of(&lines, "Jump to bottom");
-    // The reader last saw the first message. The same control now counts
-    // newer messages, and its hit box must still lead to the foot.
-    let (doc, _) = app.page_unseen.get().unwrap();
-    let first = app.page_transcripts[&uuid_n(51)].messages()[0].key;
-    app.page_unseen.set(Some((doc, first)));
-    let unseen = cells(&app, 120, 30);
-    let jump = spot_of(&preview(&unseen), "new message");
-    click(&mut app, jump);
+    hint(&buf, "↑ 2 asks above", &app);
+    hint(&buf, "1 ask below ↓", &app);
+    key(&mut app, KeyCode::End);
     settle_preview(&mut app);
     let foot = cells(&app, 120, 30);
     let visible = preview(&foot).join("\n");
@@ -313,10 +323,7 @@ fn a_closed_ask_and_a_foreign_ask_do_not_count_and_the_jump_to_bottom_still_work
             && !visible.contains("Jump to bottom")
     );
     assert_eq!(marked_rail_reason(&lines_of(&foot)).as_deref(), Some(REASONS[2]));
-    for before in [&buf, &unseen] {
-        hint(before, "↑ 2 asks above", &app);
-        hint(before, "1 ask below ↓", &app);
-    }
+    assert_eq!(jump_control(&app, &foot), (None, None));
     let up = hint(&foot, "↑ 2 asks above", &app);
     click(&mut app, up);
     app.poll_page_transcript();
