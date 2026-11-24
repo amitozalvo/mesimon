@@ -51320,3 +51320,63 @@ client `off` with the launcher given `osc`/`afplay`):
 
 **Tests.** `cargo test -p mesimon-tui --lib`: 1,610, all 36 handoff reds green.
 `cargo ut --no-fail-fast`: 3,640, 0 failed. `ci/demo/testboard_test.py`: 40.
+
+## T-1479 · `q` left a test board behind: an unreaped daemon and an interruptible cleanup
+
+`0f5607b6`, an independent launcher commit.
+
+- **Measured, real agy `--no-briefs`, two warm seats, private tmux.**
+  - After `q` the daemon stopped within 1 ms of the shutdown request, but stayed a zombie of
+    the launcher, which never reaped it. `kill(pid, 0)` read it alive, so `clean()` waited its
+    whole 10 s, silent, with the tmux server, both agy seats and their MCP helpers still up.
+  - A Ctrl+C 3 s after `q` raised `KeyboardInterrupt` out of that wait and left exactly what the
+    two leftover boards held: the daemon stopped, and the tmux server, the seats, the helpers,
+    the runtime directory (`tmux.sock`, `daemon.lock`) and the temp directory still there.
+  - Uninterrupted, the old cleanup finished at 10.8 s and printed "cleaned up".
+  - An `os.kill` racing a pid that had just exited raised the same way (offline regression).
+- **Refuted: `q` itself.** The board's quit stops nothing of the board's; the launcher does,
+  after it.
+- **The fix.**
+  - The launcher keeps the daemon's `Popen` and waits on it, which reaps it at once.
+  - SIGINT, SIGHUP and SIGTERM are held until the cleanup finishes; the run then exits 130.
+  - Every step runs whatever the one before it did. A kill of a pid that is gone is no error.
+    A zombie counts as gone. Only processes still running the command they had are stopped.
+  - What is left is read back (processes, the tmux socket, both directories) and named:
+    "cleanup incomplete" with exit 1, never "cleaned up".
+  - `say` drops what a closed terminal cannot print.
+- **After, same rig:** `q` cleans all six board processes, the runtime directory and the temp
+  directory in 0.6 s, exit 0. Two Ctrl+Cs 0.15 s after `q`, a Ctrl+C at 1 s, or the pane
+  closed at 1 s: the same, with nothing left.
+- **Tests.** `ci/demo/testboard_test.py`: 46, six new. Against the old launcher:
+  - the zombie test took 20.8 s against a 4 s bound;
+  - the race raised `ProcessLookupError`;
+  - the interrupt killed the run;
+  - an incomplete cleanup printed success and exited 0.
+- **The two older leftovers** (`erbta_ck`, `oblb_fqd`) were read, never signalled. They were
+  removed by someone else during this work.
+
+## T-1479 · NEEDS YOU in raise order; the crest on the selected heading's words only
+
+On T-1478's `45a2b63a` (24 reds and one scenario test), cherry-picked as `55b2c4b8`; built
+as `cde201a4`.
+
+- **Order.** The visit's hands are oldest first, and a raise since the page opened is
+  appended. The latest sits on the row over SESSIONS, and Up from the first session selects
+  it. With the cursor below them and no room for all, the rail shows the latest rows.
+- **The crest moves.** Only the selected open ask's heading words carry it: who raised it and
+  "raised a hand" (`picked_row` marks them; `an agent raised a hand` in the fallback). The
+  question keeps its steady needs-you ink at every width. The hand's mark, the time, `X
+  lower`, other asks and the rail stay still. The paint, clock and fallbacks are the previous
+  round's (`Theme::question_ink` / `question_rest`).
+- **Quiet replay, frozen `cde201a4`, Green dark truecolor, scripted agent.**
+  - **Order and arrivals.** Oldest at the top. Up from the session selected the latest, Up the
+    older one, Down twice the session. A late raise was appended over SESSIONS without moving
+    the cursor. A click on it selected it with its raise in view.
+  - **The crest.** On exactly "claude raised a hand": moving in 33 of 40 frames (120×30) and
+    31 of 40 (80×24), up to 11 letters, peak 16.6:1 over 11.0:1 at rest, ground unchanged.
+  - **What stays still.** The mark, the time and `X` changed in no frame, nor did the question
+    rows.
+  - **Quit.** `q` on the board overview: the launcher exited in 0.28 s, "cleaned up", exit 0,
+    temp directory gone.
+- **Tests.** `cargo test -p mesimon-tui --lib`: 1,613. `cargo ut --no-fail-fast`: 3,643, 0
+  failed. `ci/demo/testboard_test.py`: 46.
