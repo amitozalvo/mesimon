@@ -34,11 +34,11 @@ fn centered(left: u16, end: u16, pane_end: u16) {
 #[test]
 fn centered_edge_pills_share_the_jump_surface_and_hover_only_under_the_pointer() {
     for (w, h) in SIZES {
-        let mut app = proof_reader("h1");
-        let buf = middle(&mut app, w, h);
+        let mut app = proof_reader("h3");
+        let buf = cells(&app, w, h);
         let pane_end = if w == 80 { w - 1 } else { rail_heading_x(&lines_of(&buf)) - 3 };
         let up = "↑ 2 asks above";
-        let down = "2 asks below ↓";
+        let down = "1 ask below ↓";
         let (x, end, y) = bounds(&buf, up);
         centered(x, end, pane_end);
         painted(&buf, up, &app, false);
@@ -57,14 +57,14 @@ fn centered_edge_pills_share_the_jump_surface_and_hover_only_under_the_pointer()
 
 fn assert_ask_controls(lowered: bool) {
     for (w, h) in SIZES {
-        let mut app = proof_reader("h1");
-        let mut frame = middle(&mut app, w, h);
+        let mut app = proof_reader("h3");
+        let mut frame = cells(&app, w, h);
         if lowered {
             key(&mut app, KeyCode::Char('X'));
             frame = cells(&app, w, h);
         }
-        assert_eq!(marked_rail_reason(&lines_of(&frame)).as_deref(), Some(REASONS[0]));
-        assert_eq!(app.open_hand_ids(ulid_n(5)).contains(&"h1"), !lowered);
+        assert_eq!(marked_rail_reason(&lines_of(&frame)).as_deref(), Some(REASONS[2]));
+        assert_eq!(app.open_hand_ids(ulid_n(5)).contains(&"h3"), !lowered);
         let seen = jump_control(&app, &frame);
 
         // Repaint with unread native replies as well. Use the document key
@@ -74,9 +74,9 @@ fn assert_ask_controls(lowered: bool) {
         app.page_unseen.set(Some((doc, first)));
         let unseen = cells(&app, w, h);
         let unread = jump_control(&app, &unseen);
-        let above = if lowered { "↑ 1 ask above" } else { "↑ 2 asks above" };
+        let above = "↑ 2 asks above";
         hint(&unseen, above, &app);
-        let down = "2 asks below ↓";
+        let down = "1 ask below ↓";
         let (x, end, y) = bounds(&unseen, down);
         let pane_end = if w == 80 { w - 1 } else { rail_heading_x(&lines_of(&unseen)) - 3 };
         let pad = (end - 1, y);
@@ -86,8 +86,8 @@ fn assert_ask_controls(lowered: bool) {
         click(&mut app, pad);
         app.poll_page_transcript();
         let landed = cells(&app, w, h);
-        assert_eq!(app.selected_hand(ulid_n(5)), Some("h3"));
-        transcript_head(&preview(&landed), REASONS[2]);
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("post"));
+        transcript_head(&preview(&landed), "Archive the signed proof?");
         assert_eq!([seen, unread], [(None, None), (None, None)], "jump label and End target");
         centered(x, end, pane_end);
     }

@@ -46,9 +46,9 @@ fn returning_to_a_hand_at_another_width_shows_its_raise() {
     transcript_head(&render(&app, 120, 30), REASONS[1]);
     page(&mut app, '}');
     render(&app, 120, 30);
-    key(&mut app, KeyCode::Down);
-    render(&app, 120, 30);
-    key(&mut app, KeyCode::Up);
+    select_first_session(&mut app);
+    render(&app, 80, 24);
+    select_open_hand(&mut app, "h2");
     let narrow = render(&app, 80, 24);
     assert_eq!(marked_rail_reason(&narrow).as_deref(), Some(REASONS[1]));
     transcript_head(&narrow, REASONS[1]);

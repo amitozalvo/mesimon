@@ -9,7 +9,7 @@
   ! Archive the signed proof?
   ! Ship the change?
   ! Which width?
-  › Keep the accent?
+  ! Keep the accent?
   ! Use the printer proof?
 
   SESSIONS                                                                   2
@@ -20,5 +20,5 @@
    Accent proof complete.        ↑ 2 asks above
 
    agy  >1y
-   • Accent sample 01~           2 asks below ↓
- X lower hand ∙ jk select row ∙ r rename ∙ d delete                      ? keys
+   • Accent sample 01~ Jump to bottom (click) ↓   2 asks below ↓
+ jk select row ∙ enter focus ∙ r rename ∙ d delete                      ? keys

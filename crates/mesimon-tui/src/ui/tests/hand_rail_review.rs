@@ -66,7 +66,7 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
 }
 
 #[test]
-fn a_paged_csv_question_keeps_its_final_words_at_the_same_row_across_lower() {
+fn a_long_question_can_be_read_to_its_final_words_in_the_askers_session() {
     let mut app = csv_ticket();
     render(&app, 80, 24);
     key(&mut app, KeyCode::Tab);
@@ -99,16 +99,10 @@ fn a_paged_csv_question_keeps_its_final_words_at_the_same_row_across_lower() {
     let row = ending(&lines).unwrap_or_else(|| {
         panic!("the final choice never reached the preview:\n{}", lines.join("\n"))
     });
-    let (x, _) = spot_of(&lines[row..=row], "row?");
-    let final_word = (x, row as u16);
-    let focused = cells(&app, 80, 24);
-    assert_question_ink(&focused[final_word], &app.theme);
-    assert!(!focused[final_word].modifier.contains(Modifier::DIM));
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     key(&mut app, KeyCode::Char('X'));
-    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2", "h3"]);
-    let closed = cells(&app, 80, 24);
-    assert_eq!(ending(&lines_of(&closed)), Some(row));
-    assert_eq!(Some(closed[final_word].fg), app.theme.attn_faded().fg);
+    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
+    assert_eq!(ending(&render(&app, 80, 24)), Some(row));
 }
 
 fn check_dismissed_ask(native: bool) {
@@ -149,6 +143,33 @@ fn dismissed_asker_reveals_its_original_native_conversation() {
 }
 
 #[test]
+fn scrolling_a_dismissed_askers_history_never_targets_the_neighbor() {
+    let mut b = proofs(3);
+    b.sessions.iter_mut().find(|s| s.id == uuid_n(52)).unwrap().state =
+        SessionState::Exited { reason: ExitReason::Dismissed };
+    let (mut app, sent) =
+        App::for_test_logged(b, Theme::new(Flavor::Graphite, Profile::TrueColor), false);
+    open_ticket(&mut app);
+    select_open_hand(&mut app, "h2");
+    let landed = wide_preview(&app, 30);
+    transcript_head(&landed, REASONS[1]);
+    let before = app.preview.view.get();
+    let count = sent.borrow().len();
+    page(&mut app, '}');
+    let reading = wide_preview(&app, 30).join("\n");
+    assert!(reading.contains("Width sample") && !reading.contains("Accent sample"), "{reading}");
+    assert_eq!(app.preview.view.get().offset, before.offset + before.page / 2);
+    assert!(!matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id != uuid_n(52)));
+    assert!(!render(&app, 120, 30).join("\n").contains("X lower"));
+    key(&mut app, KeyCode::Char('X'));
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
+    assert!(!sent.borrow()[count..]
+        .iter()
+        .any(|c| c.starts_with("KillSession") || c.starts_with("LowerHand")));
+}
+
+#[test]
 fn dismissed_asker_without_a_transcript_never_borrows_the_neighbors_history() {
     check_dismissed_ask(false);
 }
@@ -161,7 +182,8 @@ fn revisiting_the_dim_hand_restores_its_paged_location_and_cannot_close_it_twice
     select_hand_from_top(&mut app, 1);
     let landed = wide_preview(&app, 30);
     transcript_head(&landed, REASONS[1]);
-    page(&mut app, '}');
+    key(&mut app, KeyCode::End);
+    settle_preview(&mut app);
     // These labeled transcript lines identify both the document and the
     // screen coordinates independently of the raised/lowered head's ink.
     let samples = |lines: &[String]| {

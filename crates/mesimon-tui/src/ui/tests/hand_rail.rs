@@ -469,7 +469,7 @@ fn no_outstanding_hands_keeps_the_original_sessions_to_notes_spacing() {
 }
 
 #[test]
-fn lowering_while_reading_further_down_keeps_the_same_lines_on_screen() {
+fn paging_into_the_second_askers_transcript_leaves_its_hand_open() {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
     select_hand_from_top(&mut app, 1);
@@ -485,13 +485,12 @@ fn lowering_while_reading_further_down_keeps_the_same_lines_on_screen() {
             })
             .collect::<Vec<_>>()
     };
-    // The reader has deliberately moved away from the landing position.
-    // The selected hand is still identified by its visible rail row.
     page(&mut app, '}');
     let reading = samples(&render(&app, 120, 30));
     assert!(!reading.is_empty() && reading != samples(&landed));
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
     press(&mut app, 'X');
-    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
+    assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
     app.poll_page_transcript();
     assert_eq!(samples(&render(&app, 120, 30)), reading);
 }

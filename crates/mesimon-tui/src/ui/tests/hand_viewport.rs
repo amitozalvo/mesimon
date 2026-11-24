@@ -49,18 +49,12 @@ fn new_raise_prepends_without_moving_the_reader() {
             preview(buf)
                 .into_iter()
                 .enumerate()
-                .filter(|(_, l)| l.contains("Width sample"))
+                .filter(|(_, l)| l.contains(REASONS[1]) || l.contains("width proof"))
                 .collect::<Vec<_>>()
         };
-        for _ in 0..12 {
-            page(&mut app, '}');
-            if !samples(&cells(&app, w, h)).is_empty() {
-                break;
-            }
-        }
         let reading = cells(&app, w, h);
         let before = samples(&reading);
-        assert!(!before.is_empty());
+        assert!(!before.is_empty(), "{:?}", preview(&reading));
         let offset = app.preview.view.get().offset;
         app.refresh().unwrap();
         app.poll_page_transcript();
@@ -258,6 +252,7 @@ fn click_direction(w: u16, h: u16, above: bool) {
     };
     let frame: Vec<_> = expected.lines().map(String::from).collect();
     assert_eq!(marked_rail_reason(&lines_of(&buf)), marked_rail_reason(&frame));
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     let foot = spot_of(&frame, "2 asks below ↓").1;
     assert!(by.abs_diff(foot) <= 1, "bottom edge: {lines:#?}");
     let (_, heading) = spot_of(&lines, "PREVIEW");
@@ -299,10 +294,9 @@ fn a_closed_ask_and_a_foreign_ask_do_not_count_and_keyboard_end_still_works() {
     key(&mut app, KeyCode::Char('X'));
     let closed = cells(&app, 120, 30);
     assert_eq!(marked_rail_reason(&lines_of(&closed)).as_deref(), Some(REASONS[2]));
-    page(&mut app, '}');
-    let buf = cells(&app, 120, 30);
+    let buf = closed;
     let lines = preview(&buf);
-    assert!(lines.iter().any(|l| l.contains("Release sample")));
+    assert!(lines.iter().any(|l| l.contains("lowered by you")));
     hint(&buf, "↑ 2 asks above", &app);
     hint(&buf, "1 ask below ↓", &app);
     key(&mut app, KeyCode::End);
@@ -361,3 +355,6 @@ mod pills;
 
 #[path = "hand_shimmer.rs"]
 mod shimmer;
+
+#[path = "hand_scroll.rs"]
+mod scroll;

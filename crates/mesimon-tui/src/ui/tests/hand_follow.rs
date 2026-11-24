@@ -119,6 +119,34 @@ fn fresh_output_and_a_third_raise_keep_the_followed_second_raise_in_view() {
     transcript_head(&after_third_raise, STEP_TWO);
 }
 
+fn check_clamped_foot(wheel: bool) {
+    use ratatui::crossterm::event::MouseEventKind::ScrollDown;
+    let (mut app, history) = csv(if wheel { "csv-wheel-edge" } else { "csv-brace-edge" }, 6, 2);
+    select_open_hand(&mut app, "h2");
+    let landed = cells(&app, 120, 30);
+    let view = app.preview.view.get();
+    assert_eq!(view.offset, view.max);
+    if wheel {
+        mouse(&mut app, ScrollDown, spot_of(&preview(&landed), STEP_TWO));
+    } else {
+        page(&mut app, '}');
+    }
+    at_two(&app, 120);
+    assert_eq!(app.preview.view.get().offset, view.offset);
+    append(&mut app, &history, 6, 11, "Workbook review complete.");
+    at_two(&app, 120);
+}
+
+#[test]
+fn a_wheel_at_the_foot_keeps_the_ask_pinned_through_arrivals() {
+    check_clamped_foot(true);
+}
+
+#[test]
+fn a_brace_at_the_foot_keeps_the_ask_pinned_through_arrivals() {
+    check_clamped_foot(false);
+}
+
 #[test]
 fn late_native_history_keeps_the_already_selected_board_ask_in_view() {
     let (mut app, history) = csv("csv-late", 3, 2);
@@ -157,7 +185,7 @@ fn new_output_does_not_undo_a_manual_page_turn() {
     assert_eq!(samples(&cells(&app, 120, 30)), before);
     assert!(app.on_event(ratatui::crossterm::event::Event::Resize(80, 24)).unwrap());
     let narrow = cells(&app, 80, 24);
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     assert_eq!(samples(&narrow).first().map(|(_, n)| n), Some(&before[0].1));
     assert!(!preview(&narrow).join("\n").contains(STEP_TWO));
 }
@@ -174,7 +202,7 @@ fn explicit_end_and_jump_continue_following_fresh_output() {
             cells(&app, 120, 30);
         }
         // End even at the clamped foot explicitly opts into following it.
-        if records == 7 {
+        if jump {
             page(&mut app, '{');
         }
         let lines = preview(&cells(&app, 120, 30));

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 thread_local! { static MS: Cell<u64> = const { Cell::new(0) }; }
 
-fn clock(app: &mut App, ms: u64) {
+pub(super) fn clock(app: &mut App, ms: u64) {
     MS.with(|v| v.set(ms));
     app.now = || 1_800_000_000_000 + MS.with(Cell::get);
     // Keep the spinner's independent tick in phase too. No sleeps or input.

@@ -9,7 +9,7 @@
    agy  >1y                                                                                ! Archive the signed proof?
    Accent proof complete.                                                                  ! Ship the change?
                                                                                            ! Which width?
-   agy  >1y                                                                                › Keep the accent?
+   agy  >1y                                                                                ! Keep the accent?
    • Accent sample 01                                                                      ! Use the printer proof?
    • Accent sample 02
    • Accent sample 03                                                                      SESSIONS                  2
@@ -25,6 +25,6 @@
    • Accent sample 13
    • Accent sample 14
    • Accent sample 15
-   • Accent sample 16~               2 asks below ↓
+   • Accent sample 16~    Jump to bottom (click) ↓   2 asks below ↓
 
- X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
+ jk select row ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
