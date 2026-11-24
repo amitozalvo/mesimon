@@ -399,6 +399,17 @@ class Live(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
+        class Steps:
+            def __init__(self, board, name, texts, say):
+                self.name, self.texts, self.sent = name, texts, 1
+                self.stop = __import__("threading").Event()
+
+            def start(self):
+                events.append(f"steps {self.name}")
+
+            def join(self, timeout=None):
+                pass
+
         with mock.patch.object(testboard.TestBoard, "lay", lay), \
                 mock.patch.object(testboard.TestBoard, "open",
                                   lambda board: events.append("open")), \
@@ -407,6 +418,7 @@ class Live(unittest.TestCase):
                                   or os.rmdir(board.tmp)), \
                 mock.patch.object(testboard.TestBoard, "wire", lambda board, **k: Wire()), \
                 mock.patch.object(live.Watch, "wait", wait), \
+                mock.patch.object(live, "Followups", Steps), \
                 mock.patch.object(live, "check",
                                   lambda *a: events.append("check") or (1, 0)), \
                 mock.patch.object(live, "summary", lambda *a: events.append("summary")), \
@@ -417,12 +429,88 @@ class Live(unittest.TestCase):
     def test_the_interactive_board_opens_without_waiting_for_any_hand(self):
         events = []
         self.assertEqual(self.run_main([], events), 0)
-        self.assertEqual(events, ["lay", "open", "summary", "report", "clean"])
+        self.assertEqual(events, ["lay", "steps A", "open", "summary", "report", "clean"])
 
     def test_the_live_check_alone_waits_for_the_first_hands_before_judging(self):
         events = []
         self.assertEqual(self.run_main(["--check"], events), 0)
         self.assertEqual(events, ["lay", "wait", "check", "summary", "clean"])
+
+    def followups(self, script, texts=("two", "three")):
+        """A `Followups` over scripted reads: each `(state, user inputs,
+        in the pane)` in turn, then the last one; the prompts it sent."""
+        sent = []
+
+        class Wire:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def prompt(self, ticket, text, queued=False):
+                sent.append((ticket, text, queued))
+
+        class Board:
+            ids = {"A": "TA"}
+
+            def wire(self, **k):
+                return Wire()
+
+        steps = live.Followups(Board(), "A", texts, lambda *a: None)
+        steps.poll = 0
+        reads = list(script)
+
+        def next_read():
+            return reads.pop(0) if len(reads) > 1 else reads[0]
+
+        current = {}
+
+        def state():
+            current["read"] = next_read()
+            state_word, inputs, _ = current["read"]
+            return {"id": "a" * 32, "state": {"state": state_word}}, inputs
+
+        steps.state = state
+        steps.in_pane = lambda rec: current["read"][2]
+        steps.run()
+        return steps, sent
+
+    def test_the_next_step_waits_for_the_turns_end_and_an_empty_pane(self):
+        steps, sent = self.followups([
+            ("running", 1, False),   # the brief's turn
+            ("idle", 1, True),       # ended, but someone is in the pane
+            ("idle", 1, False),      # step two goes in
+            ("idle", 1, False),      # not yet begun
+            ("running", 2, False),
+            ("idle", 2, False),      # step three goes in
+        ])
+        self.assertEqual(sent, [("TA", "two", True), ("TA", "three", True)])
+        self.assertEqual(steps.sent, 3)
+
+    def test_the_persons_own_words_end_the_steps(self):
+        _, sent = self.followups([("running", 1, False), ("idle", 2, False)])
+        self.assertEqual(sent, [], "the person spoke to A: no step goes in")
+
+    def test_a_step_that_never_comes_is_bounded(self):
+        from unittest import mock
+        with mock.patch.object(live, "FOLLOWUP_TURN_SECONDS", 0.2):
+            _, sent = self.followups([("running", 1, False)])
+        self.assertEqual(sent, [])
+
+    def test_followups_are_a_live_tickets_words(self):
+        good = self.live(ticket=[{"name": "A", "title": "a", "description": "d",
+                                  "followups": ["next"]}])
+        testboard.validate(good)
+        for bad in ("next", [""], [3]):
+            with self.assertRaises(testboard.ScenarioError, msg=bad):
+                testboard.validate(self.live(ticket=[{"name": "A", "title": "a",
+                                                      "description": "d",
+                                                      "followups": bad}]))
+        sc = testboard.load_scenario(testboard.scenario_path("hands-that-stay-live"))
+        a = next(t for t in sc["ticket"] if t["name"] == "A")
+        self.assertEqual(len(a["followups"]), 2)
+        self.assertNotIn("Put all three to me now", a["description"])
 
     def test_a_silent_seat_stops_the_checks_wait_in_its_bound_and_names_it(self):
         import tempfile

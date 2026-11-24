@@ -6,10 +6,10 @@
 
 title = "Hands that stay, live on agy"
 start_here = [
-    "A and B are real agy sessions on Gemini 4 Hydrogen (Medium). Each hand on them is a raise_hand call its agent made; A may raise more while it works.",
-    "Space on A opens its page. The down arrow walks past the sessions into NEEDS YOU, one row per hand, and the conversation shows where that agent asked.",
+    "A and B are real agy sessions on Gemini 4 Hydrogen (Medium). A works its task in three steps, each with findings and a question for you as a hand; B has one question of its own.",
+    "Space on A opens its page. The down arrow walks past the sessions into NEEDS YOU, one row per hand, and the conversation scrolls to where that hand was asked.",
     "On a hand row X lowers that hand: the row stays, dimmed, while you are on the page. Esc to the board, Space on A again: only open hands are listed. Space on B: its own hand is untouched.",
-    "To answer one in your own words: on A's page, up arrow to its agy session, Enter opens its pane; type, then leave with {leave}. The hands you did not answer stay up.",
+    "A's next step goes in only once its turn has ended and you are not in its pane, and none after you speak to A yourself: up arrow to its agy session, Enter opens its pane, leave with {leave}.",
     "To quit: Esc back to the board, Esc for the menu, choose Quit mesimon, Enter. Both agy sessions stop and the board is removed.",
 ]
 
@@ -24,13 +24,19 @@ title = "A: CSV export for the accountant"
 description = """
 Our accountant wants the monthly report as a CSV she can import into her books. Add `--csv PATH` to report.py, writing one row per invoice line for the month asked.
 
-Three things in this are mine to decide, not yours, and they don't depend on each other:
-- the columns and their header names: her import may expect a fixed template, so don't guess;
-- whether amounts go out in cents or as decimals with two places;
-- whether `--xls` can go away now. It has been broken since xlwt was dropped, but someone may still have it in a script.
+Three things in this are mine to decide, not yours: the columns and their header names, whether amounts go out in cents or as two-place decimals, and whether the old `--xls` can go. We'll take them one step at a time. I'm not watching this pane, so put what you need from me on the board, and keep working on provisional choices while my answers are outstanding.
 
-Put all three to me now, each on its own, so I can answer them in any order; meanwhile build whatever doesn't hang on them. I'm not watching this pane. Don't commit.
+First step, the columns. Read sales.csv and report.py and tell me what each invoice line carries, with two October lines written out the way you would export them. Her import may expect a fixed template, so the columns and header names are my call: ask me, and meanwhile put a provisional header behind one constant so my answer is a one-line change. Don't commit.
 """
+
+# The next steps of A's task, each sent through the board's prompt road
+# once A's previous turn has ended, while nobody is in A's pane, and only
+# until the person speaks to A themselves (`live.Followups`): what a person
+# working through the task would ask next. They answer and close nothing.
+followups = [
+    "Next step, the amounts. Work invoices 1001 and 1004 through by hand: each line's net, VAT and total, once in integer cents and once as two-place decimals, side by side, and say where the two disagree after rounding. Cents or decimals in the export is my call: ask me, then make that choice one switch in the code. Leave the columns question open as it is. Don't commit.",
+    "Last step, the old --xls export. Find everything in this repository that still refers to it and tell me what removing it would touch, then ask me whether it can go. Meanwhile finish --csv for October with the provisional choices, run it, and show me the first rows it writes. Don't commit.",
+]
 
 [[ticket]]
 name = "B"

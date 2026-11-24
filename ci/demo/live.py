@@ -41,6 +41,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 
 from wire import WireError
@@ -72,6 +73,10 @@ def validate(sc):
             raise LiveError(f"{t['name']}: a live board crowns nobody")
         if not t.get("description"):
             raise LiveError(f"{t['name']}: a live ticket's description is the person's brief")
+        followups = t.get("followups", [])
+        if not isinstance(followups, list) or not all(
+                isinstance(f, str) and f.strip() for f in followups):
+            raise LiveError(f"{t['name']}: followups are the task's next prompts, as words")
     if sc.get("check"):
         raise LiveError("a live scenario's check is the launcher's own (--check)")
     return sc
@@ -451,6 +456,67 @@ def wait_idle(w, board, names, seconds, say):
             return False
         time.sleep(2)
     return False
+
+
+FOLLOWUP_TURN_SECONDS = 600
+
+
+def user_inputs(rows):
+    return sum(1 for row in rows if row.get("type") == "USER_INPUT")
+
+
+class Followups(threading.Thread):
+    """A live ticket's next prompts (`followups`), the task's later steps,
+    each sent through the board's prompt road (queued: the board waits for
+    an idle seat and keeps any draft) once the turn the last one started
+    has ended, while no client is in the seat's pane. The person's own
+    words to the seat end it: from then on the conversation is theirs. It
+    answers and closes no hand; each wait is bounded."""
+
+    def __init__(self, board, name, texts, say):
+        super().__init__(daemon=True)
+        self.board, self.name, self.texts, self.say = board, name, list(texts), say
+        self.stop = threading.Event()
+        self.sent = 1  # the brief
+        self.poll = 2  # seconds between reads of the seat
+
+    def state(self):
+        with self.board.wire(connect_for=2) as w:
+            rec = seat(w, self.board.ids[self.name])
+        rows = transcript(self.board, rec) if rec else []
+        return rec, user_inputs(rows)
+
+    def in_pane(self, rec):
+        out = subprocess.run([self.board.tmux(), "-S", self.board.paths.tmux_sock,
+                              "list-clients", "-F", "#{session_name}"],
+                             capture_output=True, text=True)
+        return rec["id"].replace("-", "")[:16] in out.stdout.split()
+
+    def ready(self):
+        """True to send now, None to keep waiting, False to stop."""
+        rec, inputs = self.state()
+        if rec is None or inputs > self.sent:
+            return False  # gone, or the person spoke to it
+        idle = (rec.get("state") or {}).get("state") == "idle"
+        return True if idle and inputs >= self.sent and not self.in_pane(rec) else None
+
+    def run(self):
+        for text in self.texts:
+            deadline = time.time() + FOLLOWUP_TURN_SECONDS
+            go = None
+            while go is None and time.time() < deadline and not self.stop.wait(self.poll):
+                try:
+                    go = self.ready()
+                except (OSError, WireError):
+                    go = None
+            if not go or self.stop.is_set():
+                return
+            try:
+                with self.board.wire(connect_for=2) as w:
+                    w.prompt(self.board.ids[self.name], text, queued=True)
+            except (OSError, WireError):
+                return
+            self.sent += 1
 
 
 def report(board, names, say):

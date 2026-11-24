@@ -700,12 +700,25 @@ def main(argv=None):
         else:
             # The board opens as soon as its seats are ready: hands arrive
             # on it as the agents raise them, while the person uses it.
+            steps = []
             if board.live:
                 say(f"  live: agy on {board.agy[1]} ({board.live['model']}); "
                     + ("briefs sent; " if board.send_briefs else "no briefs sent; ")
                     + "opening the board now, hands arrive as the agents raise them")
-            board.open()
+                if board.send_briefs:
+                    steps = [live.Followups(board, t["name"], t["followups"], say)
+                             for t in sc["ticket"] if t.get("followups")]
+            for step in steps:
+                step.start()
+            try:
+                board.open()
+            finally:
+                for step in steps:
+                    step.stop.set()
+                    step.join(timeout=10)
             if board.live:
+                for step in steps:
+                    say(f"  {step.name}: {step.sent - 1} of {len(step.texts)} next steps sent")
                 live.summary(board, names, say)
                 live.report(board, names, say)
     except KeyboardInterrupt:
