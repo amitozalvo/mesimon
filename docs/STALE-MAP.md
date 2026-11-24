@@ -51205,3 +51205,51 @@ Saved places and a reveal before history loads were ruled out.
 - `cargo ut --no-fail-fast`: 3,620, 0 failed.
 - Gated TUI: T-1473's red only.
 - `ci/demo/testboard_test.py`: 40. The quiet-board spy fails on the previous launcher.
+
+## T-1479 · the selected question wears the Ctrl+N surface; Jump to bottom on the agent row only
+
+Held phase 1, on T-1478's tests `d7dbd352` (ten reds) and `49435754` (four reds), built as
+`29c236f4`.
+
+- **Refuted: the heading's foreground sweep.** It was measured on the person's own profile
+  (Green, dark, truecolor, lightning on, iTerm2 Minimum Contrast 0): lifting `(69,230,107)`
+  toward white peaks at `(133,238,158)`, 1.15× luminance on glyph strokes. The person could
+  not see it, and it ran on "agy raised a hand", not on the question.
+- **The question's surface is the pick's own.** The renderers mark the selected open ask's
+  question, every wrapped row past the gutter (`rich::QUESTION_MARK`; in `conversation()` and
+  `hand_rows` both). `ui::pick` paints the marked cells with `Theme::link_pick` in reading
+  order, using its clock and its wake, without the pick's recess. Blanks before a row's first
+  word and after its last are left alone. With motion off it rests on `Theme::link_rest` and
+  books no frame. Profiles that cannot mix get the selection's inversion, as the pick does.
+  The heading keeps its needs-you ink and `X lower`. `shimmer_selected` and the `animating()`
+  hook are gone.
+- **Jump to bottom is the agent row's** (the person: "don't show jump to bottom when looking at
+  asks, only when on the agent"). On an ask row, open or lowered, the pill and its End target
+  are not drawn, and the ask cues stand alone, centred. `foot_pill` still runs there, so the
+  unread mark the agent row counts from is kept. End and paging are the keys'.
+
+**Quiet replay, frozen `29c236f4`, private tmux, scripted agent, no model.** The agent's real
+`raise_hand` calls and its words were written to a transcript in Claude's format by a
+scratchpad wrapper. The launcher was given `osc`/`afplay`; the daemon and the client read `off`.
+- **120×30.** The wrapped three-row question has the Ctrl+N link's exact paint. Resting ground
+  `(185,195,183)`, letters `(8,26,12)` at 9.93:1, the same 8-cell crest at 1.52× moving in
+  27 of 40 frames (the link: 25 of 40). The heading row did not change in 40 frames.
+- **Pills.** On the paged agent row, Jump to bottom shows. On the newest ask, the pill is gone.
+  Back on the agent row at the foot, no pill.
+- **80×24.** The question's rows wear the surface and move in 23 of 40 frames. The ask cues
+  stand alone (`↑ 1 ask above`, `1 ask below ↓`).
+- **Limits.**
+  - The unread count (`1 new message`) did not show in the replay, on this build or on
+    `2a19ec6d`: the scripted agent's late reply reached the screen only after a key. That is
+    a scripted-replay effect, not this change. The count is held by T-1478's
+    `switching_from_an_ask_to_the_agent_counts_new_replies_and_back_hides_jump`.
+  - On the 80×24 three-row preview, the centred `1 ask below ↓` covers the question's last row.
+  - After a resize from 120 to 80 on an ask row, the selected raise sat below the preview until
+    the next arrow (pre-existing; not changed here).
+  - No paid run: the earlier Hydrogen runs proved the scenario's real raises, and this change
+    is paint and pill drawing only.
+
+**Tests.**
+- `cargo test -p mesimon-tui --lib`: 1,598 (the 14 handoff reds green).
+- `cargo ut --no-fail-fast`: 3,628, 0 failed.
+- Gated TUI: T-1473's red and the `zone_child` helper, as before.
