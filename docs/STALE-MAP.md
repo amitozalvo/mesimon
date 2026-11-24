@@ -51131,3 +51131,26 @@ title.
 - `ci/demo/testboard_test.py`: 39.
 - Three real `--no-briefs` starts: board in 9 s, both seats warm, clean cleanup.
 - One ordinary start: A's hand at 51 s and B's at 103 s, one brief each, Hydrogen Medium.
+
+## T-1479 · T-1484's queued-prompt fit fix on the held phase (2026-11-24)
+
+**What changed.** `84dea8ca` (main, T-1484) is cherry-picked as `0d7bcefe`. It applied without
+conflict over the phase's ticket-page work; the phase's rail, cue and warm-up changes are
+untouched. Frozen at `target/frozen/T-1479-0d7bcefe/mesimon`; `fc23fa39` is kept.
+
+**Measured, T-1484's no-model-call repro** (agy 1.5.16 on Hydrogen Medium with no brief on T-1,
+a scripted Claude holding T-2's turn, one queued `/mcp`, T-1's page opened with Space at
+158×37, a resize to 157×36 at 8 s). In the first 8 s of the wait:
+- `fc23fa39`: 27 placement switches and 32 pane fits (heights 18 and 19).
+- `0d7bcefe`: one fit (125×19) and one header→box switch. The resize then gave one fit and one
+  box→header→box recovery, and the ask stayed boxed for the rest of its 241 waiting samples.
+
+Delivery was single on both: in flight, agy's menu opened, the pending record cleared.
+
+**Tests.**
+- `a_queued_ask_keeps_the_preview_fit_through_agy_redraws` and
+  `a_queued_ask_tracks_agys_changing_roster_and_multiline_composer` pass.
+- TUI suite: 1,577.
+- `phase1_contract`: 62.
+- `cargo ut --no-fail-fast`: 3,607, 0 failed.
+- Gated TUI: T-1473's red only.
