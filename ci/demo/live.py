@@ -374,20 +374,87 @@ def keys(board, rec, *argv):
         raise LiveError(f"typing into agy's pane: {out.stderr.strip()}")
 
 
-def box(text):
-    """agy's input line as drawn (`> …`), or None where none is."""
-    rows = [line.strip() for line in text.splitlines() if line.strip().startswith(">")]
-    return rows[-1][1:].strip() if rows else None
+RULE_MIN = 8  # the shortest run of `─` read as a rule (composer.rs)
+EMPTY, HOLDING, ABSENT = "empty", "holding", "absent"
 
 
-def until(what, test, seconds):
+def cursor(board, rec):
+    """The pane's cursor, `(x, y)` in screen cells, or None."""
+    out = subprocess.run([board.tmux(), "-S", board.paths.tmux_sock, "display-message", "-p",
+                          "-t", rec["id"].replace("-", "")[:16], "#{cursor_x} #{cursor_y}"],
+                         capture_output=True, text=True)
+    parts = out.stdout.split()
+    return (int(parts[0]), int(parts[1])) if len(parts) == 2 and all(
+        p.isdigit() for p in parts) else None
+
+
+def pane(board, rec):
+    return screen(board, rec["id"]), cursor(board, rec)
+
+
+def read_box(text, at=None):
+    """agy's composer as the daemon reads it (`composer::AGY`, T-1233):
+    the `>` row between two `─` rules of the same length, the rows it wraps
+    onto indented two. `(EMPTY, "")` when it holds nothing, or when the
+    cursor is parked at its start in front of words agy drew there (its
+    mode notice, `Auto mode: …`, measured on 1.5.16); `(HOLDING, words)`;
+    `(ABSENT, "")` with no box (a dialog, the `/mcp` list)."""
+    lines = text.split("\n")
+
+    def rule(line):
+        t = line.strip()
+        return len(t) if len(t) >= RULE_MIN and set(t) == {"─"} else 0
+
+    for bottom in range(len(lines) - 1, -1, -1):
+        width = rule(lines[bottom])
+        if not width:
+            continue
+        top = next((i for i in range(bottom - 1, -1, -1) if rule(lines[i])), None)
+        if top is None or rule(lines[top]) != width or top + 1 >= bottom:
+            continue
+        row = lines[top + 1]
+        if not row.startswith(">"):
+            continue
+        wrapped = lines[top + 2:bottom]
+        if any(w.strip() and not w.startswith("  ") for w in wrapped):
+            continue
+        rest = row[1:].strip()
+        more = " ".join(w.strip() for w in wrapped if w.strip())
+        if not rest and not more:
+            return EMPTY, ""
+        if not more and at == (2, top + 1):
+            return EMPTY, ""
+        return HOLDING, " ".join(x for x in (rest, more) if x)
+    return ABSENT, ""
+
+
+def squeeze(words):
+    return "".join(words.split())
+
+
+def until(what, test, seconds, seen=None):
+    """`test()` once it is truthy; else a LiveError after `seconds`, with
+    what `seen()` says the pane last showed, so a failed start can be read."""
     deadline = time.time() + seconds
     while time.time() < deadline:
         value = test()
         if value:
             return value
         time.sleep(0.3)
-    raise LiveError(f"{what} not seen in {seconds} s")
+    detail = ""
+    if seen:
+        try:
+            detail = "; the pane showed: " + seen()
+        except (OSError, LiveError):
+            pass
+    raise LiveError(f"{what} not seen in {seconds} s{detail}")
+
+
+def showed(board, rec):
+    """The pane's last rows and its cursor, one line, for a failed start."""
+    text, at = pane(board, rec)
+    rows = [r.rstrip() for r in text.split("\n") if r.strip()][-6:]
+    return " | ".join(rows) + f" (cursor {at}, box {read_box(text, at)[0]})"
 
 
 def start(board, w, name, say):
@@ -422,20 +489,25 @@ def start(board, w, name, say):
         if state.get("state") == "requires_action":
             raise LiveError(f"{name}'s agy stopped at {describe(state)} before its first "
                             f"prompt: {r.get('detail') or ''}")
-        return box(screen(board, rec["id"])) == title
-    until(f"{name}'s title in agy's box", drawn, SEAT_SECONDS)
-    keys(board, rec, *["BSpace"] * (len(title) + 4))
-    until(f"{name}'s box cleared", lambda: box(screen(board, rec["id"])) == "", 10)
+        state, words = read_box(*pane(board, rec))
+        return state == HOLDING and squeeze(words) == squeeze(title)
+    seen = lambda: showed(board, rec)  # noqa: E731
+    until(f"{name}'s title in agy's box", drawn, SEAT_SECONDS, seen)
+    # agy's own clear (the daemon's, T-570): Ctrl+U empties the box.
+    keys(board, rec, "C-u")
+    until(f"{name}'s box cleared", lambda: read_box(*pane(board, rec))[0] == EMPTY, 10, seen)
     keys(board, rec, "-l", "/mcp")
+    until(f"{name}'s /mcp in its box",
+          lambda: read_box(*pane(board, rec)) == (HOLDING, "/mcp"), 10, seen)
     keys(board, rec, "Enter")
 
     def listed():
         rows = [line for line in screen(board, rec["id"]).splitlines()
                 if " mesimon " in line + " " and "Tools:" in line]
         return rows[0].strip() if rows else None
-    row = until(f"mesimon in {name}'s agy server list", listed, 30)
+    row = until(f"mesimon in {name}'s agy server list", listed, 30, seen)
     keys(board, rec, "Escape")
-    until(f"{name}'s box after /mcp", lambda: box(screen(board, rec["id"])) == "", 10)
+    until(f"{name}'s box after /mcp", lambda: read_box(*pane(board, rec))[0] == EMPTY, 10, seen)
     say(f"  {name}: agy on --model {launched} lists the board's tools before its first prompt "
         f"({row[:40]})")
     if getattr(board, "send_briefs", True):

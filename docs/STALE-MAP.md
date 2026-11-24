@@ -51100,3 +51100,34 @@ restores it only at that width (`hand_restore`); otherwise the raise is revealed
 - `cargo ut --no-fail-fast`: 3,605 passed, 0 failed.
 - Gated TUI: T-1473's red only.
 - `node` is not on this shell's PATH, so the phone test was not run (no web change).
+
+## T-1479 · the live warm-up reads agy's box as the daemon does (2026-11-24)
+
+**The operator's failure:** "testboard: live board stopped: A's box cleared not seen in 10 s"
+on the `fc23fa39` demo. **Cause, from agy 1.5.16 screens captured during the warm-up:** once
+agy applies its mode, it draws `> Auto mode: edits & safe commands auto-approved (shift+tab to
+cycle)` in the *empty* box, with the cursor parked at column 2. The launcher's `box()` took the
+last row starting with `>` and required nothing after it. When the notice landed after the
+title was cleared, or after `/mcp` closed, it read the notice as words and waited out its 10 s.
+On the `/mcp` list it would also have read the server row (`>  ✓ mesimon …`) as the box.
+Unreproduced in three ordinary starts here: there the notice came before the board typed the
+title.
+
+**Fix (Python only, the same frozen binary):**
+- `live.read_box` is `composer::AGY`'s reading. The box is the `>` row between two `─` rules of
+  one length, with any wrapped rows indented two. It is empty when it holds nothing, or when the
+  cursor is parked at the row's start (in front of words agy drew there).
+- The clear is agy's own Ctrl+U (the daemon's, T-570), not a count of backspaces.
+- `/mcp` is checked as typed before its Enter, and the box must read empty again after Escape.
+- A warm-up stage that times out now prints the pane's last rows, the cursor and how the box
+  read.
+- The title is still typed and never submitted; the brief goes once, through the board's prompt
+  road; agy's settings are untouched.
+
+**Tests.**
+- `ci/demo/testdata/agy_box.json` holds five real 1.5.16 screens, cut to the box region.
+- `test_a_warm_up_survives_the_mode_notice_in_the_emptied_box` drives `live.start` through the
+  failing order. It fails on the previous launcher with the operator's exact message.
+- `ci/demo/testboard_test.py`: 39.
+- Three real `--no-briefs` starts: board in 9 s, both seats warm, clean cleanup.
+- One ordinary start: A's hand at 51 s and B's at 103 s, one brief each, Hydrogen Medium.

@@ -282,11 +282,94 @@ class Live(unittest.TestCase):
         self.assertEqual(live.genuine(live.file_hands(old)[0], [call]),
                          live.file_hands(old)[0], "an older build's hand has no receipt id")
 
-    def test_the_box_is_the_last_prompt_line(self):
-        drawn = "> A: earlier prompt\n  words\n────\n> A: CSV export\n────\n? for shortcuts"
-        self.assertEqual(live.box(drawn), "A: CSV export")
-        self.assertEqual(live.box("────\n>\n────"), "")
-        self.assertIsNone(live.box("Antigravity CLI 1.5.15"))
+    @staticmethod
+    def agy_screens():
+        with open(os.path.join(HERE, "testdata", "agy_box.json")) as f:
+            return {d["name"]: (d["screen"], tuple(d["cursor"]))
+                    for d in json.load(f)["screens"]}
+
+    def test_agys_box_reads_as_the_daemon_reads_it(self):
+        screens = self.agy_screens()
+        read = {name: live.read_box(*shot) for name, shot in screens.items()}
+        self.assertEqual(read["title typed by the board"],
+                         (live.HOLDING, "A: CSV export for the accountant"))
+        self.assertEqual(read["emptied by the clear"], (live.EMPTY, ""))
+        self.assertEqual(read["box after /mcp closed"], (live.EMPTY, ""))
+        # The `>` row of the server list is not a box.
+        self.assertEqual(read["the /mcp server list"], (live.ABSENT, ""))
+        # agy's mode notice drawn in the empty box, the cursor parked
+        # before it: empty (the operator's failure read it as words).
+        self.assertEqual(read["mode notice in the empty box"], (live.EMPTY, ""))
+        text, _ = screens["mode notice in the empty box"]
+        self.assertEqual(live.read_box(text, (40, 18))[0], live.HOLDING,
+                         "the same words with the cursor after them are typed text")
+
+    def test_a_warm_up_survives_the_mode_notice_in_the_emptied_box(self):
+        """The failure the operator hit (T-1479): the board's title cleared,
+        then agy drew its mode notice in the empty box."""
+        from unittest import mock
+        screens = self.agy_screens()
+        stages = {"title": screens["title typed by the board"],
+                  "notice": screens["mode notice in the empty box"],
+                  "mcp": screens["the /mcp server list"],
+                  "closed": screens["box after /mcp closed"]}
+        typed_text, cur = stages["closed"]
+        typed = (typed_text.replace("\n>\n", "\n> /mcp\n", 1), (6, cur[1]))
+        state = {"at": "title"}
+        sent, prompts = [], []
+
+        def keys(board, rec, *argv):
+            sent.append(argv)
+            if argv == ("C-u",) or argv[:1] == ("BSpace",):
+                state["at"] = "notice"
+            elif argv == ("-l", "/mcp"):
+                state["at"] = "typed"
+            elif argv == ("Enter",):
+                self.assertEqual(state["at"], "typed", "Enter only on /mcp")
+                state["at"] = "mcp"
+            elif argv == ("Escape",):
+                state["at"] = "notice"  # agy draws its notice again
+
+        def shot():
+            return typed if state["at"] == "typed" else stages[state["at"]]
+
+        class Wire:
+            def spawn(self, ticket, kind, submit_prompt):
+                self.spawned = (kind, submit_prompt)
+
+            def board(self):
+                return {"sessions": [{"id": "a" * 32, "ticket": "TA",
+                                      "argv": ["agy", "--model", "m-medium"],
+                                      "state": {"state": "idle"}}]}
+
+            def prompt(self, ticket, text):
+                prompts.append(text)
+
+        class Board:
+            ids = {"A": "TA"}
+            live = {"model": "m-medium"}
+            send_briefs = True
+            sc = {"ticket": [{"name": "A", "title": "A: CSV export for the accountant",
+                              "description": "Do the export."}]}
+
+        w = Wire()
+        with mock.patch.object(live, "keys", keys), \
+                mock.patch.object(live, "pane", lambda board, rec: shot(), create=True), \
+                mock.patch.object(live, "screen", lambda board, sid: shot()[0]):
+            live.start(Board(), w, "A", lambda *a: None)
+        self.assertEqual(w.spawned, ("agy", False), "the title is typed, never submitted")
+        self.assertEqual(sent, [("C-u",), ("-l", "/mcp"), ("Enter",), ("Escape",)])
+        self.assertEqual(prompts, ["A: CSV export for the accountant\n\nDo the export."])
+
+    def test_a_stalled_warm_up_says_what_the_pane_showed(self):
+        from unittest import mock
+        text, at = self.agy_screens()["title typed by the board"]
+        with mock.patch.object(live, "pane", lambda board, rec: (text, at)):
+            with self.assertRaises(live.LiveError) as stop:
+                live.until("A's box cleared", lambda: False, 0.01,
+                           lambda: live.showed(None, {"id": "a"}))
+        self.assertIn("A: CSV export for the accountant", str(stop.exception))
+        self.assertIn("box holding", str(stop.exception))
 
     def test_the_board_owns_its_trees_and_groups_and_never_a_reader_of_its_path(self):
         tmp = "/tmp/mesimon-testboard-x"

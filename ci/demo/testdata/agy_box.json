@@ -1,0 +1,46 @@
+{
+ "agy": "1.5.16",
+ "note": "agy's pane at 80 columns as tmux captured it during the launcher's warm-up (T-1479); rows above the box blanked",
+ "screens": [
+  {
+   "name": "mode notice in the empty box",
+   "cursor": [
+    2,
+    18
+   ],
+   "screen": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n ┃ Our best balance of intelligence, cost, and latency. Get building today\n ┃ with Neon.\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                auto · Gemini 4 Hydrogen · medium\n\n\n\n"
+  },
+  {
+   "name": "title typed by the board",
+   "cursor": [
+    35,
+    18
+   ],
+   "screen": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n ┃ Our best balance of intelligence, cost, and latency. Get building today\n ┃ with Neon.\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────\n> A: CSV export for the accountant\n────────────────────────────────────────────────────────────────────────────────\n                                               auto · Gemini 4 Hydrogen · medium\n\n\n\n"
+  },
+  {
+   "name": "emptied by the clear",
+   "cursor": [
+    2,
+    18
+   ],
+   "screen": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n ┃ Our best balance of intelligence, cost, and latency. Get building today\n ┃ with Neon.\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                auto · Gemini 4 Hydrogen · medium\n\n\n\n"
+  },
+  {
+   "name": "the /mcp server list",
+   "cursor": [
+    0,
+    23
+   ],
+   "screen": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n────────────────────────────────────────────────────────────────────────────────\nMCP Servers\n\nPlugins (~/.gemini/config/plugins)\n>  ✓ mesimon  Tools: get_ticket, list_board, move_ticket, read_shell,\n              request_close_shell, +21 more\n\nKeyboard: ↑/↓ Navigate  enter Actions  esc Exit\n\n                                               auto · Gemini 4 Hydrogen · medium\n"
+  },
+  {
+   "name": "box after /mcp closed",
+   "cursor": [
+    2,
+    18
+   ],
+   "screen": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n ┃ Our best balance of intelligence, cost, and latency. Get building today\n ┃ with Neon.\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                auto · Gemini 4 Hydrogen · medium\n\n\n\n"
+  }
+ ]
+}
