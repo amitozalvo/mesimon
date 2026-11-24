@@ -3374,6 +3374,17 @@ fn reveal_hand(
     let Some(id) = app.reading_hand(ticket) else { return };
     let head = at(&id);
     let width = app.page_width.get();
+    // Where a reveal puts the head in a window of `budget` rows: two rows
+    // down on the narrow page (none on a tiny one), a third down on the wide.
+    let lead = if narrow {
+        if budget >= 4 {
+            2
+        } else {
+            0
+        }
+    } else {
+        budget.saturating_sub(1) / 3
+    };
     *app.read_at.borrow_mut() = Some((id.clone(), key, width));
     // The reader's own move lets the pinned raise go.
     if app.preview.moved.take() {
@@ -3392,23 +3403,16 @@ fn reveal_hand(
         }
         let Some(head) = head else { return };
         app.hand_reveal.set(false);
-        let lead = if narrow {
-            if budget >= 4 {
-                2
-            } else {
-                0
-            }
-        } else {
-            budget.saturating_sub(1) / 3
-        };
         *app.hand_pin.borrow_mut() = Some((key, id.clone(), lead.min(head)));
     }
     // A pinned raise keeps its head where the reveal put it, whatever lands
-    // below it or around it: the window follows the head, not the tail.
+    // below it or around it: the window follows the head, not the tail. A
+    // window made shorter (a resize to the narrow page) holds it no lower
+    // than its own reveal would, so the head stays inside it.
     let pin = app.hand_pin.borrow().clone();
     if let (Some((k, pinned, rel)), Some(head)) = (pin, head) {
         if k == key && pinned == id {
-            app.preview.request.set(Some((key, head.saturating_sub(rel))));
+            app.preview.request.set(Some((key, head.saturating_sub(rel.min(lead)))));
         }
     }
 }
