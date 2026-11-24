@@ -1,0 +1,33 @@
+Selected question in the transcript at 120×30, cropped to its native raise.
+The line below the question shows each character’s background.
+= resting selection    ^ moving band    . ordinary page
+
+350 ms
+ › ! agy raised a hand  >1y  X lower
+   Which width?
+   ^^^=========
+
+700 ms
+ › ! agy raised a hand  >1y  X lower
+   Which width?
+   ==^^^^^^^^==
+
+1050 ms
+ › ! agy raised a hand  >1y  X lower
+   Which width?
+   =========^^^
+
+1400 ms
+ › ! agy raised a hand  >1y  X lower
+   Which width?
+   ============
+
+1999 ms
+ › ! agy raised a hand  >1y  X lower
+   Which width?
+   ============
+
+2350 ms
+ › ! agy raised a hand  >1y  X lower
+   Which width?
+   ^^^=========

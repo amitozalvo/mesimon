@@ -102,7 +102,7 @@ fn a_paged_csv_question_keeps_its_final_words_at_the_same_row_across_lower() {
     let (x, _) = spot_of(&lines[row..=row], "row?");
     let final_word = (x, row as u16);
     let focused = cells(&app, 80, 24);
-    assert_eq!(focused[final_word].fg, app.theme.attn);
+    assert!(picked_cell(&focused[final_word], &app.theme), "paged question ending");
     assert!(!focused[final_word].modifier.contains(Modifier::DIM));
     key(&mut app, KeyCode::Char('X'));
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2", "h3"]);

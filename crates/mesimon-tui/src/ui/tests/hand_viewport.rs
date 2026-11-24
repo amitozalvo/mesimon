@@ -133,7 +133,7 @@ fn focused_marker_and_every_wrapped_word_stand_out_until_leaving_or_lowering() {
         for dx in 0..row.width() as u16 {
             let cell = &active[(x + dx, y)];
             if !cell.symbol().trim().is_empty() {
-                assert_eq!(cell.fg, app.theme.attn, "selected question at ({}, {y})", x + dx);
+                assert!(picked_cell(cell, &app.theme), "selected question at ({}, {y})", x + dx);
                 assert!(!cell.modifier.contains(Modifier::DIM));
             }
         }
@@ -355,3 +355,6 @@ mod follow;
 
 #[path = "hand_pills.rs"]
 mod pills;
+
+#[path = "hand_shimmer.rs"]
+mod shimmer;

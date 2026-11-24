@@ -116,6 +116,8 @@ fn frame(n: usize, page: bool, closed: bool, w: u16, h: u16, want: &str) {
                     cell.fg != app.theme.attn || cell.modifier.contains(Modifier::DIM),
                     "{reason}"
                 );
+            } else if w >= 120 {
+                assert!(picked_cell(cell, &app.theme), "{reason}");
             } else {
                 assert_eq!(cell.fg, app.theme.attn, "{reason}");
             }
