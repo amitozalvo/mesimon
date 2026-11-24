@@ -1911,6 +1911,8 @@ fn draw_ask_cues(
     let (above, below) = asks_outside(app, ticket, session, view);
     let asks = |n: usize| if n == 1 { "ask" } else { "asks" };
     let mut paint = |text: String, y: u16, up: bool| {
+        // A blank cell before it, so the cue never runs into the row's words.
+        let text = format!(" {text}");
         let w = (text.width() as u16).min(area.width);
         let rect = Rect { x: area.x + area.width - w, y, width: w, height: 1 };
         let style = Style::default().fg(app.theme.attn);
