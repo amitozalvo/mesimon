@@ -143,18 +143,23 @@ fn new_output_does_not_undo_a_manual_page_turn() {
             break;
         }
     }
-    let samples = |app: &App| {
-        preview(&cells(app, 120, 30))
+    let samples = |buf: &Buffer| {
+        preview(buf)
             .into_iter()
             .enumerate()
             .filter_map(|(y, l)| Some((y, l.split_once("Header sample ")?.1.get(..2)?.to_owned())))
             .collect::<Vec<_>>()
     };
-    let before = samples(&app);
+    let before = samples(&cells(&app, 120, 30));
     assert!(before.len() >= 3);
     assert!(!preview(&cells(&app, 120, 30)).join("\n").contains(STEP_TWO));
     append(&mut app, &history, 7, 11, "Workbook review complete.");
-    assert_eq!(samples(&app), before);
+    assert_eq!(samples(&cells(&app, 120, 30)), before);
+    assert!(app.on_event(ratatui::crossterm::event::Event::Resize(80, 24)).unwrap());
+    let narrow = cells(&app, 80, 24);
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+    assert_eq!(samples(&narrow).first().map(|(_, n)| n), Some(&before[0].1));
+    assert!(!preview(&narrow).join("\n").contains(STEP_TWO));
 }
 
 #[test]
@@ -232,6 +237,24 @@ fn a_followed_open_raise_stays_visible_when_the_preview_narrows() {
     select_open_hand(&mut app, "h2");
     at_two(&app, 120);
     at_two(&app, 80);
+}
+
+#[test]
+fn shrinking_from_120x30_to_80x24_keeps_the_followed_raise_in_the_first_frame() {
+    let (mut app, _history) = csv("csv-shrink", usize::MAX, 3);
+    let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    select_open_hand(&mut app, "h2");
+    let wide = term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+    transcript_head(&preview(wide.buffer), STEP_TWO);
+
+    term.backend_mut().resize(80, 24);
+    assert!(app.on_event(ratatui::crossterm::event::Event::Resize(80, 24)).unwrap());
+    let narrow = term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
+    assert!(marked_rail_reason(&lines_of(narrow.buffer)).unwrap().starts_with("Step 2:"));
+    let lines = preview(narrow.buffer);
+    let head = transcript_head(&lines, STEP_TWO);
+    assert!(lines[head].contains("› ! agy raised a hand"));
 }
 
 #[test]
