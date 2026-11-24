@@ -16,7 +16,7 @@ start_here = [
 [live]
 provider = "agy"
 model = "gemini-4-hydrogen-medium"
-first_hand_minutes = 10
+first_hand_minutes = 10  # --check's wait for each ticket's first hand; the board itself never waits
 
 [[ticket]]
 name = "A"

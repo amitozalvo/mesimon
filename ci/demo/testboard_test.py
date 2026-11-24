@@ -376,6 +376,98 @@ class Live(unittest.TestCase):
         self.assertGreaterEqual(failed, 1, "\n".join(said))
         self.assertTrue(any("incomplete" in line for line in said), "\n".join(said))
 
+    def run_main(self, args, events):
+        """`testboard.main` on the live scenario with the board's outside
+        world replaced: no agy, daemon or terminal; `events` records order."""
+        import types
+        from unittest import mock
+
+        def lay(board):
+            events.append("lay")
+            board.paths = types.SimpleNamespace(proj16="0" * 16)
+            board.keys = {"A": "T-1", "B": "T-2"}
+            board.agy = ("agy", "Gemini 4 Hydrogen (Medium)")
+
+        def wait(watch, w, names, minutes):
+            events.append("wait")
+            return {}
+
+        class Wire:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch.object(testboard.TestBoard, "lay", lay), \
+                mock.patch.object(testboard.TestBoard, "open",
+                                  lambda board: events.append("open")), \
+                mock.patch.object(testboard.TestBoard, "clean",
+                                  lambda board: events.append("clean")
+                                  or os.rmdir(board.tmp)), \
+                mock.patch.object(testboard.TestBoard, "wire", lambda board, **k: Wire()), \
+                mock.patch.object(live.Watch, "wait", wait), \
+                mock.patch.object(live, "check",
+                                  lambda *a: events.append("check") or (1, 0)), \
+                mock.patch.object(live, "summary", lambda *a: events.append("summary")), \
+                mock.patch.object(live, "report", lambda *a: events.append("report"), create=True), \
+                mock.patch.object(testboard, "say", lambda *a: None):
+            return testboard.main(["hands-that-stay-live", "--bin", sys.executable, *args])
+
+    def test_the_interactive_board_opens_without_waiting_for_any_hand(self):
+        events = []
+        self.assertEqual(self.run_main([], events), 0)
+        self.assertEqual(events, ["lay", "open", "summary", "report", "clean"])
+
+    def test_the_live_check_alone_waits_for_the_first_hands_before_judging(self):
+        events = []
+        self.assertEqual(self.run_main(["--check"], events), 0)
+        self.assertEqual(events, ["lay", "wait", "check", "summary", "clean"])
+
+    def test_a_silent_seat_stops_the_checks_wait_in_its_bound_and_names_it(self):
+        import tempfile
+        import time
+        tmp = tempfile.mkdtemp(prefix="testboard-slow-")
+        rows = [{"type": "PLANNER_RESPONSE", "model": "m-medium", "tool_calls": [
+                    {"name": "call_mcp_tool", "args": {"ServerName": "mesimon",
+                     "ToolName": "raise_hand", "Arguments": {"reason": "Which columns?"}}}]},
+                {"type": "GENERIC", "content": '{"id":"H1","reason":"Which columns?",'
+                                               '"status":"opened","stays":"…"}'}]
+        a_log = os.path.join(tmp, "a.jsonl")
+        with open(a_log, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+
+        class Board:
+            ids = {"A": "TA", "B": "TB"}
+
+            def ticket_file(self, name):
+                return {"open_hands": [{"id": "H1", "reason": "Which columns?"}]} \
+                    if name == "A" else {}
+
+            def remember(self):
+                pass
+
+        class Wire:
+            def board(self):
+                seat = {"argv": ["agy", "--model", "m-medium"],
+                        "state": {"state": "running"}}
+                return {"sessions": [dict(seat, id="a", ticket="TA", transcript_path=a_log),
+                                     dict(seat, id="b", ticket="TB")]}
+
+        said = []
+        started = time.time()
+        try:
+            with self.assertRaises(live.LiveError) as stop:
+                live.Watch(Board(), "m-medium", "M (Medium)", said.append).wait(
+                    Wire(), ["A", "B"], 0.03)
+        finally:
+            os.remove(a_log)
+            os.rmdir(tmp)
+        self.assertLess(time.time() - started, 10, "bounded")
+        self.assertIn("from B", str(stop.exception))
+        self.assertNotIn("A,", str(stop.exception))
+        self.assertTrue(any("A: hand from its own raise_hand call" in s for s in said), said)
+
     def test_tier_names_fit_the_boards_rule(self):
         self.assertEqual(live.tier_name("Gemini 4 Hydrogen (Medium)"), "Hydrogen-Medium")
         for label in ("Gemini 3.8 Flash (High)", "Claude Sonnet 5.5 (Medium)", "GPT-OSS 120B"):

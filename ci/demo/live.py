@@ -7,7 +7,7 @@ A scenario with a `[live]` table is played here instead of on
     [live]
     provider = "agy"                        the one live provider so far
     model = "gemini-4-hydrogen-medium"      an `agy models` id; no substitute
-    first_hand_minutes = 10                 optional; the bound on the wait below
+    first_hand_minutes = 10                 optional; --check's bound on the wait below
 
     [files]                                 the repository's files, path = text
     "report.py" = '''…'''
@@ -24,12 +24,16 @@ test board's HOME; the daemon reads agy's data through a view folder (a
 `brain` and `conversations`), the way `ci/rig/agy.py` does, so agy never
 shows its folder-trust dialog and the person's trust list is unchanged.
 
-Before the board opens, the launcher waits, bounded, until every live ticket
-has an open hand that its own agent's transcript shows as a raise_hand call,
-and reads the model off the launch and the transcript. It stops with the
-reason, and cleans up, on: agy missing, the model not listed, agy asking to
-sign in, a seat that dies, a model other than the named one, or no hand in
-time. It never falls back to another model or to scripted agents.
+The interactive board opens as soon as its seats are ready (each launched on
+the named model, its board tools connected, its brief sent): no hand and no
+model call is awaited, and hands arrive on it as the agents raise them. On
+leaving, it reports what each agent did (`report`). Starting stops with the
+reason, and cleans up, on: agy missing, the model not listed, a seat launched
+on another model, agy asking to sign in or any other dialog before the first
+prompt, a seat that never draws. `--check` alone waits, bounded, until every
+live ticket has an open hand that its own agent's transcript shows as a
+raise_hand call, on the named model in that transcript too, before judging
+anything. Nothing ever falls back to another model or to scripted agents.
 """
 
 import json
@@ -397,6 +401,12 @@ def start(board, w, name, say):
     tid, title = board.ids[name], t["title"].strip()
     w.spawn(tid, "agy", submit_prompt=False)
     rec = until(f"{name}'s agy seat", lambda: seat(w, tid), SEAT_SECONDS)
+    # The model it was launched on, off its command line: no model call.
+    argv = rec.get("argv") or []
+    launched = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None
+    if launched != board.live["model"]:
+        raise LiveError(f"{name}'s agy was launched on {launched or 'agy default'}, "
+                        f"not {board.live['model']}")
 
     def drawn():
         r = seat(w, tid) or {}
@@ -421,9 +431,11 @@ def start(board, w, name, say):
     row = until(f"mesimon in {name}'s agy server list", listed, 30)
     keys(board, rec, "Escape")
     until(f"{name}'s box after /mcp", lambda: box(screen(board, rec["id"])) == "", 10)
-    say(f"  {name}: agy lists the board's tools before its first prompt ({row[:60]})")
-    brief = title + ("\n\n" + t["description"].strip() if t.get("description") else "")
-    w.prompt(tid, brief)
+    say(f"  {name}: agy on --model {launched} lists the board's tools before its first prompt "
+        f"({row[:40]})")
+    if getattr(board, "send_briefs", True):
+        brief = title + ("\n\n" + t["description"].strip() if t.get("description") else "")
+        w.prompt(tid, brief)
     return rec["id"]
 
 
@@ -439,6 +451,35 @@ def wait_idle(w, board, names, seconds, say):
             return False
         time.sleep(2)
     return False
+
+
+def report(board, names, say):
+    """After an interactive board (T-1479): what each live ticket's agent
+    really did, read once the person is done, never awaited: the model on
+    its launch line and in its transcript, and how many of the ticket's
+    hands its own raise_hand calls made (the board's receipt and its words)."""
+    try:
+        with board.wire(connect_for=0.5) as w:
+            sessions = w.board()["sessions"]
+    except (OSError, WireError):
+        return
+    for name in names:
+        rec = next((s for s in sessions if s["ticket"] == board.ids[name]), None)
+        if rec is None:
+            say(f"  {name}: no seat")
+            continue
+        argv = rec.get("argv") or []
+        launched = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else "agy default"
+        rows = transcript(board, rec)
+        try:
+            open_hands, closed = hands_of(board, name)
+        except OSError:
+            open_hands, closed = [], []
+        hands = open_hands + closed
+        own = genuine(hands, rows)
+        seen = ", ".join(models_used(rows)) or "no model call in its transcript yet"
+        say(f"  {name}: launched --model {launched}; transcript: {seen}; "
+            f"{len(own)} of {len(hands)} hand(s) from its own raise_hand calls")
 
 
 def summary(board, names, say):

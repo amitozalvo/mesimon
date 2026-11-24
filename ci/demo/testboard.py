@@ -330,6 +330,7 @@ class TestBoard:
         self.gate_passed = False
         self.live = sc.get("live")
         self.groups = set()  # process groups the board's processes held
+        self.send_briefs = True  # a live seat's brief goes in once it is warm
         self.agy = None     # (agy's path, the model's label) on a live board
 
     # ---- lay
@@ -641,6 +642,8 @@ def main(argv=None):
     ap.add_argument("--bin", help="the mesimon binary (default: the main checkout's build)")
     ap.add_argument("--check", action="store_true", help="no terminal: play, assert, clean up")
     ap.add_argument("--keep", action="store_true", help="leave everything in place (debugging)")
+    ap.add_argument("--no-briefs", action="store_true",
+                    help="live: start and warm the seats but send no brief (no model call)")
     ap.add_argument("--list", action="store_true", help="list the scenarios")
     a = ap.parse_args(argv)
     if a.list or not a.scenario:
@@ -659,6 +662,7 @@ def main(argv=None):
         return 2
     board = TestBoard(sc, binary)
     board.isolated = a.check
+    board.send_briefs = not a.no_briefs
 
     def leave(*_):
         raise SystemExit(130)
@@ -672,7 +676,9 @@ def main(argv=None):
         say("  " + ", ".join(f"{n} is {k}" for n, k in board.keys.items())
             + f"; board {board.paths.proj16}")
         names = [t["name"] for t in sc["ticket"] if t.get("agent") is not False]
-        if board.live:
+        if a.check and board.live:
+            # The paid check's gate: every ticket's first hand of its own,
+            # on the named model, before anything is judged.
             say(f"  live: agy on {board.agy[1]} ({board.live['model']}); waiting for each "
                 f"ticket's first hand of its own (Ctrl+C stops and cleans up)")
             with board.wire() as w:
@@ -682,7 +688,6 @@ def main(argv=None):
                 say(f"  verified {n}: agy launched --model {g['launched']}; transcript model "
                     f"{', '.join(g['model'])}; hand {g['hand']['id'] or '(no id on this build)'} "
                     f"from its raise_hand call")
-        if a.check and board.live:
             with board.wire() as w:
                 passed, failed = live.check(board, w, names, say)
             live.summary(board, names, say)
@@ -693,9 +698,16 @@ def main(argv=None):
             say(f"{'PASS' if not failed else 'FAIL'}: {passed} passed, {failed} failed")
             code = 1 if failed else 0
         else:
+            # The board opens as soon as its seats are ready: hands arrive
+            # on it as the agents raise them, while the person uses it.
+            if board.live:
+                say(f"  live: agy on {board.agy[1]} ({board.live['model']}); "
+                    + ("briefs sent; " if board.send_briefs else "no briefs sent; ")
+                    + "opening the board now, hands arrive as the agents raise them")
             board.open()
             if board.live:
                 live.summary(board, names, say)
+                live.report(board, names, say)
     except KeyboardInterrupt:
         say("  stopped")
         code = 130

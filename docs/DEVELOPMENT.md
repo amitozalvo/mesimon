@@ -469,9 +469,10 @@ runs real agy sessions on the model it names and scripts nothing; its `[files]` 
 repository. agy alone takes the person's own HOME (its sign-in), through a wrapper named by
 `MESIMON_AGY_BIN`; the daemon reads agy through a view folder (`MESIMON_AGY_HOME`) that trusts
 only the throwaway repository and links agy's `brain` and `conversations`, as `ci/rig/agy.py`
-does. The board opens only once each ticket has a hand its own agent's transcript shows as a
-raise_hand call, on the named model; any other outcome stops with its reason and cleans up,
-and nothing substitutes. Each run leaves one conversation per seat in agy's list. Its
+does. The interactive board opens once its seats are ready (launched on the named model, tools
+connected, brief sent), never waiting on a hand or a model call; `--check` alone waits until
+each ticket has a hand its own agent's transcript shows as a raise_hand call on the named model.
+A failed start stops with its reason and cleans up, and nothing substitutes. Each run leaves one conversation per seat in agy's list. Its
 `--check` is a paid live run (`ci/demo/live.py::check`); the scripted scenarios stay the
 offline checks.
 
