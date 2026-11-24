@@ -51273,3 +51273,50 @@ On T-1478's `b5fdddb5`, built as `0fcf53d2`.
   - **Manual paging:** the first visible message was kept on both builds.
 - **Tests.** The target test fails before the fix and passes after; the manual-paging control
   passes. `cargo test -p mesimon-tui --lib`: 1,599. `cargo ut --no-fail-fast`: 3,629, 0 failed.
+
+## T-1479 · NEEDS YOU above SESSIONS, a foreground crest on the question, manual scroll from an ask
+
+On T-1478's `802c3ab3` (24 reds) and `c4bf3449` (12 more), cherry-picked onto the held branch
+as `adf62c95` and `6ddf4905`. Built as `00e1126e` and `60b95769`.
+
+- **The rail order is the arrow order.** `rail_rows` is hands (newest first), sessions,
+  terminal, offer, notes. The page opens on the first row past the hands (`rail_home`,
+  `open_page`); a session's row is found by its id (`page_on_session`), never by its position
+  among the sessions. Up from the first session is the oldest hand. With the cursor below them,
+  the hands take at most half the rail, and the rail scrolls to keep any cursor row drawn.
+- **A click is an arrow.** A rail click and the hover's peek run the arrows' hand bookkeeping
+  (`rail_before` / `rail_after`), so a clicked hand row reveals its raise.
+- **Refuted: the Ctrl+N surface on a question.** Its inverted background read as the link's
+  keys (the person). The question keeps the transcript's ground. Its letters rest in the
+  needs-you ink, and a crest about 12 cells wide brightens them toward `sel.base`: 2.2 s across
+  the words, a 0.4 s rest, its own frame wake (`Theme::question_ink`). Motion off and anything
+  below truecolour show the steady ink (`Theme::question_rest`). Ctrl+N links are unchanged.
+- **Manual scroll.** `Pager::scroll`/`page` count as the reader's move only when the offset
+  changes; `jump` always does. So a wheel or brace at the foot keeps an ask and its pin.
+  An effective one on an ask row (`read_from_ask`) moves the cursor to the asker's session row
+  by id, with the window where the move put it: nothing revealed, no ask lowered or selected.
+  An asker the rail does not list (dismissed) keeps the cursor on the row, released
+  (`hand_left`: no `X`, no crest), never a neighbour's row. On the narrow page the session
+  reached this way keeps reading under the rail (`page_reading`, half the page).
+- **Instructions.** Both demo sheets say Up into NEEDS YOU, and Down past the hands to the
+  agent.
+
+**Quiet replays** (private tmux, scripted agent, no model, Green dark truecolor; daemon and
+client `off` with the launcher given `osc`/`afplay`):
+- **Entry and arrows.** The page opens on the agent row. Up reaches the oldest hand, Up again
+  the newer one, Down back to the session. A raise arriving on top kept the cursor.
+- **Clicks.** A click on a hand row selected it with its raise and `X lower` in view.
+- **The crest.** The same question's cells had the same ground and no attributes unselected,
+  selected and after leaving. At rest the letters are `(69,230,107)`, 11.0:1. The crest peaks at
+  `(232,247,232)`, 16.6:1, about 12 letters at a time, in 36 of 40 frames at 0.1 s (wide) and
+  32 of 40 (80×24). The heading row did not change.
+- **Scrolling.** `{` from the wrapped ask moved the cursor to the agent row and the window
+  exactly half a page (one line: row 11 → 20 on a 19-row page). A wheel step from it moved
+  three rows the same way. Jump to bottom then reached the foot. `}` and a wheel-down at the
+  foot left the frame identical with the ask selected. Output arriving 33 s later kept the
+  raise in view with `X lower`. On the narrow page `{` from an ask kept reading the
+  conversation under the rail.
+- **Limit.** On the narrow preview a centred direction pill can cover words of its row.
+
+**Tests.** `cargo test -p mesimon-tui --lib`: 1,610, all 36 handoff reds green.
+`cargo ut --no-fail-fast`: 3,640, 0 failed. `ci/demo/testboard_test.py`: 40.
