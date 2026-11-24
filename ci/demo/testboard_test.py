@@ -57,6 +57,50 @@ class Scenario(unittest.TestCase):
         b = next(t for t in sc["ticket"] if t["name"] == "B")
         self.assertFalse(b.get("crown"))
 
+    def test_every_board_process_starts_with_banners_and_sounds_off(self):
+        """The daemon's environment from `lay` and the board client's from
+        `open`, for a scripted board and a live one, even where the person's
+        copied preferences would ring (spied: nothing is launched)."""
+        from unittest import mock
+
+        class Stop(Exception):
+            pass
+
+        seen = {}
+        real_popen = testboard.subprocess.Popen
+
+        def popen(argv, **kw):
+            if "daemon" not in argv:
+                return real_popen(argv, **kw)  # the board's own git
+            seen["daemon"] = kw["env"]
+            raise Stop
+
+        def run(argv, **kw):
+            seen["client"] = kw.get("env")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        for name in ("hands-that-stay", "hands-that-stay-live"):
+            sc = testboard.load_scenario(testboard.scenario_path(name))
+            board = testboard.TestBoard(sc, sys.executable)
+            board.isolated = False  # the person's prefs are copied in
+            env = {"MESIMON_NOTIFY": "osc", "MESIMON_SOUND": "afplay"}
+            try:
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(testboard.subprocess, "Popen", popen), \
+                        mock.patch.object(live, "preflight",
+                                          lambda model: ("agy", "Hydrogen (Medium)")):
+                    with self.assertRaises(Stop):
+                        board.lay()
+                    with mock.patch.object(testboard.subprocess, "run", run), \
+                            mock.patch.object(testboard, "say", lambda *a: None):
+                        board.open()
+            finally:
+                import shutil
+                shutil.rmtree(board.tmp, ignore_errors=True)
+            for who in ("daemon", "client"):
+                self.assertEqual(seen[who]["MESIMON_NOTIFY"], "off", f"{name} {who}")
+                self.assertEqual(seen[who]["MESIMON_SOUND"], "off", f"{name} {who}")
+
     def test_page_visits_are_space_in_every_scenario(self):
         for name in ("hands-that-stay", "hands-that-stay-live"):
             steps = testboard.start_here_text(testboard.load_scenario(

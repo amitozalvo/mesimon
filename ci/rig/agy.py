@@ -150,7 +150,9 @@ class Case:
         binary = signed_out_cli(guard.root, args.agy) if result["case"] == "sign-in" else args.agy
         env.update(TERM="xterm-256color", MESIMON_AGY_HOME=str(trust), MESIMON_TMUX_BIN=args.tmux,
                    MESIMON_HOOK_BIN=str(args.binary), MESIMON_NO_DAEMON_AUTORESTART="1",
-                   MESIMON_AGY_BIN=binary)
+                   MESIMON_AGY_BIN=binary,
+                   # A rig's board makes no sound and posts no banner.
+                   MESIMON_NOTIFY="off", MESIMON_SOUND="off")
         if result["case"] == "ask-receipt":
             # The receiver is the live provider under test. The fixture
             # issues the crown's wire requests and records its wake.

@@ -83,6 +83,8 @@ KEEP_ENV = ("USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "CO
             "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMPDIR", "__CF_USER_TEXT_ENCODING",
             "MESIMON_TMUX_BIN")
 STEP_KEYS = ("call", "wait", "say", "turn")
+# Mesimon's banner and sound ladders' own off (`mesimon-tui/src/notify.rs`).
+QUIET = {"MESIMON_NOTIFY": "off", "MESIMON_SOUND": "off"}
 CHECK_KEYS = ("until", "expect", "type", "settle")
 
 
@@ -396,6 +398,10 @@ class TestBoard:
             # No scripted agent on a live board: its seats are agy's alone.
             self.env["MESIMON_CLAUDE_BIN"] = none
             self.env.update(live.lay_agy(self.tmp, self.home, self.agy[0], self.repo))
+        # A test board makes no sound and posts no banner, whatever the
+        # copied preferences say: both ladders' own off, last so nothing
+        # overrides it, in the daemon's and the board client's environment.
+        self.env.update(QUIET)
         self.git("init", "-q", "-b", "main")
         with open(os.path.join(self.repo, "README.md"), "w") as f:
             f.write(f"# {self.sc.get('title', 'test board')}\n\nA throwaway test board.\n")
@@ -488,6 +494,7 @@ class TestBoard:
         say(f"  board: {self.repo}")
         say("  quitting the board (Esc, then Quit mesimon) stops it and removes everything")
         tui = {k: v for k, v in self.env.items() if k != "MESIMON_DETACHED"}
+        tui.update(QUIET)
         old = signal.signal(signal.SIGINT, signal.SIG_IGN)
         # While the board is open, what it owns is remembered every few
         # seconds (`remember`), so its cleanup knows a pane's helpers.
