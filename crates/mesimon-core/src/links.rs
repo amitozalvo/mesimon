@@ -255,7 +255,8 @@ pub fn holds_commands(info: &str) -> bool {
 /// blank line and a `#` comment are none; a leading `$ ` or `% ` prompt
 /// comes off. A line ending in `\`, `|`, `&&` or `||` runs on into the
 /// next, and a heredoc (`<<EOF`) runs to its terminator, so the command
-/// keeps every row it needs, joined by `\n`. In a `console` fence only a
+/// keeps every row it needs, joined by `\n`; a line that only sets shell
+/// variables keeps the lines that read them (`with_readers`). In a `console` fence only a
 /// prompted line starts a command: the rest is the session's output. In an
 /// untagged fence (`info` empty) a line starts one when it is prompted, the
 /// agent's `! ` included, or led by a known program (`led_by_program`).
@@ -305,7 +306,97 @@ pub fn commands(info: &str, rows: &[&str]) -> Vec<(String, std::ops::Range<usize
         }
         out.push((text, start..at));
     }
-    out
+    if loose {
+        out
+    } else {
+        with_readers(out)
+    }
+}
+
+/// A command that only sets shell variables (`dir=…`, `export DIR=…`)
+/// takes the fence's later commands through the last that reads one of them
+/// (T-1483), so `dir=…` then `ls "$dir"` is one pick that runs where it is
+/// pasted; a command that reads none stays its own. An untagged fence keeps
+/// one a line: the rows between are its prose.
+fn with_readers(
+    out: Vec<(String, std::ops::Range<usize>)>,
+) -> Vec<(String, std::ops::Range<usize>)> {
+    let mut joined = Vec::new();
+    let mut i = 0;
+    while i < out.len() {
+        let mut names = assigned(&out[i].0);
+        let mut end = i;
+        if !names.is_empty() {
+            for j in i + 1..out.len() {
+                if names.iter().any(|n| reads(&out[j].0, n)) {
+                    for (text, _) in &out[end + 1..=j] {
+                        names.extend(assigned(text));
+                    }
+                    end = j;
+                }
+            }
+        }
+        let text = out[i..=end].iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("\n");
+        joined.push((text, out[i].1.start..out[end].1.end));
+        i = end + 1;
+    }
+    joined
+}
+
+/// The names a command sets when it does nothing else: `a=1 b="$x y"`,
+/// `export A=$(pwd)`. Empty for anything that runs a program (`A=1 make`).
+fn assigned(command: &str) -> Vec<String> {
+    let s = command.trim();
+    let s = s.strip_prefix("export ").map(str::trim_start).unwrap_or(s);
+    let chars: Vec<char> = s.chars().collect();
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let name: String =
+            chars[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').collect();
+        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+            return Vec::new();
+        }
+        at += name.chars().count();
+        if chars.get(at) != Some(&'=') {
+            return Vec::new();
+        }
+        at += 1;
+        // The value: to the first blank or `;` outside quotes and `$( )`.
+        let (mut quote, mut depth) = (None, 0usize);
+        while at < chars.len() {
+            let c = chars[at];
+            match (quote, c) {
+                (Some('\''), '\'') => quote = None,
+                (Some('\''), _) => {}
+                (_, '\\') => at += 1,
+                (Some('"'), '"') => quote = None,
+                (None, '\'' | '"' | '`') | (Some('"'), '`') => quote = Some(c),
+                (Some('`'), '`') => quote = None,
+                (Some(_), _) => {}
+                (None, '(') => depth += 1,
+                (None, ')') => depth = depth.saturating_sub(1),
+                (None, c) if depth == 0 && (c.is_whitespace() || c == ';') => break,
+                _ => {}
+            }
+            at += 1;
+        }
+        names.push(name);
+        while chars.get(at).is_some_and(|c| c.is_whitespace() || *c == ';') {
+            at += 1;
+        }
+    }
+    names
+}
+
+/// Does `command` read the shell variable `name`: `$name` or `${name…}`?
+fn reads(command: &str, name: &str) -> bool {
+    let word = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    command.match_indices('$').any(|(at, _)| {
+        let rest = &command[at + 1..];
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
+        rest.strip_prefix(name).is_some_and(word)
+    })
 }
 
 /// `$ cmd` or `% cmd` → `cmd`, and with `bang` Claude Code's `! cmd` too
@@ -756,6 +847,36 @@ mod tests {
             targets("```sh\ncat <<-\"END\"\nx\nEND\nls\n```"),
             vec![command("cat <<-\"END\"\nx\nEND"), command("ls")]
         );
+    }
+
+    #[test]
+    fn a_variable_and_the_lines_that_read_it_are_one_command() {
+        // The ticket's fence: the second line is nothing pasted alone.
+        let body = "   ```sh\n   phase1=\"$HOME/w/T-1\"\n   \"$phase1/ci/testboard\" demo --bin \"$phase1/m\"\n   ```";
+        assert_eq!(
+            targets(body),
+            vec![command(
+                "phase1=\"$HOME/w/T-1\"\n\"$phase1/ci/testboard\" demo --bin \"$phase1/m\""
+            )]
+        );
+        // Through the last reader, with what lies between and what a joined
+        // assignment brings; a later line reading none stays its own.
+        let body = "```bash\nexport A=$(git rev-parse --show-toplevel); b='x y'\n\ncargo ut\nc=\"${A}/z\"\nls $c\nmake\n```";
+        let rows: Vec<&str> = body.lines().skip(1).take(6).collect();
+        assert_eq!(
+            commands("bash", &rows),
+            vec![
+                ("export A=$(git rev-parse --show-toplevel); b='x y'\ncargo ut\nc=\"${A}/z\"\nls $c".into(), 0..5),
+                ("make".into(), 5..6),
+            ]
+        );
+        // Not an assignment: an env prefix, a comparison; not a read: a
+        // longer name. Each stays one a line.
+        for fence in ["A=1 make\necho $A", "a=1\necho $ab", "[ a = b ]\necho $a"] {
+            assert_eq!(targets(&format!("```sh\n{fence}\n```")).len(), 2, "{fence}");
+        }
+        // An untagged fence keeps one a line (its other rows are prose).
+        assert_eq!(targets("```\n$ a=1\nout\n$ echo $a\n```").len(), 2);
     }
 
     #[test]

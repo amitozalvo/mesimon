@@ -50622,3 +50622,21 @@ The live MCP rig read its ticket and wrote a note with Codex 0.171.0, GPT-6.2-As
 high, on-request approvals and the Annotate tier. The fixture fails on a Mesimon MCP
 approval dialog. An initial run with the Read tier could read the ticket and had no
 `write_note` tool, as intended.
+
+## A variable and the lines that read it are one command (T-1483, 2026-11-24, the author: "transcript multiline commands not being combined when using ^n")
+
+A Codex `sh` fence set `phase1="…"` on one line and ran `"$phase1/ci/demo/testboard" …` on the
+next; `links::commands` made each line its own command, so `^n` picked the second alone and its
+copy ran with `$phase1` unset. Now `with_readers` folds a command that only sets shell variables
+(`name=…`, several on a line, `export NAME=…`; values may hold quotes and `$( )`) together with
+the fence's later commands through the last that reads one of them (`$name`, `${name…}`), names
+set by the commands it takes counting too. The pick, the copy, Enter's ask and the drawn marks
+all read the one list, so they follow. A command that reads none stays its own, as T-1141's
+"one per line" had it.
+
+- **Not joined:** an env prefix (`A=1 make` sets nothing for later lines), and an untagged
+  fence, whose rows between commands are prose (`extract` scans them). A `cd` before later
+  lines is state too and stays one a line: not asked, and a README's `cd x` / `make` pair is
+  often wanted alone.
+
+Test: `links::tests::a_variable_and_the_lines_that_read_it_are_one_command`.
