@@ -1196,10 +1196,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             Some(RailRow::Hand(i)) => app.visit_hands(ticket_id).into_iter().nth(i),
             _ => None,
         };
+        // A session reached by scrolling an ask's conversation keeps that
+        // reading under the rail, where the window was left.
+        let reading = match app.rail_row() {
+            Some(RailRow::Session(s)) if app.page_reading.get() == Some(s.id) => Some(s),
+            _ => None,
+        };
         // Off a hand row: the selected conversation's hands under the rail,
         // as before; the rail's notes give them up.
         let width = (area.width as usize).saturating_sub(4);
         let (blocks, picked) = match (&asked, app.rail_row()) {
+            _ if reading.is_some() => (Vec::new(), None),
             (Some(_), _) => (Vec::new(), None),
             (None, Some(RailRow::Session(rec))) => {
                 hand_blocks_picked(app, rec, width, rail_h as usize)
@@ -1209,7 +1216,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let need = picked.as_ref().map_or(0, |s| s.len() as u16 + 1);
         // The rail keeps the rows its cursor's hand needs first (it scrolls
         // around that row in what it has), the preview the rest.
-        let reserve = if asked.is_some() {
+        let reserve = if reading.is_some() {
+            // Reading the conversation: half the page is the preview's (the
+            // rail scrolls to keep the cursor's row).
+            (rail_h / 2).max(NARROW_PREVIEW_ROWS).min(rail_h.saturating_sub(RAIL_HAND_MIN))
+        } else if asked.is_some() {
             NARROW_PREVIEW_ROWS.min(rail_h / 2).min(rail_h.saturating_sub(RAIL_HAND_MIN))
         } else {
             rail_h.saturating_sub(rail_h.saturating_sub(need).max(rail_h.min(3)))
@@ -1229,7 +1240,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         ) as u16;
         let top = rail_y + rail_used + 1;
         let room = (rail_y + rail_h).saturating_sub(top) as usize;
-        if asked.is_none() {
+        if asked.is_none() && reading.is_none() {
             // The selected hand stays on screen: what `X` lowers is shown.
             let rows = in_view(blocks, picked, room, false);
             if !rows.is_empty() && room > 0 {
@@ -1244,9 +1255,15 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 );
             }
         }
-        if let Some(hand) = asked {
+        if asked.is_some() || reading.is_some() {
             let mut cues = None;
-            let rows = narrow_hand_preview(app, ticket_id, &hand, width, room, &mut cues);
+            let rows = match (&asked, reading) {
+                (Some(hand), _) => {
+                    narrow_hand_preview(app, ticket_id, hand, width, room, &mut cues)
+                }
+                (None, Some(rec)) => narrow_reading_preview(app, rec, width, room, &mut cues),
+                (None, None) => Vec::new(),
+            };
             if !rows.is_empty() {
                 let rect = Rect {
                     x: area.x + 1,
@@ -3207,6 +3224,36 @@ fn narrow_hand_preview(
     out
 }
 
+/// The narrow page's reading of a session reached by scrolling an ask's
+/// conversation (phase 1): `narrow_hand_preview`'s heading and window on
+/// the same document, so the move lands where it was asked, with nothing
+/// revealed or pinned.
+fn narrow_reading_preview(
+    app: &App,
+    rec: &mesimon_core::board::SessionRecord,
+    width: usize,
+    room: usize,
+    cues: &mut Option<(uuid::Uuid, usize, usize, usize, usize)>,
+) -> Vec<Line<'static>> {
+    if room < 3 {
+        return Vec::new();
+    }
+    let theme = &app.theme;
+    let mut out =
+        vec![Line::from(Span::styled(" PREVIEW", theme.dim1().add_modifier(Modifier::BOLD)))];
+    if room >= 6 {
+        out.push(Line::default());
+    }
+    let budget = room - out.len();
+    let Some((key, rows)) = conversation(app, rec, width) else { return out };
+    let first = out.len();
+    let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), true);
+    let last = first + shown.len().saturating_sub(1);
+    out.extend(shown);
+    *cues = Some((rec.id, app.preview.view.get().offset, budget, first, last));
+    out
+}
+
 /// A hand with no conversation of its asker's to place it in (phase 1):
 /// its head and words, and, where the board has no record of who asked,
 /// a line that says so. Never another session's words.
@@ -3997,6 +4044,9 @@ fn draw_rail(
     // `X` lowers only a row the frame shows marked. With the cursor below
     // it, the list takes at most half the rail, so the sessions stay drawn.
     let mut cursor_line: Option<(usize, Option<String>)> = None;
+    // The cursor's line whatever its row (a session, the terminal, the
+    // offer, a note): the rail scrolls to keep it drawn.
+    let mut cursor_at: Option<usize> = None;
     if !hands.is_empty() {
         let open = app.open_hand_ids(ticket_id);
         let mut head = vec![Span::styled(" NEEDS YOU", theme.dim1().add_modifier(Modifier::BOLD))];
@@ -4147,6 +4197,9 @@ fn draw_rail(
         spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
         spans.push(Span::styled(age, theme.dim2()));
         let row_style = if selected { theme.selected_row() } else { Style::default() };
+        if selected {
+            cursor_at = Some(lines.len());
+        }
         lines.push(Line::from(spans).style(row_style));
 
         // One line per session — the glyph already carries the state. A
@@ -4345,8 +4398,8 @@ fn draw_rail(
     // A hand row the rail has no room left for: the rail scrolls until the
     // row is drawn (the window above keeps it under its heading).
     let height = area.height as usize;
-    let skip = match &cursor_line {
-        Some((at, _)) if *at >= height => at + 1 - height,
+    let skip = match cursor_line.as_ref().map(|(at, _)| *at).or(cursor_at) {
+        Some(at) if at >= height => at + 1 - height,
         _ => 0,
     };
     lines.drain(..skip.min(lines.len()));

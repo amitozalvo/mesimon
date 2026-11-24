@@ -1120,7 +1120,9 @@ pub struct Pager {
     /// press, read and retired by the draw.
     pub glide: Cell<Option<Glide>>,
     /// A key or the mouse moved the window since the draw last asked
-    /// (phase 1): a reader's own move, which ends a hand's pin.
+    /// (phase 1): a reader's own move, which ends a hand's pin. A wheel or
+    /// a brace that cannot move (the window at its edge) is no move; an
+    /// explicit jump always is.
     pub moved: Cell<bool>,
 }
 
@@ -1133,7 +1135,9 @@ impl Pager {
         let Some(key) = v.key else { return };
         let eye = self.eye(key, v.offset) as isize;
         self.glide.set(None);
-        self.land(key, v, eye.saturating_add(delta).clamp(0, v.max as isize) as usize);
+        let next = eye.saturating_add(delta).clamp(0, v.max as isize) as usize;
+        self.moved.set(self.moved.get() || next != v.offset);
+        self.land(key, v, next);
     }
 
     /// `{ }`: a page (half of one for the braces) from the row RECORDED,
@@ -1150,6 +1154,7 @@ impl Pager {
         if next != v.offset {
             let from = self.eye(key, v.offset);
             self.glide.set(Some(Glide { key, from, at: Instant::now() }));
+            self.moved.set(true);
         }
         self.land(key, v, next);
     }
@@ -1159,6 +1164,9 @@ impl Pager {
         let v = self.view.get();
         let Some(key) = v.key else { return };
         self.glide.set(None);
+        // An explicit jump is the reader's move even where it lands in
+        // place (End at the foot opts into following it).
+        self.moved.set(true);
         self.land(key, v, row.min(v.max));
     }
 
@@ -1235,7 +1243,6 @@ impl Pager {
     /// measurement moved with it — the next press may land before the next
     /// frame (a held key queues several), so it cannot wait for the draw.
     fn land(&self, key: u64, v: View, next: usize) {
-        self.moved.set(true);
         self.request.set(if v.follows_tail && next >= v.max { None } else { Some((key, next)) });
         self.view.set(View { offset: next, ..v });
     }
@@ -2434,6 +2441,15 @@ pub struct App {
     /// starts. Rows landing below the raise or around it keep the head
     /// there; the reader's own paging, End or a jump lets it go.
     pub(crate) hand_pin: std::cell::RefCell<Option<(u64, String, usize)>>,
+    /// The hand row the reader scrolled away from while staying on it
+    /// (phase 1): its asker is not on the rail (dismissed), so the cursor
+    /// stays and reads that conversation, and the ask is not actionable:
+    /// no `X`, no crest, until the cursor moves.
+    pub(crate) hand_left: std::cell::RefCell<Option<String>>,
+    /// The session the reader reached by scrolling an ask's conversation
+    /// (phase 1): the narrow page keeps reading it under the rail, where a
+    /// session row otherwise has no preview, until the cursor moves.
+    pub(crate) page_reading: Cell<Option<uuid::Uuid>>,
     /// The conversation's edge cues as the last frame drew them (phase 1).
     pub(crate) ask_cues: std::cell::RefCell<Option<AskCues>>,
     /// What the last frame drew of the selected hand (phase 1): whether its
@@ -2979,6 +2995,8 @@ impl App {
             hand_restore: std::cell::Cell::new(None),
             page_width: std::cell::Cell::new(0),
             hand_pin: std::cell::RefCell::new(None),
+            hand_left: std::cell::RefCell::new(None),
+            page_reading: Cell::new(None),
             ask_cues: std::cell::RefCell::new(None),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
@@ -6164,7 +6182,9 @@ impl App {
                     return Ok(false);
                 }
                 self.person(|app| {
+                    let was = app.preview.view.get();
                     app.preview.scroll(dir * WHEEL_ROWS);
+                    app.read_from_ask(was);
                     Ok(())
                 })
             }
@@ -6178,9 +6198,11 @@ impl App {
             }
             Screen::Diff if self.on_commit_list() => self.press(&[key]),
             _ => self.person(|app| {
+                let was = app.preview.view.get();
                 if let Some(p) = app.pager() {
                     p.scroll(dir * WHEEL_ROWS);
                 }
+                app.read_from_ask(was);
                 Ok(())
             }),
         }
@@ -8908,6 +8930,9 @@ impl App {
             return None;
         }
         let (row, true) = self.rail_hand()? else { return None };
+        if self.hand_left.borrow().as_deref() == Some(row.id.as_str()) {
+            return None;
+        }
         self.open_hand_ids(ticket).into_iter().find(|h| *h == row.id)
     }
 
@@ -10032,6 +10057,13 @@ impl App {
         match (before, &self.screen) {
             (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) if ticket == *now => {
                 if was != *rail_idx {
+                    self.hand_left.borrow_mut().take();
+                    // The move that read an ask's conversation landed here.
+                    let reading = matches!(self.rail_row(),
+                        Some(RailRow::Session(s)) if self.page_reading.get() == Some(s.id));
+                    if !reading {
+                        self.page_reading.set(None);
+                    }
                     if let Some((id, at)) = leaving {
                         self.visit_reads.borrow_mut().insert(id, at);
                     }
@@ -11783,16 +11815,19 @@ impl App {
             // keeps the cursor in the window.
             Verb::ScrollDown | Verb::ScrollUp => {
                 let dir: isize = if verb == Verb::ScrollDown { 1 } else { -1 };
+                let was = self.preview.view.get();
                 if self.on_commit_list() {
                     self.commit_nav(dir);
                 } else if let Some(p) = self.pager() {
                     p.scroll(dir);
                 }
+                self.read_from_ask(was);
             }
             Verb::PageDown | Verb::PageUp | Verb::HalfPageDown | Verb::HalfPageUp => {
                 let dir: isize =
                     if matches!(verb, Verb::PageDown | Verb::HalfPageDown) { 1 } else { -1 };
                 let half = matches!(verb, Verb::HalfPageDown | Verb::HalfPageUp);
+                let was = self.preview.view.get();
                 if self.on_commit_list() {
                     let page = self.pager().map_or(1, |p| p.view.get().page);
                     let rows = if half { page / 2 } else { page };
@@ -11800,6 +11835,7 @@ impl App {
                 } else if let Some(p) = self.pager() {
                     p.page(dir, half);
                 }
+                self.read_from_ask(was);
             }
             // The zone to its foot (T-1174): no motion, as Claude Code's
             // jump; a conversation's tail is released there to follow.
@@ -17944,6 +17980,41 @@ impl App {
         self.read_at.borrow_mut().take();
         self.hand_restore.set(None);
         self.hand_pin.borrow_mut().take();
+        self.hand_left.borrow_mut().take();
+        self.page_reading.set(None);
+    }
+
+    /// The reader moved the window over an ask's conversation (phase 1, the
+    /// person: an effective wheel or brace on an ask is reading its agent):
+    /// the cursor goes to the asker's session row, the window where the move
+    /// put it, nothing revealed again and no hand lowered. An asker the rail
+    /// does not list (dismissed) keeps the cursor on the row, released
+    /// (`hand_left`): never another session's row.
+    fn read_from_ask(&mut self, was: View) {
+        let now = self.preview.view.get();
+        if now.key != was.key || now.offset == was.offset {
+            return;
+        }
+        let Some(ticket) = self.ticket_page() else { return };
+        let Some((row, _)) = self.rail_hand() else { return };
+        let asker = self.hand_asker(ticket, &row).map(|s| s.id);
+        let at = asker.and_then(|id| {
+            self.rail_rows(ticket)
+                .iter()
+                .position(|r| matches!(r, RailRow::Session(s) if s.id == id))
+        });
+        self.hand_pin.borrow_mut().take();
+        self.hand_reveal.set(false);
+        self.hand_restore.set(None);
+        match at {
+            Some(rail_idx) => {
+                let before = self.rail_before();
+                self.screen = Screen::Ticket { ticket, rail_idx };
+                self.rail_after(before);
+                self.page_reading.set(asker);
+            }
+            None => *self.hand_left.borrow_mut() = Some(row.id),
+        }
     }
 
     /// The hand row under the ticket page's cursor (phase 1), and whether
