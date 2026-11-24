@@ -51253,3 +51253,23 @@ scratchpad wrapper. The launcher was given `osc`/`afplay`; the daemon and the cl
 - `cargo test -p mesimon-tui --lib`: 1,598 (the 14 handoff reds green).
 - `cargo ut --no-fail-fast`: 3,628, 0 failed.
 - Gated TUI: T-1473's red and the `zone_child` helper, as before.
+
+## T-1479 · a pinned raise stays in view when the preview shrinks
+
+On T-1478's `b5fdddb5`, built as `0fcf53d2`.
+
+- **What happened.** The pin held the raise's head as far down the window as the wide reveal
+  put it (a third of 120×30). That is past the bottom of the narrow page's preview, so the
+  first 80×24 frame after a resize showed earlier rows and "2 asks below". Selecting at 80×24
+  directly worked.
+- **The fix.** `reveal_hand` holds a pinned head no lower than the current window's own reveal
+  lead. A manual page still releases the pin first (`Pager::moved`), so a deliberate position
+  survives the resize. Refuted: jumping to the selected ask on every resize, which breaks
+  T-1478's manual-paging control.
+- **Quiet replay** (private tmux, scripted agent, 120×30 → 80×24, no key, frame 0.25 s after
+  the resize):
+  - **`29c236f4`:** the newest ask and the wrapped ask were both lost.
+  - **`0fcf53d2`:** both raises and their questions are in the first frame.
+  - **Manual paging:** the first visible message was kept on both builds.
+- **Tests.** The target test fails before the fix and passes after; the manual-paging control
+  passes. `cargo test -p mesimon-tui --lib`: 1,599. `cargo ut --no-fail-fast`: 3,629, 0 failed.
