@@ -3371,20 +3371,8 @@ impl App {
             || self.summary_pulsing()
             || self.settings_striking()
             || self.reply_revealing()
-            || self.hand_sweeping()
             || self.tour.as_ref().is_some_and(|t| t.animating())
             || self.setup.as_ref().is_some_and(|s| s.animating())
-    }
-
-    /// Is the selected open ask's title sweeping (phase 1)? Frames are asked
-    /// for only while it moves; at rest the page's ordinary pace draws it.
-    fn hand_sweeping(&self) -> bool {
-        self.motion()
-            && self.ticket_page().is_some_and(|t| self.selected_hand(t).is_some())
-            && self
-                .spin_epoch
-                .get()
-                .is_some_and(|e| crate::ui::ticket_sweeping(e.elapsed().as_millis() as u64))
     }
 
     /// Is the Appearance page's preview striking (T-717)? Once, from the

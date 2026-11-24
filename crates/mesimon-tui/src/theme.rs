@@ -2527,6 +2527,17 @@ impl Theme {
         }
     }
 
+    /// A picked link's surface with no crest on it (T-1479): the resting
+    /// frame of `link_pick`, which books no wake, for a surface held still
+    /// (motion off). Where the profile cannot mix, the drag selection's
+    /// inversion, as `link_pick` draws there too.
+    pub fn link_rest(&self) -> Style {
+        match self.pick_inks() {
+            Some((ground, _, letters)) => Style::default().bg(ground).fg(letters),
+            None => self.selection(),
+        }
+    }
+
     /// One cell of a picked link (T-1192), the `cell`th of `cells`, at
     /// `now_ms`: the words inverted, a crest lifting the ground as it
     /// crosses. Grey on grey, so the one saturated colour stays needs-you's;

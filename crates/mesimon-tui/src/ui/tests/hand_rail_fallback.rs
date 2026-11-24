@@ -75,24 +75,29 @@ fn a_new_raise_leaves_the_cursor_on_its_note() {
     expect_rail(&app, (120, 30), &RAIL_ORDER, None);
 }
 
-/// The selected title's sweep asks for fast frames only while it moves
-/// (T-1479): at rest, and off the hand rows, the page keeps its idle pace.
+/// The selected question moves on the Ctrl+N pick's own clock (T-1479):
+/// it never asks for the fast frames, and with motion off its resting
+/// surface books no wake at all.
 #[test]
-fn the_title_sweep_asks_for_frames_only_while_it_moves() {
-    use std::time::{Duration, Instant};
+fn the_selected_question_books_only_the_pick_clock_and_none_when_still() {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
     select_open_hand(&mut app, "h2");
-    render(&app, 120, 30);
-    let at = |app: &App, ms: u64| {
-        app.spin_epoch.set(Some(Instant::now() - Duration::from_millis(ms)));
-        app.animating()
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    let mut draw = |app: &App| {
+        crate::frame_clock::collect(|| {
+            terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+        })
+        .1
     };
-    assert!(at(&app, 400), "mid-sweep");
-    assert!(!at(&app, 2_500), "at rest");
-    assert!(at(&app, 4_300), "the next sweep");
-    while app.rail_hand().is_some() {
-        key(&mut app, KeyCode::Up);
+    for ms in [350u64, 1_700] {
+        app.now = if ms == 350 { || 1_800_000_000_350 } else { || 1_800_000_001_700 };
+        assert!(!app.animating(), "fast frames at {ms} ms");
+        let next = draw(&app).expect("the pick's clock wakes the question");
+        let want = if ms == 350 { 100 } else { 300 };
+        assert!(next.as_millis() <= want, "{ms} ms: next {next:?}");
     }
-    assert!(!at(&app, 400), "no hand selected");
+    app.seed_pref(|p| p.crown_lightning = false);
+    let next = draw(&app);
+    assert!(next.is_none_or(|d| d.as_millis() >= 1_000), "a still surface woke: {next:?}");
 }

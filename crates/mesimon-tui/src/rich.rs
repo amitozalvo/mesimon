@@ -1085,6 +1085,16 @@ pub(crate) fn picked(style: Style) -> Style {
     style.add_modifier(Modifier::UNDERLINED).underline_color(PICK_MARK)
 }
 
+/// The mark on the selected open ask's question (T-1479), read off the
+/// finished frame by `ui::pick` like `PICK_MARK`, which paints the Ctrl+N
+/// pick's surface there: an underline in another colour no theme holds.
+pub(crate) const QUESTION_MARK: ratatui::style::Color = ratatui::style::Color::Rgb(1, 2, 4);
+
+/// `style` marked as the selected question's (`QUESTION_MARK`).
+pub(crate) fn questioned(style: Style) -> Style {
+    style.add_modifier(Modifier::UNDERLINED).underline_color(QUESTION_MARK)
+}
+
 /// One display word: the parts are the styled runs it is made of, kept
 /// together so `**bold**text` breaks as one word and not as two. `brk` is
 /// no word at all but a hard break: the line ends there.

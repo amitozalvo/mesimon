@@ -1279,7 +1279,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         None,
                     );
                 }
-                shimmer_selected(f, app, rect);
             }
         }
         draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
@@ -1634,7 +1633,7 @@ fn draw_preview(
             lines[0] = heading(w);
         }
         f.render_widget(Paragraph::new(lines), area);
-        if let Some((y, p)) = pill.take() {
+        if let Some((y, p)) = pill.take().filter(|_| app.rail_hand().is_none()) {
             draw_foot_pill(f, app, area, y, p);
         }
         let foot_y = area.bottom() - drawn_n as u16;
@@ -1879,6 +1878,12 @@ fn draw_preview(
         lines[0] = heading(w);
     }
     f.render_widget(Paragraph::new(lines), area);
+    // The jump to the foot is the agent row's (the person: "don't show jump
+    // to bottom when looking at asks, only when on the agent"): on an ask
+    // row, open or lowered, the edges offer the asks alone, and the mouse
+    // has no End there. `foot_pill` still ran, so the unread mark the agent
+    // row counts from is kept; End and paging are the keys'.
+    let pill = pill.filter(|_| app.rail_hand().is_none());
     match (cues, app.ticket_page()) {
         (Some((rec, offset, budget, top, bottom)), Some(ticket)) => {
             draw_ask_cues(f, app, ticket, rec, (offset, budget), area, top, bottom, pill);
@@ -1889,7 +1894,6 @@ fn draw_preview(
             }
         }
     }
-    shimmer_selected(f, app, area);
     (used, None)
 }
 
@@ -1984,55 +1988,6 @@ fn draw_ask_cues(
         above: above.last().cloned(),
         below: below.first().cloned(),
     });
-}
-
-/// The selected open ask's title (phase 1): a gentle local sweep across its
-/// letters, `SWEEP_MS` in every `SWEEP_EVERY_MS`, then at rest. Read off the
-/// drawn rows of `area` (its `›` head), so the cached conversation stays as
-/// it is; nothing else on the page moves with it.
-const SWEEP_EVERY_MS: u64 = 4000;
-const SWEEP_MS: u64 = 1200;
-
-pub(crate) fn sweeping(ms: u64) -> bool {
-    ms % SWEEP_EVERY_MS < SWEEP_MS
-}
-
-fn shimmer_selected(f: &mut Frame, app: &App, area: Rect) {
-    let Some(ticket) = app.ticket_page() else { return };
-    if app.selected_hand(ticket).is_none() || !app.motion() {
-        return;
-    }
-    let ms = app.spin_epoch.get().map_or(0, |e| e.elapsed().as_millis() as u64) % SWEEP_EVERY_MS;
-    if ms >= SWEEP_MS {
-        return;
-    }
-    let buf = f.buffer_mut();
-    for y in area.y..area.y + area.height {
-        let row: String = (area.x..area.x + area.width).map(|x| buf[(x, y)].symbol()).collect();
-        let Some(rest) = row.strip_prefix("› ! ") else { continue };
-        let Some(end) = rest.find("  ") else { continue };
-        let title = &rest[..end];
-        if !title.ends_with("raised a hand") {
-            continue;
-        }
-        let x0 = area.x + "› ! ".width() as u16;
-        let w = title.width() as f32;
-        // A band a few cells wide, entering on the left, leaving on the right.
-        let centre = -2.0 + (w + 4.0) * ms as f32 / SWEEP_MS as f32;
-        for i in 0..title.width() as u16 {
-            let d = (i as f32 - centre).abs();
-            if d >= 2.5 {
-                continue;
-            }
-            let lift = 0.35 * (1.0 - d / 2.5);
-            let cell = &mut buf[(x0 + i, y)];
-            if let ratatui::style::Color::Rgb(r, g, b) = cell.fg {
-                let up = |c: u8| c + ((255 - c) as f32 * lift) as u8;
-                cell.set_fg(ratatui::style::Color::Rgb(up(r), up(g), up(b)));
-            }
-        }
-        return;
-    }
 }
 
 /// The pane's composer, where the ask field is typed (T-1143): the row's
@@ -3079,6 +3034,14 @@ fn conversation(
         }
         if focused {
             focus = Some(focus_from..rows.len());
+            // The question itself wears the Ctrl+N pick's surface
+            // (`ui::pick`), every wrapped row of it, past the gutter; the
+            // heading keeps its needs-you ink and its key.
+            for row in &mut rows[body_at..] {
+                for span in row.spans.iter_mut().skip(1) {
+                    span.style = crate::rich::questioned(span.style);
+                }
+            }
         }
         rows.push(Line::default());
     }
@@ -3364,8 +3327,10 @@ fn hand_rows(
             spans.extend(head.spans);
             rows.push(Line::from(spans));
         }
+        // The selected question wears the Ctrl+N pick's surface (`ui::pick`).
+        let words = if selected { crate::rich::questioned(ink) } else { ink };
         for row in crate::peek::wrap(&h.reason, width.max(8), usize::MAX) {
-            rows.push(Line::from(vec![Span::raw(GUTTER), Span::styled(row, ink)]));
+            rows.push(Line::from(vec![Span::raw(GUTTER), Span::styled(row, words)]));
         }
         if !h.id.is_empty() && reading.as_deref() == Some(h.id.as_str()) {
             span = Some(start..rows.len());

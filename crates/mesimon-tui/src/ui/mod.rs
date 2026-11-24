@@ -32,7 +32,6 @@ pub(crate) mod usage;
 
 pub(crate) use card::{CrownMark, Land};
 pub(crate) use ticket::notes_window;
-pub(crate) use ticket::sweeping as ticket_sweeping;
 
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::Style;
