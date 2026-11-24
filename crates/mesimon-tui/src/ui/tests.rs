@@ -16549,6 +16549,11 @@ fn an_ask_of_lines_grows_the_box_and_moves_the_zone_up() {
         one[zone + 3..first - 1].iter().map(cols).collect::<Vec<_>>(),
         "the zone's rows moved by two"
     );
+    // Removing the extra input lines returns their rows to the same preview.
+    ask_field(&mut app, "rebase onto main", false);
+    let shrunk = render(&app, 120, 30);
+    assert_eq!(shrunk.iter().position(|l| l.contains("rebase onto main")), Some(first));
+    assert_eq!(shrunk[first + 1..], one[first + 1..]);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
@@ -17613,6 +17618,116 @@ fn golden_ticket_live_queued_120() {
     let above_open: Vec<String> = open[..y - 1].iter().map(zone).collect();
     assert_eq!(above, above_open, "nothing over the box moved");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+fn queued_agy_page() -> App {
+    let mut board = fixture(false);
+    board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().kind = SessionKind::Agy;
+    let mut app = app_graphite(board);
+    app.rich_keys = true;
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    app.pending = vec![queued_words(3, &["T-2"], "next CSV step")];
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), crate::live::Shot::default()));
+    app
+}
+
+// Replace just the capture, as the same live reader does between frames.
+fn agy_capture(app: &mut App, pane: &str, cursor: Option<(u16, u16)>) {
+    app.live.as_mut().unwrap().shot = Some(std::rc::Rc::new(crate::live::Shot {
+        rows: crate::live::parse(pane),
+        cols: 125,
+        cursor,
+    }));
+}
+
+/// agy briefly paints just its status on a resize. Moving the same queued ask
+/// into the header used to resize the pane again, producing another redraw.
+#[test]
+fn a_queued_ask_keeps_the_preview_fit_through_agy_redraws() {
+    let rule = "─".repeat(125);
+    let status = "? for shortcuts                         auto · Gemini 4 Hydrogen · medium";
+    let composer = format!("{rule}\n>\n{rule}\n{status}");
+    for has_workspace in [false, true] {
+        let mut app = queued_agy_page();
+        if has_workspace {
+            app.worktrees.push(mesimon_core::command::WorktreeItem {
+                ticket: ulid_n(3),
+                ..workspace_worktree()
+            });
+        }
+        let mut geometry = Vec::new();
+        for (boxed, height) in [(true, 37), (false, 37), (true, 37), (false, 37), (true, 39)] {
+            let pane = if boxed { composer.as_str() } else { status };
+            agy_capture(&mut app, pane, boxed.then_some((2, 1)));
+            let lines = render(&app, 158, height);
+            let preview = lines.iter().position(|l| l.contains("PREVIEW")).unwrap();
+            let indicators: Vec<_> =
+                lines.iter().enumerate().filter(|(_, l)| l.contains("queued ∙")).collect();
+            assert_eq!(indicators.len(), 1);
+            assert_eq!(indicators[0].0 > preview, boxed);
+            assert_eq!(lines.iter().any(|l| l.contains("next CSV step")), boxed);
+            if has_workspace && !boxed {
+                assert!(indicators[0].1.contains("msmn/T-5-grapheme-truncation"));
+            }
+            geometry.push((preview, app.live.as_ref().unwrap().wished().unwrap()));
+        }
+        let (top, (width, height)) = geometry[0];
+        assert_eq!(geometry[..4], [geometry[0]; 4], "workspace row: {has_workspace}");
+        assert_eq!(geometry[4], (top, (width, height + 2)), "a real resize");
+        app.pending.clear();
+        let lines = render(&app, 158, 39);
+        assert!(!lines.iter().any(|l| l.contains("queued ∙") || l.contains("next CSV step")));
+    }
+}
+
+/// A stable header must not pin the contents of the provider's input section.
+#[test]
+fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
+    let mut app = queued_agy_page();
+    let rule = "─".repeat(125);
+    let agents =
+        ["  ● Agent(research: core) · Reading file", "  ● Agent(research: UI) · Running command"];
+    let status = "auto · Gemini 4 Hydrogen · medium";
+    for count in [0, 1, 2, 1, 0] {
+        let mut pane = vec![rule.as_str(), ">", &rule];
+        pane.extend_from_slice(&agents[..count]);
+        let mut footer = status.to_owned();
+        if count > 0 {
+            pane.push(&rule);
+            footer.push_str(&format!(" · {count} subagent(s)"));
+        }
+        pane.push(&footer);
+        agy_capture(&mut app, &pane.join("\n"), Some((2, 1)));
+        let lines = render(&app, 158, 37);
+        let words = lines.iter().position(|l| l.contains("next CSV step")).unwrap();
+        assert_eq!(lines.iter().filter(|l| l.contains("Agent(research:")).count(), count);
+        for (i, agent) in agents[..count].iter().enumerate() {
+            assert!(lines[words - 1 - count + i].contains(agent.trim()), "{lines:#?}");
+        }
+        assert!(lines[words - 1].contains("shift+enter"));
+        assert!(lines[words + 1].contains("queued ∙ after T-2"));
+        let status_row: String = lines[words + 2].chars().take(126).collect();
+        assert_eq!(status_row.trim(), footer);
+        assert_eq!(app.live_size.get(), Some((125, 28)));
+    }
+
+    // A real pane draft takes the box back, including an indented continuation
+    // under the prompt. Its bottom rule, the status and the focus guard track
+    // each capture. Clearing it reveals the still-pending ask again.
+    for words in ["draft", "draft\n  continued", "draft", ""] {
+        let pane = format!("{rule}\n> {words}\n{rule}\n{status}");
+        let last = words.lines().last().unwrap_or("");
+        let cursor_y = words.lines().count().max(1) as u16;
+        agy_capture(&mut app, &pane, Some(((2 + last.trim_start().len()) as u16, cursor_y)));
+        let lines = render(&app, 158, 37);
+        let held = !words.is_empty();
+        assert_eq!(app.frame_ctx().ticket_box_held, held);
+        assert_eq!(lines.iter().any(|l| l.contains("next CSV step")), !held);
+        assert_eq!(lines.iter().filter(|l| l.contains("queued ∙ after T-2")).count(), 1);
+        assert!(lines.iter().any(|l| l.contains(status)));
+        let shot = app.live_shot(uuid_n(31)).unwrap();
+        assert_eq!(app.live_page(&shot, false).0.page_box(), Some((0, 1, cursor_y as usize + 1)));
+    }
 }
 
 /// A long queued ask (T-1189, the author's pick: "up to 3 lines"): three

@@ -528,16 +528,29 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // ask the zone's closed box shows says it there, beside its words
     // (T-1189), and not here as well.
     let row = app.rail_rows(ticket_id).get(rail_idx).copied();
-    let ask_boxed = ask_in_box(app, ticket.id, area.width >= TWO_ZONE_MIN_W, row);
+    let placement = queued_ask_placement(app, ticket.id, area.width >= TWO_ZONE_MIN_W, row);
+    let mut header_pad = Line::default();
+    let ask_boxed = match &placement {
+        QueuedAskPlacement::Box(ask) => Some(ask),
+        _ => None,
+    };
     if let Some(row) = app.pending_row(ticket.id).filter(|_| ask_boxed.is_none()) {
         let text = if wt_spans.is_empty() { format!(" {row}") } else { format!(" ∙ {row}") };
-        wt_spans.push(Span::styled(text, d2));
+        // A partial pane redraw can lose the composer for one capture. With no
+        // workspace row, borrow the band's padding: adding a row would refit
+        // the pane, provoke another redraw and repeat while the same ask waits.
+        let spans = if wt_spans.is_empty() && matches!(placement, QueuedAskPlacement::HeaderPad) {
+            &mut header_pad.spans
+        } else {
+            &mut wt_spans
+        };
+        spans.push(Span::styled(text, d2));
         // The send and the take-back beside the words, in the keymap's own
         // — `^y send` for a held ask (T-551), `send now` for one the queue
         // would deliver anyway — and only while the keys are live here.
         let ctx = app.frame_ctx();
         for b in super::ask_keys(app, &ctx) {
-            wt_spans.push(Span::styled(format!(" ∙ {} {}", b.show, (b.hint)(&ctx)), d2));
+            spans.push(Span::styled(format!(" ∙ {} {}", b.show, (b.hint)(&ctx)), d2));
         }
     }
     // Tags, spelled out and in FRONT (T-346): the ticket page is where you
@@ -798,7 +811,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     rows.extend(workspace);
     rows.extend(pr_rows);
     rows.extend(held);
-    rows.push(Line::default());
+    rows.push(header_pad);
     if !desc.is_empty() && !reading_note {
         let (bar_ch, bar_style) = theme.desc_bar();
         for row in desc {
@@ -1063,7 +1076,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             seat,
             launch.as_ref(),
             shin.is_some(),
-            ask_boxed.as_ref(),
+            ask_boxed,
         );
         // Under the content where it ends, at the zone's foot where it does
         // not: `used` is the whole zone exactly when the content overflowed.
@@ -2351,36 +2364,43 @@ fn cap_spans(
     ))
 }
 
-/// Will the zone's closed box show the ticket's queued ask (T-1189)? Where
-/// the zone draws a box: the seat's and a launch's at its foot, and a pane's
-/// composer in the live window, unless the pane is on its trust dialog or
-/// its box holds someone's words. Asked before the page's branch row is
-/// built, which leaves the ask's row to the box. `row` is the rail's row
-/// under the cursor; the answer is the ask as the box shows it
-/// (`App::boxed_ask`).
-fn ask_in_box<'a>(
+enum QueuedAskPlacement<'a> {
+    Box((&'a str, String)),
+    HeaderPad,
+    Workspace,
+}
+
+/// Decide before drawing the header so a queued ask appears exactly once.
+/// A live pane can temporarily lose its composer while redrawing (T-1484).
+fn queued_ask_placement<'a>(
     app: &'a App,
     ticket: ulid::Ulid,
     two_zone: bool,
     row: Option<RailRow<'_>>,
-) -> Option<(&'a str, String)> {
+) -> QueuedAskPlacement<'a> {
+    use QueuedAskPlacement::*;
     if !two_zone {
-        return None;
+        return Workspace;
     }
-    let ask = app.boxed_ask(ticket)?;
-    let boxed = match row {
-        Some(RailRow::NewAgent) => true,
-        Some(RailRow::Session(s)) if launch::booting(s) => true,
-        Some(RailRow::Session(s)) => {
-            !s.on_trust_dialog()
-                && !app.frame_ctx().ticket_box_held
-                && app
-                    .live_shot(s.id)
-                    .is_some_and(|shot| app.live_page(&shot, false).0.page_box().is_some())
+    let Some(ask) = app.boxed_ask(ticket) else { return Workspace };
+    match row {
+        Some(RailRow::NewAgent) => Box(ask),
+        Some(RailRow::Session(s)) if launch::booting(s) => Box(ask),
+        Some(RailRow::Session(s))
+            if s.kind.is_agent()
+                && s.state.has_pane()
+                && !s.on_trust_dialog()
+                && !app.frame_ctx().ticket_box_held =>
+        {
+            match app.live_shot(s.id) {
+                Some(shot) if app.live_page(&shot, false).0.page_box().is_some() => Box(ask),
+                Some(_) => HeaderPad,
+                None if app.live_pending(s) => HeaderPad,
+                None => Workspace,
+            }
         }
-        _ => false,
-    };
-    boxed.then_some(ask)
+        _ => Workspace,
+    }
 }
 
 /// The closed box with a queued ask in it (T-1189): the rule with the key
@@ -2389,7 +2409,7 @@ fn ask_in_box<'a>(
 /// `words_col` (where the open field types them), up to `QUEUED_ROWS` rows with the cut marker
 /// past them, and a rule carrying when they go and the keys that send or
 /// take them back. `lead` blank columns before each; `width` is the rules'.
-/// The ask is `ask_in_box`'s: its words, and the row that says when they go.
+/// The ask is `App::boxed_ask`'s: its words, and the row that says when they go.
 fn queued_box(
     app: &App,
     (words, row): &(&str, String),

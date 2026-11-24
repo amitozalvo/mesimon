@@ -50640,3 +50640,33 @@ all read the one list, so they follow. A command that reads none stays its own, 
   often wanted alone.
 
 Test: `links::tests::a_variable_and_the_lines_that_read_it_are_one_command`.
+
+## The ticket preview keeps its height while a queued ask waits (T-1484, 2026-11-24)
+
+On main `4a3a5cf7` and frozen Phase 1 `fc23fa39`, agy 1.5.16 sometimes drew only its
+shortcuts and model status during a resize. T-1189 moved the pending ask from the composer's
+box to the workspace row. On a shared checkout that created a row, shortened the preview
+and refitted the pane. The next full capture removed the row and refitted it again. On main,
+one ordinary queued `/mcp` behind T-2 switched places 22 times in six seconds at a fixed
+158×37. The daemon reported the same pending ask throughout. The demo follow-up thread was
+absent. The recorded mode notice with its composer intact and the stock Claude fixture both
+kept their boxes steady.
+
+The wide session preview now puts the fallback in the existing workspace row or, when there
+is none, in the header's padding. This also applies while its first capture is due. A session
+with no live preview keeps its usual workspace row. The current capture still supplies the
+composer, draft guard, roster and status on each frame.
+
+- The rendered sequence alternates the full agy composer and its footer-only capture with
+  one ask pending. Before the fix the no-workspace pane requested 125×28, 125×27, 125×28,
+  125×27. The sequence now keeps one fit and one queued indicator, with and without a branch
+  row, then honors a real resize. Separate frames grow the roster from zero to one to two,
+  shrink it to zero, and grow and shrink a wrapped pane draft. The queued and editing frames
+  still show the provider status. Shrinking a multiline Mesimon edit restores its original row.
+- On the patched binary, real Hydrogen Medium on a private shared checkout showed the same
+  pending record in 191 samples. It fitted once on page entry and moved the ask from header to
+  box once. The deliberate outer resize to 157×36 produced one fit (124×27) and one
+  box → header → box recovery. There were zero additional fits while the ask waited.
+  Releasing T-2 delivered the local menu command once (in flight at 16.81 s, cleared at
+  18.56 s). The roster and draft sequences were deterministic tests. The live run used no
+  model prompt.
