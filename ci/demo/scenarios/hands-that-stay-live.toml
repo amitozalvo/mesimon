@@ -7,7 +7,7 @@
 title = "Hands that stay, live on agy"
 start_here = [
     "A and B are real agy sessions on Gemini 4 Hydrogen (Medium). A works its task in three steps, each with findings and a question for you as a hand; B has one question of its own.",
-    "Space on A opens its page on its agy session. NEEDS YOU sits above the sessions, newest hand first: the up arrow from the session enters it at the nearest hand, and the conversation scrolls to where that hand was asked; down walks back to the session.",
+    "Space on A opens its page on its agy session. NEEDS YOU sits above the sessions, oldest at the top: the up arrow from the session selects the latest hand, right above it, and the conversation scrolls to where that hand was asked; down walks back to the session.",
     "On a hand row X lowers that hand: the row stays, dimmed, while you are on the page. Esc to the board, Space on A again: only open hands are listed. Space on B: its own hand is untouched.",
     "A's next step goes in only once its turn has ended and you are not in its pane, and none after you speak to A yourself: down arrow past the hands to the agy session, Enter opens its pane, leave with {leave}.",
     "To quit: Esc back to the board, Esc for the menu, choose Quit mesimon, Enter. Both agy sessions stop and the board is removed.",

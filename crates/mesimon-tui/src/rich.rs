@@ -1085,10 +1085,10 @@ pub(crate) fn picked(style: Style) -> Style {
     style.add_modifier(Modifier::UNDERLINED).underline_color(PICK_MARK)
 }
 
-/// The mark on the selected open ask's question (T-1479), read off the
-/// finished frame by `ui::pick` like `PICK_MARK`, which paints the
-/// question's crest on its letters there: an underline in another colour no
-/// theme holds.
+/// The mark on the selected open ask's heading words (T-1479: who raised it
+/// and "raised a hand"), read off the finished frame by `ui::pick` like
+/// `PICK_MARK`, which paints the crest on their letters there: an underline
+/// in another colour no theme holds.
 pub(crate) const QUESTION_MARK: ratatui::style::Color = ratatui::style::Color::Rgb(1, 2, 4);
 
 /// `style` marked as the selected question's (`QUESTION_MARK`).

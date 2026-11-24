@@ -3051,14 +3051,6 @@ fn conversation(
         }
         if focused {
             focus = Some(focus_from..rows.len());
-            // The question itself wears the Ctrl+N pick's surface
-            // (`ui::pick`), every wrapped row of it, past the gutter; the
-            // heading keeps its needs-you ink and its key.
-            for row in &mut rows[body_at..] {
-                for span in row.spans.iter_mut().skip(1) {
-                    span.style = crate::rich::questioned(span.style);
-                }
-            }
         }
         rows.push(Line::default());
     }
@@ -3133,7 +3125,22 @@ fn lower_hint(theme: &crate::theme::Theme, head: Line<'static>) -> Line<'static>
 /// gutter, `›`, where the person's prompt mark stands on theirs.
 fn picked_row(theme: &crate::theme::Theme, head: Line<'static>) -> Line<'static> {
     let mut spans = vec![Span::styled("› ", Style::default().fg(theme.rest.base))];
-    spans.extend(head.spans);
+    // Who raised it and "raised a hand" carry the crest (`ui::pick`, the
+    // person: the heading moves, the question stays readable); the hand's
+    // mark before them, the time and the key after them stay still.
+    for span in head.spans {
+        let words = span.content.find("raised a hand").and_then(|_| {
+            let (mark, rest) = span.content.split_once(' ')?;
+            Some((format!("{mark} "), rest.to_string()))
+        });
+        match words {
+            Some((mark, rest)) => {
+                spans.push(Span::styled(mark, span.style));
+                spans.push(Span::styled(rest, crate::rich::questioned(span.style)));
+            }
+            None => spans.push(span),
+        }
+    }
     Line::from(spans)
 }
 
@@ -3374,10 +3381,8 @@ fn hand_rows(
             spans.extend(head.spans);
             rows.push(Line::from(spans));
         }
-        // The selected question wears the Ctrl+N pick's surface (`ui::pick`).
-        let words = if selected { crate::rich::questioned(ink) } else { ink };
         for row in crate::peek::wrap(&h.reason, width.max(8), usize::MAX) {
-            rows.push(Line::from(vec![Span::raw(GUTTER), Span::styled(row, words)]));
+            rows.push(Line::from(vec![Span::raw(GUTTER), Span::styled(row, ink)]));
         }
         if !h.id.is_empty() && reading.as_deref() == Some(h.id.as_str()) {
             span = Some(start..rows.len());
@@ -4036,13 +4041,14 @@ fn draw_rail(
     let mut owners: Vec<(usize, usize, usize)> = Vec::new();
 
     // ---- what the ticket asks of the person (phase 1) ----------------------
-    // NEEDS YOU, above the sessions: one row per hand, newest first, `!` and
-    // the words while it is up, `¡` and the faded words once lowered during
-    // this visit (the row keeps its place until the person leaves the page),
-    // `›` on the cursor's. Up from the first session is the oldest hand. The
-    // list scrolls under its heading, so the cursor's row is always drawn:
-    // `X` lowers only a row the frame shows marked. With the cursor below
-    // it, the list takes at most half the rail, so the sessions stay drawn.
+    // NEEDS YOU, above the sessions: one row per hand, raise order, the
+    // latest on the row over SESSIONS, `!` and the words while it is up, `¡`
+    // and the faded words once lowered during this visit (the row keeps its
+    // place until the person leaves the page), `›` on the cursor's. Up from
+    // the first session is the latest hand. The list scrolls under its
+    // heading, so the cursor's row is always drawn: `X` lowers only a row
+    // the frame shows marked. With the cursor below it, the list takes at
+    // most half the rail, its latest rows, so the sessions stay drawn.
     let mut cursor_line: Option<(usize, Option<String>)> = None;
     // The cursor's line whatever its row (a session, the terminal, the
     // offer, a note): the rail scrolls to keep it drawn.
@@ -4061,7 +4067,8 @@ fn draw_rail(
         let room = if cursor.is_some() { under } else { (under / 2).max(1) };
         let top = match cursor {
             Some(c) if c >= room => c + 1 - room,
-            _ => 0,
+            Some(_) => 0,
+            None => hands.len().saturating_sub(room),
         };
         let lowered = crate::glyphs::lowered_mark(tier);
         for (j, h) in hands.iter().enumerate().skip(top).take(room) {

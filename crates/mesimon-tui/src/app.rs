@@ -17821,11 +17821,11 @@ impl App {
     }
 
     /// The ticket page's rail: the hands for the person first (phase 1,
-    /// NEEDS YOU, newest first), then `rail_sessions`, then the
+    /// NEEDS YOU, raise order), then `rail_sessions`, then the
     /// `+ agent session` row while there is a seat to fill, then every note
     /// of the ticket in creation order — the description included, so a long
     /// one can be paged in the preview zone. The page opens on the first row
-    /// past the hands (`rail_home`): Up from the first session is the oldest
+    /// past the hands (`rail_home`): Up from the first session is the latest
     /// hand. A session's `rail_idx` is found by its id (`page_on_session`).
     pub fn rail_rows(&self, ticket: ulid::Ulid) -> Vec<RailRow<'_>> {
         // The hands for the person (phase 1), above the sessions: what the
@@ -17892,8 +17892,8 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        // Newest first: the latest raise is the section's top row.
-        let open: Vec<VisitHand> = open.into_iter().rev().collect();
+        // Raise order: the oldest on top, the latest on the row over the
+        // sessions, where Up from the first session lands.
         if self.ticket_page() != Some(ticket) {
             return open;
         }
@@ -17908,11 +17908,9 @@ impl App {
                         None => fresh.push(h),
                     }
                 }
-                // A raise since the page opened goes on top, newest first.
-                if !fresh.is_empty() {
-                    fresh.extend(rows.drain(..));
-                    *rows = fresh;
-                }
+                // A raise since the page opened goes at the end, over the
+                // sessions; the rows above keep their places.
+                rows.extend(fresh);
                 rows.clone()
             }
             _ => {

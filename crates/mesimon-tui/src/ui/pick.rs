@@ -88,13 +88,14 @@ pub(super) fn paint(f: &mut Frame, app: &App) {
     }
 }
 
-/// The selected open ask's question on the ticket page (T-1479): the
-/// renderers mark its cells (`rich::QUESTION_MARK`), and their letters wear
-/// the question's crest (`Theme::question_ink`, its own clock and wake) in
-/// reading order across the wrapped rows. Foreground only: the transcript's
-/// ground stays, no inversion, nothing of a picked link's, and no other
-/// cell changes. A row's blanks before its first word and after its last
-/// are not the question's. With motion off the letters rest
+/// The selected open ask's heading on the ticket page (T-1479): the
+/// renderers mark who raised it and "raised a hand" (`rich::QUESTION_MARK`,
+/// `ticket::picked_row`), and those letters wear the crest
+/// (`Theme::question_ink`, its own clock and wake). Foreground only: the
+/// transcript's ground stays, no inversion, nothing of a picked link's, and
+/// no other cell changes: the mark, the time, `X`, the question under it
+/// and the rail are still. A row's blanks before its first word and after
+/// its last are not marked words. With motion off the letters rest
 /// (`Theme::question_rest`) and book no frame.
 fn question(f: &mut Frame, app: &App) {
     let area = f.area();
