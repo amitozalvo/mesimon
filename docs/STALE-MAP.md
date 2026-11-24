@@ -51380,3 +51380,21 @@ as `cde201a4`.
     temp directory gone.
 - **Tests.** `cargo test -p mesimon-tui --lib`: 1,613. `cargo ut --no-fail-fast`: 3,643, 0
   failed. `ci/demo/testboard_test.py`: 46.
+
+## T-1479 · Phase 1 accepted; the rail's selected hand row loses its `›`
+
+The person accepted phase 1 ("nevertheless, it passes") and asked for one finishing
+correction, built as `0cfd504c`. The NEEDS YOU rail's selected row is now marked as SESSIONS
+and NOTES rows are: by the row's highlight alone. It keeps the hand's own `!` (open) or `¡`
+(lowered) in the hand's ink, with no `›` of its own. The transcript heading's `›`, the
+crest, `X` and keyboard and mouse selection are unchanged.
+
+- **Tests.** Those that found the selected rail row by the chevron read the row's highlight
+  instead (`marked_rail_reason` takes the frame's buffer). Four expected frames and the phase
+  document's excerpts drop the chevron. A regression checks an open and a lowered selected row
+  at 80×24 and 120×30, and that `X` lowers the highlighted id. `cargo test -p mesimon-tui
+  --lib`: 1,614.
+- **Quiet replay** (scripted agent, Green dark). There was no `›` on the rail at either width:
+  a selected open row read `! …` highlighted, and after `X` the same row read `¡ …`
+  highlighted, with only that ask "lowered by you". Up and a click moved the highlight. `q`
+  left nothing (0.54 s, exit 0).
