@@ -53,3 +53,24 @@ fn returning_to_a_hand_at_another_width_shows_its_raise() {
     assert_eq!(marked_rail_reason(&narrow).as_deref(), Some(REASONS[1]));
     transcript_head(&narrow, REASONS[1]);
 }
+
+/// A raise arriving on top of NEEDS YOU while the cursor reads a note
+/// (T-1479): the rows under it move down a row, the cursor stays on the
+/// note it was on.
+#[test]
+fn a_new_raise_leaves_the_cursor_on_its_note() {
+    let mut app = app_graphite(proofs(3));
+    app.board_mut().ticket_mut(ulid_n(5)).unwrap().open_hands.pop();
+    open_ticket(&mut app);
+    while !matches!(app.rail_row(), Some(RailRow::Note(_))) {
+        key(&mut app, KeyCode::Down);
+    }
+    let note = match app.rail_row() {
+        Some(RailRow::Note(n)) => n.id,
+        _ => unreachable!(),
+    };
+    render(&app, 120, 30);
+    app.refresh().unwrap();
+    assert!(matches!(app.rail_row(), Some(RailRow::Note(n)) if n.id == note));
+    expect_rail(&app, (120, 30), &RAIL_ORDER, None);
+}

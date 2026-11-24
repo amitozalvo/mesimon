@@ -1389,6 +1389,23 @@ pub enum RailRow<'a> {
     Note(&'a NoteMeta),
 }
 
+/// A ticket-page rail row by what it is, not where (phase 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RailKey {
+    Session(uuid::Uuid),
+    Hand(String),
+    Note(ulid::Ulid),
+}
+
+/// The edge cues the last frame drew over a conversation (phase 1): the
+/// nearest open ask above the view and below it, by id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AskCues {
+    pub ticket: ulid::Ulid,
+    pub above: Option<String>,
+    pub below: Option<String>,
+}
+
 /// One row of the ticket page's NEEDS YOU list for this visit (phase 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisitHand {
@@ -2404,6 +2421,8 @@ pub struct App {
     pub(crate) hand_restore: std::cell::Cell<Option<(u64, usize, u16)>>,
     /// The ticket page's width in the last frame it drew.
     pub(crate) page_width: std::cell::Cell<u16>,
+    /// The conversation's edge cues as the last frame drew them (phase 1).
+    pub(crate) ask_cues: std::cell::RefCell<Option<AskCues>>,
     /// What the last frame drew of the selected hand (phase 1): whether its
     /// head and words were on screen. The draw decides it; the footer and
     /// `X` read it, so `X` never lowers a hand the page is not showing.
@@ -2946,6 +2965,7 @@ impl App {
             read_at: std::cell::RefCell::new(None),
             hand_restore: std::cell::Cell::new(None),
             page_width: std::cell::Cell::new(0),
+            ask_cues: std::cell::RefCell::new(None),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
             archive: None,
@@ -4557,6 +4577,7 @@ impl App {
         self.lay_archive(&mut board);
         self.lay_held(&mut board);
         self.note_lowered_hands(&board);
+        let held = self.rail_key();
         self.board = Arc::new(board);
         self.transcript_links_dirty();
         self.reindex_columns();
@@ -4585,6 +4606,7 @@ impl App {
         self.team = team;
         self.control = mesophon;
         self.terminals = terminals;
+        self.follow_rail_key(held);
         self.machine_tiers = machine_tiers;
         if settled_agy {
             self.agy_models_asked = None;
@@ -5736,6 +5758,7 @@ impl App {
             Target::Column(ci) => self.point_column(ci),
             Target::Chip(chip) => self.point_chip(chip),
             Target::Rail(i) => self.point_rail(i),
+            Target::Ask(up) => self.point_ask(up),
             Target::Tag(row, col) => self.point_tag(row, col),
             Target::File(i) => self.point_file(i),
             Target::Field { cursor_x } => self.point_field(at.0, cursor_x),
@@ -17772,18 +17795,26 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        // Newest first: the latest raise is the section's top row.
+        let open: Vec<VisitHand> = open.into_iter().rev().collect();
         if self.ticket_page() != Some(ticket) {
             return open;
         }
         let mut visit = self.visit.borrow_mut();
         match visit.as_mut() {
             Some((t, rows)) if *t == ticket => {
+                let mut fresh = Vec::new();
                 for h in open {
                     match rows.iter_mut().find(|r| r.id == h.id) {
                         // Reworded by its asker: the row reads the new words.
                         Some(row) => row.reason = h.reason,
-                        None => rows.push(h),
+                        None => fresh.push(h),
                     }
+                }
+                // A raise since the page opened goes on top, newest first.
+                if !fresh.is_empty() {
+                    fresh.extend(rows.drain(..));
+                    *rows = fresh;
                 }
                 rows.clone()
             }
@@ -17792,6 +17823,57 @@ impl App {
                 open
             }
         }
+    }
+
+    /// What the ticket page's cursor is on, by identity, so a snapshot that
+    /// adds rows above it (a new raise on top of NEEDS YOU) keeps the cursor
+    /// on the same session, hand or note.
+    fn rail_key(&self) -> Option<RailKey> {
+        Some(match self.rail_row()? {
+            RailRow::Session(s) => RailKey::Session(s.id),
+            RailRow::Hand(_) => RailKey::Hand(self.rail_hand()?.0.id),
+            RailRow::Note(n) => RailKey::Note(n.id),
+            RailRow::NewAgent | RailRow::Terminal(_) => return None,
+        })
+    }
+
+    fn follow_rail_key(&mut self, held: Option<RailKey>) {
+        let (Some(held), Screen::Ticket { ticket, .. }) = (held, &self.screen) else { return };
+        let ticket = *ticket;
+        let hands = self.visit_hands(ticket);
+        let at = self.rail_rows(ticket).iter().position(|row| match (row, &held) {
+            (RailRow::Session(s), RailKey::Session(id)) => s.id == *id,
+            (RailRow::Hand(i), RailKey::Hand(id)) => hands.get(*i).is_some_and(|h| h.id == *id),
+            (RailRow::Note(n), RailKey::Note(id)) => n.id == *id,
+            _ => false,
+        });
+        if let (Some(at), Screen::Ticket { rail_idx, .. }) = (at, &mut self.screen) {
+            *rail_idx = at;
+        }
+    }
+
+    /// A click on a conversation's edge cue (phase 1): the nearest open ask
+    /// outside the view that way, by id, as the cue was drawn. Its row is
+    /// selected and its raise brought into view.
+    fn point_ask(&mut self, up: bool) -> Result<bool> {
+        let Screen::Ticket { ticket, .. } = self.screen else { return Ok(false) };
+        let Some(id) = self.ask_cues.borrow().as_ref().and_then(|c| {
+            (c.ticket == ticket).then(|| if up { c.above.clone() } else { c.below.clone() })?
+        }) else {
+            return Ok(false);
+        };
+        let hands = self.visit_hands(ticket);
+        let Some(at) = self.rail_rows(ticket).iter().position(
+            |row| matches!(row, RailRow::Hand(i) if hands.get(*i).is_some_and(|h| h.id == id)),
+        ) else {
+            return Ok(false);
+        };
+        self.person(|app| {
+            app.screen = Screen::Ticket { ticket, rail_idx: at };
+            app.hand_restore.set(None);
+            app.hand_reveal.set(true);
+            Ok(())
+        })
     }
 
     /// Forget the page's NEEDS YOU rows (phase 1): the person left it.

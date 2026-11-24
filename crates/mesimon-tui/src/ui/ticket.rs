@@ -278,6 +278,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // Nothing of a hand is shown until the rail draws its row (phase 1).
     app.hand_shown.set(crate::app::HandShown::Drawn(None));
     app.page_width.set(area.width);
+    app.ask_cues.borrow_mut().take();
     // The conversation's zone, where the page's bolt lands (T-1162).
     let mut page_zone: Option<Rect> = None;
     // ---- row 0: the header (chip + breadcrumb, `chrome::draw_header`);
@@ -1244,17 +1245,20 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             }
         }
         if let Some(hand) = asked {
-            let rows = narrow_hand_preview(app, ticket_id, &hand, width, room);
+            let mut cues = None;
+            let rows = narrow_hand_preview(app, ticket_id, &hand, width, room, &mut cues);
             if !rows.is_empty() {
-                f.render_widget(
-                    Paragraph::new(rows),
-                    Rect {
-                        x: area.x + 1,
-                        y: top,
-                        width: area.width.saturating_sub(2),
-                        height: room as u16,
-                    },
-                );
+                let rect = Rect {
+                    x: area.x + 1,
+                    y: top,
+                    width: area.width.saturating_sub(2),
+                    height: room as u16,
+                };
+                f.render_widget(Paragraph::new(rows), rect);
+                if let Some((rec, offset, budget, first, last)) = cues {
+                    let (top, bottom) = (top + first as u16, top + last as u16);
+                    draw_ask_cues(f, app, ticket_id, rec, (offset, budget), rect, top, bottom);
+                }
             }
         }
         draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
@@ -1312,6 +1316,9 @@ fn draw_preview(
     // The conversation's jump pill (T-1174) and the row it stands on, drawn
     // over the zone's rows once they are.
     let mut pill: Option<(u16, Line<'static>)> = None;
+    // The conversation drawn and where its edge cues go (phase 1): the
+    // session, the pager's offset and rows, the top row and the bottom one.
+    let mut cues: Option<(uuid::Uuid, usize, usize, u16, u16)> = None;
     // The word names what the zone is holding, in the page's own heading
     // vocabulary: PREVIEW for a session, because neither a transcript tail
     // nor a pane capture is the record (author 2026-09-01) — and, since
@@ -1728,10 +1735,23 @@ fn draw_preview(
                         hand_head(app, rec.id, id)
                     });
                 }
+                let first_y = area.y + lines.len() as u16;
                 let shown = window(app, key, &rows, budget, width + GUTTER.len(), true);
                 let drawn = !shown.is_empty();
                 lines.extend(shown);
                 let y = area.y + lines.len() as u16 - 1;
+                if let (Some(rec), true) = (record, drawn) {
+                    // The top cue on the row under the heading, the bottom
+                    // one on the conversation's last row.
+                    let v = app.preview.view.get();
+                    cues = Some((
+                        rec.id,
+                        v.offset,
+                        budget,
+                        first_y.saturating_sub(1).max(area.y + 1),
+                        y,
+                    ));
+                }
                 pill = key
                     .zip(record)
                     .filter(|_| drawn)
@@ -1841,7 +1861,73 @@ fn draw_preview(
     if let Some((y, p)) = pill {
         draw_foot_pill(f, app, area, y, p);
     }
+    if let (Some((rec, offset, budget, top, bottom)), Some(ticket)) = (cues, app.ticket_page()) {
+        draw_ask_cues(f, app, ticket, rec, (offset, budget), area, top, bottom);
+    }
     (used, None)
+}
+
+/// The open asks of a conversation outside the rows the reader sees
+/// (phase 1), by the asks' head rows: those above the view, nearest last,
+/// and those below it, nearest first. Closed asks and other sessions' do
+/// not count.
+fn asks_outside(
+    app: &App,
+    ticket: ulid::Ulid,
+    session: uuid::Uuid,
+    (offset, budget): (usize, usize),
+) -> (Vec<String>, Vec<String>) {
+    let open = app.open_hand_ids(ticket);
+    let composed = app.page_composed.borrow();
+    let Some(c) = composed.get(&session) else { return (Vec::new(), Vec::new()) };
+    let mut heads: Vec<(usize, String)> = c
+        .heads
+        .iter()
+        .filter(|(id, _)| open.contains(&id.as_str()))
+        .map(|(id, at)| (*at, id.clone()))
+        .collect();
+    heads.sort();
+    let above = heads.iter().filter(|(at, _)| *at < offset).map(|(_, id)| id.clone()).collect();
+    let below =
+        heads.iter().filter(|(at, _)| *at >= offset + budget).map(|(_, id)| id.clone()).collect();
+    (above, below)
+}
+
+/// The conversation's edge cues (phase 1), in the needs-you ink at the
+/// right of `area`: `↑ N asks above` on row `top`, `N asks below ↓` on row
+/// `bottom`. A click goes to the nearest open ask that way (`App::
+/// point_ask`).
+#[allow(clippy::too_many_arguments)] // two call sites, each with its own rows
+fn draw_ask_cues(
+    f: &mut Frame,
+    app: &App,
+    ticket: ulid::Ulid,
+    session: uuid::Uuid,
+    view: (usize, usize),
+    area: Rect,
+    top: u16,
+    bottom: u16,
+) {
+    let (above, below) = asks_outside(app, ticket, session, view);
+    let asks = |n: usize| if n == 1 { "ask" } else { "asks" };
+    let mut paint = |text: String, y: u16, up: bool| {
+        let w = (text.width() as u16).min(area.width);
+        let rect = Rect { x: area.x + area.width - w, y, width: w, height: 1 };
+        let style = Style::default().fg(app.theme.attn);
+        f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), rect);
+        app.hits.borrow_mut().record(rect, crate::mouse::Target::Ask(up));
+    };
+    if !above.is_empty() {
+        paint(format!("↑ {} {} above", above.len(), asks(above.len())), top, true);
+    }
+    if !below.is_empty() && bottom != top {
+        paint(format!("{} {} below ↓", below.len(), asks(below.len())), bottom, false);
+    }
+    *app.ask_cues.borrow_mut() = Some(crate::app::AskCues {
+        ticket,
+        above: above.last().cloned(),
+        below: below.first().cloned(),
+    });
 }
 
 /// The pane's composer, where the ask field is typed (T-1143): the row's
@@ -2802,6 +2888,7 @@ fn conversation(
     let mut moved = 0usize;
     let mut links: Vec<crate::app::PageLink> = Vec::new();
     let mut heads: Vec<(String, usize)> = Vec::new();
+    let mut focus: Option<std::ops::Range<usize>> = None;
     let mut cache = app.page_messages.borrow_mut();
     for m in messages {
         let newline = if m.kind == RowKind::Prompt { Newline::Break } else { Newline::Space };
@@ -2843,6 +2930,8 @@ fn conversation(
         if let Some(h) = hand {
             heads.push((h.id.clone(), rows.len()));
         }
+        let focused = hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str()));
+        let focus_from = rows.len();
         let head = message_head(
             theme,
             t.kind,
@@ -2883,10 +2972,25 @@ fn conversation(
             )),
             None => rows.extend(entry.rows.iter().cloned()),
         }
+        if focused {
+            focus = Some(focus_from..rows.len());
+        }
         rows.push(Line::default());
     }
     // The last blank is the document's end, not a row to page to.
     rows.pop();
+    // The open hand the person is on (phase 1) stands out: its head and
+    // every wrapped word keep the needs-you ink, and the rest of the
+    // conversation, other asks included, is muted, still readable.
+    if let Some(focus) = focus {
+        for (i, row) in rows.iter_mut().enumerate() {
+            if !focus.contains(&i) {
+                for span in &mut row.spans {
+                    span.style = span.style.add_modifier(Modifier::DIM);
+                }
+            }
+        }
+    }
     let rows = Rc::new(rows);
     // Earlier messages landed above the one that was first: a reader paged
     // back keeps their place, the window moving down by the rows added. A
@@ -2975,6 +3079,7 @@ fn narrow_hand_preview(
     hand: &crate::app::VisitHand,
     width: usize,
     room: usize,
+    cues: &mut Option<(uuid::Uuid, usize, usize, usize, usize)>,
 ) -> Vec<Line<'static>> {
     if room < 3 {
         return Vec::new();
@@ -2991,7 +3096,11 @@ fn narrow_hand_preview(
     match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
         Some((rec, (key, rows))) => {
             reveal_hand(app, ticket, key, budget, true, |id| hand_head(app, rec.id, id));
-            out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), true));
+            let first = out.len();
+            let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), true);
+            let last = first + shown.len().saturating_sub(1);
+            out.extend(shown);
+            *cues = Some((rec.id, app.preview.view.get().offset, budget, first, last));
         }
         None => {
             let rows = alone_rows(app, ticket, hand, asker, width);
@@ -3096,6 +3205,7 @@ fn hand_rows(
     let now = mesimon_core::clock::now_ms();
     let mut rows: Vec<Line<'static>> = Vec::new();
     let mut span = None;
+    let mut focus: Option<std::ops::Range<usize>> = None;
     for (h, word) in hands {
         if !rows.is_empty() {
             rows.push(Line::default());
@@ -3127,6 +3237,19 @@ fn hand_rows(
         }
         if !h.id.is_empty() && reading.as_deref() == Some(h.id.as_str()) {
             span = Some(start..rows.len());
+        }
+        if selected {
+            focus = Some(start..rows.len());
+        }
+    }
+    // The open hand the person is on stands out; the others are muted.
+    if let Some(focus) = focus {
+        for (i, row) in rows.iter_mut().enumerate() {
+            if !focus.contains(&i) {
+                for s in &mut row.spans {
+                    s.style = s.style.add_modifier(Modifier::DIM);
+                }
+            }
         }
     }
     (rows, span)
