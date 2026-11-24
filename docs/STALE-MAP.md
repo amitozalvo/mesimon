@@ -51154,3 +51154,54 @@ Delivery was single on both: in flight, agy's menu opened, the pending record cl
 - `phase1_contract`: 62.
 - `cargo ut --no-fail-fast`: 3,607, 0 failed.
 - Gated TUI: T-1473's red only.
+
+## T-1479 · Step 2 stays in view; the title sweep, X lower, centred pills; quiet test boards (2026-11-24)
+
+**Cause of the operator's frame.** Step 2 was selected between its raise and its reply, so the
+reveal clamped to the foot. The pager reads a window at the foot as following the tail, and
+let it go; the reply and Step 3 then pulled the raise off the top. Reproduced by replay.
+Saved places and a reveal before history loads were ruled out.
+
+**What changed** (T-1478's `aa7508f7`: 10 reds green, tests and frames untouched).
+- **The pin.** A reveal pins the raise's head (`App::hand_pin`: pager key, hand, rows over
+  the head). Each frame re-asks the window from the head's current row, so rows landing below or
+  around it never move it. The reader's own scroll, page, End or jump (`Pager::moved`, set in
+  `land`) releases it. An open ask landed on again reveals its raise; a lowered row returns to
+  where it was read.
+- **The title sweep.** The selected open title sweeps for 1.2 s in every 4 s, lifting at most
+  35% toward white, drawn over the rendered rows (`shimmer_selected`).
+  `App::animating` asks for frames only while it moves.
+- **X lower.** `X lower` follows the selected heading's time (`lower_hint`).
+- **The pills.** The ask cues are padded pills on `theme.pill`, centred. At the foot, the jump
+  pill and the ask pill are centred as a pair, each its own target (`draw_ask_cues`). On the
+  narrow page, an upper pill that would cover a raised hand's heading takes the PREVIEW row.
+- **Quiet test boards** (operator request). `MESIMON_NOTIFY=off` and `MESIMON_SOUND=off` go
+  last into the test board's environment, for the daemon and the board client, on live,
+  scripted and `--check` boards, over the person's copied prefs; the agy rig's boards get the
+  same. Banners (native, notifier app, OSC) and the sound (chime, tick, terminal bell) all go
+  through those two ladders; the daemon delivers nothing.
+
+**Live, frozen `2a19ec6d`, real Hydrogen Medium, private tmux.**
+- **Pin (first run).** Step 2 was selected the moment it was raised: the rail and the marked
+  raise stayed Step 2 through its reply and Step 3's arrival. That run was stopped through its
+  own menu at the request about sound.
+- **Quiet startup (second run).** Launched with `MESIMON_NOTIFY=osc MESIMON_SOUND=afplay` in the
+  launcher's own environment, the daemon and the client both read `off`.
+- **Arrows, 120×30.** Each rail selection showed its own raise marked, with `X lower`.
+- **Title sweep.** 60 frames 0.1 s apart showed a five-cell band crossing the title and then
+  resting, with no other cell changed (the rail's mascot excluded).
+- **Pill clicks.** At rendered centres: the bottom pill → Step 3; the top pill → Step 2; Jump
+  beside it → the foot with Step 2 kept.
+- **Lowering.** `X` after paging changed only the pill count (2 → 1), the header clock and the
+  footer.
+- **80×24.** Selection, `X lower`, and a bottom-pill click to the nearest open ask, skipping the
+  lowered one.
+- **Limits.** The second run's Step 2 moment was missed (navigation), so the pin is shown live
+  by the first run only. On the narrow three-row preview a centred pill covers the middle of
+  its row, as the frame places it.
+
+**Tests.**
+- `cargo test -p mesimon-tui --lib`: 1,590.
+- `cargo ut --no-fail-fast`: 3,620, 0 failed.
+- Gated TUI: T-1473's red only.
+- `ci/demo/testboard_test.py`: 40. The quiet-board spy fails on the previous launcher.
