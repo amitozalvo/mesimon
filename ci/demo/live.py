@@ -703,6 +703,17 @@ def process_table():
     return rows
 
 
+def process_states():
+    """`{pid: stat}` for every process `ps` lists (`Z…` is a zombie)."""
+    out = subprocess.run(["ps", "-axo", "pid=,stat="], capture_output=True, text=True)
+    rows = {}
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit():
+            rows[int(parts[0])] = parts[1]
+    return rows
+
+
 def owned(rows, roots, groups=(), me=None):
     """The processes the board owns in `rows` (`process_table`'s shape):
     every descendant of `roots` (its daemon and its tmux server), and every

@@ -506,7 +506,7 @@ class Live(unittest.TestCase):
         self.assertGreaterEqual(failed, 1, "\n".join(said))
         self.assertTrue(any("incomplete" in line for line in said), "\n".join(said))
 
-    def run_main(self, args, events):
+    def run_main(self, args, events, clean=None, said=None):
         """`testboard.main` on the live scenario with the board's outside
         world replaced: no agy, daemon or terminal; `events` records order."""
         import types
@@ -544,8 +544,8 @@ class Live(unittest.TestCase):
                 mock.patch.object(testboard.TestBoard, "open",
                                   lambda board: events.append("open")), \
                 mock.patch.object(testboard.TestBoard, "clean",
-                                  lambda board: events.append("clean")
-                                  or os.rmdir(board.tmp)), \
+                                  clean or (lambda board: events.append("clean")
+                                            or os.rmdir(board.tmp))), \
                 mock.patch.object(testboard.TestBoard, "wire", lambda board, **k: Wire()), \
                 mock.patch.object(live.Watch, "wait", wait), \
                 mock.patch.object(live, "Followups", Steps), \
@@ -553,8 +553,23 @@ class Live(unittest.TestCase):
                                   lambda *a: events.append("check") or (1, 0)), \
                 mock.patch.object(live, "summary", lambda *a: events.append("summary")), \
                 mock.patch.object(live, "report", lambda *a: events.append("report"), create=True), \
-                mock.patch.object(testboard, "say", lambda *a: None):
+                mock.patch.object(testboard, "say",
+                                  (lambda *a: said.append(" ".join(a))) if said is not None
+                                  else (lambda *a: None)):
             return testboard.main(["hands-that-stay-live", "--bin", sys.executable, *args])
+
+    def test_an_incomplete_cleanup_is_reported_and_fails_the_run(self):
+        said = []
+
+        def clean(board):
+            os.rmdir(board.tmp)
+            return [f"temp directory not removed: {board.tmp}"]
+
+        code = self.run_main(["--no-briefs"], [], clean=clean, said=said)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("cleanup incomplete" in s for s in said), said)
+        self.assertFalse(any("cleaned up" in s for s in said), said)
+        self.assertTrue(any("temp directory not removed" in s for s in said), said)
 
     def test_the_interactive_board_opens_without_waiting_for_any_hand(self):
         events = []
@@ -691,6 +706,104 @@ class Live(unittest.TestCase):
         for label in ("Gemini 3.8 Flash (High)", "Claude Sonnet 5.5 (Medium)", "GPT-OSS 120B"):
             name = live.tier_name(label)
             self.assertRegex(name, r"^[A-Za-z0-9_-]{1,16}$", label)
+
+
+class Cleanup(unittest.TestCase):
+    """`TestBoard.clean` on a board with no daemon or tmux of its own: the
+    daemon a launcher started and that already exited, interrupts, races
+    and what is left (T-1479: `q` left a board behind)."""
+
+    def board(self):
+        import types
+        sc = testboard.load_scenario(testboard.scenario_path("hands-that-stay"))
+        b = testboard.TestBoard(sc, sys.executable)
+        rt = os.path.join(b.tmp, "rt")
+        os.makedirs(rt)
+        b.paths = types.SimpleNamespace(proj16="0" * 16, rt_dir=rt,
+                                        tmux_sock=os.path.join(rt, "tmux.sock"),
+                                        orch_sock=os.path.join(rt, "orch.sock"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(b.tmp, ignore_errors=True))
+        return b
+
+    def exited_child(self):
+        """A child that has exited and that nothing reaped: a zombie."""
+        import subprocess
+        import time
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        deadline = time.time() + 5
+        while live.process_states().get(proc.pid, "Z")[0] != "Z" and time.time() < deadline:
+            time.sleep(0.05)
+        self.addCleanup(proc.wait)
+        return proc
+
+    def test_a_daemon_that_already_exited_is_reaped_not_waited_out(self):
+        import time
+        b = self.board()
+        proc = self.exited_child()
+        b.proc, b.pid = proc, proc.pid
+        started = time.time()
+        problems = b.clean()
+        # The old wait took kill(pid, 0) on the zombie for a live daemon and
+        # ran its whole ten seconds, silent, before stopping tmux.
+        self.assertLess(time.time() - started, 4)
+        self.assertEqual(problems, [])
+        self.assertFalse(os.path.exists(b.tmp))
+        self.assertIsNotNone(proc.returncode, "the daemon child was reaped")
+
+    def test_an_interrupt_during_cleanup_is_held_until_everything_is_gone(self):
+        import signal
+        b = self.board()
+        b.proc = self.exited_child()
+        b.pid = b.proc.pid
+
+        def wire(**_):
+            # Ctrl+C, as the person pressed it while the board was going.
+            os.kill(os.getpid(), signal.SIGINT)
+            raise OSError("no daemon on the socket")
+
+        b.wire = wire
+        problems = b.clean()
+        self.assertEqual(problems, [])
+        self.assertFalse(os.path.exists(b.tmp), "the cleanup finished")
+        self.assertEqual(b.interrupted, [signal.SIGINT])
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_a_daemon_pid_that_is_already_gone_is_no_error(self):
+        import subprocess
+        import time
+        from unittest import mock
+        b = self.board()
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        b.pid = proc.pid  # not the launcher's child any more: reaped, gone
+        started = time.time()
+        # `alive` said yes a moment before the process went.
+        with mock.patch.object(testboard, "alive", lambda pid: True):
+            problems = b.clean()
+        self.assertLess(time.time() - started, 4)
+        self.assertEqual(problems, [])
+        self.assertFalse(os.path.exists(b.tmp))
+
+    def test_only_what_the_board_owned_and_still_runs_as_itself_is_stopped(self):
+        import subprocess
+        mine = subprocess.Popen(["sleep", "30"])
+        other = subprocess.Popen(["sleep", "31"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        table = live.process_table()
+        owned = {mine.pid: table[mine.pid][2], other.pid: "agy --a-command-it-no-longer-runs"}
+        testboard.stop_owned(owned)
+        mine.wait(timeout=10)
+        self.assertIsNotNone(mine.returncode)
+        self.assertIsNone(other.poll(), "a pid running another command is not the board's")
+        self.assertEqual(testboard.survivors(owned), [])
+
+    def test_what_is_left_is_named_not_reported_as_cleaned(self):
+        from unittest import mock
+        b = self.board()
+        with mock.patch.object(testboard.shutil, "rmtree", lambda *a, **k: None):
+            problems = b.clean()
+        self.assertTrue(any("temp directory not removed" in p for p in problems), problems)
+        self.assertTrue(any("runtime directory not removed" in p for p in problems), problems)
 
 
 if __name__ == "__main__":

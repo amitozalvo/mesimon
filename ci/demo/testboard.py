@@ -89,7 +89,12 @@ CHECK_KEYS = ("until", "expect", "type", "settle")
 
 
 def say(text=""):
-    print(text, flush=True)
+    # A closed terminal (the tab shut after `q`) must not stop the cleanup
+    # that follows: what cannot be printed is dropped.
+    try:
+        print(text, flush=True)
+    except OSError:
+        pass
 
 
 class ScenarioError(Exception):
@@ -323,6 +328,8 @@ class TestBoard:
         self.repo = os.path.join(self.tmp, "repo")
         self.paths = None
         self.pid = None
+        self.proc = None    # the daemon as this launcher started it, to reap
+        self.interrupted = []  # signals that arrived during the cleanup
         self.keys = {}      # scenario name -> short key
         self.ids = {}       # scenario name -> ticket id
         self.sessions = {}  # scenario name -> session id
@@ -344,8 +351,12 @@ class TestBoard:
         """The board's own process roots: its daemon and its tmux server."""
         roots = [self.pid] if self.pid else []
         if self.paths and os.path.exists(self.paths.tmux_sock):
-            out = subprocess.run([self.tmux(), "-S", self.paths.tmux_sock, "display-message",
-                                  "-p", "#{pid}"], capture_output=True, text=True)
+            try:
+                out = subprocess.run([self.tmux(), "-S", self.paths.tmux_sock,
+                                      "display-message", "-p", "#{pid}"],
+                                     capture_output=True, text=True, timeout=5)
+            except subprocess.TimeoutExpired:
+                return roots
             if out.stdout.strip().isdigit():
                 roots.append(int(out.stdout.strip()))
         return roots
@@ -425,9 +436,9 @@ class TestBoard:
             with open(os.path.join(self.paths.state_dir, "gate-passed"), "w") as f:
                 f.write("passed on the person's own board\n")
         log = open(self.paths.daemon_log, "ab")
-        subprocess.Popen([self.bin, "daemon", "--repo", self.repo], stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, env=self.env, start_new_session=True,
-                         cwd=self.repo)
+        self.proc = subprocess.Popen([self.bin, "daemon", "--repo", self.repo],
+                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                     env=self.env, start_new_session=True, cwd=self.repo)
         log.close()
         with self.wire(connect_for=30) as w:
             self.pid = w.hello.get("daemon_pid")
@@ -588,49 +599,147 @@ class TestBoard:
     def clean(self):
         """This board's daemon by its own socket, its tmux by its own
         socket, then whatever else the board owned, then its runtime
-        directory and the temp directory."""
-        owned = {}
-        if self.paths:
-            table = live.process_table()
-            owned = {p: table[p][2] for p in self.remember() if p in table}
+        directory and the temp directory. Every step runs whatever the one
+        before it did, and a Ctrl+C, a closed terminal or a TERM that comes
+        meanwhile is held until the end (`interrupted`). Returns what is
+        left, by name: empty only when it is all gone."""
+        held = []
+
+        def hold(sig, _frame):
+            held.append(sig)
+
+        saved = {}
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
             try:
-                with self.wire(connect_for=0.5) as w:
-                    self.pid = w.hello.get("daemon_pid") or self.pid
-                    try:
-                        w.shutdown()
-                    except (WireError, OSError, ConnectionError):
-                        pass
-            except OSError:
+                saved[sig] = signal.signal(sig, hold)
+            except ValueError:  # not the main thread: nothing to hold
                 pass
-            if self.pid:
-                deadline = time.time() + 10
-                while alive(self.pid) and time.time() < deadline:
-                    time.sleep(0.1)
-                if alive(self.pid):
-                    os.kill(self.pid, signal.SIGTERM)
-            if os.path.exists(self.paths.tmux_sock):
-                subprocess.run([self.tmux(), "-S", self.paths.tmux_sock, "kill-server"],
-                               capture_output=True)
-            shutil.rmtree(self.paths.rt_dir, ignore_errors=True)
+        try:
+            return self._clean()
+        finally:
+            for sig, old in saved.items():
+                signal.signal(sig, old)
+            self.interrupted = held
+
+    def _clean(self):
+        problems = []
+
+        def step(what, act):
+            try:
+                act()
+            except Exception as e:  # noqa: BLE001 -- named, and the next step still runs
+                problems.append(f"{what}: {type(e).__name__}: {e}")
+
+        owned = {}
+
+        def snapshot():
+            table = live.process_table()
+            owned.update({p: table[p][2] for p in self.remember() if p in table})
+
+        if self.paths:
+            step("reading what the board owns", snapshot)
+            step("asking the daemon to stop", self._stop_daemon)
+            step("waiting for the daemon", self._reap_daemon)
+            sock = self.paths.tmux_sock
+            if os.path.exists(sock):
+                step("stopping the tmux server", lambda: subprocess.run(
+                    [self.tmux(), "-S", sock, "kill-server"], capture_output=True, timeout=10))
         # Whatever the board owned that outlived its daemon and tmux (an
         # agy helper), by the process and command it had: never another
         # process that happens to name the board's path.
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            table = live.process_table()
-            pids = [p for p, command in owned.items()
-                    if p in table and table[p][2] == command]
-            for pid in pids:
+        step("stopping what the board owned", lambda: stop_owned(owned))
+        if self.paths:
+            step("removing the runtime directory",
+                 lambda: shutil.rmtree(self.paths.rt_dir, ignore_errors=True))
+        step("removing the temp directory", lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        # What is left, by evidence rather than by what was asked.
+        try:
+            left = survivors(owned)
+        except Exception as e:  # noqa: BLE001
+            left = []
+            problems.append(f"reading what is left: {type(e).__name__}: {e}")
+        for pid, command in left:
+            problems.append(f"still running: pid {pid} {command[:120]}")
+        if self.paths and os.path.exists(self.paths.tmux_sock):
+            problems.append(f"tmux socket still there: {self.paths.tmux_sock}")
+        for what, path in ((("runtime directory", self.paths.rt_dir),) if self.paths else ()) \
+                + (("temp directory", self.tmp),):
+            if os.path.exists(path):
+                problems.append(f"{what} not removed: {path}")
+        return problems
+
+    def _stop_daemon(self):
+        try:
+            with self.wire(connect_for=0.5) as w:
+                self.pid = w.hello.get("daemon_pid") or self.pid
                 try:
-                    os.kill(pid, sig)
-                except OSError:
+                    w.shutdown()
+                except (WireError, OSError, ConnectionError):
                     pass
-            deadline = time.time() + 5
-            while pids and time.time() < deadline:
-                pids = [p for p in pids if alive(p)]
+        except (WireError, OSError):
+            pass  # no daemon on the socket: it already stopped
+
+    def _reap_daemon(self):
+        """The daemon gone, and reaped when this launcher started it: an
+        exited child stays a zombie that `kill(pid, 0)` still finds, and the
+        wait for it used to run its whole bound before anything else."""
+        if self.proc is not None and (self.pid in (None, self.proc.pid)):
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    signal_quietly(self.proc.pid, sig)
+                    try:
+                        self.proc.wait(timeout=3)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            return
+        if self.pid:
+            deadline = time.time() + 10
+            while not gone(self.pid) and time.time() < deadline:
                 time.sleep(0.1)
-            if not pids:
-                break
-        shutil.rmtree(self.tmp, ignore_errors=True)
+            if not gone(self.pid):
+                signal_quietly(self.pid, signal.SIGTERM)
+
+
+def signal_quietly(pid, sig):
+    """`os.kill`, where a process that already exited is no error."""
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def gone(pid, states=None):
+    """Whether `pid` has exited: no such process, or a zombie (exited and
+    not yet reaped by its parent)."""
+    if not alive(pid):
+        return True
+    states = live.process_states() if states is None else states
+    return states.get(pid, "Z").startswith("Z")
+
+
+def survivors(owned):
+    """The processes of `owned` (`{pid: command}`) still running as the
+    same command: a reused pid running something else is not the board's."""
+    table, states = live.process_table(), live.process_states()
+    return [(p, c) for p, c in owned.items()
+            if p in table and table[p][2] == c and not states.get(p, "Z").startswith("Z")]
+
+
+def stop_owned(owned):
+    """TERM, then KILL, what the board owned and still runs."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = [p for p, _ in survivors(owned)]
+        for pid in pids:
+            signal_quietly(pid, sig)
+        deadline = time.time() + 5
+        while pids and time.time() < deadline:
+            time.sleep(0.1)
+            pids = [p for p, _ in survivors(owned)]
+        if not pids:
+            return
 
 
 def alive(pid):
@@ -741,8 +850,18 @@ def main(argv=None):
         if a.keep:
             say(f"  kept: {board.tmp} (daemon pid {board.pid})")
         else:
-            board.clean()
-            say("  cleaned up: daemon stopped, tmux server killed, temp directory removed")
+            say("  cleaning up: stopping the daemon, its tmux server and the agents")
+            problems = board.clean() or []
+            if problems:
+                say("  cleanup incomplete:")
+                for p in problems:
+                    say(f"    {p}")
+                code = code or 1
+            else:
+                say("  cleaned up: daemon stopped, tmux server and agents stopped, "
+                    "temp directory removed")
+            if board.interrupted and not code:
+                code = 130
     return code
 
 
