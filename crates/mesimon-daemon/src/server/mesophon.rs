@@ -12705,6 +12705,8 @@ mod keys_resume_tests {
         // T-1218: words queued at the terminal are the ticket's next start;
         // a resume beside them would lose them, as a start would.
         d.queued.push(QueuedAsk {
+            recipient: None,
+            staged_at: None,
             ticket,
             seat: QueuedSeat::Pane(id),
             cwd: String::new(),

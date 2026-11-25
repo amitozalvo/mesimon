@@ -2613,6 +2613,8 @@ pub struct App {
     /// The first refresh that shows the replayed session finishes it; any
     /// other keypress abandons it (the user moved on — never yank focus).
     pending_spawn_focus: Option<(ulid::Ulid, SessionKind, u64)>,
+    /// The fresh agy pane to focus after its registry closes.
+    pending_stage_focus: Option<uuid::Uuid>,
     /// The session a running handover holds focus on (and where the focus
     /// started) — released on return.
     focused_session_hint: Option<FocusTarget>,
@@ -3040,6 +3042,7 @@ impl App {
             opener: None,
             pending_open: None,
             pending_gate_then: None,
+            pending_stage_focus: None,
             pending_spawn_focus: None,
             focused_session_hint: None,
             just_created: None,
@@ -4370,6 +4373,16 @@ impl App {
     /// silently after the binding attached) surfaces in the status line
     /// instead of leaving "session starts when ready" quietly unfulfilled.
     fn settle_pending_spawn_focus(&mut self) -> Result<()> {
+        if let Some(id) = self.pending_stage_focus {
+            let rec = self.board.session(id);
+            if rec.is_some_and(|r| r.agy_starting()) {
+                return Ok(());
+            }
+            self.pending_stage_focus = None;
+            if rec.is_some_and(|r| r.state.has_pane()) {
+                return self.focus_session(id);
+            }
+        }
         let Some((ticket, kind, since)) = self.pending_spawn_focus else {
             return Ok(());
         };
@@ -5539,6 +5552,7 @@ impl App {
         // Any keypress abandons a parked spawn-focus: the user moved on, and
         // yanking them into a session mid-thought is worse than not focusing.
         // (A new `c` re-arms it below; the session itself still spawns.)
+        self.pending_stage_focus = None;
         self.pending_spawn_focus = None;
         self.status.clear();
         self.merge_note.clear();
@@ -6223,6 +6237,7 @@ impl App {
             t.paste(text)?;
             return Ok(true);
         }
+        self.pending_stage_focus = None;
         self.pending_spawn_focus = None;
         self.status.clear();
         self.merge_note.clear();
@@ -18076,6 +18091,11 @@ impl App {
         // flow runs. An exited claude is a conversation, not a process — the
         // daemon replays its argv (`--resume`) into a fresh pane.
         if let Some(rec) = self.board.sessions.iter().find(|s| s.id == sid) {
+            if rec.agy_starting() {
+                self.status = "agy is starting".into();
+                self.pending_stage_focus = Some(sid);
+                return Ok(());
+            }
             let observe_only = rec.observe_only();
             let sleeping = matches!(rec.state, SessionState::Sleeping);
             let exited_claude =

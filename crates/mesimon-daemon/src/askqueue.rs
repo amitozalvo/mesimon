@@ -3,6 +3,8 @@
 //! `pkill -f "mesimon daemon"` after a rebuild dropped twenty queued BACKLOG
 //! starts, silently).
 //!
+//! A person's queued words at a staged launch also survive, bound to its
+//! session and birth time. After a restart they wait for explicit review.
 //! Only the seats a restart can still honour are written. A `Pane` entry is
 //! words owed to a pane the next daemon "no longer understands"
 //! (`Daemon::owed`'s parked words): the pane's state is re-derived at
@@ -32,6 +34,46 @@ pub const QUEUE_SCHEMA: u32 = 2;
 /// The stamp of a queue holding an agy start, and the newest this build
 /// reads: `store::COLUMNS_SCHEMA_AGY`'s reason, for this file.
 pub const QUEUE_SCHEMA_AGY: u32 = 3;
+const QUEUE_SCHEMA_STAGED_LAUNCH: u32 = 4;
+const QUEUE_SCHEMA_RECIPIENT: u32 = 5;
+// A v6 writer could confirm an ambiguous send from its next native step.
+// An older writer must leave a queue carrying these dispatches for review.
+const QUEUE_SCHEMA_STAGED: u32 = 7;
+
+/// The original recipient at the explicit send. A restarted writer can
+/// offer the words for review even if that pane or conversation is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recipient {
+    pub pane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch: Option<Dispatch>,
+}
+
+/// Written before any keys. A successful Enter and an original native user
+/// record after this dispatch's boundary are separate pieces of evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dispatch {
+    pub id: ulid::Ulid,
+    /// Older sends could be behind a person's input in the native queue.
+    /// Their next transcript occurrence cannot identify the sender.
+    #[serde(default)]
+    pub from_idle: bool,
+    #[serde(default)]
+    pub transcript: Option<TranscriptBoundary>,
+    #[serde(default)]
+    pub entered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptBoundary {
+    pub device: u64,
+    pub inode: u64,
+    pub offset: u64,
+    #[serde(default)]
+    pub last_step: Option<u64>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueFile {
@@ -40,7 +82,7 @@ pub struct QueueFile {
     pub entries: Vec<QueuedEntry>,
 }
 
-/// One parked start or wake. The checkout it waits on is not stored: a
+/// One parked start, wake, or personal ask accepted during a private launch. The checkout it waits on is not stored: a
 /// `Start` waits on the shared root, a `Wake` on its record's own `cwd`, and
 /// both are re-read at load so a moved checkout never pins a stale path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +104,13 @@ pub struct QueuedEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum PersistedSeat {
+    /// Person-owned words accepted before this physical launch was published.
+    Staged {
+        session: uuid::Uuid,
+        launched_at: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipient: Option<Recipient>,
+    },
     /// A parked claude to wake and ask (T-294).
     Wake { session: uuid::Uuid },
     /// An empty seat to start on the ticket's title (T-294, T-379).
@@ -79,7 +128,7 @@ pub fn queue_file(paths: &Paths) -> PathBuf {
 pub fn load_or_recover(paths: &Paths) -> (Vec<QueuedEntry>, Vec<Notice>, bool) {
     let (file, notices, barred) = crate::store::load_versioned::<QueueFile>(
         &queue_file(paths),
-        QUEUE_SCHEMA_AGY,
+        QUEUE_SCHEMA_STAGED,
         "queued asks",
         "",
     );
@@ -95,10 +144,21 @@ pub fn save(paths: &Paths, entries: &[QueuedEntry]) -> Result<()> {
         }
         return Ok(());
     }
-    let names_agy = entries.iter().any(|e| {
-        matches!(e.seat, PersistedSeat::Start { provider } if crate::store::provider_is_agy(provider))
-    });
-    let schema_version = if names_agy { QUEUE_SCHEMA_AGY } else { QUEUE_SCHEMA };
+    let schema_version = entries
+        .iter()
+        .map(|e| match &e.seat {
+            PersistedSeat::Staged { recipient: Some(r), .. } if r.dispatch.is_some() => {
+                QUEUE_SCHEMA_STAGED
+            }
+            PersistedSeat::Staged { recipient: Some(_), .. } => QUEUE_SCHEMA_RECIPIENT,
+            PersistedSeat::Staged { .. } => QUEUE_SCHEMA_STAGED_LAUNCH,
+            PersistedSeat::Start { provider } if crate::store::provider_is_agy(*provider) => {
+                QUEUE_SCHEMA_AGY
+            }
+            _ => QUEUE_SCHEMA,
+        })
+        .max()
+        .unwrap_or(QUEUE_SCHEMA);
     let qf = QueueFile { schema_version, entries: entries.to_vec() };
     crate::store::write_atomic(&f, &serde_json::to_string_pretty(&qf)?, crate::store::PRIVATE)
 }
@@ -197,7 +257,7 @@ mod tests {
     #[test]
     fn a_newer_schema_is_left_untouched_and_bars_writes() {
         let (_d, p) = paths();
-        let text = format!("{{\"schema_version\": {}, \"entries\": []}}", QUEUE_SCHEMA_AGY + 1);
+        let text = format!("{{\"schema_version\": {}, \"entries\": []}}", QUEUE_SCHEMA_STAGED + 1);
         std::fs::write(queue_file(&p), &text).unwrap();
         let (back, notices, barred) = load_or_recover(&p);
         assert!(back.is_empty());

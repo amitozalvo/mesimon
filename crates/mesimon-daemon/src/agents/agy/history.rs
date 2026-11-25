@@ -43,6 +43,76 @@ fn prompt_of(v: &Value) -> Option<String> {
     is_step(v, "USER_EXPLICIT", "USER_INPUT").then(|| request(v["content"].as_str()?))?
 }
 
+impl crate::askqueue::TranscriptBoundary {
+    pub(crate) fn at_end(path: &Path) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind};
+        use std::os::unix::fs::MetadataExt;
+        let info = std::fs::metadata(path)?;
+        let last_step = if info.len() == 0 {
+            None
+        } else {
+            let tail = crate::agents::claude::tail::window_text(path, info.len(), TAIL_BYTES_MAX)
+                .ok_or_else(|| Error::other("conversation history unavailable"))?;
+            let last = tail
+                .lines()
+                .next_back()
+                .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                .and_then(|step| step["step_index"].as_u64());
+            Some(last.ok_or_else(|| {
+                Error::new(ErrorKind::InvalidData, "waiting for the last native step")
+            })?)
+        };
+        Ok(Self { device: info.dev(), inode: info.ino(), offset: info.len(), last_step })
+    }
+}
+
+/// An old or duplicated hook with identical text cannot move a different
+/// dispatch: only the first native user occurrence after its own boundary
+/// can confirm the words. A replaced file is not evidence.
+pub(crate) fn confirms_dispatch(
+    path: &Path,
+    boundary: Option<&crate::askqueue::TranscriptBoundary>,
+    words: &str,
+) -> bool {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    use std::os::unix::fs::MetadataExt;
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let Ok(meta) = file.metadata() else { return false };
+    if let Some(before) = boundary {
+        if (meta.dev(), meta.ino()) != (before.device, before.inode)
+            || meta.len() <= before.offset
+            || file.seek(SeekFrom::Start(before.offset)).is_err()
+        {
+            return false;
+        }
+    }
+    let end = meta.len().saturating_sub(boundary.map_or(0, |b| b.offset));
+    let reader = BufReader::new(file.take(end));
+    for line in reader.lines().map_while(Result::ok) {
+        let Ok(step) = serde_json::from_str::<Value>(&line) else { continue };
+        if is_step(&step, "USER_EXPLICIT", "USER_INPUT") {
+            let Some(index) = step["step_index"].as_u64() else { return false };
+            if boundary.and_then(|b| b.last_step).is_some_and(|last| index <= last) {
+                continue;
+            }
+            let Some(content) = step["content"].as_str() else { return false };
+            if content == words {
+                return true;
+            }
+            // The closing delimiter belongs to the provider's envelope.
+            // A literal delimiter in the person's prompt is part of it.
+            let Some(body) = content.strip_prefix("<USER_REQUEST>\n") else { return false };
+            let request = if body.trim_end().ends_with("</ADDITIONAL_METADATA>") {
+                body.rsplit_once("\n</USER_REQUEST>\n<ADDITIONAL_METADATA>").map(|(body, _)| body)
+            } else {
+                body.strip_suffix("\n</USER_REQUEST>")
+            };
+            return request == Some(words);
+        }
+    }
+    false
+}
+
 /// A model reply's words: none for a step that only calls tools.
 fn reply_of(v: &Value) -> Option<&str> {
     if !is_step(v, "MODEL", "PLANNER_RESPONSE") {
@@ -263,6 +333,32 @@ mod tests {
         )
         .unwrap()
         .rows
+    }
+
+    #[test]
+    fn dispatch_boundary_separates_identical_native_turns_and_duplicate_steps() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let words = "First line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nSecond line";
+        let step = |index| {
+            serde_json::json!({"step_index": index, "source":"USER_EXPLICIT",
+            "type":"USER_INPUT", "content":format!("<USER_REQUEST>\n{words}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nt\n</ADDITIONAL_METADATA>")})
+        };
+        writeln!(file, "{}", step(4)).unwrap();
+        let boundary = crate::askqueue::TranscriptBoundary::at_end(&path).unwrap();
+        assert!(!confirms_dispatch(&path, Some(&boundary), words));
+        writeln!(file, "{}", step(4)).unwrap();
+        assert!(!confirms_dispatch(&path, Some(&boundary), words));
+        writeln!(file, "{}", step(5)).unwrap();
+        assert!(!confirms_dispatch(&path, Some(&boundary), "First line"));
+        assert!(confirms_dispatch(&path, Some(&boundary), words));
+        let later = crate::askqueue::TranscriptBoundary::at_end(&path).unwrap();
+        assert!(!confirms_dispatch(&path, Some(&later), words));
+        std::fs::rename(&path, dir.path().join("old")).unwrap();
+        std::fs::write(&path, format!("{}\n", step(6))).unwrap();
+        assert!(!confirms_dispatch(&path, Some(&boundary), words));
     }
 
     #[test]

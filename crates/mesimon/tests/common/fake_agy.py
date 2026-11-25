@@ -53,13 +53,18 @@ def value(flag):
     return args[args.index(flag) + 1] if flag in args else None
 
 
-def mcp(folder):
+def mcp(folder, keep=False, die=False):
     path = os.path.join(folder, ".agents", "mcp_config.json")
     if not os.path.exists(path):
         return
     server = json.load(open(path))["mcpServers"]["mesimon"]
     child = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if die:
+        child.kill()
+        child.wait()
+        log("agy-shim-died.jsonl", child.pid)
+        return None
     replies = {}
 
     def send(message):
@@ -80,10 +85,12 @@ def mcp(folder):
                           "clientInfo": {"name": "antigravity-client", "version": "v1.0.0"}})
     send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
     ask(3, "tools/list", {})
-    child.kill()
-    child.wait()
     with open(os.path.join(HERE, "agy-mcp.json"), "w") as out:
         json.dump(replies, out)
+    if keep:
+        return child
+    child.kill()
+    child.wait()
 
 
 def transcript(conversation):
@@ -270,6 +277,16 @@ def main():
         "words": "",
     }
 
+    # The staging cases model 1.5.16: only opening the native registry dials
+    # the configured server. Other tests keep their original eager probe.
+    lazy = os.path.isfile(os.path.join(HERE, "lazy-registry"))
+    panel = False
+    shim = None
+    closing_until = 0
+    if lazy:
+        log("agy-process.jsonl", {"pid": os.getpid(), "pgid": os.getpgrp(),
+                                  "tty": os.ttyname(0), "pane": os.environ["TMUX_PANE"]})
+
     def run(command, payload):
         done = subprocess.run(
             command,
@@ -446,7 +463,22 @@ def main():
                 rows[top] = "> " if st.get("review") else "> " + PLACEHOLDER
                 cursor = (top, 2)
             rows.append(rule)
-            if st.get("review") == "panel":
+            if panel:
+                rows.append("MCP Servers")
+                if shim is not None and shim.poll() is None:
+                    names = [t["name"] for t in registry_tools()]
+                    rows.append(">  ✓ mesimon  Tools: " + ", ".join(names))
+                elif os.path.isfile(os.path.join(HERE, "agy-shim-died.jsonl")):
+                    rows.append(">  ✗ mesimon  Connection closed")
+                else:
+                    rows.append(">  mesimon  Initializing…")
+                rows.append("Keyboard: ↑/↓ Navigate  enter Actions  esc Exit")
+                cursor = (len(rows) - 2, 0)
+            elif closing_until:
+                # The panel footer has been erased but the input cursor has
+                # not returned to the composer in this partial repaint.
+                cursor = (len(rows), 0)
+            elif st.get("review") == "panel":
                 rows.append(f'Action required ({len(st["artifacts"])} left)')
                 for index, name in enumerate(st["artifacts"]):
                     selected = index == st["review_cursor"]
@@ -458,14 +490,27 @@ def main():
                 rows.append("? for shortcuts                               plan · Example · high")
             else:
                 rows.append(st["footer"])
-        frame = "\x1b[H\x1b[2J" + "\r\n".join(rows)
-        frame += "\x1b[%d;%dH" % (cursor[0] + 1, cursor[1] + 1)
+        # Save the terminal's actual cursor as it draws the chosen field.
+        # History, the editor and the registry can all wrap onto more rows.
+        row, offset = cursor
+        if row == len(rows):  # Partial close parks the cursor below the last rule.
+            rows.append("")
+        line = rows[row]
+        rows[row] = line[:offset] + "\x1b7" + line[offset:]
+        frame = "\x1b[H\x1b[2J" + "\r\n".join(rows) + "\x1b8"
         out.write(frame)
         out.flush()
         with open(os.path.join(HERE, "agy-box.txt"), "w") as box:
             box.write(st["box"])
 
+    def registry_tools():
+        with open(os.path.join(HERE, "agy-mcp.json")) as file:
+            return json.load(file)["tools/list"]["result"]["tools"]
+
     def begin(words, how):
+        if lazy:
+            names = [t["name"] for t in registry_tools()] if shim and shim.poll() is None else []
+            log("agy-at-submit.jsonl", {"words": words, "tools": names, "pid": os.getpid()})
         fresh = st["conversation"] is None
         st["conversation"] = st["conversation"] or MINTED
         if fresh:
@@ -486,10 +531,15 @@ def main():
         report("working")
 
     def submit():
+        nonlocal panel
         words = st["box"]
         if not words.strip():
             return
         st["box"] = ""
+        if words == "/mcp":
+            panel = True
+            log("agy-panel-open.jsonl", os.getpid())
+            return
         if st["working"]:
             st["queued"].append(words)
             log("agy-queued.jsonl", words)
@@ -597,6 +647,19 @@ def main():
 
     def key(data):
         """One read's worth of keys; returns False to exit."""
+        nonlocal panel, closing_until
+        if lazy:
+            log("agy-input.jsonl", {"hex": data.hex(), "panel": panel or bool(closing_until),
+                                    "modal": st["sign_in"] or st["dialog"]})
+        if panel or closing_until:
+            if panel and data == b"\x1b":
+                panel = False
+                closing_until = time.monotonic() + 0.16
+                paint()
+                log("agy-closing.jsonl", os.getpid())
+            else:
+                log("agy-wrong-view.jsonl", data.hex())
+            return True
         if st["sign_in"]:
             log("agy-sign-in-keys.jsonl", data.hex())
             return True
@@ -712,12 +775,20 @@ def main():
             i += 1
         return True
 
-    mcp(folder)
+    if not lazy:
+        mcp(folder)
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     tty.setraw(fd)
     out.write("\x1b[?2004h")
     try:
+        # Simulate a provider which has started but has drawn no recipient
+        # yet. The board (not this fixture) owns all queued and launch words.
+        deadline = time.monotonic() + 20
+        while os.path.isfile(os.path.join(HERE, "hold-first-paint")):
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.02)
         report("authenticating")
         if st["dialog"]:
             report("initializing")
@@ -735,6 +806,15 @@ def main():
                 data, pending = pending, b""
                 if not key(data):
                     return
+                paint()
+            if panel and not shim and not os.path.exists(os.path.join(HERE, "hold-registry")):
+                dead = os.path.isfile(os.path.join(HERE, "dead-shim"))
+                if not os.path.isfile(os.path.join(HERE, "agy-shim-died.jsonl")):
+                    shim = mcp(folder, keep=True, die=dead)
+                    paint()
+            if (closing_until and time.monotonic() >= closing_until
+                    and not os.path.isfile(os.path.join(HERE, "hold-partial"))):
+                closing_until = 0
                 paint()
             for cue in sorted(os.listdir(CUES)):
                 cue_path = os.path.join(CUES, cue)
@@ -807,6 +887,9 @@ def main():
                 elif cue == "quit":
                     return
     finally:
+        if shim is not None:
+            shim.stdin.close()
+            shim.wait(timeout=5)
         out.write("\x1b[?2004l")
         out.flush()
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)

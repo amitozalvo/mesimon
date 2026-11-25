@@ -2,6 +2,7 @@
 //! Private socket + `-f` config, never the user's tmux. Every fact this crate
 //! relies on was verified in docs/spikes/T-*.md.
 
+pub mod agy_stage;
 pub mod conf;
 
 use std::ffi::OsString;
@@ -203,6 +204,8 @@ pub fn nudge_reaper(server_pid: i32) -> bool {
 /// `set_path` on the writer's copy after the clone reaches the next sample's.
 #[derive(Clone)]
 pub struct TmuxBackend {
+    #[cfg(target_os = "macos")]
+    bootstrap: std::sync::Arc<std::sync::Mutex<()>>,
     sock: PathBuf,
     conf: PathBuf,
     /// The `PATH` every tmux invocation runs with, when the daemon has
@@ -246,6 +249,8 @@ impl TmuxBackend {
         let conf = conf_dir.join("tmux.conf");
         std::fs::write(&conf, conf::render(pane_died_cmd, false))?;
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            bootstrap: Default::default(),
             sock,
             conf,
             path: None,
@@ -423,6 +428,12 @@ impl TmuxBackend {
     fn ensure_server(&self) {
         #[cfg(target_os = "macos")]
         if !self.server_alive() {
+            // Concurrent fresh seats share one server. Another worker may
+            // have bootstrapped it while this one waited for the socket.
+            let _owner = self.bootstrap.lock().unwrap_or_else(|p| p.into_inner());
+            if self.server_alive() {
+                return;
+            }
             if let Err(e) = self.start_server() {
                 eprintln!(
                     "mesimon: the private tmux server did not start detached ({e:#}); \
@@ -493,6 +504,16 @@ impl TmuxBackend {
     /// identity a death frame is matched against, because a wake reuses the
     /// session NAME (T-245).
     pub fn spawn(&self, sid16: &str, cwd: &Path, argv: &[String]) -> Result<String> {
+        self.spawn_named(sid16, cwd, argv, None)
+    }
+
+    fn spawn_named(
+        &self,
+        sid16: &str,
+        cwd: &Path,
+        argv: &[String],
+        guard: Option<(&str, &str)>,
+    ) -> Result<String> {
         self.ensure_server();
         let mut args: Vec<String> = vec![
             "new-session".into(),
@@ -506,6 +527,44 @@ impl TmuxBackend {
             cwd.display().to_string(),
         ];
         args.extend(argv.iter().cloned());
+        if let Some((token, public)) = guard {
+            let t = format!("={sid16}:");
+            args.extend(
+                [
+                    ";",
+                    "select-pane",
+                    "-d",
+                    "-t",
+                    &t,
+                    ";",
+                    "set-option",
+                    "-t",
+                    &t,
+                    "@mesimon_launch",
+                    token,
+                    ";",
+                    "set-option",
+                    "-F",
+                    "-t",
+                    &t,
+                    "@mesimon_birth",
+                    conf::PANE_KEY,
+                    ";",
+                    "set-hook",
+                    "-t",
+                    &t,
+                    "client-attached",
+                    "detach-client",
+                ]
+                .map(str::to_owned),
+            );
+            // A process can exit before the registry opens. Its ordinary
+            // pane-died hook still names the durable session and exact pane.
+            if let Some(hook) = &self.pane_died_cmd {
+                args.extend([";", "set-hook", "-t", &t, "pane-died"].map(str::to_owned));
+                args.push(hook.replace("#{session_name}", public));
+            }
+        }
         let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
         Ok(self.run(&argrefs)?.trim().to_string())
     }
@@ -631,6 +690,20 @@ impl TmuxBackend {
         if text.is_empty() && !prefix.is_empty() {
             return self.send_text(sid16, prefix);
         }
+        let buffer = self.load_paste_buffer(text)?;
+        let mut keys = Vec::new();
+        if !prefix.is_empty() {
+            keys.extend(["send-keys", "-t", sid16, "-l", "--", prefix, ";"]);
+        }
+        keys.extend(["paste-buffer", "-p", "-b", &buffer, "-d", "-t", sid16]);
+        if let Err(error) = self.run(&keys) {
+            let _ = self.run(&["delete-buffer", "-b", &buffer]);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn load_paste_buffer(&self, text: &str) -> Result<String> {
         // Each load/paste pair owns its buffer. Steers can now paste on a
         // worker while another seat receives words from the board.
         static NEXT_BUFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -656,16 +729,7 @@ impl TmuxBackend {
         if !st.success() {
             bail!("tmux load-buffer failed");
         }
-        let mut keys = Vec::new();
-        if !prefix.is_empty() {
-            keys.extend(["send-keys", "-t", sid16, "-l", "--", prefix, ";"]);
-        }
-        keys.extend(["paste-buffer", "-p", "-b", &buffer, "-d", "-t", sid16]);
-        if let Err(error) = self.run(&keys) {
-            let _ = self.run(&["delete-buffer", "-b", &buffer]);
-            return Err(error);
-        }
-        Ok(())
+        Ok(buffer)
     }
 
     /// Discovery snapshot for `reconcile()` after a daemon restart.
@@ -1505,6 +1569,32 @@ mod tests {
         for key in ["C-r", "y", "n"] {
             assert!(matches!(be.press_review_key(sid, key).unwrap(), ReviewKey::InMode));
         }
+        be.kill_server().unwrap();
+    }
+
+    #[test]
+    fn staged_recovery_and_delivery_require_the_original_physical_pane() {
+        let f = fixture("agy-stage-identity", "t.sock");
+        let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let public = "abc1234567890123";
+        let stage = agy_stage::AgyStage::new("0123456789abcdef0123456789abcdef", public);
+        let argv = ["sleep".into(), "60".into()];
+        let birth = stage.spawn(&be, &f.dir, &argv).unwrap();
+        stage.publish(&be).unwrap();
+        assert_eq!(be.pane_key(public).unwrap(), birth);
+        assert!(stage.published(&be));
+
+        be.run(&["split-window", "-t", public, "sleep 60"]).unwrap();
+        assert!(!stage.published(&be));
+        assert!(stage.deliver(&be, "original launch", true).is_err());
+        stage.discard(&be);
+        assert_eq!(be.snapshot().unwrap().len(), 2);
+        be.kill_session(public).unwrap();
+
+        let replacement = be.spawn(public, &f.dir, &argv).unwrap();
+        assert_ne!(replacement, birth);
+        stage.discard(&be);
+        assert_eq!(be.pane_key(public).unwrap(), replacement);
         be.kill_server().unwrap();
     }
 

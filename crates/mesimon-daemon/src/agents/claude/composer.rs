@@ -220,6 +220,47 @@ pub fn read_as(shape: Shape, screen: &InputScreen) -> Composer {
     locate(&screen.lines, shape).map_or(Composer::Absent, |b| classify(screen, &b))
 }
 
+/// The insertion point must also belong to the empty box. While a panel
+/// repaints, the rules can remain visible with the cursor elsewhere.
+pub fn agy_input_active(screen: &InputScreen) -> bool {
+    // A long pasted line can soft-wrap at the terminal edge without the
+    // provider's two-space indent. Its cursor must still be between the
+    // original matching rules when Enter is admitted.
+    let Some(b) = locate(&screen.lines, Shape { exact: false, ..AGY }) else { return false };
+    let bottom = b.row + b.wrapped.len() + 1;
+    let footer = &screen.lines[bottom + 1..];
+    let panel = footer.iter().any(|l| l.trim() == "MCP Servers")
+        && footer.iter().any(|l| l.contains("esc Exit"));
+    !panel
+        && screen.lines[b.row - 1].trim() == screen.lines[bottom].trim()
+        && screen.cursor.is_some_and(|(_, row)| (b.row..bottom).contains(&row))
+}
+
+pub fn empty_agy_input(screen: &InputScreen) -> bool {
+    if !agy_input_active(screen) {
+        return false;
+    }
+    locate(&screen.lines, AGY).is_some_and(|b| {
+        screen.cursor == Some((b.indent + 2, b.row))
+            && classify(screen, &b) == Composer::Empty
+            && (b.rest.trim().is_empty()
+                || b.rest.trim()
+                    == "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)")
+    })
+}
+
+/// A working agy accepts Enter into its own queue, even with an empty
+/// composer. The idle shortcut hint belongs directly under the bottom rule.
+pub fn agy_idle_footer(screen: &InputScreen) -> bool {
+    let Some(b) = locate(&screen.lines, AGY) else { return false };
+    screen.lines.get(b.row + b.wrapped.len() + 2).is_some_and(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("?")
+            && words.next() == Some("for")
+            && words.next() == Some("shortcuts")
+    })
+}
+
 /// What the located composer `b` holds.
 fn classify(screen: &InputScreen, b: &Located) -> Composer {
     let wrapped_text = b.wrapped.iter().any(|l| !l.trim().is_empty());
@@ -532,6 +573,7 @@ mod tests {
         assert_eq!(read_as(AGY, &screen(&rest, Some((40, 3)))), Composer::Holding);
         let bare = format!("{rule}\n>\n{rule}\n{footer}");
         assert_eq!(read_as(AGY, &screen(&bare, Some((2, 1)))), Composer::Empty);
+        assert!(agy_idle_footer(&screen(&bare, Some((2, 1)))));
         let pasted = format!(
             "{rule}\n> Say only the word PONG.\n  Second line of the brief.\n{rule}\n{}",
             " ".repeat(90)
@@ -551,6 +593,9 @@ mod tests {
              Press up to edit queued messages"
         );
         assert_eq!(read_as(AGY, &screen(&turn, Some((2, 5)))), Composer::Empty);
+        assert!(!agy_idle_footer(&screen(&turn, Some((2, 5)))));
+        let busy = format!("? for shortcuts\n{rule}\n>\n{rule}\nesc to cancel");
+        assert!(!agy_idle_footer(&screen(&busy, Some((2, 2)))));
         // Neither harness reads the other's box.
         assert_eq!(read(&screen(&bare, None)), Composer::Absent);
         assert_eq!(

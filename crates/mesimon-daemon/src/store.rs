@@ -126,6 +126,8 @@ pub const COLUMNS_SCHEMA_TASK_NOTICE_OFF: u32 = 11;
 pub const MACHINE_TIERS_SCHEMA_AGY: u32 = 2;
 /// [`COLUMNS_SCHEMA_AGY`], for `sessions.json`.
 pub const SESSIONS_SCHEMA_AGY: u32 = 3;
+/// A writer unaware of the private pane would abandon its launch on restart.
+const SESSIONS_SCHEMA_AGY_STARTUP: u32 = 4;
 
 /// Whether an earlier build decodes this provider's word. Exhaustive: a
 /// provider added later is answered here before it compiles.
@@ -835,9 +837,9 @@ fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, b
                 }
             } else {
                 let found = v.get("schema_version").and_then(|s| s.as_u64()).unwrap_or(1) as u32;
-                match verdict(found, SESSIONS_SCHEMA_AGY) {
+                match verdict(found, SESSIONS_SCHEMA_AGY_STARTUP) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(sf, n, SESSIONS_SCHEMA_AGY));
+                        notices.push(future_notice(sf, n, SESSIONS_SCHEMA_AGY_STARTUP));
                         return (Vec::new(), true);
                     }
                     Verdict::Load => match serde_json::from_value::<SessionsFile>(v) {
@@ -1357,7 +1359,13 @@ pub(crate) fn sessions_text(sessions: &[SessionRecord]) -> Result<String> {
         sessions: &'a [SessionRecord],
     }
     let names_agy = sessions.iter().any(|s| kind_is_agy(s.kind));
-    let schema_version = if names_agy { SESSIONS_SCHEMA_AGY } else { SESSIONS_SCHEMA };
+    let schema_version = if sessions.iter().any(|s| s.agy_startup.is_some()) {
+        SESSIONS_SCHEMA_AGY_STARTUP
+    } else if names_agy {
+        SESSIONS_SCHEMA_AGY
+    } else {
+        SESSIONS_SCHEMA
+    };
     let sf = Borrowed { schema_version, sessions };
     Ok(serde_json::to_string_pretty(&sf)?)
 }
@@ -2135,7 +2143,7 @@ pub(crate) mod tests {
         );
         let session_text = format!(
             "{{\"schema_version\":{},\"sessions\":[{{\"kind\":\"future_agent\"}}]}}",
-            SESSIONS_SCHEMA_AGY + 1
+            SESSIONS_SCHEMA_AGY_STARTUP + 1
         );
         write(&columns, &column_text);
         write(&paths.sessions_file(), &session_text);

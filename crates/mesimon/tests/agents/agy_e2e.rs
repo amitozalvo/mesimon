@@ -52,7 +52,12 @@ impl Drop for Bed {
 impl Bed {
     /// The stand-in reads a trusted checkout from its own agy settings.
     fn boot(name: &str, trusted: bool) -> Option<Self> {
-        let env = [("MESIMON_SLEEP_MIN_AGE_MS", "0"), ("MESIMON_PANE_QUIET_MS", "600000")];
+        let env = [
+            ("MESIMON_SLEEP_MIN_AGE_MS", "0"),
+            ("MESIMON_PANE_QUIET_MS", "600000"),
+            ("MESIMON_NOTIFY", "off"),
+            ("MESIMON_SOUND", "off"),
+        ];
         let h = Harness::boot_staged(name, None, &env, |owner, repo| {
             init_repo(repo, "README.md", "agy fixture.\n");
             let fake = owner.dir.join("fake_agy.py");
@@ -64,6 +69,9 @@ impl Bed {
                 std::fs::create_dir_all(&home).unwrap();
                 let list = serde_json::json!({ "trustedWorkspaces": [repo.display().to_string()] });
                 std::fs::write(home.join("settings.json"), list.to_string()).unwrap();
+            }
+            if name.starts_with("agy-stage-receipt-") {
+                owner.set_env("MESIMON_RECORD_TRACE", &owner.dir.join("agy-trace.jsonl"));
             }
             owner.set_env("MESIMON_AGY_BIN", &fake);
             owner.set_env("MESIMON_AGY_HOME", &home);
@@ -2125,4 +2133,142 @@ fn an_autonomous_crown_answers_agy_questions_and_never_approvals() {
         ]
     );
     assert!(bed.printed().iter().all(|(ev, _)| ev != "PreToolUse"), "{:?}", bed.printed());
+}
+
+/// A fresh, private shared tmux server and the real board client for each case.
+/// The only provider on these boards is the stand-in installed by Bed.
+mod staged_launch {
+    use super::*;
+
+    fn check(case: &str) {
+        let Some(bed) = Bed::boot(&format!("agy-stage-{case}"), case != "trust") else { return };
+        let cli = bed.h.command(&[]);
+        let env = cli.get_envs().filter_map(|(k, v)| v.map(|v| (k, v)));
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/agy_startup.py");
+        let result = Proc::new("python3")
+            .env_clear()
+            .envs(env)
+            .env("MESIMON_NOTIFY", "off")
+            .env("MESIMON_SOUND", "off")
+            .env("MESIMON_DAEMON_BIN", cli.get_program())
+            .env_remove("TMUX")
+            .args(["-B"])
+            .arg(script)
+            .arg(case)
+            .arg(cli.get_program())
+            .arg(mesimon_backend_tmux::tmux_bin())
+            .arg(&bed.h.dir)
+            .current_dir(&bed.h.repo)
+            .output()
+            .unwrap();
+        if case == "send-crash" && result.status.success() {
+            eprint!("{}", String::from_utf8_lossy(&result.stderr));
+        }
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        if case == "publication" {
+            let handshake = std::fs::read(bed.h.dir.join("agy-mcp.json")).unwrap();
+            let replies: serde_json::Value = serde_json::from_slice(&handshake).unwrap();
+            assert_eq!(
+                replies["tools/list"]["result"]["tools"],
+                serde_json::json!(mesimon_core::mcp::tools_for(
+                    mesimon_core::board::AgentTools::Annotate
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn resend_waits_for_the_person_to_close_the_panel_and_retry() {
+        check("resend");
+    }
+
+    #[test]
+    fn ordinary_prompt_on_the_published_registry_preserves_the_words_or_refuses() {
+        check("prompt-open");
+    }
+
+    #[test]
+    fn ordinary_prompt_reaches_the_original_seat_after_the_registry_closes() {
+        check("prompt-closed");
+    }
+
+    #[test]
+    fn late_initial_receipt_cannot_leave_the_follow_up_sendable_again() {
+        check("receipt-late");
+    }
+
+    #[test]
+    fn fast_initial_receipt_delivers_the_busy_seats_follow_up_once() {
+        check("receipt-fast");
+    }
+
+    #[test]
+    fn identical_words_from_the_attached_pane_do_not_confirm_the_boards_occurrence() {
+        check("receipt-same");
+    }
+
+    #[test]
+    fn a_different_earlier_native_message_does_not_hide_the_boards_receipt() {
+        check("receipt-other");
+    }
+
+    #[test]
+    fn interrupted_explicit_send_restores_the_multiline_queue_for_review() {
+        check("send-crash");
+    }
+
+    #[test]
+    fn successful_explicit_send_delivers_the_multiline_queue_once() {
+        check("send-ok");
+    }
+
+    #[test]
+    fn staying_on_default_focus_attaches_to_the_editable_unsent_title() {
+        check("stay");
+    }
+
+    #[test]
+    fn birth_panel_and_publication_have_one_input_owner() {
+        check("publication");
+    }
+
+    #[test]
+    fn reload_keeps_the_unsubmitted_title_and_queued_words() {
+        check("reload");
+    }
+
+    #[test]
+    fn daemon_crash_keeps_the_unsubmitted_title_and_queued_words() {
+        check("crash");
+    }
+
+    #[test]
+    fn navigating_away_cancels_focus_before_publication() {
+        check("navigate");
+    }
+
+    #[test]
+    fn a_stalled_registry_releases_the_seat_with_the_task_unsent() {
+        check("stalled");
+    }
+
+    #[test]
+    fn a_dead_stdio_shim_releases_the_seat_with_the_task_unsent() {
+        check("dead");
+    }
+
+    #[test]
+    fn trust_is_available_as_soon_as_it_is_painted() {
+        check("trust");
+    }
+
+    #[test]
+    fn sign_in_is_available_as_soon_as_it_is_painted() {
+        check("auth");
+    }
+
+    #[test]
+    fn tools_off_and_resuming_a_known_conversation_skip_initialization() {
+        check("bypass");
+    }
 }

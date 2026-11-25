@@ -49,6 +49,7 @@
 //! (`usage::parse_agy`), and its `email`, which nothing reads.
 
 mod history;
+pub(crate) use history::confirms_dispatch;
 
 use std::path::{Path, PathBuf};
 

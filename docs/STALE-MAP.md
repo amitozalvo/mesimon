@@ -51413,3 +51413,11 @@ attribute on its rows; the ground stays the pane's, as before.
   plain cells in one ink; it fails without the fix on exactly `a`…`l`. `cargo ut
   --no-fail-fast`: mesimon-tui 1,617, no golden moved. `help::tests::questions_in_a_persons_
   words_find_their_passage` (mesimon-core, untouched here) fails on the base commit too.
+
+## Fresh agy seats open the MCP registry before the first prompt (T-1498)
+
+A fresh tools-enabled seat opens `/mcp` on a private, input-disabled pane on the board's tmux server. It waits up to 2.5 seconds for the checked Mesimon row listing `get_ticket`, closes the panel and checks that agy's cursor returned to the composer. The board then publishes the same physical pane. A plain start offers its editable title. A submitted start delivers the existing composed prompt. Trust and sign-in give the person the pane immediately. A registry failure leaves the task unsent. Tools-off starts and conversation resumes keep their ordinary launch path.
+
+The board checkpoints the first task before spawning. A follow-up queued during staging keeps its launch and pane identity across a restart. An idle footer can arrive after the replacement writer learns the first turn's conversation from Stop. Sampling the transcript path at the original send request left a delivered multiline follow-up on the board. The worker now reads the history boundary after observing the idle footer, and the writer rechecks it before authorizing paste. The next matching native user step after that boundary confirms delivery.
+
+The publication fixture checks the first submitted text and main's complete annotate-tier MCP schema on the same process. The installed agy 1.5.17 rig listed `get_ticket` and exercised the trust and sign-in dialogs on quiet disposable boards with zero model calls.

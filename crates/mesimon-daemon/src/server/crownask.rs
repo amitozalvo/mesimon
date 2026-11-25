@@ -632,8 +632,9 @@ impl Daemon {
         session: uuid::Uuid,
         frame: &HookFrame,
     ) -> bool {
+        let staged = self.owed.get(&session).is_some_and(|o| o.staged_queue.is_some());
         if frame.event != crate::agents::agy::PRE_INVOCATION {
-            return self.ack_owed(session, frame.payload["prompt"].as_str());
+            return !staged && self.ack_owed(session, frame.payload["prompt"].as_str());
         }
         if let (Some(from), Some(current)) = (frame.pane.as_deref(), self.pane_of(session)) {
             if from != current {
@@ -643,6 +644,23 @@ impl Daemon {
         let words = (frame.payload["invocationNum"].as_u64() == Some(0))
             .then(|| frame.payload["lastUserInput"].as_str())
             .flatten();
+        let original = frame.pane.is_some()
+            && crate::agents::agy::frame_conversation(frame).is_some_and(|c| {
+                self.board.session(session).and_then(|r| r.agy_conversation_id.as_deref())
+                    == Some(c)
+            });
+        if let Some(words) = words.filter(|_| original) {
+            self.native_staged_receipt(session, words);
+        }
+        if staged {
+            if !original || words.is_none() {
+                return false;
+            }
+            if !self.staged_queue_received(session, frame.pane.as_deref(), words) {
+                self.drop_owed(session);
+                return true;
+            }
+        }
         if self.owed.get(&session).is_some_and(|o| !o.agy_queued) {
             return self.ack_owed(session, words);
         }

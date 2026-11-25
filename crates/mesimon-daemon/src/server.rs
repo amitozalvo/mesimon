@@ -98,6 +98,7 @@ impl Mint {
     }
 }
 
+mod agy_startup;
 #[cfg(test)]
 mod arrival_tests;
 mod asynchooks;
@@ -603,6 +604,18 @@ enum Msg {
     /// what it found.
     ForgeRemotes(u64, Vec<(std::path::PathBuf, crate::forge::RemoteRead)>),
     ForgeSampled(u64, crate::forge::Sample),
+    AgyQueueHistory(uuid::Uuid, Sender<Result<Option<String>, String>>),
+    AgyQueuePrepared(
+        uuid::Uuid,
+        ulid::Ulid,
+        Option<String>,
+        Option<crate::askqueue::TranscriptBoundary>,
+        Sender<Result<(), String>>,
+    ),
+    AgyQueueSent(uuid::Uuid, ulid::Ulid, Result<(), String>, Sender<Result<(), String>>),
+    AgyQueueConfirmed(uuid::Uuid, ulid::Ulid),
+    AgyLaunchInput(uuid::Uuid, uuid::Uuid, Option<ulid::Ulid>, Option<String>, bool),
+    AgyPublished(uuid::Uuid, uuid::Uuid, Result<(String, agy_startup::Publication), String>),
     /// The pane sampler's reads landed (T-857): `pane_facts`, `activity`,
     /// the startup and composer captures, `ps`, `server_alive` and the
     /// folder probe, taken off the writer thread, dated when they began.
@@ -1476,6 +1489,8 @@ pub fn run(paths: Paths) -> Result<()> {
     notices.extend(import_notices);
 
     // Reconcile persisted records against the live private server (D24).
+    let unowned =
+        if sessions_write_barred { Vec::new() } else { agy_startup::recover(&backend, &mut board) };
     let panes = backend.panes();
     // A failed/unavailable inspection cannot prove a parked process gone.
     // Reconstruct its lost reaper reservation before accepting any starts.
@@ -1485,7 +1500,8 @@ pub fn run(paths: Paths) -> Result<()> {
     // eviction and shared-checkout start until a person launched something.
     let inspected = absence_proven(&panes, &backend, |_| true);
     let parked_unverified = unverified_parked(&board.sessions, inspected);
-    let snap = panes.ok().flatten().unwrap_or_default();
+    let mut snap = panes.ok().flatten().unwrap_or_default();
+    snap.retain(|p| !unowned.contains(&p.session_name));
     let rec = reconcile(&board.sessions, &snap);
     // The user may have left a session while the daemon was down (this repo
     // restarts one after every daemon-side rebuild). Reconcile still says
@@ -1636,7 +1652,30 @@ pub fn run(paths: Paths) -> Result<()> {
     let queued: Vec<QueuedAsk> = queue_entries
         .into_iter()
         .filter_map(|e| {
+            let staged_at = match e.seat {
+                crate::askqueue::PersistedSeat::Staged { launched_at, .. } => Some(launched_at),
+                _ => None,
+            };
+            let recipient = match &e.seat {
+                crate::askqueue::PersistedSeat::Staged { recipient, .. } => recipient.clone(),
+                _ => None,
+            };
+            let held = staged_at.map(|_| {
+                if recipient.is_some() {
+                    "review delivery after restart"
+                } else {
+                    "review after restart"
+                }
+            });
             let (seat, cwd) = match e.seat {
+                crate::askqueue::PersistedSeat::Staged { session, launched_at, .. } => {
+                    let cwd = board
+                        .session(session)
+                        .filter(|r| r.ticket == e.ticket && r.launched_at == Some(launched_at))
+                        .map(|r| r.cwd.clone())
+                        .unwrap_or_default();
+                    (QueuedSeat::Pane(session), cwd)
+                }
                 crate::askqueue::PersistedSeat::Wake { session } => {
                     let rec = board.session(session)?;
                     (QueuedSeat::Wake(session), rec.cwd.clone())
@@ -1646,6 +1685,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 }
             };
             Some(QueuedAsk {
+                recipient,
+                staged_at,
                 ticket: e.ticket,
                 seat,
                 cwd,
@@ -1655,7 +1696,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 sends: false,
                 accept_plan: false,
                 send_on_accept: false,
-                held: None,
+                held,
                 plan: e.plan,
                 deliver: Deliver::Idle,
                 from_board: None,
@@ -1840,6 +1881,17 @@ pub fn run(paths: Paths) -> Result<()> {
         }
     }
     d.persist_queue();
+    for id in d
+        .queued
+        .iter()
+        .filter_map(|q| match q.seat {
+            QueuedSeat::Pane(id) if q.recipient.is_some() => Some(id),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    {
+        d.read_staged_receipt(id);
+    }
     // Board sharing (T-215): identity, this board's sharing state, the
     // relay executor. Before any client can observe the board, so the first
     // snapshot already says whether it is shared.
@@ -1979,6 +2031,12 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
             Msg::ForgeSampled(..) => "forge sampled".into(),
+            Msg::AgyQueueHistory(..) => "agy queued transcript".into(),
+            Msg::AgyQueuePrepared(..) => "agy queued dispatch checkpoint".into(),
+            Msg::AgyQueueSent(..) => "agy queued transport result".into(),
+            Msg::AgyQueueConfirmed(..) => "agy queued native receipt".into(),
+            Msg::AgyLaunchInput(..) => "agy launch input".into(),
+            Msg::AgyPublished(..) => "agy startup".into(),
             Msg::PaneSampled(_) => "pane sampled".into(),
             Msg::ForgeBurst(..) => "forge burst".into(),
             Msg::Backfilled(..) => "backfill".into(),
@@ -2063,6 +2121,20 @@ pub fn run(paths: Paths) -> Result<()> {
             }
             Msg::ForgeRemotes(epoch, found) => d.forge_remotes_read(epoch, found),
             Msg::ForgeSampled(gen, sample) => d.on_forge_sampled(gen, sample),
+            Msg::AgyQueueHistory(id, reply) => {
+                let _ = reply.send(d.staged_history(id));
+            }
+            Msg::AgyQueuePrepared(id, op, path, boundary, reply) => {
+                let _ = reply.send(d.prepare_staged_queue(id, op, path.as_deref(), boundary));
+            }
+            Msg::AgyQueueSent(id, op, sent, reply) => {
+                let _ = reply.send(d.staged_queue_sent(id, op, sent));
+            }
+            Msg::AgyQueueConfirmed(id, op) => d.confirm_staged_queue(id, op),
+            Msg::AgyLaunchInput(id, token, receipt, title, sent) => {
+                d.agy_launch_input_done(id, token, receipt, title, sent)
+            }
+            Msg::AgyPublished(id, token, result) => d.agy_published(id, token, result),
             Msg::PaneSampled(sample) => d.on_pane_sampled(*sample),
             Msg::ForgeBurst(epoch, sample) => d.on_forge_burst(epoch, sample),
             Msg::Backfilled(found) => d.on_backfilled(found),
@@ -2929,6 +3001,8 @@ enum WakeBox {
 /// until the ack; a PASTED entry went in with its own Enter and only waits,
 /// `INFLIGHT_MS`, before the checkout stops counting it as busy.
 struct Owed {
+    /// The original queue entry stays durable through native receipt.
+    staged_queue: Option<u64>,
     /// Identity of this delivery across its launch-to-mod conversion (T-1042).
     receipt_id: ulid::Ulid,
     ticket: ulid::Ulid,
@@ -3124,6 +3198,7 @@ impl Owed {
     fn pasted(ticket: ulid::Ulid, ack: Ack, now: u64) -> Self {
         Owed {
             receipt_id: ulid::Ulid::new(),
+            staged_queue: None,
             ticket,
             parked: None,
             presses: 0,
@@ -3189,6 +3264,8 @@ struct ActExtra {
 /// the board (T-263).
 #[derive(Clone)]
 struct QueuedAsk {
+    recipient: Option<crate::askqueue::Recipient>,
+    staged_at: Option<u64>,
     ticket: ulid::Ulid,
     /// The seat it was queued at; a seat that changed at delivery time drops
     /// it rather than redirecting the words (`sweep_queue`).
@@ -6674,6 +6751,13 @@ impl Daemon {
             Some(mesophon::Answered::Nothing) => observation.signal = None,
             None => {}
         }
+        if frame.event == crate::agents::agy::STOP
+            && frame.pane.is_some()
+            && frame.pane == self.pane_of(id)
+            && crate::agents::agy::frame_conversation(&frame) == agy_lead.as_deref()
+        {
+            self.read_staged_receipt(id);
+        }
         let mut dirty = observation.metadata_changed;
         let quota_moved = self.on_agy_report(id, &frame, now);
         // Bookkeeping sees the original hook signal. Only the attention
@@ -7126,6 +7210,9 @@ impl Daemon {
     /// anew, as the first paste read them (T-117). The mark stays until the
     /// ack, so a resend that fails again still says so.
     fn resend_unsent(&mut self, ticket: ulid::Ulid) -> Response {
+        if self.board.pane_target(ticket).is_some_and(|r| r.agy_starting()) {
+            return Response::Err { message: "agy is starting ∙ retry shortly".into() };
+        }
         let Some(rec) = self.board.pane_target(ticket) else {
             return Response::Err {
                 message: "no live agent session on this ticket — start or wake one first".into(),
@@ -7154,6 +7241,17 @@ impl Daemon {
             };
         }
         let parked = Parked { text: unsent.text, brief: unsent.brief, title: unsent.brief };
+        if let Some(token) = rec.agy_startup {
+            // One explicit attempt, with the unsent checkpoint kept until
+            // native receipt. A refusal on the panel never arms a later key.
+            let words = self.launch_words(ticket, &parked);
+            let mut owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+            owed.sent = Some(parked);
+            self.owed.insert(id, owed);
+            self.agy_launch_input(id, token, words, None);
+            self.feed.board("local", "prompt_resent", Some(ticket));
+            return Response::Ok;
+        }
         self.send_launch_words(id, ticket, parked, "prompt_resent")
     }
 
@@ -7857,6 +7955,9 @@ impl Daemon {
         let owed = self.owed.remove(&id);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.pending_submit = false;
+            if owed.is_some() && rec.unsent.is_none() && !rec.agy_starting() {
+                rec.agy_startup = None;
+            }
         }
         owed
     }
@@ -7961,6 +8062,9 @@ impl Daemon {
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
+        if !rec.agy_starting() {
+            rec.agy_startup = None;
+        }
         let ticket = rec.ticket;
         // A crown ask's words still parked on a Claude seat (T-984) are in
         // no box: no paste or Enter of the board's went in, so the prompt is
@@ -8070,6 +8174,12 @@ impl Daemon {
                 self.crown_ask_acked(ticket, id, ask, words);
             }
             changed = true;
+        }
+        // A durable staged message has its own native word receipt. A
+        // different prompt, or an uncorrelated prompt after restart, leaves
+        // it available for the person to review.
+        if self.queued.iter().any(|q| q.ticket == ticket && q.staged_at.is_some()) {
+            return changed;
         }
         if board_prompt || command || boards_own {
             return changed;
@@ -8207,9 +8317,14 @@ impl Daemon {
                 self.agy_prefills.insert(id, (title, now));
                 continue;
             }
+            let staged = rec.agy_startup.is_some();
             match self.screen_since(&sid, since).map(|s| crate::agents::read_box(rec.kind, s)) {
                 Some(Composer::Empty) => {
                     self.agy_prefills.remove(&id);
+                    if let Some(token) = rec.agy_startup {
+                        self.agy_launch_input(id, token, format!("{title} "), Some(title));
+                        continue;
+                    }
                     if self.backend.send_text(&sid, &format!("{title} ")).is_ok() {
                         self.title_typed(id, &title);
                         changed = true;
@@ -8223,6 +8338,7 @@ impl Daemon {
                 }
                 _ => {}
             }
+            changed |= staged && !self.agy_prefills.contains_key(&id);
         }
         changed
     }
@@ -8507,8 +8623,31 @@ impl Daemon {
             // (`mod_bridge_up`); one that has not polled by `bridge_by` never
             // will, and the words take the paste road from here, title and
             // all, with the composer's own wait.
+            let launch_token = rec.agy_startup;
             if claude && parked && self.mod_deliver_parked(id) {
                 changed = true;
+                continue;
+            }
+            if let Some(token) = launch_token.filter(|_| parked) {
+                self.pane_due.screen(&sid16);
+                let entry = &self.owed[&id];
+                if self
+                    .screen_since(&sid16, entry.screen_after)
+                    .is_some_and(crate::agents::claude::composer::empty_agy_input)
+                {
+                    let owed = self.owed.get_mut(&id).unwrap();
+                    let parked = owed.parked.take().expect("parked launch");
+                    owed.sent = Some(parked.clone());
+                    owed.sent_at = Some(now);
+                    owed.next_press = None;
+                    owed.presses = 0;
+                    owed.expires = Some(now + INFLIGHT_MS);
+                    let words = self.launch_words(ticket, &parked);
+                    self.agy_launch_input(id, token, words, None);
+                } else if entry.ready_by.is_some_and(|by| now >= by) {
+                    self.drop_owed(id);
+                    changed = true;
+                }
                 continue;
             }
             if claude && parked {
@@ -14236,7 +14375,7 @@ impl Daemon {
             })
             .collect();
         for o in self.owed.values() {
-            if o.ack.word == Ack::QUEUED.word {
+            if o.ack.word == Ack::QUEUED.word && o.staged_queue.is_none() {
                 out.push(Pending {
                     ticket: o.ticket,
                     action: PendingAction::Ask,
@@ -14712,12 +14851,16 @@ impl Daemon {
 
     /// The single write path for `queue.json` (T-418): the starts and wakes
     /// of the ask queue, in list order — the board order is re-read at every
-    /// drain, never stored. A `Pane` entry is never written (see `queued`).
+    /// drain, never stored. A private agy launch also retains its queued words.
     /// Called after every mutation of `queued`, so the file is the list.
-    fn persist_queue(&self) {
-        if self.queue_barred {
-            return;
+    fn persist_queue(&mut self) {
+        if let Err(error) = self.save_queue() {
+            self.journal.line(&format!("could not save queued asks: {error}"));
         }
+    }
+
+    fn save_queue(&self) -> Result<()> {
+        anyhow::ensure!(!self.queue_barred, "queued asks file is protected");
         let entries: Vec<crate::askqueue::QueuedEntry> = self
             .queued
             .iter()
@@ -14725,11 +14868,18 @@ impl Daemon {
                 // A held ask (T-413) is memory-only, like a pane ask: the
                 // crown's words never wait in a file for a restart to send,
                 // whether a person or the queue would send them (T-550).
-                if q.by.is_some() || q.held.is_some() || q.from_board.is_some() {
+                if q.by.is_some()
+                    || (q.held.is_some() && q.staged_at.is_none())
+                    || q.from_board.is_some()
+                {
                     return None;
                 }
                 let seat = match q.seat {
-                    QueuedSeat::Pane(_) => return None,
+                    QueuedSeat::Pane(session) => crate::askqueue::PersistedSeat::Staged {
+                        session,
+                        launched_at: q.staged_at?,
+                        recipient: q.recipient.clone(),
+                    },
                     QueuedSeat::Wake(session) => crate::askqueue::PersistedSeat::Wake { session },
                     QueuedSeat::Start(provider) => {
                         crate::askqueue::PersistedSeat::Start { provider }
@@ -14745,7 +14895,7 @@ impl Daemon {
                 })
             })
             .collect();
-        let _ = crate::askqueue::save(&self.paths, &entries);
+        crate::askqueue::save(&self.paths, &entries)
     }
 
     /// Header figures (D33e) — real measurements only.
@@ -16516,6 +16666,20 @@ impl Daemon {
             self.refuse_before_keys(id, ticket, why);
             return Err(why.into());
         }
+        // A timed-out registry and a partial repaint can both leave the
+        // ordinary box rules visible. Every board paste into this launch
+        // uses the same original-pane worker as its Resend.
+        if let Some(token) = rec.agy_startup {
+            if rec.agy_starting() || self.owed.contains_key(&id) {
+                self.refuse_before_keys(id, ticket, PROMPT_WAITING);
+                return Err(PROMPT_WAITING.into());
+            }
+            let mut owed = Owed::pasted(ticket, ack, now_ms());
+            owed.sent_at = None;
+            self.owed.insert(id, owed);
+            self.agy_launch_input(id, token, text.to_owned(), None);
+            return Ok(());
+        }
         let immediately = immediately && !self.session_idle(id);
         // A shell line (T-876) is the box's: `!` switches Claude Code into
         // bash mode only from an empty box, and into one holding a draft
@@ -17177,6 +17341,13 @@ impl Daemon {
     /// on disk never carries one (T-366). So does the count of an idle
     /// agent's background tasks (T-599): the registry is never persisted.
     fn decorate(&self, rec: &mut mesimon_core::board::SessionRecord) {
+        // The disk checkpoint becomes an unsent offer only after an interruption.
+        if rec.agy_starting()
+            || (rec.agy_startup.is_some()
+                && (rec.pending_submit || self.agy_prefills.contains_key(&rec.id)))
+        {
+            rec.unsent = None;
+        }
         if rec.shell_close_request.as_ref().is_some_and(|q| {
             q.expires_ms <= now_ms() || self.board.crown_holder().map(|t| t.id) != Some(q.crown)
         }) {
@@ -17449,6 +17620,7 @@ impl Daemon {
         // and the relaunch waits for idle: sent now at a working pane, the
         // words queue behind the turn instead of landing on the old tier.
         let queued = queued
+            || matches!(seat, QueuedSeat::Pane(id) if self.board.session(id).is_some_and(|r| r.agy_starting()))
             || matches!(seat, QueuedSeat::Pane(id) if self.tier_owed(id) && !self.session_at_rest(id));
         // Blank in, nothing out: an empty paste would press Enter on a turn
         // the user never wrote. An EMPTY SEAT is the one exception (T-294):
@@ -18108,8 +18280,19 @@ impl Daemon {
                 }
             }
         }
+        let staged_at = match seat {
+            QueuedSeat::Pane(id) if by.is_none() && peer.is_none() => self
+                .board
+                .session(id)
+                .filter(|r| r.agy_startup.is_some() && r.state.has_pane())
+                .and_then(|r| r.launched_at),
+            _ => None,
+        };
+        let before = staged_at.map(|_| self.queued.clone());
         if let Some(q) = self.queued.iter_mut().find(|q| q.ticket == ticket) {
             q.text = text;
+            q.staged_at = staged_at;
+            q.recipient = None;
             // Editing queued words does not reinterpret the accepted start
             // after a project provider switch.
             if !matches!((&q.seat, &seat), (QueuedSeat::Start(_), QueuedSeat::Start(_))) {
@@ -18137,6 +18320,8 @@ impl Daemon {
             }
         } else {
             self.queued.push(QueuedAsk {
+                recipient: None,
+                staged_at,
                 ticket,
                 seat,
                 cwd,
@@ -18159,7 +18344,14 @@ impl Daemon {
         if held.is_some() {
             self.feed.board("automation", "queued_ask_held_question", Some(ticket));
         }
-        self.persist_queue();
+        if let Some(before) = before {
+            if let Err(error) = self.save_queue() {
+                self.queued = before;
+                return Err(error.to_string());
+            }
+        } else {
+            self.persist_queue();
+        }
         Ok(())
     }
 
@@ -18221,6 +18413,8 @@ impl Daemon {
         let sends = self.crown_ask_hold(crown, target, &seat).is_none();
         let held = self.session_asking(session).then_some("agent asked");
         self.queued.push(QueuedAsk {
+            recipient: None,
+            staged_at: None,
             ticket: target,
             seat,
             cwd,
@@ -18409,6 +18603,21 @@ impl Daemon {
     /// `queued_target_ready` with the checkout's reaping tickets read once
     /// for a whole drain pass (`drain_queued` reads nothing it changes).
     fn queued_target_ready_in(&self, q: &QueuedAsk, reaping: &[ulid::Ulid]) -> bool {
+        if let QueuedSeat::Pane(id) = q.seat {
+            if self.board.session(id).is_some_and(SessionRecord::agy_starting) {
+                return false;
+            }
+            if let Some(at) = q.staged_at {
+                if !self.board.session(id).is_some_and(|r| {
+                    r.launched_at == Some(at)
+                        && r.state.has_pane()
+                        && r.agy_startup.is_none()
+                        && r.unsent.is_none()
+                }) {
+                    return false;
+                }
+            }
+        }
         // A person may have started another worker since a crown wake
         // or start queued. Recheck live ownership at delivery, even if it is idle.
         // Other queued reservations are ordered by the queue, not blockers
@@ -18620,6 +18829,11 @@ impl Daemon {
         take.sort_unstable_by(|a, b| b.cmp(a));
         let mut changed = false;
         for i in take {
+            if self.queued[i].staged_at.is_some() {
+                let ticket = self.queued[i].ticket;
+                changed |= matches!(self.send_queued_ask(ticket), Response::Ok);
+                continue;
+            }
             let entry = self.queued.remove(i);
             // Kept for `paste_at`'s refusal (T-958): a person who opened the
             // pane since the sample gets no key, and the entry goes back.
@@ -18766,7 +18980,7 @@ impl Daemon {
             .iter()
             .filter(|q| {
                 let ticket_gone = self.board.ticket(q.ticket).is_none_or(|t| t.is_archived());
-                ticket_gone || !self.seat_stands(q.ticket, &q.seat)
+                ticket_gone || (q.staged_at.is_none() && !self.seat_stands(q.ticket, &q.seat))
             })
             .map(|q| q.ticket)
             .collect();
@@ -18848,10 +19062,35 @@ impl Daemon {
     fn ahead_of_queue<R>(
         &mut self,
         ticket: ulid::Ulid,
-        why: &str,
-        actor: &str,
+        why: &'static str,
+        actor: &'static str,
         send: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        // A guarded paste can still refuse a panel or a new attachment on
+        // its worker. Keep the older entry durable until transport succeeds.
+        if let Some(rec) = self.board.pane_target(ticket).filter(|r| r.agy_startup.is_some()) {
+            if let Some(q) =
+                self.queued.iter().find(|q| q.ticket == ticket && q.staged_at.is_some())
+            {
+                let (id, at, words) = (rec.id, q.queued_at, q.text.clone());
+                let previous = self.owed.get(&id).map(|o| o.receipt_id);
+                let response = send(self);
+                if let Some(op) =
+                    self.owed.get(&id).map(|o| o.receipt_id).filter(|op| Some(*op) != previous)
+                {
+                    self.steer_effects.entry(op).or_default().push(Box::new(move |d, sent| {
+                        if sent
+                            && d.queued
+                                .iter()
+                                .any(|q| q.ticket == ticket && q.queued_at == at && q.text == words)
+                        {
+                            d.forget_queued(ticket, why, actor, "person");
+                        }
+                    }));
+                }
+                return response;
+            }
+        }
         let taken = self.take_queued(ticket, "person");
         self.refused_for_person = None;
         let sent = send(self);
@@ -18873,6 +19112,20 @@ impl Daemon {
         sent
     }
 
+    fn authorize_queued_delivery(&mut self, id: uuid::Uuid) -> Result<(), Response> {
+        if !self.control_delivery_allowed(id) {
+            return Err(Response::Err { message: "prompt authorization expired".into() });
+        }
+        let paired = self.control_delivery_principal(id);
+        let action = if paired.is_some() { Action::PromptExisting } else { Action::Mutate };
+        let principal = paired.unwrap_or(Principal::Automation { rule: "queued_ask".into() });
+        if authorize(&principal, &action, &Resource::Session { id }).denied() {
+            self.control_cancel(id);
+            return Err(Response::Err { message: "prompt not authorized".into() });
+        }
+        Ok(())
+    }
+
     fn deliver_queued_ask(
         &mut self,
         ticket: ulid::Ulid,
@@ -18889,15 +19142,8 @@ impl Daemon {
             _ => None,
         };
         if let Some(id) = id {
-            if !self.control_delivery_allowed(id) {
-                return Response::Err { message: "prompt authorization expired".into() };
-            }
-            let paired = self.control_delivery_principal(id);
-            let action = if paired.is_some() { Action::PromptExisting } else { Action::Mutate };
-            let principal = paired.unwrap_or(Principal::Automation { rule: "queued_ask".into() });
-            if authorize(&principal, &action, &Resource::Session { id }).denied() {
-                self.control_cancel(id);
-                return Response::Err { message: "prompt not authorized".into() };
+            if let Err(response) = self.authorize_queued_delivery(id) {
+                return response;
             }
         }
         let response = self.deliver(ticket, seat, text, ack, plan, immediately);
@@ -19188,6 +19434,13 @@ impl Daemon {
         let Some(i) = self.queued.iter().position(|q| q.ticket == ticket) else {
             return Response::Err { message: "nothing queued on this ticket".into() };
         };
+        if let QueuedSeat::Pane(id) = self.queued[i].seat {
+            if self.board.session(id).is_some_and(SessionRecord::agy_starting) {
+                return Response::Err {
+                    message: "agy is starting ∙ the words stay queued".into()
+                };
+            }
+        }
         // A pane on a dialog takes a paste as an ANSWER (T-420): the words
         // would land in the question, or the plan's revise row. The person
         // answers in the pane first; the ask keeps waiting. A question the
@@ -19197,6 +19450,14 @@ impl Daemon {
                 return Response::Err {
                     message: mesimon_core::command::ANSWER_IN_PANE_FIRST.into(),
                 };
+            }
+        }
+        if let QueuedSeat::Pane(id) = self.queued[i].seat {
+            if self.queued[i].staged_at.is_some() {
+                if let Err(response) = self.authorize_queued_delivery(id) {
+                    return response;
+                }
+                return self.dispatch_staged_queue(i, id);
             }
         }
         let q = self.queued.remove(i);
@@ -20837,6 +21098,9 @@ impl Daemon {
             rec.codex_plan_owed = plan;
         }
         let launch = self.launch(&argv, &self.launch_vars(ticket, &cwd, id, kind, &pick));
+        if kind == SessionKind::Agy && self.agent_tools_for(ticket) != AgentTools::Off {
+            return self.start_agy_staged(rec, cwd, launch, submit_prompt, prompt);
+        }
         match self.backend.spawn(&rec.sid16(), &cwd, &launch) {
             Ok(pane) => rec.pane_key = Some(pane),
             Err(e) => return Response::Err { message: format!("spawn failed: {e}") },
@@ -22903,8 +23167,13 @@ impl Daemon {
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
             return Response::Err { message: "no such session".into() };
         };
+        let launch = rec.agy_startup.take();
+        if let Some(token) = launch {
+            let backend = self.backend.clone();
+            std::thread::spawn(move || agy_startup::stage(id, token).discard(&backend));
+        }
         let owned = !rec.observe_only();
-        let reap = (owned && rec.holds_process()).then(|| rec.sid16());
+        let reap = (launch.is_none() && owned && rec.holds_process()).then(|| rec.sid16());
         // Kill on a live session ends the process; the conversation survives
         // and its corpse stays on the ticket rail. Kill on an already-dead
         // record is the rail's dismissal gesture — the one exit the rail hides.
@@ -23733,6 +24002,9 @@ impl Daemon {
         let Some(rec) = self.board.session(id) else {
             return Err("no such session".into());
         };
+        if rec.agy_starting() {
+            return Err("agy is starting ∙ retry shortly".into());
+        }
         if matches!(park, Park::Automatic | Park::Inactivity) {
             mesimon_core::quiet::bulk_sleep_eligible(rec.kind, &rec.state)
                 .map_err(str::to_owned)?;
@@ -24237,6 +24509,9 @@ impl Daemon {
         let Some(rec) = self.board.session(session) else {
             return Response::Err { message: "no such session".into() };
         };
+        if rec.agy_starting() {
+            return Response::Err { message: "agy is starting ∙ retry shortly".into() };
+        }
         if matches!(rec.state, SessionState::Sleeping) {
             return Response::Err { message: "asleep — wake it first".into() };
         }
@@ -25112,6 +25387,8 @@ mod queued_person_push_tests {
         ));
         let sid = board.sessions[0].sid16();
         let queued = vec![QueuedAsk {
+            recipient: None,
+            staged_at: None,
             ticket,
             seat: QueuedSeat::Pane(id),
             cwd,
@@ -26808,6 +27085,8 @@ mod crown_checkout_tests {
         d.reaping.remove(&sid);
         assert!(d.agent_board_view(crown).checkout_held_by.is_empty());
         d.queued.push(QueuedAsk {
+            recipient: None,
+            staged_at: None,
             ticket,
             seat: QueuedSeat::Wake(session),
             cwd: d.paths.repo_root.display().to_string(),

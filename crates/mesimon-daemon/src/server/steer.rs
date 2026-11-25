@@ -39,8 +39,10 @@ pub(super) fn check(tx: &Sender<Msg>, id: uuid::Uuid, receipt: ulid::Ulid) -> Re
 
 impl Daemon {
     pub(super) fn checking_steer(&self, ticket: ulid::Ulid) -> Option<ulid::Ulid> {
-        let owed = self.owed.get(&self.prompt_target(ticket)?)?;
-        (owed.steer.is_some() && owed.sent_at.is_none()).then_some(owed.receipt_id)
+        let id = self.prompt_target(ticket)?;
+        let owed = self.owed.get(&id)?;
+        let staged = owed.parked.is_none() && self.board.session(id)?.agy_startup.is_some();
+        (owed.sent_at.is_none() && (owed.steer.is_some() || staged)).then_some(owed.receipt_id)
     }
 
     /// Success bookkeeping for a send accepted by the dispatch. A pending
@@ -173,6 +175,14 @@ impl Daemon {
             .session(id)
             .filter(|r| r.state.has_pane() && !r.codex_stopping)
             .ok_or("the pane changed before delivery")?;
+        if let Some(stamp) = self.owed.get(&id).and_then(|o| o.staged_queue) {
+            if self.pending_staged_dispatch(rec, stamp).is_none() {
+                return Err("the original queued message or its destination changed".into());
+            }
+            if !self.session_idle(id) {
+                return Err("original agent is busy ∙ the words stay queued".into());
+            }
+        }
         if matches!(rec.state, SessionState::RequiresAction { .. }) {
             return Err(mesimon_core::command::ANSWER_IN_PANE_FIRST.into());
         }

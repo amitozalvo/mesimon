@@ -520,6 +520,10 @@ pub struct SessionRecord {
     /// prefill, which is the ordinary spawn's behaviour anyway.
     #[serde(default)]
     pub pending_submit: bool,
+    /// This fresh agy launch owns a guarded temporary tmux session. Its
+    /// ordinary address accepts input only after publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_startup: Option<uuid::Uuid>,
     /// Fresh Codex input has not yet been proven ready for the ticket title.
     /// Persist separately from the owed Enter so startup modals and handover
     /// cannot cause Mesimon to type into a dialog or duplicate the title.
@@ -752,6 +756,12 @@ impl SessionRecord {
             && (self.native || !self.argv.iter().any(|a| a == "--settings"))
     }
 
+    /// A private launch has no published pane key. The token survives
+    /// publication until the original prefill or first prompt is accounted for.
+    pub fn agy_starting(&self) -> bool {
+        self.agy_startup.is_some() && self.pane_key.is_none() && self.state.has_pane()
+    }
+
     /// Words that never reached this seat's agent (T-570), while there is a
     /// pane to resend them into. A parked or dead seat has nothing to type
     /// at, and its card says so in its own words.
@@ -850,6 +860,7 @@ impl SessionRecord {
             agent_plan_key: None,
             observation_hold: kind == SessionKind::Codex,
             pending_submit: false,
+            agy_startup: None,
             pending_prefill: false,
             codex_submit_sent: false,
             codex_board_submit: false,
