@@ -21,7 +21,7 @@ impl AgyStage {
     }
 
     pub fn screen(&self, tm: &TmuxBackend) -> Result<InputScreen> {
-        tm.capture_input_screen(&format!("={}:", self.name))
+        tm.capture_live_input_screen(&format!("={}:", self.name))
     }
 
     fn guarded(&self, tm: &TmuxBackend, name: &str, condition: &str, command: &str) -> Result<()> {
@@ -48,6 +48,7 @@ impl AgyStage {
             RegistryKey::List => "-l /mcp",
             RegistryKey::Enter => "Enter",
             RegistryKey::Close => "Escape",
+            RegistryKey::Clear => "C-u",
         };
         self.guarded(
             tm,
@@ -156,8 +157,10 @@ impl AgyStage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryKey {
     List,
     Enter,
     Close,
+    Clear,
 }

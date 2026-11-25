@@ -120,7 +120,7 @@ def expect_screen(fd, word):
 @contextlib.contextmanager
 def open_board():
     state = Path(os.environ["HOME"]) / ".local/state/mesimon"
-    (state / "welcomed").write_text("fixture\n")
+    (state / "welcomed").write_text("skipped board fixture\n")
     (state / "prefs.json").write_text('{"schema_version":1,"follow_os":false}')
     client = binary
     if case == "reload":
@@ -746,6 +746,32 @@ def native_queue_order(w, ticket):
         f"the board's occurrence only started next: {submitted()!r}")
 
 
+def slow_boot(w, ticket):
+    note = "happened in T-1501, why?"
+    w.request({"cmd": "write_note", "ticket": ticket, "note": None, "text": note})
+    gate = root / "hold-first-paint"
+    gate.touch()
+    sid = w.request({"cmd": "spawn_session", "ticket": ticket, "kind": "agy",
+                     "submit_prompt": True, "plan": True})["id"]
+    name = sid.replace("-", "")[:16]
+    until("seat alive before first paint", lambda: rows("process"), time.monotonic() + limit)
+    # Hold cold CLI boot strictly past the 2.5 s /mcp registry window.
+    time.sleep(2.7)
+    assert not public(name) and not submitted()
+    gate.unlink()
+    waiting_panel()
+    until("published pane after slow boot", lambda: public(name), time.monotonic() + limit)
+    expected = f"{task}\n\n{note}"
+    until("plan-mode launch submitted full brief", lambda: submitted() == [expected],
+          time.monotonic() + 6)
+    first, = rows("at-submit")
+    assert first["words"] == expected and "get_ticket" in first["tools"], first
+    assert "--mode" in rows("argv")[-1] and "plan" in rows("argv")[-1], rows("argv")[-1]
+    until("turn running with no unsent mark",
+          lambda: session_record(w, sid)["state"]["state"] == "running" and not unsent(w, sid),
+          time.monotonic() + 4)
+
+
 (root / "lazy-registry").touch()
 with Wire(paths.orch_sock) as w:
     w.request({"cmd": "apply_setup", "template": "kanban", "noun": "PR", "merge_into": "main",
@@ -760,4 +786,5 @@ with Wire(paths.orch_sock) as w:
      "send-crash": explicit_dispatch, "send-ok": explicit_dispatch,
      "prompt-open": ordinary_prompt, "prompt-closed": ordinary_prompt,
      "receipt-late": busy_receipt, "receipt-fast": busy_receipt,
-     "receipt-same": native_queue_order, "receipt-other": native_queue_order}[case](w, ticket)
+     "receipt-same": native_queue_order, "receipt-other": native_queue_order,
+     "slow-boot": slow_boot}[case](w, ticket)

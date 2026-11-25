@@ -249,10 +249,7 @@ fn agy_keeps_the_ticket_in_progress_until_the_whole_seat_finishes() {
     // Give the background park its settle and a daemon tick: the ticket stays
     // in IN PROGRESS while the idle composer takes words.
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(
-        c.record(id).state,
-        SessionState::Idle { stop_reason: StopReason::Background }
-    );
+    assert_eq!(c.record(id).state, SessionState::Idle { stop_reason: StopReason::Background });
     assert_eq!(c.board().ticket(t).unwrap().column, "IN PROGRESS");
     report("AgyTitle", title("completed"));
     wait_until(Duration::from_secs(10), "the finished ticket reaches REVIEW", || {
@@ -2370,5 +2367,10 @@ mod staged_launch {
     #[test]
     fn tools_off_and_resuming_a_known_conversation_skip_initialization() {
         check("bypass");
+    }
+
+    #[test]
+    fn a_slow_cold_boot_in_plan_mode_still_warms_tools_and_sends_the_brief() {
+        check("slow-boot");
     }
 }

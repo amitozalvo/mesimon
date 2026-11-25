@@ -43,7 +43,11 @@ import tty
 HERE = os.path.dirname(os.path.abspath(__file__))
 CUES = os.path.join(HERE, "agy-cue")
 MINTED = "11111111-2222-4333-8444-555555555555"
-PLACEHOLDER = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+PLACEHOLDERS = {
+    "auto": "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+    "plan": "Plan mode: research & plan only (shift+tab to cycle)",
+    "accept-edits": "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+}
 PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
 EMAIL = "person@example.invalid"
 
@@ -259,6 +263,7 @@ def main():
     hooks = json.load(open(os.path.join(folder, ".agents", "hooks.json")))["mesimon"]
     settings = json.load(open(settings_path))
     title = settings["title"]["command"]
+    placeholder = PLACEHOLDERS.get(value("--mode") or "auto", PLACEHOLDERS["auto"])
     here = os.path.realpath(os.getcwd())
     trusted = any(os.path.realpath(t) == here for t in settings.get("trustedWorkspaces", []))
     st = {
@@ -465,7 +470,7 @@ def main():
             if st["box"]:
                 cursor = (len(rows) - 1, 2 + len(lines[-1]))
             else:
-                rows[top] = "> " if st.get("review") else "> " + PLACEHOLDER
+                rows[top] = "> " if st.get("review") else "> " + placeholder
                 cursor = (top, 2)
             rows.append(rule)
             if st.get("timers"):

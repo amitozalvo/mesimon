@@ -998,7 +998,17 @@ impl TmuxBackend {
         self.capture_input_screen_with_mode(sid16).map(|(screen, _)| screen)
     }
 
+    pub(crate) fn capture_live_input_screen(&self, sid16: &str) -> Result<InputScreen> {
+        let (screen, _, dead) = self.capture_input_screen_state(sid16)?;
+        anyhow::ensure!(!dead, "pane exited");
+        Ok(screen)
+    }
+
     pub fn capture_input_screen_with_mode(&self, sid16: &str) -> Result<(InputScreen, bool)> {
+        self.capture_input_screen_state(sid16).map(|(screen, in_mode, _)| (screen, in_mode))
+    }
+
+    fn capture_input_screen_state(&self, sid16: &str) -> Result<(InputScreen, bool, bool)> {
         // Keep physical rows (no -J and no blank-line filtering): cursor_y
         // indexes this screen. Read screen and cursor in one tmux command queue.
         let format = fields(&["cursor_flag", "cursor_x", "cursor_y", "pane_in_mode", "pane_dead"]);
@@ -1026,7 +1036,7 @@ impl TmuxBackend {
             [_, _, _, _, _] => None,
             _ => bail!("invalid input cursor metadata"),
         };
-        Ok((InputScreen { lines, cursor }, parts[3] != "0"))
+        Ok((InputScreen { lines, cursor }, parts[3] != "0", parts[4] != "0"))
     }
 
     /// How long every client attached to this session has been quiet, in

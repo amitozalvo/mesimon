@@ -8332,6 +8332,12 @@ impl Daemon {
                 }
                 Some(Composer::Holding) => {
                     self.agy_prefills.remove(&id);
+                    if staged {
+                        if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
+                            rec.agy_startup = None;
+                            rec.unsent = None;
+                        }
+                    }
                 }
                 _ if now.saturating_sub(since) > composer_wait_ms() => {
                     self.agy_prefills.remove(&id);

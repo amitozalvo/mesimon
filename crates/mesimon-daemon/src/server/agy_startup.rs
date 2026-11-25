@@ -19,7 +19,26 @@ pub(super) enum Publication {
     Unsent,
 }
 
-fn initialize(tm: &TmuxBackend, seat: &AgyStage) -> Result<Publication> {
+const REGISTRY_WAIT: Duration = Duration::from_millis(2500);
+
+fn initialize(tm: &TmuxBackend, seat: &AgyStage, boot_wait: Duration) -> Result<Publication> {
+    drive_initialize(
+        boot_wait,
+        Instant::now,
+        || seat.screen(tm),
+        |k| seat.key(tm, k),
+        || std::thread::sleep(Duration::from_millis(24)),
+    )
+}
+
+fn drive_initialize(
+    boot_wait: Duration,
+    mut now: impl FnMut() -> Instant,
+    mut read_screen: impl FnMut() -> Result<mesimon_backend_tmux::InputScreen>,
+    mut send_key: impl FnMut(RegistryKey) -> Result<()>,
+    mut pause: impl FnMut(),
+) -> Result<Publication> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum View {
         Composer,
         Command,
@@ -28,9 +47,10 @@ fn initialize(tm: &TmuxBackend, seat: &AgyStage) -> Result<Publication> {
     }
     let mut view = View::Composer;
     let mut restored = false;
-    let deadline = Instant::now() + Duration::from_millis(2500);
-    while Instant::now() < deadline {
-        let screen = seat.screen(tm)?;
+    let boot_deadline = now() + boot_wait;
+    let mut registry_deadline = None;
+    while now() < registry_deadline.unwrap_or(boot_deadline) {
+        let screen = read_screen()?;
         let lines = &screen.lines;
         let panel = lines.iter().any(|l| l.trim() == "MCP Servers");
         let footer = lines.iter().any(|l| l.contains("esc Exit"));
@@ -42,11 +62,12 @@ fn initialize(tm: &TmuxBackend, seat: &AgyStage) -> Result<Publication> {
         let empty = !panel && !footer && composer::empty_agy_input(&screen);
         match view {
             View::Composer if empty => {
-                seat.key(tm, RegistryKey::List)?;
+                send_key(RegistryKey::List)?;
+                registry_deadline = Some(now() + REGISTRY_WAIT);
                 view = View::Command;
             }
             View::Command if !panel && composer::holds_only_as(composer::AGY, &screen, "/mcp") => {
-                seat.key(tm, RegistryKey::Enter)?;
+                send_key(RegistryKey::Enter)?;
                 view = View::Registry;
             }
             View::Registry if panel && footer => {
@@ -58,7 +79,7 @@ fn initialize(tm: &TmuxBackend, seat: &AgyStage) -> Result<Publication> {
                         && words.any(|w| w.trim_end_matches(',') == "get_ticket")
                 });
                 if listed {
-                    seat.key(tm, RegistryKey::Close)?;
+                    send_key(RegistryKey::Close)?;
                     view = View::Closing;
                 } else if lines.iter().any(|line| line.contains("✗ mesimon")) {
                     return Ok(Publication::Unsent);
@@ -68,7 +89,10 @@ fn initialize(tm: &TmuxBackend, seat: &AgyStage) -> Result<Publication> {
             View::Closing => restored = empty,
             _ => {}
         }
-        std::thread::sleep(Duration::from_millis(24));
+        pause();
+    }
+    if view == View::Command {
+        let _ = send_key(RegistryKey::Clear);
     }
     Ok(Publication::Unsent)
 }
@@ -447,11 +471,12 @@ impl Daemon {
             }
             let tm = d.backend.clone();
             let tx = d.tx.clone();
+            let boot_wait = Duration::from_millis(composer_wait_ms());
             std::thread::spawn(move || {
                 let seat = stage(id, token);
                 let launch = || -> Result<_> {
                     let pane = seat.spawn(&tm, &cwd, &launch)?;
-                    let outcome = initialize(&tm, &seat).unwrap_or(Publication::Unsent);
+                    let outcome = initialize(&tm, &seat, boot_wait)?;
                     let outcome = match (outcome, title) {
                         (Publication::Ready, Some(title)) => {
                             if seat.screen(&tm).is_ok_and(|s| composer::empty_agy_input(&s))
@@ -459,7 +484,7 @@ impl Daemon {
                             {
                                 // The provider's repaint, rather than a tmux paste receipt,
                                 // is the frame the attaching client should first see.
-                                let by = Instant::now() + Duration::from_millis(500);
+                                let by = Instant::now() + Duration::from_millis(1500);
                                 loop {
                                     if seat.screen(&tm).is_ok_and(|s| {
                                         composer::holds_only_as(composer::AGY, &s, &title)
@@ -599,6 +624,16 @@ impl Daemon {
                 } else if outcome != Publication::Unsent && rec.state.has_pane() {
                     match rec.unsent.as_ref() {
                         None => rec.agy_startup = None, // A native prompt already won the handoff.
+                        Some(prompt) if submit && outcome == Publication::Ready => {
+                            let text = prompt.text.clone();
+                            rec.pending_submit = true;
+                            let parked = Parked { text, brief: true, title: true };
+                            let words = self.launch_words(ticket, &parked);
+                            let mut owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+                            owed.sent = Some(parked);
+                            self.owed.insert(id, owed);
+                            self.agy_launch_input(id, token, words, None);
+                        }
                         Some(prompt) if submit => {
                             let parked =
                                 Parked { text: prompt.text.clone(), brief: true, title: true };
@@ -616,9 +651,14 @@ impl Daemon {
             }
             Err(error) => {
                 rec.agy_startup = None;
-                rec.detail = Some(format!("agy startup failed ∙ {error}"));
-                rec.set_state(SessionState::Exited { reason: ExitReason::Crashed });
-                self.machines.insert(id, Machine::new(rec.state.clone(), now_ms()));
+                if rec.detail.as_deref() == Some("agy is starting") {
+                    rec.detail = None;
+                }
+                if rec.state.has_pane() {
+                    rec.detail = Some(format!("agy startup failed ∙ {error}"));
+                    rec.set_state(SessionState::Exited { reason: ExitReason::Crashed });
+                    self.machines.insert(id, Machine::new(rec.state.clone(), now_ms()));
+                }
             }
         }
         self.persist_and_notify();
@@ -808,5 +848,206 @@ mod tests {
         d.agy_published(id, token, Ok((pane.into(), Publication::Ready)));
         assert!(d.owed.get(&id).is_none());
         assert_eq!(d.board.session(id).unwrap().pane_key.as_deref(), Some(pane));
+    }
+
+    #[test]
+    fn cold_boot_gets_composer_wait_before_registry_window_and_clears_stalled_command() {
+        use mesimon_backend_tmux::InputScreen;
+        let rule = "─".repeat(80);
+        let screen = |lines: Vec<String>, cursor| InputScreen { lines, cursor };
+        let blank = || screen(vec![String::new()], None);
+        let empty_plan = || {
+            screen(
+                vec![
+                    rule.clone(),
+                    "> Plan mode: research & plan only (shift+tab to cycle)".into(),
+                    rule.clone(),
+                    "? for shortcuts   plan · Gemini 4 Carbon · high".into(),
+                ],
+                Some((2, 1)),
+            )
+        };
+        let typed_mcp = || screen(vec![rule.clone(), "> /mcp".into(), rule.clone()], Some((6, 1)));
+        let listed_panel = || {
+            screen(
+                vec![
+                    rule.clone(),
+                    "> Plan mode: research & plan only (shift+tab to cycle)".into(),
+                    rule.clone(),
+                    "MCP Servers".into(),
+                    ">  ✓ mesimon  Tools: get_ticket, list_board".into(),
+                    "Keyboard: ↑/↓ Navigate  enter Actions  esc Exit".into(),
+                ],
+                Some((0, 4)),
+            )
+        };
+
+        // 4 s cold boot (> 2.5 s REGISTRY_WAIT), then 200 ms /mcp warmup in Plan mode.
+        let base = Instant::now();
+        let clock = std::cell::Cell::new(base);
+        let mut keys = Vec::new();
+        let mut phase = 0usize;
+        let got = drive_initialize(
+            Duration::from_secs(30),
+            || clock.get(),
+            || {
+                let s = match phase {
+                    0 => {
+                        clock.set(base + Duration::from_millis(4_000));
+                        phase = 1;
+                        blank()
+                    }
+                    1 => {
+                        phase = 2;
+                        empty_plan()
+                    }
+                    2 => {
+                        clock.set(clock.get() + Duration::from_millis(50));
+                        phase = 3;
+                        typed_mcp()
+                    }
+                    3 => {
+                        clock.set(clock.get() + Duration::from_millis(100));
+                        phase = 4;
+                        listed_panel()
+                    }
+                    4 => {
+                        clock.set(clock.get() + Duration::from_millis(25));
+                        phase = 5;
+                        empty_plan()
+                    }
+                    _ => {
+                        clock.set(clock.get() + Duration::from_millis(25));
+                        empty_plan()
+                    }
+                };
+                Ok(s)
+            },
+            |k| {
+                keys.push(k);
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(got, Publication::Ready);
+        assert_eq!(keys, vec![RegistryKey::List, RegistryKey::Enter, RegistryKey::Close]);
+
+        // Stalling on `> /mcp` before the panel opens clears the command line with C-u.
+        let clock = std::cell::Cell::new(base);
+        let mut keys = Vec::new();
+        let sent_list = std::cell::Cell::new(false);
+        let got = drive_initialize(
+            Duration::from_secs(30),
+            || clock.get(),
+            || {
+                Ok(if !sent_list.get() {
+                    clock.set(base + Duration::from_secs(3));
+                    empty_plan()
+                } else {
+                    clock.set(clock.get() + Duration::from_millis(600));
+                    screen(vec![rule.clone(), "> /mc".into(), rule.clone()], Some((5, 1)))
+                })
+            },
+            |k| {
+                if k == RegistryKey::List {
+                    sent_list.set(true);
+                }
+                keys.push(k);
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(got, Publication::Unsent);
+        assert_eq!(keys, vec![RegistryKey::List, RegistryKey::Clear]);
+
+        // Cold boot past boot_wait gives up with no keys sent.
+        let clock = std::cell::Cell::new(base);
+        let mut keys = Vec::new();
+        let got = drive_initialize(
+            Duration::from_secs(30),
+            || clock.get(),
+            || {
+                clock.set(clock.get() + Duration::from_secs(16));
+                Ok(blank())
+            },
+            |k| {
+                keys.push(k);
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(got, Publication::Unsent);
+        assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn ready_publication_sends_at_once_and_person_draft_after_dialog_clears_unsent() {
+        use mesimon_backend_tmux::InputScreen;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let ticket = d.board.sessions[0].ticket;
+        d.board.tickets.push(super::super::queued_person_push_tests::worker_ticket(
+            ticket,
+            "TODO",
+            "Ship staged launch",
+        ));
+        let id = d.board.sessions[0].id;
+        let token = Uuid::new_v4();
+        {
+            let rec = &mut d.board.sessions[0];
+            rec.kind = SessionKind::Agy;
+            rec.agy_startup = Some(token);
+            rec.pending_submit = true;
+            rec.pane_key = None;
+            rec.unsent = Some(mesimon_core::board::Unsent { text: String::new(), brief: true });
+        }
+        let calls = d.steer_calls.insert(Vec::new());
+        let _ = calls;
+        d.agy_published(id, token, Ok(("357:%2".into(), Publication::Ready)));
+        // Sent immediately rather than sitting parked behind SUBMIT_RETRY_MS.
+        let owed = d.owed.get(&id).expect("owed in flight");
+        assert!(owed.parked.is_none());
+        assert!(owed.sent.as_ref().is_some_and(|p| p.brief && p.title));
+        let mut decorated = d.board.session(id).unwrap().clone();
+        assert!(decorated.pending_submit);
+        d.decorate(&mut decorated);
+        assert!(decorated.unsent.is_none(), "in-flight launch hides the disk checkpoint");
+        for wait in d.steer_calls.take().unwrap_or_default() {
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        }
+
+        // Plain start (`submit == false`) that hit a startup dialog: if the person
+        // types a draft before prefill runs, dropping the prefill clears `unsent`.
+        let token2 = Uuid::new_v4();
+        {
+            let rec = &mut d.board.sessions[0];
+            rec.agy_startup = Some(token2);
+            rec.pending_submit = false;
+            rec.pane_key = None;
+            rec.unsent = Some(mesimon_core::board::Unsent { text: String::new(), brief: true });
+        }
+        d.owed.remove(&id);
+        d.agy_published(id, token2, Ok(("357:%3".into(), Publication::Dialog)));
+        assert!(d.agy_prefills.contains_key(&id));
+        let sid16 = d.board.session(id).unwrap().sid16();
+        let rule = "─".repeat(80);
+        let now = now_ms() + 10;
+        d.screens.insert(
+            sid16,
+            (
+                now,
+                InputScreen {
+                    lines: vec![rule.clone(), "> my own words".into(), rule],
+                    cursor: Some((14, 1)),
+                },
+            ),
+        );
+        assert!(d.prefill_agy_titles(now));
+        let rec = d.board.session(id).unwrap();
+        assert!(rec.unsent.is_none());
+        assert!(rec.agy_startup.is_none());
     }
 }
