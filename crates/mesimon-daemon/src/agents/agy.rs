@@ -522,29 +522,37 @@ fn launch_with(
     Ok(argv)
 }
 
-/// What a `Stop` says. `fullyIdle: false` is a turn whose background tasks
-/// still run: the seat stays working, and the stop that follows them ends
-/// it.
+const PARKED_STOP: Signal = Signal::Stop {
+    stop_hook_active: false,
+    has_agent_id: false,
+    blocking_tasks: true,
+    monitoring_tasks: true,
+    teammates: 0,
+};
+
+/// What a `Stop` says. `fullyIdle: false` or live background work parks the
+/// completed lead turn at `Idle{Background}`: the seat stays working for its
+/// column and checkout while its idle composer accepts words, and the final
+/// idle report or `fullyIdle: true` stop finishes it.
 fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
     record.agy_stop = AgyStop::Reported;
     if payload.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
-        return None;
+        return Some(PARKED_STOP);
     }
-    let outcome = match payload.get("terminationReason").and_then(Value::as_str) {
-        Some("USER_CANCELED") => TurnOutcome::Interrupted,
+    match payload.get("terminationReason").and_then(Value::as_str) {
+        Some("USER_CANCELED") => Some(Signal::TurnEnded { outcome: TurnOutcome::Interrupted }),
         Some(
             "ERROR" | "MAX_INVOCATIONS" | "MAX_FORCED_INVOCATIONS" | "MAX_TOKEN_BUDGET_EXCEEDED",
-        ) => TurnOutcome::Failed(FailReason::Unknown),
+        ) => Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(FailReason::Unknown) }),
         _ if record.agy_background_running => {
             record.agy_stop = AgyStop::WaitingForIdle;
-            return None;
+            Some(PARKED_STOP)
         }
         _ => {
             record.agy_stop = AgyStop::Completed;
-            TurnOutcome::Completed
+            Some(Signal::TurnEnded { outcome: TurnOutcome::Completed })
         }
-    };
-    Some(Signal::TurnEnded { outcome })
+    }
 }
 
 /// What a title report says, against the state the record holds. A pending
@@ -558,11 +566,14 @@ fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
 /// (measured), inside the leave's settle, so the record still reads the turn
 /// running then: the flag, not the state, says the end was stated.
 fn title_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
+    use mesimon_core::board::StopReason;
     let previous_background = record.agy_background_running;
     record.agy_background_running = payload["subagents"].as_array().is_some_and(|agents| {
         agents.iter().any(|agent| agent["status"].as_str() == Some("running"))
     }) || payload["task_count"].as_u64().unwrap_or(0) > 0;
-    if record.agy_background_running && record.agy_stop == AgyStop::Completed {
+    let completed_now_parked =
+        record.agy_background_running && record.agy_stop == AgyStop::Completed;
+    if completed_now_parked {
         record.agy_stop = AgyStop::WaitingForIdle;
     }
     if payload.get("tool_confirmation_pending").and_then(Value::as_bool) == Some(true) {
@@ -582,13 +593,38 @@ fn title_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
         matches!(state, SessionState::RequiresAction { reason: Reason::Question });
     let asked = asking_permission || asking_question || record.on_plan_dialog();
     let turning = *state == SessionState::Running || asked;
+    let parked = matches!(
+        state,
+        SessionState::Idle { stop_reason: StopReason::Background | StopReason::Monitoring }
+    );
     let agent_state = payload.get("agent_state").and_then(Value::as_str);
     if record.agy_background_running {
-        // The lead can be idle while its children or background tasks work.
-        // The first such report also cancels a leave still settling.
+        // Once the lead's turn has ended (`Reported` on `fullyIdle: false`, or
+        // `WaitingForIdle` on `fullyIdle: true` with live children) and the
+        // lead is idle, keep or enter `Idle{Background}` rather than `Running`.
+        if matches!(record.agy_stop, AgyStop::Reported | AgyStop::WaitingForIdle)
+            && agent_state == Some("idle")
+        {
+            if completed_now_parked || (matches!(state, SessionState::Idle { .. }) && !parked) {
+                return Some(PARKED_STOP);
+            }
+            if parked {
+                return Some(Signal::BackgroundChanged {
+                    liveness: mesimon_core::background::Liveness::Working,
+                });
+            }
+            return coming_up.then_some(PARKED_STOP);
+        }
         // `ask_question` fires `agent_state: "tool_use"` ~280 ms after its
         // `PreToolUse` while the dialog stands (measured on 1.5.13, T-1235),
         // so only `"working" | "thinking"` resumes a question stop.
+        if matches!(agent_state, Some("working" | "thinking"))
+            || (agent_state == Some("tool_use") && !asking_question)
+        {
+            if matches!(record.agy_stop, AgyStop::Reported | AgyStop::WaitingForIdle) {
+                record.agy_stop = AgyStop::None;
+            }
+        }
         let resumed_question =
             asking_question && matches!(agent_state, Some("working" | "thinking"));
         return (coming_up
@@ -603,7 +639,7 @@ fn title_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
             record.agy_stop = AgyStop::None;
             Some(Signal::Ready)
         }
-        "idle" if turning && record.agy_stop == AgyStop::WaitingForIdle => {
+        "idle" if (turning || parked) && record.agy_stop == AgyStop::WaitingForIdle => {
             record.agy_stop = AgyStop::Completed;
             Some(Signal::TurnEnded { outcome: TurnOutcome::Completed })
         }
@@ -737,14 +773,18 @@ impl AgentAdapter for Agy {
             }
             TITLE => {
                 result.signal = title_signal(payload, record);
+                let in_plan = payload["cycle_mode"]
+                    .as_str()
+                    .map_or_else(|| record.launched_in_plan(), |mode| mode == "plan");
                 let reviewing = payload["agent_state"] == "reviewing"
-                    && payload["cycle_mode"]
-                        .as_str()
-                        .map_or_else(|| record.launched_in_plan(), |mode| mode == "plan")
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
                     && payload["tool_confirmation_pending"] != true;
                 if reviewing {
+                    if !in_plan {
+                        record.agy_artifact = AgyArtifact::PaneOnly;
+                        record.agy_plan_request = None;
+                    }
                     artifacts::observe(
                         record,
                         payload["artifact_count"].as_u64().unwrap_or(0),
@@ -1034,12 +1074,16 @@ mod tests {
         let stop = frame(STOP, json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true}));
         assert!(Agy.parse_hook(&stop, &mut rec).signal.is_some());
         assert_eq!(Agy.parse_hook(&idle, &mut rec).signal, None);
-        // A partial stop and the lead's idle while background work runs
-        // neither end the seat nor report an Esc.
+        // A partial stop parks at `Idle{Background}` (keeping the seat working)
+        // and the lead's idle while background work runs neither finishes the
+        // seat nor reports an Esc.
         let busy = frame(STOP, json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": false}));
         let _ = Agy.parse_hook(&invoked, &mut rec);
-        assert_eq!(Agy.parse_hook(&busy, &mut rec).signal, None);
+        assert_eq!(Agy.parse_hook(&busy, &mut rec).signal, Some(PARKED_STOP));
         assert_eq!(Agy.parse_hook(&idle, &mut rec).signal, None);
+        rec.state = SessionState::Idle { stop_reason: StopReason::Background };
+        assert_eq!(Agy.parse_hook(&idle, &mut rec).signal, None);
+        rec.state = SessionState::Running;
         // The next turn's first call clears the stop: its Esc is read again.
         let _ = Agy.parse_hook(&stop, &mut rec);
         let _ = Agy.parse_hook(&invoked, &mut rec);
@@ -1082,7 +1126,14 @@ mod tests {
         assert_eq!(rec.transcript_path.as_deref(), Some(parent));
         assert_eq!(Agy.parse_hook(&busy, &mut rec).signal, None);
         let stop = frame(STOP, json!({"conversationId": ID, "fullyIdle": true}));
-        assert_eq!(Agy.parse_hook(&stop, &mut rec).signal, None);
+        assert_eq!(Agy.parse_hook(&stop, &mut rec).signal, Some(PARKED_STOP));
+        rec.state = SessionState::Idle { stop_reason: mesimon_core::board::StopReason::Background };
+        assert_eq!(
+            Agy.parse_hook(&busy, &mut rec).signal,
+            Some(Signal::BackgroundChanged {
+                liveness: mesimon_core::background::Liveness::Working,
+            })
+        );
         let quiet = title("completed");
         assert_eq!(
             Agy.parse_hook(&quiet, &mut rec).signal,
@@ -1091,14 +1142,38 @@ mod tests {
         assert_eq!(Agy.parse_hook(&quiet, &mut rec).signal, None);
 
         // The title can expose a background task just after a successful
-        // stop. Its running signal cancels the settling leave. A new lead
-        // invocation then supersedes that stop before the task drains.
+        // stop. Its parked stop replaces the settling leave with `Idle{Background}`.
+        // A new lead invocation then supersedes that stop before the task drains.
+        rec.state = SessionState::Running;
         let task = frame(TITLE, json!({"agent_state": "idle", "task_count": 1}));
-        assert_eq!(Agy.parse_hook(&task, &mut rec).signal, Some(Signal::TurnStarted));
+        assert_eq!(Agy.parse_hook(&task, &mut rec).signal, Some(PARKED_STOP));
         let _ = Agy.parse_hook(&main, &mut rec);
         let working = frame(TITLE, json!({"agent_state": "working"}));
         assert_eq!(Agy.parse_hook(&working, &mut rec).signal, None);
         assert_eq!(rec.agy_stop, AgyStop::None);
+
+        // An artifact requesting feedback in `auto` mode enters pane-only review.
+        let auto_review = frame(
+            TITLE,
+            json!({
+                "conversation_id": ID,
+                "cycle_mode": "auto",
+                "agent_state": "reviewing",
+                "artifact_count": 1
+            }),
+        );
+        assert_eq!(
+            Agy.parse_hook(&auto_review, &mut rec).signal,
+            Some(Signal::Attention { reason: Reason::Plan })
+        );
+        assert_eq!(rec.agy_review_count, 1);
+        assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
+        assert!(rec.agy_plan_request.is_none());
+        let _ = Agy.parse_hook(
+            &frame(TITLE, json!({"conversation_id": ID, "agent_state": "idle", "artifact_count": 0})),
+            &mut rec,
+        );
+        assert_eq!(rec.agy_review_count, 0);
 
         // An in-pane conversation switch is confirmed by the title even
         // when the new conversation's first invocation beat that report.
@@ -1110,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_says_how_the_turn_ended_and_a_busy_one_ends_nothing() {
+    fn a_stop_says_how_the_turn_ended_and_a_busy_one_parks_at_background() {
         let mut rec = record(SessionState::Running);
         let stop = |reason: &str, idle: bool, error: &str| {
             frame(STOP, json!({"terminationReason": reason, "fullyIdle": idle, "error": error}))
@@ -1125,8 +1200,8 @@ mod tests {
         assert_eq!(failed.detail.as_deref(), Some("quota exhausted"), "scrubbed for a cell");
         let named = Agy.parse_hook(&stop("MAX_INVOCATIONS", true, ""), &mut rec);
         assert_eq!(named.detail.as_deref(), Some("MAX_INVOCATIONS"));
-        // Background tasks still run: the seat is working until their stop.
-        assert_eq!(Agy.parse_hook(&stop("NO_TOOL_CALL", false, ""), &mut rec).signal, None);
+        // Background tasks still run: the seat parks at `Idle{Background}` until their stop.
+        assert_eq!(Agy.parse_hook(&stop("NO_TOOL_CALL", false, ""), &mut rec).signal, Some(PARKED_STOP));
     }
 
     /// T-1237: the transcript is the hooks' path, recorded on 1.5.9; the

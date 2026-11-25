@@ -64,12 +64,103 @@ pub struct Shape {
 
 /// Claude Code's box: `❯`, or `!` in bash mode.
 pub const CLAUDE: Shape = Shape { prompts: &[PROMPT, SHELL], exact: false };
-/// agy's box (1.5.9): `>`, read exactly.
+/// agy's box (1.5.9+): `>`, read with matching full-width rules.
 pub const AGY: Shape = Shape { prompts: &['>'], exact: true };
 const RULE: char = '─';
 /// The shortest run of `─` read as a rule. Claude draws it across the pane,
 /// so anything this short is something else.
 pub const RULE_MIN: usize = 8;
+
+/// agy 1.5.17's empty-composer mode placeholders (`PromptModel.View`),
+/// which `truncateToWidth` clips on narrow panes.
+const AGY_PLACEHOLDERS: &[&str] = &[
+    "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+    "Plan mode: research & plan only (shift+tab to cycle)",
+    "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+    "Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)",
+];
+
+/// Whether `text` is agy's mode placeholder (whole or width-truncated).
+pub fn is_agy_placeholder(text: &str) -> bool {
+    let stem = text.trim().trim_end_matches(['…', '.']);
+    stem.contains(" mode: ") && AGY_PLACEHOLDERS.iter().any(|p| p.starts_with(stem))
+}
+
+/// Whether `line` belongs to agy's `ActiveItemsModel` block between the
+/// composer's bottom rule and a third matching rule: `(valid_row, is_item)`.
+/// Unfocused rows open `"  ● "`, a focused row opens with a cursor glyph and
+/// `" ● "` (`"> ● "`, `"› ● "`, `"▸ ● "`), and >5 items add `"  ↑ N more"` /
+/// `"  ↓ N more"`.
+pub fn is_agy_active_row(line: &str) -> (bool, bool) {
+    if line.starts_with("  ● ") {
+        return (true, true);
+    }
+    let mut chars = line.chars();
+    if chars.next().is_some_and(|c| !c.is_whitespace()) && chars.as_str().starts_with(" ● ") {
+        return (true, true);
+    }
+    let overflow = line
+        .strip_prefix("  ↑ ")
+        .or_else(|| line.strip_prefix("  ↓ "))
+        .and_then(|s| s.strip_suffix(" more"))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    (overflow, false)
+}
+
+/// The trailing divider rule under agy's `ActiveItemsModel` rows (timers,
+/// crons, background tasks, subagents), when `bottom` is the composer's
+/// bottom rule.
+pub fn agy_active_items_end<S: AsRef<str>>(lines: &[S], bottom: usize) -> Option<usize> {
+    let base_w = lines.get(bottom)?.as_ref().trim().chars().count();
+    let under = lines.get(bottom + 1..)?;
+    let mut count = 0;
+    let mut has_item = false;
+    for row in under {
+        let (valid, item) = is_agy_active_row(row.as_ref());
+        if !valid {
+            break;
+        }
+        count += 1;
+        has_item |= item;
+    }
+    if !has_item {
+        return None;
+    }
+    let end = under.get(count)?.as_ref();
+    (is_rule(end) && end.trim().chars().count() == base_w).then_some(bottom + 1 + count)
+}
+
+/// Whether an inline agy overlay panel (`/artifact`, `/mcp`, `/tasks`,
+/// `/agents`, `/skills`, `/hooks`, `/config`, `/model`, etc.) is open below
+/// the composer's bottom rule `bottom`. While open, `ConversationModel`
+/// routes keys and bracketed pastes to the panel, never to `PromptModel`.
+pub fn agy_panel_under<S: AsRef<str>>(lines: &[S], bottom: usize) -> bool {
+    let after = agy_active_items_end(lines, bottom).unwrap_or(bottom);
+    lines.get(after + 1..).is_some_and(|footer| {
+        footer.iter().any(|l| {
+            let t = l.as_ref().trim();
+            t.starts_with("Keyboard:")
+                || t == "MCP Servers"
+                || t.contains("esc Exit")
+                || t.contains("esc Done")
+                || t.contains("esc Cancel")
+        })
+    })
+}
+
+/// Whether a full-screen agy view (`ArtifactDetailModel`, `TaskDetailModel`,
+/// `SubagentDetailModel`, `DiffModel`, `HelpModel`, `/resume`) has replaced
+/// the conversation view. Distinct from resize frames and permission/question
+/// dialogs, which carry `"esc to cancel"` or `"Do you trust"`.
+pub fn agy_fullscreen_view<S: AsRef<str>>(lines: &[S]) -> bool {
+    lines.iter().any(|l| {
+        let t = l.as_ref().trim();
+        t.starts_with("Keyboard:")
+            || t.contains("esc Back")
+            || t.contains("esc Close")
+            || t.contains("esc Exit")
+    })
+}
 
 /// Claude Code's spinner line while it compacts (2.1.308, T-894):
 /// `✻ Compacting conversation… (3s · ↓ 77 tokens)`, drawn above the
@@ -157,9 +248,29 @@ struct Located<'a> {
     indent: usize,
 }
 
+/// Whether `rule_row` closes an agy `>` composer directly above it, meaning a
+/// `"> ● …"` row immediately under `rule_row` is a focused `ActiveItemsModel`
+/// entry rather than the composer itself.
+pub fn has_agy_composer_ending_at<S: AsRef<str>>(lines: &[S], rule_row: usize) -> bool {
+    let Some(bottom_rule) = lines.get(rule_row).map(AsRef::as_ref) else { return false };
+    if !is_rule(bottom_rule) || rule_row < 2 {
+        return false;
+    }
+    let want_w = bottom_rule.trim().chars().count();
+    let floor = rule_row.saturating_sub(12);
+    (floor.max(1)..rule_row).rev().any(|p| {
+        let prompt = lines[p].as_ref();
+        let top = lines[p - 1].as_ref();
+        prompt.trim_start().starts_with('>')
+            && is_rule(top)
+            && top.trim().chars().count() == want_w
+            && !(p + 1..rule_row).any(|j| lines[j].as_ref().trim_start().starts_with(['▸', '●']))
+    })
+}
+
 /// The bottom-most `❯` (or, in bash mode, `!`) row with a rule directly
 /// above it and a rule somewhere below it; for an exact shape, a bottom rule
-/// as long as the top one with only indented rows between.
+/// as long as the top one.
 fn locate(lines: &[String], shape: Shape) -> Option<Located<'_>> {
     for (row, line) in lines.iter().enumerate().rev() {
         let body = line.trim_start();
@@ -173,9 +284,10 @@ fn locate(lines: &[String], shape: Shape) -> Option<Located<'_>> {
         let wrapped = &lines[row + 1..row + 1 + bottom];
         if shape.exact {
             let width = |l: &str| l.trim().chars().count();
-            let indented = |l: &String| l.trim().is_empty() || l.starts_with("  ");
-            if width(&lines[row - 1]) != width(&lines[row + 1 + bottom])
-                || !wrapped.iter().all(indented)
+            if wrapped.len() >= 12
+                || width(&lines[row - 1]) != width(&lines[row + 1 + bottom])
+                || wrapped.iter().any(|l| l.trim_start().starts_with(['▸', '●']))
+                || (is_agy_active_row(line).0 && has_agy_composer_ending_at(lines, row - 1))
             {
                 continue;
             }
@@ -217,7 +329,11 @@ pub fn read(screen: &InputScreen) -> Composer {
 
 /// [`read`] for a harness's own box shape (T-1233).
 pub fn read_as(shape: Shape, screen: &InputScreen) -> Composer {
-    locate(&screen.lines, shape).map_or(Composer::Absent, |b| classify(screen, &b))
+    let Some(b) = locate(&screen.lines, shape) else { return Composer::Absent };
+    if shape == AGY && agy_panel_under(&screen.lines, b.row + b.wrapped.len() + 1) {
+        return Composer::Absent;
+    }
+    classify_as(shape, screen, &b)
 }
 
 /// The insertion point must also belong to the empty box. While a panel
@@ -228,41 +344,59 @@ pub fn agy_input_active(screen: &InputScreen) -> bool {
     // original matching rules when Enter is admitted.
     let Some(b) = locate(&screen.lines, Shape { exact: false, ..AGY }) else { return false };
     let bottom = b.row + b.wrapped.len() + 1;
-    let footer = &screen.lines[bottom + 1..];
-    let panel = footer.iter().any(|l| l.trim() == "MCP Servers")
-        && footer.iter().any(|l| l.contains("esc Exit"));
-    !panel
+    !agy_panel_under(&screen.lines, bottom)
         && screen.lines[b.row - 1].trim() == screen.lines[bottom].trim()
         && screen.cursor.is_some_and(|(_, row)| (b.row..bottom).contains(&row))
 }
 
 pub fn empty_agy_input(screen: &InputScreen) -> bool {
-    if !agy_input_active(screen) {
+    let Some(b) = locate(&screen.lines, AGY) else { return false };
+    let bottom = b.row + b.wrapped.len() + 1;
+    if agy_panel_under(&screen.lines, bottom)
+        || screen.lines[b.row - 1].trim() != screen.lines[bottom].trim()
+    {
         return false;
     }
-    locate(&screen.lines, AGY).is_some_and(|b| {
-        screen.cursor == Some((b.indent + 2, b.row))
-            && classify(screen, &b) == Composer::Empty
-            && (b.rest.trim().is_empty()
-                || b.rest.trim()
-                    == "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)")
-    })
+    let cursor_ready = screen.cursor == Some((b.indent + 2, b.row))
+        || (screen.cursor.is_none() && agy_active_items_end(&screen.lines, bottom).is_some());
+    cursor_ready
+        && classify_as(AGY, screen, &b) == Composer::Empty
+        && (b.rest.trim().is_empty() || is_agy_placeholder(b.rest))
 }
 
 /// A working agy accepts Enter into its own queue, even with an empty
-/// composer. The idle shortcut hint belongs directly under the bottom rule.
+/// composer. Read the idle footer past any `ActiveItemsModel` block.
 pub fn agy_idle_footer(screen: &InputScreen) -> bool {
     let Some(b) = locate(&screen.lines, AGY) else { return false };
-    screen.lines.get(b.row + b.wrapped.len() + 2).is_some_and(|line| {
+    let bottom = b.row + b.wrapped.len() + 1;
+    if agy_panel_under(&screen.lines, bottom) {
+        return false;
+    }
+    let after = agy_active_items_end(&screen.lines, bottom).unwrap_or(bottom);
+    let Some(footer) = screen.lines.get(after + 1..) else { return false };
+    if footer.iter().any(|line| {
+        let t = line.trim();
+        t.starts_with("esc to cancel")
+            || t.starts_with("Press up to edit queued messages")
+            || t.contains("send immediately")
+            || t.starts_with("Sending to agent")
+            || t.starts_with("Sends once the cancel finishes")
+    }) {
+        return false;
+    }
+    footer.iter().any(|line| {
         let mut words = line.split_whitespace();
-        words.next() == Some("?")
+        (words.next() == Some("?")
             && words.next() == Some("for")
-            && words.next() == Some("shortcuts")
+            && words.next() == Some("shortcuts"))
+            || ["auto · ", "plan · ", "agent · ", "accept-edits · ", "best-of-n · "]
+                .iter()
+                .any(|mode| line.contains(mode))
     })
 }
 
 /// What the located composer `b` holds.
-fn classify(screen: &InputScreen, b: &Located) -> Composer {
+fn classify_as(shape: Shape, screen: &InputScreen, b: &Located) -> Composer {
     let wrapped_text = b.wrapped.iter().any(|l| !l.trim().is_empty());
     if b.rest.trim().is_empty() && !wrapped_text {
         return Composer::Empty;
@@ -270,6 +404,11 @@ fn classify(screen: &InputScreen, b: &Located) -> Composer {
     // The input starts after `❯ ` (both one cell). A cursor parked there
     // with nothing wrapped below is sitting in front of a placeholder.
     if !wrapped_text && screen.cursor == Some((b.indent + 2, b.row)) {
+        return Composer::Empty;
+    }
+    // Focusing `ActiveItemsModel` hides agy's cursor while leaving the mode
+    // placeholder drawn on the empty prompt row.
+    if shape == AGY && !wrapped_text && screen.cursor.is_none() && is_agy_placeholder(b.rest) {
         return Composer::Empty;
     }
     Composer::Holding
@@ -286,7 +425,10 @@ pub fn holds_only(screen: &InputScreen, words: &str) -> bool {
 /// [`holds_only`] for a harness's own box shape (T-1233).
 pub fn holds_only_as(shape: Shape, screen: &InputScreen, words: &str) -> bool {
     let Some(b) = locate(&screen.lines, shape) else { return false };
-    if classify(screen, &b) != Composer::Holding {
+    if shape == AGY && agy_panel_under(&screen.lines, b.row + b.wrapped.len() + 1) {
+        return false;
+    }
+    if classify_as(shape, screen, &b) != Composer::Holding {
         return false;
     }
     let held: String =
@@ -612,5 +754,65 @@ mod tests {
         // A `❯` row in the history above the live one is not read.
         let history = format!("{RULE_ROW}\n❯ an old prompt\n{RULE_ROW}\n\n{}", composer("", &[]));
         assert_eq!(read(&screen(&history, Some((2, 9)))), Composer::Empty);
+    }
+
+    #[test]
+    fn agy_active_items_placeholders_and_menus_are_classified() {
+        let rule = "─".repeat(120);
+        let footer = "? for shortcuts                                 auto · Gemini 3.8 Pro · high · 1 task(s)";
+        // Running timer under the empty composer, cursor in the box.
+        let timer = format!(
+            "{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n{rule}\n  \
+             ● [15:22:54] 1h 37m timer running\n{rule}\n{footer}"
+        );
+        let s = screen(&timer, Some((2, 1)));
+        assert_eq!(read_as(AGY, &s), Composer::Empty);
+        assert!(empty_agy_input(&s));
+        assert!(agy_idle_footer(&s));
+
+        // Focused active item hides the terminal cursor while leaving the placeholder;
+        // overflow counters and other mode placeholders (including width-truncated ones)
+        // still read as an empty composer.
+        let focused = format!(
+            "{rule}\n> Plan mode: research & plan only (shift+tab…\n{rule}\n  ↑ 1 more\n> ● [15:22:54] \
+             1h 37m timer running\n  ● Agent(research) · Reading file\n  ↓ 2 more\n{rule}\n\
+             ~/worktree | main\nplan · Gemini 3.8 Pro · high · 1 task(s)"
+        );
+        let s_focused = screen(&focused, None);
+        assert_eq!(read_as(AGY, &s_focused), Composer::Empty);
+        assert!(empty_agy_input(&s_focused));
+        assert!(agy_idle_footer(&s_focused));
+
+        // Soft-wrapped single-line paste inside agy's composer.
+        let wrapped = format!(
+            "{rule}\n> A long single-line prompt that wraps at the edge\ncontinues at column zero\n{rule}\n{footer}"
+        );
+        let s_wrapped = screen(&wrapped, Some((24, 2)));
+        assert_eq!(read_as(AGY, &s_wrapped), Composer::Holding);
+        assert!(holds_only_as(
+            AGY,
+            &s_wrapped,
+            "A long single-line prompt that wraps at the edge continues at column zero"
+        ));
+
+        // Inline `/artifact` menu below `─── > ───` covers input: `read_as` is `Absent`.
+        let artifact_menu = format!(
+            "{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n{rule}\n\
+             Artifacts\n› proposal.md   open\nKeyboard: ↑/↓ Navigate  enter Open  esc Done\n\
+             auto · Gemini 3.8 Pro · high"
+        );
+        let s_menu = screen(&artifact_menu, None);
+        assert_eq!(read_as(AGY, &s_menu), Composer::Absent);
+        assert!(!empty_agy_input(&s_menu));
+        assert!(!agy_input_active(&s_menu));
+        assert!(!agy_idle_footer(&s_menu));
+
+        // Full-screen `ArtifactDetailModel` (`esc Back`) is recognized as a full-screen view,
+        // while a resize status-only frame and permission/trust dialogs are not.
+        let detail = screen("proposal.md\n\n# Proposal\n\n↑/↓ Scroll · esc Back", None);
+        assert_eq!(read_as(AGY, &detail), Composer::Absent);
+        assert!(agy_fullscreen_view(&detail.lines));
+        assert!(!agy_fullscreen_view(&[footer]));
+        assert!(!agy_fullscreen_view(&["Command", "Run this command?", "esc to cancel"]));
     }
 }

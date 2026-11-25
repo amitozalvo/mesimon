@@ -69,7 +69,7 @@ pub fn is_working(s: &SessionRecord) -> bool {
 /// limit again, and a person resumes it.
 pub fn holds_against_words(s: &SessionRecord) -> bool {
     (is_working(s)
-        && !(s.kind == SessionKind::Claude
+        && !(matches!(s.kind, SessionKind::Claude | SessionKind::Agy)
             && s.state == (SessionState::Idle { stop_reason: StopReason::Background })
             && !s.pending_submit))
         || (s.kind.is_agent() && s.state.stopped_on_limit())
@@ -343,11 +343,18 @@ mod tests {
             s.pending_submit = true;
             assert!(!takes_words(&s), "an owed Enter is ours: {reason:?}");
         }
-        for st in [
-            SessionState::Idle { stop_reason: StopReason::EndTurn },
-            SessionState::Idle { stop_reason: StopReason::Background },
-        ] {
-            assert!(takes_words(&session(t, SessionKind::Claude, "/r", st.clone())), "{st:?}");
+        for kind in [SessionKind::Claude, SessionKind::Agy] {
+            for st in [
+                SessionState::Idle { stop_reason: StopReason::EndTurn },
+                SessionState::Idle { stop_reason: StopReason::Background },
+            ] {
+                let s = session(t, kind, "/r", st.clone());
+                assert!(takes_words(&s), "{kind:?} {st:?}");
+                assert_eq!(
+                    is_working(&s),
+                    st == SessionState::Idle { stop_reason: StopReason::Background }
+                );
+            }
         }
         for st in [
             SessionState::RequiresAction { reason: Reason::QuotaResume },

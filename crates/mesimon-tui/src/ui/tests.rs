@@ -17527,6 +17527,66 @@ fn agy_subagents_stay_outside_the_ask_field() {
     check(render(&app, 120, 30), "────", Some("review the findings"));
 }
 
+#[test]
+fn agy_timers_keep_the_ask_field_live_and_open_menus_hold_it() {
+    let mut board = fixture(false);
+    let session = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+    session.kind = SessionKind::Agy;
+    let mut app = app_graphite(board);
+    app.rich_keys = true;
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let rule = "─".repeat(78);
+
+    // 1. Running timer (including focused active item with hidden cursor over placeholder):
+    // hoisted above `shift+enter`, box not held.
+    let timer_pane = format!(
+        "{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab…\n{rule}\n\
+         > ● [15:22:54] 1h 37m timer running\n{rule}\n\
+         ? for shortcuts             auto · Gemini 4 Carbon · high · 1 task(s)"
+    );
+    app.live = Some(crate::live::Live::fixed(
+        uuid_n(31),
+        crate::live::Shot { rows: crate::live::parse(&timer_pane), cols: 78, cursor: None },
+    ));
+    let lines = render(&app, 120, 30);
+    assert!(!app.ctx().ticket_box_held, "timer + placeholder is not a draft");
+    let timer_row = lines.iter().position(|l| l.contains("1h 37m timer running")).unwrap();
+    assert!(lines[timer_row + 1].contains("shift+enter"), "{lines:#?}");
+
+    // 2. Inline `/artifact` menu open below `─── > ───`: holds `shift+enter` with menu reason.
+    let artifact_menu = format!(
+        "{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab…\n{rule}\n\
+         Artifacts\n› proposal.md   open\n\
+         Keyboard: ↑/↓ Navigate  enter Open  esc Done\n\
+         auto · Gemini 4 Carbon · high"
+    );
+    app.live = Some(crate::live::Live::fixed(
+        uuid_n(31),
+        crate::live::Shot { rows: crate::live::parse(&artifact_menu), cols: 78, cursor: None },
+    ));
+    let menu_lines = render(&app, 120, 30);
+    assert!(app.ctx().ticket_box_held, "inline artifact menu holds input");
+    assert!(
+        menu_lines.iter().any(|l| l.contains("held ∙ menu open in its pane")),
+        "{menu_lines:#?}"
+    );
+    app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+    assert_eq!(app.mode, Mode::Normal, "no ask field over an open agy menu");
+    assert!(app.box_refused.is_some());
+
+    // 3. Full-screen `ArtifactDetailModel` (`esc Back`): holds `shift+enter` and explains why.
+    let detail_pane = "proposal.md\n\n# Proposal\n\n↑/↓ Scroll · esc Back";
+    app.live = Some(crate::live::Live::fixed(
+        uuid_n(31),
+        crate::live::Shot { rows: crate::live::parse(detail_pane), cols: 78, cursor: None },
+    ));
+    let _ = render(&app, 120, 30);
+    assert!(app.ctx().ticket_box_held, "full-screen artifact preview holds input");
+    app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.status.contains("menu open in its pane"), "{}", app.status);
+}
+
 /// Words in the agent's box that mesimon did not type hold Shift+Enter
 /// (T-1156): the page can neither read them back whole nor empty the box
 /// safely, so the key is shown out, with why, on the box's top rule, and

@@ -2610,7 +2610,12 @@ fn closed_cap(app: &App, width: usize) -> (Vec<Span<'static>>, usize) {
     // Held (T-1156): words in the box that are not mesimon's. The key is
     // shown out, and why, where it would be.
     let (cap, said, cap_style, said_style) = if ctx.ticket_box_held && ctx.shift_enter() {
-        (" shift+enter ".to_string(), format!(" {HELD_WORDS} "), theme.dim3(), theme.dim2())
+        let why = if app.ticket_page().is_some_and(|t| app.agy_menu_held(t)) {
+            launch::HELD_MENU
+        } else {
+            HELD_WORDS
+        };
+        (" shift+enter ".to_string(), format!(" {why} "), theme.dim3(), theme.dim2())
     } else if let Some((key, verb)) =
         keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Prompt, &ctx)
     {

@@ -164,7 +164,7 @@ impl Daemon {
             };
         };
         if self.owed.contains_key(&id)
-            || !self.session_idle(id)
+            || !self.session_takes_words(id)
             || self.relaunches(id, q.plan)
             || rec.on_agy_sign_in()
             || rec.agy_review_count > 0

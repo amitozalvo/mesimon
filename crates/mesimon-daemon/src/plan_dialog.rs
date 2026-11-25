@@ -112,23 +112,32 @@ pub(crate) enum ArtifactView {
 }
 
 pub(crate) fn artifact_view(screen: &str, request: &str) -> Option<ArtifactView> {
-    use crate::agents::claude::composer::is_rule;
+    use crate::agents::claude::composer::{agy_active_items_end, is_rule};
     let name = request.strip_prefix("agy-plan/")?.rsplit_once('/')?.1;
-    let lines: Vec<_> = screen.lines().map(str::trim).collect();
-    let bottom = lines.iter().rposition(|line| is_rule(line))?;
-    if bottom < 3
-        || lines[bottom - 1] != ">"
-        || !is_rule(lines[bottom - 2])
-        || lines[bottom - 3] != "1 artifact · /artifact to review"
-    {
+    let raw: Vec<&str> = screen.lines().collect();
+    let lines: Vec<_> = raw.iter().map(|s| s.trim()).collect();
+    let prompt = (2..lines.len().saturating_sub(1)).rev().find(|&p| {
+        (lines[p] == ">"
+            || lines[p]
+                .strip_prefix("> ")
+                .is_some_and(crate::agents::claude::composer::is_agy_placeholder))
+            && is_rule(lines[p - 1])
+            && is_rule(lines[p + 1])
+            && lines[p - 1].chars().count() == lines[p + 1].chars().count()
+    })?;
+    if lines[prompt - 2] != "1 artifact · /artifact to review" {
         return None;
     }
-    let footer: Vec<_> = lines[bottom + 1..].iter().copied().filter(|s| !s.is_empty()).collect();
+    let after = agy_active_items_end(&raw, prompt + 1).unwrap_or(prompt + 1);
+    let footer: Vec<_> = lines[after + 1..].iter().copied().filter(|s| !s.is_empty()).collect();
     let (mode, panel) = footer.split_last()?;
     if !mode.contains("plan · ") {
         return None;
     }
-    if panel.is_empty() && mode.starts_with("? for shortcuts") {
+    if panel.len() <= 1
+        && !panel.iter().any(|l| l.starts_with("Action required") || l.starts_with("Keyboard:"))
+        && mode.starts_with("? for shortcuts")
+    {
         return Some(ArtifactView::Closed);
     }
     let (heading, rows) = panel.split_first()?;
@@ -328,6 +337,21 @@ mod tests {
         let panel = format!("{base}Action required (1 left)\n› □ new design.md   open  approve reject\n\nKeyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview  esc Done\nplan · Gemini · high");
         assert_eq!(artifact_view(&closed, request), Some(ArtifactView::Closed));
         assert_eq!(artifact_view(&panel, request), Some(ArtifactView::Selected));
+        let with_timer = "1 artifact · /artifact to review\n──────────\n> Plan mode: research & plan only (shift+tab to cycle)\n──────────\n  ● [15:22:54] 1h 37m timer running\n──────────\n";
+        assert_eq!(
+            artifact_view(
+                &format!("{with_timer}~/repo\n? for shortcuts                     plan · Gemini · high"),
+                request
+            ),
+            Some(ArtifactView::Closed)
+        );
+        assert_eq!(
+            artifact_view(
+                &format!("{with_timer}Action required (1 left)\n› □ new design.md   open  approve reject\n\nKeyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview  esc Done\nplan · Gemini · high"),
+                request
+            ),
+            Some(ArtifactView::Selected)
+        );
         assert_eq!(
             artifact_view(
                 &panel.replace("design.md", "my  plan.md"),

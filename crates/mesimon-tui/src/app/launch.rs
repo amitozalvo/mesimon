@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use mesimon_core::board::{SessionRecord, SessionState, StopReason};
+use mesimon_core::board::{SessionKind, SessionRecord, SessionState, StopReason};
 
 use super::App;
 
@@ -159,9 +159,23 @@ impl App {
         Some(Launch { worktree, init, agent, sends, fresh: s.fresh })
     }
 
+    /// Whether `ticket`'s agy pane is inside an inline panel (`/artifact`,
+    /// `/mcp`, `/tasks`, `/agents`, `/config`, `/model`) or a full-screen
+    /// viewer (`ArtifactDetailModel`, `TaskDetailModel`, `SubagentDetailModel`),
+    /// where a pasted prompt would go to the menu instead of the composer.
+    pub(crate) fn agy_menu_held(&self, ticket: ulid::Ulid) -> bool {
+        let Some(rec) = self.board.live_agent(ticket) else { return false };
+        rec.kind == SessionKind::Agy
+            && !booting(rec)
+            && !rec.on_trust_dialog()
+            && !rec.on_agy_sign_in()
+            && self.live_shot(rec.id).is_some_and(|s| s.agy_menu_open())
+    }
+
     /// The ticket's agent's box holds words mesimon did not type (T-1156),
+    /// or its agy pane has an open menu covering input,
     /// as the page's live window last saw it: a person's draft, a shell
-    /// line, a paste. The title a start typed (`typed_title`, or the part
+    /// line, a paste, or `/artifact`. The title a start typed (`typed_title`, or the part
     /// of it the box shows) is mesimon's, and so are a launch's undelivered
     /// words, which Shift+Enter sends again.
     pub(crate) fn box_held(&self, ticket: ulid::Ulid) -> bool {
@@ -169,6 +183,9 @@ impl App {
         // A launch's own words, waiting on the Enter mesimon owes them.
         if booting(rec) {
             return false;
+        }
+        if self.agy_menu_held(ticket) {
+            return true;
         }
         let Some(text) = self.live_shot(rec.id).and_then(|s| s.box_text()) else { return false };
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -190,3 +207,5 @@ impl App {
 /// The binding's detail while its init script runs (`server.rs`'s
 /// `on_provision_init`).
 pub(crate) const INIT_RUNNING: &str = mesimon_core::command::WorktreeItem::INIT_RUNNING;
+/// Why Shift+Enter is held while an agy menu or viewer owns the pane's keys.
+pub(crate) const HELD_MENU: &str = "held ∙ menu open in its pane ∙ enter opens the pane";

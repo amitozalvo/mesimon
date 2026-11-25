@@ -16680,7 +16680,12 @@ impl Daemon {
             self.agy_launch_input(id, token, text.to_owned(), None);
             return Ok(());
         }
-        let immediately = immediately && !self.session_idle(id);
+        let foreground_idle = if kind == SessionKind::Agy {
+            self.session_takes_words(id)
+        } else {
+            self.session_idle(id)
+        };
+        let immediately = immediately && !foreground_idle;
         // A shell line (T-876) is the box's: `!` switches Claude Code into
         // bash mode only from an empty box, and into one holding a draft
         // the line would be the draft's tail, sent to the model as words.
@@ -16768,19 +16773,32 @@ impl Daemon {
         // words wait on the launch road's composer read and wait, read
         // fresh at the key, and are kept `unsent` if no box comes.
         if ack.word != Ack::CROWN_WAKE.word {
-            use crate::agents::claude::composer::Composer;
+            use crate::agents::claude::composer::{
+                agy_fullscreen_view, agy_panel_under, is_rule, Composer,
+            };
+            const AGY_MENU_OPEN: &str = "agy has a menu open in its pane ∙ close it there first";
             let clients = self.clients_at_pane(&sid);
             let young = clients != PaneClients::Here && self.young_seat(id);
-            let read = (young || clients == PaneClients::Idle)
-                .then(|| {
-                    self.backend
-                        .capture_input_screen(&sid)
-                        .ok()
-                        .map(|s| crate::agents::read_box(kind, &s))
-                })
+            let screen = (young || clients == PaneClients::Idle || kind == SessionKind::Agy)
+                .then(|| self.backend.capture_input_screen(&sid).ok())
                 .flatten();
+            let read = screen.as_ref().map(|s| crate::agents::read_box(kind, s));
             if young && !command && !matches!(read, Some(Composer::Empty | Composer::Holding)) {
                 return self.park_until_composer(id, ticket, text, ack);
+            }
+            if kind == SessionKind::Agy
+                && clients == PaneClients::Away
+                && read == Some(Composer::Absent)
+                && screen.as_ref().is_some_and(|s| {
+                    agy_fullscreen_view(&s.lines)
+                        || s.lines
+                            .iter()
+                            .enumerate()
+                            .any(|(i, l)| is_rule(l) && agy_panel_under(&s.lines, i))
+                })
+            {
+                self.refuse_before_keys(id, ticket, AGY_MENU_OPEN);
+                return Err(format!("{AGY_MENU_OPEN}{NOT_SENT}"));
             }
             let refused = clients.refusal(|| read);
             if let Some(why) = refused {
@@ -16814,7 +16832,7 @@ impl Daemon {
         // run as a turn of their own after its `Stop`, and alt+m hands them
         // to its next model call. Its box reading empty after the key is
         // agy's receipt, as a command's is.
-        if agy && !self.session_idle(id) {
+        if agy && !foreground_idle {
             if let Some(owed) = self.owed.get_mut(&id) {
                 owed.agy_queued = !immediately && !owed.screen_acked;
                 owed.screen_acked = true;
@@ -18736,8 +18754,8 @@ impl Daemon {
         if !self.attached.contains(&sid) {
             return None;
         }
-        use crate::agents::claude::composer;
-        let read = self.screens.get(&sid).map(|(_, screen)| composer::read(screen));
+        let kind = self.board.session(id).map_or(SessionKind::Claude, |s| s.kind);
+        let read = self.screens.get(&sid).map(|(_, screen)| crate::agents::read_box(kind, screen));
         idle_box(read, self.person_read_at(&sid).is_some()).map(AskHold::Box)
     }
 

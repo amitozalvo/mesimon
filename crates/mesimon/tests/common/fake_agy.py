@@ -365,8 +365,11 @@ def main():
             "plan_tier": "Google AI Pro",
             "email": EMAIL,
         }
+        if st.get("timers"):
+            payload["task_count"] = len(st["timers"])
         if agent_state == "reviewing":
-            payload.update(cycle_mode="plan", artifact_count=len(st["artifacts"]))
+            payload.update(cycle_mode=st.get("review_mode", "plan"),
+                           artifact_count=len(st["artifacts"]))
         if pending:
             payload["tool_confirmation_pending"] = True
         run(title, payload)
@@ -445,6 +448,8 @@ def main():
                         act = "enter Select"
                     rows.append(f"  ↑/↓ Navigate · {act} · esc Skip")
                 rows.append("esc to cancel")
+        elif st.get("artifact_detail"):
+            rows = ["proposal.md", "", "# Proposal", "", "↑/↓ Scroll · esc Back"]
         else:
             rows = ["  fake agy 1.5.9", ""] + st["history"][-8:]
             for words in st["queued"]:
@@ -463,6 +468,10 @@ def main():
                 rows[top] = "> " if st.get("review") else "> " + PLACEHOLDER
                 cursor = (top, 2)
             rows.append(rule)
+            if st.get("timers"):
+                for timer_row in st["timers"]:
+                    rows.append("  ● " + timer_row)
+                rows.append(rule)
             if panel:
                 rows.append("MCP Servers")
                 if shim is not None and shim.poll() is None:
@@ -474,6 +483,14 @@ def main():
                     rows.append(">  mesimon  Initializing…")
                 rows.append("Keyboard: ↑/↓ Navigate  enter Actions  esc Exit")
                 cursor = (len(rows) - 2, 0)
+            elif st.get("artifact_menu"):
+                rows.extend([
+                    "Artifacts",
+                    "› proposal.md   open",
+                    "Keyboard: ↑/↓ Navigate  enter Open  esc Done",
+                    "auto · Example · high",
+                ])
+                cursor = (len(rows) - 3, 0)
             elif closing_until:
                 # The panel footer has been erased but the input cursor has
                 # not returned to the composer in this partial repaint.
@@ -539,6 +556,9 @@ def main():
         if words == "/mcp":
             panel = True
             log("agy-panel-open.jsonl", os.getpid())
+            return
+        if words == "/artifact":
+            st["artifact_menu"] = True
             return
         if st["working"]:
             st["queued"].append(words)
@@ -651,6 +671,22 @@ def main():
         if lazy:
             log("agy-input.jsonl", {"hex": data.hex(), "panel": panel or bool(closing_until),
                                     "modal": st["sign_in"] or st["dialog"]})
+        if st.get("artifact_detail"):
+            if data == b"\x1b":
+                st["artifact_detail"] = False
+                st["artifact_menu"] = True
+            else:
+                log("agy-wrong-view.jsonl", data.hex())
+            return True
+        if st.get("artifact_menu"):
+            if data == b"\x1b":
+                st["artifact_menu"] = False
+            elif data in (b"\r", b"\n"):
+                st["artifact_menu"] = False
+                st["artifact_detail"] = True
+            else:
+                log("agy-wrong-view.jsonl", data.hex())
+            return True
         if panel or closing_until:
             if panel and data == b"\x1b":
                 panel = False
@@ -869,6 +905,38 @@ def main():
                             "id": "write-" + str(st["steps"]), "name": "write_file", "args": {
                                 "Path": path, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": True}
                             }}})
+                    st["review"] = "closed"
+                    st["working"] = False
+                    hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
+                    paint()
+                    report("reviewing")
+                elif cue == "timer-stop":
+                    st["timers"] = ["[15:22:54] 1h 37m timer running"]
+                    st["working"] = False
+                    st["footer"] = "? for shortcuts"
+                    hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": False, "error": ""})
+                    paint()
+                    report("idle")
+                elif cue == "timer-done":
+                    st["timers"] = []
+                    st["working"] = False
+                    st["footer"] = "? for shortcuts"
+                    hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "error": ""})
+                    paint()
+                    report("idle")
+                elif cue == "auto-proposal":
+                    artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
+                    os.makedirs(artifact_dir, exist_ok=True)
+                    st["artifacts"] = ["proposal.md"]
+                    st["review_mode"] = "auto"
+                    st["review_cursor"] = 0
+                    path = os.path.join(artifact_dir, "proposal.md")
+                    with open(path, "w") as file:
+                        file.write(body)
+                    hook("PostToolUse", {"artifactDirectoryPath": artifact_dir, "toolCall": {
+                        "id": "write-" + str(st["steps"]), "name": "write_file", "args": {
+                            "Path": path, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": True}
+                        }}})
                     st["review"] = "closed"
                     st["working"] = False
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})

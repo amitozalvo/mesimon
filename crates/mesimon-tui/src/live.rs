@@ -35,7 +35,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use mesimon_daemon::agents::claude::composer::is_rule;
+use mesimon_daemon::agents::claude::composer::{
+    agy_active_items_end, agy_fullscreen_view, agy_panel_under, has_agy_composer_ending_at,
+    is_agy_active_row, is_agy_placeholder, is_rule,
+};
 use ratatui::style::{Color, Modifier, Style};
 
 /// How often the pane is captured while the window shows it.
@@ -79,6 +82,12 @@ pub(crate) struct Row {
 impl Row {
     pub(crate) fn blank(&self) -> bool {
         self.text.trim().is_empty()
+    }
+}
+
+impl AsRef<str> for Row {
+    fn as_ref(&self) -> &str {
+        &self.text
     }
 }
 
@@ -175,10 +184,11 @@ impl Shot {
         }
         // The cursor parked at the input's start, past the mark and its
         // space (a no-break space on Claude Code 2.1.3xx), with nothing
-        // wrapped under it: the words are the agent's placeholder.
-        let parked = self
-            .cursor
-            .is_some_and(|(x, y)| y as usize == p && (x as usize) <= col + 1 && !wrapped);
+        // wrapped under it: the words are the agent's placeholder. Focusing
+        // agy's active-items list hides the cursor over the same placeholder.
+        let parked = !wrapped
+            && (self.cursor.is_some_and(|(x, y)| y as usize == p && (x as usize) <= col + 1)
+                || (self.cursor.is_none() && row.starts_with('>') && is_agy_placeholder(&first)));
         Some((p, bottom, col, !parked))
     }
 
@@ -262,12 +272,17 @@ impl Shot {
         // and hints row, whose key hints come out wherever they stand
         // (`⏵⏵ auto mode on (shift+tab to cycle)`, Codex's `← for agents
         // · ? for shortcuts`); a row of hints alone goes.
-        // agy draws its subagents between the composer's bottom rule and
-        // another rule. On the page that would put them between the closed
-        // "ask agent" rule and a second edge, as if they were the input.
+        // agy draws its active items (timers, tasks, subagents) between the
+        // composer's bottom rule and another rule. On the page that would put
+        // them between the closed "ask agent" rule and a second edge, as if
+        // they were the input.
         let roster_end = self.agy_roster_end(top, bottom);
         for row in rows.iter_mut().skip(roster_end.unwrap_or(bottom) + 1) {
-            *row = cut_hints(row, true);
+            if row.text.trim_start().starts_with("Keyboard:") {
+                *row = Row::default();
+            } else {
+                *row = cut_hints(row, true);
+            }
         }
         // Codex's box is its prompt row alone: the page frames it with rules
         // of its own, the blank row over it and the one under it, so it
@@ -288,20 +303,30 @@ impl Shot {
         Shot { rows, cols: self.cols, cursor: self.cursor }
     }
 
-    /// The rule directly under agy's indented `● Agent(…)` status rows.
+    /// The rule directly under agy's `ActiveItemsModel` status rows (timers,
+    /// tasks, subagents, and overflow counts).
     fn agy_roster_end(&self, top: usize, bottom: usize) -> Option<usize> {
         if top == bottom || !self.rows[top + 1].text.starts_with('>') {
             return None;
         }
-        let under = &self.rows[bottom + 1..];
-        if !under.first()?.text.trim_start().starts_with("● Agent(") {
-            return None;
-        }
-        let count = under.iter().take_while(|r| r.text.starts_with("  ")).count();
-        is_rule(&under.get(count)?.text).then_some(bottom + 1 + count)
+        agy_active_items_end(&self.rows, bottom)
     }
 
-    /// Display order and the first live row in it. Move agy's subagents
+    /// Whether an agy inline panel (`/artifact`, `/mcp`, `/tasks`, `/agents`,
+    /// `/config`, `/model`) or full-screen view (`ArtifactDetailModel`,
+    /// `TaskDetailModel`, `SubagentDetailModel`) owns the pane's keys.
+    pub(crate) fn agy_menu_open(&self) -> bool {
+        match self.box_rows() {
+            Some((top, bottom)) => {
+                top != bottom
+                    && self.rows[top + 1].text.starts_with('>')
+                    && agy_panel_under(&self.rows, bottom)
+            }
+            None => agy_fullscreen_view(&self.rows),
+        }
+    }
+
+    /// Display order and the first live row in it. Move agy's active items
     /// above the ask field and drop their trailing divider. The capture's
     /// row indices still identify the prompt, its cursor and both rules.
     pub(crate) fn page_view(
@@ -371,9 +396,8 @@ impl Shot {
     /// below it (the box's bottom, under any wrapped words). A question's
     /// `❯ 4. Chat about this` sits under a rule with none below it, and
     /// is a numbered option besides. agy's (T-1250) is the same shape round
-    /// a `>` row, read exactly, as the daemon's `composer::AGY` reads it:
-    /// its two rules the same length and only indented rows between them,
-    /// since agy echoes each prompt as a `>` row under a shorter rule.
+    /// a `>` row, read with two rules of the same length, since agy echoes
+    /// each prompt in history as a `>` row under a shorter rule.
     fn boxed_prompt(&self) -> Option<usize> {
         let n = self.rows.len();
         (1..n).rev().find(|&i| {
@@ -390,8 +414,9 @@ impl Shot {
             let Some(bottom) = self.bottom_rule(i) else { return false };
             let width = |j: usize| self.rows[j].text.trim().chars().count();
             width(i - 1) == width(bottom)
-                && (i + 1..bottom)
-                    .all(|j| self.rows[j].blank() || self.rows[j].text.starts_with("  "))
+                && !(i + 1..bottom)
+                    .any(|j| self.rows[j].text.trim_start().starts_with(['▸', '●']))
+                && !(is_agy_active_row(t).0 && has_agy_composer_ending_at(&self.rows, i - 1))
         })
     }
 
@@ -1788,6 +1813,45 @@ mod tests {
         let echo = screen(&[&short, "> hi", "  PONG", &rule], 8);
         assert_eq!(echo.prompt_row(), None);
         assert_eq!(echo.box_rows(), None);
+        // Active timers, focused active items (cursor hidden) and menus are recognized.
+        let mut timer = screen(
+            &[
+                &rule,
+                "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                &rule,
+                "  ↑ 1 more",
+                "> ● [15:22:54] 1h 37m timer running",
+                &rule,
+                &footer,
+            ],
+            10,
+        );
+        timer.cols = 120;
+        timer.cursor = None;
+        assert_eq!(timer.box_holds(), Some(false), "focused active item hides cursor over placeholder");
+        assert!(!timer.agy_menu_open());
+        let page = timer.for_page();
+        let boxed = page.page_box().expect("timer box");
+        let (view, _) = page.page_view(timer.anchor(), Some(boxed));
+        let timer_pos = view.iter().position(|&r| page.rows[r].text.contains("timer running")).unwrap();
+        let box_pos = view.iter().position(|&r| r == boxed.0).unwrap();
+        assert!(timer_pos < box_pos, "timer hoisted above the ask control");
+
+        let menu = screen(
+            &[
+                &rule,
+                "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                &rule,
+                "Artifacts",
+                "› proposal.md   open",
+                "Keyboard: ↑/↓ Navigate  enter Open  esc Done",
+                &footer,
+            ],
+            10,
+        );
+        assert!(menu.agy_menu_open());
+        let detail = screen(&["proposal.md", "", "# Proposal", "", "↑/↓ Scroll · esc Back"], 8);
+        assert!(detail.agy_menu_open());
     }
 
     /// Codex's trust and hook prompts are no box: no rule, no mark over

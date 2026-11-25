@@ -10328,8 +10328,20 @@ impl App {
                 && ctx.shift_enter()
             {
                 // Held (T-1258): the rule already says why; the press gets
-                // its no where it was looking, the rule's key cap.
+                // its no where it was looking, the rule's key cap. Over a
+                // full-screen agy view with no box rule on screen, the
+                // status line carries the same reason.
                 self.box_refused = Some(Instant::now());
+                if self.subject().is_some_and(|t| {
+                    self.agy_menu_held(t)
+                        && self
+                            .board
+                            .live_agent(t)
+                            .and_then(|r| self.live_shot(r.id))
+                            .is_some_and(|s| s.box_rows().is_none())
+                }) {
+                    self.status = launch::HELD_MENU.into();
+                }
             }
             return Ok(());
         };

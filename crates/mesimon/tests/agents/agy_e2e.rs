@@ -246,15 +246,115 @@ fn agy_keeps_the_ticket_in_progress_until_the_whole_seat_finishes() {
     report("AgyTitle", title("running"));
     report("AgyStop", serde_json::json!({"conversationId":"abc123", "fullyIdle": true}));
     report("AgyStop", serde_json::json!({"conversationId": MINTED, "fullyIdle": true}));
-    // Give an erroneous leave its full settle and a daemon tick to move the card.
+    // Give the background park its settle and a daemon tick: the ticket stays
+    // in IN PROGRESS while the idle composer takes words.
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(c.record(id).state, SessionState::Running);
+    assert_eq!(
+        c.record(id).state,
+        SessionState::Idle { stop_reason: StopReason::Background }
+    );
     assert_eq!(c.board().ticket(t).unwrap().column, "IN PROGRESS");
     report("AgyTitle", title("completed"));
     wait_until(Duration::from_secs(10), "the finished ticket reaches REVIEW", || {
         c.board().ticket(t).unwrap().column == "REVIEW"
     });
     assert_eq!(c.record(id).state, SessionState::Idle { stop_reason: StopReason::EndTurn });
+}
+
+#[test]
+fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
+    let Some(bed) = Bed::boot("agy-timers-menus", true) else { return };
+    let mut c = bed.h.client("agy-timers-menus");
+    agy_board(&mut c);
+    let t = ticket(&mut c, "Schedule a check");
+    let Response::Spawned { id, .. } = start(&mut c, t, true) else { panic!("spawn agy") };
+    bed.await_prompt(0, "turn", "Schedule a check");
+    c.await_state(id, "lead working", |s| *s == SessionState::Running);
+
+    // Queue an ask while the lead turn is running, then finish the lead turn
+    // with a live timer (`fullyIdle: false` + `ActiveItemsModel` row): the
+    // `Idle{Background}` park drains the queued ask immediately while keeping
+    // the ticket in IN PROGRESS.
+    assert!(matches!(
+        c.request(Command::PromptSession {
+            ticket: t,
+            text: "queued follow-up over timer".into(),
+            queued: true,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            resend: false,
+            uploads: Vec::new(),
+        }),
+        Response::Queued { .. }
+    ));
+    bed.cue("timer-stop");
+    bed.await_prompt(1, "turn", "queued follow-up over timer");
+    assert_eq!(c.board().ticket(t).unwrap().column, "IN PROGRESS");
+    c.await_state(id, "working on queued follow-up", |s| *s == SessionState::Running);
+
+    // Park on a running timer with nothing queued: the session rests at
+    // `Idle{Background}` in IN PROGRESS, and a direct prompt sends a normal
+    // Enter (never alt+m).
+    bed.cue("timer-stop");
+    c.await_state(id, "parked on timer", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::Background }
+    });
+    assert_eq!(c.board().ticket(t).unwrap().column, "IN PROGRESS");
+    assert!(matches!(c.prompt(t, "direct prompt over timer"), Response::Ok));
+    bed.await_prompt(2, "turn", "direct prompt over timer");
+    bed.cue("timer-done");
+    c.await_state(id, "timer drained", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+
+    // Open `/artifact` inline menu in tmux, then detach (no client attached):
+    // `PromptSession` refuses before typing any key into the menu.
+    let rec = c.record(id);
+    let sock = bed.h.paths.tmux_sock();
+    let sid = rec.sid16();
+    let pane_text = || {
+        let out = tmux(&sock).args(["capture-pane", "-p", "-t", &sid]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    bed.keys(&rec, &["/artifact", "Enter"]);
+    wait_until(Duration::from_secs(5), "inline artifact menu painted", || {
+        pane_text().contains("Artifacts") && pane_text().contains("esc Done")
+    });
+    err_containing(c.prompt(t, "go"), "menu open");
+    assert!(!bed.h.dir.join("agy-wrong-view.jsonl").exists(), "no keys leaked into /artifact");
+
+    // Enter full-screen `ArtifactDetailModel` (`esc Back`): still refused cleanly.
+    bed.keys(&rec, &["Enter"]);
+    wait_until(Duration::from_secs(5), "full-screen artifact preview painted", || {
+        pane_text().contains("esc Back")
+    });
+    err_containing(c.prompt(t, "go"), "menu open");
+    assert!(
+        !bed.h.dir.join("agy-wrong-view.jsonl").exists(),
+        "no keys leaked into ArtifactDetailModel"
+    );
+
+    // Close preview and menu (`Esc`, then `Esc`) back to the composer: `"go"` delivers.
+    bed.keys(&rec, &["Escape"]);
+    wait_until(Duration::from_secs(5), "back to inline artifact menu", || {
+        pane_text().contains("esc Done")
+    });
+    bed.keys(&rec, &["Escape"]);
+    wait_until(Duration::from_secs(5), "composer restored", || {
+        !pane_text().contains("esc Back") && !pane_text().contains("esc Done")
+    });
+    assert!(matches!(c.prompt(t, "go"), Response::Ok));
+    bed.await_prompt(3, "turn", "go");
+
+    // An artifact requesting feedback in `auto` mode enters pane-only review.
+    bed.cue_with("auto-proposal", "# Proposal\n\nApprove in pane.");
+    c.await_state(id, "auto-mode artifact review", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    assert!(c.record(id).agy_pane_review());
+    err_containing(c.prompt(t, "go"), "review in agy's pane");
 }
 
 /// A start that carries words, a turn with a confirmation in it, words into
