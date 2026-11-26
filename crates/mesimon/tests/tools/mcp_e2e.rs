@@ -1093,10 +1093,17 @@ fn crown_ticket_reply_sizes() {
     assert!(first["crown"].as_str().unwrap().contains("crown"));
     let own_read = measured(&mut shim, "own repeated", "get_ticket", json!({}));
     assert!(own_read.get("crown").is_none());
+    assert!(own_read.get("asks_sent").is_none());
+    assert!(own_read.get("tier").is_none());
     assert_eq!(own_read["description"], "A worker's brief.\n".repeat(240));
     let explicit = shim.call_ok("get_ticket", json!({"full": true}));
     assert_eq!(explicit["crown"], first["crown"]);
     let read = measured(&mut shim, "keyed read", "get_ticket", json!({"key": key}));
+    assert_eq!(read["asks_sent"], 0);
+    assert!(read.get("tier").is_none());
+    let own_key = own_read["key"].as_str().unwrap();
+    let own_keyed = shim.call_ok("get_ticket", json!({"key": own_key}));
+    assert_eq!(own_keyed["tier"], json!({"name": "claude", "model": null, "effort": "default"}));
     for field in [
         "description",
         "description_cut",
@@ -1113,7 +1120,8 @@ fn crown_ticket_reply_sizes() {
     let full = shim.call_ok("get_ticket", json!({"key": key, "full": true}));
     assert_eq!(full["description"], own_read["description"]);
     assert_eq!(full["seen"], read["seen"], "read shape does not change the stamp");
-    for field in ["title", "column", "workspace", "merge", "notes", "tags", "automove"] {
+    for field in ["title", "column", "workspace", "merge", "notes", "tags", "automove", "asks_sent"]
+    {
         assert_eq!(full[field], read[field], "fact {field} survives compaction");
     }
     assert!(full["worktree_init"]["about"].is_string());

@@ -575,6 +575,8 @@ mod tests {
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             workspace: None,
             import_origin: None,

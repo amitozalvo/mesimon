@@ -152,6 +152,28 @@ pub struct Tier {
     pub description: String,
 }
 
+/// The tier settings recorded at launch. A null model or default effort
+/// leaves that setting to the provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveTier {
+    pub name: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Effort,
+}
+
+impl From<&Tier> for ActiveTier {
+    fn from(tier: &Tier) -> Self {
+        use crate::text::{cap_bytes, scrub_text};
+        Self {
+            name: cap_bytes(&scrub_text(&tier.name), NAME_MAX).into(),
+            model: tier.model_arg().map(str::to_string),
+            effort: if tier.effort_arg().is_some() { tier.effort } else { Effort::Default },
+        }
+    }
+}
+
 impl Tier {
     /// The built-in for a provider: its id is its name, and it passes nothing.
     pub fn builtin(provider: AgentProvider) -> Tier {
@@ -898,6 +920,8 @@ mod tests {
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: tier.map(str::to_string),
             import_origin: None,
             envelope: None,

@@ -178,6 +178,8 @@ impl PreparedImport {
                 previous_column: None,
                 picked: None,
                 execution_policy: ExecutionPolicy::OwnerOnly,
+                workspace_defaulted: false,
+                asks_sent: 0,
                 tier: None,
                 workspace: Some(WorkspaceStrategy::Worktree),
                 import_origin: Some(origin),

@@ -182,9 +182,10 @@ impl Daemon {
         else {
             return;
         };
-        let launched = self.tier_book().launch(ticket, kind).id;
+        let launched = self.tier_book().launch(ticket, kind);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-            rec.tier = launched;
+            rec.active_tier = kind.is_agent().then(|| (&launched).into());
+            rec.tier = launched.id;
             rec.tier_owed = false;
             rec.tier_wake = false;
         }

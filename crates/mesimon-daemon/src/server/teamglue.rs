@@ -2179,6 +2179,8 @@ impl Daemon {
                 // Never the local composer's automation: a teammate's ticket
                 // is data until the owner starts it.
                 execution_policy: ExecutionPolicy::OwnerOnly,
+                workspace_defaulted: false,
+                asks_sent: 0,
                 tier: None,
                 import_origin: None,
                 envelope: None,

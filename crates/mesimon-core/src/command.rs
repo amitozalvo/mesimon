@@ -2952,6 +2952,12 @@ pub struct AgentTicketView {
     /// `get_ticket` with `key` only; its next ask to the ticket replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<AgentAskedView>,
+    /// The number of crown asks dispatched to this ticket. Crown keyed reads only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_sent: Option<u32>,
+    /// The settings this ticket's agent launched on. Crown keyed reads only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<crate::tier::ActiveTier>,
     /// The turn the crown's `expect_secs` was armed on (T-973) has run past
     /// it and has not ended: what was expected and how long it has run.
     /// The crown's `get_ticket` with `key` only.
@@ -4834,6 +4840,8 @@ mod tests {
             cost_about: None,
             needs_you: None,
             asked: None,
+            asks_sent: None,
+            tier: None,
             told_hand: None,
             overrun: None,
             seen: None,

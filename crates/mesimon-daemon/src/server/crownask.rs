@@ -443,6 +443,12 @@ impl Daemon {
         }
         // Its expectation keeps the receipt that begins its turn (T-973).
         self.expect_dispatched(target, id, session, frame.filter(|_| submit));
+        if let Some(ticket) = self.board.ticket_mut(target) {
+            ticket.asks_sent = ticket.asks_sent.saturating_add(1);
+            if let Err(e) = store::save_ticket(&self.paths, ticket) {
+                self.journal.line(&format!("saving crown ask count: {e:#}"));
+            }
+        }
         // A wake behind a worktree rebuild parks its words on the resume
         // (T-278), and they are owed when it replays (`crown_ask_retag`).
     }
@@ -1444,6 +1450,8 @@ pub(in crate::server) mod ledger_tests {
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             envelope: None,
             workspace: None,

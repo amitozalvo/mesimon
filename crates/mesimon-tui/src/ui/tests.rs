@@ -61,6 +61,8 @@ fn ticket(n: u128, key: &str, title: &str, column: &str, order: &str) -> Ticket 
         woke_at: None,
         manual_merge: false,
         execution_policy: Default::default(),
+        workspace_defaulted: false,
+        asks_sent: 0,
         tier: None,
         import_origin: None,
         envelope: None,

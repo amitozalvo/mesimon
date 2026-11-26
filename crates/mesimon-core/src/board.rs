@@ -625,6 +625,9 @@ pub struct SessionRecord {
     /// before tiers, which reads as "unknown", never as a switch owed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tier: String,
+    /// Launch settings kept even if the tier definition is edited or removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tier: Option<crate::tier::ActiveTier>,
     /// A person picked a different tier for this seat's ticket while it had
     /// a pane: at its next idle the daemon parks it and wakes it on the new
     /// one (`drain_tier_switches`). Only an explicit per-ticket pick sets
@@ -880,6 +883,7 @@ impl SessionRecord {
             ticket_read: false,
             tier: String::new(),
             tier_owed: false,
+            active_tier: None,
             tier_wake: false,
             unsent: None,
             tasks_running: None,
@@ -2198,6 +2202,13 @@ pub struct Ticket {
     /// scalar, with the scalars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub envelope: Option<String>,
+    /// True when mint stamped a board or column worktree default. A legacy
+    /// worktree value has unknown provenance and is preserved when crowned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub workspace_defaulted: bool,
+    /// Crown asks dispatched to this ticket since this counter was added.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub asks_sent: u32,
     /// Per-ticket workspace strategy (M4 layering: the ticket field is the truth;
     /// a column's `workspace` setting only defaults a NEW ticket, stamped here at
     /// mint — T-117). `None` = inherit the board default. Must stay after the
@@ -3523,6 +3534,11 @@ impl Board {
             }
         }
         out
+    }
+
+    /// The workspace inherited when minting in this column.
+    pub fn default_workspace_for(&self, column: &str) -> Option<WorkspaceStrategy> {
+        self.column(column).and_then(|c| c.settings.workspace).or(self.workspace)
     }
 
     pub fn column(&self, name: &str) -> Option<&Column> {
@@ -5337,6 +5353,8 @@ mod tests {
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,

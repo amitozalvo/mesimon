@@ -5040,6 +5040,15 @@ impl App {
         self.board.sorted_columns().get(self.cursor_col).copied()
     }
 
+    pub(crate) fn compose_workspace(
+        &self,
+        pick: Option<WorkspaceStrategy>,
+    ) -> Option<WorkspaceStrategy> {
+        pick.or_else(|| {
+            self.cursor_column().and_then(|c| self.board.default_workspace_for(&c.name))
+        })
+    }
+
     /// The board cursor rests on a column header (T-117): above the top card,
     /// or on an empty column, whose only position is its header. The one
     /// predicate behind `Ctx::col_header`, the header's cursor bar and the
@@ -10597,10 +10606,9 @@ impl App {
                 }
                 // The composer starts at the column's own default (T-117);
                 // Shift+Tab still changes it.
-                let workspace = self.cursor_column().and_then(|c| c.settings.workspace);
                 self.mode = Mode::Input {
                     purpose: InputPurpose::Create {
-                        workspace,
+                        workspace: None,
                         tags: Vec::new(),
                         description: None,
                         images: Vec::new(),
@@ -14760,7 +14768,9 @@ impl App {
                 return Ok(());
             }
             Some(Verb::CycleWorkspace) => match &mut purpose {
-                InputPurpose::Create { workspace, .. } => *workspace = cycled_workspace(*workspace),
+                InputPurpose::Create { workspace, .. } => {
+                    *workspace = cycled_workspace(self.compose_workspace(*workspace))
+                }
                 // In the ask field the same key cycles the DELIVERY: now, or
                 // parked until the checkout is quiet (2026-09-04).
                 InputPurpose::Prompt { target, queued, immediately, accept_plan, .. } => {
@@ -15257,7 +15267,7 @@ impl App {
             Some(Verb::CycleWorkspace) => match &mut ed.purpose {
                 // The one-line composer's ring, in the bigger room.
                 EditorPurpose::Compose { workspace, .. } => {
-                    *workspace = cycled_workspace(*workspace)
+                    *workspace = cycled_workspace(self.compose_workspace(*workspace))
                 }
                 // A ticket that exists: the same toggle, set on the daemon at
                 // once (a workspace is the ticket's, not the note's, so it is
@@ -18855,6 +18865,8 @@ pub(crate) mod test_support {
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,
@@ -20013,6 +20025,8 @@ mod tests {
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,
@@ -31640,11 +31654,9 @@ mod tests {
         press(&mut app, 'o');
         assert!(matches!(
             &app.mode,
-            Mode::Input {
-                purpose: InputPurpose::Create { workspace: Some(WorkspaceStrategy::Worktree), .. },
-                ..
-            }
+            Mode::Input { purpose: InputPurpose::Create { workspace: None, .. }, .. }
         ));
+        assert_eq!(app.compose_workspace(None), Some(WorkspaceStrategy::Worktree));
         // Shift+Tab is TWO stops and the word changes on every press:
         // worktree -> shared -> worktree. It walked three until 2026-09-07,
         // and where a column has no default of its own — nearly everywhere —

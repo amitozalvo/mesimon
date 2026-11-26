@@ -37,6 +37,49 @@ use serde_json::json;
 use crate::common;
 use common::*;
 
+#[test]
+fn coronation_defaults_an_unstarted_ticket_to_the_checkout() {
+    let Some(h) = Harness::boot("crown_workspace", Some("#!/bin/sh\ncat >/dev/null\n")) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let mut c = h.client("crown_workspace");
+    assert!(matches!(
+        c.request(Command::SetBoardWorkspace { workspace: WorkspaceStrategy::Worktree }),
+        Response::Ok
+    ));
+    let inherited = c.create_ticket("inherits a worktree from the board");
+    let explicit = c.create_ticket("explicit worktree");
+    assert!(matches!(
+        c.request(Command::SetWorkspace {
+            id: explicit,
+            workspace: Some(WorkspaceStrategy::Worktree),
+        }),
+        Response::Ok
+    ));
+    let mut column = c.board().column("TODO").unwrap().clone();
+    column.settings.workspace = Some(WorkspaceStrategy::Worktree);
+    assert!(matches!(
+        c.request(Command::SetColumnSettings { name: column.name, settings: column.settings }),
+        Response::Ok
+    ));
+    let from_column = c.create_ticket("inherits a worktree from the column");
+
+    for id in [explicit, inherited, from_column] {
+        assert_eq!(c.board().ticket(id).unwrap().workspace_strategy(), WorkspaceStrategy::Worktree);
+        assert!(matches!(c.request(Command::CrownTicket { id }), Response::Ok));
+        let expected = if id == explicit {
+            WorkspaceStrategy::Worktree
+        } else {
+            WorkspaceStrategy::SharedCheckout
+        };
+        assert_eq!(c.board().ticket(id).unwrap().workspace_strategy(), expected);
+    }
+
+    let sid = c.spawn_claude(from_column);
+    assert_eq!(c.board().session(sid).unwrap().cwd, h.repo.display().to_string());
+}
+
 // Every fixed sleep in this file, a poll's own interval aside, is one of the
 // three below, named for what it waits for (T-1196). None waits for a state
 // the board shows: that wait is `wait_until` or `await_state`, never a sleep.
@@ -5135,6 +5178,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     ));
     let (held, why) = ask(&mut c, &kw, "mesimon-probe-92 held");
     assert!(held && why.contains("Crown mode: supervised"), "{why}");
+    assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(0));
     let r = row(&mut c, w).expect("held on W's card");
     assert!(!r.sends && r.by.is_some() && r.waits_on.is_empty(), "{r:?}");
     settle();
@@ -5172,6 +5216,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     start(&mut c, ws);
     let (held, why) = ask(&mut c, &kw, "mesimon-probe-94 then push");
     assert!(!held && why.is_empty(), "{why}");
+    assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(0));
     let r = row(&mut c, w).expect("queued on W's card");
     assert!(r.sends && r.by.as_deref() == Some(c.key_of(a).as_str()), "{r:?}");
     assert_eq!(r.waits_on, vec![kw.clone()], "it waits on W's own turn: {r:?}");
@@ -5190,6 +5235,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
                 .any(|l| l.contains("\"ask_agent_sent\"") && l.contains("\"actor\":\"agent\""))
         })
     });
+    assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(1));
     // The turn that takes them is the crown's answer, as after a `^y`.
     h.one_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "the answer's wake on the crown", || {
@@ -5204,6 +5250,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
         landed("mesimon-probe-95 at once")
     });
     assert!(row(&mut c, w).is_none(), "nothing left waiting");
+    assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(2));
     h.one_turn(&mut c, ws);
     h.one_turn(&mut c, sa);
 
@@ -5242,6 +5289,9 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     wait_until(std::time::Duration::from_secs(10), "the held words, sent by hand", || {
         landed("mesimon-probe-90 after the answer")
     });
+    assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(3));
+    let ticket_file = h.paths.board_dir.join("board/tickets").join(&kw).join("ticket.toml");
+    assert!(std::fs::read_to_string(ticket_file).unwrap().contains("asks_sent = 3"));
     h.one_turn(&mut c, ws);
     h.one_turn(&mut c, sa);
 
@@ -10091,6 +10141,7 @@ fn the_crown_picks_a_tier_by_the_persons_words() {
     };
     let f = c.board().ticket_by_key(&kf).unwrap().id;
     assert_eq!(c.board().ticket(f).unwrap().tier.as_deref(), Some("01QUICK"));
+    assert_eq!(c.agent_read(sa, &kf).unwrap().tier, None);
     let start = |c: &mut TestClient, key: &str, pick: Option<&str>| {
         let v = c.agent_read(sa, key).unwrap();
         c.send(
@@ -10131,6 +10182,21 @@ fn the_crown_picks_a_tier_by_the_persons_words() {
     assert_eq!(flag(&mut c, w, "--model").as_deref(), Some("opus"));
     assert_eq!(flag(&mut c, w, "--effort").as_deref(), Some("max"));
     assert_eq!(c.board().live_agent(w).unwrap().tier, "01DEEP");
+    let active = c.agent_read(sa, &kw).unwrap().tier.unwrap();
+    assert_eq!(
+        (active.name.as_str(), active.model.as_deref(), active.effort),
+        ("deep", Some("opus"), Effort::Max)
+    );
+    assert!(matches!(
+        c.request(Command::SaveTier {
+            scope: TierScope::Board,
+            tier: tier("01DEEP", "updated", "sonnet", Effort::Low, "new launches"),
+        }),
+        Response::Ok
+    ));
+    assert_eq!(c.agent_read(sa, &kw).unwrap().tier, Some(active));
+    let read = c.agent_read(sp, &kw).unwrap();
+    assert_eq!((read.tier, read.asks_sent), (None, None));
 
     // ---- a ticket a person started keeps the person's tier --------------------
     let _ = c.request(Command::KillSession { id: sp });

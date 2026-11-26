@@ -9650,7 +9650,16 @@ impl Daemon {
                         // The crown's reads are the crown's (T-969, round
                         // 1): a worker naming its own key reads its ticket
                         // and nothing of them.
-                        if self.board.is_crowned(ticket) {
+                        if crowned {
+                            view.asks_sent = self.board.ticket(target).map(|t| t.asks_sent);
+                            view.tier = self.board.live_agent(target).and_then(|rec| {
+                                rec.active_tier.clone().or_else(|| {
+                                    let provider = rec.kind.provider()?;
+                                    (rec.tier == mesimon_core::tier::builtin_id(provider)).then(
+                                        || (&mesimon_core::tier::Tier::builtin(provider)).into(),
+                                    )
+                                })
+                            });
                             self.crown_reads(&mut view, target);
                             if !full {
                                 view.compact();
@@ -11561,6 +11570,23 @@ impl Daemon {
         if self.board.crown == Some(id) {
             return Response::Ok;
         }
+        // Keep the crown's first launch in the checkout unless its workspace
+        // was picked explicitly or an earlier launch already chose a cwd.
+        if let Some(t) = self.board.ticket(id).filter(|t| t.workspace_defaulted) {
+            if !self.worktrees.contains_key(&id)
+                && !self.board.sessions.iter().any(|s| s.ticket == id && s.kind.is_agent())
+            {
+                let mut t = t.clone();
+                t.workspace = None;
+                t.workspace_defaulted = false;
+                if let Err(e) = store::save_ticket(&self.paths, &t) {
+                    return Response::Err {
+                        message: format!("the ticket could not be saved: {e}"),
+                    };
+                }
+                *self.board.ticket_mut(id).expect("ticket still on board") = t;
+            }
+        }
         // A new crown is owed nothing the old one was (T-414), and the old
         // one's words go nowhere on their own (T-550); its train holds stand
         // as the person's (T-919). The workers it started are the new
@@ -13453,6 +13479,8 @@ impl Daemon {
             cost_about: None,
             needs_you: self.agent_needs_you(id, false),
             asked: None,
+            asks_sent: None,
+            tier: None,
             told_hand: None,
             overrun: None,
             seen: Some(self.seen_token(id)),
@@ -15487,6 +15515,8 @@ impl Daemon {
             woke_at: None,
             manual_merge: false,
             execution_policy: source.execution_policy,
+            workspace_defaulted: source.workspace_defaulted,
+            asks_sent: 0,
             tier: source.tier,
             import_origin: source.import_origin,
             envelope: None,
@@ -15614,9 +15644,9 @@ impl Daemon {
         if let Err(e) = self.write_columns() {
             return Err(format!("could not reserve a ticket key: {e:#}"));
         }
-        let workspace = workspace
-            .or_else(|| self.board.column(&column).and_then(|c| c.settings.workspace))
-            .or(self.board.workspace);
+        let inherited = workspace.is_none();
+        let workspace = workspace.or(self.board.default_workspace_for(&column));
+        let workspace_defaulted = inherited && workspace == Some(WorkspaceStrategy::Worktree);
         let last =
             self.board.column_tickets(&column).last().map(|t| t.order.clone()).unwrap_or_default();
         let now = now_iso();
@@ -15636,6 +15666,8 @@ impl Daemon {
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted,
+            asks_sent: 0,
             tier,
             import_origin: None,
             envelope,
@@ -16135,7 +16167,10 @@ impl Daemon {
         if self.worktrees.contains_key(&id) {
             return Response::Err { message: "workspace locked — worktree exists".into() };
         }
-        self.with_ticket(id, |t| t.workspace = workspace)
+        self.with_ticket(id, |t| {
+            t.workspace = workspace;
+            t.workspace_defaulted = false;
+        })
     }
 
     /// Set or clear the ticket's tag on one axis. Sanitization happens HERE,

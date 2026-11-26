@@ -527,8 +527,12 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
             let painted = crate::tags::painted(&app.board, tags);
             let (mut line, x_off) = card::render_edit(&ctx, buf, &painted);
             let tier_word = app.field_tier_word(None, tier.as_deref());
-            let mut selector =
-                card::render_workspace_selector(&ctx, *workspace, *plan, tier_word.as_deref());
+            let mut selector = card::render_workspace_selector(
+                &ctx,
+                app.compose_workspace(*workspace),
+                *plan,
+                tier_word.as_deref(),
+            );
             // Its second tag hangs under the stripe, in the selector's row.
             if let Some(end) =
                 crate::tags::StripeEnd::new(theme, &painted, theme.selected_bg).filter(|_| !row)

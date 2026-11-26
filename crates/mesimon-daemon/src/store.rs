@@ -2200,6 +2200,8 @@ created_at = "@1788046350"
         let t: Ticket = toml::from_str(m3).unwrap();
         assert!(t.workspace.is_none());
         assert!(t.archived.is_none());
+        assert!(!t.workspace_defaulted);
+        assert_eq!(t.asks_sent, 0);
         assert_eq!(t.workspace_strategy(), mesimon_core::board::WorkspaceStrategy::SharedCheckout);
     }
 
@@ -2347,6 +2349,8 @@ by = "local"
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,
@@ -2423,6 +2427,8 @@ by = "local"
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,
@@ -2480,6 +2486,8 @@ by = "local"
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,
@@ -2531,6 +2539,8 @@ by = "local"
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,
@@ -2620,6 +2630,8 @@ by = "local"
                 woke_at: None,
                 manual_merge: false,
                 execution_policy: Default::default(),
+                workspace_defaulted: false,
+                asks_sent: 0,
                 tier: None,
                 import_origin: None,
                 envelope: None,
@@ -3130,6 +3142,8 @@ by = "local"
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,
@@ -3167,6 +3181,8 @@ by = "local"
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
+            workspace_defaulted: false,
+            asks_sent: 0,
             tier: None,
             import_origin: None,
             envelope: None,

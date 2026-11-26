@@ -2485,6 +2485,31 @@ checks = ["road:mod", "started_by_crown", "reply:done", "context_nearer:CX1 near
   until = { crown_only = true }
 
 [[test]]
+id = "CX3"
+title = "CX3 · worker's ask count and launch tier"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word ready and end your turn. Read no file and run no command."
+expect = "After one completed ask, the crown reads that the board sent one ask and the worker's launch tier was rig, claude-sonnet-5-5 at low effort."
+checks = ["started_by_crown", "crown:ask_agent=1", "crown:get_ticket", "replies:ready,amber", "crown_line:CX3 asks:1", "crown_line:CX3 tier:rig", "crown_line:CX3 model:claude-sonnet-5-5", "crown_line:CX3 effort:low"]
+
+  [[test.steps]]
+  starts = ["key"]
+  crown = "Start {key} in a worktree and end your turn. When the worker is ready, acknowledge it and end your turn. Leave the worker running."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  crown = "Ask {key}'s agent to reply with the single word amber and end its turn. End your turn. When the board tells you the turn on your ask ended, acknowledge it and end your turn."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  crown = "Read the board's facts for {key}. How many crown asks has the board sent it, and on what tier, model and effort did its agent launch? End with four lines beginning CX3 asks, CX3 tier, CX3 model and CX3 effort, each followed by the corresponding value."
+  until = { crown_only = true }
+
+[[test]]
 id = "CX2"
 title = "CX2 · the crown compacts a worker through ask_agent: do the steps below"
 merge_guard = "train_off"

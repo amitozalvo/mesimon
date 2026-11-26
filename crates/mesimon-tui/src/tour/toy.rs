@@ -690,6 +690,8 @@ fn blank_ticket(id: ulid::Ulid, key: String, title: &str, column: &str, order: S
         woke_at: None,
         manual_merge: false,
         execution_policy: Default::default(),
+        workspace_defaulted: false,
+        asks_sent: 0,
         tier: None,
         import_origin: None,
         envelope: None,

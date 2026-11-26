@@ -51498,3 +51498,24 @@ each of its two hours.
 All 16 daemon cost tests and the Codex handover integration test passed.
 `cargo ut --no-fail-fast` passed 3,661 tests and reproduced the existing `mesimon-core`
 help-search failure.
+
+## Crown ask counts, launch tiers and first workspace (T-1514, 2026-11-26)
+
+The crown's keyed `get_ticket` reports `asks_sent` and the agent's launch tier
+(`name`, `model`, `effort`). The ticket counts each ask at its first transition
+from queued to sent. Replaced, dropped-before-send and refused asks leave the
+count alone. The ticket keeps the count through a daemon restart or a change
+of crown. Existing tickets start counting at zero.
+
+The session records the tier when it launches or wakes. Looking up the current
+tier definition alone would report edits before they reach the agent. Older
+records with a stamped built-in tier retain its defaults. Older custom tiers
+become readable at the next launch or wake.
+
+An unstarted ticket inherits the shared checkout when it is crowned, even
+when its column or board supplied a worktree default. Mint records that
+provenance, and the composer submits a workspace as a choice once the person
+cycles it. Legacy worktree choices have indistinguishable provenance and are
+preserved, as are explicit picks and tickets with an agent record or binding.
+The crown's existing checkout exemption lets it coordinate from the repository
+while a worker uses the same checkout.
