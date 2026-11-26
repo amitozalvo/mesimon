@@ -20,6 +20,20 @@ pub(super) enum Publication {
 }
 
 const REGISTRY_WAIT: Duration = Duration::from_millis(2500);
+/// Cold `agy` startup runs `store.(*Manager).initAuth` (OAuth refresh and
+/// Eligibility Check) and background self-update before painting its composer;
+/// a single 30 s RPC retry inside `initAuth` outlasts the shared 30 s
+/// `COMPOSER_WAIT_MS` (`T-1505`: 33.32 s on cold wake).
+const BOOT_WAIT_MS: u64 = 90_000;
+
+fn boot_wait() -> Duration {
+    let ms = std::env::var("MESIMON_COMPOSER_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&ms| ms > 0)
+        .unwrap_or(BOOT_WAIT_MS);
+    Duration::from_millis(ms)
+}
 
 fn initialize(tm: &TmuxBackend, seat: &AgyStage, boot_wait: Duration) -> Result<Publication> {
     drive_initialize(
@@ -471,7 +485,7 @@ impl Daemon {
             }
             let tm = d.backend.clone();
             let tx = d.tx.clone();
-            let boot_wait = Duration::from_millis(composer_wait_ms());
+            let boot_wait = boot_wait();
             std::thread::spawn(move || {
                 let seat = stage(id, token);
                 let launch = || -> Result<_> {
@@ -882,18 +896,18 @@ mod tests {
             )
         };
 
-        // 4 s cold boot (> 2.5 s REGISTRY_WAIT), then 200 ms /mcp warmup in Plan mode.
+        // 34 s cold initAuth (> 30 s COMPOSER_WAIT_MS, T-1505), then 200 ms /mcp warmup in Plan mode.
         let base = Instant::now();
         let clock = std::cell::Cell::new(base);
         let mut keys = Vec::new();
         let mut phase = 0usize;
         let got = drive_initialize(
-            Duration::from_secs(30),
+            Duration::from_millis(BOOT_WAIT_MS),
             || clock.get(),
             || {
                 let s = match phase {
                     0 => {
-                        clock.set(base + Duration::from_millis(4_000));
+                        clock.set(base + Duration::from_millis(34_000));
                         phase = 1;
                         blank()
                     }
@@ -962,14 +976,14 @@ mod tests {
         assert_eq!(got, Publication::Unsent);
         assert_eq!(keys, vec![RegistryKey::List, RegistryKey::Clear]);
 
-        // Cold boot past boot_wait gives up with no keys sent.
+        // Cold boot past BOOT_WAIT_MS gives up with no keys sent.
         let clock = std::cell::Cell::new(base);
         let mut keys = Vec::new();
         let got = drive_initialize(
-            Duration::from_secs(30),
+            Duration::from_millis(BOOT_WAIT_MS),
             || clock.get(),
             || {
-                clock.set(clock.get() + Duration::from_secs(16));
+                clock.set(clock.get() + Duration::from_secs(46));
                 Ok(blank())
             },
             |k| {
