@@ -507,9 +507,9 @@ def main():
                     rows.append(("› " if selected else "  ") + "□ new " + name +
                                 ("   open  approve reject" if selected else ""))
                 rows.extend(["Keyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview  esc Done",
-                             "plan · Example · high"])
+                             f"{st.get('review_mode', 'plan')} · Example · high"])
             elif st.get("review"):
-                rows.append("? for shortcuts                               plan · Example · high")
+                rows.append(f"? for shortcuts                               {st.get('review_mode', 'plan')} · Example · high")
             else:
                 rows.append(st["footer"])
         # Save the terminal's actual cursor as it draws the chosen field.
@@ -901,6 +901,7 @@ def main():
                     artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
                     os.makedirs(artifact_dir, exist_ok=True)
                     st["artifacts"] = (["walkthrough.md"] if cue == "plan-pair" else []) + ["implementation_plan.md"]
+                    st["review_mode"] = "plan"
                     st["review_cursor"] = 0
                     for name in st["artifacts"]:
                         path = os.path.join(artifact_dir, name)
@@ -929,19 +930,20 @@ def main():
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "error": ""})
                     paint()
                     report("idle")
-                elif cue == "auto-proposal":
+                elif cue in ("auto-proposal", "auto-pair"):
                     artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
                     os.makedirs(artifact_dir, exist_ok=True)
-                    st["artifacts"] = ["proposal.md"]
+                    st["artifacts"] = (["walkthrough.md"] if cue == "auto-pair" else []) + ["proposal.md"]
                     st["review_mode"] = "auto"
                     st["review_cursor"] = 0
-                    path = os.path.join(artifact_dir, "proposal.md")
-                    with open(path, "w") as file:
-                        file.write(body)
-                    hook("PostToolUse", {"artifactDirectoryPath": artifact_dir, "toolCall": {
-                        "id": "write-" + str(st["steps"]), "name": "write_file", "args": {
-                            "Path": path, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": True}
-                        }}})
+                    for name in st["artifacts"]:
+                        path = os.path.join(artifact_dir, name)
+                        with open(path, "w") as file:
+                            file.write(body if name == "proposal.md" else "Walkthrough text")
+                        hook("PostToolUse", {"artifactDirectoryPath": artifact_dir, "toolCall": {
+                            "id": "write-" + str(st["steps"]), "name": "write_file", "args": {
+                                "Path": path, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": True}
+                            }}})
                     st["review"] = "closed"
                     st["working"] = False
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})

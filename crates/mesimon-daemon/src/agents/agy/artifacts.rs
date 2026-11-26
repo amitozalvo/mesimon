@@ -6,7 +6,6 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 
-pub(crate) const PLAN: &str = "implementation_plan.md";
 const FLAGS: OFlags =
     OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
 
@@ -89,12 +88,12 @@ fn read_note(file: &File) -> Option<(String, bool)> {
     (!text.trim().is_empty()).then_some((text, exact))
 }
 
-fn parts(request: &str) -> Option<(&str, &str, &str)> {
+pub(crate) fn parts(request: &str) -> Option<(&str, &str, &str)> {
     let rest = request.strip_prefix("agy-plan/")?;
     let (lead, rest) = rest.split_once('/')?;
     let (version, name) = rest.split_once('/')?;
     let (_, stamp) = version.split_once(':')?;
-    Some((lead, stamp, name))
+    mesimon_core::attachment::valid_basename(name).then_some((lead, stamp, name))
 }
 
 /// Recheck the actual file even when its next hook or title has not arrived.
@@ -132,9 +131,9 @@ pub(super) fn observe(
         rec.agy_artifact = AgyArtifact::PaneOnly;
     }
     let candidate = (|| {
-        let lead =
-            rec.agy_conversation_id.as_deref().filter(|_| rec.agy_artifact == AgyArtifact::Plan)?;
-        let file = regular(&conversation(brain, lead)?, PLAN)?;
+        let lead = rec.agy_conversation_id.as_deref()?;
+        let AgyArtifact::Named(name) = &rec.agy_artifact else { return None };
+        let file = regular(&conversation(brain, lead)?, name)?;
         let stamp = revision(&file)?;
         let (note, exact) = read_note(&file)?;
         if revision(&file)? != stamp {
@@ -147,10 +146,10 @@ pub(super) fn observe(
         let old = rec
             .agy_plan_request
             .as_ref()
-            .filter(|r| parts(r) == Some((lead, stamp.as_str(), PLAN)));
+            .filter(|r| parts(r) == Some((lead, stamp.as_str(), name.as_str())));
         Some(
             old.cloned().unwrap_or_else(|| {
-                format!("agy-plan/{lead}/{}:{stamp}/{PLAN}", uuid::Uuid::new_v4())
+                format!("agy-plan/{lead}/{}:{stamp}/{name}", uuid::Uuid::new_v4())
             }),
         )
     })();

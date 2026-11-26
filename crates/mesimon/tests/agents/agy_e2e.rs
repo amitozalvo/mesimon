@@ -345,9 +345,32 @@ fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
     assert!(matches!(c.prompt(t, "go"), Response::Ok));
     bed.await_prompt(3, "turn", "go");
 
-    // An artifact requesting feedback in `auto` mode enters pane-only review.
-    bed.cue_with("auto-proposal", "# Proposal\n\nApprove in pane.");
+    // A single witnessed `.md` artifact in `auto` mode projects a bound plan
+    // request while still refusing ordinary prompts; multiple artifacts stay
+    // pane-only.
+    bed.cue_with("auto-proposal", "# Proposal\n\nApprove from board.");
     c.await_state(id, "auto-mode artifact review", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let auto_rec = c.record(id);
+    assert!(!auto_rec.agy_pane_review());
+    let auto_req = auto_rec.agy_plan_request.expect("bound proposal.md request");
+    assert!(auto_req.ends_with("/proposal.md"), "{auto_req}");
+    err_containing(c.prompt(t, "go"), "review in agy's pane");
+    assert!(matches!(
+        c.request(Command::ReviewPlan {
+            ticket: t,
+            session: id,
+            request: auto_req,
+            feedback: String::new(),
+        }),
+        Response::Ok
+    ));
+    bed.await_prompt(4, "turn", "[Approved] proposal.md");
+    c.await_state(id, "running after auto-proposal approval", |s| *s == SessionState::Running);
+
+    bed.cue_with("auto-pair", "# Pair\n\nApprove in pane.");
+    c.await_state(id, "two auto-mode artifacts stay pane-only", |s| {
         *s == SessionState::RequiresAction { reason: Reason::Plan }
     });
     assert!(c.record(id).agy_pane_review());
@@ -1253,6 +1276,86 @@ fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
         response: DialogAnswer::Accept,
     });
     assert!(matches!(stale, Reply::Rejected { .. }));
+}
+
+#[test]
+fn auto_mode_named_artifact_is_reviewed_from_board_and_phone_while_unwitnessed_stays_in_pane() {
+    let Some((bed, port)) = Bed::boot_with_relay("agy-auto-plan") else { return };
+    let mut c = bed.h.client("agy-auto-plan");
+    agy_board(&mut c);
+    let mut phone = TestPhone::pair(&mut c, port);
+    let t = ticket(&mut c, "Draft the proposal");
+    let Response::Spawned { id, .. } = start(&mut c, t, true) else { panic!("spawn") };
+    bed.await_prompt(0, "turn", "Draft the proposal");
+
+    // 1. Single witnessed `proposal.md` in `auto` mode rejected with feedback from the board.
+    let v1 = "# Proposal v1\n\nInitial design.";
+    bed.cue_with("auto-proposal", v1);
+    c.await_state(id, "auto proposal v1 awaiting review", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let dialog1 = phone.await_dialog(t, "auto proposal v1 on phone");
+    assert!(dialog1.request.ends_with("/proposal.md"), "{}", dialog1.request);
+    assert_eq!(dialog1.content, api::DialogContent::Plan { markdown: v1.into() });
+    let note = c.record(id).plan_note.unwrap();
+    assert!(
+        matches!(c.request(Command::ReadNote { ticket: t, note }), Response::Note { text, .. } if text == v1)
+    );
+    let reject_reply = c.request(Command::ReviewPlan {
+        ticket: t,
+        session: id,
+        request: dialog1.request.clone(),
+        feedback: "Add migration plan".into(),
+    });
+    assert!(matches!(reject_reply, Response::Ok), "{reject_reply:?}");
+    bed.await_prompt(1, "turn", "[Rejected] proposal.md");
+    bed.await_prompt(2, "steer", "Add migration plan");
+    c.await_state(id, "running after auto proposal rejection", |s| *s == SessionState::Running);
+
+    // 2. Revised `proposal.md` in `auto` mode accepted from the paired phone.
+    let v2 = "# Proposal v2\n\nIncludes migration plan.";
+    bed.cue_with("auto-proposal", v2);
+    c.await_state(id, "auto proposal v2 awaiting review", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let mut dialog2 = phone.await_dialog(t, "auto proposal v2 on phone");
+    wait_until(Duration::from_secs(5), "distinct v2 request", || {
+        if let Some(current) = phone.agent(t).dialog {
+            dialog2 = current;
+        }
+        dialog2.request != dialog1.request
+    });
+    assert!(dialog2.request.ends_with("/proposal.md"), "{}", dialog2.request);
+    assert_eq!(dialog2.content, api::DialogContent::Plan { markdown: v2.into() });
+    let (status, reason) = phone.settle(api::Request::Dialog {
+        ticket: t.to_string(),
+        session: id.to_string(),
+        request: dialog2.request.clone(),
+        response: DialogAnswer::Accept,
+    });
+    assert_eq!(status, "answered", "{reason:?}");
+    bed.await_prompt(3, "turn", "[Approved] proposal.md");
+    c.await_state(id, "running after phone auto proposal approval", |s| {
+        *s == SessionState::Running
+    });
+
+    // 3. Unwitnessed `auto`-mode review (no PostToolUse write) remains pane-only.
+    hook_send(
+        &bed.h.paths.hook_sock(),
+        &id.to_string(),
+        "AgyTitle",
+        &serde_json::json!({
+            "conversation_id": MINTED,
+            "cycle_mode": "auto",
+            "agent_state": "reviewing",
+            "artifact_count": 1
+        })
+        .to_string(),
+    );
+    wait_until(Duration::from_secs(5), "unwitnessed auto review is pane-only", || {
+        let agent = phone.agent(t);
+        agent.pane_review && agent.dialog.is_none() && c.record(id).agy_pane_review()
+    });
 }
 
 const PLAN_FILE: &str = "implementation_plan.md";
@@ -2242,6 +2345,86 @@ fn an_autonomous_crown_answers_agy_questions_and_never_approvals() {
     );
     assert!(bed.prompts().iter().any(|(_, p)| p == "[Approved] implementation_plan.md"));
     c.await_state(worker_id, "running after confirmed crown decision", |s| {
+        *s == SessionState::Running
+    });
+
+    // Crown `accept_plan` with `change` (`AgentRevisePlan`) rejects an `auto`-mode
+    // `proposal.md` artifact and delivers feedback, then `accept_plan` approves its revision.
+    bed.cue_with("auto-proposal", "# Proposal\n\nDraft without error recovery.");
+    c.await_state(worker_id, "worker auto proposal", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let view = c.agent_read(crown_session, &worker_key).unwrap();
+    let needs = view.needs_you.expect("needs_you on auto proposal");
+    assert_eq!(needs.reason, "plan");
+    let proposal_req = needs.request.expect("bound auto proposal request");
+    assert!(proposal_req.ends_with("/proposal.md"), "{proposal_req}");
+    let revise_reply = c.send(
+        crown.clone(),
+        Command::AgentRevisePlan {
+            key: worker_key.clone(),
+            seen: view.seen,
+            request: proposal_req,
+            text: "Add error recovery steps.".into(),
+        },
+    );
+    assert!(
+        matches!(
+            revise_reply,
+            Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "input_sent"
+        ),
+        "{revise_reply:?}"
+    );
+    assert!(bed.prompts().iter().any(|(h, p)| h == "turn" && p == "[Rejected] proposal.md"));
+    assert!(
+        bed.prompts().iter().any(|(h, p)| h == "steer" && p == "Add error recovery steps."),
+        "{:?}",
+        bed.prompts()
+    );
+    assert!(
+        c.crown_touches().iter().any(|t| t.ticket == worker_t && t.action == "sent plan back"),
+        "{:?}",
+        c.crown_touches()
+    );
+    assert!(
+        c.record(worker_id)
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("plan sent back by ") && d.contains("Add error recovery steps.")),
+        "{:?}",
+        c.record(worker_id).detail
+    );
+    assert!(
+        bed.h.feed().lines().any(|l| {
+            l.contains("\"cmd\":\"accept_plan\"")
+                && l.contains("\"outcome\":\"input_sent\"")
+                && l.contains("Add error recovery steps.")
+        }),
+        "{}",
+        bed.h.feed()
+    );
+    c.await_state(worker_id, "running after crown revise", |s| *s == SessionState::Running);
+
+    bed.cue_with("auto-proposal", "# Proposal\n\nIncludes error recovery steps.");
+    c.await_state(worker_id, "worker revised auto proposal", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let view = c.agent_read(crown_session, &worker_key).unwrap();
+    let revised_req = view.needs_you.unwrap().request.unwrap();
+    assert!(revised_req.ends_with("/proposal.md"), "{revised_req}");
+    let approve_reply = c.send(
+        crown.clone(),
+        Command::AgentAcceptPlan { key: worker_key.clone(), seen: view.seen, request: revised_req },
+    );
+    assert!(
+        matches!(
+            approve_reply,
+            Response::AgentPlanAccepted { ref outcome, .. } if outcome == "accepted"
+        ),
+        "{approve_reply:?}"
+    );
+    assert!(bed.prompts().iter().any(|(h, p)| h == "turn" && p == "[Approved] proposal.md"));
+    c.await_state(worker_id, "running after crown approved auto proposal", |s| {
         *s == SessionState::Running
     });
 

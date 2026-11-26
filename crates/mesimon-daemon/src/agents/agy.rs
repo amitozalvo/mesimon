@@ -96,9 +96,32 @@ multi_replace_file_content|edit_file|sed_file|notebook_edit|edit_notebook|delete
 /// `mesimon hook` aborts itself at 500 ms; agy's own bound is seconds.
 const HOOK_TIMEOUT_SECS: u32 = 5;
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_home<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    struct Guard(Option<PathBuf>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            TEST_HOME.with(|slot| *slot.borrow_mut() = prev);
+        }
+    }
+    let prev = TEST_HOME.with(|slot| slot.borrow_mut().replace(path.to_path_buf()));
+    let _guard = Guard(prev);
+    f()
+}
+
 /// agy's own data folder, read and never written: `MESIMON_AGY_HOME` (the
 /// test seam), else `~/.gemini/antigravity-cli`.
 pub fn home() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_HOME.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
     std::env::var_os("MESIMON_AGY_HOME").map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
             .join(".gemini")
@@ -794,12 +817,12 @@ impl AgentAdapter for Agy {
             }
             POST_TOOL_USE => {
                 if let Some(name) = artifacts::written(frame, record) {
-                    record.agy_artifact = if name == artifacts::PLAN
-                        && record.agy_artifact != AgyArtifact::PaneOnly
-                    {
-                        AgyArtifact::Plan
-                    } else {
-                        AgyArtifact::PaneOnly
+                    record.agy_artifact = match &record.agy_artifact {
+                        AgyArtifact::Unseen => AgyArtifact::Named(name),
+                        AgyArtifact::Named(existing) if existing == &name => {
+                            AgyArtifact::Named(name)
+                        }
+                        AgyArtifact::Named(_) | AgyArtifact::PaneOnly => AgyArtifact::PaneOnly,
                     };
                     record.agy_plan_request = None;
                     result.metadata_changed = true;
@@ -827,15 +850,22 @@ impl AgentAdapter for Agy {
             }
             TITLE => {
                 result.signal = title_signal(payload, record);
-                let in_plan = payload["cycle_mode"]
-                    .as_str()
-                    .map_or_else(|| record.launched_in_plan(), |mode| mode == "plan");
+                let reviewable_mode = payload["cycle_mode"].as_str().map_or_else(
+                    || {
+                        record
+                            .argv
+                            .windows(2)
+                            .find_map(|w| (w[0] == "--mode").then_some(w[1].as_str()))
+                            .is_some_and(|mode| matches!(mode, "plan" | "auto"))
+                    },
+                    |mode| matches!(mode, "plan" | "auto"),
+                );
                 let reviewing = payload["agent_state"] == "reviewing"
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
                     && payload["tool_confirmation_pending"] != true;
                 if reviewing {
-                    if !in_plan {
+                    if !reviewable_mode {
                         record.agy_artifact = AgyArtifact::PaneOnly;
                         record.agy_plan_request = None;
                     }
@@ -954,13 +984,13 @@ mod tests {
         let mut rec = record(SessionState::Running);
         rec.agy_conversation_id = Some(ID.into());
         rec.agy_plan_request = Some(format!("agy-plan/{ID}/call/plan.md"));
-        rec.agy_artifact = AgyArtifact::Plan;
+        rec.agy_artifact = AgyArtifact::Named("proposal.md".into());
         let read = |rec: &mut SessionRecord| {
             let mut observation = HookObservation::default();
             artifacts::observe(rec, 1, &brain, &mut observation);
             observation.plan
         };
-        let file = dir.join("implementation_plan.md");
+        let file = dir.join("proposal.md");
         let outside = root.path().join("outside.md");
         std::fs::write(&outside, "other conversation").unwrap();
         symlink(&outside, &file).unwrap();
@@ -971,6 +1001,85 @@ mod tests {
         std::fs::rename(&dir, root.path().join("moved")).unwrap();
         symlink(root.path().join("moved"), &dir).unwrap();
         assert_eq!(read(&mut rec), None);
+    }
+
+    #[test]
+    fn single_witnessed_markdown_artifacts_bind_in_plan_and_auto_modes_only() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_home(root.path(), || {
+            let dir = root.path().join("brain").join(ID);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let mut rec = record(SessionState::Running);
+            rec.agy_conversation_id = Some(ID.into());
+
+            let post = |path: &Path, feedback: bool| {
+                frame(
+                    POST_TOOL_USE,
+                    json!({
+                        "conversationId": ID,
+                        "artifactDirectoryPath": dir,
+                        "toolCall": {
+                            "id": "w1",
+                            "name": "write_file",
+                            "args": {
+                                "Path": path,
+                                "ArtifactMetadata": {
+                                    "UserFacing": true,
+                                    "RequestFeedback": feedback,
+                                }
+                            }
+                        }
+                    }),
+                )
+            };
+            let review = |mode: &str, count: u64| {
+                frame(
+                    TITLE,
+                    json!({
+                        "conversation_id": ID,
+                        "cycle_mode": mode,
+                        "agent_state": "reviewing",
+                        "artifact_count": count,
+                    }),
+                )
+            };
+
+            let proposal = dir.join("proposal.md");
+            std::fs::write(&proposal, "# First proposal").unwrap();
+            let _ = Agy.parse_hook(&post(&proposal, true), &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+
+            let obs1 = Agy.parse_hook(&review("auto", 1), &mut rec);
+            assert_eq!(obs1.plan.as_deref(), Some("# First proposal"));
+            let req1 = obs1.agy_candidate.expect("auto mode proposal bound");
+            assert!(req1.ends_with("/proposal.md"), "{req1}");
+            rec.agy_plan_request = Some(req1.clone());
+            assert!(artifacts::current(&rec, &req1));
+
+            // Rewriting the same file in the same turn keeps `Named("proposal.md")` and mints a new request.
+            std::fs::write(&proposal, "# Revised proposal").unwrap();
+            let _ = Agy.parse_hook(&post(&proposal, true), &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+            let obs2 = Agy.parse_hook(&review("plan", 1), &mut rec);
+            let req2 = obs2.agy_candidate.expect("plan mode proposal bound");
+            assert!(req2.ends_with("/proposal.md") && req2 != req1, "{req2}");
+
+            // Non-feedback `.md` writes do not disturb the single witnessed feedback artifact.
+            let notes = dir.join("notes.md");
+            std::fs::write(&notes, "scratch").unwrap();
+            let _ = Agy.parse_hook(&post(&notes, false), &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+
+            // Writing a second feedback-requesting `.md` file in the same turn forces `PaneOnly`.
+            let walkthrough = dir.join("walkthrough.md");
+            std::fs::write(&walkthrough, "# Walkthrough").unwrap();
+            let _ = Agy.parse_hook(&post(&walkthrough, true), &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
+            let obs_pair = Agy.parse_hook(&review("auto", 1), &mut rec);
+            assert!(obs_pair.agy_candidate.is_none());
+            assert!(obs_pair.plan.is_none());
+        });
     }
 
     fn context<'a>(paths: &'a crate::paths::Paths, cwd: &'a Path, tier: Tier) -> LaunchContext<'a> {
@@ -1207,7 +1316,9 @@ mod tests {
         assert_eq!(Agy.parse_hook(&working, &mut rec).signal, None);
         assert_eq!(rec.agy_stop, AgyStop::None);
 
-        // An artifact requesting feedback in `auto` mode enters pane-only review.
+        // An unwitnessed artifact review in `auto` mode stays unidentifiable (`None` candidate),
+        // while a witnessed single `.md` write in `plan` or `auto` mode binds its exact filename,
+        // and non-plan/auto modes (`accept-edits`, `default`) or a second file force `PaneOnly`.
         let auto_review = frame(
             TITLE,
             json!({
@@ -1217,18 +1328,36 @@ mod tests {
                 "artifact_count": 1
             }),
         );
-        assert_eq!(
-            Agy.parse_hook(&auto_review, &mut rec).signal,
-            Some(Signal::Attention { reason: Reason::Plan })
-        );
+        let unwitnessed = Agy.parse_hook(&auto_review, &mut rec);
+        assert_eq!(unwitnessed.signal, Some(Signal::Attention { reason: Reason::Plan }));
         assert_eq!(rec.agy_review_count, 1);
-        assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
+        assert_eq!(rec.agy_artifact, AgyArtifact::Unseen);
+        assert!(unwitnessed.agy_candidate.is_none());
         assert!(rec.agy_plan_request.is_none());
         let _ = Agy.parse_hook(
             &frame(
                 TITLE,
                 json!({"conversation_id": ID, "agent_state": "idle", "artifact_count": 0}),
             ),
+            &mut rec,
+        );
+        assert_eq!(rec.agy_review_count, 0);
+
+        rec.agy_artifact = AgyArtifact::Named("proposal.md".into());
+        let accept_edits_review = frame(
+            TITLE,
+            json!({
+                "conversation_id": ID,
+                "cycle_mode": "accept-edits",
+                "agent_state": "reviewing",
+                "artifact_count": 1
+            }),
+        );
+        let demoted = Agy.parse_hook(&accept_edits_review, &mut rec);
+        assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
+        assert!(demoted.agy_candidate.is_none());
+        let _ = Agy.parse_hook(
+            &frame(TITLE, json!({"conversation_id": ID, "agent_state": "idle", "artifact_count": 0})),
             &mut rec,
         );
         assert_eq!(rec.agy_review_count, 0);

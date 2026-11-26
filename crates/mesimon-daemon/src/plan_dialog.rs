@@ -111,43 +111,88 @@ pub(crate) enum ArtifactView {
     Selected,
 }
 
+fn is_agy_review_placeholder(text: &str) -> bool {
+    const REVIEW_MODES: &[&str] = &[
+        "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        "Plan mode: research & plan only (shift+tab to cycle)",
+    ];
+    let stem = text.trim().trim_end_matches(['…', '.']);
+    stem.contains(" mode: ") && REVIEW_MODES.iter().any(|p| p.starts_with(stem))
+}
+
+fn has_non_review_mode_badge(status_lines: &[&str]) -> bool {
+    const NON_REVIEW_BADGES: &[&str] = &["accept-edits · ", "best-of-n · ", "default · "];
+    status_lines.iter().any(|line| NON_REVIEW_BADGES.iter().any(|b| line.contains(b)))
+}
+
+fn has_busy_agy_footer(status_lines: &[&str]) -> bool {
+    status_lines.iter().any(|line| {
+        line.starts_with("esc to cancel")
+            || line.starts_with("Press up to edit queued messages")
+            || line.contains("send immediately")
+            || line.starts_with("Sending to agent")
+            || line.starts_with("Sends once the cancel finishes")
+    })
+}
+
 pub(crate) fn artifact_view(screen: &str, request: &str) -> Option<ArtifactView> {
-    use crate::agents::claude::composer::{agy_active_items_end, is_rule};
+    use crate::agents::claude::composer::{
+        agy_active_items_end, agy_panel_under, has_agy_composer_ending_at, is_agy_active_row,
+        is_agy_placeholder, is_rule,
+    };
     let name = request.strip_prefix("agy-plan/")?.rsplit_once('/')?.1;
     let raw: Vec<&str> = screen.lines().collect();
     let lines: Vec<_> = raw.iter().map(|s| s.trim()).collect();
     let prompt = (2..lines.len().saturating_sub(1)).rev().find(|&p| {
-        (lines[p] == ">"
-            || lines[p]
-                .strip_prefix("> ")
-                .is_some_and(crate::agents::claude::composer::is_agy_placeholder))
+        lines[p].starts_with('>')
             && is_rule(lines[p - 1])
             && is_rule(lines[p + 1])
             && lines[p - 1].chars().count() == lines[p + 1].chars().count()
+            && !(is_agy_active_row(raw[p]).0 && has_agy_composer_ending_at(&raw, p - 1))
     })?;
+    if lines[prompt] != ">" {
+        let rest = lines[prompt].strip_prefix("> ")?;
+        if !is_agy_placeholder(rest) || !is_agy_review_placeholder(rest) {
+            return None;
+        }
+    }
     if lines[prompt - 2] != "1 artifact · /artifact to review" {
         return None;
     }
     let after = agy_active_items_end(&raw, prompt + 1).unwrap_or(prompt + 1);
     let footer: Vec<_> = lines[after + 1..].iter().copied().filter(|s| !s.is_empty()).collect();
-    let (mode, panel) = footer.split_last()?;
-    if !mode.contains("plan · ") {
+    if footer.iter().any(|l| is_rule(l)) || has_busy_agy_footer(&footer) {
         return None;
     }
-    if panel.len() <= 1
-        && !panel.iter().any(|l| l.starts_with("Action required") || l.starts_with("Keyboard:"))
-        && mode.starts_with("? for shortcuts")
-    {
+    if !footer.first().is_some_and(|l| l.starts_with("Action required (")) {
+        if agy_panel_under(&raw, prompt + 1)
+            || !(1..=3).contains(&footer.len())
+            || footer.iter().any(|l| {
+                l.starts_with("Action required")
+                    || l.starts_with("› ")
+                    || l.starts_with("□ ")
+                    || l.contains("esc Back")
+                    || l.contains("esc Close")
+            })
+            || has_non_review_mode_badge(&footer)
+        {
+            return None;
+        }
         return Some(ArtifactView::Closed);
     }
-    let (heading, rows) = panel.split_first()?;
+    let (heading, rows) = footer.split_first()?;
     let count =
         heading.strip_prefix("Action required (")?.strip_suffix(" left)")?.parse::<usize>().ok()?;
     let keys_at = rows.iter().position(|row| row.starts_with("Keyboard:"))?;
-    let keys = rows[keys_at..].join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-    if !keys.starts_with("Keyboard: ↑/↓ Navigate y/n Approve/reject ")
-        || !keys.ends_with("esc Done")
-    {
+    let (keys_end, keys) = (keys_at..rows.len()).find_map(|end| {
+        let joined = rows[keys_at..=end].join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        joined.ends_with(" esc Done").then_some((end, joined))
+    })?;
+    let status_tail = &rows[keys_end + 1..];
+    if status_tail.len() > 3 || has_non_review_mode_badge(status_tail) {
+        return None;
+    }
+    if !keys.starts_with("Keyboard: ↑/↓ Navigate y/n Approve/reject ") {
         return None;
     }
     let [row] = &rows[..keys_at] else { return None };
@@ -352,6 +397,67 @@ mod tests {
             ),
             Some(ArtifactView::Selected)
         );
+        let auto_box = "1 artifact · /artifact to review\n──────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n──────────\n";
+        let proposal_req = "agy-plan/conversation/call/proposal.md";
+        assert_eq!(
+            artifact_view(
+                &format!("{auto_box}? for shortcuts                     auto · Gemini 4 Carbon · high"),
+                proposal_req
+            ),
+            Some(ArtifactView::Closed)
+        );
+        assert_eq!(
+            artifact_view(
+                &format!("{auto_box}Action required (1 left)\n› □ modified proposal.md   open  approve reject\n\nKeyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview  esc Done\nauto · Gemini 4 Carbon · high"),
+                proposal_req
+            ),
+            Some(ArtifactView::Selected)
+        );
+        // Measured on agy 1.5.18 with a custom statusLine replacing the built-in mode bar
+        // (both turn 1 with mode placeholder and turn 2+ where PromptModel draws bare `>`).
+        let custom_status =
+            "/…/repo | ⎇ main | Gemini 4 Carbon (Hi… | ░░░░░░░░░░ 2% | 5h 8% · 7d 39%";
+        let bare_box = "1 artifact · /artifact to review\n──────────\n>\n──────────\n";
+        for box_head in [auto_box, bare_box] {
+            assert_eq!(
+                artifact_view(&format!("{box_head}{custom_status}"), proposal_req),
+                Some(ArtifactView::Closed)
+            );
+            assert_eq!(
+                artifact_view(
+                    &format!("{box_head}Action required (1 left)\n› □ new proposal.md   open  approve reject\n\nKeyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview\n  ctrl+g open in editor  esc Done\n\n{custom_status}"),
+                    proposal_req
+                ),
+                Some(ArtifactView::Selected)
+            );
+        }
+        assert_eq!(
+            artifact_view(&format!("{bare_box}esc to cancel"), proposal_req),
+            None
+        );
+        // 80-column wrap splitting `esc` and `Done` across adjacent rows.
+        assert_eq!(
+            artifact_view(&panel.replace("esc Done", "esc\nDone"), request),
+            Some(ArtifactView::Selected)
+        );
+        let accept_edits_box = "1 artifact · /artifact to review\n──────────\n> Accept-edits mode: file edits auto-approved (shift+tab to cycle)\n──────────\n";
+        assert_eq!(
+            artifact_view(&format!("{accept_edits_box}{custom_status}"), proposal_req),
+            None
+        );
+        assert_eq!(
+            artifact_view(
+                &format!("{panel}\n──────────\n> my draft\n──────────\n{custom_status}"),
+                request
+            ),
+            None
+        );
+        for non_review_mode in ["accept-edits · Gemini · high", "default · Gemini · high"] {
+            assert_eq!(
+                artifact_view(&panel.replace("plan · Gemini · high", non_review_mode), request),
+                None
+            );
+        }
         assert_eq!(
             artifact_view(
                 &panel.replace("design.md", "my  plan.md"),

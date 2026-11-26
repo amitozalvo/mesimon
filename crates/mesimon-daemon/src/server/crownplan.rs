@@ -18,10 +18,10 @@
 //! the dialog never showed at its default row, or what allowed the call no
 //! longer holds. mesimon reads no plan's words to decide anything.
 //!
-//! `accept_plan` with `change` sends a Claude agent's plan back instead
+//! `accept_plan` with `change` sends a Claude or agy agent's plan back instead
 //! (T-943, `AgentRevisePlan`): past the same gates (`crown_plan_check`), the
-//! words go into the dialog's `Tell Claude what to change` field as Remote
-//! Control's walk types an answer (`mesophon::crown_plan_revise`), with no
+//! words go into Claude's `Tell Claude what to change` field or agy's guarded
+//! reject-then-feedback walk (`mesophon::crown_plan_revise`), with no
 //! checkout hold, since a plan sent back starts no edit.
 
 use super::*;

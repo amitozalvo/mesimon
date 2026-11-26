@@ -404,7 +404,7 @@ class Case:
         feedback = "Use the greeting " + self.nonce + " in the revision." if revision else ""
         self.enter_plan_decision(feedback)
         decision = "[Rejected]" if revision else "[Approved]"
-        expected = f"{decision} implementation_plan.md"
+        expected = f"{decision} {artifact.name}"
         def decision_taken():
             return any(expected in row.get("content", "") for row in read_transcript(path)[turn_start:]
                        if row.get("type") == "USER_INPUT")

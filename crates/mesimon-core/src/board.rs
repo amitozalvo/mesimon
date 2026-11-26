@@ -302,11 +302,11 @@ pub struct ShellCloseRequest {
 }
 
 /// Which feedback writes this daemon witnessed in the current turn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AgyArtifact {
     #[default]
     Unseen,
-    Plan,
+    Named(String),
     PaneOnly,
 }
 

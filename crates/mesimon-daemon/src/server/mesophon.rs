@@ -1945,6 +1945,19 @@ impl Daemon {
         {
             return Response::Err { message: "plan changed; reopen the ask field".into() };
         }
+        if self.control.dialog_deliveries.get(&id).is_some_and(|d| {
+            matches!(d.by, Deliverer::Crown { .. }) && d.confirm.is_none() && d.request == request
+        }) {
+            if let Some(crown) = self.control.dialog_deliveries.remove(&id) {
+                let reason = if crown.steps > 0 {
+                    "a_person_answered; cursor moved"
+                } else {
+                    "a_person_answered"
+                };
+                let screen = self.dialog_screen(id);
+                self.control_settle_dialog(id, crown, "unknown", Some(reason.into()), &screen);
+            }
+        }
         if self.dialog_delivery_pending(id)
             || self.plan_accept.contains_key(&id)
             || self.control_input_in_flight(id)
@@ -1983,8 +1996,11 @@ impl Daemon {
     ) {
         if pending.walk.artifacts_opened {
             if pending.walk.decision_seen {
-                if matches!(pending.answer, DeliveryAnswer::Dialog(api::DialogAnswer::Text { .. }))
-                {
+                if matches!(
+                    pending.answer,
+                    DeliveryAnswer::Dialog(api::DialogAnswer::Text { .. })
+                        | DeliveryAnswer::Revise { .. }
+                ) {
                     self.send_artifact_feedback(id, pending, until);
                 } else {
                     self.control_settle_dialog(id, pending, "answered", None, "");
@@ -2122,8 +2138,14 @@ impl Daemon {
         mut pending: DialogDelivery,
         until: Instant,
     ) {
-        let DeliveryAnswer::Dialog(api::DialogAnswer::Text { text }) = &pending.answer else {
-            return;
+        let (text, ok_status, crown_asker) = match (&pending.answer, &pending.by) {
+            (DeliveryAnswer::Dialog(api::DialogAnswer::Text { text }), _) => {
+                (text.clone(), "answered", None)
+            }
+            (DeliveryAnswer::Revise { text, .. }, Deliverer::Crown { crown, .. }) => {
+                (text.clone(), "input_sent", Some(*crown))
+            }
+            _ => return,
         };
         let authorized = match pending.by {
             Deliverer::Board | Deliverer::BoardReview { .. } => true,
@@ -2136,7 +2158,17 @@ impl Daemon {
                     )
                     .denied()
             }
-            Deliverer::Crown { .. } => false,
+            Deliverer::Crown { crown, session, .. } => {
+                let by = Principal::Agent { session };
+                self.board.is_crowned(crown)
+                    && self.board.crown_mode.answers()
+                    && !authorize(&by, &Action::Mutate, &Resource::Ticket { id: pending.ticket })
+                        .denied()
+                    && self
+                        .board
+                        .live_agent(pending.ticket)
+                        .is_some_and(|rec| rec.id == id && rec.started_by.is_some())
+            }
         };
         let conversation = pending
             .request
@@ -2153,14 +2185,32 @@ impl Daemon {
             self.control_settle_dialog(id, pending, "unknown", Some("session changed".into()), "");
             return;
         }
+        let sid = id.simple().to_string()[..16].to_string();
+        if crown_asker.is_some() && self.person_at_pane(&sid) {
+            self.control_settle_dialog(id, pending, "unknown", Some(A_PERSON_ATTACHED.into()), "");
+            return;
+        }
         let empty = !self.pane_waits_on_you(id)
-            && self.backend.capture_input_screen(&id.simple().to_string()[..16]).is_ok_and(|s| {
+            && self.backend.capture_input_screen(&sid).is_ok_and(|s| {
                 crate::agents::read_box(SessionKind::Agy, &s)
                     == crate::agents::claude::composer::Composer::Empty
             });
         if empty {
-            let result = self.paste_at(pending.ticket, text, super::Ack::PROMPT, true);
-            let status = if result.is_ok() { "answered" } else { "unknown" };
+            let ack = if crown_asker.is_some() {
+                super::Ack { by: "agent", ..super::Ack::PROMPT }
+            } else {
+                super::Ack::PROMPT
+            };
+            let result = self.paste_at(pending.ticket, &text, ack, true);
+            if result.is_ok() {
+                if let Some(crown) = crown_asker {
+                    if let Some(owed) = self.owed.get_mut(&id) {
+                        owed.asked = Some(TurnAsk::Crown(crown));
+                    }
+                    self.mark_turn(pending.ticket, TurnAsk::Crown(crown));
+                }
+            }
+            let status = if result.is_ok() { ok_status } else { "unknown" };
             self.control_settle_dialog(id, pending, status, result.err(), "");
         } else if Instant::now() >= until {
             self.control_settle_dialog(
@@ -2838,7 +2888,7 @@ impl Daemon {
     }
 
     /// The crown's plan sent back with words (T-943), past the accept's
-    /// gates (`crown_plan_check`): a Claude agent's alone, the words as they
+    /// gates (`crown_plan_check`): a Claude or agy agent's, the words as they
     /// came or refused, and the walk queued on Remote Control's road with the
     /// crown's name on it, its seat's pane kept for every key's check. `Ok`
     /// is the session whose dialog it walks; the receipt waits for it to
@@ -2857,15 +2907,45 @@ impl Daemon {
         let Some(rec) = self.board.sessions.iter().find(|s| s.id == id) else {
             return Err(format!("{key} has no agent, so no plan to send back"));
         };
-        if rec.kind != SessionKind::Claude {
-            return Err(format!(
-                "{key}'s agent is a codex, whose plan the board does not send back with words; \
-                 a person does, in the pane"
-            ));
+        match rec.kind {
+            SessionKind::Claude | SessionKind::Agy => {}
+            SessionKind::Codex => {
+                return Err(format!(
+                    "{key}'s agent is a codex, whose plan the board does not send back with words; \
+                     a person does, in the pane"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{key}'s seat is not an agent whose plan the board sends back with words"
+                ));
+            }
         }
+        let kind = rec.kind;
         let pane = rec.pane_key.clone();
         if let Some(why) = dialog_text_refusal("change", &text) {
             return Err(why);
+        }
+        if kind == SessionKind::Agy {
+            if mesimon_core::road::is_command(&text) {
+                return Err(
+                    "change begins with / or !; agy's box runs commands, so plan feedback needs \
+                     plain words"
+                        .into(),
+                );
+            }
+            if !self
+                .board
+                .session(id)
+                .is_some_and(|s| crate::agents::agy::artifacts::current(s, request))
+            {
+                return Err("artifact changed; read get_ticket again".into());
+            }
+            if self.control_plan(id).is_none_or(|(r, markdown)| {
+                r != request || self.saved_plan(id).as_deref() != Some(markdown)
+            }) {
+                return Err("ticket plan note changed; review in agy's pane".into());
+            }
         }
         if self.control_input_in_flight(id) {
             return Err(format!("words for {key}'s agent are on their way; its plan waits"));
@@ -2902,7 +2982,9 @@ impl Daemon {
         pane: &Option<String>,
     ) -> Option<&'static str> {
         let rec = self.crown_may_answer(crown, session, ticket, id, Reason::Plan).filter(|rec| {
-            rec.kind == SessionKind::Claude && rec.state.has_pane() && &rec.pane_key == pane
+            matches!(rec.kind, SessionKind::Claude | SessionKind::Agy)
+                && rec.state.has_pane()
+                && &rec.pane_key == pane
         });
         let Some(rec) = rec else {
             return Some("state_changed");
@@ -3547,6 +3629,13 @@ impl Daemon {
             self.control_cancel_permission(id);
             if let Some((request, markdown)) = projection {
                 if self.control_plan(id) != Some((request.as_str(), markdown.as_str())) {
+                    if self.plan_accept.remove(&id).is_some() {
+                        if let Some(q) = self.queued.iter_mut().find(|q| {
+                            matches!(q.seat, QueuedSeat::Pane(s) if s == id) && q.send_on_accept
+                        }) {
+                            q.send_on_accept = false;
+                        }
+                    }
                     self.control_project(id, request, api::DialogContent::Plan { markdown });
                 }
             } else {
@@ -3656,24 +3745,26 @@ impl Daemon {
                     let receipt =
                         frame.payload["lastUserInput"].as_str().and_then(agy::artifacts::receipt);
                     let request = self.control_plan(id).map(|(r, _)| r.to_owned());
-                    if let (Some(request), Some((approved, agy::artifacts::PLAN))) =
-                        (request, receipt)
-                    {
-                        if approved {
-                            self.crown_agy_approved(id, &request);
-                        }
-                        if let Some(pending) =
-                            self.control.dialog_deliveries.get_mut(&id).filter(|p| {
-                                p.confirm.is_some()
-                                    && p.request == request
-                                    && p.walk.artifacts_opened
-                            })
+                    if let (Some(request), Some((approved, name))) = (request, receipt) {
+                        if agy::artifacts::parts(&request)
+                            .is_some_and(|(_, _, expected)| expected == name)
                         {
-                            let accept = matches!(
-                                pending.answer,
-                                DeliveryAnswer::Dialog(api::DialogAnswer::Accept)
-                            );
-                            pending.walk.decision_seen |= approved == accept;
+                            if approved {
+                                self.crown_agy_approved(id, &request);
+                            }
+                            if let Some(pending) =
+                                self.control.dialog_deliveries.get_mut(&id).filter(|p| {
+                                    p.confirm.is_some()
+                                        && p.request == request
+                                        && p.walk.artifacts_opened
+                                })
+                            {
+                                let accept = matches!(
+                                    pending.answer,
+                                    DeliveryAnswer::Dialog(api::DialogAnswer::Accept)
+                                );
+                                pending.walk.decision_seen |= approved == accept;
+                            }
                         }
                     }
                 }
@@ -7106,7 +7197,13 @@ fn dialog_step_for(
             SessionKind::Agy => agy_approval_step(screen, cols, allow, projection),
             _ => codex_approval_step(screen, cols, allow, projection),
         },
-        // Only Claude's plan dialog has a measured feedback field (T-943).
+        Standing::Revise(dialog, text) if agy_shapes(kind, dialog) => agy_dialog_step(
+            dialog,
+            &api::DialogAnswer::Text { text: text.to_string() },
+            screen,
+            walk,
+        ),
+        // Only Claude's plan dialog and agy's artifact review have measured revise paths.
         Standing::Revise(..) if kind != SessionKind::Claude => Err(Miss::ShapeUnrecognised),
         Standing::Revise(dialog, text) => revise_step(dialog, text, screen, walk),
         Standing::Dialog(dialog, response) if codex_shapes(kind, dialog) => {
@@ -13363,5 +13460,228 @@ mod t1476_tests {
         let (_, said, live) = d.control_words(&rec);
         assert_eq!(said.as_deref(), Some("Reading the code."));
         assert_eq!(live, None, "the file holds them");
+    }
+}
+
+#[cfg(test)]
+mod t1518_tests {
+    use super::*;
+
+    #[test]
+    fn crown_plan_revise_accepts_agy_named_artifacts_and_names_codex_accurately() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy_home = dir.path().join("agy-home");
+        let lead = "11111111-2222-4333-8444-555555555555";
+        let conv_dir = agy_home.join("brain").join(lead);
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        crate::agents::agy::with_test_home(&agy_home, || {
+            let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+            d.queued.clear();
+            let crown_ticket = d.board.sessions[0].ticket;
+            let crown_t: Ticket = serde_json::from_value(serde_json::json!({
+                "id": crown_ticket.to_string(),
+                "short_key": "T-1",
+                "title": "Crown",
+                "column": "TODO",
+                "order": "a",
+                "created_at": "@0"
+            }))
+            .unwrap();
+            let worker_ticket = ulid::Ulid(99);
+            let worker_key = "T-99".to_string();
+            let worker_t: Ticket = serde_json::from_value(serde_json::json!({
+                "id": worker_ticket.to_string(),
+                "short_key": worker_key,
+                "title": "Research proposal",
+                "column": "TODO",
+                "order": "b",
+                "created_at": "@0"
+            }))
+            .unwrap();
+            std::fs::create_dir_all(
+                d.paths.board_dir.join("board/tickets").join(&worker_key).join("notes"),
+            )
+            .unwrap();
+            d.board.tickets.push(crown_t);
+            d.board.tickets.push(worker_t);
+            d.board.crown = Some(crown_ticket);
+            d.board.crown_mode = mesimon_core::board::CrownMode::Autonomous;
+            let crown_session = d.board.sessions[0].id;
+
+            let worker_id = uuid::Uuid::from_u128(0x99);
+            let mut worker = SessionRecord::new(
+                worker_id,
+                SessionKind::Codex,
+                worker_ticket,
+                vec!["codex".into()],
+                dir.path().display().to_string(),
+                SessionState::RequiresAction { reason: Reason::Plan },
+            );
+            worker.started_by = Some(crown_ticket);
+            d.board.sessions.push(worker);
+            d.control_project(
+                worker_id,
+                "codex-plan-1".into(),
+                api::DialogContent::Plan { markdown: "# Codex plan".into() },
+            );
+            let codex_err = d
+                .crown_plan_revise(
+                    crown_ticket,
+                    crown_session,
+                    worker_ticket,
+                    &worker_key,
+                    "codex-plan-1",
+                    "Add rollback steps".into(),
+                )
+                .unwrap_err();
+            assert!(
+                codex_err.contains(&format!("{worker_key}'s agent is a codex"))
+                    && codex_err.contains("does not send back with words"),
+                "{codex_err}"
+            );
+
+            // Switch worker to agy with a witnessed non-`implementation_plan.md` artifact in `auto` mode.
+            let body = "# Proposal\n\nKeep single-file binding strict.";
+            let proposal_path = conv_dir.join("proposal.md");
+            std::fs::write(&proposal_path, body).unwrap();
+            {
+                let rec = d.board.sessions.iter_mut().find(|s| s.id == worker_id).unwrap();
+                rec.kind = SessionKind::Agy;
+                rec.argv = vec!["agy".into()];
+                rec.agy_conversation_id = Some(lead.into());
+            }
+            let header = serde_json::json!({"v": 1, "session": worker_id.to_string(), "event": crate::agents::agy::POST_TOOL_USE});
+            let post_payload = serde_json::json!({
+                "conversationId": lead,
+                "artifactDirectoryPath": conv_dir.canonicalize().unwrap(),
+                "toolCall": {
+                    "id": "w1",
+                    "name": "write_file",
+                    "args": {
+                        "Path": proposal_path.canonicalize().unwrap(),
+                        "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}
+                    }
+                }
+            });
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{header}\n{post_payload}").as_bytes()).unwrap(),
+            );
+            let title_hdr = serde_json::json!({"v": 1, "session": worker_id.to_string(), "event": crate::agents::agy::TITLE});
+            let title_payload = serde_json::json!({
+                "conversation_id": lead,
+                "cycle_mode": "auto",
+                "agent_state": "reviewing",
+                "artifact_count": 1
+            });
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{title_hdr}\n{title_payload}").as_bytes())
+                    .unwrap(),
+            );
+
+            let request = d
+                .board
+                .session(worker_id)
+                .and_then(|s| s.agy_plan_request.clone())
+                .expect("bound proposal.md request");
+            assert!(request.ends_with("/proposal.md"), "{request}");
+
+            // Slash commands are refused on agy before queuing a walk.
+            let slash_err = d
+                .crown_plan_revise(
+                    crown_ticket,
+                    crown_session,
+                    worker_ticket,
+                    &worker_key,
+                    &request,
+                    "/mcp".into(),
+                )
+                .unwrap_err();
+            assert!(slash_err.contains("plain words"), "{slash_err}");
+            assert!(!d.dialog_delivery_pending(worker_id));
+
+            // Valid change queues a revise walk that steps OpenArtifacts -> ReviewArtifact(accept: false)
+            // on `auto`-mode screens and matches only `[Rejected] proposal.md`.
+            let queued = d
+                .crown_plan_revise(
+                    crown_ticket,
+                    crown_session,
+                    worker_ticket,
+                    &worker_key,
+                    &request,
+                    "Split into two commits".into(),
+                )
+                .expect("agy revise accepted");
+            assert_eq!(queued, worker_id);
+
+            let closed_auto = "1 artifact · /artifact to review\n──────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n──────────\n? for shortcuts                     auto · Gemini 4 Carbon · high";
+            let open_auto = "1 artifact · /artifact to review\n──────────\n>\n──────────\nAction required (1 left)\n› □ new proposal.md   open  approve reject\n\nKeyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview  esc Done\nauto · Gemini 4 Carbon · high";
+            {
+                let pending = &d.control.dialog_deliveries[&worker_id];
+                let standing = d.delivery_standing(worker_id, pending).expect("standing revise");
+                assert_eq!(
+                    dialog_step_for(SessionKind::Agy, standing, closed_auto, 80, &pending.walk),
+                    Ok(DialogStep::OpenArtifacts)
+                );
+                assert_eq!(
+                    dialog_step_for(SessionKind::Agy, standing, open_auto, 80, &pending.walk),
+                    Ok(DialogStep::ReviewArtifact { accept: false })
+                );
+            }
+
+            {
+                let pending = d.control.dialog_deliveries.get_mut(&worker_id).unwrap();
+                pending.walk.artifacts_opened = true;
+                pending.confirm = Some(Instant::now() + Duration::from_secs(10));
+            }
+            // Wrong filename receipt (`other.md`) does not confirm `proposal.md`.
+            let pre_hdr = serde_json::json!({"v": 1, "session": worker_id.to_string(), "event": crate::agents::agy::PRE_INVOCATION});
+            let wrong_pre = serde_json::json!({
+                "conversationId": lead,
+                "invocationNum": 0,
+                "lastUserInput": "[Rejected] other.md\n"
+            });
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{pre_hdr}\n{wrong_pre}").as_bytes()).unwrap(),
+            );
+            assert!(!d.control.dialog_deliveries[&worker_id].walk.decision_seen);
+            d.control.dialog_deliveries.remove(&worker_id);
+
+            // Re-witness `proposal.md`, queue crown revise, and verify `[Rejected] proposal.md` confirms it.
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{header}\n{post_payload}").as_bytes()).unwrap(),
+            );
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{title_hdr}\n{title_payload}").as_bytes())
+                    .unwrap(),
+            );
+            let request2 = d
+                .board
+                .session(worker_id)
+                .and_then(|s| s.agy_plan_request.clone())
+                .expect("re-bound proposal.md request");
+            d.crown_plan_revise(
+                crown_ticket,
+                crown_session,
+                worker_ticket,
+                &worker_key,
+                &request2,
+                "Split into two commits".into(),
+            )
+            .expect("agy revise queued");
+            {
+                let pending = d.control.dialog_deliveries.get_mut(&worker_id).unwrap();
+                pending.walk.artifacts_opened = true;
+                pending.confirm = Some(Instant::now() + Duration::from_secs(10));
+            }
+            let right_pre = serde_json::json!({
+                "conversationId": lead,
+                "invocationNum": 0,
+                "lastUserInput": "[Rejected] proposal.md\n"
+            });
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{pre_hdr}\n{right_pre}").as_bytes()).unwrap(),
+            );
+            assert!(d.control.dialog_deliveries[&worker_id].walk.decision_seen);
+        });
     }
 }

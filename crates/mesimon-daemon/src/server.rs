@@ -9250,6 +9250,12 @@ impl Daemon {
         if !held_stop {
             self.auto_move(snapshot.ticket, id, &change.to, change.confidence);
         }
+        if change.from == (SessionState::RequiresAction { reason: Reason::Plan })
+            && change.to != (SessionState::RequiresAction { reason: Reason::Plan })
+            && self.plan_accept.remove(&id).is_some()
+        {
+            self.send_after_accept(id);
+        }
         // A turn ended (T-469): what it was asked for goes with it, and an
         // `EndTurn` — `Background` is a park and the rest are guesses — at
         // Medium or better, the confidence automove's `on_done` takes, sends
