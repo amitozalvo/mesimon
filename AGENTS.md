@@ -1,8 +1,8 @@
 # Mesimon development contract
 
 Mesimon is a Rust terminal kanban coordinating coding agents through a per-repository
-daemon and private tmux server. This contract applies to Codex and Claude, including
-crowns developing Mesimon. Implementation references are loaded only when relevant:
+daemon and private tmux server. This contract applies to Codex, Claude and agy,
+including crowns developing Mesimon. Implementation references are loaded only when relevant:
 `docs/DEVELOPMENT.md` (architecture, measured traps, test infrastructure) by area, the
 nested `CLAUDE.md` beside the code you change, `.claude/skills/adding-things/SKILL.md`
 for the places a change touches, `.claude/skills/release/SKILL.md` for a release.
@@ -30,7 +30,8 @@ how this repository works, not something mesimon the product does.
 
 - **RESEARCH: read-only.** Research and answer; edit no file, commit nothing, append no
   STALE-MAP block (this overrides "commit when done"). When the research gives a proposal, write
-  it up (on Claude Code, an Artifact where a page fits) and `tag_ticket` READY, which replaces
+  it up (on Claude Code or agy, an Artifact where a page fits; on agy, set `RequestFeedback: true`)
+  and `tag_ticket` READY, which replaces
   RESEARCH. With no proposal yet, keep RESEARCH and say what input from the person is missing.
 - **READY: the proposal waits for the person.** Still read-only; revise the proposal if asked.
 - **A go** (the person's "go", or any plain consent to build): remove the group-2 tag
@@ -54,6 +55,15 @@ the person says go → [IMPROVEMENT], retitled, built and committed.
   `cargo build --workspace` and the e2e of the area it was in. The worktree is the ticket's
   workspace setting: never relocate the session with an agent's native worktree command
   (Claude Code's `EnterWorktree`).
+- **On `agy`, check shell `cwd`, `PATH` and sandbox boundaries.** Mesimon passes its session
+  folder (`~/.local/state/mesimon/.../agy/<session>`) via `--add-dir`, which `agy` may use as
+  the initial command directory while omitting `~/.cargo/bin` from `PATH`: run cargo/git commands
+  from the ticket worktree with `~/.cargo/bin` on `PATH` so `.cargo/config.toml` (`cargo ut`,
+  `incremental`, `rustc-wrapper`) and `cargo-nextest` apply. A git worktree's `.git` file points
+  into `<checkout>/.git/worktrees/<branch>`, and `cargo ut` / `ci/test-run.py` spawn private
+  `tmux` and Unix sockets: compile tests inside the sandbox (`cargo test --workspace --no-run`),
+  then run socket/tmux test binaries and `git commit` outside the sandbox with a short (`45`s)
+  notification timeout rather than a long wait that hangs on blocked `accept()`.
 - **You may be inside mesimon** (a pane the daemon this repo builds spawned). `pkill -f
   "mesimon daemon"` does not kill you and loses no state. Never `cargo run` in your pane: it
   wedges a nested fullscreen client. Verify with tests and goldens; the person drives the TUI.
