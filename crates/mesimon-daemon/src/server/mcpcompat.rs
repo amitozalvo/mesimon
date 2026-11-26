@@ -97,9 +97,16 @@ pub(super) fn wire_reply(
     legacy: bool,
 ) -> (Response, Option<(uuid::Uuid, u64)>) {
     if legacy {
-        if let Response::CrownRules { inner, .. } = response {
-            return (*inner, None);
-        }
+        let inner = match response {
+            Response::CrownRules { inner, .. } => (*inner, None),
+            other => (other, told),
+        };
+        return match inner {
+            (Response::AgentBoardAskUnknown { board, reason, detail, .. }, _) => {
+                (Response::Err { message: format!("{board} {reason} ∙ {detail}") }, None)
+            }
+            other => other,
+        };
     }
     (response, told)
 }
@@ -143,5 +150,24 @@ mod tests {
         let (new, new_told) = wire_reply(wrapped(), told, false);
         assert!(matches!(new, Response::CrownRules { .. }));
         assert_eq!(new_told, told);
+
+        let ambiguous = Response::AgentBoardAskUnknown {
+            board: "relay".into(),
+            reply: false,
+            reason: "did not answer in time".into(),
+            detail: "the ask was written before timeout; do not resend blindly".into(),
+        };
+        let (legacy_amb, legacy_told) = wire_reply(ambiguous.clone(), told, true);
+        match legacy_amb {
+            Response::Err { message } => {
+                assert!(message.contains("relay"));
+                assert!(message.contains("do not resend blindly"));
+            }
+            other => panic!("expected legacy Err fallback, got {other:?}"),
+        }
+        assert_eq!(legacy_told, None);
+        let (modern_amb, modern_told) = wire_reply(ambiguous, told, false);
+        assert!(matches!(modern_amb, Response::AgentBoardAskUnknown { .. }));
+        assert_eq!(modern_told, told);
     }
 }

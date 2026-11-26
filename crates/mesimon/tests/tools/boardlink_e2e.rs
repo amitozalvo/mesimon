@@ -379,3 +379,223 @@ fn two_crowns_reach_each_other_through_one_links_file() {
         other => panic!("a second unlink: {other:?}"),
     }
 }
+
+#[test]
+fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
+    let Some(a) = Harness::boot("fifoa", Some(STUB)) else { return };
+    let home = a.dir.join("home");
+    let Some(b) = Harness::boot_with_env("fifob", Some(STUB), &[("HOME", home.to_str().unwrap())])
+    else {
+        return;
+    };
+    let mut ca = a.client("fifoa");
+    let mut cb = b.client("fifob");
+    let got_b = b.stub.as_ref().unwrap().with_file_name("got.txt");
+    let landed = |probe: &str| std::fs::read_to_string(&got_b).unwrap_or_default().contains(probe);
+
+    let ta = ca.create_ticket("Fable hub");
+    let sa = ca.spawn_claude(ta);
+    assert!(matches!(ca.request(Command::CrownTicket { id: ta }), Response::Ok));
+    let tb = cb.create_ticket("Spoke release");
+    let sb = cb.spawn_claude(tb);
+    assert!(matches!(cb.request(Command::CrownTicket { id: tb }), Response::Ok));
+    a.one_turn(&mut ca, sa);
+    b.one_turn(&mut cb, sb);
+
+    let b_root = b.repo.canonicalize().unwrap().to_string_lossy().into_owned();
+    let name = mesimon_core::boardlink::board_name(&b_root);
+    assert!(matches!(ca.request(Command::LinkBoard { path: b_root.clone() }), Response::Ok));
+
+    // 1. Supervised: two asks parked before any ^y must both stand and deliver in FIFO order.
+    assert!(matches!(
+        cb.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
+        Response::Ok
+    ));
+    match ask_board(&mut ca, sa, &name, "mesimon-fifo-1513-first") {
+        Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::HeldForPerson),
+        other => panic!("first held ask: {other:?}"),
+    }
+    match ask_board(&mut ca, sa, &name, "mesimon-fifo-1513-second") {
+        Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::HeldForPerson),
+        other => panic!("second held ask: {other:?}"),
+    }
+    let queued = pending_of(&mut cb, Some(tb));
+    assert_eq!(queued.len(), 2, "both asks remain parked on B's crown: {queued:?}");
+    assert!(queued[0].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-first"));
+    assert!(queued[1].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-second"));
+
+    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb }), Response::Ok));
+    wait_until(std::time::Duration::from_secs(10), "first ask to land in B's pane", || {
+        landed("mesimon-fifo-1513-first")
+    });
+    assert!(!landed("mesimon-fifo-1513-second"), "second ask still held");
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    b.end_turn(&mut cb, sb);
+    let remaining = pending_of(&mut cb, Some(tb));
+    assert_eq!(remaining.len(), 1, "ack of first ask did not drop second ask: {remaining:?}");
+    assert!(remaining[0].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-second"));
+
+    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb }), Response::Ok));
+    wait_until(std::time::Duration::from_secs(10), "second ask to land in B's pane", || {
+        landed("mesimon-fifo-1513-second")
+    });
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    b.end_turn(&mut cb, sb);
+    let body = std::fs::read_to_string(&got_b).unwrap();
+    assert!(
+        body.find("mesimon-fifo-1513-first").unwrap()
+            < body.find("mesimon-fifo-1513-second").unwrap(),
+        "delivered in strict FIFO order: {body}"
+    );
+
+    // 2. Autonomous while B's shared checkout is held by a running worker:
+    //    three back-to-back asks queue in FIFO order and drain one per turn.
+    assert!(matches!(
+        cb.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    let worker = cb.create_ticket("Busy shared worker");
+    let sw = cb.spawn_claude(worker);
+    hook_send(&b.paths.hook_sock(), &sw.to_string(), "UserPromptSubmit", "{}");
+    cb.await_state(sw, "worker running", |s| *s == mesimon_core::board::SessionState::Running);
+
+    for probe in ["mesimon-auto-1513-one", "mesimon-auto-1513-two", "mesimon-auto-1513-three"] {
+        match ask_board(&mut ca, sa, &name, probe) {
+            Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::Queued),
+            other => panic!("queued ask {probe}: {other:?}"),
+        }
+    }
+    let auto_q = pending_of(&mut cb, Some(tb));
+    assert_eq!(auto_q.len(), 3, "all three autonomous asks queued without overwrite: {auto_q:?}");
+
+    b.end_turn(&mut cb, sw);
+    wait_until(std::time::Duration::from_secs(10), "auto-one to drain", || {
+        landed("mesimon-auto-1513-one")
+    });
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    b.end_turn(&mut cb, sb);
+
+    wait_until(std::time::Duration::from_secs(10), "auto-two to drain", || {
+        landed("mesimon-auto-1513-two")
+    });
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    b.end_turn(&mut cb, sb);
+
+    wait_until(std::time::Duration::from_secs(10), "auto-three to drain", || {
+        landed("mesimon-auto-1513-three")
+    });
+    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
+    b.end_turn(&mut cb, sb);
+
+    let body = std::fs::read_to_string(&got_b).unwrap();
+    let p1 = body.find("mesimon-auto-1513-one").unwrap();
+    let p2 = body.find("mesimon-auto-1513-two").unwrap();
+    let p3 = body.find("mesimon-auto-1513-three").unwrap();
+    assert!(p1 < p2 && p2 < p3, "autonomous asks delivered in FIFO order: {body}");
+}
+
+#[test]
+fn ambiguous_peer_send_after_request_write_is_explicit_and_settles_on_reply() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    let Some(a) = Harness::boot_with_env("amba", Some(STUB), &[("MESIMON_PEER_WAIT_MS", "200")])
+    else {
+        return;
+    };
+    let remote = TestFixture::new("amb-peer");
+    let repo = remote.dir.join("repo");
+    init_repo(&repo, "README", "peer fixture");
+    let paths = remote.paths(&repo);
+    std::fs::create_dir_all(paths.orch_sock().parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(paths.orch_sock()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let root = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+    let name = mesimon_core::boardlink::board_name(&root);
+    let mut ca = a.client("amb-client");
+    let ta = ca.create_ticket("Fable crown");
+    let sa = ca.spawn_claude(ta);
+    assert!(matches!(ca.request(Command::CrownTicket { id: ta }), Response::Ok));
+    a.one_turn(&mut ca, sa);
+    assert!(matches!(ca.request(Command::LinkBoard { path: root.clone() }), Response::Ok));
+
+    // Peer accepts the connection, reads the full PeerAsk JSON request, then drops
+    // the stream without sending a Response line (simulating crash/handover after accept).
+    let peer_drop = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("peer did not receive connection: {other:?}"),
+            }
+        };
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        assert!(line.contains("mesimon-amb-1513-deploy"), "peer read ask before drop: {line}");
+        drop(stream);
+        drop(listener);
+    });
+
+    match ask_board(&mut ca, sa, &name, "mesimon-amb-1513-deploy") {
+        Response::AgentBoardAskUnknown { board, reply, reason, detail } => {
+            assert_eq!(board, name);
+            assert!(!reply);
+            assert!(reason.contains("closed the connection"), "{reason}");
+            assert!(detail.contains("may have queued or delivered"), "{detail}");
+            assert!(detail.contains("resending blindly"), "{detail}");
+        }
+        other => panic!("expected explicit ambiguous receipt, got {other:?}"),
+    }
+    peer_drop.join().unwrap();
+
+    let touches = touches_of(&mut ca);
+    assert!(
+        touches.iter().any(|t| t.action == TouchAction::Uncertain && t.path == root),
+        "touch is Uncertain rather than Refused: {touches:?}"
+    );
+    assert!(
+        !touches.iter().any(|t| t.action == TouchAction::Refused && t.path == root),
+        "must not present ambiguous outcome as clean Refused: {touches:?}"
+    );
+    let feed_a = a.paths.state_dir.join("activity.jsonl");
+    wait_until(Duration::from_secs(5), "unknown outcome in A's feed", || {
+        std::fs::read_to_string(&feed_a).is_ok_and(|f| {
+            f.lines().any(|l| l.contains("\"ask_board\"") && l.contains("\"unknown\""))
+        })
+    });
+
+    // If the peer did process the ask and its crown replies back to A, A classifies
+    // the incoming message as a reply (`GotReply` + Board reply template) and settles.
+    let got_a = a.stub.as_ref().unwrap().with_file_name("got.txt");
+    match ca.send(
+        Principal::Peer { board: root.clone() },
+        Command::PeerAsk {
+            crown_key: "T-7".into(),
+            crown_title: "Peer crown".into(),
+            text: "mesimon-amb-1513-ack deployed".into(),
+        },
+    ) {
+        Response::PeerAsked(PeerAnswer { reply, .. }) => {
+            assert!(reply, "incoming words after ambiguous outbound ask are recognized as reply");
+        }
+        other => panic!("peer reply to A: {other:?}"),
+    }
+    wait_until(Duration::from_secs(10), "peer reply to land in A's pane", || {
+        std::fs::read_to_string(&got_a)
+            .unwrap_or_default()
+            .contains("mesimon-amb-1513-ack deployed")
+    });
+    let text_a = std::fs::read_to_string(&got_a).unwrap();
+    assert!(
+        text_a.contains(&format!("The crown of the {name} board replied:")),
+        "rendered with Board reply template: {text_a}"
+    );
+    assert!(touches_of(&mut ca).iter().any(|t| t.action == TouchAction::GotReply));
+}

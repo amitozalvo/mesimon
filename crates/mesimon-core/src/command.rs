@@ -2007,6 +2007,29 @@ mod meta_tests {
         let back: Response = serde_json::from_str(&line).unwrap();
         let Response::AgentAskedBoard { board, asked } = back else { panic!() };
         assert_eq!((board.as_str(), asked.crown.as_str(), asked.reply), ("web", "T-1", true));
+
+        let uncertain = Response::AgentBoardAskUnknown {
+            board: "web".into(),
+            reply: false,
+            reason: "closed the connection without answering".into(),
+            detail: "the ask was written before the connection closed".into(),
+        };
+        let wire = serde_json::to_string(&uncertain).unwrap();
+        let parsed: Response = serde_json::from_str(&wire).unwrap();
+        let Response::AgentBoardAskUnknown { board, reply, reason, detail } = parsed else {
+            panic!("unexpected response: {parsed:?}");
+        };
+        assert_eq!(
+            (board.as_str(), reply, reason.as_str(), detail.as_str()),
+            (
+                "web",
+                false,
+                "closed the connection without answering",
+                "the ask was written before the connection closed",
+            )
+        );
+        let touch: TouchAction = serde_json::from_str(r#""uncertain""#).unwrap();
+        assert_eq!(touch, TouchAction::Uncertain);
     }
 
     /// The column ask's receipt from a daemon that knows fewer of its
@@ -2624,6 +2647,16 @@ pub enum Response {
         board: String,
         #[serde(flatten)]
         asked: PeerAnswer,
+    },
+    /// AgentAskBoard's receipt when transport failed after bytes were written
+    /// to the peer's socket (T-1513): the peer may have accepted the ask
+    /// already, so delivery is unknown rather than cleanly refused.
+    AgentBoardAskUnknown {
+        board: String,
+        #[serde(default)]
+        reply: bool,
+        reason: String,
+        detail: String,
     },
     /// PeerAsk's answer (T-733), daemon to daemon.
     PeerAsked(PeerAnswer),
@@ -3308,6 +3341,8 @@ pub enum TouchAction {
     GotReply,
     /// The ask could not go; `words` says why.
     Refused,
+    /// The request was written before transport failed; `words` says why.
+    Uncertain,
     /// A newer daemon's word.
     #[serde(other)]
     Unknown,

@@ -27,7 +27,7 @@
 //! and path) and `board_touches` (what went where in the last ten seconds),
 //! for the header's bolt and its lit word. The feed is the record.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mesimon_core::boardlink::{self, Links};
 use mesimon_core::command::{BoardTouch, LinkView, PeerAnswer, TouchAction};
@@ -46,12 +46,34 @@ const PEER_WAIT_MS: u64 = 5_000;
 
 pub(super) type MachineLinksCache = super::tiers::MachineFileCache<Links>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PeerFault {
+    /// Clean non-delivery: zero bytes were written to the peer's socket.
+    Refused(String),
+    /// Bytes were written to the peer's socket before transport failed:
+    /// the peer may have accepted the ask already.
+    Ambiguous(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AmbiguousSend {
+    pub(super) reason: String,
+    pub(super) reply: bool,
+    pub(super) words: u64,
+    pub(super) at_ms: u64,
+}
+
 pub(super) struct Outgoing {
+    seq: u64,
+    in_flight: bool,
     session: uuid::Uuid,
     ticket: ulid::Ulid,
     other: String,
     name: String,
+    crown_key: String,
+    crown_title: String,
     text: String,
+    sock: PathBuf,
     incoming: Option<u64>,
     pub reply: Option<Sender<ClientReply>>,
 }
@@ -67,13 +89,33 @@ pub(super) struct FromBoard {
     pub(super) reply: bool,
 }
 
+fn peer_wait_ms() -> u64 {
+    std::env::var("MESIMON_PEER_WAIT_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .unwrap_or(PEER_WAIT_MS)
+}
+
 /// One request to another board's daemon over its `orch.sock`: connect,
-/// one line out, one line back. `Err` is in words a crown can relay, and
-/// a board with no daemon listening reads `is not open`.
-pub(super) fn call_peer(sock: &Path, env: &Envelope) -> std::result::Result<Response, String> {
+/// one line out, one line back. Pre-write failures return `PeerFault::Refused`;
+/// failures after writing request bytes return `PeerFault::Ambiguous`.
+pub(super) fn call_peer(sock: &Path, env: &Envelope) -> std::result::Result<Response, PeerFault> {
+    call_peer_with(
+        sock,
+        env,
+        Some(Duration::from_millis(PEER_CONNECT_MS)),
+        Some(Duration::from_millis(peer_wait_ms())),
+    )
+}
+
+pub(super) fn call_peer_with(
+    sock: &Path,
+    env: &Envelope,
+    write: Option<Duration>,
+    read: Option<Duration>,
+) -> std::result::Result<Response, PeerFault> {
     use crate::oneshot::{one_shot, Fault};
-    let write = Some(Duration::from_millis(PEER_CONNECT_MS));
-    let read = Some(Duration::from_millis(PEER_WAIT_MS));
     one_shot(sock, env, write, read).map_err(|fault| match fault {
         Fault::Connect(e)
             if matches!(
@@ -81,15 +123,22 @@ pub(super) fn call_peer(sock: &Path, env: &Envelope) -> std::result::Result<Resp
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            "is not open; a board opens when mesimon runs in its folder, and the ask can be \
-             made again then"
-                .to_string()
+            PeerFault::Refused(
+                "is not open; a board opens when mesimon runs in its folder, and the ask can be \
+                 made again then"
+                    .to_string(),
+            )
         }
-        Fault::Connect(e) => format!("could not be reached: {e}"),
-        Fault::Send(e) => format!("did not take the ask: {e}"),
-        Fault::Receive(e) => format!("did not answer in time: {e}"),
-        Fault::Closed => "closed the connection without answering".into(),
-        Fault::Unreadable(e) => format!("answered in words this build cannot read: {e}"),
+        Fault::Connect(e) => PeerFault::Refused(format!("could not be reached: {e}")),
+        Fault::Send(e) => PeerFault::Refused(format!("did not take the ask: {e}")),
+        Fault::PartialSend(e) => {
+            PeerFault::Ambiguous(format!("lost the connection while sending the ask: {e}"))
+        }
+        Fault::Receive(e) => PeerFault::Ambiguous(format!("did not answer in time: {e}")),
+        Fault::Closed => PeerFault::Ambiguous("closed the connection without answering".into()),
+        Fault::Unreadable(e) => {
+            PeerFault::Ambiguous(format!("answered in words this build cannot read: {e}"))
+        }
     })
 }
 
@@ -164,6 +213,7 @@ impl Daemon {
         }
         self.asks_in.remove(&other);
         self.asks_out.remove(&other);
+        self.peer_ambiguous.remove(&other);
         self.broadcast();
         Response::Ok
     }
@@ -171,7 +221,8 @@ impl Daemon {
     /// `ask_board` (T-733), from the crown on `ticket`: find the board,
     /// carry the words to its daemon, and record what happened for the card,
     /// the header and the feed. Every refusal is in words the crown relays,
-    /// and names the fix a person makes.
+    /// and names the fix a person makes. Concurrent asks to the same linked
+    /// board serialize in FIFO order so socket races cannot reorder them.
     pub(super) fn agent_ask_board(
         &mut self,
         session: uuid::Uuid,
@@ -214,50 +265,121 @@ impl Daemon {
             Ok(p) => p.orch_sock(),
             Err(e) => return Response::Err { message: format!("{name}: {e}") },
         };
-        let env = Envelope {
-            principal: Principal::Peer { board: me },
-            command: Command::PeerAsk { crown_key, crown_title, text: text.clone() },
-        };
         let id = ulid::Ulid::new();
+        let seq = self.peer_seq;
+        self.peer_seq = self.peer_seq.wrapping_add(1);
+        let busy = self.peer_calls.values().any(|c| c.other == other && c.in_flight);
+        let incoming = (!busy).then(|| self.asks_in.get(&other).copied()).flatten();
         self.peer_calls.insert(
             id,
             Outgoing {
+                seq,
+                in_flight: !busy,
                 session,
                 ticket,
-                incoming: self.asks_in.get(&other).copied(),
                 other,
                 name,
-                text,
+                crown_key: crown_key.clone(),
+                crown_title: crown_title.clone(),
+                text: text.clone(),
+                sock: sock.clone(),
+                incoming,
                 reply: None,
             },
         );
         self.peer_wait = Some(id);
-        self.off_writer(move || Msg::PeerAnswered(id, Box::new(call_peer(&sock, &env))));
+        if !busy {
+            let env = Envelope {
+                principal: Principal::Peer { board: me },
+                command: Command::PeerAsk { crown_key, crown_title, text },
+            };
+            self.off_writer(move || Msg::PeerAnswered(id, Box::new(call_peer(&sock, &env))));
+        }
         Response::Ok // the writer parks the actual reply
     }
 
-    pub(super) fn peer_answered(&mut self, id: ulid::Ulid, answer: Result<Response, String>) {
-        let Some(call) = self.peer_calls.remove(&id) else { return };
-        let Outgoing { session, ticket, other, name, text, incoming, reply: channel } = call;
-        let answer = match answer {
-            Ok(Response::PeerAsked(asked)) => Ok(asked),
-            Ok(Response::Err { message }) => Err(message),
-            Ok(_) => Err("answered in words this build cannot read".to_string()),
-            Err(why) => Err(why),
+    fn dispatch_next_peer_call(&mut self, other: &str) {
+        if self.peer_calls.values().any(|c| c.other == other && c.in_flight) {
+            return;
+        }
+        let next_id = self
+            .peer_calls
+            .iter()
+            .filter(|(_, c)| c.other == other && !c.in_flight)
+            .min_by_key(|(_, c)| c.seq)
+            .map(|(id, _)| *id);
+        let Some(id) = next_id else { return };
+        let me = self.my_root();
+        let incoming = self.asks_in.get(other).copied();
+        let Some(call) = self.peer_calls.get_mut(&id) else { return };
+        call.in_flight = true;
+        call.incoming = incoming;
+        let sock = call.sock.clone();
+        let env = Envelope {
+            principal: Principal::Peer { board: me },
+            command: Command::PeerAsk {
+                crown_key: call.crown_key.clone(),
+                crown_title: call.crown_title.clone(),
+                text: call.text.clone(),
+            },
         };
-        let response = match answer {
-            Err(why) => {
+        self.off_writer(move || Msg::PeerAnswered(id, Box::new(call_peer(&sock, &env))));
+    }
+
+    pub(super) fn peer_answered(
+        &mut self,
+        id: ulid::Ulid,
+        answer: std::result::Result<Response, PeerFault>,
+    ) {
+        let Some(call) = self.peer_calls.remove(&id) else { return };
+        let Outgoing { session, ticket, other, name, text, incoming, reply: channel, .. } = call;
+        enum Outcome {
+            Confirmed(PeerAnswer),
+            Refused(String),
+            Ambiguous(String),
+        }
+        let outcome = match answer {
+            Ok(Response::PeerAsked(asked)) => Outcome::Confirmed(asked),
+            Ok(Response::Err { message }) => Outcome::Refused(message),
+            Ok(_) => Outcome::Ambiguous("answered in words this build cannot read".to_string()),
+            Err(PeerFault::Refused(why)) => Outcome::Refused(why),
+            Err(PeerFault::Ambiguous(why)) => Outcome::Ambiguous(why),
+        };
+        let response = match outcome {
+            Outcome::Refused(why) => {
                 self.board_touched(&other, TouchAction::Refused, Some(why.clone()));
                 self.feed.board_outcome("agent", "ask_board", Some(ticket), "refused");
                 self.broadcast();
                 Response::Err { message: format!("{name} {why}") }
             }
-            Ok(asked) => {
+            Outcome::Ambiguous(why) => {
+                let reply = incoming.is_some();
+                self.peer_ambiguous.insert(
+                    other.clone(),
+                    AmbiguousSend {
+                        reason: why.clone(),
+                        reply,
+                        words: mesimon_core::crownact::words_key(&text),
+                        at_ms: now_ms(),
+                    },
+                );
+                self.board_touched(&other, TouchAction::Uncertain, Some(why.clone()));
+                self.feed.board_outcome("agent", "ask_board", Some(ticket), "unknown");
+                self.broadcast();
+                let detail = format!(
+                    "the ask was written to {name} before the connection failed ({why}), so \
+                     {name} may have queued or delivered it already; delivery is unknown, and \
+                     resending blindly can duplicate work"
+                );
+                Response::AgentBoardAskUnknown { board: name, reply, reason: why, detail }
+            }
+            Outcome::Confirmed(asked) => {
                 // Answering an ask that board made here is a reply; the
                 // next words from there answer this one.
                 // Whether these words answered an earlier ask was decided
                 // when sent. An ask arriving during the socket wait is newer.
                 let reply = incoming.is_some();
+                self.peer_ambiguous.remove(&other);
                 if incoming.is_some() && self.asks_in.get(&other).copied() == incoming {
                     self.asks_in.remove(&other);
                 }
@@ -285,6 +407,7 @@ impl Daemon {
         if let Some(channel) = channel {
             self.send_parked(channel, session, response);
         }
+        self.dispatch_next_peer_call(&other);
     }
 
     /// `Command::PeerAsk` (T-733), from the daemon of `from`: the other
@@ -360,9 +483,11 @@ impl Daemon {
                 ),
             };
         }
-        // Answering an ask this board made there is a reply, said as one.
+        // Answering an ask this board made there is a reply, said as one
+        // — including an ask whose send failed ambiguously after writing.
         // The open ask is settled once the words are taken, below.
-        let reply = self.asks_out.contains_key(&from);
+        let reply = self.asks_out.contains_key(&from)
+            || self.peer_ambiguous.get(&from).is_some_and(|a| !a.reply);
         let title = mesimon_core::text::scrub_text(&crown_title);
         let words = if reply {
             self.board
@@ -380,7 +505,7 @@ impl Daemon {
         }
         let sends = self.board.crown_mode.sends();
         let mut held = !sends;
-        if let Some(q) = self.queued.iter_mut().find(|q| q.ticket == crown) {
+        if let Some(q) = self.queued.iter_mut().rev().find(|q| q.ticket == crown) {
             q.sends = sends;
             q.deliver = Deliver::Idle;
             held = q.held_for_person();
@@ -391,7 +516,8 @@ impl Daemon {
             // A crown mid-turn (T-1305): the queue would keep the words on
             // its card to the turn's end, where a person read them as theirs
             // to send. The board sends them into the running turn instead,
-            // as `^y` there would.
+            // as `^y` there would, when no earlier peer ask or unacked paste
+            // stands ahead of them.
             if self.crown_mid_turn(crown) {
                 match self.send_queued_ask(crown) {
                     // No key went in (a person at the pane, a dialog, words
@@ -426,6 +552,7 @@ impl Daemon {
             if reply { TouchAction::GotReply } else { TouchAction::Received },
             None,
         );
+        self.peer_ambiguous.remove(&from);
         if reply {
             self.asks_out.remove(&from);
         } else {
@@ -436,8 +563,8 @@ impl Daemon {
     }
 
     /// `park_ask` for a peer's words: the entry carries where they came
-    /// from, and a peer ask already standing is replaced, as a crown's new
-    /// ask replaces its last.
+    /// from, and queues in FIFO order behind any peer ask already standing
+    /// on the crown (T-1513), never replacing or dropping earlier words.
     fn park_peer_ask(
         &mut self,
         crown: ulid::Ulid,
@@ -449,17 +576,21 @@ impl Daemon {
     }
 
     /// A linked board's words still queued for a crown whose pane is in a
-    /// turn (T-1305): the one wait the board ends by sending them itself.
-    /// A parked crown, an idle one behind a busy checkout and a state the
-    /// board has not resolved keep the queue's own gates.
+    /// turn (T-1305): the one wait the board ends by sending them itself,
+    /// provided no unacked delivery is already in flight and no earlier
+    /// ask stands ahead in the queue. A parked crown, an idle one behind a
+    /// busy checkout and a state the board has not resolved keep the queue's
+    /// own gates.
     fn crown_mid_turn(&self, crown: ulid::Ulid) -> bool {
-        self.queued.iter().any(|q| {
-            q.ticket == crown
-                && q.from_board.is_some()
-                && !q.held_for_person()
-                && matches!(q.seat, QueuedSeat::Pane(id)
-                    if self.board.session(id).is_some_and(|s| s.state == SessionState::Running))
-        })
+        !self.owed_on(crown)
+            && self.queued.iter().filter(|q| q.ticket == crown).count() == 1
+            && self.queued.iter().any(|q| {
+                q.ticket == crown
+                    && q.from_board.is_some()
+                    && !q.held_for_person()
+                    && matches!(q.seat, QueuedSeat::Pane(id)
+                        if self.board.session(id).is_some_and(|s| s.state == SessionState::Running))
+            })
     }
 
     /// Record that words went to or came from a linked board (T-733), so
@@ -487,4 +618,353 @@ impl Daemon {
 /// Whether a touch is still worth drawing.
 fn fresh(t: &BoardTouch, now: u64) -> bool {
     now.saturating_sub(t.at_ms) < BOARD_TOUCH_MS
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    use mesimon_core::board::{CrownMode, StopReason};
+
+    use super::*;
+    use crate::server::queued_person_push_tests::{daemon, prompt_frame, worker_ticket};
+
+    fn setup_crowned_daemon(tag: &str) -> (std::path::PathBuf, Daemon, ulid::Ulid, uuid::Uuid) {
+        let dir = std::env::temp_dir()
+            .join(format!("msmn-t1513-{tag}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let (mut d, _, _rx) = daemon(&dir);
+        d.queued.clear();
+        d.links = MachineLinksCache::new(Some(dir.join("links.toml")));
+        let sid = d.board.sessions[0].id;
+        let crown = d.board.sessions[0].ticket;
+        d.board.tickets.push(worker_ticket(crown, "IN PROGRESS", "crown"));
+        d.board.crown = Some(crown);
+        let state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        d.board.sessions[0].state = state.clone();
+        d.board.sessions[0].pane_key = Some("1:%0".into());
+        d.board.sessions[0].road = Road::Mod;
+        d.modroad.seat_bridge(sid, &["submit"]);
+        d.machines.insert(sid, Machine::new(state, 1_000));
+        (dir, d, crown, sid)
+    }
+
+    fn link_with(d: &mut Daemon, peer_repo: &Path) -> String {
+        std::fs::create_dir_all(peer_repo).unwrap();
+        let other = std::fs::canonicalize(peer_repo).unwrap().to_string_lossy().into_owned();
+        let me = d.my_root();
+        let mut links = d.links.value.clone();
+        links.link(&me, &other);
+        d.links.save(links).unwrap();
+        other
+    }
+
+    #[test]
+    fn parked_peer_asks_queue_in_fifo_order_and_survive_earlier_ack() {
+        let (dir, mut d, crown, sid) = setup_crowned_daemon("fifo");
+        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        let peer_b = link_with(&mut d, &dir.join("spoke-b"));
+
+        // Under Supervised, two peer asks stand in FIFO order without overwriting.
+        d.board.crown_mode = CrownMode::Supervised;
+        let Response::PeerAsked(r1) =
+            d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "first ask".into())
+        else {
+            panic!("expected PeerAsked for r1");
+        };
+        assert_eq!(
+            r1,
+            PeerAnswer { road: AskRoad::HeldForPerson, crown: "T-1".into(), reply: false }
+        );
+        let Response::PeerAsked(r2) =
+            d.peer_ask(peer_b.clone(), "T-2".into(), "Spoke B".into(), "second ask".into())
+        else {
+            panic!("expected PeerAsked for r2");
+        };
+        assert_eq!(
+            r2,
+            PeerAnswer { road: AskRoad::HeldForPerson, crown: "T-1".into(), reply: false }
+        );
+        assert_eq!(d.queued.len(), 2, "both peer asks remain queued");
+        assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "first ask");
+        assert_eq!(d.queued[1].from_board.as_ref().unwrap().words, "second ask");
+        assert!(d.queued[0].held_for_person() && d.queued[1].held_for_person());
+
+        // Sending the head delivers "first ask"; "second ask" stays queued even
+        // after the first prompt's UserPromptSubmit hook acks it.
+        assert!(matches!(d.send_queued_ask(crown), Response::Ok));
+        assert_eq!(d.queued.len(), 1, "head left queue, second remains");
+        assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "second ask");
+        assert_eq!(
+            d.owed[&sid].sent.as_ref().map(|p| p.text.contains("first ask")),
+            Some(true),
+            "first ask was delivered first"
+        );
+        let road = d.board.session(sid).unwrap().road;
+        d.on_hook(prompt_frame(sid, road, "first ask"));
+        assert_eq!(d.queued.len(), 1, "ack of first ask must not drop queued second ask");
+        assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "second ask");
+
+        // Second send delivers "second ask".
+        assert!(matches!(d.send_queued_ask(crown), Response::Ok));
+        assert!(d.queued.is_empty());
+        assert_eq!(
+            d.owed[&sid].sent.as_ref().map(|p| p.text.contains("second ask")),
+            Some(true),
+            "second ask delivered in FIFO order"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autonomous_back_to_back_peer_asks_queue_behind_in_flight_delivery() {
+        let (dir, mut d, crown, sid) = setup_crowned_daemon("auto-fifo");
+        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        d.board.crown_mode = CrownMode::Autonomous;
+
+        // First ask drains immediately into `owed` (crown still Idle before hook).
+        let r1 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "alpha".into());
+        assert!(matches!(r1, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })));
+        assert!(d.queued.is_empty());
+        assert!(d.owed_on(crown), "alpha is in flight");
+
+        // Second and third asks arrive before UserPromptSubmit: both queue in FIFO order.
+        let r2 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "beta".into());
+        let r3 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "gamma".into());
+        assert!(matches!(r2, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })));
+        assert!(matches!(r3, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })));
+        assert_eq!(d.queued.len(), 2, "gamma queued behind beta instead of replacing it");
+        assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "beta");
+        assert_eq!(d.queued[1].from_board.as_ref().unwrap().words, "gamma");
+        assert!(!d.queued[0].held_for_person() && !d.queued[1].held_for_person());
+
+        // Acking alpha and returning to Idle drains beta next, keeping gamma behind it.
+        let road = d.board.session(sid).unwrap().road;
+        d.on_hook(prompt_frame(sid, road, "alpha"));
+        assert_eq!(d.queued.len(), 2, "both beta and gamma survive alpha's ack");
+        d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        assert!(d.drain_queue());
+        assert_eq!(d.queued.len(), 1);
+        assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "gamma");
+        assert_eq!(d.owed[&sid].sent.as_ref().map(|p| p.text.contains("beta")), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_outbound_asks_to_same_peer_serialize_and_preserve_reply_state() {
+        let (dir, mut d, crown, sid) = setup_crowned_daemon("outbound-fifo");
+        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        d.asks_in.insert(peer_a.clone(), 500);
+
+        assert!(matches!(
+            d.agent_ask_board(sid, crown, "spoke-a".into(), "reply one".into()),
+            Response::Ok
+        ));
+        let first_id = d.peer_wait.take().unwrap();
+        assert!(matches!(
+            d.agent_ask_board(sid, crown, "spoke-a".into(), "follow-up two".into()),
+            Response::Ok
+        ));
+        let second_id = d.peer_wait.take().unwrap();
+
+        assert!(d.peer_calls[&first_id].in_flight);
+        assert_eq!(d.peer_calls[&first_id].incoming, Some(500));
+        assert!(
+            !d.peer_calls[&second_id].in_flight,
+            "second ask waits behind in-flight ask to same peer"
+        );
+
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        d.peer_calls.get_mut(&first_id).unwrap().reply = Some(tx1);
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        d.peer_calls.get_mut(&second_id).unwrap().reply = Some(tx2);
+
+        d.peer_answered(
+            first_id,
+            Ok(Response::PeerAsked(PeerAnswer {
+                road: AskRoad::Queued,
+                crown: "T-9".into(),
+                reply: true,
+            })),
+        );
+        let reply1 = match rx1.try_recv().unwrap().response {
+            Response::CrownRules { inner, .. } => *inner,
+            other => other,
+        };
+        let Response::AgentAskedBoard { board: b1, asked: a1 } = reply1 else {
+            panic!("unexpected first reply: {reply1:?}");
+        };
+        assert_eq!(b1, "spoke-a");
+        assert_eq!(a1, PeerAnswer { road: AskRoad::Queued, crown: "T-9".into(), reply: true });
+        assert!(!d.asks_in.contains_key(&peer_a), "first outbound consumed asks_in");
+        assert!(d.peer_calls[&second_id].in_flight, "second ask dispatched once first settled");
+        assert_eq!(
+            d.peer_calls[&second_id].incoming, None,
+            "second ask sees settled asks_in and goes as a fresh ask"
+        );
+
+        d.peer_answered(
+            second_id,
+            Ok(Response::PeerAsked(PeerAnswer {
+                road: AskRoad::Queued,
+                crown: "T-9".into(),
+                reply: false,
+            })),
+        );
+        let reply2 = match rx2.try_recv().unwrap().response {
+            Response::CrownRules { inner, .. } => *inner,
+            other => other,
+        };
+        let Response::AgentAskedBoard { board: b2, asked: a2 } = reply2 else {
+            panic!("unexpected second reply: {reply2:?}");
+        };
+        assert_eq!(b2, "spoke-a");
+        assert_eq!(a2, PeerAnswer { road: AskRoad::Queued, crown: "T-9".into(), reply: false });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_write_transport_faults_surface_ambiguous_receipt_and_state() {
+        // 0-byte write failure stays a clean Refused fault; >0-byte failure is Ambiguous.
+        struct FailAfter(usize);
+        impl Write for FailAfter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"));
+                }
+                let n = self.0.min(buf.len());
+                self.0 -= n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(matches!(
+            crate::oneshot::write_request(&mut FailAfter(0), b"{\"a\":1}\n"),
+            Err(crate::oneshot::Fault::Send(_))
+        ));
+        assert!(matches!(
+            crate::oneshot::write_request(&mut FailAfter(3), b"{\"a\":1}\n"),
+            Err(crate::oneshot::Fault::PartialSend(_))
+        ));
+
+        let (dir, mut d, crown, sid) = setup_crowned_daemon("ambiguous");
+        let peer_repo = dir.join("spoke-amb");
+        let other = link_with(&mut d, &peer_repo);
+        let env = Envelope {
+            principal: Principal::Peer { board: d.my_root() },
+            command: Command::PeerAsk {
+                crown_key: "T-1".into(),
+                crown_title: "Crown".into(),
+                text: "deploy v1".into(),
+            },
+        };
+
+        // Missing socket: clean non-delivery (Refused).
+        let missing_sock = dir.join("missing.sock");
+        assert!(matches!(call_peer(&missing_sock, &env), Err(PeerFault::Refused(_))));
+
+        // Socket reads the request line and closes without answering: Ambiguous.
+        let closed_sock = dir.join("closed.sock");
+        let listener = UnixListener::bind(&closed_sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0);
+            drop(s);
+        });
+        let fault = call_peer_with(
+            &closed_sock,
+            &env,
+            Some(Duration::from_millis(200)),
+            Some(Duration::from_millis(200)),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert!(matches!(fault, PeerFault::Ambiguous(_)), "{fault:?}");
+
+        // Socket reads the request line and stalls past read timeout: Ambiguous.
+        let slow_sock = dir.join("slow.sock");
+        let listener = UnixListener::bind(&slow_sock).unwrap();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        let timeout_fault = call_peer_with(
+            &slow_sock,
+            &env,
+            Some(Duration::from_millis(200)),
+            Some(Duration::from_millis(40)),
+        )
+        .unwrap_err();
+        let _ = release_tx.send(());
+        server.join().unwrap();
+        assert!(matches!(timeout_fault, PeerFault::Ambiguous(_)), "{timeout_fault:?}");
+
+        // Daemon state + receipt when `peer_answered` receives an ambiguous fault:
+        let id = ulid::Ulid::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        d.peer_calls.insert(
+            id,
+            Outgoing {
+                seq: 0,
+                in_flight: true,
+                session: sid,
+                ticket: crown,
+                other: other.clone(),
+                name: "spoke-amb".into(),
+                crown_key: "T-1".into(),
+                crown_title: "Crown".into(),
+                text: "deploy v1".into(),
+                sock: closed_sock,
+                incoming: None,
+                reply: Some(tx),
+            },
+        );
+        d.peer_answered(id, Err(fault));
+        let received = match rx.try_recv().unwrap().response {
+            Response::CrownRules { inner, .. } => *inner,
+            other_resp => other_resp,
+        };
+        match received {
+            Response::AgentBoardAskUnknown { board, reply, reason, detail } => {
+                assert_eq!(board, "spoke-amb");
+                assert!(!reply);
+                assert!(reason.contains("closed the connection"), "{reason}");
+                assert!(detail.contains("may have queued or delivered"), "{detail}");
+                assert!(detail.contains("resending blindly"), "{detail}");
+            }
+            other_resp => panic!("expected AgentBoardAskUnknown, got {other_resp:?}"),
+        }
+        assert!(
+            d.peer_ambiguous.contains_key(&other),
+            "daemon records ambiguous outbound state for peer"
+        );
+        assert!(
+            d.recent_board_touches().iter().any(|t| t.action == TouchAction::Uncertain),
+            "board touch is Uncertain, not Refused"
+        );
+        d.feed.flush().unwrap();
+        let feed = std::fs::read_to_string(d.paths.activity_log()).unwrap_or_default();
+        assert!(
+            feed.lines().any(|l| l.contains("\"ask_board\"") && l.contains("\"unknown\"")),
+            "feed records unknown outcome rather than refused: {feed}"
+        );
+
+        // If the peer actually took the ask and replies back, this daemon recognizes
+        // the incoming words as a reply and clears the ambiguous state.
+        let Response::PeerAsked(back) =
+            d.peer_ask(other.clone(), "T-4".into(), "Spoke".into(), "v1 is live".into())
+        else {
+            panic!("expected PeerAsked on reply");
+        };
+        assert_eq!(back, PeerAnswer { road: AskRoad::Queued, crown: "T-1".into(), reply: true });
+        assert!(!d.peer_ambiguous.contains_key(&other), "peer reply settles ambiguous state");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

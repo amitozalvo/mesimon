@@ -15,8 +15,10 @@ use mesimon_core::command::{Envelope, Response};
 pub enum Fault {
     /// No connection: nobody listening, or the socket could not be set up.
     Connect(io::Error),
-    /// The request did not go.
+    /// The request did not go (zero bytes written).
     Send(io::Error),
+    /// Part of the request went before the write failed.
+    PartialSend(io::Error),
     /// No answer in time.
     Receive(io::Error),
     /// The daemon closed the connection with no line.
@@ -63,12 +65,34 @@ fn exchange(
     if read.is_some() {
         stream.set_read_timeout(read).map_err(Fault::Connect)?;
     }
-    let json = serde_json::to_string(env).map_err(|e| Fault::Send(io::Error::other(e)))?;
-    writeln!(&mut &stream, "{json}").map_err(Fault::Send)?;
+    let mut payload = serde_json::to_string(env).map_err(|e| Fault::Send(io::Error::other(e)))?;
+    payload.push('\n');
+    write_request(&mut &stream, payload.as_bytes())?;
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line).map_err(Fault::Receive)?;
     if line.trim().is_empty() {
         return Err(Fault::Closed);
     }
     serde_json::from_str(&line).map_err(Fault::Unreadable)
+}
+
+pub(crate) fn write_request(w: &mut impl Write, mut buf: &[u8]) -> Result<(), Fault> {
+    let mut wrote_any = false;
+    while !buf.is_empty() {
+        match w.write(buf) {
+            Ok(0) => {
+                let err = io::Error::new(io::ErrorKind::WriteZero, "failed to write whole request");
+                return Err(if wrote_any { Fault::PartialSend(err) } else { Fault::Send(err) });
+            }
+            Ok(n) => {
+                wrote_any = true;
+                buf = &buf[n..];
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(if wrote_any { Fault::PartialSend(e) } else { Fault::Send(e) });
+            }
+        }
+    }
+    Ok(())
 }

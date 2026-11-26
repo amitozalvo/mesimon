@@ -459,6 +459,13 @@ fn render(resp: Response) -> Value {
                 ),
             }))
         }
+        Response::AgentBoardAskUnknown { board, reply, reason, detail } => text(&json!({
+            "board": board,
+            "outcome": "unknown",
+            "reply": reply,
+            "reason": reason,
+            "detail": detail,
+        })),
         // `wake` (T-880): words to a parked agent are its wake, said
         // outright, because a crown that read `queued` there took the agent
         // for still asleep and called start_agent after it.
@@ -625,7 +632,7 @@ fn ask(sock: &std::path::Path, env: &Envelope) -> Result<Response, String> {
         Fault::Connect(e) => {
             format!("mesimon daemon is not reachable ({e}); the board may be closed")
         }
-        Fault::Send(e) | Fault::Receive(e) => e.to_string(),
+        Fault::Send(e) | Fault::PartialSend(e) | Fault::Receive(e) => e.to_string(),
         Fault::Closed => "mesimon daemon closed the connection without answering".into(),
         Fault::Unreadable(e) => format!("unreadable daemon response: {e}"),
     })
@@ -1158,6 +1165,26 @@ mod tests {
         assert_eq!(accepted["persons_plans"], mcp::PERSONS_PLANS);
         let unknown = body("unknown", Some("a_person_answered"));
         assert_eq!(unknown["reason"], "a_person_answered");
+    }
+
+    #[test]
+    fn an_ambiguous_ask_board_receipt_reports_unknown_outcome_and_warns_against_resending() {
+        let rendered = render(Response::AgentBoardAskUnknown {
+            board: "relay".into(),
+            reply: false,
+            reason: "closed the connection without answering".into(),
+            detail:
+                "the ask was written to relay before the connection failed; do not resend blindly"
+                    .into(),
+        });
+        assert_eq!(rendered["isError"], false);
+        let body: Value =
+            serde_json::from_str(rendered["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["board"], "relay");
+        assert_eq!(body["outcome"], "unknown");
+        assert_eq!(body["reply"], false);
+        assert_eq!(body["reason"], "closed the connection without answering");
+        assert!(body["detail"].as_str().unwrap().contains("do not resend blindly"));
     }
 
     #[test]

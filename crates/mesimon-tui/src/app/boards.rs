@@ -61,6 +61,10 @@ fn link_words(t: &BoardTouch) -> String {
             Some(why) => format!("{board} {}", scrub_cells(why, false)),
             None => format!("{board} refused"),
         },
+        TouchAction::Uncertain => match &t.words {
+            Some(why) => format!("{board} delivery unknown ({})", scrub_cells(why, false)),
+            None => format!("{board} delivery unknown"),
+        },
         TouchAction::Unknown => board,
     }
 }
@@ -264,13 +268,14 @@ impl App {
             if now.saturating_sub(t.at_ms) >= crate::theme::LINK_LIT_MS {
                 continue;
             }
+            let non_confirmed = matches!(t.action, TouchAction::Refused | TouchAction::Uncertain);
             self.link_lit = Some(LinkLit {
                 board: t.board.clone(),
                 words: link_words(t),
-                refused: t.action == TouchAction::Refused,
+                refused: non_confirmed,
                 seen: now,
             });
-            if t.action != TouchAction::Refused {
+            if !non_confirmed {
                 self.link_strikes.push(LinkStrike {
                     board: t.board.clone(),
                     up: matches!(t.action, TouchAction::Sent | TouchAction::Replied),
