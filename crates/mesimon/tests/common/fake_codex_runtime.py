@@ -77,6 +77,8 @@ while not stopping:
                'state':state,'observation_hold':instruction.get('hold',False),'history_path':instruction.get('history_path',history),'stopped':False,
                'hold':instruction.get('hold_reasons'),'releases':instruction.get('releases',0),'last_release':instruction.get('last_release'),
                'steers':steers,
+               'compactions':instruction.get('compactions',0),
+               'compaction_completed':instruction.get('compaction_completed',False),
                'request':instruction.get('request'),'plan':instruction.get('plan'),'plan_key':instruction.get('plan_key'),
                'collaboration_mode':mode if plan_option('mode_on_snapshot',True) else None}
         temporary=path.with_suffix('.tmp')

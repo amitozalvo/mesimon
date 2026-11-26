@@ -544,6 +544,7 @@ mod tests {
                 handed: true,
                 since_ms: 9,
                 text: Some("reply with mango".into()),
+                compact_turn: None,
                 again: false,
             }],
         );

@@ -868,6 +868,7 @@ type StateEvidence = (
     Option<String>,
     Option<String>,
     LaunchPhase,
+    bool,
 );
 
 struct Observation {
@@ -940,6 +941,7 @@ impl Observation {
                 turn_number: Some(0),
                 steers: 0,
                 compactions: 0,
+                compaction_completed: false,
                 collaboration_mode: None,
             },
             ledger: None,
@@ -1293,6 +1295,8 @@ impl Observation {
             }
         }
         self.apply_transport_hold();
+        self.snapshot.compaction_completed = !self.snapshot.observation_hold
+            && self.ledger.as_ref().is_some_and(Ledger::compaction_completed);
     }
 
     fn transport_held(&self) -> bool {
@@ -1415,6 +1419,7 @@ impl Observation {
             self.snapshot.plan_key.clone(),
             self.snapshot.title.clone(),
             self.snapshot.launch_phase,
+            self.snapshot.compaction_completed,
         );
         if self.published_state.as_ref() != Some(&evidence) {
             self.snapshot.sequence = self.snapshot.sequence.saturating_add(1);
@@ -2064,6 +2069,7 @@ mod tests {
             "item/completed",
             json!({"turnId":"compact","item":{"id":"compact-item","type":"contextCompaction"}}),
         );
+        assert!(!observer.snapshot.compaction_completed, "an item is only part of the turn");
         event(
             &mut observer,
             "main",
@@ -2078,6 +2084,7 @@ mod tests {
         // T-930: the compaction is counted, a context the crown's rules may
         // not be in, and no other item is.
         assert_eq!(observer.snapshot.compactions, 1);
+        assert!(observer.snapshot.compaction_completed);
         assert!(!observer.snapshot.observation_hold);
         assert!(!observer.published_completions.contains(&("main".into(), "compact".into())));
         assert!(observer.apply_audit(&config(), idle_audit(&observer, &["main"])));
@@ -2088,6 +2095,7 @@ mod tests {
         );
         assert!(!observer.published_completions.contains(&("main".into(), "compact".into())));
         event(&mut observer, "main", "turn/started", json!({"turn":{"id":"next-task"}}));
+        assert!(!observer.snapshot.compaction_completed);
         event(
             &mut observer,
             "main",
@@ -2112,6 +2120,7 @@ mod tests {
             SessionState::Idle { stop_reason: StopReason::EndTurn }
         );
         assert!(observer.published_completions.contains(&("main".into(), "next-task".into())));
+        assert!(!observer.snapshot.compaction_completed);
     }
 
     fn mock_audit(

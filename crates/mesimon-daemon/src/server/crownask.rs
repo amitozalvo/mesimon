@@ -142,6 +142,8 @@ pub(super) struct CrownAsk {
     /// the engine removed them at a person's interrupt (T-1025), and for
     /// the prompt hook that names them. Never fed, never shown.
     pub(super) text: Option<String>,
+    /// The Codex turn that started on the board's Enter for `/compact`.
+    compact_turn: Option<String>,
     /// Already put back on the queue once after such a removal: a second
     /// removal drops it.
     pub(super) again: bool,
@@ -162,6 +164,7 @@ impl CrownAsk {
             agy_queued: false,
             released: false,
             text: None,
+            compact_turn: None,
             again: false,
             stage: Stage::Queued,
             since_ms: now,
@@ -280,6 +283,8 @@ pub(super) struct KeptAsk {
     /// The words (T-1025), so a removal after a restart still re-sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compact_turn: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) again: bool,
 }
@@ -305,6 +310,7 @@ impl KeptAsk {
             handed,
             since_ms: a.since_ms,
             text: a.text.clone(),
+            compact_turn: a.compact_turn.clone(),
             again: a.again,
         })
     }
@@ -322,6 +328,7 @@ impl KeptAsk {
             agy_queued: self.agy_queued,
             released: self.released,
             text: self.text,
+            compact_turn: self.compact_turn,
             again: self.again,
             stage: if self.handed { Stage::Handed } else { Stage::Sent },
             since_ms: self.since_ms,
@@ -574,6 +581,55 @@ impl Daemon {
         a.set(Stage::Handed, now_ms());
         let crown = a.crown;
         self.mark_ask_turn(target, TurnAsk::Asked { crown, ask, said: Said::Handed });
+        true
+    }
+
+    pub(super) fn crown_ask_bind_compact_turn(
+        &mut self,
+        target: ulid::Ulid,
+        ask: ulid::Ulid,
+        turn: &str,
+    ) {
+        if let Some(a) = self.crown_ask_mut(target, ask).filter(|a| {
+            a.stage == Stage::Handed
+                && a.own_turn
+                && a.text.as_deref().map(str::trim) == Some("/compact")
+        }) {
+            a.compact_turn = Some(turn.into());
+        }
+    }
+
+    /// Maintenance can answer its own ask without finishing the ticket's work.
+    pub(super) fn crown_ask_codex_compacted(
+        &mut self,
+        target: ulid::Ulid,
+        session: uuid::Uuid,
+        turn: &str,
+    ) -> bool {
+        let Some(TurnAsk::Asked { crown, ask, .. }) = self.turn_asks.get(&target).copied() else {
+            return false;
+        };
+        let pane = self.pane_of(session);
+        let matching = self.crown_asks.get(&target).is_some_and(|list| {
+            list.iter().any(|a| {
+                a.id == ask
+                    && a.stage == Stage::Handed
+                    && a.session == Some(session)
+                    && a.pane == pane
+                    && a.compact_turn.as_deref() == Some(turn)
+            })
+        });
+        if !matching {
+            return false;
+        }
+        self.crown_ask_mut(target, ask).unwrap().set(Stage::Taken, now_ms());
+        self.turn_asks.remove(&target);
+        self.turns_open.remove(&target);
+        let answered = TurnAsk::Asked { crown, ask, said: Said::Taken };
+        self.probe_turn(
+            target,
+            super::crownwake::ProbeWhy::Turn { asked: Some(answered), fresh: false, tasks: None },
+        );
         true
     }
 

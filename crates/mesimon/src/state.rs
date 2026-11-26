@@ -457,6 +457,7 @@ mod tests {
             turn_number: Some(0),
             steers: 0,
             compactions: 0,
+            compaction_completed: false,
             collaboration_mode: None,
         };
         assert_eq!(codex_runtime(&path, &record, 1_200)["status"], "missing");

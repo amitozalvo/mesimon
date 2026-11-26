@@ -693,6 +693,9 @@ pub struct Snapshot {
     /// this seat (T-930): each is a context the crown's rules may not be in.
     #[serde(default)]
     pub compactions: u64,
+    /// The current foreground turn finished as maintenance-only compaction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compaction_completed: bool,
     /// The foreground thread's collaboration mode as the wire last said it
     /// (T-847): `plan` or `default`, from the server's
     /// `thread/settings/updated` and the native client's own
@@ -765,6 +768,7 @@ impl Snapshot {
             last_release,
             steers,
             compactions,
+            compaction_completed,
             collaboration_mode,
         } = self;
         session == &other.session
@@ -790,6 +794,7 @@ impl Snapshot {
             && last_release == &other.last_release
             && steers == &other.steers
             && compactions == &other.compactions
+            && compaction_completed == &other.compaction_completed
             && collaboration_mode == &other.collaboration_mode
     }
 }
@@ -1482,6 +1487,7 @@ mod tests {
             turn_number: Some(0),
             steers: 0,
             compactions: 0,
+            compaction_completed: false,
             collaboration_mode: None,
         }
     }

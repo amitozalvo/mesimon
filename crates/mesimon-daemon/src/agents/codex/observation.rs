@@ -430,6 +430,16 @@ impl Ledger {
         self.completed_plan && self.terminal == Some(TurnOutcome::Completed)
     }
 
+    fn maintenance_compaction(&self) -> bool {
+        self.terminal == Some(TurnOutcome::Completed) && self.saw_compaction && !self.saw_task_item
+    }
+
+    pub(super) fn compaction_completed(&self) -> bool {
+        self.terminal_emitted
+            && self.maintenance_compaction()
+            && self.state == (SessionState::Idle { stop_reason: StopReason::Unknown })
+    }
+
     /// A server request or an active flag that waits on a person, on this
     /// thread or a known descendant. Never dropped by an audit.
     fn asks_a_person(&self) -> bool {
@@ -657,10 +667,7 @@ impl Ledger {
         } else if let Some(outcome) = self.terminal {
             if !self.has_pending_work() && !self.late_work {
                 if !self.terminal_emitted {
-                    if outcome == TurnOutcome::Completed
-                        && self.saw_compaction
-                        && !self.saw_task_item
-                    {
+                    if self.maintenance_compaction() {
                         // Native /compact is a real turn with a completed
                         // contextCompaction item, but completes maintenance,
                         // not the user's ticket. Automatic compaction inside

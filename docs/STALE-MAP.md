@@ -51652,3 +51652,34 @@ Three gaps blocked reviewing single `agy` proposal/plan artifacts outside `imple
 - Settling `self.plan_accept` only on the 4-tick (`1000 ms`) wheel timer: a fast turn raising a second artifact within `< 1 s` hit `"an accept for …'s plan is already on its way"`.
 
 **Checks.** Rebased onto `ec784d95` (`main`). `cargo ut --no-fail-fast` passed 3,669 tests (`mesimon` 73, `mesimon-backend-tmux` 19, `mesimon-core` 861, `mesimon-daemon` 1,074, `mesimon-team` 24, `mesimon-tui` 1,618; only the pre-existing `mesimon-core` `help::tests::questions_in_a_persons_words_find_their_passage` failure from T-1491); `agy_e2e::` (`--test-threads=4`, 51/51; an earlier 51-thread uncapped pre-rebase run timed out on `column_counts_the_named_plan_when_agy_confirms_it` and `staged_launch::tools_off_and_resuming_a_known_conversation_skip_initialization`, and an intermediate `esc\nDone` wrap failure before normalizing wrapped `Keyboard:` lines was fixed and rerun to 51/51); `plan_accept_e2e::` (26/26); `plan_mode_e2e::` (1/1); live `agy` 1.5.18 (`gemini-4-carbon-high`, `--mode auto`) end-to-end `proposal.md` crown reject+revise and approve verification; `git diff --check`; all fixture audits clean. Full workspace suite owed on the crown's batch ask after merge (`board.rs` and `server.rs` changed).
+## A Codex compaction answers the crown ask that started it (T-1520, 2026-11-26)
+
+On T-1493 the sleeping Codex seat took the crown's `/compact` in a maintenance-only
+turn. The rollout recorded a compaction followed immediately by task completion,
+and the board projected `Idle/Unknown`. The ask had already reached `handed`.
+Crown ask settlement required a proven turn end and the maintenance projection
+carried only `Ready`. The earlier awake ask's rollout had normal model and tool
+activity after compaction. That turn produced `EndTurn` and took the existing
+settlement path.
+
+The Codex snapshot now carries a successful maintenance close for its foreground
+turn after runtime holds clear. The daemon records the turn of the Enter that
+handed an outstanding `/compact` ask. Once the same pane and turn report a proven
+compaction close and the idle state commits, the daemon marks that ask `taken`
+and sends its normal answer wake. Maintenance keeps `Idle/Unknown`, so it does
+not trigger the ticket's completion move. The compaction counter starts moving
+on item frames and still serves crown-rules invalidation. Startup and audits
+can also report `Ready`. Neither signal alone proves a compaction ended.
+
+The deterministic daemon regression and the sleeping-seat integration regression
+both reproduced `handed` on base `ec784d95` and passed with the fix. The runtime
+test checks the distinction between a compaction item, a maintenance close, and
+automatic compaction inside work. The integration test observes one delivered
+wake and a follow-up ask delivered to the same worker. The focused existing
+crown ask and slash-command cases, both `compact_e2e` cases, and 14 adjacent
+provider, crown hold, MCP, shell and mod integration cases passed. The full
+unit run with `--no-fail-fast` reproduced the existing T-1491 help-search failure
+and passed the other targets. The 39 Codex rig harness tests passed.
+The live `crown-compact` case on Codex CLI 0.171.0 with Astra High was inconclusive.
+The worker exited during native resume with `resume failed ∙ no thread selected`
+before compaction, including on the retry after its park fully settled.

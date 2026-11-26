@@ -12288,6 +12288,86 @@ fn the_crown_answers_a_codex_worker_s_question() {
     });
 }
 
+#[test]
+fn a_crown_compact_ask_wakes_a_sleeping_codex_and_settles_once() {
+    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
+                        cat | while IFS= read -r line; do \
+                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
+    let Some(h) = Harness::boot_with_env(
+        "crown_codex_compact",
+        Some(STUB),
+        &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let runtime = h.dir.join("fake-codex-runtime.py");
+    std::fs::write(&runtime, include_str!("../common/fake_codex_runtime.py")).unwrap();
+    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .unwrap();
+    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
+    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
+    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
+    h.restart();
+    let mut c = h.client("crown_codex_compact");
+    let crown = c.create_ticket("coordinate");
+    let worker = c.create_ticket("compact worker");
+    let key = c.key_of(worker);
+    let crown_session = crown_idle(&h, &mut c, crown);
+    assert!(matches!(
+        c.request(Command::SetAgentProvider {
+            provider: mesimon_core::board::AgentProvider::Codex
+        }),
+        Response::Ok
+    ));
+    let (session, _, _) = crown_starts_on_worktree(&mut c, crown_session, worker, &key);
+    let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, session);
+    let control_path = std::path::PathBuf::from(format!("{}.control", path.display()));
+    let control = |value| mesimon_daemon::agents::codex::write_json(&control_path, &value).unwrap();
+    c.await_state(session, "Codex at its composer", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(matches!(c.crown_sleep(crown_session, &key), Response::AgentTicketUpdated { .. }));
+    c.await_state(session, "the worker sleeping", |s| *s == SessionState::Sleeping);
+
+    let ask = ask_receipt(c.crown_ask(crown_session, &key, "/compact", Deliver::Idle, None));
+    let input = h.dir.join(format!("{session}.input"));
+    wait_until(std::time::Duration::from_secs(15), "the wake pastes /compact", || {
+        String::from_utf8_lossy(&std::fs::read(&input).unwrap_or_default()).contains("/compact")
+    });
+    control(json!({"screen":"Synthetic provider fixture\r\n› /compact\r\nanything the user wants",
+                   "cursor":[10,1]}));
+    let status =
+        |c: &mut TestClient| c.agent_read(crown_session, &key).unwrap().asked.unwrap().status;
+    wait_until(std::time::Duration::from_secs(10), "the new turn hands the ask", || {
+        status(&mut c) == "handed"
+    });
+    let turn = c.board().live_agent(worker).unwrap().codex_turn_id.clone().unwrap();
+    let wake = format!("ask {}: taken", ask.ask);
+    control(json!({"state":{"state":"running"},"turn_id":turn,"compactions":1}));
+    ask_refused(c.crown_ask(crown_session, &key, "too early", Deliver::Idle, None), &ask.ask);
+    assert!(!h.got().contains(&wake));
+
+    control(json!({"state":{"state":"idle","stop_reason":"unknown"},"turn_id":turn,
+                   "compactions":2,"compaction_completed":true,
+                   "screen":"Synthetic provider fixture\r\n› \r\nanything the user wants"}));
+    c.await_state(session, "compaction returns to idle", |s| {
+        *s == (SessionState::Idle { stop_reason: mesimon_core::board::StopReason::Unknown })
+    });
+    // A keyed read observes pending news. Wait for its delivery first.
+    wait_until(std::time::Duration::from_secs(10), "the crown receives the compact answer", || {
+        h.got().contains(&wake)
+    });
+    assert_eq!(status(&mut c), "taken");
+    assert_eq!(c.board().ticket(worker).unwrap().column, "IN PROGRESS");
+    let next = ask_receipt(c.crown_ask(crown_session, &key, "carry on", Deliver::Idle, None));
+    assert_ne!(next.ask, ask.ask);
+    wait_until(std::time::Duration::from_secs(10), "the next ask reaches the awake worker", || {
+        String::from_utf8_lossy(&std::fs::read(&input).unwrap_or_default()).contains("carry on")
+    });
+    absence_window(1200);
+    assert_eq!(h.got().matches(&wake).count(), 1);
+}
+
 /// T-936: a Codex seat is polled, so a failed turn is told by its turn id,
 /// never by a state change. On the synthetic runtime: turn A fails; turn B
 /// fails into the same state with no poll reading `Running` between them,

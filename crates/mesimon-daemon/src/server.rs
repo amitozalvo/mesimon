@@ -5675,6 +5675,7 @@ impl Daemon {
         let mut stopped = Vec::new();
         let mut quota = Vec::new();
         let mut steered = Vec::new();
+        let mut compacted = Vec::new();
         // Each seat's open request and last plan (T-846), projected into the
         // phone's cards after the loop, once the state they gate on landed.
         let mut asks: Vec<CodexAsk> = Vec::new();
@@ -5872,17 +5873,25 @@ impl Daemon {
             let newer = snapshot.sequence > rec.codex_observed_seq;
             // A runtime spans daemon replacement. Two new turns in the gap cannot
             // both belong to the single Enter the old daemon pressed.
-            let board_submit = rec.codex_submit_sent
-                && rec.codex_board_submit
+            let submitted = rec.codex_submit_sent
                 && match snapshot.turn_number {
                     Some(n) => n == rec.codex_turn_number.saturating_add(1),
                     None => self.owed.get(&id).is_some_and(|o| o.ack.board_authored),
                 };
+            let board_submit = submitted && rec.codex_board_submit;
             let new_turn = snapshot.turn_id.is_some() && snapshot.turn_id != rec.codex_turn_id;
             let ticket = rec.ticket;
             let held = snapshot.observation_hold || (rec.pending_submit && !new_turn);
             dirty |= rec.observation_hold != held;
             rec.observation_hold = held;
+            if snapshot.compaction_completed
+                && !held
+                && snapshot.state == (SessionState::Idle { stop_reason: StopReason::Unknown })
+            {
+                if let Some(turn) = snapshot.turn_id.clone() {
+                    compacted.push((ticket, id, turn));
+                }
+            }
             if !newer {
                 // Restore the current projection after handover without
                 // replaying an already observed completion as a new automove.
@@ -5938,6 +5947,7 @@ impl Daemon {
                 self.codex_input_due.remove(&id);
                 // The Codex counterpart of `UserPromptSubmit`: whatever was
                 // owed on this pane, a turn began.
+                let submitted_ask = self.owed.get(&id).filter(|_| submitted).and_then(|o| o.ask);
                 if board_submit {
                     if self.owed.get(&id).is_some_and(|o| o.ack.board_authored) {
                         self.settle_prompt(id, None, true);
@@ -5947,6 +5957,9 @@ impl Daemon {
                     self.ack_owed(id, None);
                     self.lower_hand_on(ticket);
                     self.forget_told_hand(ticket);
+                }
+                if let Some(ask) = submitted_ask {
+                    self.crown_ask_bind_compact_turn(ticket, ask, &turn);
                 }
             }
             let signal = match snapshot.state {
@@ -6022,6 +6035,17 @@ impl Daemon {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                 rec.agent_plan_key = Some(key);
                 dirty = true;
+            }
+        }
+        // Ready can be deferred by the attention reducer even with a proven
+        // compaction close. Repeated snapshots may settle the receipt once
+        // that idle has committed.
+        for (ticket, id, turn) in compacted {
+            if self.board.session(id).is_some_and(|s| {
+                s.state == (SessionState::Idle { stop_reason: StopReason::Unknown })
+                    && s.codex_turn_id.as_deref() == Some(&turn)
+            }) {
+                dirty |= self.crown_ask_codex_compacted(ticket, id, &turn);
             }
         }
         for id in steered {
@@ -25874,6 +25898,57 @@ mod queued_person_push_tests {
         d.apply_change(sid, &change, None, Some("codex"));
         columns.push(d.board.ticket(ticket).unwrap().column.clone());
         assert_eq!(columns, ["IN PROGRESS", "IN PROGRESS", "REVIEW"]);
+    }
+
+    #[test]
+    fn a_codex_compaction_settles_only_its_handed_ask_after_proven_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
+        d.queued.clear();
+        let seat = &mut d.board.sessions[0];
+        let (session, ticket) = (seat.id, seat.ticket);
+        seat.kind = SessionKind::Codex;
+        seat.pane_key = Some("new-pane".into());
+        seat.codex_generation = Some(1);
+        let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
+        seat.set_state(idle.clone());
+        d.machines.insert(session, Machine::new(idle.clone(), now_ms()));
+        d.board.tickets.push(worker_ticket(ticket, "IN PROGRESS", "worker"));
+        let crown = ulid::Ulid::new();
+        d.crown_ask_queued(ticket, crown);
+        d.park(
+            session,
+            ticket,
+            Parked { text: "/compact".into(), brief: false, title: false },
+            Ack::PROMPT,
+        );
+        d.crown_ask_sent(ticket, session, false, Some("/compact".into()));
+        d.owed.get_mut(&session).unwrap().parked = None;
+        d.board.sessions[0].codex_submit_sent = true;
+
+        let snapshot = |sequence, state: &SessionState, compaction_completed, hold| {
+            let snap = serde_json::from_value(serde_json::json!({
+                "session": session, "generation": 1, "sequence": sequence, "heartbeat_ms": now_ms(),
+                "state": state, "turn_id": "compact-turn", "turn_number": 1,
+                "observation_hold": hold, "compactions": sequence,
+                "compaction_completed": compaction_completed
+            }))
+            .unwrap();
+            vec![(session, Some(snap))]
+        };
+        let status = |d: &Daemon| d.crown_asked_view(ticket).unwrap().status;
+        d.on_codex_snapshots(snapshot(1, &SessionState::Running, false, false));
+        assert_eq!(status(&d), "handed");
+        d.on_codex_snapshots(snapshot(2, &idle, false, false));
+        let change =
+            d.machines.get_mut(&session).unwrap().tick(now_ms() + attention::SETTLE_MS).unwrap();
+        d.apply_change(session, &change, None, Some("codex"));
+        assert_eq!(status(&d), "handed", "idle and a moving counter prove no close");
+        d.on_codex_snapshots(snapshot(3, &idle, true, true));
+        assert_eq!(status(&d), "handed", "a remaining hold defers settlement");
+        d.on_codex_snapshots(snapshot(4, &idle, true, false));
+        assert_eq!(status(&d), "taken");
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "IN PROGRESS");
     }
 
     #[test]
