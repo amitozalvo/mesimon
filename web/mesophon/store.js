@@ -2922,7 +2922,7 @@ export class Store {
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
-        queued: entry.mode === "queue" || waitsOnYou(agent) || this.switchesTier(ticket),
+        queued: entry.mode === "queue" || (waitsOnYou(agent) && !agent?.pane_review) || this.switchesTier(ticket),
         ...(pick ? { tier: pick } : {}), ...(uploads.length ? { uploads } : {}) },
       entry.key,
     );

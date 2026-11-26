@@ -521,8 +521,10 @@ class Case:
             self.tm("send-keys", "-t", board, "M-Enter")
             self.wait("ticket's plan ask field", lambda: "enter accepts the plan" in screen(), 10)
             if feedback:
+                self.tm("send-keys", "-t", board, "BTab")
+                self.wait("send plan back stop", lambda: "send plan back" in screen(), 10)
                 self.tm("send-keys", "-t", board, "-l", feedback)
-                self.wait("feedback in the ask field", lambda: "send plan back" in screen(), 10)
+                self.wait("feedback in the ask field", lambda: feedback[:16] in screen(), 10)
             self.tm("send-keys", "-t", board, "Enter")
         finally:
             (self.out / "board.txt").write_text(screen())

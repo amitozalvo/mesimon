@@ -93,6 +93,12 @@ const HOOKS: [(&str, &str); 3] =
 pub const GATE_MATCHER: &str = "write_to_file|write_file|replace_file_content|\
 multi_replace_file_content|edit_file|sed_file|notebook_edit|edit_notebook|delete_file";
 
+/// agy's artifact-creating and artifact-editing tools witnessed on `PostToolUse`
+/// so both fresh proposals and revisions (`edit_file`, `replace_file_content`,
+/// `multi_replace_file_content`) stay bound to the single named artifact.
+pub const ARTIFACT_POST_MATCHER: &str =
+    "write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content";
+
 /// `mesimon hook` aborts itself at 500 ms; agy's own bound is seconds.
 const HOOK_TIMEOUT_SECS: u32 = 5;
 
@@ -318,7 +324,7 @@ fn render_hooks(
         ]),
     );
     events.insert("PostToolUse".into(), json!([{
-        "matcher": "write_file|write_to_file",
+        "matcher": ARTIFACT_POST_MATCHER,
         "hooks": [{"type": "command", "command": hook_command(bin, sock, session, POST_TOOL_USE),
                    "timeout": HOOK_TIMEOUT_SECS}]
     }]));
@@ -631,6 +637,35 @@ fn quota_error(error: &str) -> bool {
 /// `fullyIdle: false` or live background work parks the completed lead turn
 /// at `Idle{Background}`. The idle composer accepts words while the seat
 /// holds its column and checkout until the final idle report or stop.
+fn settings_agent_mode(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.get("agentMode").and_then(Value::as_str).map(str::to_string))
+}
+
+fn reviewable_mode(payload: &Value, record: &SessionRecord) -> bool {
+    if let Some(mode) = payload["cycle_mode"].as_str().filter(|s| !s.is_empty()) {
+        return matches!(mode, "plan" | "auto");
+    }
+    if let Some(mode) =
+        record.argv.windows(2).find_map(|w| (w[0] == "--mode").then_some(w[1].as_str()))
+    {
+        return matches!(mode, "plan" | "auto");
+    }
+    if let Some(settings) =
+        record.argv.windows(2).find_map(|w| (w[0] == "--settings").then_some(w[1].as_str()))
+    {
+        if let Some(mode) = settings_agent_mode(Path::new(settings)) {
+            return matches!(mode.as_str(), "plan" | "auto");
+        }
+    }
+    // `AgyMode::Inherit` omits `--mode`; agy's own default when `agentMode` is
+    // unset in `~/.gemini/antigravity-cli/settings.json` is `auto`.
+    settings_agent_mode(&home().join("settings.json"))
+        .is_none_or(|mode| matches!(mode.as_str(), "plan" | "auto"))
+}
+
 fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
     record.agy_stop = AgyStop::Reported;
     let reason = payload.get("terminationReason").and_then(Value::as_str);
@@ -875,16 +910,7 @@ impl AgentAdapter for Agy {
             }
             TITLE => {
                 result.signal = title_signal(payload, record);
-                let reviewable_mode = payload["cycle_mode"].as_str().map_or_else(
-                    || {
-                        record
-                            .argv
-                            .windows(2)
-                            .find_map(|w| (w[0] == "--mode").then_some(w[1].as_str()))
-                            .is_some_and(|mode| matches!(mode, "plan" | "auto"))
-                    },
-                    |mode| matches!(mode, "plan" | "auto"),
-                );
+                let reviewable_mode = reviewable_mode(payload, record);
                 let reviewing = payload["agent_state"] == "reviewing"
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
@@ -1104,6 +1130,87 @@ mod tests {
             let obs_pair = Agy.parse_hook(&review("auto", 1), &mut rec);
             assert!(obs_pair.agy_candidate.is_none());
             assert!(obs_pair.plan.is_none());
+        });
+    }
+
+    #[test]
+    fn edit_file_revisions_and_default_inherit_launches_stay_bound() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_home(root.path(), || {
+            let dir = root.path().join("brain").join(ID);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let proposal = dir.join("proposal.md");
+            std::fs::write(&proposal, "# Revised proposal").unwrap();
+            std::fs::write(
+                dir.join("proposal.md.metadata.json"),
+                r#"{"userFacing":true,"requestFeedback":true}"#,
+            )
+            .unwrap();
+
+            // Default `AgyMode::Inherit` launch omits `--mode` from argv.
+            let mut rec = record(SessionState::Running);
+            rec.agy_conversation_id = Some(ID.into());
+            let edit_no_meta = frame(
+                POST_TOOL_USE,
+                json!({
+                    "conversationId": ID,
+                    "artifactDirectoryPath": dir,
+                    "toolCall": {
+                        "id": "e1",
+                        "name": "edit_file",
+                        "args": { "Path": proposal }
+                    }
+                }),
+            );
+            let _ = Agy.parse_hook(&edit_no_meta, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+
+            // Title omitting `cycle_mode` on an Inherit launch defaults to reviewable (`auto`).
+            let no_mode_title = frame(
+                TITLE,
+                json!({
+                    "conversation_id": ID,
+                    "agent_state": "reviewing",
+                    "artifact_count": 1,
+                }),
+            );
+            let obs = Agy.parse_hook(&no_mode_title, &mut rec);
+            assert!(obs.agy_candidate.as_deref().is_some_and(|r| r.ends_with("/proposal.md")));
+            assert_eq!(obs.plan.as_deref(), Some("# Revised proposal"));
+
+            // Explicit `AgyMode::Default` in session `--settings` still demotes to `PaneOnly`.
+            let sess_settings = root.path().join("default-session.json");
+            std::fs::write(&sess_settings, r#"{"agentMode":""}"#).unwrap();
+            rec.argv = vec!["agy".into(), "--settings".into(), sess_settings.display().to_string()];
+            rec.agy_artifact = AgyArtifact::Named("proposal.md".into());
+            let obs_default = Agy.parse_hook(&no_mode_title, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
+            assert!(obs_default.agy_candidate.is_none());
+
+            // Explicit `replace_file_content` with ArtifactMetadata also witnesses the file.
+            rec.argv = vec!["agy".into()];
+            rec.agy_artifact = AgyArtifact::Unseen;
+            let replace_meta = frame(
+                POST_TOOL_USE,
+                json!({
+                    "conversationId": ID,
+                    "artifactDirectoryPath": dir,
+                    "toolCall": {
+                        "id": "e2",
+                        "name": "replace_file_content",
+                        "args": {
+                            "TargetFile": proposal,
+                            "ArtifactMetadata": {
+                                "UserFacing": true,
+                                "RequestFeedback": true,
+                            }
+                        }
+                    }
+                }),
+            );
+            let _ = Agy.parse_hook(&replace_meta, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
         });
     }
 
@@ -1593,7 +1700,7 @@ mod tests {
         }
         // `PreToolUse` carries the write gate (T-1238) and the silent observer
         // (T-1235) in agy's grouped `matcher` form.
-        assert_eq!(ours["PostToolUse"][0]["matcher"], "write_file|write_to_file");
+        assert_eq!(ours["PostToolUse"][0]["matcher"], ARTIFACT_POST_MATCHER);
         let pre = ours["PreToolUse"].as_array().unwrap();
         assert_eq!(pre.len(), 2, "{hooks}");
         assert_eq!(pre[0]["matcher"], GATE_MATCHER);

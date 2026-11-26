@@ -528,8 +528,9 @@ fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
     bed.await_prompt(3, "turn", "go");
 
     // A single witnessed `.md` artifact in `auto` mode projects a bound plan
-    // request while still refusing ordinary prompts; multiple artifacts stay
-    // pane-only.
+    // request: `ReviewPlan { accept: Some(true), feedback }` approves it and
+    // follows up with the words; multiple artifacts stay pane-only while still
+    // accepting an explicit plain prompt into the empty composer.
     bed.cue_with("auto-proposal", "# Proposal\n\nApprove from board.");
     c.await_state(id, "auto-mode artifact review", |s| {
         *s == SessionState::RequiresAction { reason: Reason::Plan }
@@ -538,25 +539,55 @@ fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
     assert!(!auto_rec.agy_pane_review());
     let auto_req = auto_rec.agy_plan_request.expect("bound proposal.md request");
     assert!(auto_req.ends_with("/proposal.md"), "{auto_req}");
-    err_containing(c.prompt(t, "go"), "review in agy's pane");
     assert!(matches!(
         c.request(Command::ReviewPlan {
             ticket: t,
             session: id,
             request: auto_req,
-            feedback: String::new(),
+            feedback: "go".into(),
+            accept: Some(true),
         }),
         Response::Ok
     ));
     bed.await_prompt(4, "turn", "[Approved] proposal.md");
-    c.await_state(id, "running after auto-proposal approval", |s| *s == SessionState::Running);
+    bed.await_prompt(5, "steer", "go");
+    c.await_state(id, "running after auto-proposal approval + words", |s| {
+        *s == SessionState::Running
+    });
 
     bed.cue_with("auto-pair", "# Pair\n\nApprove in pane.");
     c.await_state(id, "two auto-mode artifacts stay pane-only", |s| {
         *s == SessionState::RequiresAction { reason: Reason::Plan }
     });
     assert!(c.record(id).agy_pane_review());
-    err_containing(c.prompt(t, "go"), "review in agy's pane");
+    // A queued ask waits behind the review (never auto-drains over an unreviewed
+    // artifact), while explicit `^y` (`SendQueuedAsk`) sends it straight into
+    // agy's open composer and leaves review cleanly.
+    assert!(matches!(
+        c.request(Command::PromptSession {
+            ticket: t,
+            text: "go".into(),
+            queued: true,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            resend: false,
+            uploads: vec![],
+        }),
+        Response::Queued { .. }
+    ));
+    assert_eq!(bed.prompts().len(), 6, "queued ask stays held behind pane-only review");
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: t }), Response::Ok));
+    bed.await_prompt(6, "turn", "go");
+    c.await_state(id, "running after explicit prompt on pane-only review", |s| {
+        *s == SessionState::Running
+    });
+    bed.cue("stop");
+    c.await_state(id, "idle cleanly after plain prompt clears review", |s| {
+        matches!(s, SessionState::Idle { .. })
+    });
+    assert_eq!(c.record(id).agy_review_count, 0);
 }
 
 /// A start that carries words, a turn with a confirmation in it, words into
@@ -1393,6 +1424,7 @@ fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
                 session: id,
                 request: dialog.request.clone(),
                 feedback: feedback.to_string(),
+                accept: None,
             });
             assert!(matches!(receipt, Response::Ok), "{receipt:?}");
         } else {
@@ -1488,15 +1520,19 @@ fn auto_mode_named_artifact_is_reviewed_from_board_and_phone_while_unwitnessed_s
         session: id,
         request: dialog1.request.clone(),
         feedback: "Add migration plan".into(),
+        accept: None,
     });
     assert!(matches!(reject_reply, Response::Ok), "{reject_reply:?}");
     bed.await_prompt(1, "turn", "[Rejected] proposal.md");
     bed.await_prompt(2, "steer", "Add migration plan");
     c.await_state(id, "running after auto proposal rejection", |s| *s == SessionState::Running);
 
-    // 2. Revised `proposal.md` in `auto` mode accepted from the paired phone.
+    // 2. Revised `proposal.md` via `edit_file` (omitting ArtifactMetadata,
+    //    and `AgyTitle` omitting `cycle_mode` on a default launch) still binds
+    //    on board and phone, and column `PromptColumn { accept_plan: true, text }`
+    //    approves `[Approved] proposal.md` and follows up with the words.
     let v2 = "# Proposal v2\n\nIncludes migration plan.";
-    bed.cue_with("auto-proposal", v2);
+    bed.cue_with("auto-edit", v2);
     c.await_state(id, "auto proposal v2 awaiting review", |s| {
         *s == SessionState::RequiresAction { reason: Reason::Plan }
     });
@@ -1509,19 +1545,25 @@ fn auto_mode_named_artifact_is_reviewed_from_board_and_phone_while_unwitnessed_s
     });
     assert!(dialog2.request.ends_with("/proposal.md"), "{}", dialog2.request);
     assert_eq!(dialog2.content, api::DialogContent::Plan { markdown: v2.into() });
-    let (status, reason) = phone.settle(api::Request::Dialog {
-        ticket: t.to_string(),
-        session: id.to_string(),
-        request: dialog2.request.clone(),
-        response: DialogAnswer::Accept,
-    });
-    assert_eq!(status, "answered", "{reason:?}");
+    let column = c.board().ticket(t).unwrap().column.clone();
+    assert!(matches!(
+        c.request(Command::PromptColumn {
+            requests: std::collections::BTreeMap::from([(id, dialog2.request.clone())]),
+            column,
+            text: "ship it".into(),
+            queued: false,
+            accept_plan: true,
+        }),
+        Response::Asked { accepts: 1, failed: 0, .. }
+    ));
     bed.await_prompt(3, "turn", "[Approved] proposal.md");
-    c.await_state(id, "running after phone auto proposal approval", |s| {
+    bed.await_prompt(4, "steer", "ship it");
+    c.await_state(id, "running after column auto proposal approval", |s| {
         *s == SessionState::Running
     });
 
-    // 3. Unwitnessed `auto`-mode review (no PostToolUse write) remains pane-only.
+    // 3. Unwitnessed `auto`-mode review (no PostToolUse write) remains pane-only,
+    //    yet explicit phone Steer can still send plain words into the open composer.
     hook_send(
         &bed.h.paths.hook_sock(),
         &id.to_string(),
@@ -1537,6 +1579,37 @@ fn auto_mode_named_artifact_is_reviewed_from_board_and_phone_while_unwitnessed_s
     wait_until(Duration::from_secs(5), "unwitnessed auto review is pane-only", || {
         let agent = phone.agent(t);
         agent.pane_review && agent.dialog.is_none() && c.record(id).agy_pane_review()
+    });
+    bed.cue("stop");
+    // Re-enter reviewing state cleanly with idle fake_agy so plain prompt starts a turn.
+    hook_send(
+        &bed.h.paths.hook_sock(),
+        &id.to_string(),
+        "AgyTitle",
+        &serde_json::json!({
+            "conversation_id": MINTED,
+            "cycle_mode": "auto",
+            "agent_state": "reviewing",
+            "artifact_count": 1
+        })
+        .to_string(),
+    );
+    wait_until(Duration::from_secs(5), "unwitnessed auto review back for phone steer", || {
+        let agent = phone.agent(t);
+        agent.pane_review && agent.dialog.is_none() && c.record(id).agy_pane_review()
+    });
+    let (status, reason) = phone.settle(api::Request::Prompt {
+        ticket: t.to_string(),
+        session: id.to_string(),
+        text: "go from phone".into(),
+        queued: false,
+        tier: None,
+        uploads: vec![],
+    });
+    assert_eq!(status, "submitted", "{reason:?}");
+    bed.await_prompt(5, "turn", "go from phone");
+    c.await_state(id, "running after phone steer on pane-only review", |s| {
+        *s == SessionState::Running
     });
 }
 
@@ -1616,6 +1689,7 @@ impl ReviewFixture {
             session: self.session,
             request,
             feedback: "Keep these words".into(),
+            accept: None,
         })
     }
 
@@ -1702,12 +1776,13 @@ fn changing_the_saved_plan_note_withdraws_the_decision() {
 }
 
 #[test]
-fn narrow_review_ordinary_ask_is_refused() {
+fn narrow_review_ordinary_ask_guards_panel_and_draft_then_sends_into_empty_composer() {
     let Some(mut f) = ReviewFixture::start("ordinary-ask") else { return };
-    let cmd = Command::PromptSession {
-        ticket: f.ticket,
-        text: "Draft begun before review".into(),
-        queued: false,
+    let ticket = f.ticket;
+    let plain = |text: &str, queued: bool| Command::PromptSession {
+        ticket,
+        text: text.into(),
+        queued,
         immediately: false,
         accept_plan: false,
         plan: false,
@@ -1715,10 +1790,49 @@ fn narrow_review_ordinary_ask_is_refused() {
         resend: false,
         uploads: vec![],
     };
-    f.open_panel_request();
-    assert!(matches!(f.client.request(cmd), Response::Err {message} if message.contains("review")));
+    let rec = f.open_panel_request();
+    // 1. A queued prompt stays held behind the review (never auto-drains).
+    assert!(matches!(f.client.request(plain("Wait behind review", true)), Response::Queued { .. }));
     assert_eq!(f.bed.prompts().len(), 1);
     assert!(f.client.record(f.session).on_plan_dialog());
+
+    // 2. While the person has a draft in agy's composer, an explicit plain
+    //    prompt refuses before typing any keys.
+    f.bed.keys(&rec, &["unsent draft"]);
+    wait_until(Duration::from_secs(4), "draft in agy composer", || {
+        std::fs::read_to_string(f.bed.h.dir.join("agy-box.txt"))
+            .unwrap_or_default()
+            .contains("unsent draft")
+    });
+    assert!(matches!(
+        f.client.request(plain("Draft begun before review", false)),
+        Response::Err { message } if message.contains("composer holds text")
+    ));
+    assert_eq!(f.bed.prompts().len(), 1);
+
+    // Clear the draft and open the review panel: still refuses before keys.
+    f.bed.keys(&rec, &["C-u", "C-r"]);
+    let sock = f.bed.h.paths.tmux_sock();
+    let sid = rec.sid16();
+    wait_until(Duration::from_secs(4), "review panel open", || {
+        let out = tmux(&sock).args(["capture-pane", "-p", "-t", &sid]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("Action required (1 left)")
+    });
+    assert!(matches!(
+        f.client.request(plain("Draft while panel open", false)),
+        Response::Err { message } if message.contains("menu open")
+    ));
+    assert_eq!(f.bed.prompts().len(), 1);
+
+    // Close the review panel (`Esc` doesn't close fake_agy panel, so test plain
+    // prompt on a fresh closed-review seat via a fresh `plan` cue).
+    f.bed.cue_with("plan", "Fresh closed review");
+    f.await_note("Fresh closed review");
+    assert!(matches!(f.client.request(plain("Plain follow-up", false)), Response::Ok));
+    f.bed.await_prompt(1, "turn", "Plain follow-up");
+    f.client.await_state(f.session, "running after plain prompt on review", |s| {
+        *s == SessionState::Running
+    });
 }
 
 #[test]
@@ -1748,6 +1862,7 @@ fn review_lifetime_copy_mode_refuses_before_its_binding_runs() {
         session: f.session,
         request: rec.agy_plan_request.unwrap(),
         feedback: String::new(),
+        accept: None,
     });
     let binding = tmux(&sock).args(["show-options", "-gqv", "@review-key"]).output().unwrap();
     assert!(binding.stdout.is_empty(), "the board ran the copy-mode binding");
@@ -1808,6 +1923,7 @@ fn review_lifetime_native_rejection_ends_a_pending_board_accept() {
         session: f.session,
         request: rec.agy_plan_request.clone().unwrap(),
         feedback: String::new(),
+        accept: None,
     };
     let pending = std::thread::spawn(move || board.request(command));
     wait_until(Duration::from_secs(5), "board key awaiting receipt", || !hold.exists());

@@ -297,7 +297,9 @@ pub(super) fn ask_placeholder(
     queued: bool,
 ) -> &'static str {
     let starts = app.board.live_agent(ticket).is_none();
-    if accept_plan {
+    if app.sending_plan_back() {
+        "enter rejects the plan"
+    } else if accept_plan {
         "enter accepts the plan"
     } else if app.ticket_queued(ticket) && !(starts && !queued) {
         "enter drops"
@@ -351,7 +353,7 @@ pub(super) fn render_ask_field(
             } else {
                 crate::app::App::ask_mode_word(accept_plan, queued, immediately, plan)
             },
-            app.ask_queueable(ticket) && !app.ticket_plan_ready(ticket),
+            app.ask_mode_cycles(ticket),
             tier_word.as_deref(),
             app.ask_interrupts(&target, (queued, immediately), accept_plan, plan),
             crate::app::App::shell_line(buffer.as_str()),

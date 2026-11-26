@@ -1041,13 +1041,16 @@ pub enum Command {
     AcceptTrust {
         ticket: ulid::Ulid,
     },
-    /// Decide the named agy plan. Empty feedback accepts. Words go to the continuing turn
-    /// after agy reports the rejection.
+    /// Decide the named agy plan. `accept` selects approve vs reject; when
+    /// omitted by an older client, empty feedback accepts and non-empty rejects.
+    /// Any non-empty words go to the continuing turn after agy reports the decision.
     ReviewPlan {
         ticket: ulid::Ulid,
         session: uuid::Uuid,
         request: String,
         feedback: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accept: Option<bool>,
     },
     /// Take the header's sleep offer: sleep every eligible session on
     /// sleep-safe tickets (2026-08-30 rescope — was board-wide; the key must

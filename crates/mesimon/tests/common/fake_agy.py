@@ -373,8 +373,9 @@ def main():
         if st.get("timers"):
             payload["task_count"] = len(st["timers"])
         if agent_state == "reviewing":
-            payload.update(cycle_mode=st.get("review_mode", "plan"),
-                           artifact_count=len(st["artifacts"]))
+            if st.get("review_mode") is not None:
+                payload["cycle_mode"] = st["review_mode"]
+            payload["artifact_count"] = len(st["artifacts"])
         if pending:
             payload["tool_confirmation_pending"] = True
         run(title, payload)
@@ -507,9 +508,9 @@ def main():
                     rows.append(("› " if selected else "  ") + "□ new " + name +
                                 ("   open  approve reject" if selected else ""))
                 rows.extend(["Keyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview  esc Done",
-                             f"{st.get('review_mode', 'plan')} · Example · high"])
+                             f"{st.get('review_mode') or 'auto'} · Example · high"])
             elif st.get("review"):
-                rows.append(f"? for shortcuts                               {st.get('review_mode', 'plan')} · Example · high")
+                rows.append(f"? for shortcuts                               {st.get('review_mode') or 'auto'} · Example · high")
             else:
                 rows.append(st["footer"])
         # Save the terminal's actual cursor as it draws the chosen field.
@@ -575,6 +576,9 @@ def main():
             log("agy-queued.jsonl", words)
             st["footer"] = "  Press up to edit queued messages"
         else:
+            st["review"] = None
+            st["artifacts"] = []
+            st["review_cursor"] = 0
             begin(words, "turn")
 
     def stop():
@@ -949,6 +953,25 @@ def main():
                             "id": "write-" + str(st["steps"]), "name": "write_file", "args": {
                                 "Path": path, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": True}
                             }}})
+                    st["review"] = "closed"
+                    st["working"] = False
+                    hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
+                    paint()
+                    report("reviewing")
+                elif cue == "auto-edit":
+                    artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
+                    os.makedirs(artifact_dir, exist_ok=True)
+                    st["artifacts"] = ["proposal.md"]
+                    st["review_mode"] = None
+                    st["review_cursor"] = 0
+                    path = os.path.join(artifact_dir, "proposal.md")
+                    with open(path, "w") as file:
+                        file.write(body)
+                    with open(path + ".metadata.json", "w") as meta:
+                        json.dump({"userFacing": True, "requestFeedback": True}, meta)
+                    hook("PostToolUse", {"artifactDirectoryPath": artifact_dir, "toolCall": {
+                        "id": "edit-" + str(st["steps"]), "name": "edit_file", "args": {"Path": path}
+                    }})
                     st["review"] = "closed"
                     st["working"] = False
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})

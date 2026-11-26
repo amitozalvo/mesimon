@@ -357,6 +357,10 @@ test("Steer and Send now wait while the agent waits on you; Queue does not (T-56
   assert.equal(waitsOnYou(undefined), false);
   assert.equal(sendRefused(at({ state: "idle" }, {})), false);
   assert.equal(sendRefused(at({ state: "needs attention" }, {})), true);
+  // An unwitnessed/multi-artifact agy pane-only review leaves agy's composer open,
+  // so explicit Send now / Steer is allowed while Queue still holds behind it.
+  assert.equal(sendRefused(at({ state: "needs attention", pane_review: true }, {})), false);
+  assert.equal(sendRefused(at({ state: "needs attention", pane_review: true }, { held: "agent asked", asking: ["T-3"] })), false);
   // A question the host reads stale still refuses the send.
   assert.equal(sendRefused(at({ state: "unknown" }, { held: "agent asked", asking: ["T-3"] })), true);
   assert.equal(sendRefused(at({ state: "idle" }, { waits: ["T-5"], asking: ["T-5"] })), false);

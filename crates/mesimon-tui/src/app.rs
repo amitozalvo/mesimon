@@ -1825,11 +1825,26 @@ pub enum InputPurpose {
     },
 }
 
+/// Which action a bound agy plan field performs on Enter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanReviewMode {
+    Accept,
+    Reject,
+    Prompt,
+}
+
 /// The exact artifact the ask field was opened on, kept with its words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanReview {
     session: uuid::Uuid,
     request: String,
+    mode: PlanReviewMode,
+}
+
+impl PlanReview {
+    pub(crate) fn is_reject(&self) -> bool {
+        self.mode == PlanReviewMode::Reject
+    }
 }
 
 /// The ask field's destination. A ticket's field hangs under its card and
@@ -8336,22 +8351,30 @@ impl App {
         &mut self,
         ticket: ulid::Ulid,
         review: PlanReview,
+        accept: bool,
         feedback: String,
         draft: Mode,
     ) -> Result<()> {
-        let accepting = feedback.is_empty();
+        let has_words = !feedback.is_empty();
         let command = Command::ReviewPlan {
             ticket,
             session: review.session,
             request: review.request,
             feedback,
+            accept: Some(accept),
         };
         self.mode = Mode::Normal;
         self.status = "sending plan decision".into();
         self.submit(command, move |app, response| {
             match response {
                 Response::Ok => {
-                    app.status = if accepting { "plan accepted" } else { "plan sent back" }.into()
+                    app.status = match (accept, has_words) {
+                        (true, false) => "plan accepted",
+                        (true, true) => "plan accepted ∙ words sent",
+                        (false, false) => "plan rejected",
+                        (false, true) => "plan sent back",
+                    }
+                    .into();
                 }
                 response => {
                     app.recover_submission(draft);
@@ -8415,13 +8438,40 @@ impl App {
         }
     }
 
+    pub(crate) fn field_agy_plan(&self) -> bool {
+        matches!(
+            &self.mode,
+            Mode::Input { purpose: InputPurpose::Prompt { review: Some(_), .. }, .. }
+                | Mode::Editor(Editor { purpose: EditorPurpose::Ask { review: Some(_), .. }, .. })
+        )
+    }
+
+    pub(crate) fn ask_mode_cycles(&self, ticket: ulid::Ulid) -> bool {
+        self.ask_queueable(ticket) && (!self.ticket_plan_ready(ticket) || self.field_agy_plan())
+    }
+
     pub(crate) fn sending_plan_back(&self) -> bool {
         match &self.mode {
-            Mode::Input { purpose: InputPurpose::Prompt { review: Some(_), .. }, buffer } => {
-                !buffer.as_str().trim().is_empty()
+            Mode::Input { purpose: InputPurpose::Prompt { review: Some(r), .. }, .. } => {
+                r.mode == PlanReviewMode::Reject
+            }
+            Mode::Editor(Editor { purpose: EditorPurpose::Ask { review: Some(r), .. }, .. }) => {
+                r.mode == PlanReviewMode::Reject
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn accepting_plan_with_words(&self) -> bool {
+        match &self.mode {
+            Mode::Input { purpose: InputPurpose::Prompt { review: Some(r), .. }, buffer } => {
+                r.mode == PlanReviewMode::Accept && !buffer.as_str().trim().is_empty()
             }
             Mode::Editor(ed)
-                if matches!(ed.purpose, EditorPurpose::Ask { review: Some(_), .. }) =>
+                if matches!(
+                    &ed.purpose,
+                    EditorPurpose::Ask { review: Some(r), .. } if r.mode == PlanReviewMode::Accept
+                ) =>
             {
                 !ed.body.as_str().trim().is_empty()
             }
@@ -8563,6 +8613,44 @@ impl App {
     /// the key is inert (the keymap already withholds it): a paste there
     /// lands in the dialog, and `queued` beside a dialog reads as a choice
     /// that is not one.
+    pub(crate) fn cycle_ask_mode_review(
+        &self,
+        target: &AskTarget,
+        review: &mut Option<PlanReview>,
+        queued: &mut bool,
+        immediately: &mut bool,
+        accept_plan: &mut bool,
+    ) {
+        if let Some(r) = review.as_mut() {
+            match r.mode {
+                PlanReviewMode::Accept => {
+                    r.mode = PlanReviewMode::Reject;
+                    *accept_plan = false;
+                    *queued = true;
+                    *immediately = false;
+                }
+                PlanReviewMode::Reject => {
+                    r.mode = PlanReviewMode::Prompt;
+                    *accept_plan = false;
+                    *queued = false;
+                    *immediately = false;
+                }
+                PlanReviewMode::Prompt if !*queued => {
+                    *queued = true;
+                    *immediately = false;
+                }
+                PlanReviewMode::Prompt => {
+                    r.mode = PlanReviewMode::Accept;
+                    *accept_plan = true;
+                    *queued = true;
+                    *immediately = false;
+                }
+            }
+            return;
+        }
+        self.cycle_ask_mode(target, queued, immediately, accept_plan);
+    }
+
     pub(crate) fn cycle_ask_mode(
         &self,
         target: &AskTarget,
@@ -9892,8 +9980,14 @@ impl App {
                 }
                 _ => false,
             },
+            ask_agy_plan: self.field_agy_plan(),
             ask_agy_review: self.sending_plan_back(),
+            ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
+                Mode::Input { purpose: InputPurpose::Prompt { review: Some(_), .. }, .. }
+                | Mode::Editor(Editor { purpose: EditorPurpose::Ask { review: Some(_), .. }, .. }) => {
+                    false
+                }
                 Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
                 | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. }) => {
                     match target {
@@ -11881,14 +11975,12 @@ impl App {
                     if ctx.ticket_unsent {
                         return self.resend_unsent(id);
                     }
-                    if self.board.pane_target(id).is_some_and(|s| s.agy_pane_review()) {
-                        self.status = "review in agy's pane".into();
-                        return Ok(());
-                    }
                     let review = self.board.pane_target(id)
                         .filter(|s| s.kind == SessionKind::Agy && s.on_plan_dialog())
                         .and_then(|s| s.agy_plan_request.clone().map(|request| PlanReview {
-                            session: s.id, request,
+                            session: s.id,
+                            request,
+                            mode: PlanReviewMode::Accept,
                         }));
                     if ctx.ticket_queued && review.is_none() {
                         // An ask is waiting: the field reopens on its words,
@@ -14850,16 +14942,20 @@ impl App {
                 ..
             } = &purpose
             {
-                if !images.is_empty() {
-                    self.status = "plan feedback takes text".into();
-                    return Ok(());
+                if review.mode != PlanReviewMode::Prompt {
+                    if !images.is_empty() {
+                        self.status = "plan feedback takes text".into();
+                        return Ok(());
+                    }
+                    let accept = review.mode == PlanReviewMode::Accept;
+                    return self.review_plan(
+                        *ticket,
+                        review.clone(),
+                        accept,
+                        buffer.as_str().trim().into(),
+                        Mode::Input { purpose, buffer },
+                    );
                 }
-                return self.review_plan(
-                    *ticket,
-                    review.clone(),
-                    buffer.as_str().trim().into(),
-                    Mode::Input { purpose, buffer },
-                );
             }
         }
         match verb {
@@ -15009,9 +15105,9 @@ impl App {
                 }
                 // In the ask field the same key cycles the DELIVERY: now, or
                 // parked until the checkout is quiet (2026-09-04).
-                InputPurpose::Prompt { target, queued, immediately, accept_plan, .. } => {
+                InputPurpose::Prompt { review, target, queued, immediately, accept_plan, .. } => {
                     let target = target.clone();
-                    self.cycle_ask_mode(&target, queued, immediately, accept_plan)
+                    self.cycle_ask_mode_review(&target, review, queued, immediately, accept_plan)
                 }
                 InputPurpose::Rename { .. }
                 | InputPurpose::RenameColumn { .. }
@@ -15541,9 +15637,9 @@ impl App {
                 }
                 EditorPurpose::CrownDoc { .. } => {}
                 // The ask field's delivery ring, in the bigger room.
-                EditorPurpose::Ask { target, queued, immediately, .. } => {
+                EditorPurpose::Ask { review, target, queued, immediately, accept_plan, .. } => {
                     let target = target.clone();
-                    self.cycle_delivery(&target, queued, immediately)
+                    self.cycle_ask_mode_review(&target, review, queued, immediately, accept_plan)
                 }
             },
             Some(Verb::EditorNewline) => match ed.focus {
@@ -15894,13 +15990,16 @@ impl App {
             return Ok(());
         };
         if let (Some(review), AskTarget::Ticket(ticket)) = (review, &target) {
-            if !ed.images.is_empty() {
-                self.status = "plan feedback takes text".into();
-                self.mode = Mode::Editor(ed);
-                return Ok(());
+            if review.mode != PlanReviewMode::Prompt {
+                if !ed.images.is_empty() {
+                    self.status = "plan feedback takes text".into();
+                    self.mode = Mode::Editor(ed);
+                    return Ok(());
+                }
+                let accept = review.mode == PlanReviewMode::Accept;
+                let words = ed.body.as_str().trim().to_string();
+                return self.review_plan(*ticket, review, accept, words, Mode::Editor(ed));
             }
-            let words = ed.body.as_str().trim().to_string();
-            return self.review_plan(*ticket, review, words, Mode::Editor(ed));
         }
         if ed.shell_capture {
             if !self.catch_up()? {
@@ -28700,6 +28799,8 @@ mod tests {
                 Some("agy-plan/lead/replacement/design.md".into());
             let hold = hold_background(&mut app);
             if reject {
+                app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+                assert!(app.ctx().ask_agy_review);
                 for ch in "Change the greeting".chars() {
                     app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE).unwrap();
                 }
@@ -28707,10 +28808,13 @@ mod tests {
                 assert!(
                     sent_contains(&sent, "ReviewPlan")
                         && sent_contains(&sent, "Change the greeting")
+                        && sent_contains(&sent, "accept: Some(false)")
                 );
             } else {
                 app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-                assert!(sent_contains(&sent, "ReviewPlan"));
+                assert!(
+                    sent_contains(&sent, "ReviewPlan") && sent_contains(&sent, "accept: Some(true)")
+                );
             }
             assert!(sent_contains(&sent, "agy-plan/lead/call/design.md"), "{:?}", sent.borrow());
             let (_, reply) = hold.borrow_mut().replies.pop_front().expect("decision receipt");
@@ -28719,6 +28823,109 @@ mod tests {
             assert_eq!(field_text(&app), if reject { "Change the greeting" } else { "" });
             assert_eq!(app.status, "artifact changed");
         }
+    }
+
+    #[test]
+    fn agy_plan_field_cycles_four_stops_and_case_b_opens_plain_prompt() {
+        let make_app = |request: Option<&str>| {
+            let (mut app, sent, _) = app_with_claude(
+                SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan },
+                false,
+            );
+            app.rich_keys = true;
+            let seat = &mut app.board_mut().sessions[0];
+            seat.kind = SessionKind::Agy;
+            seat.agy_plan_request = request.map(str::to_string);
+            (app, sent)
+        };
+
+        // Case A (1): single witnessed artifact opens at `accept plan`, words at
+        // `accept plan` approve + send words.
+        let (mut app, sent) = make_app(Some("agy-plan/lead/v1/proposal.md"));
+        let hold = hold_background(&mut app);
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_accepts_plan && app.ctx().ask_agy_plan && !app.ctx().ask_plan_ready);
+        assert_eq!(
+            mesimon_core::keymap::hint_for(Scope::Input, Verb::CycleWorkspace, &app.ctx()),
+            Some(("shift+tab", "accept plan / send plan back / now / queued"))
+        );
+        for ch in "go".chars() {
+            app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE).unwrap();
+        }
+        assert!(app.ctx().ask_accepts_plan_words);
+        assert_eq!(
+            mesimon_core::keymap::hint_for(Scope::Input, Verb::Save, &app.ctx()),
+            Some(("enter", "accept plan + send"))
+        );
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(
+            sent_contains(&sent, "ReviewPlan")
+                && sent_contains(&sent, "accept: Some(true)")
+                && sent_contains(&sent, "\"go\""),
+            "{:?}",
+            sent.borrow()
+        );
+        let (_, reply) = hold.borrow_mut().replies.pop_front().expect("decision receipt");
+        reply.send(Ok(Response::Ok)).unwrap();
+        app.poll_submission().unwrap();
+        assert_eq!(app.status, "plan accepted ∙ words sent");
+
+        // Case A (2): Shift+Tab cycles all 4 stops (`accept plan` -> `send plan back`
+        // -> `now` -> `queued` -> `accept plan`), and submitting at `now` sends a
+        // plain `PromptSession`.
+        let (mut app, sent) = make_app(Some("agy-plan/lead/v1/proposal.md"));
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_agy_review && !app.ctx().ask_accepts_plan);
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(!app.ctx().ask_agy_review && !app.ctx().ask_accepts_plan && !app.ctx().ask_queued);
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_queued && !app.ctx().ask_accepts_plan);
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_accepts_plan);
+        // Switch to `now` (2 presses: send plan back -> now) and send plain "go".
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        for ch in "go".chars() {
+            app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE).unwrap();
+        }
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(
+            sent_contains(&sent, "PromptSession")
+                && sent_contains(&sent, "queued: false")
+                && sent_contains(&sent, "accept_plan: false")
+                && sent_contains(&sent, "\"go\""),
+            "{:?}",
+            sent.borrow()
+        );
+
+        // Case B: `agy_pane_review()` (unwitnessed / multi-artifact) opens an
+        // ordinary ask field (`now` <-> `queued`, never `accept plan` or `immediately`).
+        let (mut app, sent) = make_app(None);
+        assert!(app.board.sessions[0].agy_pane_review());
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert!(
+            !app.ctx().ask_accepts_plan
+                && !app.ctx().ask_agy_plan
+                && !app.ctx().ask_queued
+                && !app.ctx().ask_immediate_able
+        );
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_queued);
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(!app.ctx().ask_queued);
+        for ch in "go".chars() {
+            app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE).unwrap();
+        }
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(
+            sent_contains(&sent, "PromptSession")
+                && sent_contains(&sent, "queued: false")
+                && sent_contains(&sent, "accept_plan: false")
+                && sent_contains(&sent, "\"go\""),
+            "{:?}",
+            sent.borrow()
+        );
     }
 
     /// A seat on its folder trust dialog (T-844): the card's row asks the

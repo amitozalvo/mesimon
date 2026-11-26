@@ -193,6 +193,10 @@ impl DialogDelivery {
         }
     }
 }
+/// Static accept marker for `Standing::Dialog` when approving an agy artifact
+/// with follow-up words delivered once `[Approved] <name>` starts the turn.
+const AGY_ACCEPT_ANSWER: api::DialogAnswer = api::DialogAnswer::Accept;
+
 /// What a delivery answers (T-873).
 enum DeliveryAnswer {
     /// A question, a plan or a trust dialog the hook stream or a Codex
@@ -205,6 +209,9 @@ enum DeliveryAnswer {
     /// Enter pressed, walked only while the seat holds the pane it held at
     /// the call (`pane`, the record's key then) and no tmux client is in it.
     Revise { text: String, pane: Option<String> },
+    /// Board approval of an agy artifact with follow-up words delivered once
+    /// `[Approved] <name>` starts the continuing turn (T-1529).
+    AcceptArtifactWithText { text: String },
 }
 /// The request a delivery answers while it still stands, with its answer:
 /// what `dialog_step_for` walks.
@@ -2046,6 +2053,7 @@ impl Daemon {
         ticket: ulid::Ulid,
         id: uuid::Uuid,
         request: &str,
+        accept: bool,
         feedback: String,
     ) -> Response {
         if self
@@ -2082,21 +2090,30 @@ impl Daemon {
         {
             return Response::Err { message: "input is already pending".into() };
         }
-        let answer = if feedback.is_empty() {
-            api::DialogAnswer::Accept
+        let delivery_answer = if accept {
+            match mesimon_core::command::sanitize_prompt(&feedback) {
+                Ok(None) => DeliveryAnswer::Dialog(api::DialogAnswer::Accept),
+                Ok(Some(text)) => DeliveryAnswer::AcceptArtifactWithText { text },
+                Err(message) => return Response::Err { message },
+            }
+        } else if feedback.is_empty() {
+            DeliveryAnswer::Dialog(api::DialogAnswer::Reject)
         } else {
-            api::DialogAnswer::Text { text: feedback }
+            let answer = api::DialogAnswer::Text { text: feedback };
+            if !agy_plan_answer(&answer) {
+                return Response::Err {
+                    message: "plan feedback needs one line of plain words".into(),
+                };
+            }
+            DeliveryAnswer::Dialog(answer)
         };
-        if !agy_plan_answer(&answer) {
-            return Response::Err { message: "plan feedback needs one line of plain words".into() };
-        }
         self.control.dialog_deliveries.insert(
             id,
             DialogDelivery::new(
                 Deliverer::BoardReview { reply: None },
                 ticket,
                 request.into(),
-                DeliveryAnswer::Dialog(answer),
+                delivery_answer,
                 ONE_WALK,
             ),
         );
@@ -2118,6 +2135,7 @@ impl Daemon {
                     pending.answer,
                     DeliveryAnswer::Dialog(api::DialogAnswer::Text { .. })
                         | DeliveryAnswer::Revise { .. }
+                        | DeliveryAnswer::AcceptArtifactWithText { .. }
                 ) {
                     self.send_artifact_feedback(id, pending, until);
                 } else {
@@ -2257,9 +2275,11 @@ impl Daemon {
         until: Instant,
     ) {
         let (text, ok_status, crown_asker) = match (&pending.answer, &pending.by) {
-            (DeliveryAnswer::Dialog(api::DialogAnswer::Text { text }), _) => {
-                (text.clone(), "answered", None)
-            }
+            (
+                DeliveryAnswer::Dialog(api::DialogAnswer::Text { text })
+                | DeliveryAnswer::AcceptArtifactWithText { text },
+                _,
+            ) => (text.clone(), "answered", None),
             (DeliveryAnswer::Revise { text, .. }, Deliverer::Crown { crown, .. }) => {
                 (text.clone(), "input_sent", Some(*crown))
             }
@@ -2377,7 +2397,9 @@ impl Daemon {
                 Deliverer::Phone { grant, device, .. } => {
                     let by = pending.by.principal();
                     let (action, waiting) = match pending.answer {
-                        DeliveryAnswer::Dialog(_) | DeliveryAnswer::Revise { .. } => {
+                        DeliveryAnswer::Dialog(_)
+                        | DeliveryAnswer::Revise { .. }
+                        | DeliveryAnswer::AcceptArtifactWithText { .. } => {
                             (Action::PromptExisting, self.dialog_waiting(id))
                         }
                         DeliveryAnswer::Approval { .. } => {
@@ -2669,6 +2691,12 @@ impl Daemon {
                 .filter(|d| d.request == pending.request)
                 .filter(|d| matches!(d.content, api::DialogContent::Plan { .. }))
                 .map(|d| Standing::Revise(d, text)),
+            DeliveryAnswer::AcceptArtifactWithText { .. } => self
+                .control
+                .dialogs
+                .get(&id)
+                .filter(|d| d.request == pending.request)
+                .map(|d| Standing::Dialog(d, &AGY_ACCEPT_ANSWER)),
         }
     }
 
@@ -2793,7 +2821,9 @@ impl Daemon {
         match pending.by {
             Deliverer::Phone { grant, command, .. } => {
                 let event = match pending.answer {
-                    DeliveryAnswer::Dialog(_) | DeliveryAnswer::Revise { .. } => {
+                    DeliveryAnswer::Dialog(_)
+                    | DeliveryAnswer::Revise { .. }
+                    | DeliveryAnswer::AcceptArtifactWithText { .. } => {
                         "mesophon_dialog_answer"
                     }
                     DeliveryAnswer::Approval { .. } => {
@@ -2814,6 +2844,7 @@ impl Daemon {
                 let event = if matches!(
                     pending.answer,
                     DeliveryAnswer::Dialog(api::DialogAnswer::Accept)
+                        | DeliveryAnswer::AcceptArtifactWithText { .. }
                 ) {
                     "plan_accepted"
                 } else {
@@ -3881,6 +3912,7 @@ impl Daemon {
                                 let accept = matches!(
                                     pending.answer,
                                     DeliveryAnswer::Dialog(api::DialogAnswer::Accept)
+                                        | DeliveryAnswer::AcceptArtifactWithText { .. }
                                 );
                                 pending.walk.decision_seen |= approved == accept;
                             }
@@ -5938,7 +5970,10 @@ impl Daemon {
         // answer (T-568): refused in the board's words, before anything
         // queued is touched. A queued prompt waits for the turn, as the
         // board's own does, and is held while a question stands (T-565).
-        if !queued && self.pane_waits_on_you(id) {
+        if !queued
+            && self.pane_waits_on_you(id)
+            && !self.board.session(id).is_some_and(|s| s.agy_pane_review())
+        {
             return Reply::Rejected {
                 message: api::answer_first(self.control_answers_here(id)).into(),
             };
@@ -6078,7 +6113,9 @@ impl Daemon {
         let ticket = q.ticket;
         if let Some((grant, device, command)) = send_now {
             // `send_queued_ask` refuses it too; this says where to answer.
-            if self.pane_waits_on_you(id) {
+            if self.pane_waits_on_you(id)
+                && !self.board.session(id).is_some_and(|s| s.agy_pane_review())
+            {
                 return Reply::Rejected {
                     message: api::answer_first(self.control_answers_here(id)).into(),
                 };

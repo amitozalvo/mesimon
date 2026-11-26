@@ -248,7 +248,7 @@ function Composer({ store, ticket, entry, live }) {
   const tiers = agent || starts ? store.tierChoices(ticket) : [];
   const pick = store.promptTier(ticket);
   const switching = !!agent && store.switchesTier(ticket);
-  const steerOff = waitsOnYou(agent) || switching;
+  const steerOff = (waitsOnYou(agent) && !agent?.pane_review) || switching;
   // A Codex agent still stopping (T-1218) takes no words yet (T-1219): the
   // field keeps them, and says why Send waits.
   const stopping = agent?.state === "stopping";

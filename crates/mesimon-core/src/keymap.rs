@@ -1638,9 +1638,15 @@ pub struct Ctx {
     /// do one thing there, accept, so Shift+Tab is inert and unhinted —
     /// `queued` beside a dialog reads as a choice and is not one (user,
     /// 2026-09-23: "queued doesn't make sense here and can confuse users").
+    /// False for agy's bound artifact field (`ask_agy_plan`), where Shift+Tab
+    /// cycles `accept plan / send plan back / now / queued`.
     pub ask_plan_ready: bool,
-    /// This review draft has words, so its Enter sends the plan back.
+    /// The ask field is bound to a single witnessed agy plan artifact.
+    pub ask_agy_plan: bool,
+    /// The agy plan review field is set to `send plan back` (reject).
     pub ask_agy_review: bool,
+    /// The agy plan review field is at `accept plan` with follow-up words typed.
+    pub ask_accepts_plan_words: bool,
     /// The ask field's (or the ask room's) words are bound for ONE ticket's
     /// agent, not a column's seats (T-853): a picture belongs to a ticket,
     /// so only there can one be pasted into the words.
@@ -8161,6 +8167,8 @@ static INPUT: &[Binding] = &[
             if c.prompting {
                 if c.ask_agy_review {
                     "send plan back"
+                } else if c.ask_accepts_plan_words {
+                    "accept plan + send"
                 } else if c.ask_accepts_plan {
                     "accept plan"
                 } else {
@@ -8348,7 +8356,9 @@ static INPUT: &[Binding] = &[
         hint: |c| {
             // `immediately` (T-601), Claude Code's send-now, where the field
             // is on a Claude pane.
-            if c.prompting && c.ask_plan_able && c.ask_immediate_able {
+            if c.prompting && c.ask_agy_plan {
+                "accept plan / send plan back / now / queued"
+            } else if c.prompting && c.ask_plan_able && c.ask_immediate_able {
                 "accept plan / queued / now / immediately"
             } else if c.prompting && c.ask_plan_able {
                 "accept plan / queued / now"
@@ -8700,6 +8710,12 @@ static EDITOR: &[Binding] = &[
         hint: |c| {
             if !c.editor_asking {
                 "save"
+            } else if c.ask_agy_review {
+                "send plan back"
+            } else if c.ask_accepts_plan_words {
+                "accept plan + send"
+            } else if c.ask_accepts_plan {
+                "accept plan"
             } else {
                 ask_word(c)
             }
@@ -12662,6 +12678,31 @@ mod tests {
         assert_eq!(
             hint_for(Scope::Input, Verb::CycleWorkspace, &asking),
             Some(("shift+tab", "now / queued"))
+        );
+        // agy's witnessed artifact plan review offers the four-stop ring and
+        // distinct Enter labels for accept / accept+words / reject.
+        let agy_accept = Ctx {
+            editing: true,
+            prompting: true,
+            ask_queueable: true,
+            ask_agy_plan: true,
+            ask_accepts_plan: true,
+            ..Default::default()
+        };
+        assert_eq!(hint_for(Scope::Input, Verb::Save, &agy_accept), Some(("enter", "accept plan")));
+        assert_eq!(
+            hint_for(Scope::Input, Verb::CycleWorkspace, &agy_accept),
+            Some(("shift+tab", "accept plan / send plan back / now / queued"))
+        );
+        let agy_accept_words = Ctx { ask_accepts_plan_words: true, ..agy_accept.clone() };
+        assert_eq!(
+            hint_for(Scope::Input, Verb::Save, &agy_accept_words),
+            Some(("enter", "accept plan + send"))
+        );
+        let agy_reject = Ctx { ask_accepts_plan: false, ask_agy_review: true, ..agy_accept };
+        assert_eq!(
+            hint_for(Scope::Input, Verb::Save, &agy_reject),
+            Some(("enter", "send plan back"))
         );
         let editor = Ctx { editing: true, workspace_open: true, ..Default::default() };
         assert_eq!(resolve(Scope::Editor, Key::BackTab, &editor), Some(Verb::CycleWorkspace));

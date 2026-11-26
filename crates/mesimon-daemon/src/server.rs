@@ -4543,8 +4543,10 @@ impl Daemon {
             // The board's `w` on a trust dialog (T-844): the walk Remote
             // Control's card asks for, from the terminal.
             Command::AcceptTrust { ticket } => self.accept_trust(ticket),
-            Command::ReviewPlan { ticket, session, request, feedback } =>
-                self.review_agy_plan(ticket, session, &request, feedback),
+            Command::ReviewPlan { ticket, session, request, feedback, accept } => {
+                let accept = accept.unwrap_or_else(|| feedback.is_empty());
+                self.review_agy_plan(ticket, session, &request, accept, feedback)
+            }
             Command::ShareShell { session, shared } => self.share_shell(session, shared),
             Command::ShellCapture { session } => self.local_shell_capture(session),
             Command::ConfirmCloseShell { session, request, close } => self.confirm_close_shell(session, request, close),
@@ -6940,6 +6942,30 @@ impl Daemon {
                         dirty |= self.ack_prompt_hook(t, id, &frame);
                         dirty |= self.lower_hand_on(t);
                         self.forget_told_hand(t);
+                    }
+                }
+            } else if self.session_kind(id) == SessionKind::Agy
+                && (frame.event == crate::agents::agy::PRE_INVOCATION
+                    || matches!(
+                        sig,
+                        Signal::TurnEnded { .. } | Signal::Attention { reason: Reason::Plan }
+                    ))
+            {
+                // A mid-turn `alt+m` steer (`screen_acked && !agy_queued`) is
+                // taken by the next model call or finished with the turn that
+                // ended; settle it here so a prompt or plan accept on the
+                // resulting review is not blocked behind its own stale `owed`.
+                if let Some(o) = self
+                    .owed
+                    .get(&id)
+                    .filter(|o| o.screen_acked && !o.agy_queued && o.parked.is_none())
+                {
+                    let ticket = o.ticket;
+                    let person = !o.ack.board_authored;
+                    dirty |= self.settle_prompt(id, None, o.ack.board_authored);
+                    if person {
+                        dirty |= self.lower_hand_on(ticket);
+                        self.forget_told_hand(ticket);
                     }
                 }
             }
@@ -10160,10 +10186,20 @@ impl Daemon {
                 }
                 // A plan stands (T-582): words queued now would wait behind
                 // it and the turn it starts. The crown accepts it, or sends it
-                // back with words (T-943).
-                if self.board.live_agent(target).is_some_and(|rec| {
+                // back with words (T-943). Unwitnessed/multi-artifact agy
+                // reviews (`agy_pane_review`) stay strictly human-owned.
+                if let Some(rec) = self.board.live_agent(target).filter(|rec| {
                     rec.state == SessionState::RequiresAction { reason: Reason::Plan }
                 }) {
+                    if rec.agy_pane_review() {
+                        return Response::Err {
+                            message: format!(
+                                "{key}'s agy agent has an unreviewed artifact in its pane that \
+                                 only a person can review; raise_hand on the crown's own ticket \
+                                 reaches the person"
+                            ),
+                        };
+                    }
                     return Response::Err {
                         message: format!(
                             "{key}'s agent stopped on a plan; accept_plan accepts it where the \
@@ -16896,10 +16932,7 @@ impl Daemon {
         let Some(rec) = self.board.pane_target(ticket) else {
             return Err("no live agent session on this ticket — start or wake one first".into());
         };
-        if rec.agy_review_count > 0 {
-            self.refuse_before_keys(rec.id, ticket, crate::agents::agy::artifacts::IN_PANE);
-            return Err(crate::agents::agy::artifacts::IN_PANE.into());
-        }
+        let agy_reviewing = rec.kind == SessionKind::Agy && rec.agy_review_count > 0;
         if rec.observe_only() {
             return Err("external session — resume it to take over before sending a prompt".into());
         }
@@ -16937,7 +16970,7 @@ impl Daemon {
             return Ok(());
         }
         let foreground_idle = if kind == SessionKind::Agy {
-            self.session_takes_words(id)
+            self.session_takes_words(id) || agy_reviewing
         } else {
             self.session_idle(id)
         };
@@ -17055,6 +17088,14 @@ impl Daemon {
             {
                 self.refuse_before_keys(id, ticket, AGY_MENU_OPEN);
                 return Err(format!("{AGY_MENU_OPEN}{NOT_SENT}"));
+            }
+            if agy_reviewing && clients == PaneClients::Away && read != Some(Composer::Empty) {
+                if read == Some(Composer::Holding) {
+                    self.refuse_before_keys(id, ticket, COMPOSER_NOT_OURS);
+                    return Err(format!("{COMPOSER_NOT_OURS}{NOT_SENT}"));
+                }
+                self.refuse_before_keys(id, ticket, crate::agents::agy::artifacts::IN_PANE);
+                return Err(crate::agents::agy::artifacts::IN_PANE.into());
             }
             let refused = clients.refusal(|| read);
             if let Some(why) = refused {
@@ -17930,9 +17971,6 @@ impl Daemon {
         plan: bool,
         tier: Option<String>,
     ) -> Response {
-        if self.board.pane_target(ticket).is_some_and(|s| s.agy_review_count > 0) {
-            return Response::Err { message: crate::agents::agy::artifacts::IN_PANE.into() };
-        }
         if self.board.live_agent(ticket).is_some_and(|rec| rec.observe_only()) {
             return Response::Err {
                 message: "external session — resume it to take over before sending a prompt".into(),
@@ -18135,19 +18173,13 @@ impl Daemon {
                         continue;
                     };
                     if matches!(
-                        self.review_agy_plan(ticket, session, request, String::new()),
+                        self.review_agy_plan(ticket, session, request, true, text),
                         Response::Ok
                     ) {
                         self.answer_waits.take();
                         let (tx, rx) = channel();
                         self.control_park_reply(session, tx);
                         self.column_reviews.push(rx);
-                        if !text.is_empty() {
-                            match self.park_ask(ticket, seat, text, Asker::Person, false, false) {
-                                Ok(()) => parked.push((ticket, word)),
-                                Err(_) => failed += 1,
-                            }
-                        }
                     } else {
                         failed += 1;
                     }
@@ -19868,7 +19900,9 @@ impl Daemon {
         // answers in the pane first; the ask keeps waiting. A question the
         // stale clock demoted to `Unknown` is still up (T-565).
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
-            if self.pane_waits_on_you(id) {
+            if self.pane_waits_on_you(id)
+                && !self.board.session(id).is_some_and(|s| s.agy_pane_review())
+            {
                 return Response::Err {
                     message: mesimon_core::command::ANSWER_IN_PANE_FIRST.into(),
                 };

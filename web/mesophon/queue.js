@@ -33,7 +33,8 @@ export const modeHelp = (mode, agent) =>
 // The host refuses Send now while the agent waits on you, its own question
 // read stale included (`asking` names the ticket's own key then).
 export const sendRefused = (ticket) =>
-  waitsOnYou(ticket?.agent) || !!ticket?.queue?.asking?.includes(ticket.key);
+  !ticket?.agent?.pane_review &&
+  (waitsOnYou(ticket?.agent) || !!ticket?.queue?.asking?.includes(ticket.key));
 
 // Whose words wait for the turn's end, as `waits` and `asking` name them:
 // `after T-3`, `after T-3 +1`, `after its turn` when only its own agent

@@ -669,6 +669,9 @@ fn body_hint(app: &App, ed: &Editor) -> &'static str {
         // grown field does not read as an ordinary ask (user 2026-09-23:
         // "not to distract the user from the actual thing that's going to
         // happen").
+        EditorPurpose::Ask { target: AskTarget::Ticket(_), review: Some(r), .. } if r.is_reject() => {
+            return "reject the plan ∙ optional feedback"
+        }
         EditorPurpose::Ask { target: AskTarget::Ticket(_), accept_plan: true, .. } => {
             return "accept the plan ∙ words go right after"
         }

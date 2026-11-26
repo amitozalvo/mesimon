@@ -9,6 +9,22 @@ use std::os::unix::fs::MetadataExt;
 const FLAGS: OFlags =
     OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
 
+const SIDECAR_MAX_BYTES: u64 = 64 * 1024;
+
+fn sidecar_requests_feedback(brain: &Path, lead: &str, name: &str) -> bool {
+    let sidecar_name = format!("{name}.metadata.json");
+    let Some(dir) = conversation(brain, lead) else { return false };
+    let Some(file) = regular(&dir, &sidecar_name) else { return false };
+    let mut bytes = Vec::new();
+    if file.take(SIDECAR_MAX_BYTES).read_to_end(&mut bytes).is_err() {
+        return false;
+    }
+    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else { return false };
+    let user_facing = meta["userFacing"] == true || meta["UserFacing"] == true;
+    let feedback = meta["requestFeedback"] == true || meta["RequestFeedback"] == true;
+    user_facing && feedback
+}
+
 /// Bind a user-facing feedback request to a Markdown file directly in the lead's
 /// artifact directory. The tool's inline content is never the plan note.
 pub(super) fn written(frame: &HookFrame, record: &SessionRecord) -> Option<String> {
@@ -18,15 +34,13 @@ pub(super) fn written(frame: &HookFrame, record: &SessionRecord) -> Option<Strin
     }
     let call = &frame.payload["toolCall"];
     let args = &call["args"];
-    let file = match call["name"].as_str()? {
-        "write_file" => args["Path"].as_str()?,
-        "write_to_file" => args["TargetFile"].as_str()?,
+    let (file, is_edit) = match call["name"].as_str()? {
+        "write_file" => (args["Path"].as_str()?, false),
+        "write_to_file" => (args["TargetFile"].as_str()?, false),
+        "edit_file" => (args["Path"].as_str()?, true),
+        "replace_file_content" | "multi_replace_file_content" => (args["TargetFile"].as_str()?, true),
         _ => return None,
     };
-    let metadata = &args["ArtifactMetadata"];
-    if metadata["UserFacing"] != true || metadata["RequestFeedback"] != true {
-        return None;
-    }
     let dir = Path::new(frame.payload["artifactDirectoryPath"].as_str()?);
     let path = Path::new(file);
     let name = path.file_name()?.to_str()?;
@@ -38,7 +52,15 @@ pub(super) fn written(frame: &HookFrame, record: &SessionRecord) -> Option<Strin
     {
         return None;
     }
-    Some(name.into())
+    let metadata = &args["ArtifactMetadata"];
+    let requests_feedback = if metadata.is_object() {
+        metadata["UserFacing"] == true && metadata["RequestFeedback"] == true
+    } else if is_edit {
+        sidecar_requests_feedback(&brain, lead, name)
+    } else {
+        false
+    };
+    requests_feedback.then(|| name.into())
 }
 
 fn conversation(brain: &Path, lead: &str) -> Option<File> {

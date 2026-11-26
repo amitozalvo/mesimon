@@ -1166,7 +1166,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         App::ask_mode_word(accept_plan, queued, immediately, plan)
                     };
                     let tier_word = app.field_tier_word(Some(ticket_id), tier);
-                    let cycles = app.ask_queueable(ticket_id) && !app.ticket_plan_ready(ticket_id);
+                    let cycles = app.ask_mode_cycles(ticket_id);
                     let interrupts = app.ask_interrupts(
                         &crate::app::AskTarget::Ticket(ticket_id),
                         (queued, immediately),

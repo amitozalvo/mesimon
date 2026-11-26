@@ -52000,3 +52000,60 @@ Verified after Round-1 review fixes and rebase onto `main`: `cargo ut`
 (`cargo test --workspace --lib --no-fail-fast`), `doctor_e2e` and
 `relay_sign_in_e2e` under `ci/test-run.py`, `git diff --check`, and 4 updated
 `Settings › Behaviour` goldens inspected via `git diff`.
+## Match Shift+Enter on agy plan status to Claude and Codex (T-1529, 2026-11-26)
+
+Default `agy` launches omit `--mode`, and `agy` 1.5.18's `AgyTitle` omits
+`cycle_mode` when empty, so `reviewable_mode` evaluated false and forced single
+witnessed artifacts into `PaneOnly` (`"review in agy's pane"`). Revising an
+existing feedback artifact with `edit_file` / `replace_file_content` /
+`multi_replace_file_content` also dropped witnessing because those tools omit
+`ArtifactMetadata` and `PostToolUse` matched only `write_file|write_to_file`.
+In addition, `Shift+Enter` was hard-blocked on `agy_pane_review()`, while typing
+words in Case A auto-flipped to Reject rather than approving with follow-up
+words as Claude and Codex do.
+
+Disassembly of `agy` 1.5.18 confirmed that submitting plain text into `agy`'s
+open `>` composer calls `ResetArtifactReview()` and `IsReviewPending` breaks on
+`CortexStep_UserInput`, so a plain prompt cleanly leaves `reviewing` without
+getting stuck.
+
+Changes:
+- `agy.rs` / `agy/artifacts.rs`: expanded `PostToolUse` matcher and `written()`
+  to include `edit_file`, `replace_file_content`, and `multi_replace_file_content`
+  (checking the `O_NOFOLLOW` `<name>.metadata.json` sidecar when `ArtifactMetadata`
+  is absent), and made `reviewable_mode` fall back from `cycle_mode` to `--mode`
+  to session/home `settings.json` `agentMode` (defaulting to reviewable `auto`).
+- `command.rs` / `server.rs` / `server/mesophon.rs`: added optional
+  `#[serde(default)] accept: Option<bool>` to `Command::ReviewPlan` and
+  `DeliveryAnswer::AcceptArtifactWithText` (approving via `C-r`/`y` and sending
+  follow-up words once `[Approved] <name>` starts the turn, also used by
+  `PromptColumn`). Unblocked explicit plain prompts (`PromptSession`,
+  `SendQueuedAsk`, phone Steer / Send now) on `agy` review seats when the
+  composer reads empty and no menu/panel is open, while keeping queued auto-drain
+  held behind `RequiresAction { Plan }` and keeping unwitnessed/multi-artifact
+  reviews strictly human-owned (crown `ask_agent` now directs to `raise_hand`
+  instead of `accept_plan`). Settled mid-turn `agy` `alt+m` steer `owed` entries
+  on `AgyPreInvocation` / `TurnEnded` / `Plan` so a follow-up plan accept on the
+  resulting review is never blocked behind its own stale `owed`.
+- `board.rs` / `keymap.rs` / `app.rs` / `ui/{card,ticket,editor}.rs` /
+  `web/mesophon/{detail,store,queue}.js` / `ci/rig/agy.py`: Case A opens at
+  `accept plan` (words approve + send) with a 4-stop `Shift+Tab` ring (`accept
+  plan` -> `send plan back` -> `now` -> `queued`); Case B opens an ordinary
+  `now`/`queued` field (`immediately` excluded); phone Steer and Send now enabled
+  when `pane_review` is true.
+
+Updated test assertions by this decision: `agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus`,
+`narrow_review_ordinary_ask_is_refused` (renamed to `narrow_review_ordinary_ask_guards_panel_and_draft_then_sends_into_empty_composer`),
+`auto_mode_named_artifact_is_reviewed_from_board_and_phone_while_unwitnessed_stays_in_pane`,
+and `agy_review_enter_names_the_plan_that_opened_the_field`.
+
+Verification: `python3 -B -m py_compile ci/rig/agy.py crates/mesimon/tests/common/fake_agy.py`
+passed; `node --test web/mesophon/state.test.js` 75/75 passed; `cargo ut --no-fail-fast`
+passed all crates (`mesimon` 74, `mesimon-tui` 1625, `mesimon-daemon` 1095 after
+the final `server.rs` edit) reproducing only the pre-existing T-1491
+`help::tests::questions_in_a_persons_words_find_their_passage` failure;
+`python3 -B ci/test-run.py -- cargo test -p mesimon --test agents -- agy_e2e:: plan_accept_e2e::`
+passed 79/79 with clean fixture audit (note: `column_counts_the_named_plan_when_agy_confirms_it`
+timed out once under heavy parallel load and passed on both standalone and full
+79-test reruns). Full workspace suite is owed after merge (`command.rs` and
+`server.rs` changed).
