@@ -17838,24 +17838,115 @@ fn golden_ticket_live_queued_120() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-fn queued_agy_page() -> App {
+fn agy_page() -> App {
     let mut board = fixture(false);
     board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().kind = SessionKind::Agy;
     let mut app = app_graphite(board);
     app.rich_keys = true;
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    app.pending = vec![queued_words(3, &["T-2"], "next CSV step")];
     app.live = Some(crate::live::Live::fixed(uuid_n(31), crate::live::Shot::default()));
+    app
+}
+
+fn queued_agy_page() -> App {
+    let mut app = agy_page();
+    app.pending = vec![queued_words(3, &["T-2"], "next CSV step")];
     app
 }
 
 // Replace just the capture, as the same live reader does between frames.
 fn agy_capture(app: &mut App, pane: &str, cursor: Option<(u16, u16)>) {
-    app.live.as_mut().unwrap().shot = Some(std::rc::Rc::new(crate::live::Shot {
+    app.live.as_mut().unwrap().update_shot(crate::live::Shot {
         rows: crate::live::parse(pane),
         cols: 125,
         cursor,
-    }));
+    });
+}
+
+#[test]
+fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws() {
+    let mut app = agy_page();
+    let rule = "─".repeat(125);
+    let status = "? for shortcuts                         auto · Gemini 4 Hydrogen · medium";
+    let composer = format!(
+        "{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n{rule}\n{status}"
+    );
+    agy_capture(&mut app, &composer, Some((2, 1)));
+
+    let frame = |app: &App, size: (u16, u16), expected: Option<&str>| {
+        let (width, height) = size;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| super::draw(f, app)).unwrap();
+        let pane_size = Some((width - 33, height - 9));
+        assert_eq!(app.live_size.get(), pane_size);
+        assert_eq!(app.live.as_ref().unwrap().wished(), pane_size);
+        let backend = terminal.backend();
+        assert_eq!(backend.cursor_visible(), expected.is_some());
+        let Some(expected) = expected else {
+            assert_eq!(app.mode, Mode::Normal);
+            return;
+        };
+        let Mode::Input { buffer, .. } = &app.mode else { panic!("the ask field closed") };
+        assert_eq!(buffer.as_str(), expected);
+        let lines = lines_of(backend.buffer());
+        let last = height as usize - 4;
+        let first = last + 1 - expected.split('\n').count();
+        assert!(lines[first - 1].starts_with(" ────"), "{lines:#?}");
+        assert!(lines[first].starts_with(" >  "), "{lines:#?}");
+        for (i, words) in expected.split('\n').enumerate() {
+            let shown: String = lines[first + i].chars().skip(4).take(20).collect();
+            if expected.is_empty() {
+                assert!(shown.starts_with("ask "), "{lines:#?}");
+            } else {
+                assert_eq!(shown.trim_end(), words, "{lines:#?}");
+            }
+        }
+        assert!(lines[last + 1].starts_with(" ── now"), "{lines:#?}");
+        assert!(lines[last + 2].trim_start().starts_with("auto · Gemini 4 Hydrogen · medium"));
+        let col = 4 + expected.rsplit('\n').next().unwrap().len() as u16;
+        assert_eq!(backend.cursor_position(), (col, last as u16).into());
+    };
+    let size = (158, 37);
+    frame(&app, size, None);
+    app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+    frame(&app, size, Some(""));
+    press(&mut app, 'a');
+    let mut expected = String::from("a");
+    frame(&app, size, Some(&expected));
+    for c in ['b', 'c', 'd'] {
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        expected.push('\n');
+        frame(&app, size, Some(&expected));
+        press(&mut app, c);
+        expected.push(c);
+        frame(&app, size, Some(&expected));
+    }
+    // agy can paint only its footer, or clear the pane, before repainting
+    // the box. Both captures must keep the editing geometry and cursor.
+    agy_capture(&mut app, status, None);
+    frame(&app, size, Some(&expected));
+    agy_capture(&mut app, "", None);
+    frame(&app, size, Some(&expected));
+    // If a real dialog follows the partial capture, show it immediately.
+    let dialog = "Permission required\n\n❯ 1. Allow\n  2. Deny";
+    agy_capture(&mut app, dialog, Some((0, 2)));
+    let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+    terminal.draw(|f| super::draw(f, &app)).unwrap();
+    assert!(terminal.backend().cursor_visible());
+    let lines = lines_of(terminal.backend().buffer());
+    assert!(lines.iter().any(|line| line.contains("Permission required")));
+    agy_capture(&mut app, &composer, Some((2, 1)));
+    frame(&app, size, Some(&expected));
+
+    for _ in 0..6 {
+        app.handle_key(KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        expected.pop();
+        frame(&app, size, Some(&expected));
+    }
+    let resized = (160, 39);
+    frame(&app, resized, Some("a"));
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    frame(&app, resized, None);
 }
 
 /// agy briefly paints just its status on a resize. Moving the same queued ask

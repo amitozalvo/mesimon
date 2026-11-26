@@ -1007,7 +1007,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         // The seat and a launch keep a closed box at the zone's foot
         // (T-1156), which the ask field opens in place, as the live window's.
         let boxed = seat.is_some() || sel.is_some_and(|s| launch.is_some() && launch::booting(s));
-        let hybrid = boxed || sel.is_some_and(|s| app.live_shot(s.id).is_some());
+        let has_live_shot = sel.is_some_and(|s| app.live_shot(s.id).is_some());
+        let hybrid = boxed || has_live_shot;
         // The ask's lines past its first (T-1191): on a box the field is
         // typed in, the box grows by them as the agent's own does, the
         // zone's content laid out that many rows shorter, so it moves up
@@ -1019,11 +1020,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             _ => 0,
         };
         let content_h = if hybrid { body_h - grow } else { body_h - field_rows };
-        // Before the window's first capture the zone already asks the size
-        // the live rows will have (`draw_preview`'s live branch: the zone
-        // under its two heading rows), so the window's reader fits the pane
-        // before it reads it.
-        if !hybrid && sel.is_some_and(|s| s.kind.is_agent() && s.state.has_pane()) {
+        // Fit the pane under the two heading rows, even before its first
+        // capture. The local ask's extra lines only shorten the drawn zone.
+        if !boxed && (has_live_shot || sel.is_some_and(|s| s.kind.is_agent() && s.state.has_pane()))
+        {
             app.live_wish(left_w, body_h.saturating_sub(2));
         }
         let rail = Rect {
@@ -1528,6 +1528,16 @@ fn draw_preview(
         word = Some("PREVIEW");
         lines.push(Line::default());
         lines.push(Line::default());
+        let closed = !asking_here(app, rec.ticket);
+        let shot = if !closed && rec.kind == SessionKind::Agy && !rec.on_trust_dialog() {
+            app.live
+                .as_ref()
+                .filter(|live| live.session == rec.id)
+                .and_then(live::Live::redrawing_from)
+                .unwrap_or(shot)
+        } else {
+            shot
+        };
         // The screen as the page shows it (T-1156): nothing under the box,
         // whose place a row of the page's own facts takes, and the agent's
         // key hints out of its status rows.
@@ -1541,9 +1551,6 @@ fn draw_preview(
             (trust_keys.is_some() || shot.box_rows().is_none()).then(|| shot.anchor());
         let shot = &page;
         let zone_h = (area.height as usize).saturating_sub(lines.len());
-        // The pane is asked to be the zone's size, so the agent lays its
-        // screen out for the room it has here.
-        app.live_wish(area.width, zone_h as u16);
         // The screen as the page draws it (`Shot::view`): to its last row
         // with words, a blank run as one row. `at` is where the seam falls
         // in it; the live rows are from there down, the zone's height at
@@ -1556,7 +1563,6 @@ fn draw_preview(
         // field as the pane has it (the author: "don't hide the lines
         // below it"); the rows over the box move up by the two the field
         // takes.
-        let closed = !asking_here(app, rec.ticket);
         let boxed = shot.page_box();
         let (view, at) = shot.page_view(anchor, boxed);
         // The rule at the rows' drawn width: a capture from before a

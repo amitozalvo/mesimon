@@ -386,6 +386,25 @@ impl Shot {
         }
     }
 
+    /// During a repaint agy's pane can be blank or show only the footer
+    /// from its last composer. Match those rows in order so a new dialog
+    /// or conversation row takes effect immediately.
+    fn agy_redraw_of(&self, previous: &Shot) -> bool {
+        let Some((top, bottom)) = previous.box_rows() else { return false };
+        if top == bottom
+            || !previous.rows[top + 1].text.starts_with('>')
+            || agy_panel_under(&previous.rows, bottom)
+        {
+            return false;
+        }
+        let footer = previous.agy_roster_end(top, bottom).unwrap_or(bottom) + 1;
+        let mut old = previous.rows[footer..].iter();
+        self.rows
+            .iter()
+            .filter(|row| !row.blank())
+            .all(|row| old.any(|r| r.text.split_whitespace().eq(row.text.split_whitespace())))
+    }
+
     /// Display order and the first live row in it. Move agy's active items
     /// above the ask field and drop their trailing divider. The capture's
     /// row indices still identify the prompt, its cursor and both rules.
@@ -1124,6 +1143,9 @@ enum Ask {
 pub(crate) struct Live {
     pub session: uuid::Uuid,
     pub shot: Option<Rc<Shot>>,
+    /// The intact picture before an agy redraw, with the time it first
+    /// went partial. Only the open ask field's renderer uses this picture.
+    redrawing: Option<(Rc<Shot>, Instant)>,
     /// When the reader started: its first capture is on its way for `GRACE`.
     started: Instant,
     rx: Receiver<Shot>,
@@ -1156,6 +1178,7 @@ impl Live {
         Live {
             session,
             shot: seed,
+            redrawing: None,
             started: Instant::now(),
             rx,
             ask: Some(ask_tx),
@@ -1193,6 +1216,7 @@ impl Live {
         Live {
             session,
             shot: None,
+            redrawing: None,
             started,
             rx,
             ask: None,
@@ -1218,10 +1242,24 @@ impl Live {
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok(shot) = self.rx.try_recv() {
-            self.shot = Some(Rc::new(shot));
+            self.update_shot(shot);
             changed = true;
         }
         changed
+    }
+
+    pub(crate) fn update_shot(&mut self, shot: Shot) {
+        let previous =
+            self.redrawing.take().or_else(|| self.shot.take().map(|s| (s, Instant::now())));
+        self.redrawing = previous.filter(|(old, _)| shot.agy_redraw_of(old));
+        self.shot = Some(Rc::new(shot));
+    }
+
+    pub(crate) fn redrawing_from(&self) -> Option<Rc<Shot>> {
+        let (shot, since) = self.redrawing.as_ref()?;
+        // Give the redraw two capture intervals. Repeated partial shots
+        // keep the original deadline, even if the reader stops sending.
+        crate::frame_clock::during(*since, EVERY + EVERY).then(|| Rc::clone(shot))
     }
 
     /// The size the zone has for the pane; the reader fits the pane to it

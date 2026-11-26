@@ -51934,3 +51934,18 @@ decisions while retaining the conversation. The bulk offer and inactivity,
 snooze and other automatic parks use the stricter sleep gate. The agy e2e
 replays the old record and checks a first unseen plan on an active ticket as
 well as a redraw on a completed ticket.
+
+## Multiline asks keep the live pane fitted (T-1531)
+
+The ticket page requests the full body height minus two heading rows, both
+before and after its first capture. The local ask's extra lines only shorten
+the drawn preview. Using the drawn height sent tmux a resize on each new or
+removed line and made agy repaint.
+
+The newline handler kept the edit buffer and mode. The visual jump came from
+the fallback prompt layout when a capture lost the agy composer. During an
+open ask, a blank or matching footer-only capture can reuse the preceding
+composer for up to two capture intervals. New pane content takes effect
+immediately. The regression test drives Shift+Enter and Backspace through one
+to four lines, checks the pane size, field and cursor on each frame, replays
+the partial captures, and verifies a real terminal resize.
