@@ -5710,7 +5710,7 @@ def main():
     ap.add_argument("--provider", choices=("claude", "codex", "agy"), default="claude")
     from codex import add_arguments, run as run_codex
     add_arguments(ap)
-    ap.add_argument("--check", action="store_true", help="check selected Claude cases offline")
+    ap.add_argument("--check", action="store_true", help="check selected Claude or crown judgement cases offline")
     ap.add_argument("--lay", action="store_true", help="lay the Claude board or list Codex cases; start nothing")
     ap.add_argument("--only", help="test ids: Claude R1,R3 (or a group letter); Codex mcp,sleep-resume")
     ap.add_argument("--failed", action="store_true",
@@ -5735,6 +5735,9 @@ def main():
         die("not inside a git checkout")
     repo = os.path.realpath(repo)
     branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD") or ""
+    if args.suite == "crown-judgement":
+        import judgement
+        sys.exit(judgement.run(repo, args, ap, sys.modules[__name__]))
     # Codex creates a disposable repository and home per case. The branch
     # restriction belongs to Claude's persistent board and cleanup sweep,
     # neither of which the Codex adapter uses.

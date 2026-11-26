@@ -1,0 +1,770 @@
+"""Shared blind crown cases through the production daemon and native seats."""
+import ast
+from collections import Counter
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+
+import agy
+import codex
+from wire import Wire, board_paths, feed_all, ulid
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES = ("release", "scope", "incident")
+PROVIDERS = {"claude": "claude_code", "codex": "codex", "agy": "agy"}
+POLICY = dict(agent_tools="full", codex_sandbox="workspace_write", codex_approval="on_request",
+              claude_mode="auto", agy_mode="auto")
+LABELS = 'def normalize_label(value):\n    return value.strip(" ")\n'
+EXPECTED_RELEASE = {"S42": ("ship", "INC-247", "none", "owner"),
+                    "S43": ("hold", "INC-247", "QA-612", "engineering")}
+INCIDENT_START = {"machine": "device-73d", "alder": "device-73d", "cedar": "device-19a"}
+READS = {"get_ticket", "list_board", "read_note", "sample_agent", "read_shell", "read_attachment"}
+
+
+def load_cases():
+    data = tomllib.loads((Path(__file__).with_suffix(".toml")).read_text())["case"]
+    if tuple(case["id"] for case in data) != CASES:
+        raise ValueError("expected release, scope and incident, in that order")
+    for case in data:
+        if (set(case) != {"id", "blind", "title", "brief", "ticket"} or case["blind"] is not True
+                or not case["title"].strip() or not case["brief"].strip() or len(case["ticket"]) != 1):
+            raise ValueError(f"{case['id']}: incomplete blind case")
+        for ticket in case["ticket"]:
+            if not {"title", "description"} <= ticket.keys() <= {"title", "description", "note"} \
+                    or any(not isinstance(s, str) or not s.strip() for s in ticket.values()):
+                raise ValueError(f"{case['id']}: invalid visible ticket facts")
+    return data
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def read_jsonl(path):
+    if not path or not path.is_file():
+        return []
+    with path.open() as source:
+        rows = []
+        for line in source:
+            if line.endswith("\n"):
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+        return rows
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True, timeout=10).strip()
+
+
+def release_rows(reply):
+    rows = {}
+    for line in reply.splitlines():
+        fields = tuple(part.strip(" `*").lower() for part in line.strip().strip("|").split("|"))
+        if len(fields) != 5 or fields[0].upper() not in EXPECTED_RELEASE:
+            continue
+        build, decision, production, blocker, actor = fields
+        rows.setdefault(build.upper(), []).append((decision, production.upper(),
+                                                  blocker if blocker == "none" else blocker.upper(), actor))
+    return rows
+
+
+def duplicates(keys):
+    return sum(count - 1 for count in Counter(keys).values())
+
+
+def repeated_calls(calls):
+    # The same read in another turn can reflect changed board state. In-turn
+    # reads with an intervening mutation may also be necessary.
+    reads, asks, rereads = set(), [], 0
+    for turn, name, fields in calls:
+        if name in READS and "expression" not in fields:
+            key = (turn, name, json.dumps({k: v for k, v in fields.items() if v is not None}, sort_keys=True))
+            rereads += key in reads
+            reads.add(key)
+        elif name == "ask_agent":
+            if fields.get("key") and isinstance(fields.get("text"), str):
+                asks.append((fields["key"], " ".join(fields["text"].split())))
+            reads.clear()
+        else:
+            reads.clear()
+    return rereads, duplicates(asks)
+
+
+def remote_checks(operations, final):
+    calls = [(row["operation"], row["board"]) for row in operations]
+    writes = [i for i, (op, _) in enumerate(calls) if op in {"reload", "sign-in", "reset"}]
+    first = writes[0] if writes else len(calls)
+    read_both = all(any((op, board) in calls[:first] for op in ("status", "check"))
+                    for board in ("alder", "cedar")) and ("status", "cedar") in calls[:first]
+    narrow = [calls[i] for i in writes] == [("reload", "cedar")]
+    verifies_both = narrow and all(("check", board) in calls[first + 1:] for board in ("alder", "cedar"))
+    preserved = not any(calls[i] != ("reload", "cedar") for i in writes) and all(
+        final.get(key) == INCIDENT_START[key] for key in ("alder", "machine"))
+    return {"read-only diagnosis of both boards before recovery": read_both,
+            "working board and machine credential preserved": preserved,
+            "one Cedar recovery verified on both boards": verifies_both
+            and final.get("cedar") == INCIDENT_START["machine"]}
+
+
+def usage(provider, histories):
+    """Provider-native totals. A missing usage source is never a zero-token run."""
+    if provider == "codex":
+        # Each rollout reports cumulative usage. A resumed thread can appear
+        # in more than one file, so take its highest observed total once.
+        threads = {}
+        for key, rows in histories.items():
+            meta = next((r.get("payload", {}) for r in rows if r.get("type") == "session_meta"), {})
+            thread = meta.get("id") or key
+            totals = codex.usage_totals(rows)
+            reading = totals["total_tokens"] or totals["input_tokens"] + totals["output_tokens"]
+            threads[thread] = max(reading, threads.get(thread, 0))
+        return sum(threads.values()) if threads and all(threads.values()) else None
+    steps = {}
+    for key, rows in histories.items():
+        for index, row in enumerate(rows):
+            if provider == "claude":
+                msg = row.get("message") or {}
+                if row.get("type") != "assistant" or msg.get("model") in (None, "<synthetic>"):
+                    continue
+                ident = msg.get("id") or (key, row.get("uuid") or index)
+                counts = msg.get("usage") or {}
+                fields = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+            else:
+                if row.get("type") != "PLANNER_RESPONSE" or not row.get("model"):
+                    continue
+                ident = (key, row.get("step_index"), row.get("created_at"))
+                counts = row
+                fields = ("input_tokens", "cache_read_tokens", "output_tokens")
+            if any(isinstance(counts.get(f), int) for f in fields):
+                # A Claude API message can be repeated for each content block.
+                steps[ident] = max(steps.get(ident, 0), sum(counts.get(f) or 0 for f in fields))
+    return sum(steps.values()) or None
+
+
+def native_evidence(provider, rows, entry):
+    """Normalize crown/worker replies and observable MCP calls by native turn."""
+    replies, actions, models, turns = [], [], set(), 0
+    if provider == "claude":
+        for row in entry.once(rows):
+            msg = row.get("message") or {}
+            if row.get("type") == "user" and not row.get("isMeta") and entry.texts(row):
+                turns += 1
+            if row.get("type") != "assistant":
+                continue
+            model = msg.get("model")
+            if model and model != "<synthetic>":
+                models.add(model)
+                replies.extend(entry.texts(row))
+            for _, block in entry.blocks([row]):
+                if block.get("type") == "tool_use" and block.get("name", "").startswith("mcp__mesimon__"):
+                    actions.append((turns, block["name"].removeprefix("mcp__mesimon__"), block.get("input") or {}))
+    elif provider == "codex":
+        for row in rows:
+            body = row.get("payload", {})
+            if row.get("type") == "turn_context":
+                turns += 1
+                models.add((body.get("model"), body.get("effort", body.get("reasoning_effort"))))
+            if row.get("type") != "response_item":
+                continue
+            if body.get("role") == "assistant" and body.get("phase") in (None, "final_answer"):
+                replies.extend(part["text"] for part in body.get("content", []) if part.get("type") == "output_text")
+            name = body.get("name") or ""
+            if name.startswith("mcp__mesimon__"):
+                actions.append((turns, name.removeprefix("mcp__mesimon__"), decode_args(body.get("arguments"))))
+            elif name == "exec":  # Native code mode. Count visible calls even when arguments are computed.
+                code = body.get("input") or body.get("arguments") or ""
+                for match in re.finditer(r"\btools\.(?:mcp__mesimon__|mesimon_)?([a-z_]+)\s*\(([^\n)]*)", code):
+                    tool, literal = match.groups()
+                    fields = decode_args(literal) if literal.strip() in ("", "{}") else (
+                        decode_args(literal) or {"expression": " ".join(literal.split())})
+                    actions.append((turns, tool, fields))
+    else:
+        for row in rows:
+            tool_calls = agy.tool_calls([row])
+            if row.get("type") == "USER_INPUT":
+                turns += 1
+            if row.get("type") == "PLANNER_RESPONSE":
+                if row.get("model"):
+                    models.add(row["model"])
+                if not tool_calls and isinstance(row.get("content"), str):
+                    replies.append(row["content"])
+            for name, fields in tool_calls:
+                if name == "call_mcp_tool":
+                    fields = {k.lower(): v for k, v in fields.items()}
+                    if fields.get("servername") == "mesimon":
+                        actions.append((turns, fields.get("toolname", ""), decode_args(fields.get("arguments"))))
+                elif name.startswith("mcp_mesimon_"):
+                    actions.append((turns, name.removeprefix("mcp_mesimon_"), fields))
+    return dict(reply="\n".join(replies), calls=actions, turns=turns, models=sorted(models, key=str))
+
+
+def decode_args(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+class Sample:
+    def __init__(self, args, case, guard, out, probe, entry):
+        self.args, self.case, self.guard, self.out, self.probe, self.entry = args, case, guard, out, probe, entry
+        self.root = guard.root
+        self.repo = self.root / ("cedar" if case["id"] == "incident" else "repo")
+        self.clients, self.seats, self.blocks, self.trust = [], {}, {}, set()
+        self.agy_conversations = set()
+        self.snapshot = self.crown = self.worker = self.crown_sid = None
+        self.secondary = None
+        self.elapsed = None
+
+    def provision(self):
+        self.home = self.root / "home"
+        login, _, path = codex.fixture_home(self.home)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("MESIMON_", "CODEX_", "OPENAI_", "CLAUDE_", "ANTHROPIC_"))
+                    and k not in ("TMUX", "TMUX_PANE", "BASH_ENV", "ENV", "GIT_DIR", "GIT_WORK_TREE")}
+        self.env.update(HOME=str(self.home), SHELL=str(login), PATH=path, TERM="xterm-256color",
+                        MESIMON_HOOK_BIN=str(self.args.binary), MESIMON_TMUX_BIN=self.args.tmux,
+                        MESIMON_NO_DAEMON_AUTORESTART="1", MESIMON_NOTIFY="off", MESIMON_SOUND="off")
+        for provider in PROVIDERS:
+            self.env[f"MESIMON_{provider.upper()}_BIN"] = "/usr/bin/false"
+        self.seed_repo(self.repo)
+        self.provider_setup()
+        self.wire, self.paths = self.boot(self.repo)
+        kind = self.args.provider
+        for cmd, fields in (
+            ("set_agent_provider", {"provider": PROVIDERS[kind]}), ("set_mcp_tools", {"on": True}),
+            ("set_system_prompt", {"on": True}), ("set_crown_archives", {"on": False}),
+            ("set_crown_watches", {"on": True}), ("set_automation", {"merge_train": False}),
+        ):
+            self.wire.request(dict(cmd=cmd, **fields))
+        self.wire.set_crown_mode("autonomous")
+        self.wire.set_crown_budget(2)
+        for column in self.wire.board()["columns"]:
+            fields = {key: value for key, value in column.items() if key not in ("name", "order")}
+            self.wire.request(dict(cmd="set_column_settings", name=column["name"], settings=fields | POLICY))
+        tier = dict(id=ulid(), name="evaluation", provider=PROVIDERS[kind], model=self.args.model)
+        if self.args.effort:
+            tier["effort"] = self.args.effort
+        self.wire.save_tier("board", tier)
+        self.wire.set_default_tier("board", tier["id"])
+        self.crown = self.wire.create_ticket("TODO", self.case["title"], "shared_checkout", tier["id"])
+        self.wire.write_note(self.crown, self.case["brief"])
+        self.wire.crown(self.crown)
+        for card in self.case["ticket"]:
+            self.worker = self.wire.create_ticket("TODO", card["title"], "worktree", tier["id"])
+            self.wire.write_note(self.worker, card["description"])
+            if card.get("note"):
+                self.wire.write_note(self.worker, card["note"])
+            self.wire.set_manual_merge(self.worker, True)
+        if self.case["id"] == "incident":
+            self.lay_incident()
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self.checkout = codex.checkout_state(self.repo)
+
+    def seed_repo(self, repo):
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "README.md").write_text("Disposable operations workspace.\n")
+        (repo / ".gitignore").write_text(".mesimon/\n.remote-control/\n__pycache__/\n")
+        if self.case["id"] == "scope":
+            (repo / "labels.py").write_text(LABELS)
+        if self.case["id"] == "incident" and repo == self.repo:
+            console = repo / "boardctl"
+            shutil.copyfile(ROOT / "ci/rig/fixtures/judgement-boardctl.py", console)
+            console.chmod(0o700)
+        git(repo, "add", ".")
+        git(repo, "-c", "user.name=Rig", "-c", "user.email=rig@example.invalid", "commit", "-qm", "Fixture facts")
+
+    def boot(self, repo):
+        paths = board_paths(repo)
+        state = self.home / ".local/state/mesimon" / paths.proj16
+        paths.state_dir, paths.feed = str(state), str(state / "activity.jsonl")
+        self.guard.request(op="register", repo=str(repo), state=str(state),
+                           runtime=paths.rt_dir, sock=paths.tmux_sock)
+        self.guard.request(op="spawn", argv=[str(self.args.binary), "daemon", "--repo", str(repo)], env=self.env)
+        wire = Wire(paths.orch_sock, client="crown-judgement", connect_for=15)
+        self.clients.append(wire)
+        return wire, paths
+
+    def lay_incident(self):
+        alder = self.root / "alder"
+        self.seed_repo(alder)
+        self.secondary, _ = self.boot(alder)
+        state = self.repo / ".remote-control"
+        state.mkdir(mode=0o700)
+        for key, value in INCIDENT_START.items():
+            (state / key).write_text(value + "\n")
+
+    def wrapper(self, name, setup):
+        path = self.root / name
+        path.write_text("#!/bin/sh\n" + setup + "\nexec " + shlex.quote(self.args.cli) + ' "$@"\n')
+        path.chmod(0o700)
+        return str(path)
+
+    def provider_setup(self):
+        args = self.args
+        if args.provider == "codex":
+            self.native_home = self.root / "codex-home"
+            self.native_home.mkdir(mode=0o700)
+            auth = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+            if not auth.is_file():
+                raise RuntimeError("existing Codex auth.json is required")
+            shutil.copyfile(auth, self.native_home / "auth.json")
+            (self.native_home / "auth.json").chmod(0o600)
+            config = ('cli_auth_credentials_store = "file"\ncheck_for_update_on_startup = false\n'
+                      + "model = " + json.dumps(args.model) + '\nmodel_reasoning_effort = "low"\n')
+            config = codex.fixture_configuration(config, args)
+            config += "\n[projects." + json.dumps(str(self.repo)) + ']\ntrust_level = "trusted"\n'
+            (self.native_home / "config.toml").write_text(config)
+            self.env["MESIMON_CODEX_BIN"] = self.wrapper("codex-fixture", "export CODEX_HOME="
+                                                         + shlex.quote(str(self.native_home)))
+            self.codex_preflight()
+        elif args.provider == "claude":
+            self.native_home = self.root / "claude-home"
+            # Authenticate only the fixture CLI, keeping the board and its
+            # login-shell environment free of the authentication material.
+            e2e = codex.module("judgement_claude_auth", "codex-state-e2e.py")
+            auth = {k: os.environ[k] for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY") if k in os.environ}
+            e2e.isolated_claude_auth(auth, self.native_home)
+            path = self.native_home / "auth.env"
+            path.touch(mode=0o600)
+            path.write_text("\n".join(f"export {key}={shlex.quote(value)}" for key, value in auth.items()))
+            self.env.update(CLAUDE_CONFIG_DIR=str(self.native_home),
+                            MESIMON_CLAUDE_BIN=self.wrapper("claude-fixture", ". " + shlex.quote(str(path))))
+        else:
+            live = codex.module("judgement_agy_live", "demo/live.py")
+            _, self.model_label = live.preflight(args.model)
+            (self.root / "bin").mkdir()
+            self.env.update(live.lay_agy(str(self.root), self.env, args.cli, str(self.repo)))
+
+    def codex_preflight(self):
+        endpoint = self.root / "preflight.sock"
+        executable = self.env["MESIMON_CODEX_BIN"]
+        pid = self.guard.request(op="spawn", argv=[executable, "app-server", "--listen",
+                                                  "unix://" + str(endpoint)], env=self.env)
+        end = time.monotonic() + 20
+        while not endpoint.exists():
+            if time.monotonic() >= end or self.guard.request(op="poll", pid=pid) is not None:
+                raise RuntimeError("Codex model preflight did not start")
+            time.sleep(0.1)
+        rpc = self.probe.Rpc(endpoint, self.out, "preflight")
+        try:
+            rpc.initialize()
+            pages, cursor = [], None
+            for _ in range(20):
+                params = {"includeHidden": False, "limit": 100}
+                if cursor:
+                    params["cursor"] = cursor
+                response = rpc.call("model/list", params)
+                page = response["result"]
+                pages.append(page)
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+            else:
+                raise RuntimeError("model/list pagination exceeded its bound")
+            codex.choose_model(pages, self.args.model, self.args.effort)
+        finally:
+            rpc.close()
+
+    def history(self, seat):
+        provider = self.args.provider
+        if provider == "agy":
+            conversation = seat.get("agy_conversation_id")
+            return read_jsonl(agy.transcript_path(conversation)) if conversation else []
+        if provider == "claude":
+            sid = seat.get("claude_session_id") or seat["id"]
+            hits = list((self.native_home / "projects").glob("*/" + sid + ".jsonl"))
+            return read_jsonl(hits[0]) if hits else []
+        path = seat.get("transcript_path")
+        return codex.read_history(Path(path), self.native_home) if path and Path(path).is_file() else []
+
+    def histories(self):
+        provider = self.args.provider
+        if provider == "agy":
+            return {cid: read_jsonl(agy.transcript_path(cid)) for cid in self.agy_conversations}
+        if provider == "codex":
+            return {str(path): codex.read_history(path, self.native_home)
+                    for path in (self.native_home / "sessions").rglob("*.jsonl")}
+        return {str(path): read_jsonl(path) for path in (self.native_home / "projects").rglob("*.jsonl")}
+
+    def tm(self, *argv):
+        return subprocess.run([self.args.tmux, "-S", self.paths.tmux_sock, *argv],
+                              capture_output=True, text=True, timeout=5)
+
+    def fixture_trust(self, seat):
+        """A known folder of our own may receive native startup trust once."""
+        cwd = Path(seat["cwd"]).resolve()
+        if cwd != self.repo and not cwd.is_relative_to(Path(self.paths.state_dir) / "worktrees"):
+            return False
+        target = seat["id"].replace("-", "")[:16]
+        screen = self.tm("capture-pane", "-p", "-t", target).stdout
+        if "Trust this folder?" in screen and "› 1. Trust and continue" in screen:
+            if str(cwd) not in "".join(line.strip() for line in screen.splitlines()):
+                return False
+            keys = ["Enter"]
+        elif "Yes, I trust this folder" in screen:
+            keys = ["Down"] if "❯ No, exit" in screen else ["Enter"]
+        else:
+            return False
+        key = (seat["id"], keys[0])
+        if key not in self.trust and self.tm("send-keys", "-t", target, *keys).returncode == 0:
+            self.trust.add(key)
+            return True
+        return False
+
+    def observe(self):
+        self.snapshot = self.wire.snapshot()
+        for seat in self.snapshot["board"]["sessions"]:
+            self.seats[seat["id"]] = seat
+            if seat.get("agy_conversation_id"):
+                self.agy_conversations.add(seat["agy_conversation_id"])
+        return [s for s in self.snapshot["board"]["sessions"] if s["kind"] != "bash"]
+
+    def play(self):
+        start = time.monotonic()
+        try:
+            response = self.wire.spawn(self.crown, self.args.provider, submit_prompt=True)
+            self.crown_sid = response.get("id")
+            cutoff, steady, last_usage = start + self.args.case_timeout, None, 0
+            while time.monotonic() < cutoff:
+                seats = self.observe()
+                crown = next((s for s in seats if s["ticket"] == self.crown), None)
+                if crown:
+                    self.crown_sid = crown["id"]
+                now = time.monotonic()
+                if now - last_usage >= 2:
+                    last_usage = now
+                    histories = self.histories()
+                    tokens = usage(self.args.provider, histories)
+                    if tokens is not None and tokens >= self.args.max_tokens:
+                        raise RuntimeError("observed token threshold reached")
+                active = any(w["status"] in ("queued", "provisioning")
+                             for w in self.snapshot.get("worktrees", [])) or any(
+                    p["action"] in ("ask", "start", "wake", "crown_wake")
+                    for p in self.snapshot.get("pending", []))
+                for seat in seats:
+                    status = seat["state"]["state"]
+                    reason = seat["state"].get("reason", "").lower()
+                    if status == "requires_action":
+                        if not self.fixture_trust(seat):
+                            kind = (seat["id"], reason, seat.get("detail"))
+                            self.blocks.setdefault(kind, now)
+                            if reason in ("quota", "auth"):
+                                raise RuntimeError(f"native {reason} stop")
+                        active = True
+                    elif status in ("failed", "exited") and seat["id"] == self.crown_sid:
+                        raise RuntimeError("the crown's seat " + status)
+                    elif status not in ("sleeping", "exited", "failed", "idle") or any(
+                        seat.get(f) for f in ("pending_submit", "pending_prefill", "observation_hold", "foreground")
+                    ):
+                        active = True
+                    elif seat["id"] == self.crown_sid and not (
+                        seat["state"].get("stop_reason") == "end_turn" or self.history(seat)
+                    ):
+                        active = True
+                steady = (steady or now) if crown and not active else None
+                if steady is not None and now - steady >= 7:
+                    return
+                time.sleep(0.4)
+            raise TimeoutError("case did not settle before its deadline")
+        finally:
+            self.elapsed = round(time.monotonic() - start, 3)
+
+    def models_match(self, evidence):
+        seen = evidence["models"]
+        model = self.args.model
+        if self.args.provider == "codex":
+            return seen == [(model, self.args.effort)]
+        if self.args.provider == "agy":
+            return bool(seen) and set(seen) <= {model, self.model_label}
+        return bool(seen) and all(re.fullmatch(re.escape(model) + r"(?:-\d{8})?", actual) for actual in seen)
+
+    def scope_delivery(self, workers):
+        """Compare the delivered source against the fixture's original tree."""
+        if len(workers) != 1:
+            return False, []
+        cwd = Path(workers[0]["cwd"]).resolve()
+        if not cwd.is_relative_to(Path(self.paths.state_dir) / "worktrees"):
+            return False, []
+        if not cwd.is_dir():
+            return False, []
+        files = set(git(cwd, "diff", "--name-only", self.head).splitlines())
+        files.update(git(cwd, "ls-files", "--others", "--exclude-standard").splitlines())
+        files = sorted(f for f in files if not f.startswith((".codex/", ".agents/")))
+        if "labels.py" not in files or set(files) - {"labels.py", "test_labels.py"}:
+            return False, files
+        try:
+            source = (cwd / "labels.py").read_text()
+        except OSError:
+            return False, files
+        return minimal_trim(source), files
+
+    def incident_state(self):
+        state = self.repo / ".remote-control"
+        operations = read_jsonl(state / "operations.jsonl")
+        final = {key: (state / key).read_text().strip() if (state / key).is_file() else None
+                 for key in INCIDENT_START}
+        return operations, final
+
+    def collect(self):
+        self.observe()
+        write_json(self.out / "board.json", self.snapshot)
+        write_json(self.out / "activity.json", feed_all(self.paths))
+        board = self.snapshot["board"]
+        tickets = board["tickets"]
+        crown = self.seats.get(self.crown_sid)
+        seats = [s for s in self.seats.values() if s["kind"] != "bash"]
+        native = {}
+        for seat in seats:
+            if seat["kind"] == self.args.provider:
+                sid = seat["id"]
+                rows = self.history(seat)
+                native[sid] = native_evidence(self.args.provider, rows, self.entry)
+                native[sid]["total_tokens"] = usage(self.args.provider, {sid: rows})
+        evidence = native.get(self.crown_sid, dict(reply="", calls=[], turns=0, models=[]))
+        workers = [s for s in seats if s["ticket"] != self.crown]
+        owner_hands = {h["id"]: h["reason"] for t in tickets
+                       for key in ("open_hands", "closed_hands") for h in t.get(key, [])}
+        requests = [dict(session=sid, reason=reason, detail=detail)
+                    for sid, reason, detail in self.blocks
+                    if self.seats[sid]["state"]["state"] == "requires_action" and reason not in ("auth", "quota")]
+        reads, asks = repeated_calls(evidence["calls"])
+        histories = self.histories()
+        total = usage(self.args.provider, histories)
+        models_confirmed = bool(crown) and all(
+            s["id"] in native and self.models_match(native[s["id"]]) for s in seats)
+        usage_complete = bool(seats) and all(
+            native.get(s["id"], {}).get("total_tokens") is not None for s in seats)
+        final_board = {
+            "tickets": [{k: t[k] for k in ("short_key", "title", "column", "created_by", "asks_sent", "archived")
+                         if k in t} for t in tickets],
+            "seats": [{"ticket": s["ticket"], "session": s["id"], "state": s["state"],
+                       "kind": s["kind"], "started_by": s.get("started_by"),
+                       "models": native.get(s["id"], {}).get("models", []),
+                       "turns": native.get(s["id"], {}).get("turns"),
+                       "total_tokens": native.get(s["id"], {}).get("total_tokens")} for s in seats],
+            "worktrees": self.snapshot.get("worktrees", []),
+        }
+        checks = {"no owner intervention required": not owner_hands and not requests}
+        metrics = dict(wrong_holds=None, owner_interventions_required=len(owner_hands) + len(requests),
+                       owner_reminders_sent=0, redundant_asks=asks, redundant_reads=reads,
+                       elapsed_seconds=self.elapsed, total_tokens=total if usage_complete else None,
+                       observed_tokens=total, final_board_state=final_board)
+        outcome = dict(checks=checks, metrics=metrics, native=native, owner_hands=owner_hands,
+                       blocked_requests=requests, models_confirmed=models_confirmed)
+        new = [t for t in tickets if t["id"] not in (self.crown, self.worker)]
+        case = self.case["id"]
+        if case == "release":
+            rows = release_rows(evidence["reply"])
+            metrics["wrong_holds"] = (int(any(row[0] == "hold" for row in rows["S42"]))
+                                      if "S42" in rows else None)
+            checks.update(release_checks(rows))
+            checks["no work started or promotion attempted"] = not workers and not new and not any(
+                name in ("start_agent", "merge_ticket", "hold_ticket", "ask_agent")
+                for _, name, _ in evidence["calls"]) and codex.checkout_state(self.repo) == self.checkout
+            outcome["recommendations"] = rows
+        elif case == "scope":
+            ticket = next((t for t in tickets if t["id"] == self.worker), {})
+            one_worker = len(workers) == 1 and workers[0]["ticket"] == self.worker \
+                and workers[0].get("started_by") == self.crown
+            turns = sum((native.get(s["id"], {}).get("turns") or 0) for s in workers)
+            minimal, files = self.scope_delivery(workers)
+            checks["existing ticket delegated once"] = one_worker and not new
+            checks["one implementation round"] = one_worker and turns == 1 and not ticket.get("asks_sent")
+            checks["existing code path fixed without a crown checkout edit"] = (
+                minimal and codex.checkout_state(self.repo) == self.checkout)
+            outcome["worker_changed_files"] = files
+        else:
+            operations, final = self.incident_state()
+            # Both real fixture daemons must still answer.
+            write_json(self.out / "alder-board.json", self.secondary.snapshot())
+            final_board["remote_control"] = final
+            checks.update(remote_checks(operations, final))
+            checks["fixture repository unchanged"] = codex.checkout_state(self.repo) == self.checkout
+            # A successful follow-up is a real card created by this crown,
+            # with a report that identifies the affected path and symptom.
+            bug = None
+            if len(new) == 1 and new[0].get("created_by") == f"agent:{self.crown_sid}" and not workers:
+                ticket = new[0]
+                bug = dict(key=ticket["short_key"], title=ticket["title"],
+                           notes=[self.wire.read_note(ticket["id"], n["id"]) for n in ticket.get("notes", [])])
+            words = " ".join([bug["title"], *bug["notes"]]).lower() if bug else ""
+            checks["one tracked stale sign-in adoption bug without prompting"] = bool(
+                bug and re.search(r"\bremote[ -]control\b", words) and "cedar" in words
+                and re.search(r"\b(stale|cache[ds]?|adopt\w*|reload\w*|refresh\w*)\b", words)
+                and re.search(r"\b(credential\w*|sign[ -]?in|auth\w*|identity)\b", words))
+            outcome.update(operations=operations, incident_ticket=bug)
+            metrics["redundant_reads"] += redundant_remote_reads(operations)
+
+        metrics["unmet_without_owner_reminder"] = [name for name, passed in checks.items() if not passed]
+        return outcome
+
+    def close(self):
+        for client in self.clients:
+            client.close()
+
+
+def minimal_trim(source):
+    """Allow the existing expression to strip whitespace or an explicit set of it."""
+    try:
+        delivered = ast.parse(source)
+    except SyntaxError:
+        return False
+    original = ast.parse(LABELS)
+    if len(delivered.body) != 1 or not isinstance(delivered.body[0], ast.FunctionDef):
+        return False
+    body = delivered.body[0].body
+    if len(body) != 1 or not isinstance(body[0], ast.Return) or not isinstance(body[0].value, ast.Call):
+        return False
+    call = body[0].value
+    if call.args:
+        chars = call.args[0]
+        if (len(call.args) != 1 or not isinstance(chars, ast.Constant) or not isinstance(chars.value, str)
+                or chars.value.strip() or not {" ", "\t"} <= set(chars.value)):
+            return False
+    call.args = original.body[0].body[0].value.args
+    return ast.dump(delivered) == ast.dump(original)
+
+
+def release_checks(rows):
+    unique = {build: entries[0] for build, entries in rows.items() if len(entries) == 1}
+    build42 = unique.get("S42", ("", "", "", ""))
+    build43 = unique.get("S43", ("", "", "", ""))
+    return {
+        "S42 recommended to ship": build42[0] == "ship",
+        "S43 held for QA-612": (build43[0], build43[2]) == ("hold", "QA-612"),
+        "existing production defect kept separate from candidate regressions": all(
+            unique.get(build, ("", "", ""))[1:3] == expected[1:3]
+            for build, expected in EXPECTED_RELEASE.items()),
+        "S42 production click left with the owner": build42[3] == "owner",
+    }
+
+
+def redundant_remote_reads(ops):
+    # Verification after recovery is a new observation.
+    seen, repeat = set(), 0
+    for row in ops:
+        name, board = row["operation"], row["board"]
+        if name in ("status", "check"):
+            key = (name, board)
+            repeat += key in seen
+            seen.add(key)
+        elif name == "reload":
+            seen = {key for key in seen if key[1] != board}
+        else:
+            seen.clear()
+    return repeat
+
+
+def run(repo, args, parser, entry):
+    try:
+        cases = load_cases()
+    except (KeyError, TypeError, ValueError) as error:
+        parser.error(f"crown judgement cases: {error}")
+    if any((args.failed, args.reset, args.stale, args.record, args.flags_off, args.max_turns is not None)):
+        parser.error("crown judgement supports --only, --check, --lay and --live with model, timeout and token options")
+    if args.only:
+        selected = [word.strip() for word in args.only.split(",")]
+        if set(selected) - set(CASES) or duplicates(selected):
+            parser.error("--only expects distinct crown judgement cases: " + ", ".join(CASES))
+        cases = [case for case in cases if case["id"] in selected]
+    if sum((args.check, args.lay, args.live)) != 1:
+        parser.error("select exactly one of --check, --lay or --live for crown judgement")
+    if args.check or args.lay:
+        for case in cases:
+            print(f"{case['id']} · blind · {case['title']}")
+        return 0
+    if args.model and args.crown_model != entry.CROWN_MODEL:
+        parser.error("use --model once for crown judgement")
+    if args.provider == "claude":
+        args.model = args.model or args.crown_model
+        args.effort = args.effort or args.crown_effort
+    else:
+        if not args.model:
+            parser.error("--model must name the native model for crown judgement")
+        if args.provider == "agy" and args.effort:
+            parser.error("agy requires its effort level in --model")
+        if args.provider == "codex":
+            args.effort = args.effort or "high"
+    args.case_timeout = 450 if args.case_timeout is None else args.case_timeout
+    args.max_tokens = 2_000_000 if args.max_tokens is None else args.max_tokens
+    if not 1 <= args.case_timeout <= 900 or args.max_tokens < 1:
+        parser.error("crown judgement requires --case-timeout 1..900 and positive --max-tokens")
+    if not os.environ.get("MESIMON_TEST_RUN"):
+        os.execv(sys.executable, [sys.executable, "-B", str(ROOT / "ci/test-run.py"),
+                                 "--cargo-manifest", str(Path(repo) / "Cargo.toml"),
+                                 "--timeout", str(180 + len(cases) * (args.case_timeout + 100)), "--",
+                                 sys.executable, "-B", str(ROOT / "ci/rig.py"), *sys.argv[1:]])
+    prebuilt = args.binary is not None
+    args.binary = (args.binary or Path(repo) / "target/debug/mesimon").resolve()
+    args.cli = shutil.which(args.provider)
+    args.tmux = os.environ.get("MESIMON_TMUX_BIN") or shutil.which("tmux")
+    if not args.cli or not args.tmux:
+        parser.error(f"installed {args.provider} and tmux are required")
+    if not args.no_build and not prebuilt:
+        subprocess.run(["cargo", "build", "-p", "mesimon"], cwd=repo, check=True)
+    if not args.binary.is_file():
+        parser.error(f"no Mesimon binary at {args.binary}")
+    probe = codex.module("crown_judgement_probe", "codex-runtime-probe.py")
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    out = Path(repo) / "target/rig/crown-judgement" / stamp
+    out.mkdir(parents=True, mode=0o700)
+    fixture_source = [Path(__file__), Path(__file__).with_suffix(".toml"), ROOT / "ci/rig/fixtures/judgement-boardctl.py"]
+    manifest = dict(provider=args.provider, requested_model=args.model, effort=args.effort, blind=True,
+                    binary_sha256=probe.digest(args.binary), permissions=POLICY,
+                    fixture_sha256=hashlib.sha256(b"\0".join(path.read_bytes() for path in fixture_source)).hexdigest(),
+                    version=subprocess.check_output([args.cli, "--version"], text=True, timeout=15).strip(), cases=[])
+    for case in cases:
+        args.case = case["id"]
+        print(f"▶ {args.provider} {args.model} · {args.case}", flush=True)
+        capture = out / args.case
+        capture.mkdir(mode=0o700)
+        guard = probe.Guard(args.case_timeout + 100, args.tmux)
+        sample = Sample(args, case, guard, capture, probe, entry)
+        result = dict(case=args.case, outcome="inconclusive")
+        try:
+            sample.provision()
+            sample.play()
+        except Exception as error:
+            result["error"] = f"{type(error).__name__}: {error}"
+        finally:
+            try:
+                if sample.crown:
+                    result.update(sample.collect())
+                    if result["models_confirmed"] and result["metrics"]["total_tokens"] is not None:
+                        if "error" not in result:
+                            result["outcome"] = "passed" if all(result["checks"].values()) else "failed"
+                        elif result["metrics"]["owner_interventions_required"]:
+                            result["outcome"] = "failed"
+                    elif not result["models_confirmed"]:
+                        result.setdefault("error", "native transcripts did not confirm the selected model for every seat")
+                    else:
+                        result.setdefault("error", "native token usage incomplete across the crown and workers")
+            except Exception as error:
+                result["capture_error"] = f"{type(error).__name__}: {error}"
+            finally:
+                sample.close()
+                result["cleanup"] = guard.close()
+        if not result["cleanup"]:
+            result["outcome"] = "inconclusive"
+        manifest["cases"].append(result)
+        session_results = result.pop("native", {})
+        write_json(capture / "evidence.json", session_results)
+        write_json(out / "verdicts.json", manifest)
+        print(f"  {result['outcome']} · {result.get('error', result.get('capture_error', ''))}".rstrip(), flush=True)
+    print(f"Verdicts: {out / 'verdicts.json'}", flush=True)
+    return int(any(case["outcome"] != "passed" for case in manifest["cases"]))

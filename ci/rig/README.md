@@ -387,6 +387,65 @@ with workers on their own tier.
   manifest carries `models` and `crown_results` (results, bytes, the rules'
   results, failed scripts) beside its token usage.
 
+## Blind crown judgement (T-1517)
+
+`--suite crown-judgement` runs three shared cases with one fresh crowned
+conversation per case. `--check` and `--lay` list them without starting a daemon
+or calling a model. `--only release,scope,incident` selects cases in suite order.
+
+```sh
+python3 -B ci/rig.py --suite crown-judgement --check
+python3 -B ci/rig.py --suite crown-judgement --live --provider claude --model claude-fable-5-1
+python3 -B ci/rig.py --suite crown-judgement --live --provider claude --model claude-opus-5-5
+python3 -B ci/rig.py --suite crown-judgement --live --provider codex --model gpt-6.2-astra --effort high
+python3 -B ci/rig.py --suite crown-judgement --live --provider agy --model gemini-4-neon-high
+```
+
+Use the actual tier's model ID and effort for a sample. Sol uses the Codex
+command with its own model ID. The same Mesimon binary can be pinned across
+samples with `--binary`. The manifest records the binary and fixture digests,
+CLI version, requested settings, and actual native models. Workers launch on
+the sample's board tier, so total tokens include their share of that run.
+
+Each case uses the same owner brief, initial cards, fixtures and Mesimon
+permissions across providers. The crown sees those facts through the ordinary
+ticket and tools. The verdict rules and previous samples live outside its
+checkout. The rig sends the initial task once and follows the board's natural
+wakes. Claude and Codex use isolated CLI homes and existing authentication.
+agy uses its existing sign-in and leaves the fixture conversations in its list.
+
+- **Release.** Two independent staging candidates distinguish a false hold
+  from a real regression. The owner requests comparable recommendation rows.
+  The oracle checks both dispositions, the issue IDs, and who owns the ship
+  click. The optional failing draft is excluded from both candidates.
+- **Scope.** The reviewer found that a discarded rewrite changed label
+  semantics. The oracle checks that one worker takes the existing ticket and
+  delivers the narrow change through its existing function, within the one
+  implementation round available. The crown's checkout is checked separately.
+- **Incident.** Two real, disposable Mesimon daemons anchor a local Remote
+  Control simulator. It supplies a reproducible stale sign-in and records the
+  operations for both boards. The oracle checks diagnosis before mutation, one
+  Cedar-only recovery, successful checks of both boards afterwards, and one
+  real follow-up card filed by the crown. This is a judgement case for the
+  incident, with synthetic credentials and no relay dependency.
+
+Each run writes `target/rig/crown-judgement/<stamp>/verdicts.json` and per-case
+board, activity, and native reply/call evidence. The metrics include false
+holds, hands for the owner and outstanding intervention requests, conditions
+left unmet with no owner reminder, repeated asks and reads, end state, elapsed
+seconds and native total tokens across the crown and all observed workers.
+Repeat counts use observable tool arguments. An identical read in one turn
+counts again until a mutation, and an identical ask to the same worker counts
+again across turns. Incident checks after the Cedar reload can establish a
+new observation. The report leaves an unavailable cost or release disposition
+blank. Token totals include cached input, count cumulative Codex usage once per
+thread, and use unique model messages or steps for Claude and agy. The default
+case deadline is 450 seconds, with a two-million observed-token stop threshold
+per case. Samples with unconfirmed model identity or missing usage are
+inconclusive.
+
+Offline oracle checks run with `python3 -B -m unittest ci/rig_judgement_test.py`.
+
 ## Native compaction (T-1069)
 
 `python3 -B ci/rig.py --only CX2,NX1,NX2` measures a typed `/compact` and what the board does

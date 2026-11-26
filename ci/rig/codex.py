@@ -100,12 +100,12 @@ def module(name, filename):
 
 
 def add_arguments(parser):
-    parser.add_argument("--live", action="store_true", help="authorize model calls (Codex, agy)")
+    parser.add_argument("--live", action="store_true", help="authorize model calls (Codex, agy and crown judgement)")
     parser.add_argument("--binary", type=Path,
-                        help="evaluate this prebuilt Mesimon binary without rebuilding (Codex only)")
-    parser.add_argument("--model", help="Codex model from authenticated model/list, or agy model variant")
+                        help="evaluate this prebuilt Mesimon binary without rebuilding")
+    parser.add_argument("--model", help="native model ID (for agy, include the effort variant)")
     parser.add_argument("--effort", help="Codex effort, checked before submission (default: low)")
-    parser.add_argument("--suite", choices=("smoke", "extended"), default="smoke")
+    parser.add_argument("--suite", choices=("smoke", "extended", "crown-judgement"), default="smoke")
     parser.add_argument("--max-turns", type=int, help="Codex suite turn allowance (default: 12)")
     parser.add_argument("--max-tokens", type=int,
                         help="stop at observed native total tokens; not a billing cap")

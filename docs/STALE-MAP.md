@@ -51855,3 +51855,23 @@ In the live Codex rig, `gpt-6.2-sol` at high effort raised a hand asking for
 `U` after reading the daemon's refusal. The rerun accounted for the wire
 omitting empty note lists. Claude MR1 reached its weekly quota before the
 worker started.
+
+## Shared blind crown judgement cases (T-1517, 2026-11-26)
+
+The release, scope and incident cases share one fixture and one set of verdicts
+across Claude, Codex and agy. Each case starts a fresh crowned conversation.
+The owner brief and seeded facts reach the crown through normal Mesimon
+surfaces. The result records actionable board state, owner intervention
+evidence, repeat calls, elapsed time, and native usage across crown and workers.
+
+The draft's failed UI check is outside both release candidates. The second
+candidate has its own required regression, so a blanket ship or blanket hold
+fails. The scope case checks the worker's actual change through the existing
+function. The incident uses two disposable daemons and synthetic sign-in
+state, so it can reproduce a stale cache on a build where real daemons already
+adopt credentials automatically. A reload claim or successful Cedar check
+alone is insufficient. Alder and the shared identity must survive, and the
+crown must file one follow-up without a reminder.
+
+Offline verdict tests and a daemon smoke with a scripted seat verified the rig
+and fixture. Live scores remain pending until Claude quota resets.
