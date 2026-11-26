@@ -550,7 +550,10 @@ enum Msg {
     Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>),
     /// A reply carrying the crown's rules reached its connection (T-930).
     CrownTold(uuid::Uuid, u64),
-    Hook(HookFrame),
+    Hook {
+        frame: HookFrame,
+        agy_automatic: bool,
+    },
     /// A frame the mod relayed (`road: mod`, T-574): since T-577 the frames
     /// a mod launch reports by, ingested as the hook set's were
     /// (`Daemon::on_mod_hook`).
@@ -1761,7 +1764,7 @@ pub fn run(paths: Paths) -> Result<()> {
             completed.insert(ordinal, frame);
             while let Some(frame) = completed.remove(&next) {
                 if let Some(frame) = frame {
-                    let (frame, reply): (HookFrame, UnixStream) = frame;
+                    let (frame, reply, agy_automatic): (HookFrame, UnixStream, bool) = frame;
                     if let Some(recorder) = &recorder {
                         recorder.frame(&frame);
                     }
@@ -1770,7 +1773,7 @@ pub fn run(paths: Paths) -> Result<()> {
                     } else if frame.road == mesimon_core::road::Road::Mod {
                         Msg::ModHook(frame)
                     } else {
-                        Msg::Hook(frame)
+                        Msg::Hook { frame, agy_automatic }
                     };
                     let _ = hook_tx.send(message);
                 }
@@ -1785,8 +1788,10 @@ pub fn run(paths: Paths) -> Result<()> {
                 // Every reader sends completion, including malformed/timed-out
                 // frames, so a missing event cannot strand the ordered queue.
                 let frame = stream.try_clone().ok().and_then(|reader| {
-                    ingest::read_hook_frame(reader, Duration::from_millis(750))
-                        .map(|frame| (frame, stream))
+                    ingest::read_hook_frame(reader, Duration::from_millis(750)).map(|frame| {
+                        let agy_automatic = crate::agents::agy::automatic_invocation(&frame);
+                        (frame, stream, agy_automatic)
+                    })
                 });
                 let _ = tx.send((ordinal as u64, frame));
             });
@@ -2009,7 +2014,9 @@ pub fn run(paths: Paths) -> Result<()> {
         // saying what it handled — the instrument a four-minute silence
         // taught us to want (2026-09-05).
         let started = Instant::now();
-        d.control_prompt_edge(matches!(&msg, Msg::Hook(f) if f.event == "UserPromptSubmit"));
+        d.control_prompt_edge(
+            matches!(&msg, Msg::Hook { frame, .. } if frame.event == "UserPromptSubmit"),
+        );
         let what: std::borrow::Cow<'static, str> = match &msg {
             Msg::SteerCheck(..) | Msg::SteerPasted(..) | Msg::SteerPressed(..) => {
                 "codex steer".into()
@@ -2027,7 +2034,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::CodexSnapshots(_) => "Codex observations".into(),
             Msg::ParkChecked(..) => "inactivity checked".into(),
             Msg::CodexOrphansChecked(_) => "Codex orphans checked".into(),
-            Msg::Hook(f) => format!("hook {}", f.event).into(),
+            Msg::Hook { frame, .. } => format!("hook {}", frame.event).into(),
             Msg::RemotePermission(..) => "remote permission".into(),
             Msg::Request(env, ..) => format!("request {}", env.command.wire_name()).into(),
             Msg::CrownTold(..) => "crown told".into(),
@@ -2093,7 +2100,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.begin_shutdown("SIGTERM");
             }
             Msg::Tick => d.on_tick(),
-            Msg::Hook(frame) => d.on_hook(frame),
+            Msg::Hook { frame, agy_automatic } => d.on_observed_hook(frame, agy_automatic),
             Msg::ModHook(frame) => d.on_mod_hook(frame),
             Msg::RoadProbed(probe) => d.on_road_probed(probe),
             Msg::RemotePermission(frame, stream) => d.control_permission_wait(frame, stream),
@@ -6681,8 +6688,12 @@ impl Daemon {
         }
     }
 
-    /// One hook frame off the ingest socket (Claude hook or tmux pane-died).
+    /// A relayed or synthetic hook with no agy transcript observation.
     fn on_hook(&mut self, frame: HookFrame) {
+        self.on_observed_hook(frame, false);
+    }
+
+    fn on_observed_hook(&mut self, frame: HookFrame, agy_automatic: bool) {
         // The frame's own `prompt_id` is what a begin inside it may bind
         // (T-983, round 1), and only while it is handled: a begin anywhere
         // else is id-less, never the cache's earlier turn. Its prompt's
@@ -6692,12 +6703,12 @@ impl Daemon {
             .then(|| frame.payload.get("prompt").and_then(serde_json::Value::as_str))
             .flatten()
             .map(str::to_string);
-        self.hook_frame(frame);
+        self.hook_frame(frame, agy_automatic);
         self.frame_prompt = None;
         self.frame_words = None;
     }
 
-    fn hook_frame(&mut self, frame: HookFrame) {
+    fn hook_frame(&mut self, frame: HookFrame, agy_automatic: bool) {
         // Every received frame is feed-logged by NAME only — never its
         // payload (D11: prompt text is read, never stored).
         // A hook-set frame for a session whose pane reports through the mod
@@ -6806,6 +6817,10 @@ impl Daemon {
                 crate::agents::adapter(hook_kind).map(|adapter| adapter.parse_hook(&frame, record))
             })
             .unwrap_or_default();
+        let agy_automatic = agy_automatic && observation.signal == Some(Signal::UserPromptSubmit);
+        if agy_automatic {
+            observation.signal = Some(Signal::TurnStarted);
+        }
         // On agy, a crowned lead's initial `AgySessionStart` or in-pane
         // `AgyTitle` conversation switch (`/clear`, `/resume`) opens a context
         // without the crown's rules; child subagent hooks and uncrowned worker
@@ -6907,8 +6922,8 @@ impl Daemon {
             // that stands for a person counts it: no queued or parked ask
             // dropped, no paste acked, no hand lowered, no drag guard cleared,
             // no dialog spoken past.
-            let mut automatic_prompt = notified;
-            if notified {
+            let mut automatic_prompt = notified || agy_automatic;
+            if automatic_prompt {
                 if let Some(t) = self.board.session(id).map(|s| s.ticket) {
                     self.crown_notified(t, id);
                 }
@@ -27790,7 +27805,7 @@ mod crown_checkout_tests {
         else {
             panic!("crown rules owed");
         };
-        d.hook_frame(HookFrame {
+        d.on_hook(HookFrame {
             session: worker_session.to_string(),
             event: crate::agents::agy::SESSION_START.into(),
             reason: None,
@@ -27800,7 +27815,7 @@ mod crown_checkout_tests {
                 "conversationId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
             }),
         });
-        d.hook_frame(HookFrame {
+        d.on_hook(HookFrame {
             session: worker_session.to_string(),
             event: crate::agents::agy::TITLE.into(),
             reason: None,
@@ -27825,7 +27840,7 @@ mod crown_checkout_tests {
         else {
             panic!("crown rules owed after forget");
         };
-        d.hook_frame(HookFrame {
+        d.on_hook(HookFrame {
             session: crown_session.to_string(),
             event: crate::agents::agy::TITLE.into(),
             reason: None,
@@ -27891,6 +27906,61 @@ mod crown_checkout_tests {
     }
 
     #[test]
+    fn agy_background_invocation_keeps_the_ask_and_real_prompts_settle_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        let (id, ticket) = (seat.id, seat.ticket);
+        let lead = "11111111-2222-4333-8444-555555555555";
+        seat.kind = SessionKind::Agy;
+        seat.agy_conversation_id = Some(lead.into());
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(ticket, "IN PROGRESS", "a"));
+        let mut invocation = HookFrame {
+            session: id.to_string(),
+            event: crate::agents::agy::PRE_INVOCATION.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversationId": lead, "invocationNum": 0, "lastUserInput": "Continue",
+            }),
+        };
+        let park = |d: &mut Daemon, stop_reason| {
+            let state = SessionState::Idle { stop_reason };
+            d.board.sessions[0].state = state.clone();
+            d.machines.insert(id, Machine::new(state, now_ms()));
+        };
+        let feed = |d: &mut Daemon| {
+            d.feed.flush().unwrap();
+            std::fs::read_to_string(d.paths.activity_log()).unwrap()
+        };
+
+        park(&mut d, StopReason::Background);
+        d.on_observed_hook(invocation.clone(), true);
+        assert_eq!(d.board.sessions[0].state, SessionState::Running);
+        assert_eq!(d.queued.len(), 1);
+        assert!(!feed(&mut d).contains("queued_ask_dropped_by_hand"));
+
+        let queued = d.queued[0].clone();
+        for reason in [StopReason::Background, StopReason::EndTurn] {
+            park(&mut d, reason);
+            d.on_hook(invocation.clone());
+            assert!(d.queued.is_empty());
+            d.queued.push(queued.clone());
+        }
+        assert_eq!(feed(&mut d).matches("queued_ask_dropped_by_hand").count(), 2);
+
+        park(&mut d, StopReason::EndTurn);
+        d.queued.clear();
+        let owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        d.owed.insert(id, owed);
+        invocation.payload["lastUserInput"] = "Words from prompt_session".into();
+        d.on_hook(invocation);
+        assert!(!d.owed.contains_key(&id));
+        assert_eq!(feed(&mut d).matches("prompt_submitted").count(), 1);
+    }
+
+    #[test]
     fn agy_mid_turn_steer_owed_ignores_interrupted_stop_and_settles_on_completed_or_invocation() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _sid, _rx) = queued_person_push_tests::daemon(dir.path());
@@ -27918,7 +27988,7 @@ mod crown_checkout_tests {
         d.owed.insert(session, steer);
 
         // An interrupted Stop (USER_CANCELED) must NOT settle the steer or lower the hand.
-        d.hook_frame(HookFrame {
+        d.on_hook(HookFrame {
             session: session.to_string(),
             event: crate::agents::agy::STOP.into(),
             reason: None,
@@ -27934,7 +28004,7 @@ mod crown_checkout_tests {
         assert!(d.board.tickets[0].raised.is_some(), "interrupted stop must not lower hand");
 
         // A completed Stop settles the mid-turn steer and lowers the hand.
-        d.hook_frame(HookFrame {
+        d.on_hook(HookFrame {
             session: session.to_string(),
             event: crate::agents::agy::STOP.into(),
             reason: None,
@@ -27954,7 +28024,7 @@ mod crown_checkout_tests {
         steer2.screen_acked = true;
         steer2.agy_queued = false;
         d.owed.insert(session, steer2);
-        d.hook_frame(HookFrame {
+        d.on_hook(HookFrame {
             session: session.to_string(),
             event: crate::agents::agy::PRE_INVOCATION.into(),
             reason: None,
@@ -27973,7 +28043,7 @@ mod crown_checkout_tests {
         queued_mid.screen_acked = true;
         queued_mid.agy_queued = true;
         d.owed.insert(session, queued_mid);
-        d.hook_frame(HookFrame {
+        d.on_hook(HookFrame {
             session: session.to_string(),
             event: crate::agents::agy::STOP.into(),
             reason: None,

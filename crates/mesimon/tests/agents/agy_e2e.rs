@@ -2529,6 +2529,67 @@ fn agy_crown_keeps_an_unconfirmed_delivery_across_restart() {
 }
 
 #[test]
+fn a_background_task_wake_leaves_the_crown_ask_for_the_end_of_the_turn() {
+    let Some(bed) = Bed::boot("agy-background-ask", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-background-ask");
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    let crown = ticket(&mut c, "Coordinate");
+    let crown = h.crown_idle(&mut c, crown);
+    agy_board(&mut c);
+    let worker = ticket(&mut c, "Build the workspace");
+    let key = c.key_of(worker);
+    assert!(matches!(c.crown_start(crown, &key, "shared_checkout"), Response::AgentStarted { .. }));
+    let id = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(0, "turn", "Build the workspace");
+    c.await_state(id, "worker running", |s| *s == SessionState::Running);
+    bed.cue("timer-stop");
+    c.await_state(id, "worker parked on the background task", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::Background }
+    });
+
+    // An idle background seat can accept a delivery. Hold the queue until
+    // the completion hook takes the seat back to Running.
+    let sock = h.paths.tmux_sock();
+    let sid = c.record(id).sid16();
+    let person = person_attaches(&sock, &sid);
+    let words = "Run the post-merge suite";
+    let Response::AgentAsked { asked: Some(ask), .. } =
+        c.crown_ask(crown, &key, words, Deliver::Idle, None)
+    else {
+        panic!("queue the crown's ask");
+    };
+    let queued = |c: &mut TestClient| {
+        pending_of(c, Some(worker)).into_iter().any(|p| {
+            p.action == PendingAction::Ask && !p.in_flight && p.text.as_deref() == Some(words)
+        })
+    };
+    assert!(queued(&mut c));
+    bed.cue("background-wake");
+    c.await_state(id, "background completion starts a turn", |s| *s == SessionState::Running);
+    person_leaves(&sock, &sid, person);
+    assert!(queued(&mut c), "the automatic turn must keep the crown's ask");
+    let receipt = c.agent_read(crown, &key).unwrap().asked.unwrap();
+    assert_eq!(receipt.ask, ask.ask);
+    assert_eq!(receipt.status, "queued");
+    assert_eq!(bed.prompts().len(), 1);
+
+    bed.cue("stop");
+    bed.await_prompt(1, "turn", words);
+    wait_until(Duration::from_secs(10), "the crown's ask is handed", || {
+        let receipt = c.agent_read(crown, &key).unwrap().asked.unwrap();
+        receipt.ask == ask.ask && receipt.status == "handed"
+    });
+    bed.cue("stop");
+    wait_until(Duration::from_secs(10), "the crown's ask is taken", || {
+        let receipt = c.agent_read(crown, &key).unwrap().asked.unwrap();
+        receipt.ask == ask.ask && receipt.status == "taken"
+    });
+    assert_eq!(feed_count(h, "queued_ask_dropped_by_hand", worker), 0);
+}
+
+#[test]
 fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
     let Some(bed) = Bed::boot("agy-ask-receipt", true) else { return };
     let mut c = TestClient::connect(&bed.h.paths.orch_sock());

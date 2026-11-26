@@ -4018,6 +4018,9 @@ pub(in crate::server) mod tests {
         };
         assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
         assert!(!b.d.ack_prompt_hook(b.crown, b.seat, &frame));
+        frame.payload["lastUserInput"] = words.into();
+        b.d.on_observed_hook(frame.clone(), true);
+        assert_eq!(b.d.crown_agy_wakes.len(), 1, "a task wake repeats the previous input");
         assert!(b.d.crown_wake_owed(b.seat));
         assert!(!b.d.settle_owed(INFLIGHT_MS - 1));
         assert!(b.d.settle_owed(INFLIGHT_MS));
@@ -4032,7 +4035,6 @@ pub(in crate::server) mod tests {
         let wake = b.d.pending_items().into_iter().find(|p| p.action == PendingAction::CrownWake);
         assert_eq!(wake.unwrap().held.as_deref(), Some(WAKE_UNCONFIRMED));
         assert_eq!(b.d.crown_wake_blocked(b.crown), Some(WakeHold::Busy));
-        frame.payload["lastUserInput"] = words.into();
         frame.payload["invocationNum"] = 1.into();
         assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
         frame.payload["invocationNum"] = 0.into();
@@ -4041,7 +4043,7 @@ pub(in crate::server) mod tests {
         frame.pane = Some(pane);
         let new_hand = mesimon_core::board::Raised { at: "@2".into(), ..old_hand };
         b.d.board.ticket_mut(b.worker).unwrap().raised = Some(new_hand.clone());
-        assert!(b.d.ack_agy_crown_wake(b.seat, &frame));
+        b.d.on_hook(frame.clone());
         assert!(b.d.crown_agy_wakes.is_empty());
         assert_eq!(b.d.board.ticket(b.worker).unwrap().raised.as_ref(), Some(&new_hand));
         assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));

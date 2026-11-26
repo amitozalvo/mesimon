@@ -43,6 +43,38 @@ fn prompt_of(v: &Value) -> Option<String> {
     is_step(v, "USER_EXPLICIT", "USER_INPUT").then(|| request(v["content"].as_str()?))?
 }
 
+/// Match the invocation's boundary even if newer rows have been appended
+/// by the time the hook reader opens the file. Missing evidence leaves the
+/// hook's ordinary prompt classification in place.
+pub(super) fn invocation_step_is_user_input(path: &Path, index: u64) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let start = meta.len().saturating_sub(TAIL_BYTES_MAX);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(meta.len() - start).read_to_end(&mut bytes).ok()?;
+    let mut lines = bytes.split(|&b| b == b'\n');
+    if start > 0 {
+        lines.next();
+    }
+    let step = lines
+        .rev()
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find(|step| step["step_index"].as_u64() == Some(index))?;
+    step["source"].as_str()?;
+    step["type"].as_str()?;
+    Some(is_step(&step, "USER_EXPLICIT", "USER_INPUT"))
+}
+
 impl crate::askqueue::TranscriptBoundary {
     pub(crate) fn at_end(path: &Path) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind};

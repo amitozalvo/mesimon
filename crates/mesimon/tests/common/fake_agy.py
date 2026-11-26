@@ -550,7 +550,8 @@ def main():
         st["words"] = words
         # Artifact decisions carry a trailing line break in the real provider hook.
         user_input = words + "\n" if words.startswith(("[Approved] ", "[Rejected] ")) else words
-        hook("PreInvocation", {"invocationNum": 0, "initialNumSteps": 1, "lastUserInput": user_input})
+        hook("PreInvocation", {"invocationNum": 0, "initialNumSteps": st["steps"],
+                               "lastUserInput": user_input})
         report("working")
 
     def submit():
@@ -581,17 +582,20 @@ def main():
             st["review_cursor"] = 0
             begin(words, "turn")
 
+    def finish_response():
+        step(st["conversation"], {"step_index": st["steps"], "source": "MODEL",
+                                  "type": "PLANNER_RESPONSE", "model": "gemini-3.8-flash-high",
+                                  "input_tokens": 2000, "cache_read_tokens": 12000,
+                                  "output_tokens": 30, "content": "done: " + st["words"]})
+        st["steps"] += 1
+
     def stop():
         if not st["working"]:
             return
         st["working"] = False
         st["tool_dialog"] = None
         st["footer"] = "? for shortcuts"
-        step(st["conversation"], {"step_index": st["steps"], "source": "MODEL",
-                                  "type": "PLANNER_RESPONSE", "model": "gemini-3.8-flash-high",
-                                  "input_tokens": 2000, "cache_read_tokens": 12000,
-                                  "output_tokens": 30, "content": "done: " + st["words"]})
-        st["steps"] += 1
+        finish_response()
         hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "error": ""})
         report("idle")
         if st["queued"]:
@@ -929,9 +933,23 @@ def main():
                     st["timers"] = ["[15:22:54] 1h 37m timer running"]
                     st["working"] = False
                     st["footer"] = "? for shortcuts"
+                    finish_response()
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": False, "error": ""})
                     paint()
                     report("idle")
+                elif cue == "background-wake":
+                    st["timers"] = []
+                    st["working"] = True
+                    st["footer"] = "esc to cancel"
+                    # agy 1.5.18 wakes at invocation zero with the last
+                    # prompt still in the payload and no new USER_INPUT.
+                    hook("PreInvocation", {"invocationNum": 0, "initialNumSteps": st["steps"],
+                                           "lastUserInput": st["words"]})
+                    step(st["conversation"], {"step_index": st["steps"], "source": "SYSTEM",
+                                              "type": "SYSTEM_MESSAGE", "content": "Task finished."})
+                    st["steps"] += 1
+                    paint()
+                    report("working")
                 elif cue == "timer-done":
                     st["timers"] = []
                     st["working"] = False

@@ -14,6 +14,9 @@ without asking the person.
 Case `ask-receipt` uses a fixture crown session to ask a live agy worker.
 It checks the same ask id at receipt, at turn end and in the crown wake.
 
+Case `background-ask` queues a prompt while a live agy task is parked, releases
+the task, and checks that the automatic invocation leaves the prompt queued.
+
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
 
@@ -43,7 +46,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 PLAN_CASES = ("plan", "plan-revision", "plan-park")
 CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, "ask-receipt",
-         "crown-wake", "crown-quota", "crown-tools")
+         "background-ask", "crown-wake", "crown-quota", "crown-tools")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
@@ -173,6 +176,8 @@ class Case:
             fixture.write_text("#!/bin/sh\nexec sleep 600\n")
             fixture.chmod(0o700)
             env["MESIMON_CLAUDE_BIN"] = str(fixture)
+        if result["case"] == "background-ask":
+            env["MESIMON_RECORD_TRACE"] = str(out / "hooks.jsonl")
         self.daemon_env = env
         self.start_daemon()
         self.nonce = "PERIWINKLE-" + uuid.uuid4().hex[:8].upper()
@@ -240,16 +245,27 @@ class Case:
             self.check_crown_wake()
             return
         crown_tools = self.result["case"] == "crown-tools"
-        title = CROWN_TOOLS_TITLE if crown_tools else TITLE if self.args.live else "/mcp"
+        background = self.result["case"] == "background-ask"
+        title = ("Run the background task described on this ticket" if background else
+                 CROWN_TOOLS_TITLE if crown_tools else TITLE if self.args.live else "/mcp")
         ticket = self.request("create_ticket", column="TODO", title=title,
                               workspace="shared_checkout")["id"]
         if crown_tools:
             self.request("set_crown_mode", mode="autonomous")
             self.request("crown_ticket", id=ticket)
         first_word = self.nonce if self.result["case"] == "brief" or crown_tools else "READY"
-        self.request("write_note", ticket=ticket, note=None, text=(
+        note = (
             f"# Question\n\nReply with the word {first_word} and nothing else. "
-            "Run no command and change no file."))
+            "Run no command and change no file.")
+        if background:
+            release = shlex.quote(str(self.repo / "release-task"))
+            note = (
+                "Call get_ticket, then use run_command with WaitMsBeforeAsync: 500 and "
+                f"CommandLine: `for i in $(seq 1 120); do test ! -f {release} || exit 0; "
+                "sleep 1; done`. Once it goes into the background, reply PARKED and "
+                "end the turn right away. Do not poll or wait for the task. When its "
+                "completion notification arrives, reply FINISHED and end that turn.")
+        self.request("write_note", ticket=ticket, note=None, text=note)
         if self.args.model:
             tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
             self.request("save_tier", scope="board", tier=tier)
@@ -280,6 +296,9 @@ class Case:
                 line.strip() == "> " + title for line in screen.splitlines())
         self.wait("agy's prefilled title", prefilled, 60)
         self.tm("send-keys", "-t", self.pane, "Enter")
+        if background:
+            self.check_background_ask(ticket)
+            return
         if not self.args.live:
             self.check_server_list()
             return
@@ -318,6 +337,50 @@ class Case:
             return
         for name, passed, detail in verdict(rows, self.nonce, crown=crown_tools):
             self.mark(name, passed, detail)
+
+    def check_background_ask(self, ticket):
+        trace = self.out / "hooks.jsonl"
+        feed = self.state / "activity.jsonl"
+        state = lambda reason: self.session()["state"] == {"state": "idle", "stop_reason": reason}
+        self.wait("agy parked with a background task", lambda: state("background"), self.args.timeout)
+        self.mark("agy parked with a background task", True)
+
+        words = f"Reply with {self.nonce} and nothing else."
+
+        def events(name):
+            return [r for r in read_transcript(feed) if r.get("ticket") == ticket and r.get("cmd") == name]
+
+        def invocations():
+            return [r["payload"] for r in read_transcript(trace)
+                    if r.get("session") == self.sid and r.get("event") == "AgyPreInvocation"
+                    and r["payload"].get("invocationNum") == 0]
+
+        # The background park can take words. An attached client keeps the
+        # ask pending until the automatic turn is underway.
+        client = subprocess.Popen(
+            [self.args.tmux, "-S", str(self.runtime / "tmux.sock"), "-C", "attach", "-t", self.pane],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.wait("client attached", lambda: self.tm("list-clients", "-F", "#{client_name}"), 10)
+            self.request("prompt_session", ticket=ticket, queued=True, text=words)
+            self.wait("ask queued", lambda: any(p["ticket"] == ticket and p.get("text") == words
+                      for p in self.request("snapshot")["pending"]), 10)
+            (self.repo / "release-task").touch()
+            self.wait("agy woke for the completed task", lambda: len(invocations()) == 2, 30)
+            self.wait("agy's background turn ended", lambda: state("end_turn"), self.args.timeout)
+            assert not events("queued_ask_dropped_by_hand"), "the automatic invocation dropped the ask"
+            self.mark("the automatic invocation kept the ask", True)
+        finally:
+            client.terminate()
+            client.wait(timeout=5)
+        self.wait("queued ask delivered", lambda: events("queued_ask_delivered"), 30)
+        self.wait("queued ask submitted", lambda: any(p.get("lastUserInput") == words
+                                                       for p in invocations()), 30)
+        self.wait("queued turn ended", lambda: state("end_turn"), self.args.timeout)
+        rows = read_transcript(transcript_path(self.session()["agy_conversation_id"]))
+        self.mark("agy replied to the queued ask", any(self.nonce in r.get("content", "") for r in rows
+                                                      if r.get("type") == "PLANNER_RESPONSE"))
+        self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
     def check_ask_receipt(self, worker):
         self.pane = None
@@ -646,7 +709,8 @@ def run(repo, args, parser):
         return 0
     if "crown-tools" in cases and (not args.live or not args.model):
         parser.error("crown-tools requires --live and --model to verify the first turn")
-    live_cases = {"file", *PLAN_CASES, "ask-receipt", "crown-wake", "crown-quota"}.intersection(cases)
+    live_cases = {"file", *PLAN_CASES, "ask-receipt", "background-ask",
+                  "crown-wake", "crown-quota"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

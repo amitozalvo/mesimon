@@ -52068,3 +52068,31 @@ passed 79/79 with clean fixture audit (note: `column_counts_the_named_plan_when_
 timed out once under heavy parallel load and passed on both standalone and full
 79-test reruns). Full workspace suite is owed after merge (`command.rs` and
 `server.rs` changed).
+
+## agy background task completions preserve queued asks (T-1533, 2026-11-27)
+
+T-1529's completed build added a `SYSTEM_MESSAGE`, then agy answered it with
+no intervening `USER_INPUT`. A live 1.5.18 trace on `gemini-4-neon-high`
+reproduced the drop. Both the typed prompt and the task wake had
+`invocationNum: 0` and the same `lastUserInput`. In that trace the prompt's
+`initialNumSteps: 1` ended at user step 0, while the wake's
+`initialNumSteps: 8` ended at model step 7 and the completion message was
+step 8. A real prompt entered at the same background park adds its own
+`USER_INPUT`, even when the person repeats the previous text.
+
+The hook reader checks the transcript row at `initialNumSteps - 1` in a
+bounded tail read. An invocation with a non-user row starts the turn and
+leaves receipts and queued asks pending. Frames without a readable
+boundary keep the prior hook behavior. A genuine prompt keeps its submission
+and receipt rules. The background park remains eligible for queued delivery
+under the existing holds, and any ask still queued when the task wakes can
+deliver after its fully idle stop.
+
+The live `background-ask` rig reproduced `queued_ask_dropped_by_hand` on
+the base build. With the fix, agy 1.5.18 on `gemini-4-neon-high` took the
+queued words as a new `USER_INPUT` after the completion turn and replied.
+`cargo ut` passed with the T-1491 help-search test skipped. The agy, prompt,
+compact and crown cases passed across hooks and mod with two isolated
+reruns. The new hooks fixture passed after putting its simulated crown
+at idle. The existing mod plan-parking case passed alone after an
+artifact-note timeout in the batch.

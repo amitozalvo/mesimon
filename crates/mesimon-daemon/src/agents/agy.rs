@@ -541,6 +541,30 @@ fn transcript_path(word: &str) -> bool {
         && !word.chars().any(char::is_control)
 }
 
+/// agy 1.5.18 reuses `lastUserInput` when a completed background task
+/// starts an invocation. A new prompt adds a USER_INPUT at initialNumSteps
+/// minus one. The task notification is added after that boundary.
+/// Read this on the hook reader so the writer only sees the classification.
+pub(crate) fn automatic_invocation(frame: &HookFrame) -> bool {
+    if frame.event != PRE_INVOCATION || frame.payload["invocationNum"].as_u64() != Some(0) {
+        return false;
+    }
+    let Some(index) = frame.payload["initialNumSteps"].as_u64().and_then(|n| n.checked_sub(1))
+    else {
+        return false;
+    };
+    let Some(path) = frame.payload["transcriptPath"].as_str().filter(|p| transcript_path(p)) else {
+        return false;
+    };
+    let Some(conversation) = frame_conversation(frame) else { return false };
+    let path = Path::new(path);
+    if !path.ends_with(Path::new(conversation).join(".system_generated/logs/transcript_full.jsonl"))
+    {
+        return false;
+    }
+    history::invocation_step_is_user_input(path, index) == Some(false)
+}
+
 /// Older boards saved the lead id beside whichever child last reported.
 /// Correct that known CLI layout on load, even for a seat that stays asleep.
 pub(crate) fn repair_saved_transcript(record: &mut SessionRecord) {
@@ -855,8 +879,8 @@ impl AgentAdapter for Agy {
             }
         }
         match frame.event.as_str() {
-            // The first model call of a turn is its prompt taken; a later
-            // one is the same turn going on.
+            // A later model call continues this turn. The hook reader
+            // checks whether a first call actually took a new prompt.
             PRE_INVOCATION => {
                 let first = payload.get("invocationNum").and_then(Value::as_u64).unwrap_or(0) == 0;
                 if first || record.agy_review_count > 0 {
@@ -1390,6 +1414,35 @@ mod tests {
         // The idle report that follows a stop never restates the turn's end.
         rec.state = SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn };
         assert_eq!(Agy.parse_hook(&title("idle", false), &mut rec).signal, None);
+    }
+
+    #[test]
+    fn invocation_step_distinguishes_a_task_wake_from_repeated_prompt_words() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(ID).join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE"}
+{"step_index":2,"source":"SYSTEM","type":"SYSTEM_MESSAGE"}
+{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT"}
+"#,
+        )
+        .unwrap();
+        let mut hook = frame(
+            PRE_INVOCATION,
+            json!({
+                "conversationId": ID, "transcriptPath": path,
+                "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "Continue",
+            }),
+        );
+        assert!(automatic_invocation(&hook), "the wake reuses old prompt text");
+        hook.payload["initialNumSteps"] = 4.into();
+        assert!(!automatic_invocation(&hook), "an identical new prompt has its own step");
+        hook.payload["initialNumSteps"] = 2.into();
+        hook.payload["invocationNum"] = 1.into();
+        assert!(!automatic_invocation(&hook), "a later invocation has no new prompt to check");
     }
 
     /// An Esc mid-turn (1.5.9, T-1233): no `Stop`, the feed goes `working`

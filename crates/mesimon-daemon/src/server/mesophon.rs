@@ -3891,7 +3891,9 @@ impl Daemon {
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(0)
                     == 0;
-                if first && agy::frame_conversation(frame) == agy_lead {
+                if matches!(observation.signal, Some(Signal::UserPromptSubmit))
+                    && agy::frame_conversation(frame) == agy_lead
+                {
                     let receipt =
                         frame.payload["lastUserInput"].as_str().and_then(agy::artifacts::receipt);
                     let request = self.control_plan(id).map(|(r, _)| r.to_owned());
