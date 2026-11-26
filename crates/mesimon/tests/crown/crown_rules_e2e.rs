@@ -16,7 +16,7 @@
 use crate::common;
 use common::*;
 
-use mesimon_core::command::{Command, Response};
+use mesimon_core::command::{Command, CrownNoteView, Response};
 use mesimon_core::mcp::crown_view;
 use mesimon_core::Principal;
 
@@ -25,10 +25,17 @@ const STUB: &str =
 
 /// One `list_board` from `session`: the rules beside it, or `None`.
 fn listed(c: &mut TestClient, session: uuid::Uuid) -> Option<String> {
+    listed_with_notes(c, session).map(|(rules, _)| rules)
+}
+
+fn listed_with_notes(
+    c: &mut TestClient,
+    session: uuid::Uuid,
+) -> Option<(String, Vec<CrownNoteView>)> {
     match c.send_raw(Principal::Agent { session }, Command::AgentListBoard) {
-        Response::CrownRules { rules, inner } => {
+        Response::CrownRules { rules, notes, inner } => {
             assert!(matches!(*inner, Response::AgentBoard { .. }), "{inner:?}");
-            Some(rules)
+            Some((rules, notes))
         }
         Response::AgentBoard { .. } => None,
         other => panic!("list_board: {other:?}"),
@@ -59,7 +66,7 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
         Principal::Agent { session: sa },
         Command::AgentReadTicket { key: "T-999".into(), full: false, plan: false },
     ) {
-        Response::CrownRules { rules, inner } => {
+        Response::CrownRules { rules, inner, .. } => {
             assert_eq!(rules, crown_view());
             assert!(matches!(*inner, Response::Err { .. }), "{inner:?}");
         }
@@ -291,7 +298,7 @@ fn a_deferred_answer_as_the_first_call_carries_the_rules() {
         answers: None,
     };
     match c.send_raw(Principal::Agent { session: sa }, answer) {
-        Response::CrownRules { rules, inner } => {
+        Response::CrownRules { rules, inner, .. } => {
             assert_eq!(rules, crown_view());
             assert!(
                 matches!(*inner, Response::AgentAnswered { .. }),
@@ -343,7 +350,7 @@ fn a_deferred_plan_accept_as_the_first_call_carries_the_rules() {
     let accept =
         Command::AgentAcceptPlan { key: kw.clone(), seen: Some(seen), request: "toolu_p1".into() };
     match c.send_raw(Principal::Agent { session: sa }, accept) {
-        Response::CrownRules { rules, inner } => {
+        Response::CrownRules { rules, inner, .. } => {
             assert_eq!(rules, crown_view());
             assert!(
                 matches!(*inner, Response::AgentPlanAccepted { .. }),
@@ -408,7 +415,7 @@ fn a_deferred_plan_sent_back_as_the_first_call_carries_the_rules() {
         text: "Use echo, not Write.".into(),
     };
     match c.send_raw(Principal::Agent { session: sa }, revise) {
-        Response::CrownRules { rules, inner } => {
+        Response::CrownRules { rules, inner, .. } => {
             assert_eq!(rules, crown_view());
             assert!(
                 matches!(&*inner, Response::AgentPlanAccepted { outcome, .. } if outcome == "input_sent"),
@@ -419,4 +426,80 @@ fn a_deferred_plan_sent_back_as_the_first_call_carries_the_rules() {
     }
     next.join().unwrap();
     assert_eq!(listed(&mut c, sa), None, "told by the deferred reply");
+}
+
+/// T-1511: through the real `mesimon mcp` shim, `crown_rules` and the crown
+/// ticket's own note index (`id` + `name`) ride inside `content[0]` JSON
+/// (never a `content[1]` block that Codex JS `exec` wrappers drop), and
+/// own-ticket `get_ticket` preserves its `crown` field.
+#[test]
+fn crown_rules_and_note_index_ride_content_zero_json() {
+    use mesimon_core::board::AgentTools;
+    use serde_json::{json, Value};
+
+    let Some(h) = Harness::boot("crown-rules-json", Some(STUB)) else { return };
+    let mut c = h.client("crown-rules-json");
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+
+    let crown_t = c.create_ticket("Coordinate Astra");
+    let worker_t = c.create_ticket("Worker slice");
+    let worker_key = c.board().ticket(worker_t).unwrap().short_key.clone();
+    let Response::NoteWritten { note: Some(desc_id) } = c.request(Command::WriteNote {
+        ticket: crown_t,
+        note: None,
+        text: "# Crown brief\n\nCoordinate the batch.".into(),
+        rev: None,
+    }) else {
+        panic!("write crown brief");
+    };
+    let Response::NoteWritten { note: Some(ledger_id) } = c.request(Command::WriteNote {
+        ticket: crown_t,
+        note: None,
+        text: "# Standing ledger\n\nBatch state.".into(),
+        rev: None,
+    }) else {
+        panic!("write crown ledger");
+    };
+    let Response::NoteWritten { note: Some(worker_note) } = c.request(Command::WriteNote {
+        ticket: worker_t,
+        note: None,
+        text: "# Worker spec\n\nShip the fix.".into(),
+        rev: None,
+    }) else {
+        panic!("write worker spec");
+    };
+
+    let sa = c.spawn_claude(crown_t);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
+    let mut mcp = Shim::start_with(&h.paths.orch_sock(), sa, &["--tools", AgentTools::Full.word()]);
+
+    // 1. Keyed worker `get_ticket` on refresh: `content` has 1 block, worker's
+    // own `notes` stay intact, and `crown_rules` + `crown_notes` (`id`, `name`)
+    // ride inside `content[0]` JSON.
+    let raw = mcp.call("get_ticket", json!({ "key": worker_key }));
+    assert_eq!(raw["isError"], false, "{raw}");
+    let blocks = raw["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1, "must not emit content[1]: {raw}");
+    let body: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["key"], worker_key);
+    assert_eq!(body["notes"][0]["id"], worker_note.to_string());
+    assert_eq!(body["crown_rules"], crown_view());
+    let expected_notes = json!([
+        { "id": desc_id, "name": "Crown brief" },
+        { "id": ledger_id, "name": "Standing ledger" },
+    ]);
+    assert_eq!(body["crown_notes"], expected_notes, "{body}");
+
+    // Second call omits `crown_rules` and `crown_notes`.
+    let second = mcp.call_ok("list_board", json!({}));
+    assert!(second.get("crown_rules").is_none() && second.get("crown_notes").is_none(), "{second}");
+
+    // 2. Own-ticket `get_ticket` on refresh preserves `crown` (no duplicate `crown_rules`).
+    crown_again(&mut c, sa);
+    let own_raw = mcp.call("get_ticket", json!({}));
+    assert_eq!(own_raw["content"].as_array().unwrap().len(), 1, "{own_raw}");
+    let own: Value = serde_json::from_str(own_raw["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(own["crown"], crown_view());
+    assert!(own.get("crown_rules").is_none(), "{own}");
+    assert_eq!(own["notes"].as_array().unwrap().len(), 2);
 }

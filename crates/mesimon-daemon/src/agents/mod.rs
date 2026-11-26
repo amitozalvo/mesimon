@@ -263,6 +263,10 @@ pub struct LaunchContext<'a> {
     pub session: uuid::Uuid,
     pub tools: AgentTools,
     pub brief: bool,
+    /// This launch's ticket currently wears the board's crown (T-1511):
+    /// Codex omits its worker-only `SessionStart` brief hook, and agy marks
+    /// the core crown MCP tools eager.
+    pub crowned: bool,
     pub column: ColumnSettings,
     /// Plan mode for THIS launch (T-434): the composer's or the ask field's
     /// `^p`, or the crown's `plan`. Overrides the column's `claude_mode`

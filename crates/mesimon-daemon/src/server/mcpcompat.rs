@@ -134,6 +134,7 @@ mod tests {
         let told = Some((uuid::Uuid::nil(), 3));
         let wrapped = || Response::CrownRules {
             rules: "rules".into(),
+            notes: Vec::new(),
             inner: Box::new(Response::Err { message: "a refusal".into() }),
         };
         let (old, old_told) = wire_reply(wrapped(), told, true);

@@ -40,7 +40,9 @@ fn main() -> Result<()> {
                 == Some(mesimon_daemon::agents::agy::BRIEF_PROVIDER)
             {
                 println!("{}", mesimon_daemon::agents::agy::brief_answer());
-            } else if std::env::var("MESIMON_AGENT_BRIEF").as_deref() == Ok("1") {
+            } else if std::env::var("MESIMON_AGENT_BRIEF").as_deref() == Ok("1")
+                && !mesimon_daemon::agents::codex::session_is_crowned_from_env()
+            {
                 println!(
                     "{}",
                     serde_json::json!({"hookSpecificOutput": {

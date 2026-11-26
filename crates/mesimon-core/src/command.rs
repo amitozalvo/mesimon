@@ -2659,16 +2659,25 @@ pub enum Response {
         #[serde(default)]
         seen: Option<String>,
     },
-    /// A crowned session's call answered with the crown's rules beside it
-    /// (T-930): `rules` is `mcp::crown_view()`, `inner` the call's own
-    /// answer. The daemon sends it on the first call after the session was
-    /// crowned, after its conversation compacted or cleared, and after the
-    /// daemon started, whichever tool that call is; every other receipt
-    /// names where the rules are read (`mcp::CROWN_RULES_AT`).
+    /// A crowned session's call answered with the crown's rules and its own
+    /// ticket's note index (`id`, `name`) beside it (T-930, T-1511): `rules`
+    /// is `mcp::crown_view()`, `notes` the crown ticket's notes, and `inner`
+    /// the call's own answer. The MCP shim embeds both into `content[0]` JSON
+    /// so code-mode wrappers that parse `content[0]` alone keep them.
     CrownRules {
         rules: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<CrownNoteView>,
         inner: Box<Response>,
     },
+}
+
+/// One note on the crown's own ticket, by id and name, carried beside
+/// `crown_rules` when a refresh lands on another call (T-1511).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownNoteView {
+    pub id: ulid::Ulid,
+    pub name: String,
 }
 
 /// Output explicitly shared by a person; never an agent transcript or shell input API.

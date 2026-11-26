@@ -356,6 +356,61 @@ fn write_private(path: &Path, value: &Value) -> Result<(), String> {
     hook_settings::write_private(path, value).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Core MCP tools marked `eager: true` when an agy seat is crowned (T-1511),
+/// narrowed to what the column's `AgentTools` tier admits. Situational tools
+/// (`set_workspace`, `ask_board`, `read_attachment`, `read_shell`,
+/// `request_close_shell`, `help`) stay lazy via `call_mcp_tool`.
+///
+/// Compaction limit (measured on agy 1.5.18): `hooks.json` exposes only
+/// `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`,
+/// `PostInvocation` and `Stop` (`LIFECYCLE_HOOK_ON_COMPACTION` is internal to
+/// `.genai` SDK hooks, not `hooks_go_proto.HookArgs`), `TitleInput` omits
+/// `CompactionInfo`, and `transcript_full.jsonl` records no checkpoint or
+/// compaction step. The daemon therefore resets `crown_rules` on lead
+/// `AgySessionStart`s, `AgyTitle` conversation switches (`/clear`, `/resume`),
+/// crownings and daemon restarts, while keeping these core crown tools eager
+/// across in-conversation compactions.
+pub const CROWN_EAGER_TOOLS: [&str; 20] = [
+    "get_ticket",
+    "list_board",
+    "read_note",
+    "write_note",
+    "create_ticket",
+    "move_ticket",
+    "tag_ticket",
+    "rename_ticket",
+    "archive_ticket",
+    "start_agent",
+    "sleep_agent",
+    "ask_agent",
+    "answer_agent",
+    "accept_plan",
+    "merge_ticket",
+    "hold_ticket",
+    "watch_ticket",
+    "sample_agent",
+    "raise_hand",
+    "lower_hand",
+];
+
+fn eager_tools(tier: AgentTools, brief: bool, crowned: bool) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    if tier == AgentTools::Off {
+        return map;
+    }
+    if crowned {
+        for name in CROWN_EAGER_TOOLS {
+            if mesimon_core::mcp::tier_needed_by_tool(name).is_some_and(|need| tier >= need) {
+                map.insert(name.into(), json!({"eager": true}));
+            }
+        }
+    } else if brief {
+        // An ordinary worker's first turn needs `get_ticket` before reading any schema.
+        map.insert("get_ticket".into(), json!({"eager": true}));
+    }
+    map
+}
+
 /// Write the session's folder and settings file, rewritten on every launch
 /// (a wake's binary or socket may have moved). Returns `(folder, settings)`.
 fn prepare(context: &LaunchContext<'_>, trusted: &[String]) -> Result<(PathBuf, PathBuf), String> {
@@ -379,14 +434,13 @@ fn prepare(context: &LaunchContext<'_>, trusted: &[String]) -> Result<(PathBuf, 
     );
     write_private(&agents.join("hooks.json"), &hooks)?;
     // Rewritten or removed on every launch: a wake follows the column's tier
-    // as it stands then.
+    // and crown state as they stand then.
     let mcp = agents.join("mcp_config.json");
     if tools {
         let mut config = hook_settings::mcp_config(paths, &bin, session, context.tools);
-        if context.brief {
-            // The first turn needs this tool before it has read any schema.
-            config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"] =
-                json!({"get_ticket": {"eager": true}});
+        let eager = eager_tools(context.tools, context.brief, context.crowned);
+        if !eager.is_empty() {
+            config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"] = Value::Object(eager);
         }
         write_private(&mcp, &config)?;
     } else if let Err(e) = std::fs::remove_file(&mcp) {
@@ -927,6 +981,7 @@ mod tests {
             session: uuid::Uuid::from_u128(7),
             tools: AgentTools::Off,
             brief: false,
+            crowned: false,
             column: ColumnSettings::default(),
             plan: false,
             tier,
@@ -1170,7 +1225,10 @@ mod tests {
         assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
         assert!(rec.agy_plan_request.is_none());
         let _ = Agy.parse_hook(
-            &frame(TITLE, json!({"conversation_id": ID, "agent_state": "idle", "artifact_count": 0})),
+            &frame(
+                TITLE,
+                json!({"conversation_id": ID, "agent_state": "idle", "artifact_count": 0}),
+            ),
             &mut rec,
         );
         assert_eq!(rec.agy_review_count, 0);
@@ -1201,7 +1259,10 @@ mod tests {
         let named = Agy.parse_hook(&stop("MAX_INVOCATIONS", true, ""), &mut rec);
         assert_eq!(named.detail.as_deref(), Some("MAX_INVOCATIONS"));
         // Background tasks still run: the seat parks at `Idle{Background}` until their stop.
-        assert_eq!(Agy.parse_hook(&stop("NO_TOOL_CALL", false, ""), &mut rec).signal, Some(PARKED_STOP));
+        assert_eq!(
+            Agy.parse_hook(&stop("NO_TOOL_CALL", false, ""), &mut rec).signal,
+            Some(PARKED_STOP)
+        );
     }
 
     /// T-1237: the transcript is the hooks' path, recorded on 1.5.9; the
@@ -1447,6 +1508,45 @@ mod tests {
         assert_eq!(hooks["mesimon"]["SessionStart"].as_array().unwrap().len(), 1);
         let config = read_json(&dir.join(".agents/mcp_config.json"));
         assert!(config["mcpServers"][mesimon_core::mcp::SERVER_NAME].get("tools").is_none());
+
+        // T-1511: a crowned agy seat marks the core crown MCP tools eager even
+        // when the worker brief is off, narrowed to what the column admits.
+        let listed: std::collections::HashSet<String> = mesimon_core::mcp::tools()
+            .into_iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for name in CROWN_EAGER_TOOLS {
+            assert!(listed.contains(name), "{name} missing from mcp::tools()");
+        }
+        let crowned_full = LaunchContext {
+            tools: AgentTools::Full,
+            crowned: true,
+            brief: false,
+            ..context(&paths, &repo, tier.clone())
+        };
+        launch_with(&crowned_full, Some(ID), &[]).unwrap();
+        let config = read_json(&dir.join(".agents/mcp_config.json"));
+        let eager =
+            config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"].as_object().unwrap();
+        assert_eq!(eager.len(), CROWN_EAGER_TOOLS.len(), "{eager:?}");
+        for name in CROWN_EAGER_TOOLS {
+            assert_eq!(eager[name], json!({"eager": true}), "{name}");
+        }
+        let crowned_read = LaunchContext {
+            tools: AgentTools::Read,
+            crowned: true,
+            brief: true,
+            ..context(&paths, &repo, tier.clone())
+        };
+        launch_with(&crowned_read, None, &[]).unwrap();
+        let config = read_json(&dir.join(".agents/mcp_config.json"));
+        let read_eager =
+            config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"].as_object().unwrap();
+        assert_eq!(
+            read_eager.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["get_ticket", "list_board", "read_note", "sample_agent"],
+            "narrowed to Read rung: {read_eager:?}"
+        );
 
         // A wake into a column without the tools: no server, no rule, no brief.
         let off =

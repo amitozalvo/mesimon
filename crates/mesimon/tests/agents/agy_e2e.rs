@@ -405,6 +405,10 @@ fn an_agy_seat_takes_words_by_its_box_and_wakes_into_its_conversation() {
         .collect();
     assert_eq!(pair(&args, "--sock"), [bed.h.paths.orch_sock().to_str().unwrap()]);
     assert_eq!(pair(&args, "--session"), [id.to_string().as_str()]);
+    assert_eq!(
+        config["mcpServers"]["mesimon"]["tools"],
+        serde_json::json!({ "get_ticket": { "eager": true } })
+    );
     assert_eq!(read(&settings)["permissions"]["allow"], serde_json::json!(["mcp(mesimon/*)"]));
     // The shim answered as agy dials it: `server/discover` refused at once,
     // then the older handshake and the board's tools.
@@ -480,17 +484,72 @@ fn an_agy_seat_takes_words_by_its_box_and_wakes_into_its_conversation() {
         Response::Ok
     ));
 
-    // Park, and wake with words: agy's own conversation, the words by the box.
+    // Park, crown, and wake with words: agy's own conversation, the words by
+    // the box, and the crowned seat's core MCP tools rewritten eager (T-1511).
     assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
     c.await_state(id, "parked", |s| matches!(s, SessionState::Sleeping));
+    assert!(matches!(c.request(Command::CrownTicket { id: t }), Response::Ok));
     assert!(!matches!(c.prompt(t, "wake up and go"), Response::Err { .. }));
     wait_until(Duration::from_secs(10), "the wake's launch", || bed.launches().len() == 2);
     let woke = &bed.launches()[1];
     assert_eq!(pair(woke, "--conversation"), [MINTED]);
     assert_eq!(pair(woke, "--add-dir"), [folder.to_str().unwrap()]);
     assert_eq!(pair(woke, "--mode"), ["accept-edits"], "{woke:?}");
+    let crowned_tools = read(&folder.join(".agents/mcp_config.json"))["mcpServers"]["mesimon"]
+        ["tools"]
+        .as_object()
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        crowned_tools.len(),
+        mesimon_daemon::agents::agy::CROWN_EAGER_TOOLS.len(),
+        "{crowned_tools:?}"
+    );
+    for tool in mesimon_daemon::agents::agy::CROWN_EAGER_TOOLS {
+        assert_eq!(crowned_tools[tool], serde_json::json!({ "eager": true }), "{tool}");
+    }
     bed.await_prompt(4, "turn", "wake up and go");
     c.await_state(id, "agy on the wake's turn", |s| *s == SessionState::Running);
+
+    // Crowned agy seat delivers `crown_rules` once, ignores child subagent hooks
+    // and same-conversation wakes, and refreshes on an `AgyTitle` conversation switch.
+    let crown_listed = |c: &mut TestClient| {
+        matches!(
+            c.send_raw(Principal::Agent { session: id }, Command::AgentListBoard),
+            Response::CrownRules { .. }
+        )
+    };
+    assert!(crown_listed(&mut c), "crowned agy seat gets rules on first call");
+    assert!(!crown_listed(&mut c), "said once");
+    hook_send(
+        &bed.h.paths.hook_sock(),
+        &id.to_string(),
+        "AgySessionStart",
+        r#"{"conversationId":"bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"}"#,
+    );
+    assert!(!crown_listed(&mut c), "child subagent hook keeps lead's crown_rules");
+    let switched = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    hook_send(
+        &bed.h.paths.hook_sock(),
+        &id.to_string(),
+        "AgyTitle",
+        &serde_json::json!({ "conversation_id": switched, "agent_state": "working" }).to_string(),
+    );
+    wait_until(Duration::from_secs(5), "agy switched conversation", || {
+        c.record(id).agy_conversation_id.as_deref() == Some(switched)
+    });
+    assert!(crown_listed(&mut c), "in-pane agy conversation switch resets crown_rules");
+    assert!(!crown_listed(&mut c));
+    hook_send(
+        &bed.h.paths.hook_sock(),
+        &id.to_string(),
+        "AgyTitle",
+        &serde_json::json!({ "conversation_id": MINTED, "agent_state": "working" }).to_string(),
+    );
+    wait_until(Duration::from_secs(5), "agy conversation restored", || {
+        c.record(id).agy_conversation_id.as_deref() == Some(MINTED)
+    });
+    assert!(matches!(c.request(Command::Uncrown), Response::Ok));
 
     // One handler printed, once: the brief's, on the one `SessionStart` (the
     // first prompt's; a wake has none), as agy's system message. No reporter

@@ -8,10 +8,14 @@
 //! `Told`, the rules text's digest and when the reply went, and the start
 //! takes it back only where nothing since says the context changed. A new
 //! build whose rules read differently tells again, as does a Claude seat
-//! whose transcript shows a compaction since (or cannot say), and a Codex
-//! seat whose first snapshot names another thread or compaction count. On
-//! the simbly board, half the rules' deliveries in a day (six of twelve,
-//! 3,415 tokens each) followed a `U` that changed neither.
+//! whose transcript shows a compaction since (or cannot say), a Codex
+//! seat whose first snapshot names another thread or compaction count, and
+//! any agy seat (agy 1.5.18 emits no compaction hook, title field or
+//! transcript step, so only conversation starts, `AgyTitle` conversation
+//! switches and daemon restarts are observable; `get_ticket` with `full:
+//! true` carries the rules on demand, T-1511). On the simbly board, half
+//! the rules' deliveries in a day (six of twelve, 3,415 tokens each)
+//! followed a `U` that changed neither.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;

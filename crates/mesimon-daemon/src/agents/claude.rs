@@ -353,6 +353,7 @@ mod tier_tests {
             session: uuid::Uuid::from_u128(1),
             tools: AgentTools::Off,
             brief: false,
+            crowned: false,
             column: ColumnSettings::default(),
             plan: false,
             tier,

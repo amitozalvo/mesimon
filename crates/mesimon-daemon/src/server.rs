@@ -6724,6 +6724,18 @@ impl Daemon {
                 crate::agents::adapter(hook_kind).map(|adapter| adapter.parse_hook(&frame, record))
             })
             .unwrap_or_default();
+        // On agy, a lead's initial `AgySessionStart` or an in-pane `AgyTitle`
+        // conversation switch (`/clear`, `/resume`) opens a context without
+        // the crown's rules; child subagent hooks leave `agy_conversation_id`
+        // untouched and never reset the lead's record (T-1511).
+        let agy_now = self.board.session(id).and_then(|s| s.agy_conversation_id.as_deref());
+        let agy_switched = agy_lead.is_some() && agy_now != agy_lead.as_deref();
+        let agy_started = frame.event == crate::agents::agy::SESSION_START
+            && agy_now.is_some()
+            && crate::agents::agy::frame_conversation(&frame) == agy_now;
+        if agy_switched || agy_started {
+            self.crown_rules.forget(Some(id));
+        }
         // Pane death is transport lifecycle shared by shells and both agents.
         if frame.event == "PaneDied" {
             observation.signal = Some(Signal::PaneDied {
@@ -9467,13 +9479,17 @@ impl Daemon {
         session: uuid::Uuid,
         mut resp: Response,
     ) -> (Response, Option<(uuid::Uuid, u64)>) {
-        let crowned = self
+        let Some(crown_ticket) = self
             .board
             .sessions
             .iter()
             .find(|s| s.id == session)
-            .is_some_and(|rec| self.board.is_crowned(rec.ticket));
-        let Some(generation) = self.crown_rules.owed(session).filter(|_| crowned) else {
+            .map(|rec| rec.ticket)
+            .filter(|&ticket| self.board.is_crowned(ticket))
+        else {
+            return (resp, None);
+        };
+        let Some(generation) = self.crown_rules.owed(session) else {
             return (resp, None);
         };
         let told = Some((session, generation));
@@ -9483,7 +9499,20 @@ impl Daemon {
                 return (resp, told);
             }
         }
-        (Response::CrownRules { rules: mcp::crown_view(), inner: Box::new(resp) }, told)
+        let notes = self
+            .board
+            .ticket(crown_ticket)
+            .map(|t| {
+                t.notes
+                    .iter()
+                    .map(|n| mesimon_core::command::CrownNoteView {
+                        id: n.id,
+                        name: n.name.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (Response::CrownRules { rules: mcp::crown_view(), notes, inner: Box::new(resp) }, told)
     }
 
     /// `with_crown_rules` for a reply whose caller is a session, where it is.
@@ -23450,6 +23479,7 @@ impl Daemon {
             session: id,
             tools: self.agent_tools_for(ticket),
             brief: self.board.system_prompt,
+            crowned: self.board.is_crowned(ticket),
             plan,
             tier: self.tier_book().launch(ticket, kind),
             column: self
