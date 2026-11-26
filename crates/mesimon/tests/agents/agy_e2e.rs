@@ -259,6 +259,60 @@ fn agy_keeps_the_ticket_in_progress_until_the_whole_seat_finishes() {
 }
 
 #[test]
+fn an_agy_quota_stop_needs_you_and_wakes_the_crown() {
+    let Some(bed) = Bed::boot("agy-quota-stop", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-quota-stop");
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id: crown_session, .. } = start(&mut c, crown, true) else {
+        panic!("spawn agy crown")
+    };
+    bed.await_prompt(0, "turn", "Coordinate");
+    bed.cue("stop");
+    c.await_state(crown_session, "crown idle", |s| matches!(s, SessionState::Idle { .. }));
+
+    let worker = ticket(&mut c, "Build the parser");
+    let key = c.key_of(worker);
+    assert!(matches!(
+        c.crown_start(crown_session, &key, "shared_checkout"),
+        Response::AgentStarted { session_started: true, .. }
+    ));
+    let ws = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(1, "turn", "Build the parser");
+    c.await_state(ws, "worker running", |s| *s == SessionState::Running);
+
+    let error = "generating and executing: transport error (ResourceExhausted, HTTP 429): \
+                 Individual quota reached. Please upgrade your subscription to increase your \
+                 limits. Resets in \u{7}7m33s.: RESOURCE_EXHAUSTED (code 429)";
+    let body = serde_json::json!({
+        "conversationId": MINTED,
+        "terminationReason": "ERROR",
+        "error": error,
+    });
+    let hook_sock = h.paths.hook_sock();
+    let session = ws.to_string();
+    hook_send(&hook_sock, &session, "AgyStop", &body.to_string());
+    let quota = SessionState::RequiresAction { reason: Reason::QuotaResume };
+    c.await_state(ws, "worker on quota", |s| *s == quota);
+    let detail = c.record(ws).detail.expect("board detail");
+    assert!(detail.contains("Resets in 7m33s."), "{detail}");
+    assert!(!detail.contains('\u{7}'), "{detail}");
+
+    let sentence = format!("{key} \"Build the parser\" hit a usage limit");
+    wait_until(Duration::from_secs(10), "the crown receives the quota wake", || {
+        bed.prompts().get(2).is_some_and(|(_, text)| text.contains(&sentence))
+            && feed_count(h, "crown_wake_delivered", crown) == 1
+    });
+    let needs = c.agent_read(crown_session, &key).unwrap().needs_you.expect("quota stop");
+    assert_eq!(needs.reason, "quota");
+    assert_eq!(needs.detail.as_deref(), Some(detail.as_str()));
+}
+
+#[test]
 fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
     let Some(bed) = Bed::boot("agy-timers-menus", true) else { return };
     let mut c = bed.h.client("agy-timers-menus");

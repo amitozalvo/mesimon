@@ -17,6 +17,9 @@ It checks the same ask id at receipt, at turn end and in the crown wake.
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
 
+Case `crown-quota` replays agy's quota Stop for a watched worker and checks
+the live crown's wake and the reset detail in its ticket read.
+
 Case `sign-in` launches agy with a disposable HOME, reads the board and
 get_ticket at the login chooser, and sends no keys.
 
@@ -36,7 +39,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ("brief", "worktree-trust", "sign-in", "file", "plan", "plan-revision", "ask-receipt",
-         "crown-wake")
+         "crown-wake", "crown-quota")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 
@@ -220,7 +223,7 @@ class Case:
         if self.result["case"] == "worktree-trust":
             self.check_worktree_trust()
             return
-        if self.result["case"] == "crown-wake":
+        if self.result["case"] in ("crown-wake", "crown-quota"):
             self.check_crown_wake()
             return
         title = TITLE if self.args.live else "/mcp"
@@ -344,7 +347,9 @@ class Case:
         self.request("set_mcp_tools", on=False)
         self.request("set_crown_mode", mode="autonomous")
         self.request("set_crown_budget", budget=2)
-        crown = self.request("create_ticket", column="TODO", title="Reply READY with no tools.",
+        title = ("Reply READY. On a later worker stop, summarize its cause in one sentence."
+                 if self.result["case"] == "crown-quota" else "Reply READY with no tools.")
+        crown = self.request("create_ticket", column="TODO", title=title,
                              workspace="shared_checkout")["id"]
         if self.args.model:
             tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
@@ -363,6 +368,9 @@ class Case:
 
         self.wait("crown's first turn to finish", first_turn_finished, self.args.timeout)
         path = transcript_path(self.session()["agy_conversation_id"])
+        if self.result["case"] == "crown-quota":
+            self.check_quota_wake(crown, path)
+            return
         self.tm("send-keys", "-t", self.pane, "-l", "/model")
         self.tm("send-keys", "-t", self.pane, "Enter")
         def menu_open():
@@ -405,6 +413,55 @@ class Case:
         native = [r for r in rows if r.get("type") == "USER_INPUT" and self.nonce in r.get("content", "")]
         self.mark("one native wake and one receipt", len(native) == 1
                   and len(events("crown_wake_sent")) == len(events("crown_wake_delivered")) == 1)
+        self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
+
+    def check_quota_wake(self, crown, path):
+        worker = self.request("create_ticket", column="TODO", title="Quota fixture worker",
+                              workspace="shared_checkout")["id"]
+        sid = self.request("spawn_session", ticket=worker, kind="agy", submit_prompt=False,
+                           plan=False)["id"]
+        def worker_state():
+            return next(s["state"]["state"] for s in self.client.board()["sessions"] if s["id"] == sid)
+
+        self.wait("worker's idle composer", lambda: worker_state() == "idle", 30)
+        self.request("set_mcp_tools", on=True)
+        key = next(t["short_key"] for t in self.client.board()["tickets"] if t["id"] == worker)
+
+        def view():
+            return self.client.agent(self.sid, "agent_read_ticket", key=key)["ticket"]
+
+        response = self.client.agent(self.sid, "agent_watch_ticket", key=key, seen=view()["seen"])
+        if response.get("resp") not in ("agent_ticket", "agent_ticket_updated") or not view().get("watched"):
+            raise AssertionError(f"watch refused: {response}")
+        self.lab.hook(self.repo, sid, "AgyPreInvocation", {"invocationNum": 0})
+        self.wait("worker's turn", lambda: worker_state() == "running", 10)
+        self.lab.hook(self.repo, sid, "AgyStop", {
+            "terminationReason": "ERROR",
+            "error": "generating and executing: transport error (ResourceExhausted, HTTP 429): "
+                     "Individual quota reached. Please upgrade your subscription to increase your "
+                     "limits. Resets in 7m33s.: RESOURCE_EXHAUSTED (code 429)",
+        })
+        wake = f'{key} "Quota fixture worker" hit a usage limit'
+        self.wait("quota wake in the native crown transcript", lambda: any(
+            r.get("type") == "USER_INPUT" and wake in r.get("content", "")
+            for r in read_transcript(path)), 30)
+        feed = self.state / "activity.jsonl"
+        self.wait("quota wake acknowledged", lambda: any(
+            r.get("cmd") == "crown_wake_delivered" and r.get("ticket") == crown
+            for r in read_transcript(feed)), 30)
+        shutil.copyfile(feed, self.out / "activity.jsonl")
+        needs = view().get("needs_you") or {}
+        self.mark("live crown receives the usage-limit wake", True, wake)
+        self.mark("crown read reports quota and the reset window", needs.get("reason") == "quota"
+                  and "Resets in 7m33s." in needs.get("detail", ""))
+        self.wait("crown's wake turn finishes", lambda: self.session()["state"] ==
+                  {"state": "idle", "stop_reason": "end_turn"}, self.args.timeout)
+        rows = read_transcript(path)
+        wake_at = next(i for i, r in enumerate(rows)
+                       if r.get("type") == "USER_INPUT" and wake in r.get("content", ""))
+        reply = " ".join(r.get("content", "") for r in rows[wake_at + 1:] if r.get("type") == "PLANNER_RESPONSE")
+        self.mark("crown reply identifies the limit", any(word in reply.lower()
+                  for word in ("usage limit", "quota", "rate limit", "429")), reply)
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
     def check_sign_in(self):
@@ -538,7 +595,7 @@ def run(repo, args, parser):
     print(f"agy rig: {', '.join(cases)}; {'live' if args.live else 'no model call'}", flush=True)
     if args.lay:
         return 0
-    live_cases = {"file", "plan", "plan-revision", "ask-receipt", "crown-wake"}.intersection(cases)
+    live_cases = {"file", "plan", "plan-revision", "ask-receipt", "crown-wake", "crown-quota"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

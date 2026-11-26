@@ -607,16 +607,40 @@ const PARKED_STOP: Signal = Signal::Stop {
     teammates: 0,
 };
 
-/// What a `Stop` says. `fullyIdle: false` or live background work parks the
-/// completed lead turn at `Idle{Background}`: the seat stays working for its
-/// column and checkout while its idle composer accepts words, and the final
-/// idle report or `fullyIdle: true` stop finishes it.
+fn quota_error(error: &str) -> bool {
+    let error = mesimon_core::text::scrub_cells(error, false).to_ascii_lowercase();
+    let words: Vec<_> =
+        error.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    words == ["429"]
+        || words == ["rate", "limit"]
+        || words.iter().enumerate().any(|(i, _)| match &words[i..] {
+            ["resourceexhausted", ..]
+            | ["resource", "exhausted", ..]
+            | ["http" | "code" | "status", "429", ..]
+            | ["too", "many", "requests", ..]
+            | ["rate", "limited", ..]
+            | ["rate" | "usage", "limit", "reached" | "exceeded" | "hit", ..] => true,
+            ["quota", "reached" | "exhausted" | "exceeded", ..] => {
+                !matches!(words[..i].last(), Some(&("disk" | "disc")))
+            }
+            _ => false,
+        })
+}
+
+/// What a `Stop` says. A quota error stops the lead turn on its usage limit.
+/// `fullyIdle: false` or live background work parks the completed lead turn
+/// at `Idle{Background}`. The idle composer accepts words while the seat
+/// holds its column and checkout until the final idle report or stop.
 fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
     record.agy_stop = AgyStop::Reported;
+    let reason = payload.get("terminationReason").and_then(Value::as_str);
+    if reason == Some("ERROR") && payload["error"].as_str().is_some_and(quota_error) {
+        return Some(Signal::Attention { reason: Reason::QuotaResume });
+    }
     if payload.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
         return Some(PARKED_STOP);
     }
-    match payload.get("terminationReason").and_then(Value::as_str) {
+    match reason {
         Some("USER_CANCELED") => Some(Signal::TurnEnded { outcome: TurnOutcome::Interrupted }),
         Some(
             "ERROR" | "MAX_INVOCATIONS" | "MAX_FORCED_INVOCATIONS" | "MAX_TOKEN_BUDGET_EXCEEDED",
@@ -835,6 +859,7 @@ impl AgentAdapter for Agy {
                 if matches!(
                     result.signal,
                     Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(_) })
+                        | Some(Signal::Attention { reason: Reason::QuotaResume })
                 ) {
                     result.detail = payload
                         .get("error")
@@ -1379,12 +1404,21 @@ mod tests {
         };
         let seen = Agy.parse_hook(&stop("USER_CANCELED", true, ""), &mut rec);
         assert_eq!(seen.signal, Some(Signal::TurnEnded { outcome: TurnOutcome::Interrupted }));
-        let failed = Agy.parse_hook(&stop("ERROR", true, "quota\u{7} exhausted"), &mut rec);
-        assert_eq!(
-            failed.signal,
-            Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(FailReason::Unknown) })
-        );
-        assert_eq!(failed.detail.as_deref(), Some("quota exhausted"), "scrubbed for a cell");
+        for error in [
+            "generating and executing: transport error (Internal, HTTP 500)",
+            "internal error in quota service",
+            "failed writing state: Disk quota exceeded",
+            "unexpected HTTP 4290",
+            "retry job 429",
+        ] {
+            let failed = Agy.parse_hook(&stop("ERROR", true, error), &mut rec);
+            assert_eq!(
+                failed.signal,
+                Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(FailReason::Unknown) }),
+                "{error}"
+            );
+            assert_eq!(failed.detail.as_deref(), Some(error));
+        }
         let named = Agy.parse_hook(&stop("MAX_INVOCATIONS", true, ""), &mut rec);
         assert_eq!(named.detail.as_deref(), Some("MAX_INVOCATIONS"));
         // Background tasks still run: the seat parks at `Idle{Background}` until their stop.
@@ -1392,6 +1426,40 @@ mod tests {
             Agy.parse_hook(&stop("NO_TOOL_CALL", false, ""), &mut rec).signal,
             Some(PARKED_STOP)
         );
+    }
+
+    #[test]
+    fn an_error_stop_names_the_usage_limit_and_keeps_its_detail() {
+        let mut rec = record(SessionState::Running);
+        let error = "generating and executing: transport error (ResourceExhausted, HTTP 429): \
+                     Individual quota reached. Please upgrade your subscription to increase your \
+                     limits. Resets in \u{7}7m33s.: RESOURCE_EXHAUSTED (code 429)";
+        let stop = frame(STOP, json!({"terminationReason": "ERROR", "error": error}));
+        let seen = Agy.parse_hook(&stop, &mut rec);
+        let quota = Some(Signal::Attention { reason: Reason::QuotaResume });
+        assert_eq!(seen.signal, quota);
+        let detail = seen.detail.unwrap();
+        assert!(detail.contains("Resets in 7m33s."), "{detail}");
+        assert!(!detail.contains('\u{7}'), "{detail}");
+
+        for error in [
+            "ResourceExhausted",
+            "RESOURCE_EXHAUSTED",
+            "transport error (HTTP 429)",
+            "transport error (code 429)",
+            "Individual quota reached",
+            "quota exhausted",
+            "QUOTA_EXCEEDED",
+            "Too Many Requests",
+            "rate_limit_exceeded",
+            "usage limit reached",
+        ] {
+            let stop = frame(
+                STOP,
+                json!({"terminationReason": "ERROR", "fullyIdle": false, "error": error}),
+            );
+            assert_eq!(Agy.parse_hook(&stop, &mut rec).signal, quota, "{error}");
+        }
     }
 
     /// T-1237: the transcript is the hooks' path, recorded on 1.5.9; the

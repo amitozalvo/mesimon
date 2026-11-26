@@ -13,7 +13,7 @@
 //! expands in place — accordion, never an overlay (07 §4.3).
 
 use mesimon_core::attention::rank;
-use mesimon_core::board::{SessionKind, SessionRecord, SessionState, Ticket};
+use mesimon_core::board::{Reason, SessionKind, SessionRecord, SessionState, Ticket};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -1268,13 +1268,30 @@ pub(super) fn render(
     };
     let failure =
         sessions.iter().find_map(|s| s.resume_failure()).filter(|_| !(trail || doomed || held));
+    let quota = sessions
+        .iter()
+        .find(|s| {
+            s.kind == SessionKind::Agy
+                && s.state == SessionState::RequiresAction { reason: Reason::QuotaResume }
+        })
+        .filter(|_| !(trail || doomed || held))
+        .map(|s| {
+            let detail = mesimon_core::text::scrub_cells(s.detail.as_deref().unwrap_or(""), false);
+            if let Some(at) = detail.find("Resets in ").or_else(|| detail.find("Resets at ")) {
+                let reset = detail[at..].split('.').next().unwrap_or_default();
+                format!("quota ∙ {reset}")
+            } else {
+                "quota".into()
+            }
+        });
     let notice = raised
         .map(|r| (r, theme.attn_text()))
         .or_else(|| failure.map(|why| (why, register_style(theme, Register::Err))))
         .or_else(|| {
             (sessions.iter().any(|s| s.on_agy_sign_in()) && !(trail || doomed || held))
                 .then(|| (mesimon_core::board::AGY_SIGN_IN, theme.attn_text()))
-        });
+        })
+        .or_else(|| quota.as_deref().map(|line| (line, theme.attn_text())));
     if let Some((message, style)) = notice {
         let room = if brief_last { 0 } else { brief_room };
         let suffix = if raised.is_some() { more.as_str() } else { "" };

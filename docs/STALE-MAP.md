@@ -51768,3 +51768,44 @@ the old daemon's JSON heartbeat stale after five seconds, marking idle seats
 known T-1491 help-search failure and a Mesophon socket-close race that passed
 alone. Provider (37/37) and Codex startup recovery (5/5) e2es passed with clean
 fixture audits.
+
+## agy quota Stops ask for attention and wake the crown (T-1522, 2026-11-26)
+
+Four agy seats on the reported board stopped on quota at 20:19 local time.
+The agy 1.5.17/1.5.18 `Stop` had `terminationReason: "ERROR"` and this `error`.
+
+```text
+generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 7m33s.: RESOURCE_EXHAUSTED (code 429)
+```
+
+An agy lead `ERROR` Stop with a resource-exhausted status, an HTTP 429, or
+explicit quota or rate-limit wording now reports `RequiresAction{QuotaResume}`.
+The card's existing notice row shows `quota` and the reported reset window.
+The ticket detail and the crown's keyed `get_ticket` retain the scrubbed error
+excerpt. The existing `limits_the_crown` edge delivers `limited` (“hit a usage
+limit”) to the crown that started or watches the worker.
+
+The reproduction refuted treating all agy error Stops as `Failed{Unknown}`.
+Generic transport and internal errors still fail. A bare number embedded in an
+error and a disk quota exhaustion do not identify an account limit. The agy
+adapter uses the provider-neutral attention signal because the hook server
+attributes the `StopFailure` usage update to Claude.
+
+The agy adapter tests passed. All 53 `agy_e2e` tests passed on hooks. The new
+regression passed on hooks and mod and checks the reset excerpt, the crown's
+ticket read, and the crown's acknowledged wake. Both focused crown quota cases
+passed on hooks and mod. The 120-column board golden shows the quota notice.
+The first integration attempt inside the sandbox stopped at the daemon socket
+bind. The run with Unix socket and private tmux access passed its fixture audit.
+
+The live `crown-quota` rig passed on agy 1.5.18 with `gemini-4-neon-high`.
+It replayed the captured Stop for a watched worker and checked the crown's
+native prompt, the wake receipt, the reset detail in the crown's ticket read,
+and the model's reply identifying the usage limit. The first rig run used the
+current watch receipt shape against the legacy wire reader. The rerun checked
+both response shapes and verified the resulting watch on a keyed read.
+
+The final `cargo ut --no-fail-fast` run passed 3,682 tests, including the
+new board golden, and reproduced the existing T-1491 help-search failure
+`questions_in_a_persons_words_find_their_passage`. The fixture audits and
+`git diff --check` passed.

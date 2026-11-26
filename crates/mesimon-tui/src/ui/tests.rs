@@ -5188,6 +5188,27 @@ fn golden_agy_sign_in_120() {
 }
 
 #[test]
+fn golden_agy_quota_reset_120() {
+    let mut app = trust_app();
+    let rec = app.board_mut().sessions.iter_mut().find(|s| s.on_trust_dialog()).unwrap();
+    rec.kind = SessionKind::Agy;
+    rec.state = SessionState::RequiresAction { reason: mesimon_core::board::Reason::QuotaResume };
+    rec.detail = Some(
+        "generating and executing: transport error (ResourceExhausted, HTTP 429): Individual \
+         quota reached. Please upgrade your subscription to increase your limits. Resets in \
+         7m33s.: RESOURCE_EXHAUSTED (code 429)"
+            .into(),
+    );
+    let lines = render(&app, 120, 30);
+    assert!(
+        lines.iter().any(|line| line.contains("quota ∙ Resets in 7m33s")),
+        "{}",
+        lines.join("\n")
+    );
+    golden("board_agy_quota_reset_120x30", &lines);
+}
+
+#[test]
 fn golden_agy_worktree_trust_open_120() {
     let mut app = trust_app();
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.on_trust_dialog()).unwrap();

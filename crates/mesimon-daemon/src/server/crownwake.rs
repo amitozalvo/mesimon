@@ -4788,14 +4788,19 @@ pub(in crate::server) mod tests {
             confidence: Confidence::High,
         };
         let limited = change(SessionState::Running, quota.clone());
-        for kind in [SessionKind::Claude, SessionKind::Codex] {
+        let again = change(quota.clone(), quota.clone());
+        let left = change(quota, SessionState::Running);
+        let failed = change(
+            SessionState::Running,
+            SessionState::Failed { reason: mesimon_core::board::FailReason::Unknown },
+        );
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
             assert_eq!(limits_the_crown(kind, &limited), Some(WakeCause::Limited), "{kind:?}");
+            assert_eq!(limits_the_crown(kind, &again), None, "{kind:?}");
+            assert_eq!(limits_the_crown(kind, &left), None, "{kind:?}");
+            assert_eq!(limits_the_crown(kind, &failed), None, "{kind:?}");
         }
         assert_eq!(limits_the_crown(SessionKind::Bash, &limited), None, "a shell has no quota");
-        let again = change(quota.clone(), quota.clone());
-        assert_eq!(limits_the_crown(SessionKind::Claude, &again), None);
-        let left = change(quota.clone(), SessionState::Running);
-        assert_eq!(limits_the_crown(SessionKind::Claude, &left), None);
         let busy = Pending { turn: true, words: true, ..Pending::default() };
         assert_eq!(due(Some(WakeCause::Limited), None, &busy), Due::Wake(WakeCause::Limited));
         assert_eq!(WakeCause::Limited.clause(), "hit a usage limit");

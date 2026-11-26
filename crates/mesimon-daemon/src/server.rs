@@ -13773,7 +13773,11 @@ impl Daemon {
             } else {
                 agent_reason_word(reason).into()
             },
-            detail: rec.agy_pane_review().then(|| crate::agents::agy::artifacts::IN_PANE.into()),
+            detail: if rec.kind == SessionKind::Agy && reason == Reason::QuotaResume {
+                rec.detail.as_deref().map(scrub)
+            } else {
+                rec.agy_pane_review().then(|| crate::agents::agy::artifacts::IN_PANE.into())
+            },
             request: dialog
                 .map(|(request, _)| request.to_string())
                 .or_else(|| plan.map(|(request, _)| request.to_string())),
