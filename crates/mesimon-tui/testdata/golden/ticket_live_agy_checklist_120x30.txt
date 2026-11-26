@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ Fix OSC-11 detection
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  SESSIONS                  2
+
+                                                                                          ⠋ ᐱ agy                  >1y
+                                                                                          ◦ $ bash                 >1y
+                                                                                           x sleep
+
+
+
+
+
+
+
+
+ Earlier output
+ ⠋ 1/6 steps · State transition tests confirm the fix 20s
+   ⎿  ✓ Read the ticket
+      ● Run state transition tests
+      ○ Review the live pane                                                                 ▀█ ▄▀▀   █▀
+      ○ Check the goldens                                                                   ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+      ○ Record the decision                                                                 ███▀▀████▀▀█ █▀████
+      ○ Commit the fix                                                                      █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+ -- shift+enter  ask agent ----------------------------------------------------             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+ auto · Gemini 4 Carbon
+ jk select session ∙ enter focus ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n describe                      ? keys

@@ -40,6 +40,7 @@ use mesimon_daemon::agents::claude::composer::{
     is_agy_active_row, is_agy_placeholder, is_rule,
 };
 use ratatui::style::{Color, Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
 /// How often the pane is captured while the window shows it.
 pub(crate) const EVERY: Duration = Duration::from_millis(200);
@@ -63,6 +64,13 @@ pub(crate) const FADE_ROWS: usize = 4;
 /// Rows of the pane's own context above the composer's rule kept live: the
 /// status or spinner row Claude Code hangs there.
 const CONTEXT_ROWS: usize = 1;
+/// agy's update_steps tray has up to twelve steps; allow extra screen rows
+/// for wrapped titles and bound the search above the composer's rule.
+const AGY_CHECKLIST_STEPS: usize = 12;
+const AGY_CHECKLIST_ROWS: usize = 24;
+/// agy 1.5.18 fits its pending label to the width. Allow a few screen rows
+/// in case the terminal wraps it anyway, such as during a resize.
+const AGY_SPINNER_ROWS: usize = 3;
 /// The window when the screen shows neither a composer nor a dialog.
 const FALLBACK_ROWS: usize = 8;
 /// How far above a dialog's marker row its top is looked for: a plan
@@ -118,11 +126,17 @@ impl Paged {
 }
 
 impl Shot {
-    /// The first row of the live window: the composer's top rule and the
-    /// row above it; a dialog from its top (`dialog_top`); or the screen's
-    /// last `FALLBACK_ROWS` rows with words when neither shape is on it.
+    /// The first row of the live window: the context above the composer's
+    /// top rule or agy's attached checklist; a dialog from its top
+    /// (`dialog_top`); or the screen's last `FALLBACK_ROWS` rows with words
+    /// when neither shape is on it.
     pub(crate) fn anchor(&self) -> usize {
         if let Some(p) = self.boxed_prompt() {
+            if self.rows[p].text.starts_with('>') {
+                if let Some(checklist) = self.agy_checklist_top(p - 1) {
+                    return self.agy_checklist_context(checklist);
+                }
+            }
             return (p - 1).saturating_sub(CONTEXT_ROWS);
         }
         // Codex's composer (measured 2026-11-06, 0.166.0): a `›` row with no
@@ -136,6 +150,52 @@ impl Shot {
         }
         let end = self.rows.iter().rposition(|r| !r.blank()).map_or(n, |e| e + 1);
         end.saturating_sub(FALLBACK_ROWS)
+    }
+
+    /// Walk up from the composer through agy's step tray. Continuations
+    /// align with the title or follow a terminal-width row. The elbow with
+    /// a step status must root the whole block.
+    fn agy_checklist_top(&self, top: usize) -> Option<usize> {
+        let mut steps = 0;
+        for i in (top.saturating_sub(AGY_CHECKLIST_ROWS)..top).rev() {
+            let row = &self.rows[i];
+            if row.text.strip_prefix("  ⎿  ").is_some_and(is_agy_step) {
+                return Some(i);
+            }
+            if row.text.strip_prefix("     ").is_some_and(is_agy_step) {
+                steps += 1;
+                if steps == AGY_CHECKLIST_STEPS {
+                    return None;
+                }
+            } else if row.blank()
+                || !(row.text.starts_with("       ") || (i > 0 && self.fills_width(i - 1)))
+            {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn agy_checklist_context(&self, checklist: usize) -> usize {
+        let context = checklist.saturating_sub(CONTEXT_ROWS);
+        if checklist == 0 {
+            return context;
+        }
+        let first = checklist.saturating_sub(AGY_SPINNER_ROWS);
+        for i in (first..=context).rev() {
+            let row = &self.rows[i];
+            if matches!(row.text.trim_start().chars().next(), Some('\u{2800}'..='\u{28ff}')) {
+                return i;
+            }
+            if i == first || row.blank() || !self.fills_width(i - 1) {
+                break;
+            }
+        }
+        context
+    }
+
+    fn fills_width(&self, row: usize) -> bool {
+        self.cols > 0 && self.rows[row].text.trim_end().width() >= usize::from(self.cols)
     }
 
     /// The composer's own prompt row, where the words are typed: the row
@@ -468,6 +528,12 @@ impl Shot {
         }
         out
     }
+}
+
+fn is_agy_step(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(chars.next(), Some('✓' | '●' | '○' | '✗' | '-'))
+        && chars.as_str().strip_prefix(' ').is_some_and(|title| !title.trim().is_empty())
 }
 
 /// A dialog's selected option without its pointer: a space where the mark
@@ -2154,6 +2220,70 @@ mod tests {
             "  ⏵⏵ auto mode on",
         ]);
         assert_eq!(s.anchor(), 2);
+    }
+
+    #[test]
+    fn anchor_keeps_the_agy_spinner_and_wrapped_checklist_live() {
+        let mut s = shot(&[
+            "Earlier output",
+            "⠋ 1/6 steps · Checking the state machine",
+            " in the transition suite",
+            "  ⎿  ✓ Read the ticket",
+            "     ● Running the state transition test",
+            "s for disconnected sessions",
+            "     ○ Review the patch",
+            "       against the two prior fixes",
+            "     - Skip the network test",
+            "     ✗ Reproduce the failure",
+            "     ○ Commit the fix",
+            RULE,
+            "> ",
+            RULE,
+        ]);
+        s.cols = RULE.width() as u16;
+        assert_eq!(s.anchor(), 1, "start at the braille spinner before either kind of wrap");
+    }
+
+    #[test]
+    fn anchor_ignores_prose_and_unattached_checklist_rows() {
+        for above in [
+            ["Earlier output", "Some prose", "     a line of tool output"],
+            ["Earlier output", "     ✓ Done", "     ○ Pending"],
+            ["  ⎿  Tool result", "     ✓ Done", "     ○ Pending"],
+            ["  ⎿  ✓ Done", "ordinary prose separates the list", "     ○ Pending"],
+            ["  ⎿  ✓ Done", "     ○ Pending", ""],
+        ] {
+            let [a, b, c] = above;
+            let s = shot(&[a, b, c, RULE, "> ", RULE]);
+            assert_eq!(s.anchor(), 2, "{above:?}");
+        }
+        let claude = shot(&["Earlier output", "  ⎿  ✓ Done", "     ○ Pending", RULE, "❯ ", RULE]);
+        assert_eq!(claude.anchor(), 2);
+    }
+
+    #[test]
+    fn anchor_keeps_an_agy_checklist_without_a_spinner() {
+        let checklist =
+            ["  ⎿  ● Running", "       more checks", "     ○ Pending", RULE, "> ", RULE];
+        assert_eq!(shot(&checklist).anchor(), 0, "the elbow is already at the top");
+
+        let mut lines = vec!["Earlier output", "One row of context"];
+        lines.extend(checklist);
+        assert_eq!(shot(&lines).anchor(), 1);
+    }
+
+    #[test]
+    fn anchor_bounds_the_agy_checklist_search() {
+        let make = |steps: usize, wraps| {
+            let mut lines = vec!["⠋ Checking", "  ⎿  ● Running"];
+            lines.extend(std::iter::repeat_n("     ○ Pending", steps - 1));
+            lines.extend(std::iter::repeat_n("       continued", wraps));
+            lines.extend([RULE, "> ", RULE]);
+            shot(&lines)
+        };
+        assert_eq!(make(12, 12).anchor(), 0, "all twelve steps and twelve wrapped rows");
+        assert_eq!(make(13, 0).anchor(), 13, "too many steps");
+        assert_eq!(make(12, 13).anchor(), 25, "the elbow is beyond the row limit");
     }
 
     /// A dialog's heading is live, never in the fade (T-1143, the author

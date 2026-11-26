@@ -51898,3 +51898,23 @@ observer's beat and cancellation when activity returns.
 All 20 caffeine tests passed with a clean audit on rerun after a sandbox `ps`
 denial. `cargo ut --no-fail-fast` reproduced only the existing T-1491 help-search
 failure. `state_lab_e2e` passed on hooks and mod, eight tests per road.
+
+## Keep agy's checklist and spinner live above the ticket-page ask field (T-1530, 2026-11-27)
+
+The reported agy 1.5.18 frame put the spinner above six `update_steps` rows
+and the composer immediately below them. The old seam reserved one live row
+above the rule, so the checklist filled that row and the four fade rows
+before the spinner could be drawn.
+
+`Shot::anchor` now walks up from agy's composer rule and requires the
+checklist's indented elbow and status glyph. It keeps up to 12 steps in 24
+screen rows, including title continuations, then takes the context above
+the elbow. The installed agy 1.5.18 renderer fits its pending label and
+truncates task titles to the width. A bounded lookback also handles terminal
+wraps in the spinner line. Extra fade rows would still dim the active work.
+The ticket page keeps its existing height clamp, so the bottom of the
+checklist and the ask field take priority on short screens.
+
+Anchor tests cover wraps, bounds, ordinary output, and a checklist at the
+top of the pane. The six-step page golden checks placement, and the buffer
+test checks that all seven rows keep their live styling.

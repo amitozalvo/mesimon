@@ -17509,6 +17509,55 @@ fn the_box_opens_over_its_rule_and_the_status_line_stays() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+#[test]
+fn agy_spinner_and_six_checklist_steps_stay_live_above_the_ask_field() {
+    let mut board = fixture(false);
+    let session = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+    session.kind = SessionKind::Agy;
+    let mut app = app_graphite(board);
+    app.rich_keys = true;
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let rule = "─".repeat(78);
+    let checklist = [
+        "⠋ 1/6 steps · State transition tests confirm the fix 20s",
+        "  ⎿  ✓ Read the ticket",
+        "     ● Run state transition tests",
+        "     ○ Review the live pane",
+        "     ○ Check the goldens",
+        "     ○ Record the decision",
+        "     ○ Commit the fix",
+    ];
+    let show = |app: &mut App, steps: &str| {
+        let pane = format!("Earlier output\n{steps}\n{rule}\n>\n{rule}\nauto · Gemini 4 Carbon");
+        app.live = Some(crate::live::Live::fixed(
+            uuid_n(31),
+            crate::live::Shot { rows: crate::live::parse(&pane), cols: 78, cursor: None },
+        ));
+    };
+    // Fade rows lose bold even if their text is still visible.
+    let styled = checklist.map(|text| format!("\x1b[1m{text}\x1b[0m")).join("\n");
+    show(&mut app, &styled);
+
+    let is_ask = |line: &String| line.trim_start().starts_with("-- shift+enter  ask agent --");
+    let buf = cells(&app, 120, 30);
+    let lines = lines_of(&buf);
+    let ask = lines.iter().position(is_ask).expect("the closed ask field");
+    let first = ask.checked_sub(checklist.len()).expect("room above the ask field");
+    for (y, row) in (first..ask).zip(checklist) {
+        assert!(lines[y].starts_with(&format!(" {row}")), "{lines:#?}");
+        let x = 1 + row.len() - row.trim_start().len();
+        assert!(buf[(x as u16, y as u16)].modifier.contains(Modifier::BOLD), "faded: {row}");
+    }
+    golden("ticket_live_agy_checklist_120x30", &lines);
+
+    let longer = format!("{styled}{}", "\n     ○ Follow up".repeat(6));
+    show(&mut app, &longer);
+    let short = render(&app, 120, crate::layout::MIN_H);
+    let ask = short.iter().position(is_ask).expect("the closed ask field still fits");
+    assert!(short[ask - 1].contains("○ Follow up"), "{short:#?}");
+    assert!(!short.iter().any(|line| line.contains("1/6 steps")), "{short:#?}");
+}
+
 /// agy draws a ruled list of active subagents immediately under its input.
 /// On the page the whole list belongs above the ask control in every state.
 #[test]
