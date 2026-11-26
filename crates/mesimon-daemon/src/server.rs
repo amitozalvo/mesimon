@@ -655,6 +655,7 @@ enum Msg {
     /// A look at a worker's work at its turn's end (T-469): what decides
     /// whether the crown hears of it. Off-thread because it forks git.
     TurnProbed(TurnProbe),
+    HandTipRead(crownwake::HandTip, Box<dyn FnOnce(&mut Daemon) + Send>),
     /// The relay executor finished a job (T-215). What it means is decided
     /// here, on the writer, in `teamglue`.
     Team(crate::team::sync::Done),
@@ -1142,6 +1143,8 @@ pub struct Daemon {
     /// and where a wake's delta runs from. Kept in `crown.json` with the
     /// wakes (T-602). A new crown starts with it empty.
     crown_heard: Tracked<HashMap<ulid::Ulid, crownwake::Heard>>,
+    hand_turns: HashMap<ulid::Ulid, crownwake::HandTurn>,
+    hand_read: Option<crownwake::HandRead>,
     /// The raised hands the crown was told of and that came down for it
     /// (T-861), by worker, kept for their reason (T-922): the crown's keyed
     /// `get_ticket` reads it as `told_hand`. One per worker, taken by the
@@ -2044,6 +2047,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TornDown { .. } => "torn down".into(),
             Msg::ColumnEvicted { .. } => "column worktree freed".into(),
             Msg::TurnProbed(..) => "turn probed".into(),
+            Msg::HandTipRead(..) => "raised hand tip read".into(),
             Msg::Team(_) => "team".into(),
             Msg::Control(..) => "mesophon".into(),
             Msg::TranscriptRead(..) => "transcript read".into(),
@@ -2146,6 +2150,10 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.on_torn_down(ticket, archived, branch_kept, took)
             }
             Msg::TurnProbed(probe) => d.on_turn_probed(probe),
+            Msg::HandTipRead(tip, finish) => {
+                d.hand_tip_read(tip);
+                finish(&mut d);
+            }
             Msg::Team(done) => d.on_team(done),
             Msg::TranscriptRead(read) => d.control_transcript_read(*read),
             Msg::ShelfRead(build, pages) => d.shelf_read(*build, pages),
@@ -2184,6 +2192,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 )
                 .then(Vec::new);
                 let resp = d.handle_compatible(env, protocol, &stream);
+                let hand_read = d.hand_read.take();
                 let reviews = std::mem::take(&mut d.column_reviews);
                 let steers = d.steer_calls.take().unwrap_or_default();
                 if mutates {
@@ -2236,7 +2245,16 @@ pub fn run(paths: Paths) -> Result<()> {
                     } else {
                         let wait = d.session_saves.revision() != before;
                         let (response, told) = d.caller_rules(caller, resp);
-                        if steers.is_empty() && reviews.is_empty() {
+                        if let Some(read) = hand_read {
+                            let tx = d.tx.clone();
+                            std::thread::spawn(move || {
+                                let tip = read.run();
+                                let finish = Box::new(move |d: &mut Daemon| {
+                                    d.session_reply(reply, response, told, wait)
+                                });
+                                let _ = tx.send(Msg::HandTipRead(tip, finish));
+                            });
+                        } else if steers.is_empty() && reviews.is_empty() {
                             d.session_reply(reply, response, told, wait);
                         } else {
                             d.after_session_save(wait, move |_, saved| {
@@ -2547,6 +2565,8 @@ impl Daemon {
             crown_wake_entering: Default::default(),
             crown_wakes_taken: Default::default(),
             crown_heard: Default::default(),
+            hand_turns: HashMap::new(),
+            hand_read: None,
             crown_hands: Default::default(),
             crown_recheck: HashMap::new(),
             crown_recheck_until: 0,
@@ -9264,6 +9284,7 @@ impl Daemon {
         // edge that begins the turn to the edge that leaves it.
         if snapshot.kind.is_agent() {
             if !held_stop && crownexpect::turn_begins(&change.from, &change.to) {
+                self.hand_turns.remove(&snapshot.ticket);
                 self.turn_since.insert(id, now);
                 self.expect_new_turn(snapshot.ticket, id);
                 self.expect_began(snapshot.ticket, None, Some(id), now);
@@ -9311,8 +9332,11 @@ impl Daemon {
             }
             // A seat with no pane has no turn open (T-936), as a park,
             // whatever holds it working.
-            if !change.to.has_pane() && self.turns_open.contains(&snapshot.ticket) {
-                self.turns_open.remove(&snapshot.ticket);
+            if !change.to.has_pane() {
+                self.hand_turns.remove(&snapshot.ticket);
+                if self.turns_open.contains(&snapshot.ticket) {
+                    self.turns_open.remove(&snapshot.ticket);
+                }
             }
         }
         // The agent stopped on a question (T-420): the answer may change
@@ -9335,6 +9359,7 @@ impl Daemon {
         // watches it (T-802): the limit is no turn's end, so nothing else
         // would ever tell it the worker stopped.
         if let Some(cause) = crownwake::limits_the_crown(snapshot.kind, change) {
+            self.hand_turns.remove(&snapshot.ticket);
             self.note_crown_wake(snapshot.ticket, cause, None, None);
         }
         // A turn that ended on an error wakes it too (T-936): no turn's end
@@ -12746,7 +12771,9 @@ impl Daemon {
         // A hand on an agent the crown started wakes the crown (T-414),
         // with its reason in the sentence (T-1266, the person's decision
         // over T-414's "never the reason").
-        self.hear_hand(ticket, &reason);
+        if let Principal::Agent { session } = by {
+            self.hear_hand(ticket, *session, &reason);
+        }
         Response::AgentRaised { reason, board_version: self.board_version }
     }
 

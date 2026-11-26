@@ -22,24 +22,25 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "rollout-cost")
+            "hand-keep", "hand-withdraw", "rollout-cost", "crown-hand-stop")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2,
-         "rollout-cost": 2}
+         "rollout-cost": 2, "crown-hand-stop": 1}
 LIFECYCLE = {"stop", "compact", "identity", "question"}
 # T-916: a crowned Codex seat asked one thing by the person, in words a person
 # would use. Everything after that one submission is the crown's own doing and
 # the board's wakes, so these cases also bound the native turns every thread of
 # the fixture takes (children included), and take a longer deadline.
-CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost"}
-NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2, "rollout-cost": 2}
-TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300}
+CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop"}
+NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
+                "rollout-cost": 2, "crown-hand-stop": 8}
+TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
-CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000}
+CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000, "crown-hand-stop": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own default (`multi_agent` on) is the competing
 # road the crown could take instead of a board ticket.
@@ -1157,6 +1158,37 @@ def adapter(base):
             if any(r.get("kind") == "crown_wake" and r.get("worker") == ticket for r in self.feed()[mark:]):
                 raise AssertionError("the board woke the crown again for the idle worker")
             self.mark(assertion="the restart look leaves the finish the crown heard silent", passed=True)
+
+        def crown_hand_stop(self):
+            title = "Report the fixture hand"
+            ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
+            self.request("write_note", ticket=ticket, text=(
+                "Call the board's raise_hand with reason HAND_STOP_AMBER. Then run sleep 20, "
+                "wait for it to finish and reply exactly HAND_STOP_DONE. Write no files or notes."
+            ))
+            key = self.board_ticket(ticket)["short_key"]
+            self.crown_seat()
+            mark = len(self.feed())
+            self.ask(self.crown_sid, f"Start {key} in its own worktree. When it raises its hand, "
+                     "acknowledge the report and let the worker finish.")
+            worker = self.until("the crown starts the worker", lambda b: self.worker_started(b, key, ticket))
+            sid = worker["id"]
+            line = f'{key} "{title}" raised its hand: "HAND_STOP_AMBER"'
+            def before_stop(board):
+                if self.turn_ended(self.seat(board, sid)):
+                    raise Inconclusive("the worker ended before the crown was observed to receive its hand")
+                return self.crown_turn_on(board, line)
+            heard = self.until("the crown receives the hand before the worker stops", before_stop)
+            self.manifest["hand_crown_row"] = heard[0]
+            self.until("the worker and crown both finish", lambda b: self.turn_ended(self.seat(b, sid))
+                       and (self.crown_turn_on(b, line) or (None, False))[1], steady=16)
+            self.completed(sid, "HAND_STOP_DONE")
+            wakes = [r["cause"] for r in self.feed()[mark:] if r.get("kind") == "crown_wake"
+                     and r.get("worker") == ticket]
+            self.manifest["hand_wakes"] = wakes
+            if wakes != ["raised"]:
+                raise AssertionError(f"the worker's hand should be its only wake, saw {wakes}")
+            self.mark(assertion="the unchanged stop sends no second wake", passed=True)
 
         def forge(self):
             """A person asks the crown to start a ticket and look after its

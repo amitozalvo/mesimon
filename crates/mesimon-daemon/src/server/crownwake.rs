@@ -128,6 +128,7 @@
 use super::crownexpect::{overrun_clause, Overrun};
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// Why the words a turn ran on were sent. Stamped on the paste's owed entry
 /// (`tag_owed`) and moved to `Daemon::turn_asks` by its ack, so the turn
@@ -496,6 +497,9 @@ pub(super) struct CrownWake {
     /// sentence went still says why it was raised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hand: Option<String>,
+    /// Matches the in-memory turn baseline for the hand this wake carries.
+    #[serde(skip)]
+    hand_turn: Option<ulid::Ulid>,
     /// The background tasks still running when the turn this wake is about
     /// ended (T-1278), as that end listed them: `Some(0)` where the seat
     /// was parked on tasks with the registry's count lost (a restart).
@@ -975,6 +979,7 @@ impl CrownWake {
             merge,
             promotion: None,
             hand: None,
+            hand_turn: None,
             tasks,
         }
     }
@@ -1795,6 +1800,62 @@ pub(super) struct TurnProbe {
     why: ProbeWhy,
     gen: u64,
     found: Found,
+    hand_tip: Option<String>,
+}
+
+/// The live turn that raised a hand. The stop consumes this baseline once
+/// the crown has the hand's sentence. Across a restart the usual wakes apply.
+pub(super) struct HandTurn {
+    id: ulid::Ulid,
+    session: uuid::Uuid,
+    pane: Option<String>,
+    turn: Option<String>,
+    notes: u64,
+    tip: Option<String>,
+    told: bool,
+}
+
+/// Capture the refs directly, without waiting for the worktree sampler.
+/// The wake goes out on its usual road. The tool receipt waits for the read,
+/// so the worker's next tool call cannot move the tip ahead of the baseline.
+pub(super) struct HandRead {
+    worker: ulid::Ulid,
+    id: ulid::Ulid,
+    cwd: PathBuf,
+    branch: Option<(String, Vec<worktree::Leg>)>,
+}
+
+pub(super) struct HandTip {
+    worker: ulid::Ulid,
+    id: ulid::Ulid,
+    tip: Option<String>,
+}
+
+impl HandRead {
+    pub(super) fn run(self) -> HandTip {
+        let tip = if let Some((branch, legs)) = self.branch {
+            legs.iter()
+                .map(|leg| {
+                    let tip = worktree::branch_tip(&leg.repo, &branch);
+                    (!tip.is_empty()).then_some(tip)
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|tips| tips.join("+"))
+        } else {
+            checkout_head(&self.cwd)
+        };
+        HandTip { worker: self.worker, id: self.id, tip }
+    }
+}
+
+fn checkout_head(cwd: &Path) -> Option<String> {
+    let head = crate::git::git(cwd)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())?;
+    (!head.is_empty()).then_some(head)
 }
 
 impl Look {
@@ -1835,18 +1896,7 @@ impl Look {
                 Found::Branch(BranchLook::of(&legs), legs)
             }
             Look::Checkout(cwd) => {
-                let head = crate::git::git(&cwd)
-                    .args(["rev-parse", "--verify", "--quiet", "HEAD"])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .unwrap_or_default();
-                if head.is_empty() {
-                    Found::Unknown
-                } else {
-                    Found::Checkout { head }
-                }
+                checkout_head(&cwd).map(|head| Found::Checkout { head }).unwrap_or(Found::Unknown)
             }
         }
     }
@@ -1945,6 +1995,7 @@ impl Daemon {
 
     /// The owed words reached the agent: the turn now running is theirs.
     pub(super) fn mark_turn(&mut self, ticket: ulid::Ulid, ask: TurnAsk) {
+        self.hand_new_ask(ticket, ask);
         // The turn the crown's ask begins is the one its `expect_secs`
         // times (T-973).
         if let TurnAsk::Asked { ask: id, .. } = ask {
@@ -2008,6 +2059,8 @@ impl Daemon {
         // What the end left running, read at the edge as the end listed
         // them (T-1278): the line may go out minutes later.
         let tasks = seat.filter(|s| s.state.on_tasks()).map(|s| s.background_tasks.count());
+        let hand_tip =
+            settles.then(|| self.take_hand_tip(worker)).flatten().filter(|_| tasks.is_none());
         // Read before it is taken, so an edge that keeps the ask, or finds
         // none, leaves the ledger unmarked (T-839).
         let asked = self.turn_asks.get(&worker).copied();
@@ -2037,12 +2090,17 @@ impl Daemon {
         if let Some(owed) = self.crown_recheck.remove(&worker) {
             let fresh = end_turn && self.turns_open.remove(&worker);
             let u = owed.join(Unjudged { asked, fresh });
+            // Recovery can combine an older unjudged end with this one.
             self.probe_turn(worker, ProbeWhy::Restart { asked: u.asked, fresh: u.fresh });
             return;
         }
         if end_turn {
             let fresh = self.turns_open.remove(&worker);
-            self.probe_turn(worker, ProbeWhy::Turn { asked, fresh, tasks });
+            self.probe_with_hand(
+                worker,
+                ProbeWhy::Turn { asked, fresh, tasks },
+                hand_tip.filter(|_| fresh),
+            );
         }
     }
 
@@ -2175,6 +2233,10 @@ impl Daemon {
     /// worktree ticket, HEAD for a checkout. The writer forks nothing; the
     /// answer lands as `Msg::TurnProbed`.
     pub(super) fn probe_turn(&mut self, worker: ulid::Ulid, why: ProbeWhy) {
+        self.probe_with_hand(worker, why, None);
+    }
+
+    fn probe_with_hand(&mut self, worker: ulid::Ulid, why: ProbeWhy, hand_tip: Option<String>) {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
         if worker == crown {
             return;
@@ -2217,7 +2279,8 @@ impl Daemon {
         let gen = self.merge_target_gen;
         std::thread::spawn(move || {
             let found = look.run(worker);
-            let _ = tx.send(Msg::TurnProbed(TurnProbe { worker, crown, why, gen, found }));
+            let _ =
+                tx.send(Msg::TurnProbed(TurnProbe { worker, crown, why, gen, found, hand_tip }));
         });
     }
 
@@ -2236,7 +2299,7 @@ impl Daemon {
                 h.looks = h.looks.saturating_sub(1);
             }
             if self.board.crown == Some(p.crown) {
-                self.probe_turn(worker, p.why);
+                self.probe_with_hand(worker, p.why, p.hand_tip);
             }
             return;
         }
@@ -2340,6 +2403,20 @@ impl Daemon {
         {
             cause = Some(WakeCause::Delivered);
             heard.notice = false;
+        }
+        // Settle the git baseline even for a silent stop. Previously held
+        // news and a landing or forge update still follow their own roads.
+        if p.hand_tip.as_ref() == Some(&now.tip)
+            && matches!(
+                cause,
+                Some(WakeCause::Answered | WakeCause::Delivered | WakeCause::Finished)
+            )
+            && !merge_step
+            && landed.is_none()
+            && heard.opening.is_none()
+            && !self.forge.awaited(p.worker)
+        {
+            cause = None;
         }
         // A checkout has no branch for the train: its delivery wakes.
         let cause = match due(cause, held, &self.pending_on(p.worker, branch.as_ref())) {
@@ -2826,11 +2903,75 @@ impl Daemon {
     /// A worker raised its hand (T-414): the crown that claims it is woken
     /// with the reason on the wake (T-1266), the latest hand's where two
     /// went up before the sentence did.
-    pub(super) fn hear_hand(&mut self, worker: ulid::Ulid, reason: &str) {
+    pub(super) fn hear_hand(&mut self, worker: ulid::Ulid, session: uuid::Uuid, reason: &str) {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
         if self.crown_claims(worker, crown, WakeCause::Raised) {
+            let hand_turn = self.follow_hand(worker, session);
             let reason = reason.to_string();
-            self.owe_said(crown, worker, WakeCause::Raised, |w| w.hand = Some(reason));
+            self.owe_said(crown, worker, WakeCause::Raised, |w| {
+                w.hand = Some(reason);
+                w.hand_turn = hand_turn;
+            });
+        }
+    }
+
+    fn current_turn_id<'a>(&'a self, seat: &'a SessionRecord) -> Option<&'a str> {
+        seat.codex_turn_id.as_deref().or_else(|| self.prompt_ids.get(&seat.id).map(String::as_str))
+    }
+
+    fn follow_hand(&mut self, worker: ulid::Ulid, session: uuid::Uuid) -> Option<ulid::Ulid> {
+        self.hand_turns.remove(&worker);
+        let seat = self.board.live_agent(worker).filter(|s| s.id == session)?;
+        if !self.turns_open.contains(&worker) || !crownexpect::turn_open(&seat.state) {
+            return None;
+        }
+        let id = ulid::Ulid::new();
+        let notes = notes_key(&self.board.ticket(worker)?.notes);
+        let hand = HandTurn {
+            id,
+            session,
+            pane: seat.pane_key.clone(),
+            turn: self.current_turn_id(seat).map(str::to_string),
+            notes,
+            tip: None,
+            told: false,
+        };
+        let branch = self
+            .worktrees
+            .get(&worker)
+            .filter(|b| !b.branch.is_empty())
+            .map(|b| (b.branch.clone(), b.legs(&self.paths.repo_root, "")));
+        self.hand_read = Some(HandRead { worker, id, cwd: PathBuf::from(&seat.cwd), branch });
+        self.hand_turns.insert(worker, hand);
+        Some(id)
+    }
+
+    pub(super) fn hand_tip_read(&mut self, read: HandTip) {
+        if let Some(hand) = self.hand_turns.get_mut(&read.worker).filter(|h| h.id == read.id) {
+            hand.tip = read.tip;
+        }
+    }
+
+    fn take_hand_tip(&mut self, worker: ulid::Ulid) -> Option<String> {
+        let hand = self.hand_turns.remove(&worker)?;
+        let seat = self.board.live_agent(worker)?;
+        let same_turn = hand.session == seat.id
+            && hand.pane == seat.pane_key
+            && hand.turn.as_deref().is_none_or(|id| self.current_turn_id(seat) == Some(id));
+        (hand.told && same_turn && notes_key(&self.board.ticket(worker)?.notes) == hand.notes)
+            .then_some(hand.tip)
+            .flatten()
+    }
+
+    /// A newly received ask makes the rest of this turn news, even if the
+    /// earlier ask's mark still owns the turn (a steer, T-974).
+    pub(super) fn hand_new_ask(&mut self, worker: ulid::Ulid, ask: TurnAsk) {
+        let new = match (ask, self.turn_asks.get(&worker)) {
+            (TurnAsk::Asked { ask, .. }, Some(TurnAsk::Asked { ask: prior, .. })) => ask != *prior,
+            (ask, _) => ask.crown().is_some(),
+        };
+        if new {
+            self.hand_turns.remove(&worker);
         }
     }
 
@@ -3018,6 +3159,7 @@ impl Daemon {
         let Some(rec) = self.board.session(seat) else { return };
         let SessionState::Exited { reason } = rec.state else { return };
         let Some((crown, worker)) = self.death_claim(rec) else { return };
+        self.hand_turns.remove(&worker);
         self.owe_said(crown, worker, WakeCause::Exited, |w| w.exited = Some(reason));
     }
 
@@ -3111,6 +3253,7 @@ impl Daemon {
         if !self.crown_claims(worker, crown, WakeCause::Failed) {
             return;
         }
+        self.hand_turns.remove(&worker);
         self.owe_said(crown, worker, WakeCause::Failed, |w| w.failed = Some(failed));
     }
 
@@ -3274,6 +3417,13 @@ impl Daemon {
     /// that person dealt with it, and the sentence said so beside the
     /// reason (T-1266, `hand since lowered`).
     pub(super) fn told(&mut self, crown: ulid::Ulid, telling: Telling, wakes: &[CrownWake]) {
+        for wake in wakes.iter().filter(|w| w.cause == WakeCause::Raised) {
+            if let Some(hand) =
+                self.hand_turns.get_mut(&wake.worker).filter(|h| Some(h.id) == wake.hand_turn)
+            {
+                hand.told = true;
+            }
+        }
         for wake in wakes.iter().filter(|wake| wake.reports_merge()) {
             if let Some(to) = wake.to.as_ref().filter(|to| to.merge == Some("merged")) {
                 self.consume_merge_news(wake.worker, &to.tip);
@@ -3471,6 +3621,7 @@ impl Daemon {
         // A failed delivery's hold was the old seat's (T-936).
         self.crown_wake_failed_on = None;
         self.crown_heard.clear();
+        self.hand_turns.clear();
         self.crown_landed.clear();
         self.crown_recheck.clear();
         self.crown_watched.clear();
@@ -3632,7 +3783,10 @@ fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
             first.unstarted = w.unstarted.or(first.unstarted.take());
             first.failed = w.failed.or(first.failed.take());
             first.promotion = w.promotion.or(first.promotion.take());
-            first.hand = w.hand.or(first.hand.take());
+            if w.hand.is_some() {
+                first.hand = w.hand;
+                first.hand_turn = w.hand_turn;
+            }
         } else {
             owed.push(w);
         }
@@ -3650,6 +3804,7 @@ pub(in crate::server) mod tests {
         b.d.board.merge_into = MergeInto::Branch("target-b".into());
         b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
+            hand_tip: None,
             worker: b.worker,
             crown: b.crown,
             why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
@@ -3670,6 +3825,7 @@ pub(in crate::server) mod tests {
         let gen = b.d.merge_target_gen;
         b.d.wt_gen = b.d.wt_gen.wrapping_add(1); // A merge refreshed flags meanwhile.
         b.d.on_turn_probed(TurnProbe {
+            hand_tip: None,
             worker: b.worker,
             crown: b.crown,
             why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
@@ -4965,6 +5121,157 @@ pub(in crate::server) mod tests {
         d.crown_wakes.iter().find(|w| w.worker == worker)
     }
 
+    #[test]
+    fn a_told_hand_covers_only_the_unchanged_end_of_its_own_turn() {
+        use WakeCause::{Answered, Delivered, Finished};
+        for (index, (case, expected)) in [
+            ("answer to the old ask", None),
+            ("branch already ahead at raise", None),
+            ("finished checkout", None),
+            ("new branch commit", Some(Delivered)),
+            ("new checkout commit", Some(Delivered)),
+            ("new note", Some(Finished)),
+            ("revised note", Some(Answered)),
+            ("new ask", Some(Answered)),
+            ("new steer beside the old ask", Some(Answered)),
+            ("same ask acknowledged again", None),
+            ("hand still in flight", Some(Answered)),
+            ("unreadable tip at stop", Some(Answered)),
+            ("replacement turn", Some(Finished)),
+            ("replacement pane", Some(Finished)),
+            ("no hand", Some(Finished)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut b = watched_bed(&format!("hand-{index}"), Some(checkout("base", "REVIEW")));
+            let (w, crown, seat) = (b.worker, b.crown, b.seat);
+            let by = Principal::Agent { session: seat };
+            let mut note = None;
+            if case == "revised note" {
+                let Response::NoteWritten { note: Some(saved) } =
+                    b.d.write_note(w, None, "before".into(), None, &by)
+                else {
+                    panic!("setup note write");
+                };
+                note = Some(saved);
+            }
+            let old = TurnAsk::Asked { crown, ask: ulid::Ulid(10), said: Said::Sent };
+            let new = TurnAsk::Asked { crown, ask: ulid::Ulid(11), said: Said::Handed };
+            if matches!(
+                case,
+                "answer to the old ask"
+                    | "revised note"
+                    | "new steer beside the old ask"
+                    | "same ask acknowledged again"
+                    | "hand still in flight"
+                    | "unreadable tip at stop"
+            ) {
+                b.d.mark_turn(w, old);
+            }
+            b.d.turns_open.insert(w);
+            b.d.prompt_ids.insert(seat, "turn-1".into());
+            let branch = matches!(case, "branch already ahead at raise" | "new branch commit");
+            let tip = if branch { "ahead" } else { "base" };
+            if case != "no hand" {
+                b.d.hear_hand(w, seat, "Review this");
+                let read = b.d.hand_read.take().expect("the hand requests a git read");
+                b.d.hand_tip_read(HandTip { worker: w, id: read.id, tip: Some(tip.into()) });
+                let telling = b.d.telling();
+                let wakes = std::mem::take(&mut *b.d.crown_wakes);
+                assert_eq!(wakes[0].cause, WakeCause::Raised);
+                if case != "hand still in flight" {
+                    b.d.told(crown, telling, &wakes);
+                }
+            }
+            match case {
+                "new note" | "revised note" => {
+                    assert!(matches!(
+                        b.d.write_note(w, note, "after".into(), None, &by),
+                        Response::NoteWritten { .. }
+                    ));
+                }
+                "new ask" => b.d.mark_turn(w, new),
+                "new steer beside the old ask" => b.d.hand_new_ask(w, new),
+                "same ask acknowledged again" => b.d.mark_turn(
+                    w,
+                    TurnAsk::Asked { crown, ask: ulid::Ulid(10), said: Said::Handed },
+                ),
+                "replacement turn" => {
+                    b.d.prompt_ids.insert(seat, "turn-2".into());
+                }
+                "replacement pane" => b.d.board.sessions[0].pane_key = Some("100:%2".into()),
+                _ => {}
+            }
+            let hand_tip = b.d.take_hand_tip(w);
+            let found = match case {
+                "new branch commit" | "branch already ahead at raise" => {
+                    let tip = if case == "new branch commit" { "later" } else { tip };
+                    Found::Branch(
+                        BranchLook { tip: tip.into(), ahead: 1, ..BranchLook::default() },
+                        Vec::new(),
+                    )
+                }
+                "new checkout commit" => Found::Checkout { head: "later".into() },
+                "unreadable tip at stop" => Found::Unknown,
+                _ => Found::Checkout { head: tip.into() },
+            };
+            b.d.board.sessions[0]
+                .set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+            let asked = b.d.turn_asks.get(&w).copied();
+            b.d.on_turn_probed(TurnProbe {
+                worker: w,
+                crown,
+                why: ProbeWhy::Turn { asked, fresh: true, tasks: None },
+                gen: b.d.merge_target_gen,
+                found,
+                hand_tip,
+            });
+            assert_eq!(owed_for(&b.d, w).map(|wake| wake.cause), expected, "{case}");
+            assert!(b.d.hand_turns.is_empty(), "{case} consumes the hand");
+        }
+    }
+
+    #[test]
+    fn failure_limit_and_exit_still_wake_after_a_told_hand() {
+        for cause in [WakeCause::Failed, WakeCause::Limited, WakeCause::Exited] {
+            let mut b = watched_bed(cause.word(), None);
+            let (w, crown, seat) = (b.worker, b.crown, b.seat);
+            b.d.turns_open.insert(w);
+            b.d.hear_hand(w, seat, "Review this");
+            let read = b.d.hand_read.take().unwrap();
+            b.d.hand_tip_read(HandTip { worker: w, id: read.id, tip: Some("base".into()) });
+            let telling = b.d.telling();
+            let wakes = std::mem::take(&mut *b.d.crown_wakes);
+            b.d.told(crown, telling, &wakes);
+            match cause {
+                WakeCause::Failed => b.d.hear_failure(
+                    w,
+                    seat,
+                    "turn".into(),
+                    Failure { reason: mesimon_core::board::FailReason::Server, new: true },
+                ),
+                WakeCause::Limited => {
+                    let change = Change {
+                        from: SessionState::Running,
+                        to: SessionState::RequiresAction { reason: Reason::QuotaResume },
+                        confidence: Confidence::High,
+                        attention_added: true,
+                        automatic_prompt: false,
+                    };
+                    b.d.apply_change(seat, &change, None, None);
+                }
+                WakeCause::Exited => {
+                    b.d.board.sessions[0].set_state(crashed());
+                    b.d.hear_turn_exit(seat);
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(owed_for(&b.d, w).map(|wake| wake.cause), Some(cause));
+            assert!(b.d.hand_turns.is_empty());
+        }
+    }
+
     /// T-1278, case 1: an answer given with tasks still running says how
     /// many its end left, the count lost after a restart says none, an
     /// unconfirmed receipt says it before the receipt's words, and no other
@@ -5026,6 +5333,7 @@ pub(in crate::server) mod tests {
         let probe = |b: &mut crate::server::crownask::ledger_tests::Bed, tip: &str, ahead| {
             b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
             b.d.on_turn_probed(TurnProbe {
+                hand_tip: None,
                 worker: b.worker,
                 crown: b.crown,
                 why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
@@ -5102,6 +5410,7 @@ pub(in crate::server) mod tests {
         };
         b.d.crown_heard.get_mut(&w).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
+            hand_tip: None,
             worker: w,
             crown: b.crown,
             why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
@@ -6312,6 +6621,7 @@ pub(in crate::server) mod tests {
             b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
             let gen = b.d.merge_target_gen;
             b.d.on_turn_probed(TurnProbe {
+                hand_tip: None,
                 worker: b.worker,
                 crown: b.crown,
                 why: ProbeWhy::Restart { asked: None, fresh },

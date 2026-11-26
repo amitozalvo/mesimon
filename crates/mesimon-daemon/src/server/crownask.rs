@@ -588,7 +588,9 @@ impl Daemon {
             self.expect_began(target, Some(ask), None, now_ms());
         }
         let list = self.crown_asks.get(&target).map(Vec::as_slice).unwrap_or_default();
-        if !keeps_turn(self.turn_asks.get(&target), &mark, list) {
+        if keeps_turn(self.turn_asks.get(&target), &mark, list) {
+            self.hand_new_ask(target, mark);
+        } else {
             self.mark_turn(target, mark);
         }
     }

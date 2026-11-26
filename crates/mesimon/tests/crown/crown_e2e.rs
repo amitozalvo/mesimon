@@ -17461,6 +17461,65 @@ fn a_worker_s_own_task_notification_keeps_the_crown_s_ask_and_told_hand() {
     });
 }
 
+#[test]
+fn a_hand_covers_a_commit_before_it_but_a_commit_after_it_wakes_the_crown() {
+    let Some(h) =
+        Harness::boot_with_env("hand-turn-tip", Some(RECORDING_STUB_PER_TICKET), CROWN_ENV)
+    else {
+        return;
+    };
+    init_repo(&h.repo, "base.txt", "base\n");
+    let mut c = h.client("hand-turn-tip");
+    let crown = c.create_ticket("coordinate");
+    let worker = c.create_ticket("report the branch");
+    let key = c.key_of(worker);
+    assert!(matches!(
+        c.request(Command::SetWorkspace {
+            id: worker,
+            workspace: Some(WorkspaceStrategy::Worktree),
+        }),
+        Response::Ok
+    ));
+    let sa = crown_idle(&h, &mut c, crown);
+    let (ws, path, _) = crown_starts_on_worktree(&mut c, sa, worker, &key);
+    let start = h.feed().lines().count();
+    for commit_after in [false, true] {
+        h.prompt_turn(&mut c, ws);
+        if !commit_after {
+            commit(&path, "before-hand.txt");
+        }
+        let reason = if commit_after { "second hand" } else { "first hand" };
+        assert!(matches!(
+            c.send(
+                Principal::Agent { session: ws },
+                Command::AgentHand { reason: reason.into(), id: None },
+            ),
+            Response::AgentRaised { .. }
+        ));
+        wait_until(std::time::Duration::from_secs(10), "hand told before Stop", || {
+            c.agent_read(sa, &key).unwrap().told_hand.is_some_and(|h| h.reason == reason)
+        });
+        if commit_after {
+            commit(&path, "after-hand.txt");
+        }
+        h.end_turn(&mut c, ws);
+        h.one_turn(&mut c, sa);
+    }
+    let causes = || {
+        h.feed()
+            .lines()
+            .skip(start)
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|e| e["kind"] == "crown_wake" && e["worker"] == worker.to_string())
+            .filter_map(|e| e["cause"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    wait_until(std::time::Duration::from_secs(10), "commit after hand delivered", || {
+        causes().last().is_some_and(|cause| cause == "delivered")
+    });
+    assert_eq!(causes(), ["raised", "raised", "delivered"]);
+}
+
 /// T-1287 (21 of 113 notice turns on this board's feed held a notification):
 /// the merged notice's turn backgrounds a build and parks on it, and the
 /// build's notification wakes the seat. That turn is still the notice's

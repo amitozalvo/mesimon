@@ -51592,3 +51592,35 @@ the second board picked up the identity only after the original credential
 was restored. The loopback regression checks live adoption before the second
 board attempts sign-in. It holds a rejected reply during a racing attempt and
 checks both restarts against the same disposable identity.
+
+## A hand the crown heard covers its worker's unchanged turn end (T-1512, 2026-11-26)
+
+The ticket's sample across two Astra boards counted 63 of 433 crown wakes as a hand followed
+4–70 seconds later by the same turn's end, with no intervening commit or note. The hand was
+already down at Stop. The turn probe still answered the original ask or compared the branch
+with the previous turn's tip, so work committed before the hand could also read as a delivery.
+
+A raise on an open turn captures the ticket's note revisions and requests a fresh read of each
+branch tip or the checkout's HEAD off the writer. The crown wake follows its usual delivery
+path immediately. The tool receipt waits for the ref read so a subsequent worker tool call sees
+the raise completed. Once the crown receives that hand, the same session, pane and turn can
+consume the baseline at Stop. The turn's Git baseline still advances. The turn-end wake stays
+due when a tip or note changes, the worker takes another crown ask, or the end carries a merge,
+forge update or background task count. Failures, usage limits and exits still have their own
+wakes. The baseline lives in memory. A restart or a missing Git reading retains the ordinary
+turn-end verdict.
+
+Using the hand's visible mark misses the same-turn Stop after delivery lowers the mark. Using
+the last sampled tip can read a pre-raise commit as a follow-up if the sample is behind Git.
+A time window cannot distinguish a new ask from a redundant Stop.
+
+Regression coverage includes the deterministic crownwake matrix, a real branch with a commit
+on either side of the raise, and the native Codex rig case `crown-hand-stop`.
+
+The final run passed all 88 focused crownwake tests, 127 crown integration tests, six
+raise/told-hand tests, and 55 adjacent hook, provider, crown-hold and MCP tests. The new
+integration case also passed on the Claude mod road. `cargo ut --no-fail-fast` reproduced
+the known `help::tests::questions_in_a_persons_words_find_their_passage` failure from T-1491.
+The first unit run also hit macOS's socket path limit in the new fixture. The fixture uses
+short names now and passed on rerun. The Codex rig's 39 harness tests passed. The live Astra
+case requires approval to send synthetic fixture prompts and notes to the Codex service.
