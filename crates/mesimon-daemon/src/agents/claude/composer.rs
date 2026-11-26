@@ -385,6 +385,7 @@ pub fn agy_idle_footer(screen: &InputScreen) -> bool {
         return false;
     }
     footer.iter().any(|line| {
+        let line = line.trim();
         let mut words = line.split_whitespace();
         (words.next() == Some("?")
             && words.next() == Some("for")
@@ -392,6 +393,10 @@ pub fn agy_idle_footer(screen: &InputScreen) -> bool {
             || ["auto · ", "plan · ", "agent · ", "accept-edits · ", "best-of-n · "]
                 .iter()
                 .any(|mode| line.contains(mode))
+            // agy 1.5.18 can show only its compact path, branch and model
+            // status after a menu closes. Busy indicators still veto it.
+            || ((line.starts_with('/') || line.starts_with("~/"))
+                && line.split_once(" | ⎇ ").is_some_and(|(_, rest)| rest.contains(" | ")))
     })
 }
 

@@ -716,6 +716,13 @@ impl Daemon {
         if let Some(words) = words.filter(|_| original) {
             self.native_staged_receipt(session, words);
         }
+        // The agy crown's own receipt is checked before this generic prompt
+        // path. A different invocation cannot settle its paste.
+        if self.crown_wake_owed(session)
+            && self.owed.get(&session).is_some_and(|o| o.parked.is_none())
+        {
+            return false;
+        }
         if staged {
             if !original || words.is_none() {
                 return false;

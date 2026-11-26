@@ -597,6 +597,31 @@ pub(super) struct Entering {
     pub(super) parked: bool,
 }
 
+/// agy can accept tmux's keys without starting the prompt. Keep the sentence
+/// and its news until a matching invocation or a keyed read accounts for it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct AgyWake {
+    delivery: ulid::Ulid,
+    session: uuid::Uuid,
+    pane: String,
+    pub(super) text: String,
+    pub(super) wakes: Vec<CrownWake>,
+    telling: Telling,
+    #[serde(default)]
+    hands: Vec<(ulid::Ulid, mesimon_core::board::Raised)>,
+    /// None once the paste is unconfirmed. It remains visible without
+    /// holding up later news or sending a second copy.
+    #[serde(default)]
+    pub(super) expires_ms: Option<u64>,
+}
+
+pub(super) fn agy_wake_composer_ready(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    use crate::agents::claude::composer;
+    screen.cursor.is_some()
+        && composer::empty_agy_input(screen)
+        && composer::agy_idle_footer(screen)
+}
+
 /// Whether a crown wake's failed delivery still holds the drain (T-936):
 /// `hold` is the seat it failed on and that seat's state's moment, `seat`
 /// the current crown's seat and its moment now. Only that same seat, not
@@ -3417,6 +3442,12 @@ impl Daemon {
     /// that person dealt with it, and the sentence said so beside the
     /// reason (T-1266, `hand since lowered`).
     pub(super) fn told(&mut self, crown: ulid::Ulid, telling: Telling, wakes: &[CrownWake]) {
+        let news = self.apply_telling(telling, wakes);
+        self.feed.board("automation", "crown_wake_sent", Some(crown));
+        self.crown_said(crown, &news);
+    }
+
+    fn apply_telling(&mut self, telling: Telling, wakes: &[CrownWake]) -> String {
         for wake in wakes.iter().filter(|w| w.cause == WakeCause::Raised) {
             if let Some(hand) =
                 self.hand_turns.get_mut(&wake.worker).filter(|h| Some(h.id) == wake.hand_turn)
@@ -3443,8 +3474,104 @@ impl Daemon {
             }
             self.lower_hand_on(worker);
         }
+        news
+    }
+
+    pub(super) fn send_agy_crown_wake(
+        &mut self,
+        crown: ulid::Ulid,
+        id: uuid::Uuid,
+        text: String,
+        telling: Telling,
+    ) -> bool {
+        let Some(pane) = self.pane_of(id) else { return false };
+        if let Err(message) = self.paste_at(crown, &text, Ack::CROWN_WAKE, false) {
+            eprintln!("mesimon: crown wake failed: {message}");
+            self.crown_wake_failed(crown, id);
+            return true;
+        }
+        let owed = &self.owed[&id];
+        let hands = telling
+            .raised
+            .iter()
+            .filter_map(|&worker| Some((worker, self.board.ticket(worker)?.raised.clone()?)))
+            .collect();
+        let wakes = std::mem::take(&mut *self.crown_wakes);
+        self.crown_agy_wakes.push(AgyWake {
+            delivery: owed.receipt_id,
+            session: id,
+            pane,
+            text,
+            wakes,
+            telling,
+            hands,
+            expires_ms: owed.expires,
+        });
+        self.crown_wake_went(crown);
         self.feed.board("automation", "crown_wake_sent", Some(crown));
+        self.persist_crown();
+        true
+    }
+
+    /// Only the first invocation, naming the original pane and the wake's
+    /// words, is a receipt. A later model call or another prompt is not.
+    pub(super) fn ack_agy_crown_wake(&mut self, id: uuid::Uuid, frame: &HookFrame) -> bool {
+        if frame.event != crate::agents::agy::PRE_INVOCATION
+            || frame.payload["invocationNum"].as_u64() != Some(0)
+        {
+            return false;
+        }
+        let (Some(pane), Some(words), Some(crown)) =
+            (frame.pane.as_deref(), frame.payload["lastUserInput"].as_str(), self.board.crown)
+        else {
+            return false;
+        };
+        if self.pane_of(id).as_deref() != Some(pane) {
+            return false;
+        }
+        let mut matches = self
+            .crown_agy_wakes
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.session == id && w.pane == pane && w.text == words);
+        let Some((index, _)) = matches.next() else { return false };
+        if matches.next().is_some() {
+            return false;
+        }
+        let AgyWake { delivery, mut telling, text, wakes, hands, .. } =
+            self.crown_agy_wakes.remove(index);
+        if self.owed.get(&id).is_some_and(|o| o.receipt_id == delivery) {
+            self.drop_owed(id);
+        }
+        telling.raised.retain(|worker| {
+            let current = self.board.ticket(*worker).and_then(|t| t.raised.as_ref());
+            hands.iter().any(|(w, hand)| w == worker && current == Some(hand))
+        });
+        telling.columns.retain(|(worker, _)| wakes.iter().any(|w| w.worker == *worker));
+        self.feed.board("automation", Ack::CROWN_WAKE.word, Some(crown));
+        self.crown_heard_road(
+            crown,
+            mesimon_core::crownact::WOKE_CROWN,
+            &telling.news,
+            mesimon_core::crownact::words_key(&text),
+        );
+        let news = self.apply_telling(telling, &wakes);
         self.crown_said(crown, &news);
+        true
+    }
+
+    pub(super) fn expire_agy_crown_wakes(&mut self, now: u64) -> bool {
+        let due = |w: &AgyWake| w.expires_ms.is_some_and(|at| at <= now);
+        if !self.crown_agy_wakes.iter().any(due) {
+            return false;
+        }
+        for w in self.crown_agy_wakes.iter_mut().filter(|w| due(w)) {
+            w.expires_ms = None;
+            // The ordinary paste expiry emits paste_unacked if the owed
+            // slot is still ours. The wake outlives that slot either way.
+            self.feed.board("automation", "crown_wake_unconfirmed", self.board.crown);
+        }
+        true
     }
 
     fn end_merge_watch(&mut self, worker: ulid::Ulid) {
@@ -3482,6 +3609,12 @@ impl Daemon {
         }
         for e in self.crown_wakes_taken.iter_mut() {
             e.wakes.retain(&mut keep);
+        }
+        if self.crown_agy_wakes.iter().any(|e| e.wakes.iter().any(|w| !keep(w))) {
+            self.crown_agy_wakes.retain_mut(|e| {
+                e.wakes.retain(&mut keep);
+                !e.wakes.is_empty()
+            });
         }
         if landed {
             self.end_merge_watch(worker);
@@ -3647,7 +3780,13 @@ impl Daemon {
         if !self.crown_wakes_taken.is_empty() {
             self.crown_wakes_taken.clear();
         }
-        if self.crown_wakes.is_empty() && entering.is_none() {
+        let agy = std::mem::take(&mut *self.crown_agy_wakes);
+        for wake in &agy {
+            if self.owed.get(&wake.session).is_some_and(|o| o.receipt_id == wake.delivery) {
+                self.drop_owed(wake.session);
+            }
+        }
+        if self.crown_wakes.is_empty() && entering.is_none() && agy.is_empty() {
             return;
         }
         self.crown_wakes.clear();
@@ -3796,6 +3935,96 @@ fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
 #[cfg(test)]
 pub(in crate::server) mod tests {
     use super::*;
+
+    #[test]
+    fn agy_crown_wakes_require_an_idle_focused_composer() {
+        let rule = "────────────────────";
+        let screen = |cursor, footer: &str| mesimon_backend_tmux::InputScreen {
+            lines: [rule, "> ", rule, footer].map(str::to_owned).to_vec(),
+            cursor,
+        };
+        assert!(agy_wake_composer_ready(&screen(Some((2, 1)), "? for shortcuts")));
+        assert!(!agy_wake_composer_ready(&screen(None, "? for shortcuts")));
+        assert!(!agy_wake_composer_ready(&screen(Some((0, 3)), "? for shortcuts")));
+        assert!(!agy_wake_composer_ready(&screen(Some((2, 1)), "esc to cancel")));
+        assert!(!agy_wake_composer_ready(&screen(Some((2, 1)), "Keyboard: esc Exit")));
+        let mut compact = screen(Some((2, 1)), "/…/repo | ⎇ main | Gemini 4 Neon (High) | 2%");
+        assert!(agy_wake_composer_ready(&compact));
+        compact.lines.push("Sending to agent".into());
+        assert!(!agy_wake_composer_ready(&compact));
+    }
+
+    #[test]
+    fn agy_crown_wake_expiry_keeps_all_news_until_an_exact_pane_receipt() {
+        let mut b = crate::server::crownask::ledger_tests::bed("agy-wake-receipt");
+        let seat = &mut b.d.board.sessions[0];
+        seat.ticket = b.crown;
+        seat.kind = SessionKind::Agy;
+        let pane = seat.pane_key.clone().unwrap();
+        let words = "Wake from the board";
+        let owed = crate::server::Owed::pasted(b.crown, Ack::CROWN_WAKE, 0);
+        let expires_ms = owed.expires;
+        let causes = [WakeCause::Delivered, WakeCause::Answered, WakeCause::Raised];
+        let old_hand = mesimon_core::board::Raised {
+            at: "@1".into(),
+            by: format!("agent:{}", b.seat),
+            reason: "First question".into(),
+            for_crown: true,
+        };
+        b.d.board.ticket_mut(b.worker).unwrap().raised = Some(old_hand.clone());
+        let wakes = causes
+            .into_iter()
+            .map(|cause| CrownWake::new(b.worker, cause, None, None, Default::default()))
+            .collect();
+        b.d.crown_agy_wakes.push(AgyWake {
+            delivery: owed.receipt_id,
+            session: b.seat,
+            pane: pane.clone(),
+            text: words.into(),
+            wakes,
+            telling: Telling { raised: vec![b.worker], ..Telling::default() },
+            hands: vec![(b.worker, old_hand.clone())],
+            expires_ms,
+        });
+        b.d.owed.insert(b.seat, owed);
+        let mut frame = HookFrame {
+            session: b.seat.to_string(),
+            event: crate::agents::agy::PRE_INVOCATION.into(),
+            reason: None,
+            pane: Some(pane.clone()),
+            road: mesimon_core::road::Road::Hooks,
+            payload: serde_json::json!({"invocationNum": 0, "lastUserInput": "another prompt"}),
+        };
+        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+        assert!(!b.d.ack_prompt_hook(b.crown, b.seat, &frame));
+        assert!(b.d.crown_wake_owed(b.seat));
+        assert!(!b.d.settle_owed(INFLIGHT_MS - 1));
+        assert!(b.d.settle_owed(INFLIGHT_MS));
+        assert!(!b.d.settle_owed(INFLIGHT_MS + 1));
+        assert!(b.d.owed.is_empty());
+        assert!(b.d.crown_wakes.is_empty(), "unknown delivery sends no duplicate");
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().raised.as_ref(), Some(&old_hand));
+        assert_eq!(
+            b.d.crown_agy_wakes[0].wakes.iter().map(|w| w.cause).collect::<Vec<_>>(),
+            causes,
+        );
+        let wake = b.d.pending_items().into_iter().find(|p| p.action == PendingAction::CrownWake);
+        assert_eq!(wake.unwrap().held.as_deref(), Some(WAKE_UNCONFIRMED));
+        assert_eq!(b.d.crown_wake_blocked(b.crown), Some(WakeHold::Busy));
+        frame.payload["lastUserInput"] = words.into();
+        frame.payload["invocationNum"] = 1.into();
+        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+        frame.payload["invocationNum"] = 0.into();
+        frame.pane = Some("100:%4".into());
+        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+        frame.pane = Some(pane);
+        let new_hand = mesimon_core::board::Raised { at: "@2".into(), ..old_hand };
+        b.d.board.ticket_mut(b.worker).unwrap().raised = Some(new_hand.clone());
+        assert!(b.d.ack_agy_crown_wake(b.seat, &frame));
+        assert!(b.d.crown_agy_wakes.is_empty());
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().raised.as_ref(), Some(&new_hand));
+        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+    }
 
     #[test]
     fn a_turn_probe_from_the_previous_merge_target_cannot_owe_news() {

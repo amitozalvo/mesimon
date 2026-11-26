@@ -558,6 +558,11 @@ def main():
         if not words.strip():
             return
         st["box"] = ""
+        ignore = os.path.join(HERE, "ignore-next-submit")
+        if os.path.exists(ignore):
+            os.unlink(ignore)
+            log("agy-ignored-submit.jsonl", words)
+            return
         if words == "/mcp":
             panel = True
             log("agy-panel-open.jsonl", os.getpid())

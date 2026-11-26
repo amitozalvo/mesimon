@@ -51683,3 +51683,55 @@ and passed the other targets. The 39 Codex rig harness tests passed.
 The live `crown-compact` case on Codex CLI 0.171.0 with Astra High was inconclusive.
 The worker exited during native resume with `resume failed ∙ no thread selected`
 before compaction, including on the retry after its park fully settled.
+
+## Keep unconfirmed agy crown wakes visible across restart (T-1521, 2026-11-26)
+
+On the reported board, the T-1512 delivery was released from the crown's
+`client_recent` hold and tmux accepted its paste and Enter. No `AgyPreInvocation`
+from that crown appeared between the send and `paste_unacked` 10.2 seconds later.
+The crown's native history has no user input in that window. The next, different
+wake started a turn and acknowledged in 76 ms. This rules out an owed-text
+mismatch for the failed occurrence. The feed kept no composer or focus sample from
+the send, so it cannot distinguish a transient overlay, focus elsewhere, or an
+input the CLI swallowed. `client_recent` names the prior hold, which says nothing
+about where the CLI routes keys after release.
+
+The drain used the paste as its delivery receipt. It took the entire wake batch
+out of the durable queue, applied the telling, and left only an in-memory
+`Owed` entry. Its expiry logged `paste_unacked` and removed that entry. The worker
+turn's baseline was already recorded in `crown_heard`, so a restart's look
+at the same tip had no new delivery to owe.
+
+The agy crown now needs a focused empty composer and its idle footer on the
+client sample. agy 1.5.18 may show only the compact path, branch and model
+footer after `/model` closes. The reader accepts that shape and still rejects
+the working and queued-input markers. A parked or tier-switching agy crown
+comes up before its wake uses that road. The paste is an attempt in the ledger,
+and the first invocation from the original pane naming the sentence is the
+receipt. Unconfirmed attempts remain visible on the crown card and in
+`crown.json` across restarts, without pressing Enter again or holding later
+wakes. A keyed worker read can account for
+pending turn news as on the existing crown roads. A matching invocation can
+still confirm a late wake. Timeout alone proves no safe resend, and a later
+unrelated prompt cannot confirm the old attempt.
+
+The agy integration regression reproduces the `client_recent` release and
+`paste_unacked` sequence with a one-shot lost submission. It failed on the
+base daemon when the pending wake disappeared. On the fix it checks the same
+wake after restart and an unrelated prompt, then clears it on a matching
+invocation. It passed on both Claude fixture roads. Deterministic tests cover
+composer focus, the idle footer, delivered/answered/raised news, and a new
+hand raised before an old receipt arrives. The full crown and agy integration
+suites passed (128 and 51), as did 130 adjacent agent cases, three shell-line
+cases, and ten mod-turn cases. `cargo ut
+--no-fail-fast` reproduced the existing core help-search failure
+`questions_in_a_persons_words_find_their_passage` (T-1491). The full workspace
+integration suite is the post-merge check for this daemon and ledger change.
+
+The live `crown-wake` rig passed on agy 1.5.18 with `gemini-4-neon-high`.
+The model menu held the wake, then the crown saw one native prompt and the
+board recorded one receipt. The first run with the crown's MCP tools enabled
+hit the existing Gemini schema rejection for `answer_agent.answers.items`.
+The transport fixture launches the crown with board tools off. Its first
+transport run exposed the compact footer gap, and passed on rerun after the
+reader recognized that footer.

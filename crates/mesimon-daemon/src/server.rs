@@ -236,6 +236,7 @@ const LAUNCH_DEATH_MS: u64 = 1_000;
 const TAIL_POLL_TICKS: u64 = 8;
 /// The crown's wake is in a Codex crown's box, its Enter next (T-918).
 const WAKE_SENDING: &str = "sending";
+const WAKE_UNCONFIRMED: &str = "unconfirmed";
 /// How often a held crown wake asks who is in the crown's pane (T-918).
 const PERSON_READ_MS: u64 = 1000;
 /// Keys the board did not send because a tmux client has the agent's pane
@@ -1139,6 +1140,8 @@ pub struct Daemon {
     /// the roads that owe them again (the frame's refusal, its seat or pane
     /// gone). Nothing resends one on a clock or a turn. Kept in `crown.json`.
     crown_wakes_taken: Tracked<Vec<crownwake::Entering>>,
+    /// agy pastes awaiting a native receipt or a keyed read of the news.
+    crown_agy_wakes: Tracked<Vec<crownwake::AgyWake>>,
     /// Each worker's work as its last judged turn left it and as the last
     /// wake about it described it (T-469): what the next turn's end is
     /// compared with — a second idle at the same tip delivers nothing —
@@ -2568,6 +2571,7 @@ impl Daemon {
             crown_wakes: Default::default(),
             crown_wake_entering: Default::default(),
             crown_wakes_taken: Default::default(),
+            crown_agy_wakes: Default::default(),
             crown_heard: Default::default(),
             hand_turns: HashMap::new(),
             hand_read: None,
@@ -6885,8 +6889,15 @@ impl Daemon {
                     let words = frame.payload["prompt"]
                         .as_str()
                         .or(frame.payload["lastUserInput"].as_str());
+                    let agy_wake = self.ack_agy_crown_wake(id, &frame);
+                    if agy_wake {
+                        self.frame_words = words.map(str::to_owned);
+                    }
                     self.crown_prompted(t);
-                    if let Some(delivery) = self.take_board_prompt(id, words) {
+                    if agy_wake {
+                        automatic_prompt = true;
+                        dirty = true;
+                    } else if let Some(delivery) = self.take_board_prompt(id, words) {
                         automatic_prompt = true;
                         if self.owed.get(&id).is_some_and(|o| o.receipt_id == delivery) {
                             dirty |= self.settle_prompt(id, words, true);
@@ -8544,10 +8555,10 @@ impl Daemon {
     /// (T-566). Until the composer paints, the cadence runs and nothing is
     /// typed or pressed; past `COMPOSER_WAIT_MS` the start has failed.
     fn settle_owed(&mut self, now: u64) -> bool {
+        let mut changed = self.expire_agy_crown_wakes(now);
         if self.owed.is_empty() {
-            return false;
+            return changed;
         }
-        let mut changed = false;
         let expired: Vec<uuid::Uuid> = self
             .owed
             .iter()
@@ -11780,6 +11791,9 @@ impl Daemon {
         if self.owed_on(crown) {
             return Some(WakeHold::Ack);
         }
+        if self.crown_agy_wakes.iter().any(|w| w.expires_ms.is_some()) {
+            return Some(WakeHold::Ack);
+        }
         match self.seat_of(crown) {
             QueuedSeat::Pane(id) if !self.session_takes_words(id) => Some(WakeHold::Busy),
             QueuedSeat::Pane(id) => self.person_hold(id).map(WakeHold::Person),
@@ -12127,7 +12141,11 @@ impl Daemon {
             if crate::agents::pastes(kind) {
                 use crate::agents::claude::composer::Composer;
                 let empty = self.screens.get(&sid).is_some_and(|(_, screen)| {
-                    crate::agents::read_box(kind, screen) == Composer::Empty
+                    if kind == SessionKind::Agy {
+                        crownwake::agy_wake_composer_ready(screen)
+                    } else {
+                        crate::agents::read_box(kind, screen) == Composer::Empty
+                    }
                 });
                 if !empty {
                     self.want_person(&sid);
@@ -12148,12 +12166,11 @@ impl Daemon {
         // seat's, or a relaunch's onto its tier, parks the words on the
         // launch, and the crown has heard nothing until they are taken.
         let launch = !pane || self.relaunches(id, false);
-        // A Codex crown is brought up with no words: its launch has no road
-        // for the wake, and a relaunch would queue them as a person's ask.
-        // The wake stays owed, and the live pane's guarded road (the box's
-        // paste and its Enter) delivers it once the seat takes words. Its
-        // stop and its tier's wake (`drain_tier_switches`) come first.
-        if launch && self.session_kind(id) == SessionKind::Codex {
+        // A Codex or agy crown is brought up with no words. The wake stays
+        // owed for the live pane's guarded paste and its own receipt.
+        // Codex's stop and its tier's wake (`drain_tier_switches`) come first.
+        let kind = self.session_kind(id);
+        if launch && matches!(kind, SessionKind::Codex | SessionKind::Agy) {
             let rec = self.board.session(id);
             if rec.is_some_and(|s| s.codex_stopping || s.tier_wake) {
                 return lost;
@@ -12168,6 +12185,9 @@ impl Daemon {
                 self.crown_wake_failed(crown, id);
             }
             return true;
+        }
+        if kind == SessionKind::Agy {
+            return self.send_agy_crown_wake(crown, id, text, telling);
         }
         // What the entering wake waits on: its frame, its pane, when it
         // lapses, and whether it rides a launch.
@@ -14548,19 +14568,25 @@ impl Daemon {
         // A Codex box holding the wake for its Enter (T-918) is the row
         // too, its sentence the one in the box.
         let entering = self.crown_wake_entering.as_ref().map(|e| e.text.clone());
+        let agy = self
+            .crown_agy_wakes
+            .iter()
+            .find(|w| w.expires_ms.is_none())
+            .or_else(|| self.crown_agy_wakes.first());
         if let Some(crown) = self
             .board
             .crown_holder()
             .map(|t| t.id)
-            .filter(|_| !self.crown_wakes.is_empty() || entering.is_some())
+            .filter(|_| !self.crown_wakes.is_empty() || entering.is_some() || agy.is_some())
         {
             let waits_on = if self.crown_wake_blocked(crown).is_some() {
                 self.keys_of(&[crown])
             } else {
                 Vec::new()
             };
-            let held = self
-                .crown_wake_person(crown)
+            let held = agy
+                .map(|w| if w.expires_ms.is_none() { WAKE_UNCONFIRMED } else { WAKE_SENDING })
+                .or_else(|| self.crown_wake_person(crown))
                 .or(entering.is_some().then_some(WAKE_SENDING))
                 .map(String::from);
             out.push(Pending {
@@ -14568,7 +14594,18 @@ impl Daemon {
                 action: PendingAction::CrownWake,
                 waits_on,
                 asking: Vec::new(),
-                text: Some(entering.unwrap_or_else(|| self.crown_wake_text())),
+                text: Some(if agy.is_some_and(|w| w.expires_ms.is_none()) {
+                    self.crown_agy_wakes
+                        .iter()
+                        .filter(|w| w.expires_ms.is_none())
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else if let Some(w) = agy {
+                    w.text.clone()
+                } else {
+                    entering.unwrap_or_else(|| self.crown_wake_text())
+                }),
                 in_flight: false,
                 by: None,
                 sends: false,
@@ -16980,6 +17017,13 @@ impl Daemon {
                 })
                 .map_err(|e| format!("could not deliver: {e}"))?;
             self.feed.board("daemon", "prompt_sent_immediately", Some(ticket));
+        } else if agy && ack.is_crown_wake() {
+            self.backend.paste_input(&sid, text).map_err(|e| format!("could not deliver: {e}"))?;
+            // Once the paste has reached tmux, even an Enter error leaves
+            // ambiguous input behind. Keep the wake for a real receipt.
+            if let Err(e) = self.backend.send_enter(&sid) {
+                eprintln!("mesimon: agy crown wake Enter failed: {e}");
+            }
         } else {
             self.backend.paste_text(&sid, text).map_err(|e| format!("could not deliver: {e}"))?;
         }
@@ -17121,7 +17165,10 @@ impl Daemon {
     ) {
         let command = road::is_command(text);
         let mut owed = Owed::pasted(ticket, ack, now_ms());
-        if ack.board_authored && expects_turn {
+        if ack.board_authored
+            && expects_turn
+            && !(ack.is_crown_wake() && self.session_kind(id) == SessionKind::Agy)
+        {
             self.remember_board_prompt(
                 id,
                 owed.receipt_id,

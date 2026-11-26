@@ -8648,6 +8648,9 @@ impl App {
         // box holding it for its Enter) —
         // outranks its turn, which a person's leaving does not end.
         if let (A::CrownWake, Some(why)) = (p.action, p.held.as_deref()) {
+            if why == "unconfirmed" {
+                return Some("wake unconfirmed".into());
+            }
             let sep = if split && held_for_a_client(why) { "\n" } else { " ∙ " };
             return Some(format!("crown wakes{sep}{why}"));
         }
@@ -28625,6 +28628,8 @@ mod tests {
         // A Codex box holding the wake for its Enter.
         app.pending[0].held = Some("sending".into());
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("crown wakes ∙ sending"));
+        app.pending[0].held = Some("unconfirmed".into());
+        assert_eq!(app.card_owed(ulid::Ulid(1)).0.as_deref(), Some("wake unconfirmed"));
         assert!(!app.ticket_held(ulid::Ulid(1)), "no ask to send or take back");
         // A queued ask a person at its pane holds (T-966): the daemon's word
         // for why, whole on the page and its subject over it on the card. It

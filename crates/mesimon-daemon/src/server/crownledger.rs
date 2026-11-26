@@ -105,6 +105,8 @@ pub(super) struct Ledger {
     /// box is cleared. It sends nothing a person wrote, which is the bar.
     #[serde(skip_serializing_if = "Option::is_none")]
     entering: Option<Entering>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    agy_wakes: Vec<crownwake::AgyWake>,
     /// `Daemon::crown_wakes_taken` (T-990): the wakes told at their frame's
     /// take, kept for the frame's refusal or a lost pane, so a restart
     /// neither gives one a second window nor forgets what a refusal owes.
@@ -137,7 +139,12 @@ pub(super) struct Ledger {
 
 impl Ledger {
     fn write_schema(&self) -> u32 {
-        let in_delivery = self.entering.iter().chain(&self.taken).flat_map(|e| &e.wakes);
+        let in_delivery = self
+            .entering
+            .iter()
+            .chain(&self.taken)
+            .flat_map(|e| &e.wakes)
+            .chain(self.agy_wakes.iter().flat_map(|e| &e.wakes));
         if self.wakes.iter().chain(in_delivery).any(|w| w.cause == crownwake::WakeCause::Exited) {
             CROWN_SCHEMA
         } else {
@@ -198,6 +205,7 @@ impl Daemon {
         hands: crown_hands => self.crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
         entering: crown_wake_entering => (*self.crown_wake_entering).clone(),
         taken: crown_wakes_taken => self.crown_wakes_taken.to_vec(),
+        agy_wakes: crown_agy_wakes => self.crown_agy_wakes.to_vec(),
         out_asks: crown_asks => self.kept_crown_asks(),
         expects: crown_expects => self.crown_expects.iter().map(|(t, e)| (*t, e.clone())).collect(),
         rules: crown_rules => self.crown_rules.kept(crownrules::rules_digest()),
@@ -301,6 +309,17 @@ impl Daemon {
                 e
             })
             .into();
+        self.crown_agy_wakes = ledger
+            .agy_wakes
+            .into_iter()
+            .filter_map(|mut wake| {
+                wake.wakes.retain(|w| on_board(&w.worker));
+                // The in-memory ack slot is gone. Keep the failure visible and
+                // still accept a matching late invocation from the same pane.
+                wake.expires_ms = None;
+                (!wake.wakes.is_empty()).then_some(wake)
+            })
+            .collect();
         // A taken wake (T-990) stays told; one owed again from here says
         // `after a restart`, as the owed do.
         self.crown_wakes_taken = ledger
@@ -436,6 +455,7 @@ mod tests {
             crown_hands,
             crown_wake_entering,
             crown_wakes_taken,
+            crown_agy_wakes,
             crown_asks,
             crown_expects,
         );

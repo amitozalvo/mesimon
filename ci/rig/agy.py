@@ -14,6 +14,9 @@ without asking the person.
 Case `ask-receipt` uses a fixture crown session to ask a live agy worker.
 It checks the same ask id at receipt, at turn end and in the crown wake.
 
+Case `crown-wake` holds a worker's hand while the live agy crown's model menu
+owns input, then checks the native prompt and the board's receipt.
+
 Case `sign-in` launches agy with a disposable HOME, reads the board and
 get_ticket at the login chooser, and sends no keys.
 
@@ -32,7 +35,8 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-CASES = ("brief", "worktree-trust", "sign-in", "file", "plan", "plan-revision", "ask-receipt")
+CASES = ("brief", "worktree-trust", "sign-in", "file", "plan", "plan-revision", "ask-receipt",
+         "crown-wake")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 
@@ -153,13 +157,12 @@ class Case:
                    MESIMON_AGY_BIN=binary,
                    # A rig's board makes no sound and posts no banner.
                    MESIMON_NOTIFY="off", MESIMON_SOUND="off")
-        if result["case"] == "ask-receipt":
-            # The receiver is the live provider under test. The fixture
-            # issues the crown's wire requests and records its wake.
-            crown = guard.root / "fixture-crown"
-            crown.write_text("#!/bin/sh\nexec sleep 600\n")
-            crown.chmod(0o700)
-            env["MESIMON_CLAUDE_BIN"] = str(crown)
+        if result["case"] in ("ask-receipt", "crown-wake"):
+            # The receiving seat is live. The other seat supplies the wire event.
+            fixture = guard.root / "fixture-claude"
+            fixture.write_text("#!/bin/sh\nexec sleep 600\n")
+            fixture.chmod(0o700)
+            env["MESIMON_CLAUDE_BIN"] = str(fixture)
         guard.request(op="spawn", argv=[str(args.binary), "daemon", "--repo", str(self.repo)], env=env)
         self.lab.wait_for(lambda: (self.runtime / "orch.sock").exists(), timeout=15)
         self.client = self.lab.Client(self.repo)
@@ -216,6 +219,9 @@ class Case:
             return
         if self.result["case"] == "worktree-trust":
             self.check_worktree_trust()
+            return
+        if self.result["case"] == "crown-wake":
+            self.check_crown_wake()
             return
         title = TITLE if self.args.live else "/mcp"
         ticket = self.request("create_ticket", column="TODO", title=title,
@@ -329,6 +335,76 @@ class Case:
         rows = read_transcript(transcript_path(self.session()["agy_conversation_id"]))
         self.mark("agy replied to the ask", any(self.nonce in r.get("content", "") for r in rows
                                                if r.get("type") == "PLANNER_RESPONSE"))
+        self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
+
+    def check_crown_wake(self):
+        self.pane = None
+        # This case checks prompt transport. agy 1.5.18's Gemini endpoint
+        # rejects the board's answer_agent schema (answers has no items).
+        self.request("set_mcp_tools", on=False)
+        self.request("set_crown_mode", mode="autonomous")
+        self.request("set_crown_budget", budget=2)
+        crown = self.request("create_ticket", column="TODO", title="Reply READY with no tools.",
+                             workspace="shared_checkout")["id"]
+        if self.args.model:
+            tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
+            self.request("save_tier", scope="board", tier=tier)
+            self.request("set_ticket_tier", id=crown, tier=tier["id"])
+        self.request("crown_ticket", id=crown)
+        self.sid = self.request("spawn_session", ticket=crown, kind="agy", submit_prompt=True,
+                                plan=False)["id"]
+        self.pane = self.sid.replace("-", "")[:16]
+        def first_turn_finished():
+            session = self.session()
+            state = session["state"]
+            if state["state"] in ("failed", "requires_action", "exited"):
+                raise AssertionError(f"initial crown turn stopped: {state}, {session.get('detail')}")
+            return state == {"state": "idle", "stop_reason": "end_turn"}
+
+        self.wait("crown's first turn to finish", first_turn_finished, self.args.timeout)
+        path = transcript_path(self.session()["agy_conversation_id"])
+        self.tm("send-keys", "-t", self.pane, "-l", "/model")
+        self.tm("send-keys", "-t", self.pane, "Enter")
+        def menu_open():
+            screen = self.screen()
+            return "Keyboard:" in screen and "model" in screen.lower()
+
+        self.wait("the open model menu", menu_open, 30)
+        self.request("set_mcp_tools", on=True)
+        worker = self.request("create_ticket", column="TODO", title="Fixture worker",
+                              workspace="shared_checkout", tier="claude")["id"]
+        key = next(t["short_key"] for t in self.client.board()["tickets"] if t["id"] == worker)
+        seen = self.client.agent(self.sid, "agent_read_ticket", key=key)["ticket"]["seen"]
+        response = self.client.agent(self.sid, "agent_start_ticket", key=key, seen=seen,
+                                     workspace="shared_checkout")
+        if response.get("resp") != "agent_started":
+            raise AssertionError(f"fixture worker did not start: {response}")
+        sid = self.wait("worker seat", lambda: next((s["id"] for s in self.client.board()["sessions"]
+                        if s["ticket"] == worker), None), 30)
+        response = self.client.agent(sid, "agent_raise_hand", reason=self.nonce)
+        if response.get("resp") != "agent_raised":
+            raise AssertionError(f"fixture worker could not raise its hand: {response}")
+        def events(command):
+            return [r for r in read_transcript(self.state / "activity.jsonl")
+                    if r.get("ticket") == crown and r.get("cmd") == command]
+
+        self.wait("worker's wake owed", lambda: any(
+            r.get("kind") == "crown_wake" and r.get("worker") == worker
+            for r in read_transcript(self.state / "activity.jsonl")), 30)
+        time.sleep(2)  # More than a fresh composer sample.
+        self.mark("model menu holds the wake", menu_open() and not events("crown_wake_sent"))
+        self.tm("send-keys", "-t", self.pane, "Escape")
+        try:
+            self.wait("crown wake acknowledged", lambda: events("crown_wake_delivered"), 30)
+        finally:
+            shutil.copyfile(self.state / "activity.jsonl", self.out / "activity.jsonl")
+        self.wait("native wake in the transcript", lambda: any(
+            r.get("type") == "USER_INPUT" and self.nonce in r.get("content", "")
+            for r in read_transcript(path)), 30)
+        rows = read_transcript(path)
+        native = [r for r in rows if r.get("type") == "USER_INPUT" and self.nonce in r.get("content", "")]
+        self.mark("one native wake and one receipt", len(native) == 1
+                  and len(events("crown_wake_sent")) == len(events("crown_wake_delivered")) == 1)
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
     def check_sign_in(self):
@@ -462,7 +538,7 @@ def run(repo, args, parser):
     print(f"agy rig: {', '.join(cases)}; {'live' if args.live else 'no model call'}", flush=True)
     if args.lay:
         return 0
-    live_cases = {"file", "plan", "plan-revision", "ask-receipt"}.intersection(cases)
+    live_cases = {"file", "plan", "plan-revision", "ask-receipt", "crown-wake"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

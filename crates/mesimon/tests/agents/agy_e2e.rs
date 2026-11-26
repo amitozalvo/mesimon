@@ -17,7 +17,7 @@ use mesimon_core::board::{
     AgentProvider, AgyMode, CrownMode, Reason, SessionKind, SessionRecord, SessionState,
     StopReason, WorkspaceStrategy,
 };
-use mesimon_core::command::{Command, Deliver, Response};
+use mesimon_core::command::{Command, Deliver, PendingAction, Response};
 use mesimon_core::mesophon::{
     self as api, Answer, DialogAnswer, LocalAction, PermissionDecision, QuestionAnswer, Reply,
 };
@@ -2118,6 +2118,88 @@ fn intervening_working_titles_preserve_the_command_and_refused_calls_never_type(
         assert!(keys.iter().all(|key| key["id"] == "ordinary"), "{keys:?}");
         assert_eq!(bed.decisions().len(), 1);
     }
+}
+
+#[test]
+fn agy_crown_keeps_an_unconfirmed_delivery_across_restart() {
+    let Some(bed) = Bed::boot("agy-crown-unconfirmed", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-crown-unconfirmed");
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id, .. } = start(&mut c, crown, true) else {
+        panic!("agy crown did not start");
+    };
+    bed.await_prompt(0, "turn", "Coordinate");
+    c.await_state(id, "crown running", |s| *s == SessionState::Running);
+    bed.cue("stop");
+    c.await_state(id, "crown idle", |s| matches!(s, SessionState::Idle { .. }));
+    let seat = c.board().session(id).unwrap().clone();
+    let sock = h.paths.tmux_sock();
+    let person = person_attaches(&sock, &seat.sid16());
+
+    assert!(matches!(
+        c.request(Command::SetAgentProvider { provider: AgentProvider::ClaudeCode }),
+        Response::Ok
+    ));
+    let worker = ticket(&mut c, "Ship a change");
+    let key = c.key_of(worker);
+    assert!(matches!(c.crown_start(id, &key, "shared_checkout"), Response::AgentStarted { .. }));
+    let worker_session = c.board().live_agent(worker).unwrap().id;
+    h.prompt_turn(&mut c, worker_session);
+    let tip = commit(&h.repo, "delivery.txt");
+    h.end_turn(&mut c, worker_session);
+    let wake = |c: &mut TestClient| {
+        pending_of(c, Some(crown)).into_iter().find(|p| p.action == PendingAction::CrownWake)
+    };
+    wait_until(Duration::from_secs(15), "delivery held for the person", || {
+        feed_count_with(h, "crown_wake_held:person", crown, r#""outcome":"client_recent""#) == 1
+    });
+    std::fs::write(h.dir.join("ignore-next-submit"), "").unwrap();
+    person_leaves(&sock, &seat.sid16(), person);
+    wait_until(Duration::from_secs(15), "the crown paste expired", || {
+        feed_count(h, "paste_unacked", crown) == 1
+    });
+    let ignored: Vec<String> = bed.jsonl("agy-ignored-submit.jsonl");
+    assert_eq!(ignored.len(), 1);
+    let sentence = &ignored[0];
+    assert!(sentence.contains(&format!("{key} \"Ship a change\" delivered")), "{sentence}");
+    assert!(sentence.contains(&tip[..7]), "{sentence}");
+    let held = |c: &mut TestClient| {
+        let row = wake(c).expect("unconfirmed delivery is still visible");
+        assert_eq!(row.held.as_deref(), Some("unconfirmed"));
+        assert_eq!(row.text.as_deref(), Some(sentence.as_str()));
+    };
+    held(&mut c);
+    assert_eq!(feed_count(h, "crown_wake_sent", crown), 1);
+    assert_eq!(feed_count(h, "crown_wake_delivered", crown), 0);
+
+    h.restart();
+    let mut c = h.client("agy-crown-unconfirmed-restarted");
+    held(&mut c);
+    bed.keys(&seat, &["-l", "An unrelated native prompt"]);
+    bed.keys(&seat, &["Enter"]);
+    bed.await_prompt(1, "turn", "An unrelated native prompt");
+    c.await_state(id, "unrelated turn running", |s| *s == SessionState::Running);
+    held(&mut c);
+    bed.cue("stop");
+    c.await_state(id, "crown idle again", |s| matches!(s, SessionState::Idle { .. }));
+    assert_eq!(feed_count(h, "crown_wake_sent", crown), 1);
+    assert_eq!(bed.prompts().len(), 2, "the uncertain wake was never pasted again");
+
+    // A later exact invocation in the original pane accounts for the wake.
+    bed.keys(&seat, &["-l", sentence]);
+    bed.keys(&seat, &["Enter"]);
+    wait_until(Duration::from_secs(10), "the matching invocation clears the row", || {
+        wake(&mut c).is_none() && feed_count(h, "crown_wake_delivered", crown) == 1
+    });
 }
 
 #[test]
