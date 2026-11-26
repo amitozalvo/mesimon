@@ -408,7 +408,12 @@ fn classify_as(shape: Shape, screen: &InputScreen, b: &Located) -> Composer {
     }
     // The input starts after `❯ ` (both one cell). A cursor parked there
     // with nothing wrapped below is sitting in front of a placeholder.
-    if !wrapped_text && screen.cursor == Some((b.indent + 2, b.row)) {
+    // On agy (`>`), only known mode placeholders qualify — a user who typed
+    // a draft and pressed Home (`cursor == (indent + 2, row)`) is holding text.
+    if !wrapped_text
+        && screen.cursor == Some((b.indent + 2, b.row))
+        && (shape != AGY || is_agy_placeholder(b.rest))
+    {
         return Composer::Empty;
     }
     // Focusing `ActiveItemsModel` hides agy's cursor while leaving the mode
@@ -718,6 +723,9 @@ mod tests {
         );
         assert_eq!(read_as(AGY, &screen(&rest, Some((2, 3)))), Composer::Empty);
         assert_eq!(read_as(AGY, &screen(&rest, Some((40, 3)))), Composer::Holding);
+        // A user draft with cursor moved to column 0 (Home) must still read as Holding.
+        let home_draft = format!("{rule}\n> private draft\n{rule}\n{footer}");
+        assert_eq!(read_as(AGY, &screen(&home_draft, Some((2, 1)))), Composer::Holding);
         let bare = format!("{rule}\n>\n{rule}\n{footer}");
         assert_eq!(read_as(AGY, &screen(&bare, Some((2, 1)))), Composer::Empty);
         assert!(agy_idle_footer(&screen(&bare, Some((2, 1)))));

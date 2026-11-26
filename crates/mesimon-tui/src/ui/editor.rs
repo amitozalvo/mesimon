@@ -670,7 +670,7 @@ fn body_hint(app: &App, ed: &Editor) -> &'static str {
         // "not to distract the user from the actual thing that's going to
         // happen").
         EditorPurpose::Ask { target: AskTarget::Ticket(_), review: Some(r), .. } if r.is_reject() => {
-            return "reject the plan ∙ optional feedback"
+            return "send plan back ∙ tell agy what to change"
         }
         EditorPurpose::Ask { target: AskTarget::Ticket(_), accept_plan: true, .. } => {
             return "accept the plan ∙ words go right after"

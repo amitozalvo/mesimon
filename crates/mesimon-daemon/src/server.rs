@@ -6948,7 +6948,8 @@ impl Daemon {
                 && (frame.event == crate::agents::agy::PRE_INVOCATION
                     || matches!(
                         sig,
-                        Signal::TurnEnded { .. } | Signal::Attention { reason: Reason::Plan }
+                        Signal::TurnEnded { outcome: attention::TurnOutcome::Completed }
+                            | Signal::Attention { reason: Reason::Plan }
                     ))
             {
                 // A mid-turn `alt+m` steer (`screen_acked && !agy_queued`) is
@@ -27887,5 +27888,103 @@ mod crown_checkout_tests {
             matches!(exited_resp, Response::Err { .. }),
             "exited session must never receive CrownRules or CROWN.md: {exited_resp:?}"
         );
+    }
+
+    #[test]
+    fn agy_mid_turn_steer_owed_ignores_interrupted_stop_and_settles_on_completed_or_invocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let ticket = d.board.sessions[0].ticket;
+        let session = d.board.sessions[0].id;
+        let lead = "11111111-2222-4333-8444-555555555555";
+        d.board.sessions[0].kind = SessionKind::Agy;
+        d.board.sessions[0].state = SessionState::Running;
+        d.board.sessions[0].agy_conversation_id = Some(lead.into());
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(
+            ticket,
+            "IN PROGRESS",
+            "worker",
+        ));
+        d.board.tickets[0].raised = Some(mesimon_core::board::Raised {
+            at: "@1".into(),
+            by: format!("agent:{session}"),
+            reason: "needs review".into(),
+            for_crown: true,
+        });
+
+        let mut steer = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        steer.screen_acked = true;
+        steer.agy_queued = false;
+        d.owed.insert(session, steer);
+
+        // An interrupted Stop (USER_CANCELED) must NOT settle the steer or lower the hand.
+        d.hook_frame(HookFrame {
+            session: session.to_string(),
+            event: crate::agents::agy::STOP.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversationId": lead,
+                "terminationReason": "USER_CANCELED",
+                "fullyIdle": true,
+            }),
+        });
+        assert!(d.owed.contains_key(&session), "interrupted stop must not settle alt+m steer");
+        assert!(d.board.tickets[0].raised.is_some(), "interrupted stop must not lower hand");
+
+        // A completed Stop settles the mid-turn steer and lowers the hand.
+        d.hook_frame(HookFrame {
+            session: session.to_string(),
+            event: crate::agents::agy::STOP.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversationId": lead,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": true,
+            }),
+        });
+        assert!(!d.owed.contains_key(&session), "completed stop settles alt+m steer");
+        assert!(d.board.tickets[0].raised.is_none(), "completed stop lowers hand");
+
+        // `AgyPreInvocation` (invocationNum: 1) also settles a mid-turn steer.
+        let mut steer2 = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        steer2.screen_acked = true;
+        steer2.agy_queued = false;
+        d.owed.insert(session, steer2);
+        d.hook_frame(HookFrame {
+            session: session.to_string(),
+            event: crate::agents::agy::PRE_INVOCATION.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversationId": lead,
+                "invocationNum": 1,
+                "lastUserInput": "",
+            }),
+        });
+        assert!(!d.owed.contains_key(&session), "PreInvocation settles alt+m steer");
+
+        // An Enter-queued mid-turn prompt (`agy_queued: true`) stays owed across Stop.
+        let mut queued_mid = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        queued_mid.screen_acked = true;
+        queued_mid.agy_queued = true;
+        d.owed.insert(session, queued_mid);
+        d.hook_frame(HookFrame {
+            session: session.to_string(),
+            event: crate::agents::agy::STOP.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversationId": lead,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": true,
+            }),
+        });
+        assert!(d.owed.contains_key(&session), "agy_queued entry must not settle on Stop");
     }
 }

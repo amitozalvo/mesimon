@@ -14943,16 +14943,25 @@ impl App {
             } = &purpose
             {
                 if review.mode != PlanReviewMode::Prompt {
+                    let ticket = *ticket;
                     if !images.is_empty() {
                         self.status = "plan feedback takes text".into();
+                        self.mode = Mode::Input { purpose, buffer };
                         return Ok(());
                     }
                     let accept = review.mode == PlanReviewMode::Accept;
+                    let words = buffer.as_str().trim().to_string();
+                    if !accept && words.is_empty() {
+                        self.status = "feedback takes words".into();
+                        self.mode = Mode::Input { purpose, buffer };
+                        self.shake(ticket);
+                        return Ok(());
+                    }
                     return self.review_plan(
-                        *ticket,
+                        ticket,
                         review.clone(),
                         accept,
-                        buffer.as_str().trim().into(),
+                        words,
                         Mode::Input { purpose, buffer },
                     );
                 }
@@ -15639,7 +15648,11 @@ impl App {
                 // The ask field's delivery ring, in the bigger room.
                 EditorPurpose::Ask { review, target, queued, immediately, accept_plan, .. } => {
                     let target = target.clone();
-                    self.cycle_ask_mode_review(&target, review, queued, immediately, accept_plan)
+                    if review.is_some() {
+                        self.cycle_ask_mode_review(&target, review, queued, immediately, accept_plan)
+                    } else {
+                        self.cycle_delivery(&target, queued, immediately)
+                    }
                 }
             },
             Some(Verb::EditorNewline) => match ed.focus {
@@ -15998,6 +16011,11 @@ impl App {
                 }
                 let accept = review.mode == PlanReviewMode::Accept;
                 let words = ed.body.as_str().trim().to_string();
+                if !accept && words.is_empty() {
+                    self.status = "feedback takes words".into();
+                    self.mode = Mode::Editor(ed);
+                    return Ok(());
+                }
                 return self.review_plan(*ticket, review, accept, words, Mode::Editor(ed));
             }
         }
@@ -17862,6 +17880,7 @@ impl App {
                 target: AskTarget::Ticket(ticket),
                 queued,
                 accept_plan,
+                ref review,
                 ..
             } = purpose
             {
@@ -17869,6 +17888,22 @@ impl App {
                 // itself — "accept the plan, ask nothing" — and commits.
                 if accept_plan {
                     return self.commit_prompt(purpose, title, Vec::new());
+                }
+                // A field opened for a bound agy plan review did not reopen
+                // any existing queued ask; never drop an unseen queued ask on
+                // blank Enter in `now`/`queued`, and require words for
+                // `send plan back` so an older daemon can never mistake a
+                // blank rejection for an approval.
+                if let Some(r) = review {
+                    self.status =
+                        if r.is_reject() { "feedback takes words" } else { "nothing to send" }
+                            .into();
+                    self.mode = Mode::Input {
+                        purpose,
+                        buffer: EditBuffer::new(mesimon_core::command::PROMPT_MAX_BYTES),
+                    };
+                    self.shake(ticket);
+                    return Ok(());
                 }
                 // An EMPTY seat can commit a blank field: there the prompt is
                 // the ticket's own title and brief, which is what the press
@@ -28926,6 +28961,95 @@ mod tests {
             "{:?}",
             sent.borrow()
         );
+    }
+
+    #[test]
+    fn agy_review_blank_enter_keeps_unseen_queued_ask_and_requires_reject_feedback() {
+        let (mut app, sent, _) = app_with_claude(
+            SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan },
+            false,
+        );
+        app.rich_keys = true;
+        let ticket = app.board.tickets[0].id;
+        let seat = &mut app.board_mut().sessions[0];
+        seat.kind = SessionKind::Agy;
+        seat.agy_plan_request = Some("agy-plan/lead/v1/proposal.md".into());
+        app.pending.push(mesimon_core::command::Pending {
+            ticket,
+            action: mesimon_core::command::PendingAction::Ask,
+            waits_on: vec![],
+            asking: vec![],
+            text: Some("run the tests".into()),
+            in_flight: false,
+            by: None,
+            sends: false,
+            accept_plan: false,
+            held: None,
+            plan: false,
+            deliver: mesimon_core::command::Deliver::Idle,
+            person: None,
+        });
+
+        // Open review field (does NOT reopen the queued ask), cycle to `send plan back`.
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_agy_review);
+        sent.borrow_mut().clear();
+        // Blank Enter in `send plan back` refuses and sends nothing (never sends accept:false, "").
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.status, "feedback takes words");
+        assert!(!sent_contains(&sent, "ReviewPlan") && !sent_contains(&sent, "DropQueuedAsk"), "{:?}", sent.borrow());
+        assert!(matches!(app.mode, Mode::Input { .. }));
+
+        // Growing into the editor at `send plan back` also refuses blank ^s.
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Editor(_)));
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(app.status, "feedback takes words");
+        assert!(!sent_contains(&sent, "ReviewPlan") && !sent_contains(&sent, "DropQueuedAsk"), "{:?}", sent.borrow());
+        assert!(matches!(app.mode, Mode::Editor(_)));
+        // Esc folds the editor back into the one-line field at `send plan back`;
+        // cycling to `now` and `queued` must refuse blank Enter and NEVER drop
+        // the unseen queued ask.
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Input { .. }));
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(!app.ctx().ask_agy_review && !app.ctx().ask_accepts_plan && !app.ctx().ask_queued);
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.status, "nothing to send");
+        assert!(!sent_contains(&sent, "DropQueuedAsk") && !sent_contains(&sent, "PromptSession"), "{:?}", sent.borrow());
+        assert!(matches!(app.mode, Mode::Input { .. }));
+
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_queued);
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.status, "nothing to send");
+        assert!(!sent_contains(&sent, "DropQueuedAsk") && !sent_contains(&sent, "PromptSession"), "{:?}", sent.borrow());
+    }
+
+    #[test]
+    fn claude_expanded_editor_shift_tab_only_cycles_delivery_on_plan() {
+        let (mut app, _, _) = app_with_claude(SessionState::Running, false);
+        app.rich_keys = true;
+        // Open ordinary ask and grow into expanded Editor while running.
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Editor(_)));
+        assert!(!app.ctx().ask_accepts_plan);
+
+        // Seat arrives at a Claude plan dialog while the expanded editor is open.
+        app.board_mut().sessions[0].state =
+            SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan };
+        for _ in 0..4 {
+            app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+            assert!(
+                !app.ctx().ask_accepts_plan,
+                "Claude/Codex expanded editor Shift+Tab must not flip accept_plan on"
+            );
+        }
     }
 
     /// A seat on its folder trust dialog (T-844): the card's row asks the

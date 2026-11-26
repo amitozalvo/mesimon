@@ -645,7 +645,7 @@ fn settings_agent_mode(path: &Path) -> Option<String> {
 }
 
 fn reviewable_mode(payload: &Value, record: &SessionRecord) -> bool {
-    if let Some(mode) = payload["cycle_mode"].as_str().filter(|s| !s.is_empty()) {
+    if let Some(mode) = payload.get("cycle_mode").and_then(Value::as_str) {
         return matches!(mode, "plan" | "auto");
     }
     if let Some(mode) =
@@ -910,13 +910,12 @@ impl AgentAdapter for Agy {
             }
             TITLE => {
                 result.signal = title_signal(payload, record);
-                let reviewable_mode = reviewable_mode(payload, record);
                 let reviewing = payload["agent_state"] == "reviewing"
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
                     && payload["tool_confirmation_pending"] != true;
                 if reviewing {
-                    if !reviewable_mode {
+                    if !reviewable_mode(payload, record) {
                         record.agy_artifact = AgyArtifact::PaneOnly;
                         record.agy_plan_request = None;
                     }
@@ -1187,6 +1186,46 @@ mod tests {
             let obs_default = Agy.parse_hook(&no_mode_title, &mut rec);
             assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
             assert!(obs_default.agy_candidate.is_none());
+
+            // Explicit empty `cycle_mode: ""` in AgyTitle stays non-reviewable
+            // even when `--mode plan` is in argv (never falls back past an explicit string).
+            rec.argv = vec!["agy".into(), "--mode".into(), "plan".into()];
+            rec.agy_artifact = AgyArtifact::Named("proposal.md".into());
+            let empty_mode_title = frame(
+                TITLE,
+                json!({
+                    "conversation_id": ID,
+                    "cycle_mode": "",
+                    "agent_state": "reviewing",
+                    "artifact_count": 1,
+                }),
+            );
+            let obs_empty = Agy.parse_hook(&empty_mode_title, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
+            assert!(obs_empty.agy_candidate.is_none());
+
+            // Non-reviewing titles never demote a witnessed artifact or read settings.
+            rec.argv = vec!["agy".into(), "--settings".into(), sess_settings.display().to_string()];
+            rec.agy_artifact = AgyArtifact::Named("proposal.md".into());
+            let idle_title = frame(
+                TITLE,
+                json!({
+                    "conversation_id": ID,
+                    "agent_state": "working",
+                }),
+            );
+            let _ = Agy.parse_hook(&idle_title, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+
+            // Oversized `.metadata.json` sidecar (> 64 KiB) is rejected instead of truncated.
+            rec.argv = vec!["agy".into()];
+            rec.agy_artifact = AgyArtifact::Unseen;
+            let mut oversized = r#"{"userFacing":true,"requestFeedback":true,"pad":""#.to_string();
+            oversized.push_str(&"x".repeat(64 * 1024));
+            oversized.push_str("\"}");
+            std::fs::write(dir.join("proposal.md.metadata.json"), oversized).unwrap();
+            let _ = Agy.parse_hook(&edit_no_meta, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Unseen);
 
             // Explicit `replace_file_content` with ArtifactMetadata also witnesses the file.
             rec.argv = vec!["agy".into()];

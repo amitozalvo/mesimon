@@ -52041,6 +52041,17 @@ Changes:
   plan` -> `send plan back` -> `now` -> `queued`); Case B opens an ordinary
   `now`/`queued` field (`immediately` excluded); phone Steer and Send now enabled
   when `pane_review` is true.
+- Review round 1 hardening: blank Enter in `now`/`queued` on a bound `agy` plan
+  review refuses with `"nothing to send"` instead of dropping an unseen queued
+  ask; `send plan back` requires non-empty words (`"feedback takes words"`) in
+  both the one-line field and expanded editor; expanded-editor `Shift+Tab` on
+  Claude/Codex stays delivery-only; mid-turn `alt+m` steer `owed` settles only
+  on `AgyPreInvocation`, `TurnOutcome::Completed`, or `Plan` (never
+  `TurnOutcome::Interrupted`); `agy` composer `classify_as` requires
+  `is_agy_placeholder` for cursor-at-0 so user drafts after `Home` stay
+  `Composer::Holding`; `reviewable_mode` runs only inside `if reviewing` and
+  treats explicit empty `cycle_mode: ""` as non-reviewable; sidecar reader
+  rejects `.metadata.json` files over 64 KiB before JSON parsing.
 
 Updated test assertions by this decision: `agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus`,
 `narrow_review_ordinary_ask_is_refused` (renamed to `narrow_review_ordinary_ask_guards_panel_and_draft_then_sends_into_empty_composer`),

@@ -15,8 +15,13 @@ fn sidecar_requests_feedback(brain: &Path, lead: &str, name: &str) -> bool {
     let sidecar_name = format!("{name}.metadata.json");
     let Some(dir) = conversation(brain, lead) else { return false };
     let Some(file) = regular(&dir, &sidecar_name) else { return false };
+    if file.metadata().ok().is_none_or(|m| m.len() > SIDECAR_MAX_BYTES) {
+        return false;
+    }
     let mut bytes = Vec::new();
-    if file.take(SIDECAR_MAX_BYTES).read_to_end(&mut bytes).is_err() {
+    if file.take(SIDECAR_MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > SIDECAR_MAX_BYTES
+    {
         return false;
     }
     let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else { return false };

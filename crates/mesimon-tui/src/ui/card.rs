@@ -298,10 +298,10 @@ pub(super) fn ask_placeholder(
 ) -> &'static str {
     let starts = app.board.live_agent(ticket).is_none();
     if app.sending_plan_back() {
-        "enter rejects the plan"
+        "tell agy what to change"
     } else if accept_plan {
         "enter accepts the plan"
-    } else if app.ticket_queued(ticket) && !(starts && !queued) {
+    } else if app.ticket_queued(ticket) && !app.field_agy_plan() && !(starts && !queued) {
         "enter drops"
     } else if starts {
         "start on the title"
