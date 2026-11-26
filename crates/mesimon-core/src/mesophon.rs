@@ -1196,6 +1196,12 @@ pub enum Reply {
         notes: Vec<NoteRow>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        /// Read-only `CROWN.md` rows projected at the top of Notes on a crowned
+        /// ticket for the paired owner (`T-1515`). Kept out of `notes` so older
+        /// browsers and `shelf_notes` never mistake `crown:global` for
+        /// `notes[0]` (Description).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        crown_docs: Vec<NoteRow>,
     },
     /// One note's body (T-532).
     Note {

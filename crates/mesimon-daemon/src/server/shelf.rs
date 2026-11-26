@@ -384,12 +384,16 @@ impl Daemon {
         let mut count = 0;
         let mut built = Vec::new();
         for t in noted {
-            if count >= NOTES || t.notes.is_empty() || finished(t) {
+            let crowned = self.board.is_crowned(t.id);
+            let crown_docs = if crowned { self.crown_docs.metas() } else { Vec::new() };
+            if count >= NOTES || (t.notes.is_empty() && crown_docs.is_empty()) || finished(t) {
                 continue;
             }
             let name = format!("notes:{}", t.id);
             let authors: Vec<String> = t.notes.iter().map(|n| self.control_author(n)).collect();
-            let key = key_of(&(api::notes_stamp(&t.notes), &authors));
+            let crown_revs: Vec<(mesimon_core::command::CrownScope, u64, Option<u64>)> =
+                crown_docs.iter().map(|c| (c.scope, c.rev, c.modified_ms)).collect();
+            let key = key_of(&(crowned, &crown_revs, api::notes_stamp(&t.notes), &authors));
             let body = if everywhere(&name, key) {
                 None
             } else {
@@ -440,7 +444,9 @@ impl Daemon {
         let ticket = t.id.to_string();
         let principal = Principal::Local;
         let notes = self.control_notes(&principal, &ticket);
-        let Reply::Notes { notes: rows, description, .. } = &notes else { return None };
+        let Reply::Notes { notes: rows, description, crown_docs, .. } = &notes else {
+            return None;
+        };
         let mut budget = SHELF_PLAIN_BYTES
             .saturating_sub(serde_json::to_vec(&notes).map_or(usize::MAX, |b| b.len()) + 1024);
         let mut order: Vec<&api::NoteRow> = rows.iter().skip(1).collect();
@@ -454,7 +460,11 @@ impl Daemon {
                 body
             })
         };
-        let mut bodies: Vec<Reply> = order.into_iter().filter_map(|row| fit(&row.id)).collect();
+        let mut bodies: Vec<Reply> = crown_docs
+            .iter()
+            .chain(order)
+            .filter_map(|row| fit(&row.id))
+            .collect();
         // A description too long to ride with the list was left off it
         // (`control_notes`): it rides as a body, when it fits.
         if description.is_none() {
@@ -716,5 +726,97 @@ mod tests {
         assert!(shelved_by_now(&s, now));
         s.state = SessionState::Sleeping;
         assert!(shelved_by_now(&s, now), "a parked agent stays on Now its hour");
+    }
+
+    /// T-1515 review: `shelf_notes` keeps `notes[0]` as Description while
+    /// carrying `crown_docs` separately, and uncrowning without editing any
+    /// regular note invalidates the shelved `notes:<id>` key (or empties the
+    /// slot when the ticket had no regular notes).
+    #[test]
+    fn uncrowning_invalidates_shelved_crown_docs_without_regular_note_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let global_crown = d.paths.global_crown_file().unwrap();
+        std::fs::write(&global_crown, "Global shelf rule\n").unwrap();
+        std::fs::write(d.paths.board_crown_file(), "Board shelf rule\n").unwrap();
+        d.refresh_crown_docs();
+
+        let grant_id = BoardId::random();
+        let host = mesimon_team::crypto::DeviceKeys::generate();
+        let phone = mesimon_team::crypto::DeviceKeys::generate();
+        d.control.stored = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "board": BoardId::random(),
+                "host": host.id(),
+                "grants": [{
+                    "id": grant_id,
+                    "device": phone.id(),
+                    "public": phone.public(),
+                    "name": "Phone",
+                }],
+            }))
+            .unwrap(),
+        );
+
+        let id = d.board.sessions[0].ticket;
+        d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(id, "TODO", "a0"));
+        let _ = d.write_note(id, None, "Ticket brief".into(), None, &Principal::Local);
+        d.board.crown = Some(id);
+
+        let slot_name = format!("notes:{id}");
+        let (build1, _) = d.shelf_plan().expect("crowned shelf plan");
+        let item1 = build1.items.iter().find(|i| i.name == slot_name).expect("notes slot");
+        match item1.body.as_ref().expect("built body") {
+            Shelved::Notes { notes: Reply::Notes { notes, description, crown_docs, .. }, bodies, .. } => {
+                assert_eq!(notes.len(), 1, "notes[0] stays regular Description");
+                assert_eq!(description.as_deref(), Some("Ticket brief"));
+                assert_eq!(crown_docs.len(), 2);
+                assert_eq!(bodies.len(), 2, "crown_docs bodies ride shelved bodies");
+            }
+            other => panic!("unexpected shelved item: {other:?}"),
+        }
+        let now = Instant::now();
+        let c1 = choose(None, &build1.items, now);
+        d.control.shelf.held.insert(grant_id, c1.held);
+
+        // Still crowned & untouched: slot key holds, nothing resealed.
+        let (build_same, _) = d.shelf_plan().unwrap();
+        let c_same = choose(d.control.shelf.held.get(&grant_id), &build_same.items, now);
+        assert!(
+            !names(&build_same.items, &c_same.seal).contains(&slot_name),
+            "unchanged crowned notes are not resealed"
+        );
+
+        // Uncrown without touching any regular note: key moves and reseals without crown_docs.
+        d.board.crown = None;
+        let (build2, _) = d.shelf_plan().unwrap();
+        let item2 = build2.items.iter().find(|i| i.name == slot_name).expect("notes slot");
+        assert_ne!(item2.key, item1.key, "uncrown must invalidate shelf notes key");
+        match item2.body.as_ref().expect("rebuilt body on uncrown") {
+            Shelved::Notes { notes: Reply::Notes { notes, crown_docs, .. }, bodies, .. } => {
+                assert_eq!(notes.len(), 1);
+                assert!(crown_docs.is_empty(), "uncrowned shelf drops crown_docs");
+                assert!(bodies.is_empty());
+            }
+            other => panic!("unexpected shelved item: {other:?}"),
+        }
+        let c2 = choose(d.control.shelf.held.get(&grant_id), &build2.items, now);
+        assert!(names(&build2.items, &c2.seal).contains(&slot_name));
+
+        // Ticket with zero regular notes: shelved while crowned, slot emptied on uncrown.
+        d.board.tickets[0].notes.clear();
+        d.board.crown = Some(id);
+        let (build3, _) = d.shelf_plan().unwrap();
+        assert!(build3.items.iter().any(|i| i.name == slot_name));
+        let c3 = choose(None, &build3.items, now);
+        d.control.shelf.held.insert(grant_id, c3.held);
+        d.board.crown = None;
+        let (build4, _) = d.shelf_plan().unwrap();
+        assert!(!build4.items.iter().any(|i| i.name == slot_name));
+        let c4 = choose(d.control.shelf.held.get(&grant_id), &build4.items, now);
+        assert!(c4.emptied, "uncrowning note-less ticket empties its shelf notes slot");
     }
 }

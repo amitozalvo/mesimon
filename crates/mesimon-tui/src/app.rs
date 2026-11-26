@@ -4700,6 +4700,14 @@ impl App {
         self.crown_docs = crown_docs;
         self.crown_doc_bodies
             .retain(|s, _| self.crown_docs.iter().any(|m| m.scope == *s));
+        if let Mode::Editor(ed) = &self.mode {
+            if let EditorPurpose::CrownDoc { ticket, .. } = ed.purpose {
+                if !self.board.is_crowned(ticket) {
+                    self.mode = Mode::Normal;
+                    self.status = "ticket uncrowned ∙ CROWN.md editor closed".into();
+                }
+            }
+        }
         self.crown_said = crown_said.into_iter().map(|s| (s.ticket, s)).collect();
         let said = &self.crown_said;
         self.crown_said_seen.retain(|t, _| said.contains_key(t));
@@ -15260,6 +15268,25 @@ impl App {
             // The editor grows out of the card, on the note the reader
             // was on, cursor at its top.
             Verb::NoteEdit => {
+                if let EditorPurpose::CrownDoc { ticket, scope } = ed.purpose {
+                    if !self.board.is_crowned(ticket) {
+                        self.status = "ticket is no longer crowned".into();
+                        return Ok(());
+                    }
+                    let oversize = self
+                        .crown_doc_bodies
+                        .get(&scope)
+                        .and_then(|n| n.text.as_ref())
+                        .is_some_and(|t| t.len() > mesimon_core::board::NOTE_MAX_BYTES);
+                    if oversize {
+                        self.status = format!(
+                            "{} exceeds 32 KiB ∙ edit it directly on disk",
+                            scope.rail_label()
+                        );
+                        self.mode = Mode::Editor(ed);
+                        return Ok(());
+                    }
+                }
                 ed.reading = false;
                 ed.focus = Field::Body;
                 ed.grow = self.card_grow();
@@ -15508,7 +15535,11 @@ impl App {
                             self.write_note(&mut ed, ticket, note, body)?;
                         }
                     }
-                    EditorPurpose::CrownDoc { scope, .. } if ed.dirty() => {
+                    EditorPurpose::CrownDoc { ticket, scope } if ed.dirty() => {
+                        if !self.board.is_crowned(ticket) {
+                            self.status = "ticket is no longer crowned".into();
+                            return Ok(());
+                        }
                         let body = ed.body.as_str().to_string();
                         if body.trim().is_empty() {
                             self.status = format!("emptied ∙ ^s deletes {}", scope.rail_label());
@@ -15556,7 +15587,7 @@ impl App {
                 let fresh = match ed.purpose {
                     EditorPurpose::Note { ticket, note } => self.note_editor(ticket, note),
                     EditorPurpose::CrownDoc { ticket, scope } => {
-                        self.crown_doc_editor(ticket, scope)
+                        self.crown_doc_editor(ticket, scope, true)
                     }
                     _ => return Ok(()),
                 };
@@ -16069,7 +16100,12 @@ impl App {
         match ed.purpose.clone() {
             EditorPurpose::Ask { .. } => self.editor_send(ed),
             EditorPurpose::Compose { .. } => self.mint_composed(ed, false),
-            EditorPurpose::CrownDoc { scope, .. } => {
+            EditorPurpose::CrownDoc { ticket, scope } => {
+                if !self.board.is_crowned(ticket) {
+                    self.status = "ticket is no longer crowned".into();
+                    self.mode = Mode::Normal;
+                    return Ok(());
+                }
                 let body = ed.body.as_str().to_string();
                 let blank = body.trim().is_empty();
                 if !ed.dirty() {
@@ -16085,7 +16121,11 @@ impl App {
                         self.mode = Mode::Editor(ed);
                         return Ok(());
                     }
-                    match self.req(Command::WriteCrownDoc { scope, text: String::new() }) {
+                    match self.req(Command::WriteCrownDoc {
+                        scope,
+                        text: String::new(),
+                        expected_rev: ed.opened_rev,
+                    }) {
                         Response::CrownDocWritten { .. } => {
                             self.crown_doc_bodies.remove(&scope);
                             self.crown_docs.retain(|m| m.scope != scope);
@@ -16222,7 +16262,11 @@ impl App {
         scope: mesimon_core::command::CrownScope,
         body: String,
     ) -> Result<bool> {
-        match self.req(Command::WriteCrownDoc { scope, text: body.clone() }) {
+        match self.req(Command::WriteCrownDoc {
+            scope,
+            text: body.clone(),
+            expected_rev: ed.opened_rev,
+        }) {
             Response::CrownDocWritten { meta: Some(meta), .. } => {
                 ed.saved();
                 ed.opened_rev = Some(meta.rev);
@@ -16252,7 +16296,7 @@ impl App {
         scope: mesimon_core::command::CrownScope,
         read_only: bool,
     ) -> Result<()> {
-        let Some(mut ed) = self.crown_doc_editor(ticket, scope) else {
+        let Some(mut ed) = self.crown_doc_editor(ticket, scope, read_only) else {
             return Ok(());
         };
         if read_only {
@@ -16270,19 +16314,32 @@ impl App {
         &mut self,
         ticket: ulid::Ulid,
         scope: mesimon_core::command::CrownScope,
+        read_only: bool,
     ) -> Option<Editor> {
+        if !self.board.is_crowned(ticket) {
+            self.status = "ticket is not crowned".into();
+            return None;
+        }
         let t = self.board.ticket(ticket)?;
         let title = EditBuffer::from_text(t.title.clone(), mesimon_core::board::TITLE_MAX_BYTES);
         let (opened_rev, body) = match self.req(Command::ReadCrownDoc { scope }) {
             Response::CrownDoc { meta, text } => {
+                let clean = crate::peek::sanitize(&text);
                 self.crown_doc_bodies.insert(
                     scope,
                     NoteText {
                         rev: meta.rev,
-                        text: Some(crate::peek::sanitize(&text)),
+                        text: Some(clean),
                         tried: Instant::now(),
                     },
                 );
+                if !read_only && text.len() > mesimon_core::board::NOTE_MAX_BYTES {
+                    self.status = format!(
+                        "{} exceeds 32 KiB ∙ edit it directly on disk",
+                        scope.rail_label()
+                    );
+                    return None;
+                }
                 (Some(meta.rev), TextArea::from_text(&text, mesimon_core::board::NOTE_MAX_BYTES))
             }
             Response::Err { message } => {
@@ -16364,7 +16421,7 @@ impl App {
             Some((ticket, stops[to]))
         });
         let walked = match next {
-            Some((ticket, Stop::Crown(scope))) => self.crown_doc_editor(ticket, scope),
+            Some((ticket, Stop::Crown(scope))) => self.crown_doc_editor(ticket, scope, true),
             Some((ticket, Stop::Note(id))) => self.note_editor(ticket, Some(id)),
             None => None,
         };
@@ -19454,7 +19511,33 @@ pub(crate) mod test_support {
                         _ => Response::Err { message: format!("{} is absent", scope.rail_label()) },
                     });
                 }
-                Command::WriteCrownDoc { scope, text } => {
+                Command::WriteCrownDoc { scope, text, expected_rev } => {
+                    if self.board.crown.is_none() {
+                        return Ok(Response::Err { message: "no ticket wears the crown".into() });
+                    }
+                    if self
+                        .crown_doc_bodies
+                        .get(&scope)
+                        .is_some_and(|t| t.len() > mesimon_core::board::NOTE_MAX_BYTES)
+                    {
+                        return Ok(Response::Err {
+                            message: format!(
+                                "{} exceeds 32 KiB; edit directly on disk",
+                                scope.rail_label()
+                            ),
+                        });
+                    }
+                    if let Some(want) = expected_rev {
+                        let cur = self.crown_docs.iter().find(|m| m.scope == scope).map(|m| m.rev);
+                        if cur != Some(want) {
+                            return Ok(Response::Err {
+                                message: format!(
+                                    "{} changed on disk; reopen before saving",
+                                    scope.rail_label()
+                                ),
+                            });
+                        }
+                    }
                     let text = mesimon_core::board::sanitize_note(&text);
                     if text.trim().is_empty() {
                         self.crown_docs.retain(|m| m.scope != scope);

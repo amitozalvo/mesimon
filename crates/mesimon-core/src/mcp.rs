@@ -349,17 +349,15 @@ fn format_crown_doc(heading: &str, doc: CrownDocInput<'_>) -> Option<String> {
     if body.is_empty() {
         return None;
     }
+    let path = crate::text::scrub_text(doc.path);
     let head = crate::text::cap_bytes(body, CROWN_DOC_MAX_BYTES);
     if head.len() == body.len() {
-        Some(format!("{heading} ({}):\n{body}", doc.path))
+        Some(format!("{heading} ({path}):\n{body}"))
     } else {
         Some(format!(
-            "{heading} ({}):\n{head}…\n({} is {} bytes and this is its first {}; read {} for the rest)",
-            doc.path,
-            doc.path,
+            "{heading} ({path}):\n{head}…\n({path} is {} bytes and this is its first {}; read {path} for the rest)",
             body.len(),
             head.len(),
-            doc.path,
         ))
     }
 }
@@ -4629,6 +4627,7 @@ mod tests {
             Command::WriteCrownDoc {
                 scope: crate::command::CrownScope::Board,
                 text: "x".into(),
+                expected_rev: None,
             },
         ];
         // The tier's other-ticket writers (T-411) are admitted here and
@@ -4642,6 +4641,17 @@ mod tests {
         for c in &denied {
             assert!(!agent_allows(c), "{c:?} must stay out of the tier");
         }
+        let scrubbed = crown_view_with(
+            Some(CrownDocInput {
+                path: "/tmp/repo-\u{202e}evil/.mesimon/CROWN.md",
+                text: "x".repeat(CROWN_DOC_MAX_BYTES + 16).as_str(),
+            }),
+            None,
+        );
+        assert!(
+            !scrubbed.contains('\u{202e}'),
+            "bidi controls in interpolated CROWN.md path must be scrubbed: {scrubbed}"
+        );
     }
     #[test]
     fn shell_tools_are_scoped_reads_and_requests_never_raw_panes() {

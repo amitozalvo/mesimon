@@ -1617,26 +1617,24 @@ test("two quick prompts are two ghosts until each lands", () => {
   assert.deepEqual(entry.ghosts, [], "landed ghosts are let go");
 });
 
-// T-1515: CROWN.md rows projected onto a crowned ticket lead read-only
-// without displacing the first regular note as Description or taking edits.
+// T-1515: CROWN.md rows arrive in additive `reply.crown_docs`, lead read-only
+// without displacing Description, keep active note selection stable across
+// crown/uncrown, and preserve `description: true` when reopening a withdrawn
+// Description edit.
 test("crown.md rows lead notes read-only while the first regular note stays Description", async () => {
-  const { NoteBook, isCrownRow } = await import("./notes.js");
+  globalThis.matchMedia ||= () => ({ matches: false });
+  const { NoteBook, NoteMail, isCrownRow } = await import("./notes.js");
+  const { Store } = await import("./store.js");
   const book = new NoteBook();
-  const rows = [
+  const crownDocs = [
     { id: "crown:global", name: "♛ global CROWN.md", by: "you", at: 10, rev: 1 },
     { id: "crown:board", name: "♛ board CROWN.md", by: "you", at: 20, rev: 2 },
+  ];
+  const regularNotes = [
     { id: "n1", name: "Initial brief", by: "you", at: 30, rev: 1 },
     { id: "n2", name: "Follow-up", by: "agent", at: 40, rev: 1 },
   ];
-  book.listed("t1", { notes: rows, description: "Initial brief\n\nBody." }, "s1", 100);
-  assert.equal(book.body("t1", "crown:global"), undefined, "description belongs to n1, not crown:global");
-  assert.equal(book.body("t1", "n1"), "Initial brief\n\nBody.");
-  book.read("t1", { note: rows[0], text: "## Summary\n- [ ] do not extract into ticket summary\n" }, 101);
-  assert.equal(book.body("t1", "crown:global"), "## Summary\n- [ ] do not extract into ticket summary\n");
-  assert.deepEqual(rows.map(isCrownRow), [true, true, false, false]);
 
-  const { NoteMail } = await import("./notes.js");
-  const { Store } = await import("./store.js");
   const store = Object.assign(Object.create(Store.prototype), {
     active: { pin: { board: "b1" }, notes: true },
     live: true,
@@ -1649,13 +1647,39 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
     },
     emit() {},
   });
+
+  // 1. Uncrowned first: select `n1` (Description at pane index 1).
+  book.listed("t1", { notes: regularNotes, description: "Initial brief\n\nBody." }, "s0", 90);
+  store.board.update({
+    title: "B",
+    columns: ["TODO"],
+    tickets: [{ id: "t1", key: "T-1", title: "Crown", column: "TODO", crown: false, notes: 2, noted: "s0" }],
+  });
+  store.showPane("t1", 1);
+  assert.equal(store.pane.key, "n1");
+  assert.equal(store.panesOf(store.board.tickets[0])[store.paneAt(store.board.tickets[0])].key, "n1");
+
+  // 2. Crowned with additive `crown_docs`: `crown:*` rows prepend at indices 1..2,
+  // while active selection stays pinned to `n1` (now index 3) by stable key!
+  book.listed(
+    "t1",
+    { notes: regularNotes, crown_docs: crownDocs, description: "Initial brief\n\nBody." },
+    "s1",
+    100,
+  );
   store.board.update({
     title: "B",
     columns: ["TODO"],
     tickets: [{ id: "t1", key: "T-1", title: "Crown", column: "TODO", crown: true, notes: 4, noted: "s1" }],
   });
+  assert.equal(book.body("t1", "crown:global"), undefined, "description belongs to n1, not crown:global");
+  assert.equal(book.body("t1", "n1"), "Initial brief\n\nBody.");
+  book.read("t1", { note: crownDocs[0], text: "## Summary\n- [ ] do not extract into ticket summary\n" }, 101);
+  assert.equal(book.body("t1", "crown:global"), "## Summary\n- [ ] do not extract into ticket summary\n");
+  assert.deepEqual(book.entry("t1").rows.map(isCrownRow), [true, true, false, false]);
 
-  const panes = store.panesOf(store.board.tickets[0]);
+  const t1 = store.board.tickets[0];
+  const panes = store.panesOf(t1);
   assert.deepEqual(
     panes.map((p) => ({ name: p.name, title: p.title, crown: !!p.crown })),
     [
@@ -1666,12 +1690,39 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
       { name: "Note · Follow-up", title: "Follow-up", crown: false },
     ],
   );
+  assert.equal(store.paneAt(t1), 3, "selection follows n1 by key instead of shifting to crown:global");
 
-  // CROWN.md rows refuse editSheet and summary ticks; n1 opens as Description.
+  // 3. CROWN.md rows refuse editSheet and summary ticks; n1 opens as Description,
+  // and reopening a withdrawn Description edit keeps `description: true`.
   store.editNote("t1", "crown:global");
   assert.equal(store.noteDraft, undefined);
   store.tickSummary("t1", "crown:global", 1);
   store.editNote("t1", "n1");
   assert.equal(store.noteDraft?.description, true);
   assert.equal(store.noteDraft?.note, "n1");
+
+  const queuedDesc = store.noteMail.add(
+    "b1",
+    { ticket: "t1", key: "T-1", note: "n1", name: "Initial brief", rev: 1, text: "Edited brief" },
+    110,
+    { id: "env-desc" },
+  );
+  store.reopenNote(queuedDesc);
+  assert.equal(store.noteDraft?.description, true, "reopened withdrawn Description stays Description under crown_docs");
+
+  // 4. Uncrowning while reading `crown:global` falls back cleanly to Description (never clamping to n2),
+  // and uncrowning while reading `n2` keeps `n2` selected by key.
+  store.showPane("t1", 1);
+  assert.equal(store.pane.key, "crown:global");
+  book.listed("t1", { notes: regularNotes, description: "Initial brief\n\nBody." }, "s2", 120);
+  store.board.update({
+    title: "B",
+    columns: ["TODO"],
+    tickets: [{ id: "t1", key: "T-1", title: "Crown", column: "TODO", crown: false, notes: 2, noted: "s2" }],
+  });
+  assert.equal(
+    store.panesOf(store.board.tickets[0])[store.paneAt(store.board.tickets[0])].key,
+    "n1",
+    "removed crown:* pane falls back to Description rather than clamping onto trailing note",
+  );
 });

@@ -18174,4 +18174,41 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     app.board_mut().crown = None;
     let after_uncrown = render(&app, 120, 30);
     assert!(!after_uncrown.iter().any(|l| l.contains("CROWN.md")), "{after_uncrown:#?}");
+
+    // Review guards: >32 KiB refuses in-app overwrite, stale `expected_rev` refuses
+    // save without closing, and uncrowning while open refuses saving / closes cleanly.
+    let mut guard_board = b.clone();
+    guard_board.crown = Some(ulid_n(3));
+    let (mut g_app, _) = App::for_test_with(
+        guard_board,
+        Theme::new(Flavor::Graphite, Profile::TrueColor),
+        |fake| {
+            fake.crown_docs = docs.clone();
+            fake.crown_doc_bodies
+                .insert(CrownScope::Global, "x".repeat(mesimon_core::board::NOTE_MAX_BYTES + 64));
+            fake.crown_doc_bodies.insert(CrownScope::Board, "Initial board doc".into());
+        },
+    );
+    g_app.open_page(ulid_n(3));
+    g_app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: global_idx };
+    g_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(g_app.mode, Mode::Normal, ">32 KiB CROWN.md must not open for truncating overwrite");
+    assert!(g_app.status.contains("exceeds 32 KiB"), "{:?}", g_app.status);
+
+    // Stale revision conflict keeps editor open with conflict message.
+    g_app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: board_idx };
+    g_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    if let Mode::Editor(ed) = &mut g_app.mode {
+        ed.opened_rev = Some(999);
+    }
+    g_app.handle_key(KeyCode::Char('!'), KeyModifiers::NONE).unwrap();
+    g_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert!(matches!(g_app.mode, Mode::Editor(_)), "stale save keeps editor open");
+    assert!(g_app.status.contains("changed on disk"), "{:?}", g_app.status);
+
+    // Uncrowning while the CROWN.md editor is open refuses saving and closes cleanly.
+    g_app.board_mut().crown = None;
+    g_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(g_app.mode, Mode::Normal);
+    assert!(g_app.status.contains("no longer crowned"), "{:?}", g_app.status);
 }

@@ -292,16 +292,27 @@ pub struct FileStamp {
 }
 
 impl FileStamp {
-    /// `None` when `path` cannot be read.
-    pub fn of(path: &Path) -> Option<Self> {
+    pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(path).ok()?;
-        Some(Self {
+        Self {
             dev: meta.dev(),
             ino: meta.ino(),
             modified: meta.modified().ok(),
             len: meta.len(),
-        })
+        }
+    }
+
+    /// `None` when `path` cannot be read.
+    pub fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self::from_metadata(&meta))
+    }
+
+    /// Stamp of a regular file without following symlinks (`symlink_metadata`):
+    /// symlinks, FIFOs, sockets and directories return `None` (`T-1515`).
+    pub fn of_regular(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        meta.file_type().is_file().then(|| Self::from_metadata(&meta))
     }
 }
 

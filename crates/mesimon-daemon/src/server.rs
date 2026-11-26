@@ -4305,7 +4305,9 @@ impl Daemon {
             Command::WriteNote { ticket, note, text, rev } => {
                 self.write_note(ticket, note, text, rev, &Principal::Local)
             }
-            Command::WriteCrownDoc { scope, text } => self.write_crown_doc(scope, text),
+            Command::WriteCrownDoc { scope, text, expected_rev } => {
+                self.write_crown_doc(scope, text, expected_rev)
+            }
             Command::NoteToAgent { ticket, note } => self.note_to_agent(ticket, note),
             Command::RestoreTicket { id } => self.restore_ticket(id),
             Command::ArchiveTicket { id } => self.archive_ticket(id, &Principal::Local),
@@ -9572,9 +9574,14 @@ impl Daemon {
             .board
             .sessions
             .iter()
-            .find(|s| s.id == session)
+            .find(|s| {
+                s.id == session && s.kind.is_agent() && !s.observe_only() && s.state.is_live()
+            })
             .map(|rec| rec.ticket)
-            .filter(|&ticket| self.board.is_crowned(ticket))
+            .filter(|&ticket| {
+                self.board.is_crowned(ticket)
+                    && self.board.live_agent(ticket).is_some_and(|s| s.id == session)
+            })
         else {
             return (resp, None);
         };
@@ -9590,17 +9597,27 @@ impl Daemon {
         if matches!(resp, Response::Attachment { .. } | Response::Note { .. }) {
             return (resp, None);
         }
-        let told = Some((session, generation));
+        let is_err = matches!(resp, Response::Err { .. });
         let tools_off = !self.board.mcp_tools
             || self.agent_tools_for(crown_ticket) == mesimon_core::board::AgentTools::Off;
-        let rules = if tools_off { mcp::crown_view() } else { self.crown_docs.crown_view() };
+        let has_user_docs = self.crown_docs.has_docs();
+        let rules = if is_err || tools_off {
+            mcp::crown_view()
+        } else {
+            self.crown_docs.crown_view()
+        };
+        let told = if tools_off || (is_err && has_user_docs) {
+            None
+        } else {
+            Some((session, generation))
+        };
         if let Response::AgentTicket { ticket } = &mut resp {
             if ticket.crowned == Some(true) {
                 ticket.crown = Some(rules);
                 return (resp, told);
             }
         }
-        let notes = if matches!(resp, Response::Err { .. }) {
+        let notes = if is_err {
             Vec::new()
         } else {
             self.board
@@ -9719,7 +9736,10 @@ impl Daemon {
                             )
                         });
                         view.crowned = Some(self.board.is_crowned(ticket));
-                        if full && self.board.is_crowned(ticket) {
+                        if full
+                            && self.board.is_crowned(ticket)
+                            && self.board.live_agent(ticket).is_some_and(|s| s.id == session)
+                        {
                             view.crown = Some(self.crown_docs.crown_view());
                         }
                         // A worker the board's crown started reads who merges
@@ -9800,7 +9820,10 @@ impl Daemon {
                             if !full {
                                 view.compact();
                             }
-                            if full && target == ticket {
+                            if full
+                                && target == ticket
+                                && self.board.live_agent(ticket).is_some_and(|s| s.id == session)
+                            {
                                 view.crown = Some(self.crown_docs.crown_view());
                             }
                         }
@@ -17701,8 +17724,12 @@ impl Daemon {
         &mut self,
         scope: mesimon_core::command::CrownScope,
         text: String,
+        expected_rev: Option<u64>,
     ) -> Response {
-        let (resp, r) = self.crown_docs.write(&self.paths, scope, text);
+        if self.board.crown.is_none() {
+            return Response::Err { message: "no ticket wears the crown".into() };
+        }
+        let (resp, r) = self.crown_docs.write(&self.paths, scope, text, expected_rev);
         if r.rules_changed {
             self.crown_rules.forget(None);
         }
@@ -27722,6 +27749,53 @@ mod crown_checkout_tests {
         assert!(
             d.crown_rules.owed(crown_session).is_some(),
             "crowned agy lead conversation switch voids in-flight ack"
+        );
+
+        // User-authored CROWN.md: `Response::Err` carries only static `crown_view()`
+        // with `told == None` so the next valid call still delivers user docs,
+        // and an exited session on the crowned ticket receives nothing at all.
+        std::fs::write(d.paths.board_crown_file(), "Private board rule\n").unwrap();
+        d.refresh_crown_docs();
+        assert!(d.crown_docs.has_docs());
+        let (err_with_docs, err_doc_told) =
+            d.with_crown_rules(crown_session, Response::Err { message: "bad arg".into() });
+        assert!(err_doc_told.is_none(), "error reply must not ack composed CROWN.md digest");
+        match err_with_docs {
+            Response::CrownRules { rules, notes, .. } => {
+                assert_eq!(rules, mcp::crown_view(), "error reply omits user CROWN.md text");
+                assert!(notes.is_empty());
+            }
+            other => panic!("expected CrownRules over Err, got {other:?}"),
+        }
+        let (ok_with_docs, ok_doc_told) =
+            d.with_crown_rules(crown_session, Response::NoteWritten { note: None });
+        assert!(ok_doc_told.is_some());
+        match ok_with_docs {
+            Response::CrownRules { rules, .. } => {
+                assert!(rules.contains("Private board rule"), "{rules}");
+            }
+            other => panic!("expected CrownRules with user doc, got {other:?}"),
+        }
+
+        // Exited session on the crowned ticket is excluded from `with_crown_rules`.
+        d.crown_rules.forget(None);
+        let exited_session = uuid::Uuid::new_v4();
+        d.board.sessions.push(SessionRecord::new(
+            exited_session,
+            SessionKind::Claude,
+            crown_ticket,
+            vec!["claude".into()],
+            d.paths.repo_root.display().to_string(),
+            SessionState::Exited { reason: ExitReason::Crashed },
+        ));
+        let (exited_resp, exited_told) = d.with_crown_rules(
+            exited_session,
+            Response::Err { message: "session has exited".into() },
+        );
+        assert!(exited_told.is_none());
+        assert!(
+            matches!(exited_resp, Response::Err { .. }),
+            "exited session must never receive CrownRules or CROWN.md: {exited_resp:?}"
         );
     }
 }

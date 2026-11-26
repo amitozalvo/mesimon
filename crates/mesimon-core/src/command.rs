@@ -539,6 +539,8 @@ pub enum Command {
     WriteCrownDoc {
         scope: CrownScope,
         text: String,
+        #[serde(default)]
+        expected_rev: Option<u64>,
     },
     /// The sessions, cost and worktree for one ticket. The page and picker
     /// preview request these details when showing an archived ticket.

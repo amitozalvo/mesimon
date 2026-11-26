@@ -9,7 +9,7 @@ import { Sent } from "./sent.js";
 import { Mailbox } from "./mailbox.js";
 import { Starts, startWaiting } from "./starts.js";
 import { Edits } from "./edits.js";
-import { NoteBook, NoteMail, NOTE_MAX_BYTES, nameOf } from "./notes.js";
+import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
 import { toggle as toggleBox } from "./summary.js";
 import { showAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
@@ -1842,7 +1842,7 @@ export class Store {
     const shown = this.panesOf(ticket)[this.paneAt(ticket)];
     const wanted = this.viewOf(ticket) === "notes"
       ? rows.find((r) => book.body(ticket.id, r.id) === undefined)?.id
-      : shown?.kind === "note" ? shown.row.id : rows[0]?.id;
+      : shown?.kind === "note" ? shown.row.id : (firstRegularRow(rows)?.id ?? rows[0]?.id);
     if (wanted && rows.some((r) => r.id === wanted) && book.body(ticket.id, wanted) === undefined && !c.has("note"))
       c.request({ op: "note", ticket: ticket.id, note: wanted }, `note:${ticket.id}`);
   }
@@ -1850,6 +1850,10 @@ export class Store {
     const [, ticket, stamp = ""] = context.split(":");
     if (reply.result === "notes") {
       this.noteBook().listed(ticket, reply, stamp);
+      if (this.reading?.ticket === ticket) {
+        const rows = this.noteBook().entry(ticket)?.rows || [];
+        if (!rows.some((r) => r.id === this.reading.note)) this.reading = undefined;
+      }
       this.persistNotes();
       this.loadNotes();
     }
@@ -1881,7 +1885,7 @@ export class Store {
     // ticket lead read-only, and the first regular note is the description.
     let seenRegular = false;
     rows.forEach((row) => {
-      if (typeof row.id === "string" && row.id.startsWith("crown:")) {
+      if (isCrownRow(row)) {
         const title = row.name || "CROWN.md";
         panes.push({ kind: "note", crown: true, name: title, title, key: row.id, row });
         return;
@@ -1897,12 +1901,26 @@ export class Store {
         panes.push({ kind: "fresh", name: `Note · ${item.name || "New note"}`, key: item.id, item });
     return panes;
   }
-  // Which pane is shown: the one chosen, else the transcript while an agent
-  // holds the seat and the description when none does.
+  // Which pane is shown: the one chosen (resolved by stable `key` so prepended
+  // or removed `crown:*` rows never shift the active regular note), else the
+  // transcript while an agent holds the seat and the description when none does.
   paneAt(ticket) {
-    const n = this.panesOf(ticket).length;
-    const at = this.pane?.ticket === ticket.id ? this.pane.at : ticket.agent ? 0 : Math.min(1, n - 1);
-    return Math.max(0, Math.min(n - 1, at));
+    const panes = this.panesOf(ticket);
+    const n = panes.length;
+    if (this.pane?.ticket === ticket.id) {
+      if (this.pane.key) {
+        const byKey = panes.findIndex((p) => p.key === this.pane.key);
+        if (byKey >= 0) return byKey;
+        if (isCrownId(this.pane.key)) {
+          const desc = panes.findIndex((p) => p.kind === "note" && !p.crown);
+          return desc >= 0 ? desc : 0;
+        }
+      }
+      return Math.max(0, Math.min(n - 1, this.pane.at));
+    }
+    if (ticket.agent) return 0;
+    const desc = panes.findIndex((p) => p.kind === "note" && !p.crown);
+    return desc >= 0 ? desc : Math.min(1, n - 1);
   }
   // A tab's own view over the panes (T-1208), for one ticket at a time:
   // Details, the ticket's column, tags, agent and workspace in the page.
@@ -1922,7 +1940,7 @@ export class Store {
   // edit of the note is, on the revision this page read. A note with an
   // edit of this browser's still on its way is left alone.
   tickSummary(ticketId, noteId, line) {
-    if (typeof noteId === "string" && noteId.startsWith("crown:")) return;
+    if (isCrownId(noteId)) return;
     const board = this.active?.pin.board;
     const ticket = this.board?.tickets.find((t) => t.id === ticketId);
     if (!board || !ticket || !this.canWriteNotes) return;
@@ -1943,9 +1961,9 @@ export class Store {
     if (!ticket) return;
     const panes = this.panesOf(ticket);
     at = Math.max(0, Math.min(panes.length - 1, at));
-    this.pane = { ticket: ticketId, at };
-    this.view = undefined;
     const pane = panes[at];
+    this.pane = { ticket: ticketId, key: pane.key, at };
+    this.view = undefined;
     this.reading = pane.kind === "note" ? { ticket: ticketId, note: pane.row.id } : undefined;
     this.focus = at === 0 ? "selection" : "note";
     this.loadNotes();
@@ -1973,7 +1991,7 @@ export class Store {
   // The edit sheet, on the words the note has, or on an edit of this
   // browser's that did not land. One still on its way is taken back first.
   editNote(ticket, note) {
-    if (typeof note === "string" && note.startsWith("crown:")) return;
+    if (isCrownId(note)) return;
     const board = this.active?.pin.board;
     const t = this.board?.tickets.find((x) => x.id === ticket);
     if (!board || !t || !this.canWriteNotes) return;
@@ -1983,13 +2001,14 @@ export class Store {
     const book = this.noteBook();
     const rows = book.entry(ticket)?.rows || [];
     const row = rows.find((r) => r.id === note);
+    if (isCrownRow(row)) return;
     let text = "";
     if (pending) text = pending.text;
     else if (note) {
       text = book.body(ticket, note);
       if (text === undefined) return;
     }
-    const firstRegular = rows.find((r) => !(typeof r.id === "string" && r.id.startsWith("crown:")));
+    const firstRegular = firstRegularRow(rows);
     this.noteDraft = {
       board,
       ticket,
@@ -2266,7 +2285,8 @@ export class Store {
       if (!reply.note && this.reading?.note === deleted) this.closeNote();
       // A note written here is shown once the host lists it (T-701): the
       // last pane, which it will be.
-      if (reply.note && !deleted && item.ticket === this.board?.current?.id) this.pane = { ticket: item.ticket, at: Infinity };
+      if (reply.note && !deleted && item.ticket === this.board?.current?.id)
+        this.pane = { ticket: item.ticket, key: reply.note, at: Infinity };
       const agent = this.board?.tickets.find((t) => t.id === item.ticket)?.agent;
       const awake = this.live && agent?.promptable && agent.state !== "sleeping";
       if (reply.note && awake)
@@ -2323,6 +2343,7 @@ export class Store {
   }
   reopenNote(item) {
     const rows = this.noteBook(item.board).entry(item.ticket)?.rows || [];
+    const firstRegular = firstRegularRow(rows);
     this.noteDraft = {
       board: item.board,
       ticket: item.ticket,
@@ -2332,8 +2353,11 @@ export class Store {
       text: item.text,
       error: "",
       confirmDelete: false,
-      description: !!item.note && rows[0]?.id === item.note,
+      description: !!item.note && firstRegular?.id === item.note,
       replaces: undefined,
+      pictures: [],
+      reading: 0,
+      sending: "",
     };
   }
   onNoteMail(wire, item) {

@@ -4880,10 +4880,10 @@ impl Daemon {
         let Some(t) = self.board.ticket(id) else {
             return Reply::Rejected { message: "ticket unavailable".into() };
         };
-        let mut notes = Vec::new();
+        let mut crown_docs = Vec::new();
         if matches!(by, Principal::Paired { .. } | Principal::Local) && self.board.is_crowned(id) {
             for meta in self.crown_docs.metas() {
-                notes.push(api::NoteRow {
+                crown_docs.push(api::NoteRow {
                     id: meta.scope.control_id().into(),
                     name: format!("♛ {}", meta.scope.rail_label()),
                     by: "you".into(),
@@ -4892,17 +4892,18 @@ impl Daemon {
                 });
             }
         }
-        notes.extend(t.notes.iter().map(|n| api::NoteRow::of(n, self.control_author(n))));
+        let notes: Vec<api::NoteRow> =
+            t.notes.iter().map(|n| api::NoteRow::of(n, self.control_author(n))).collect();
         let description = t.description().and_then(|meta| match self.read_note(id, meta.id) {
             Response::Note { text, .. } => Some(mesimon_core::board::sanitize_note(&text)),
             _ => None,
         });
-        let reply = Reply::Notes { ticket: ticket.into(), notes, description };
+        let reply = Reply::Notes { ticket: ticket.into(), notes, description, crown_docs };
         // A ticket with very many notes goes without the description's
         // body, which the page then asks for alone, as any other note.
         if measure(&reply).is_some_and(|n| n > BOARD_WORDS_BUDGET) {
-            if let Reply::Notes { ticket, notes, .. } = reply {
-                return Reply::Notes { ticket, notes, description: None };
+            if let Reply::Notes { ticket, notes, crown_docs, .. } = reply {
+                return Reply::Notes { ticket, notes, description: None, crown_docs };
             }
         }
         reply
@@ -13534,10 +13535,14 @@ mod t1476_tests {
         let uncrowned_card = tickets.iter().find(|t| t.id == tid).unwrap();
         assert_eq!(uncrowned_card.notes, 1);
         let uncrowned_stamp = uncrowned_card.noted.clone();
-        let Reply::Notes { notes, .. } = d.control_notes(&paired, &tid) else { panic!() };
+        let Reply::Notes { notes, crown_docs, .. } = d.control_notes(&paired, &tid) else {
+            panic!()
+        };
         assert_eq!(notes.len(), 1);
+        assert!(crown_docs.is_empty());
 
-        // Crowned: paired owner sees both CROWN.md rows above description, read-only.
+        // Crowned: paired owner receives CROWN.md in additive `crown_docs`,
+        // leaving `notes[0]` strictly as Description for older browsers and shelf.
         d.board.crown = Some(id);
         let (Reply::Board { tickets, .. }, _) = d.control_board() else { panic!() };
         let crowned_card = tickets.iter().find(|t| t.id == tid).unwrap();
@@ -13545,14 +13550,17 @@ mod t1476_tests {
         assert_ne!(crowned_card.noted, uncrowned_stamp, "stamp moves on crowning");
         assert_eq!(d.board.ticket(id).unwrap().notes.len(), 1, "never copied into Ticket.notes");
 
-        let Reply::Notes { notes, description, .. } = d.control_notes(&paired, &tid) else {
+        let Reply::Notes { notes, description, crown_docs, .. } = d.control_notes(&paired, &tid)
+        else {
             panic!()
         };
-        assert_eq!(notes.len(), 3);
-        assert_eq!(notes[0].id, "crown:global");
-        assert_eq!(notes[0].name, "♛ global CROWN.md");
-        assert_eq!(notes[1].id, "crown:board");
-        assert_eq!(notes[1].name, "♛ board CROWN.md");
+        assert_eq!(notes.len(), 1, "regular notes stay separate from crown_docs");
+        assert!(!notes[0].id.starts_with("crown:"));
+        assert_eq!(crown_docs.len(), 2);
+        assert_eq!(crown_docs[0].id, "crown:global");
+        assert_eq!(crown_docs[0].name, "♛ global CROWN.md");
+        assert_eq!(crown_docs[1].id, "crown:board");
+        assert_eq!(crown_docs[1].name, "♛ board CROWN.md");
         assert_eq!(description.as_deref(), Some("First regular note"));
 
         let Reply::Note { text, .. } = d.control_note(&paired, &tid, "crown:global") else {
@@ -13567,11 +13575,13 @@ mod t1476_tests {
         }
 
         // Team member principal never receives CROWN.md rows or bodies.
-        let Reply::Notes { notes: member_notes, .. } = d.control_notes(&member, &tid) else {
+        let Reply::Notes { notes: member_notes, crown_docs: member_crown, .. } =
+            d.control_notes(&member, &tid)
+        else {
             panic!()
         };
         assert_eq!(member_notes.len(), 1);
-        assert!(!member_notes[0].id.starts_with("crown:"));
+        assert!(member_crown.is_empty());
         assert!(matches!(
             d.control_note(&member, &tid, "crown:global"),
             Reply::Rejected { .. }

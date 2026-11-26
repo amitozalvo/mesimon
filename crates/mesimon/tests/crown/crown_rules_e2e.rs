@@ -703,9 +703,36 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
     assert!(own.get("crown_rules").is_none(), "{own}");
     assert_eq!(listed(&mut c, sa), None);
 
+    // Tools-Off / error replies send static `crown_view()` only without
+    // disclosing or prematurely acknowledging user `CROWN.md` docs.
+    crown_again(&mut c, sa);
+    assert!(matches!(c.request(Command::SetMcpTools { on: false }), Response::Ok));
+    let denied = mcp.call("list_board", json!({}));
+    assert_eq!(denied["isError"], true, "{denied}");
+    let denied_text = denied["content"][0]["text"].as_str().unwrap();
+    assert!(denied_text.contains(&crown_view()), "{denied_text}");
+    assert!(
+        !denied_text.contains("Global rule") && !denied_text.contains("Board rule"),
+        "tools-Off refusal must omit user CROWN.md instructions: {denied_text}"
+    );
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert_eq!(
+        mcp.call_ok("list_board", json!({}))["crown_rules"],
+        expected_v2,
+        "tools-Off refusal left composed CROWN.md rules owed for the next allowed call"
+    );
+
     // WriteCrownDoc blank unlinks the file and resets the crown to the remaining rules.
+    let global_rev = match c.request(Command::ReadCrownDoc { scope: CrownScope::Global }) {
+        Response::CrownDoc { meta, .. } => meta.rev,
+        other => panic!("ReadCrownDoc: {other:?}"),
+    };
     assert!(matches!(
-        c.request(Command::WriteCrownDoc { scope: CrownScope::Global, text: String::new() }),
+        c.request(Command::WriteCrownDoc {
+            scope: CrownScope::Global,
+            text: String::new(),
+            expected_rev: Some(global_rev),
+        }),
         Response::CrownDocWritten { scope: CrownScope::Global, deleted: true, meta: None }
     ));
     assert!(!global_file.exists(), "blank WriteCrownDoc unlinks global CROWN.md");

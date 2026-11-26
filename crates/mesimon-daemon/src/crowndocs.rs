@@ -2,13 +2,15 @@
 //! (`<repo>/.mesimon/CROWN.md`) crown instructions (T-1515).
 //!
 //! Empty or absent by default: Mesimon never creates or alters either file on
-//! its own. The sampler gates disk reads behind [`FileStamp`] (two `stat`s per
-//! check) so quiet ticks and repeated tool calls read nothing when untouched.
+//! its own. The sampler gates disk reads behind [`FileStamp::of_regular`]
+//! (`symlink_metadata`, two `lstat`s per check) so quiet ticks and repeated
+//! tool calls read nothing when untouched while ignoring symlinks and FIFOs.
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use mesimon_core::board::{note_size_error, sanitize_note};
+use mesimon_core::board::{note_size_error, sanitize_note, NOTE_MAX_BYTES};
 use mesimon_core::command::{CrownDocMeta, CrownScope, Response};
 use mesimon_core::mcp::{self, CrownDocInput};
 use mesimon_core::text::{fnv1a, scrub_lines};
@@ -18,7 +20,7 @@ use crate::store;
 
 /// Safety ceiling when reading an externally authored `CROWN.md` off disk so an
 /// accidentally huge file cannot blow up daemon memory while still reporting
-/// real byte sizes past `CROWN_DOC_MAX_BYTES` (`4 KiB`).
+/// real byte sizes past `NOTE_MAX_BYTES` (`32 KiB`).
 const DISK_READ_MAX_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +28,13 @@ struct LoadedDoc {
     meta: CrownDocMeta,
     path: String,
     text: String,
+    disk_bytes: u64,
+}
+
+impl LoadedDoc {
+    fn exceeds_editor_limit(&self) -> bool {
+        self.disk_bytes > NOTE_MAX_BYTES as u64 || self.text.len() > NOTE_MAX_BYTES
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,7 +58,7 @@ impl Default for Sampler {
             sampled: false,
             stamps: [None, None],
             docs: [None, None],
-            view_digest: digest(&base),
+            view_digest: digest_view(&base, &[None, None]),
         }
     }
 }
@@ -61,24 +70,50 @@ fn idx(scope: CrownScope) -> usize {
     }
 }
 
-fn digest(text: &str) -> String {
-    format!("{:016x}", fnv1a(text.bytes()))
+/// Stable FNV-1a digest of the composed [`mcp::crown_view_with`] PLUS each
+/// loaded doc's full-content `rev` and `disk_bytes` so edits past the 4 KiB
+/// inline cap still invalidate `crown_rules` and survive `crown.json` restore.
+/// Identical to `fnv1a(crown_view().bytes())` when no user docs are present.
+fn digest_view(view: &str, docs: &[Option<LoadedDoc>; 2]) -> String {
+    if docs.iter().all(Option::is_none) {
+        return format!("{:016x}", fnv1a(view.bytes()));
+    }
+    let tail = docs.iter().enumerate().flat_map(|(slot, doc)| {
+        doc.as_ref().into_iter().flat_map(move |d| {
+            [0xffu8, slot as u8]
+                .into_iter()
+                .chain(d.meta.rev.to_le_bytes())
+                .chain(d.disk_bytes.to_le_bytes())
+        })
+    });
+    format!("{:016x}", fnv1a(view.bytes().chain(tail)))
 }
 
 fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Option<LoadedDoc>) {
     let Some(path) = path else {
         return (None, None);
     };
-    let Ok(md) = std::fs::metadata(&path) else {
+    let Ok(link_md) = std::fs::symlink_metadata(&path) else {
         return (None, None);
     };
-    if !md.is_file() {
+    if !link_md.file_type().is_file() {
+        return (None, None);
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    else {
         return (None, None);
     };
-    let stamp = FileStamp::of(&path);
-    let Ok(file) = std::fs::File::open(&path) else {
-        return (stamp, None);
+    let Ok(fd_md) = file.metadata() else {
+        return (None, None);
     };
+    if !fd_md.file_type().is_file() {
+        return (None, None);
+    }
+    let stamp = Some(FileStamp::from_metadata(&fd_md));
+    let disk_bytes = fd_md.len();
     let mut bytes = Vec::new();
     if file.take(DISK_READ_MAX_BYTES).read_to_end(&mut bytes).is_err() {
         return (stamp, None);
@@ -92,14 +127,15 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
     if text.trim().is_empty() {
         return (stamp, None);
     }
-    let rev = fnv1a(raw.bytes()).max(1);
-    let modified_ms = md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
+    let rev = fnv1a(raw.bytes().chain(disk_bytes.to_le_bytes())).max(1);
+    let modified_ms = fd_md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
     let meta = CrownDocMeta { scope, rev, modified_ms };
-    (stamp, Some(LoadedDoc { meta, path: path.display().to_string(), text }))
+    (stamp, Some(LoadedDoc { meta, path: path.display().to_string(), text, disk_bytes }))
 }
 
 impl Sampler {
-    /// Re-stat both `CROWN.md` paths and re-read only a file whose stamp moved.
+    /// Re-stat both `CROWN.md` paths without following symlinks and re-read
+    /// only a regular file whose stamp moved.
     pub fn refresh(&mut self, paths: &Paths) -> Refresh {
         self.refresh_inner(paths, None)
     }
@@ -110,8 +146,8 @@ impl Sampler {
             (CrownScope::Board, Some(paths.board_crown_file())),
         ];
         let next_stamps = [
-            targets[0].1.as_deref().and_then(|p| std::fs::metadata(p).ok()?.is_file().then(|| FileStamp::of(p))?),
-            targets[1].1.as_deref().and_then(|p| std::fs::metadata(p).ok()?.is_file().then(|| FileStamp::of(p))?),
+            targets[0].1.as_deref().and_then(FileStamp::of_regular),
+            targets[1].1.as_deref().and_then(FileStamp::of_regular),
         ];
         if self.sampled && force.is_none() && next_stamps == self.stamps {
             return Refresh::default();
@@ -128,11 +164,15 @@ impl Sampler {
         }
         self.sampled = true;
         let next_view = self.crown_view();
-        let next_digest = digest(&next_view);
+        let next_digest = digest_view(&next_view, &self.docs);
         let rules_changed = next_digest != self.view_digest;
         self.view_digest = next_digest;
         let snapshot_changed = self.metas() != prev_metas;
         Refresh { snapshot_changed, rules_changed }
+    }
+
+    pub fn has_docs(&self) -> bool {
+        self.docs.iter().any(Option::is_some)
     }
 
     /// Present, non-empty `CROWN.md` files in `[Global, Board]` order.
@@ -157,8 +197,8 @@ impl Sampler {
         mcp::crown_view_with(input(0), input(1))
     }
 
-    /// Stable FNV-1a digest of the current [`Self::crown_view`], for `crown.json`
-    /// and `CrownRules`.
+    /// Stable FNV-1a digest of the current [`Self::crown_view`] and full doc
+    /// revisions, for `crown.json` and `CrownRules`.
     pub fn view_digest(&self) -> &str {
         &self.view_digest
     }
@@ -173,23 +213,67 @@ impl Sampler {
         (response, refresh)
     }
 
-    /// `Command::WriteCrownDoc`: write non-empty content atomically, or unlink
-    /// when blank.
+    /// `Command::WriteCrownDoc`: check `expected_rev` and oversize guards, then
+    /// write non-empty content via a unique exclusive temp file or unlink when blank.
     pub fn write(
         &mut self,
         paths: &Paths,
         scope: CrownScope,
         text: String,
+        expected_rev: Option<u64>,
     ) -> (Response, Refresh) {
-        if let Some(message) = note_size_error(&text) {
-            return (Response::Err { message }, Refresh::default());
-        }
+        let pre = self.refresh(paths);
         let Some(path) = paths.crown_file_for(scope) else {
             return (
                 Response::Err { message: "global state directory unavailable".into() },
-                Refresh::default(),
+                pre,
             );
         };
+        if let Ok(md) = std::fs::symlink_metadata(&path) {
+            if !md.file_type().is_file() {
+                return (
+                    Response::Err {
+                        message: format!(
+                            "{} is not a regular file; edit or remove {} directly on disk",
+                            scope.rail_label(),
+                            path.display()
+                        ),
+                    },
+                    pre,
+                );
+            }
+            if md.len() > NOTE_MAX_BYTES as u64
+                || self.docs[idx(scope)].as_ref().is_some_and(LoadedDoc::exceeds_editor_limit)
+            {
+                return (
+                    Response::Err {
+                        message: format!(
+                            "{} exceeds 32 KiB; edit {} directly on disk",
+                            scope.rail_label(),
+                            path.display()
+                        ),
+                    },
+                    pre,
+                );
+            }
+        }
+        if let Some(want) = expected_rev {
+            let current = self.meta(scope).map(|m| m.rev);
+            if current != Some(want) {
+                return (
+                    Response::Err {
+                        message: format!(
+                            "{} changed on disk; reopen before saving",
+                            scope.rail_label()
+                        ),
+                    },
+                    pre,
+                );
+            }
+        }
+        if let Some(message) = note_size_error(&text) {
+            return (Response::Err { message }, pre);
+        }
         let sanitized = sanitize_note(&text);
         if sanitized.trim().is_empty() {
             if let Err(e) = remove_if_present(&path) {
@@ -197,40 +281,58 @@ impl Sampler {
                     Response::Err {
                         message: format!("could not delete {}: {e}", scope.rail_label()),
                     },
-                    Refresh::default(),
+                    pre,
                 );
             }
-            let refresh = self.refresh_inner(paths, Some(scope));
+            let post = self.refresh_inner(paths, Some(scope));
             return (
                 Response::CrownDocWritten { scope, deleted: true, meta: None },
-                refresh,
+                merge_refresh(pre, post),
             );
         }
         if let Err(e) = write_file(scope, &path, &sanitized) {
             return (
                 Response::Err { message: format!("could not write {}: {e}", scope.rail_label()) },
-                Refresh::default(),
+                pre,
             );
         }
-        let refresh = self.refresh_inner(paths, Some(scope));
+        let post = self.refresh_inner(paths, Some(scope));
         let meta = self.meta(scope).cloned();
-        (Response::CrownDocWritten { scope, deleted: false, meta }, refresh)
+        (Response::CrownDocWritten { scope, deleted: false, meta }, merge_refresh(pre, post))
     }
 }
 
-fn remove_if_present(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
+fn merge_refresh(a: Refresh, b: Refresh) -> Refresh {
+    Refresh {
+        snapshot_changed: a.snapshot_changed || b.snapshot_changed,
+        rules_changed: a.rules_changed || b.rules_changed,
+    }
+}
+
+fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(md) if !md.file_type().is_file() => {
+            anyhow::bail!("{} is not a regular file", path.display());
+        }
+        Ok(_) => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+        Err(e) => Err(e.into()),
     }
 }
 
 fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        match scope {
-            CrownScope::Global => own_private_dir(parent)?,
-            CrownScope::Board => std::fs::create_dir_all(parent)?,
+    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
+    match scope {
+        CrownScope::Global => own_private_dir(parent)?,
+        CrownScope::Board => std::fs::create_dir_all(parent)?,
+    }
+    if let Ok(md) = std::fs::symlink_metadata(path) {
+        if !md.file_type().is_file() {
+            anyhow::bail!("{} is not a regular file", path.display());
         }
     }
     let mut disk = text.to_string();
@@ -241,7 +343,29 @@ fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<()> 
         CrownScope::Global => store::PRIVATE,
         CrownScope::Board => store::SHARED,
     };
-    store::write_atomic(path, &disk, mode)
+    let temporary = parent.join(format!(".CROWN.{}.{}.tmp", std::process::id(), ulid::Ulid::new()));
+    let result = (|| -> anyhow::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary)?;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        file.write_all(disk.as_bytes())?;
+        file.sync_all()?;
+        if let Ok(md) = std::fs::symlink_metadata(path) {
+            if !md.file_type().is_file() {
+                anyhow::bail!("{} is not a regular file", path.display());
+            }
+        }
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -317,17 +441,98 @@ mod tests {
         // Unchanged files do not trigger a delta.
         assert_eq!(s.refresh(&paths), Refresh::default());
 
-        // Write and delete through the sampler.
-        let (resp, r3) = s.write(&paths, CrownScope::Global, "Updated global".into());
-        assert!(matches!(resp, Response::CrownDocWritten { deleted: false, meta: Some(_), .. }));
+        // Post-4KiB edit of the exact same byte length still moves `view_digest`
+        // and sets `rules_changed` even though the 4 KiB inline prefix is identical.
+        let digest_before = s.view_digest().to_string();
+        let mut same_len_tail_edit = "a".repeat(mcp::CROWN_DOC_MAX_BYTES + 128);
+        std::fs::write(&board_path, &same_len_tail_edit).unwrap();
+        let _ = s.refresh(&paths);
+        let d1 = s.view_digest().to_string();
+        assert_ne!(d1, digest_before);
+        same_len_tail_edit.replace_range(mcp::CROWN_DOC_MAX_BYTES + 64..mcp::CROWN_DOC_MAX_BYTES + 65, "b");
+        std::fs::write(&board_path, &same_len_tail_edit).unwrap();
+        let tail_refresh = s.refresh(&paths);
+        assert!(tail_refresh.rules_changed, "edit past 4 KiB cap must invalidate crown_rules");
+        assert_ne!(s.view_digest(), d1);
+
+        // Write and delete through the sampler with `expected_rev` enforcement.
+        let cur_rev = s.meta(CrownScope::Global).unwrap().rev;
+        let (stale_resp, _) =
+            s.write(&paths, CrownScope::Global, "Stale edit".into(), Some(cur_rev.wrapping_add(1)));
+        assert!(
+            matches!(stale_resp, Response::Err { ref message } if message.contains("changed on disk")),
+            "{stale_resp:?}"
+        );
+
+        let (resp, r3) =
+            s.write(&paths, CrownScope::Global, "Updated global".into(), Some(cur_rev));
+        let new_rev = match resp {
+            Response::CrownDocWritten { deleted: false, meta: Some(m), .. } => m.rev,
+            other => panic!("expected CrownDocWritten, got {other:?}"),
+        };
         assert!(r3.rules_changed);
         let (read, _) = s.read(&paths, CrownScope::Global);
         assert!(matches!(read, Response::CrownDoc { text, .. } if text == "Updated global"));
 
-        let (del, r4) = s.write(&paths, CrownScope::Global, "  \n".into());
+        // Stale delete is also refused.
+        let (stale_del, _) = s.write(&paths, CrownScope::Global, "  \n".into(), Some(cur_rev));
+        assert!(matches!(stale_del, Response::Err { .. }), "{stale_del:?}");
+        assert!(global_path.exists());
+
+        let (del, r4) = s.write(&paths, CrownScope::Global, "  \n".into(), Some(new_rev));
         assert!(matches!(del, Response::CrownDocWritten { deleted: true, meta: None, .. }));
         assert!(r4.snapshot_changed && r4.rules_changed);
         assert!(!global_path.exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn symlinks_fifos_and_oversize_files_are_refused_safely() {
+        let (base, paths) = temp_paths("safety");
+        let mut s = Sampler::default();
+        let global_path = paths.global_crown_file().unwrap();
+        let board_path = paths.board_crown_file();
+
+        // 1. Symlink at CROWN.md is ignored by refresh/read and refused on write/delete.
+        let secret = base.join("secret.txt");
+        std::fs::write(&secret, "do not read or clobber me\n").unwrap();
+        std::os::unix::fs::symlink(&secret, &board_path).unwrap();
+        let r = s.refresh(&paths);
+        assert!(!r.snapshot_changed && !r.rules_changed);
+        assert!(s.metas().is_empty(), "symlink must not be loaded");
+        assert!(matches!(s.read(&paths, CrownScope::Board).0, Response::Err { .. }));
+        let (w_sym, _) = s.write(&paths, CrownScope::Board, "attempt".into(), None);
+        assert!(
+            matches!(w_sym, Response::Err { ref message } if message.contains("not a regular file")),
+            "{w_sym:?}"
+        );
+        let (d_sym, _) = s.write(&paths, CrownScope::Board, String::new(), None);
+        assert!(matches!(d_sym, Response::Err { .. }), "{d_sym:?}");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "do not read or clobber me\n");
+        std::fs::remove_file(&board_path).unwrap();
+
+        // 2. Named FIFO at CROWN.md never blocks refresh/read and is refused on write.
+        let c_fifo = std::ffi::CString::new(board_path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let r_fifo = s.refresh(&paths);
+        assert!(!r_fifo.snapshot_changed && s.metas().is_empty(), "FIFO must be ignored without blocking");
+        let (w_fifo, _) = s.write(&paths, CrownScope::Board, "attempt".into(), None);
+        assert!(matches!(w_fifo, Response::Err { .. }), "{w_fifo:?}");
+        std::fs::remove_file(&board_path).unwrap();
+
+        // 3. Existing >32 KiB file on disk loads for crown_view (capped at 4 KiB)
+        // but refuses WriteCrownDoc so an editor can never truncate it on save.
+        let big = format!("Header\n{}", "x".repeat(NOTE_MAX_BYTES + 1024));
+        std::fs::write(&global_path, &big).unwrap();
+        s.refresh(&paths);
+        let rev = s.meta(CrownScope::Global).expect("loaded").rev;
+        let (over_write, _) =
+            s.write(&paths, CrownScope::Global, "truncated".into(), Some(rev));
+        assert!(
+            matches!(over_write, Response::Err { ref message } if message.contains("exceeds 32 KiB")),
+            "{over_write:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&global_path).unwrap(), big);
         let _ = std::fs::remove_dir_all(base);
     }
 }

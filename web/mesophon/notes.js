@@ -19,7 +19,8 @@ const newId = () =>
 const isRow = (r) =>
   r && typeof r.id === "string" && typeof r.name === "string" && Number.isInteger(r.rev);
 export const isCrownId = (id) => typeof id === "string" && id.startsWith("crown:");
-export const isCrownRow = (r) => !!r && isCrownId(r.id);
+export const isCrownRow = (r) => !!r && (r.crown === true || isCrownId(r.id));
+export const firstRegularRow = (rows) => (Array.isArray(rows) ? rows.find((r) => !isCrownRow(r)) : undefined);
 
 // The notes of one board's tickets, as this browser last read them.
 export class NoteBook {
@@ -40,7 +41,9 @@ export class NoteBook {
   // past the page, which asks the relay again.
   listed(ticket, reply, stamp, at = Date.now(), shelved = false) {
     const entry = this.#ensure(ticket);
-    entry.rows = (reply.notes || []).filter(isRow);
+    const crownRows = (reply.crown_docs || []).filter(isRow).map((r) => ({ ...r, crown: true }));
+    const regularRows = (reply.notes || []).filter(isRow).map((r) => (isCrownRow(r) ? { ...r, crown: true } : r));
+    entry.rows = [...crownRows, ...regularRows];
     entry.stamp = stamp;
     entry.at = at;
     entry.shelved = shelved;
@@ -50,7 +53,7 @@ export class NoteBook {
       if (body && body.rev === row.rev) kept[row.id] = body;
     }
     entry.bodies = kept;
-    const first = entry.rows.find((r) => !isCrownRow(r));
+    const first = firstRegularRow(entry.rows);
     if (first && typeof reply.description === "string") entry.bodies[first.id] = { rev: first.rev, text: reply.description };
   }
   // One note's body, and its row as it stands now. Read live, the entry is
@@ -60,9 +63,10 @@ export class NoteBook {
     const entry = this.#ensure(ticket);
     entry.at = at;
     if (!shelved) entry.shelved = false;
-    const index = entry.rows.findIndex((r) => r.id === reply.note.id);
-    if (index >= 0) entry.rows[index] = reply.note;
-    entry.bodies[reply.note.id] = { rev: reply.note.rev, text: reply.text };
+    const note = isCrownRow(reply.note) ? { ...reply.note, crown: true } : reply.note;
+    const index = entry.rows.findIndex((r) => r.id === note.id);
+    if (index >= 0) entry.rows[index] = note;
+    entry.bodies[note.id] = { rev: note.rev, text: reply.text };
   }
   // A write this browser made to note `id` landed: its words are the
   // note's now, or the note is gone. A new note's row comes with the list.
@@ -103,7 +107,7 @@ export class NoteBook {
     if (!Array.isArray(stored)) return;
     for (const s of stored) {
       if (!s || typeof s.ticket !== "string" || this.tickets.has(s.ticket) || !Array.isArray(s.rows)) continue;
-      const rows = s.rows.filter(isRow);
+      const rows = s.rows.filter(isRow).map((r) => (isCrownRow(r) ? { ...r, crown: true } : r));
       const bodies = {};
       for (const row of rows) {
         const body = s.bodies?.[row.id];
