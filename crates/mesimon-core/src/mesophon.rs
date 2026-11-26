@@ -486,13 +486,29 @@ impl NoteRow {
 /// A short digest of a ticket's notes, ids and revisions in order (T-532):
 /// a page asks for them again only when it changes. Empty for no notes.
 pub fn notes_stamp(notes: &[crate::board::NoteMeta]) -> String {
-    if notes.is_empty() {
+    notes_stamp_with_crown(&[], notes)
+}
+
+/// [`notes_stamp`] including any live `CROWN.md` rows projected onto the
+/// crowned ticket for Remote Control (T-1515). Identical to [`notes_stamp`]
+/// when `crown` is empty.
+pub fn notes_stamp_with_crown(
+    crown: &[crate::command::CrownDocMeta],
+    notes: &[crate::board::NoteMeta],
+) -> String {
+    if crown.is_empty() && notes.is_empty() {
         return String::new();
     }
-    // Stable across builds and platforms, which a page comparing two
-    // answers needs.
-    let bytes = notes.iter().flat_map(|n| n.id.to_bytes().into_iter().chain(n.rev.to_le_bytes()));
-    format!("{:016x}", crate::text::fnv1a(bytes))
+    let crown_bytes = crown.iter().flat_map(|c| {
+        let tag = match c.scope {
+            crate::command::CrownScope::Global => 0u8,
+            crate::command::CrownScope::Board => 1u8,
+        };
+        [0xffu8, tag].into_iter().chain(c.rev.to_le_bytes())
+    });
+    let note_bytes =
+        notes.iter().flat_map(|n| n.id.to_bytes().into_iter().chain(n.rev.to_le_bytes()));
+    format!("{:016x}", crate::text::fnv1a(crown_bytes.chain(note_bytes)))
 }
 
 /// A tag a new ticket wears, spelled as the board's vocabulary spells it.

@@ -17995,3 +17995,183 @@ fn golden_ticket_seat_queued_120() {
     let col = |l: &str| l.find("write").map(|b| l[..b].chars().count());
     assert_eq!(col(&open[at]), col(&lines[rule + 1]), "same column: {open:#?}");
 }
+
+/// T-1515: user-authored global and board `CROWN.md` appear at the very top of
+/// `NOTES` on the crowned ticket page in `CrownInk`, preview with their path
+/// subtitle, open in `Scope::Editor` on `Enter`/`n` (`^s` saves, double-`^s` on
+/// blank deletes), walk in `Scope::Reader` without shifting regular note counts,
+/// and disappear cleanly on uncrown.
+#[test]
+fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
+    use mesimon_core::command::{CrownDocMeta, CrownScope};
+    use ratatui::style::Modifier;
+
+    let mut b = fixture_tagged();
+    b.crown = Some(ulid_n(3));
+    if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)) {
+        t.notes.push(note_meta(90, "Initial brief", "local"));
+        t.notes.push(note_meta(91, "Follow-up", "local"));
+    }
+    let docs = vec![
+        CrownDocMeta { scope: CrownScope::Global, rev: 1, modified_ms: Some(1_000_000) },
+        CrownDocMeta { scope: CrownScope::Board, rev: 1, modified_ms: Some(1_000_000) },
+    ];
+    let (mut app, sent) = App::for_test_with(
+        b.clone(),
+        Theme::new(Flavor::Graphite, Profile::TrueColor),
+        |fake| {
+            fake.crown_docs = docs.clone();
+            fake.crown_doc_bodies.insert(CrownScope::Global, "# Global\nPrefer small diffs.".into());
+            fake.crown_doc_bodies.insert(CrownScope::Board, "# Board\nRun cargo ut.".into());
+            fake.notes.insert(ulid_n(90), "Initial brief\n\nBody text.".into());
+            fake.notes.insert(ulid_n(91), "Follow-up\n\nSecond note.".into());
+        },
+    );
+    app.rich_keys = true;
+
+    // Uncrowned ticket on the same board never shows CROWN.md rows.
+    app.open_page(ulid_n(1));
+    let uncrowned_lines = render(&app, 120, 30);
+    assert!(
+        !uncrowned_lines.iter().any(|l| l.contains("CROWN.md")),
+        "uncrowned ticket must not list CROWN.md: {uncrowned_lines:#?}"
+    );
+
+    // Crowned ticket lists global then board CROWN.md above description, while
+    // NOTES count stays 2 (regular notes only).
+    app.open_page(ulid_n(3));
+    let rail = app.rail_rows(ulid_n(3));
+    let global_idx = rail
+        .iter()
+        .position(|r| matches!(r, crate::app::RailRow::CrownDoc(c) if c.scope == CrownScope::Global))
+        .expect("global CROWN.md on rail");
+    let board_idx = rail
+        .iter()
+        .position(|r| matches!(r, crate::app::RailRow::CrownDoc(c) if c.scope == CrownScope::Board))
+        .expect("board CROWN.md on rail");
+    let desc_idx = rail
+        .iter()
+        .position(|r| matches!(r, crate::app::RailRow::Note(n) if n.id == ulid_n(90)))
+        .expect("description after CROWN.md");
+    assert_eq!(board_idx, global_idx + 1);
+    assert_eq!(desc_idx, board_idx + 1);
+
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: global_idx };
+    app.poll_notes();
+    let buf = cells(&app, 120, 30);
+    let lines = lines_of(&buf);
+    let notes_hdr = lines.iter().position(|l| l.contains("NOTES")).expect("NOTES heading");
+    assert!(
+        lines[notes_hdr].trim_end().ends_with(" 2"),
+        "NOTES header counts regular notes only: {:?}",
+        lines[notes_hdr]
+    );
+    let g_row = lines.iter().position(|l| l.contains("♛ global CROWN.md")).expect("global row");
+    let b_row = lines.iter().position(|l| l.contains("♛ board CROWN.md")).expect("board row");
+    let d_row = lines.iter().position(|l| l.contains("≡ description")).expect("description row");
+    assert!(g_row < b_row && b_row < d_row, "{lines:#?}");
+    assert!(
+        lines.iter().any(|l| l.contains("GLOBAL CROWN.MD ∙ ~/.local/state/mesimon/CROWN.md")),
+        "preview heading + path: {lines:#?}"
+    );
+    assert!(lines.iter().any(|l| l.contains("Prefer small diffs.")), "{lines:#?}");
+    assert!(lines.last().unwrap().contains("enter edit"), "footer offers edit: {:?}", lines.last());
+
+    // CrownInk tint + L3 / SGR laws across flavors & profiles.
+    let gx = lines[g_row].find('♛').map(|off| lines[g_row][..off].chars().count()).unwrap() as u16;
+    assert_eq!(buf[(gx, g_row as u16)].fg, app.theme.pip(5), "CrownInk tint on TrueColor");
+    let pairs = Flavor::ALL
+        .map(|f| (f, Profile::TrueColor))
+        .into_iter()
+        .chain([(Flavor::Graphite, Profile::Ansi256), (Flavor::Graphite, Profile::Mono)]);
+    for (flavor, profile) in pairs {
+        let theme = Theme::new(flavor, profile);
+        let attn = theme.attn;
+        let (mut a, _) = App::for_test_with(b.clone(), theme, |fake| {
+            fake.crown_docs = docs.clone();
+            fake.crown_doc_bodies.insert(CrownScope::Global, "# Global".into());
+            fake.crown_doc_bodies.insert(CrownScope::Board, "# Board".into());
+        });
+        a.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: global_idx };
+        a.poll_notes();
+        let c = cells(&a, 120, 30);
+        for y in 0..30 {
+            for x in 0..120 {
+                let cell = &c[(x, y)];
+                let banned = Modifier::ITALIC | Modifier::SLOW_BLINK | Modifier::RAPID_BLINK | Modifier::CROSSED_OUT;
+                assert!(!cell.modifier.intersects(banned), "banned SGR at ({x},{y}) on {flavor:?}/{profile:?}");
+                if profile == Profile::TrueColor {
+                    assert_ne!(cell.fg, attn, "calm crowned page must not spend attn at ({x},{y})");
+                }
+            }
+        }
+    }
+
+    // Crowned ticket with zero regular notes still renders NOTES 0 + CROWN.md rows.
+    let mut empty_notes_board = fixture_tagged();
+    empty_notes_board.crown = Some(ulid_n(1));
+    let (mut empty_app, _) = App::for_test_with(
+        empty_notes_board,
+        Theme::new(Flavor::Graphite, Profile::TrueColor),
+        |fake| {
+            fake.crown_docs = vec![docs[0].clone()];
+            fake.crown_doc_bodies.insert(CrownScope::Global, "Global only".into());
+        },
+    );
+    empty_app.open_page(ulid_n(1));
+    let empty_lines = render(&empty_app, 120, 30);
+    let hdr = empty_lines.iter().position(|l| l.contains("NOTES")).expect("NOTES shown with 0 regular notes");
+    assert!(empty_lines[hdr].trim_end().ends_with(" 0"), "{:?}", empty_lines[hdr]);
+    assert!(empty_lines.iter().any(|l| l.contains("♛ global CROWN.md")), "{empty_lines:#?}");
+
+    // Reader `{ }` (`NextNote`) walks across CROWN.md rows and regular notes while
+    // keeping regular note numbering (`1/2`, `2/2` full-screen; `1 of 2` in dialog).
+    app.open_crown_doc_editor(ulid_n(3), CrownScope::Global, true).unwrap();
+    let r0 = render(&app, 120, 30);
+    assert!(r0.iter().any(|l| l.contains("GLOBAL CROWN.MD")), "{r0:#?}");
+    assert!(!r0.iter().any(|l| l.contains("/4") || l.contains("/2")), "no X/Y on CrownDoc: {r0:#?}");
+    app.handle_key(KeyCode::Char('}'), KeyModifiers::NONE).unwrap();
+    let r1 = render(&app, 120, 30);
+    assert!(r1.iter().any(|l| l.contains("BOARD CROWN.MD")), "{r1:#?}");
+    app.handle_key(KeyCode::Char('}'), KeyModifiers::NONE).unwrap();
+    let r2 = render(&app, 120, 30);
+    assert!(r2.iter().any(|l| l.contains("DESCRIPTION 1/2")), "{r2:#?}");
+    app.handle_key(KeyCode::Char('}'), KeyModifiers::NONE).unwrap();
+    let r3 = render(&app, 120, 30);
+    assert!(r3.iter().any(|l| l.contains("NOTE 2/2")), "{r3:#?}");
+    app.handle_key(KeyCode::Char('}'), KeyModifiers::NONE).unwrap();
+    let r4 = render(&app, 120, 30);
+    assert!(r4.iter().any(|l| l.contains("GLOBAL CROWN.MD")), "wraps back to global CROWN.md: {r4:#?}");
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+    // Enter on `♛ board CROWN.md` opens Scope::Editor; `^s` saves; blank + double-`^s` deletes.
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: board_idx };
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    let ed_lines = render(&app, 120, 30);
+    assert!(ed_lines.iter().any(|l| l.contains(".mesimon/CROWN.md")), "{ed_lines:#?}");
+    assert!(!ed_lines.last().unwrap().contains("^S"), "no save+ask on CrownDoc: {:?}", ed_lines.last());
+    app.handle_key(KeyCode::Char('!'), KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.mode, Mode::Normal);
+    assert_eq!(app.status, "saved");
+    assert!(sent.borrow().iter().any(|c| c.contains("WriteCrownDoc") && c.contains("Board")));
+
+    // Reopen, clear body, double-`^s` deletes board CROWN.md.
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
+    if let Mode::Editor(ed) = &mut app.mode {
+        ed.body = crate::text::TextArea::new(mesimon_core::board::NOTE_MAX_BYTES);
+    }
+    app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.status, "empty ∙ ^s again deletes board CROWN.md");
+    assert!(matches!(app.mode, Mode::Editor(_)));
+    app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.mode, Mode::Normal);
+    assert_eq!(app.status, "board CROWN.md deleted");
+    assert_eq!(app.ticket_crown_docs(ulid_n(3)).len(), 1);
+
+    // Uncrowning hides remaining CROWN.md rows cleanly.
+    app.status.clear();
+    app.board_mut().crown = None;
+    let after_uncrown = render(&app, 120, 30);
+    assert!(!after_uncrown.iter().any(|l| l.contains("CROWN.md")), "{after_uncrown:#?}");
+}

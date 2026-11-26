@@ -18,6 +18,8 @@ const newId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const isRow = (r) =>
   r && typeof r.id === "string" && typeof r.name === "string" && Number.isInteger(r.rev);
+export const isCrownId = (id) => typeof id === "string" && id.startsWith("crown:");
+export const isCrownRow = (r) => !!r && isCrownId(r.id);
 
 // The notes of one board's tickets, as this browser last read them.
 export class NoteBook {
@@ -48,7 +50,7 @@ export class NoteBook {
       if (body && body.rev === row.rev) kept[row.id] = body;
     }
     entry.bodies = kept;
-    const first = entry.rows[0];
+    const first = entry.rows.find((r) => !isCrownRow(r));
     if (first && typeof reply.description === "string") entry.bodies[first.id] = { rev: first.rev, text: reply.description };
   }
   // One note's body, and its row as it stands now. Read live, the entry is

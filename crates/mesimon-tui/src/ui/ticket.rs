@@ -47,17 +47,23 @@ const WT_BRANCH_FLOOR: usize = 16;
 /// read. A third of the body, and never more than this.
 const DESC_MAX_ROWS: usize = 8;
 
-/// The note the preview zone is reading, and which of the ticket's notes it
-/// is: the first one IS the description (`Ticket::description`), and while
-/// the zone holds it the band above says nothing (T-344), so the heading is
-/// what carries the role. The note's own NAME is never the heading — a
-/// note's name is its body's first line, so a heading spelling it would put
-/// the same words in the row under it, which is the duplication this ticket
-/// is about at one surface's scale.
-struct NoteView<'a> {
-    meta: &'a NoteMeta,
-    text: Option<&'a str>,
-    description: bool,
+/// The note or `CROWN.md` file the preview zone is reading, and which of the
+/// ticket's notes it is: the first one IS the description
+/// (`Ticket::description`), and while the zone holds it the band above says
+/// nothing (T-344), so the heading is what carries the role. The note's own
+/// NAME is never the heading — a note's name is its body's first line, so a
+/// heading spelling it would put the same words in the row under it, which is
+/// the duplication this ticket is about at one surface's scale.
+enum DocView<'a> {
+    Note {
+        meta: &'a NoteMeta,
+        text: Option<&'a str>,
+        description: bool,
+    },
+    Crown {
+        meta: &'a mesimon_core::command::CrownDocMeta,
+        text: Option<&'a str>,
+    },
 }
 
 /// Who a note's author string names, in the page's own words: a person at
@@ -659,7 +665,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // does not move as the cursor walks into the notes.
     let two_zone = area.width >= TWO_ZONE_MIN_W;
     app.page_zone.set(two_zone);
-    let reading_note = two_zone && matches!(row, Some(RailRow::Note(_)));
+    let reading_note = two_zone && matches!(row, Some(RailRow::Note(_) | RailRow::CrownDoc(_)));
     let body_rows = (area.height as usize).saturating_sub(7 + wt_row as usize);
     // `tab` folds the description to its first row (T-1302), one choice
     // for every ticket: the cut's `~` says there is more, and the row goes
@@ -940,15 +946,19 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             Some(RailRow::Hand(_)) => asker,
             _ => None,
         };
-        // A note row: the note itself, whole, once it has been fetched, and
-        // which of the ticket's notes it is — the first one IS the
-        // description, and with the band quiet the heading is what says so.
-        let note = match row {
-            Some(RailRow::Note(n)) => Some(NoteView {
+        // A note or `CROWN.md` row: the document itself, whole, once it has
+        // been fetched, and which of the ticket's notes it is — the first one
+        // IS the description, and with the band quiet the heading is what says
+        // so.
+        let doc_view = match row {
+            Some(RailRow::Note(n)) => Some(DocView::Note {
                 meta: n,
                 text: app.note_text(n),
                 description: ticket.description().is_some_and(|d| d.id == n.id),
             }),
+            Some(RailRow::CrownDoc(c)) => {
+                Some(DocView::Crown { meta: c, text: app.crown_doc_text(c) })
+            }
             _ => None,
         };
         let peek = sel.and_then(|s| app.peek_cache.displayed(s));
@@ -1075,7 +1085,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             peek.as_deref(),
             working,
             shell,
-            note,
+            doc_view,
             seat,
             alone,
             launch.as_ref(),
@@ -1329,7 +1339,7 @@ fn draw_preview(
     peek: Option<&crate::peek::Peek>,
     working: bool,
     shell: Option<ShellView<'_>>,
-    note: Option<NoteView<'_>>,
+    doc_view: Option<DocView<'_>>,
     seat: Option<ulid::Ulid>,
     alone: Option<&crate::app::VisitHand>,
     launch: Option<&Launch>,
@@ -1347,6 +1357,7 @@ fn draw_preview(
     // blank row and names its word; `head` puts the heading in its place
     // once the rows below are measured.
     let mut word: Option<&'static str> = None;
+    let mut sub: Option<&'static str> = None;
     // The ticket whose closed box stands at the zone's foot (T-1156): the
     // seat's, and a launch's, where the agent's box will be.
     let mut foot: Option<ulid::Ulid> = None;
@@ -1361,15 +1372,24 @@ fn draw_preview(
     // nor a pane capture is the record (author 2026-09-01) — and, since
     // T-344, DESCRIPTION or NOTE for a note, because a note in this zone IS
     // the whole document and the band above has stopped saying which.
-    let heading = |word: &str| -> Line<'static> {
+    let heading = |word: &str, sub: Option<&str>| -> Line<'static> {
         let ctx = app.frame_ctx();
-        let word = format!(" {word}");
-        let used = word.width();
-        let mut spans = vec![Span::styled(word, theme.dim1().add_modifier(Modifier::BOLD))];
         let keys = keymap::binding_for(keymap::Scope::Ticket, keymap::Verb::PageDown, &ctx)
             .map(|b| chrome::hint_spans(&[b], &ctx, &theme.rest, (area.width as usize) / 2))
             .unwrap_or_default();
         let keys_w: usize = super::spans_width(&keys);
+        let word = format!(" {word}");
+        let mut used = word.width();
+        let mut spans = vec![Span::styled(word, theme.dim1().add_modifier(Modifier::BOLD))];
+        if let Some(sub) = sub {
+            let room = (area.width as usize)
+                .saturating_sub(used + keys_w + usize::from(keys_w > 0) + 4);
+            if room >= 4 {
+                let sub = format!(" ∙ {}", truncate(sub, room));
+                used += sub.width();
+                spans.push(Span::styled(sub, theme.dim2()));
+            }
+        }
         if keys_w > 0 {
             spans.push(Span::raw(
                 " ".repeat((area.width as usize).saturating_sub(used + keys_w + 1)),
@@ -1399,7 +1419,7 @@ fn draw_preview(
             lines.push(Line::from(Span::styled("   reading its pane", theme.dim3())));
             let used = lines.len();
             if let Some(w) = word {
-                lines[0] = heading(w);
+                lines[0] = heading(w, sub);
             }
             f.render_widget(Paragraph::new(lines), area);
             return (used, None);
@@ -1431,7 +1451,7 @@ fn draw_preview(
             spans.extend(row.spans);
             lines.push(Line::from(spans));
         }
-    } else if let Some(NoteView { meta, text, description }) = note {
+    } else if let Some(DocView::Note { meta, text, description }) = doc_view {
         // A note, whole: the same rich text as a reply, paged the same way,
         // keyed to the note and its revision so an agent's rewrite starts
         // the page at the top. This is the ticket's reading surface now —
@@ -1467,6 +1487,21 @@ fn draw_preview(
                         app.summary_jump.set(None);
                     }
                 }
+                lines.extend(margin(window(app, Some(key), &rows, budget, width, false)));
+            }
+        }
+    } else if let Some(DocView::Crown { meta, text }) = doc_view {
+        word = Some(meta.scope.heading());
+        sub = Some(meta.scope.display_path());
+        lines.push(Line::default());
+        lines.push(Line::default());
+        match text {
+            None => lines.push(Line::from(Span::styled("   fetching", theme.dim3()))),
+            Some(text) => {
+                let budget = (area.height as usize).saturating_sub(lines.len());
+                let width = (area.width as usize).saturating_sub(3);
+                let key = crown_doc_key(meta);
+                let rows = rendered(app, key, width, || text, Newline::Break);
                 lines.extend(margin(window(app, Some(key), &rows, budget, width, false)));
             }
         }
@@ -1647,7 +1682,7 @@ fn draw_preview(
             }
         }
         if let Some(w) = word {
-            lines[0] = heading(w);
+            lines[0] = heading(w, sub);
         }
         f.render_widget(Paragraph::new(lines), area);
         if let Some((y, p)) = pill.take().filter(|_| app.rail_hand().is_none()) {
@@ -1872,7 +1907,7 @@ fn draw_preview(
             lines.resize(h - rows.len(), Line::default());
             lines.extend(rows);
             if let Some(w) = word {
-                lines[0] = heading(w);
+                lines[0] = heading(w, sub);
             }
             f.render_widget(Paragraph::new(lines), area);
             let right = area.x + area.width;
@@ -1892,7 +1927,7 @@ fn draw_preview(
     // foot when the content overflows.
     let used = lines.len().min(area.height as usize);
     if let Some(w) = word {
-        lines[0] = heading(w);
+        lines[0] = heading(w, sub);
     }
     f.render_widget(Paragraph::new(lines), area);
     // The jump to the foot is the agent row's (the person: "don't show jump
@@ -3868,6 +3903,12 @@ fn note_key(meta: &NoteMeta) -> u64 {
     crate::text::hash64((1u8, meta.id, meta.rev))
 }
 
+/// A `CROWN.md` document key (T-1515): scope and revision, distinct from
+/// sessions, terminals, and ticket notes.
+fn crown_doc_key(meta: &mesimon_core::command::CrownDocMeta) -> u64 {
+    crate::text::hash64((3u8, meta.scope, meta.rev))
+}
+
 /// The zone's markdown, rendered once per document, width and theme and
 /// kept on `App::rich_cache`: `rich::render_all` parses and wraps the whole
 /// reply, and the draw runs at 60 fps through a glide only to keep a
@@ -4027,7 +4068,9 @@ fn draw_rail(
     let theme = &app.theme;
     let tier = theme.glyph_tier();
     let rail = app.rail_sessions(ticket_id);
+    let crown_docs = app.ticket_crown_docs(ticket_id);
     let notes: &[NoteMeta] = app.board.ticket(ticket_id).map(|t| t.notes.as_slice()).unwrap_or(&[]);
+    let has_notes = !crown_docs.is_empty() || !notes.is_empty();
     let w = area.width as usize;
     // `rail_rows` is the hands (phase 1), the sessions, the terminal, the
     // offer, then the notes, and THAT is what `rail_idx` counts — so every
@@ -4331,16 +4374,17 @@ fn draw_rail(
     let keys = trailer(&[keymap::Verb::Shell, keymap::Verb::Sleep]);
     // The empty trailer's row keeps what is under it from sliding up as
     // the cursor leaves a session (T-975).
-    if keys.is_empty() && !notes.is_empty() {
+    if keys.is_empty() && has_notes {
         lines.push(Line::default());
     }
     lines.extend(keys);
 
     // ---- the notes, under the sessions ------------------------------------
-    // Same shape as the sessions: a heading with the count, one row each —
-    // mark, name (the note's first line), then who last wrote it and when.
-    // `n` opens the selected one; the preview zone reads it.
-    if !notes.is_empty() {
+    // Same shape as the sessions: a heading with the regular note count, any
+    // user-authored `♛` CROWN.md rows on a crowned ticket at the very top
+    // (T-1515), then one row per ticket note — mark, name (the note's first
+    // line, or `description` for `notes[0]`), then who last wrote it and when.
+    if has_notes {
         lines.push(Line::default());
         let mut head = vec![Span::styled(" NOTES", theme.dim1().add_modifier(Modifier::BOLD))];
         let right = notes.len().to_string();
@@ -4353,11 +4397,12 @@ fn draw_rail(
         // under the heading says what is above it once the window has left
         // the top, and the window's last row what is below, as a board
         // column's cues do; the `N` trailer is the list's last line.
+        let doc_len = crown_docs.len() + notes.len();
         let tail = trailer(&[keymap::Verb::NoteNew]);
         let rows = (area.height as usize).saturating_sub(lines.len() + 1);
         app.rail_measure.set((rows, tail.len()));
         let top = app.rail_window(ticket_id, rail_idx);
-        let total = notes.len() + tail.len();
+        let total = doc_len + tail.len();
         let cut = rows >= 2 && top + rows < total;
         let end = (top + if cut { rows - 1 } else { rows }).min(total);
         let cue = |count: usize, up: bool| {
@@ -4365,9 +4410,44 @@ fn draw_rail(
             Line::from(Span::styled(format!(" {words}"), theme.dim2()))
         };
         lines.push(if top > 0 { cue(top, true) } else { Line::default() });
-        for (j, n) in notes.iter().enumerate().take(end).skip(top) {
-            let selected = notes_start + j == rail_idx;
-            owners.push((lines.len(), lines.len() + 1, notes_start + j));
+        for idx in top..end.min(doc_len) {
+            let selected = notes_start + idx == rail_idx;
+            owners.push((lines.len(), lines.len() + 1, notes_start + idx));
+            let row_style = if selected { theme.selected_row() } else { Style::default() };
+            if selected {
+                cursor_at = Some(lines.len());
+            }
+            if let Some(c) = crown_docs.get(idx) {
+                let age = c.modified_ms.map(|ms| age_slot(now, ms, false)).unwrap_or_default();
+                let budget = w.saturating_sub(4 + age.width() + usize::from(!age.is_empty()));
+                let name = truncate(c.scope.rail_label(), budget);
+                let mark = glyphs::crown(tier);
+                let cs = theme.crown_text();
+                let mark_style =
+                    if selected && theme.paints_tags() { cs.add_modifier(Modifier::BOLD) } else { cs };
+                let name_style = if selected && theme.paints_tags() {
+                    cs.add_modifier(Modifier::BOLD)
+                } else if selected {
+                    Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
+                } else if theme.paints_tags() {
+                    cs
+                } else {
+                    theme.base()
+                };
+                let mark_part = format!(" {mark} ");
+                let name_part = name;
+                let used: usize = mark_part.width() + name_part.width() + age.width() + 1;
+                let spans = vec![
+                    Span::styled(mark_part, mark_style),
+                    Span::styled(name_part, name_style),
+                    Span::raw(" ".repeat(w.saturating_sub(used))),
+                    Span::styled(age, theme.dim2()),
+                ];
+                lines.push(Line::from(spans).style(row_style));
+                continue;
+            }
+            let j = idx - crown_docs.len();
+            let n = &notes[j];
             let who = author_word(&n.edited_by, app);
             let age = created_at_epoch_ms(&n.edited_at)
                 .map(|ms| age_slot(now, ms, false))
@@ -4395,12 +4475,11 @@ fn draw_rail(
                 Span::raw(" ".repeat(w.saturating_sub(used))),
                 Span::styled(tail, theme.dim2()),
             ];
-            let row_style = if selected { theme.selected_row() } else { Style::default() };
             lines.push(Line::from(spans).style(row_style));
         }
-        lines.extend(tail.into_iter().take(end.saturating_sub(notes.len())));
+        lines.extend(tail.into_iter().take(end.saturating_sub(doc_len)));
         if cut {
-            lines.push(cue(notes.len() - end.min(notes.len()), false));
+            lines.push(cue(doc_len - end.min(doc_len), false));
         }
     }
 

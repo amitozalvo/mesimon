@@ -596,3 +596,125 @@ fn crown_rules_and_note_index_ride_content_zero_json() {
     assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
     assert_eq!(run_brief(), "", "re-crowning suppresses worker brief again");
 }
+
+/// T-1515: user-authored global (`~/.local/state/mesimon/CROWN.md`) and board
+/// (`<repo>/.mesimon/CROWN.md`) instructions ride `crown_view` (global first,
+/// board second) inside `content[0]` JSON, refresh a running crown live when
+/// edited on disk or via `WriteCrownDoc`, and never copy files into
+/// `.mesimon/board/tickets/`.
+#[test]
+fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live() {
+    use mesimon_core::board::AgentTools;
+    use mesimon_core::command::CrownScope;
+    use mesimon_core::mcp::{crown_view_with, CrownDocInput};
+    use serde_json::json;
+
+    let Some(h) = Harness::boot("crown-docs", Some(STUB)) else { return };
+    let hook_sock = h.paths.hook_sock();
+    let mut c = h.client("crown-docs");
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    let a = c.create_ticket("coordinate");
+    let key = c.board().ticket(a).unwrap().short_key.clone();
+    let sa = c.spawn_claude(a);
+    let mut mcp = Shim::start_with(&h.paths.orch_sock(), sa, &["--tools", AgentTools::Full.word()]);
+
+    let global_file = h.paths.global_crown_file().expect("global CROWN.md path");
+    let board_file = h.paths.board_crown_file();
+    assert!(
+        global_file.starts_with(&h.dir),
+        "global_crown_file must isolate inside Harness dir {:?}, got {:?}",
+        h.dir,
+        global_file
+    );
+    assert!(
+        board_file.starts_with(&h.dir),
+        "board_crown_file must isolate inside Harness dir {:?}, got {:?}",
+        h.dir,
+        board_file
+    );
+    assert!(!global_file.exists() && !board_file.exists(), "absent by default");
+
+    std::fs::write(&global_file, "Global rule: keep PRs small.\n").unwrap();
+    std::fs::write(&board_file, "Board rule: run cargo ut.\n").unwrap();
+
+    let expected_v1 = crown_view_with(
+        Some(CrownDocInput {
+            path: &global_file.display().to_string(),
+            text: "Global rule: keep PRs small.",
+        }),
+        Some(CrownDocInput {
+            path: &board_file.display().to_string(),
+            text: "Board rule: run cargo ut.",
+        }),
+    );
+
+    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
+    let raw = mcp.call("list_board", json!({}));
+    assert_eq!(raw["isError"], false, "{raw}");
+    assert_eq!(raw["content"].as_array().unwrap().len(), 1, "single content[0] block: {raw}");
+    let body: serde_json::Value =
+        serde_json::from_str(raw["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["crown_rules"], expected_v1, "global then board delivered in content[0] JSON");
+    assert_eq!(listed(&mut c, sa), None, "said once while unchanged");
+
+    // Snapshot reports both present CROWN.md metas in [Global, Board] order,
+    // and nothing was copied into `.mesimon/board/tickets/<key>/`.
+    match c.request(Command::Snapshot) {
+        Response::Board { crown_docs, board, .. } => {
+            let scopes: Vec<_> = crown_docs.iter().map(|d| d.scope).collect();
+            assert_eq!(scopes, vec![CrownScope::Global, CrownScope::Board]);
+            assert!(board.ticket(a).unwrap().notes.is_empty(), "never persisted as ticket notes");
+        }
+        other => panic!("snapshot: {other:?}"),
+    }
+    let ticket_dir = h.paths.board_dir.join("board/tickets").join(&key);
+    let entries: Vec<_> = std::fs::read_dir(&ticket_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect();
+    assert_eq!(entries, vec!["ticket.toml"], "zero CROWN.md copies in ticket dir: {entries:?}");
+
+    // Live edit on disk refreshes the running crown on its very next tool call!
+    std::fs::write(&board_file, "Board rule v2: check goldens.\n").unwrap();
+    let expected_v2 = crown_view_with(
+        Some(CrownDocInput {
+            path: &global_file.display().to_string(),
+            text: "Global rule: keep PRs small.",
+        }),
+        Some(CrownDocInput {
+            path: &board_file.display().to_string(),
+            text: "Board rule v2: check goldens.",
+        }),
+    );
+    let refreshed = mcp.call_ok("list_board", json!({}));
+    assert_eq!(refreshed["crown_rules"], expected_v2, "live disk edit triggers content[0] re-delivery");
+    assert_eq!(listed(&mut c, sa), None);
+
+    // Post-compaction refresh carries the current global + board instructions.
+    let secs = std::time::Duration::from_secs(5);
+    hook_send(&hook_sock, &sa.to_string(), "PreCompact", r#"{"trigger":"manual"}"#);
+    wait_until(secs, "compaction open", || c.sessions_of(a).first().is_some_and(|r| r.compacting));
+    hook_send(&hook_sock, &sa.to_string(), "PostCompact", r#"{"trigger":"manual"}"#);
+    wait_until(secs, "compaction closed", || {
+        !c.sessions_of(a).first().is_some_and(|r| r.compacting)
+    });
+    let own = mcp.call_ok("get_ticket", json!({}));
+    assert_eq!(own["crown"], expected_v2);
+    assert!(own.get("crown_rules").is_none(), "{own}");
+    assert_eq!(listed(&mut c, sa), None);
+
+    // WriteCrownDoc blank unlinks the file and resets the crown to the remaining rules.
+    assert!(matches!(
+        c.request(Command::WriteCrownDoc { scope: CrownScope::Global, text: String::new() }),
+        Response::CrownDocWritten { scope: CrownScope::Global, deleted: true, meta: None }
+    ));
+    assert!(!global_file.exists(), "blank WriteCrownDoc unlinks global CROWN.md");
+    let expected_v3 = crown_view_with(
+        None,
+        Some(CrownDocInput {
+            path: &board_file.display().to_string(),
+            text: "Board rule v2: check goldens.",
+        }),
+    );
+    assert_eq!(mcp.call_ok("list_board", json!({}))["crown_rules"], expected_v3);
+}

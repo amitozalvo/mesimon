@@ -277,6 +277,7 @@ impl World {
             forge: Default::default(),
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: Vec::new(),
         }
     }
 

@@ -18,7 +18,6 @@
 //! followed a `U` that changed neither.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,14 +52,9 @@ pub(super) struct Told {
 /// A stable digest of the rules text (FNV-1a, 64 bits): the same bytes give
 /// the same word in every build, so a rebuild that leaves the rules as they
 /// were keeps the crowns told.
+#[cfg(test)]
 pub(super) fn digest(text: &str) -> String {
     format!("{:016x}", mesimon_core::text::fnv1a(text.bytes()))
-}
-
-/// `digest(crown_view())`, once: the rules text is this build's constants.
-pub(super) fn rules_digest() -> &'static str {
-    static DIGEST: LazyLock<String> = LazyLock::new(|| digest(&mesimon_core::mcp::crown_view()));
-    &DIGEST
 }
 
 impl CrownRules {

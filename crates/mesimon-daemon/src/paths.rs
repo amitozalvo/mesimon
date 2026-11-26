@@ -130,6 +130,33 @@ impl Paths {
     pub fn worktrees_root(&self) -> PathBuf {
         self.state_dir.join(WORKTREES_DIR)
     }
+    /// User-authored global crown instructions (`~/.local/state/mesimon/CROWN.md`),
+    /// derived from `state_dir` so subprocess harnesses with an isolated `HOME`
+    /// and in-process unit tests never touch the developer's live machine file
+    /// (T-1515).
+    pub fn global_crown_file(&self) -> Option<PathBuf> {
+        if self.state_dir.file_name().and_then(|n| n.to_str()) == Some(self.proj16.as_str()) {
+            #[cfg(test)]
+            if std::env::var_os("HOME")
+                .is_some_and(|home| self.state_dir.starts_with(PathBuf::from(home)))
+            {
+                return Some(self.state_dir.join("global-CROWN.md"));
+            }
+            return self.state_dir.parent().map(|p| p.join("CROWN.md"));
+        }
+        Some(self.state_dir.join("global-CROWN.md"))
+    }
+    /// User-authored per-board crown instructions (`<repo>/.mesimon/CROWN.md`,
+    /// T-1515).
+    pub fn board_crown_file(&self) -> PathBuf {
+        self.board_dir.join("CROWN.md")
+    }
+    pub fn crown_file_for(&self, scope: mesimon_core::command::CrownScope) -> Option<PathBuf> {
+        match scope {
+            mesimon_core::command::CrownScope::Global => self.global_crown_file(),
+            mesimon_core::command::CrownScope::Board => Some(self.board_crown_file()),
+        }
+    }
     /// This board's sharing state (T-215): keys, cursor, outbox. 0600, JSON,
     /// beside `sessions.json`.
     pub fn team_file(&self) -> PathBuf {
@@ -337,6 +364,32 @@ mod tests {
         let pa = Paths::for_repo(&a).unwrap();
         let pb = Paths::for_repo(&b).unwrap();
         assert_ne!(pa.proj16, pb.proj16);
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn global_crown_file_isolates_in_tests_and_harnesses() {
+        let base = std::env::temp_dir().join(format!("msmn-crown-path-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let p = Paths::for_repo(&base).unwrap();
+        let live = state_root().unwrap().join("CROWN.md");
+        assert_ne!(
+            p.global_crown_file().as_deref(),
+            Some(live.as_path()),
+            "unit tests must never resolve global_crown_file to live ~/.local/state/mesimon/CROWN.md"
+        );
+
+        let mut harness_paths = p.clone();
+        let fake_home = base.join("home");
+        harness_paths.state_dir = fake_home.join(".local/state/mesimon").join(&p.proj16);
+        assert_eq!(
+            harness_paths.global_crown_file(),
+            Some(fake_home.join(".local/state/mesimon/CROWN.md"))
+        );
+
+        let mut bed_paths = p;
+        bed_paths.state_dir = base.join("state");
+        assert_eq!(bed_paths.global_crown_file(), Some(base.join("state/global-CROWN.md")));
         std::fs::remove_dir_all(base).ok();
     }
 }

@@ -331,11 +331,63 @@ pub const CROWN_ROLE: &str = "This session wears the board's crown: it coordinat
      keyed tool's receipt, and create_ticket's for the ticket it files, carries that \
      ticket's seen, which the next keyed call takes in place of a read.";
 
+/// Inline cap per user-authored `CROWN.md` file in [`crown_view_with`]
+/// (T-1515): 4 KiB each (at most 8 KiB when both global and board exist),
+/// UTF-8 char-boundary safe, naming the resolved path when truncated.
+pub const CROWN_DOC_MAX_BYTES: usize = 4 * 1024;
+
+/// One user-authored `CROWN.md` file supplied to [`crown_view_with`] (T-1515).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrownDocInput<'a> {
+    pub path: &'a str,
+    pub text: &'a str,
+}
+
+fn format_crown_doc(heading: &str, doc: CrownDocInput<'_>) -> Option<String> {
+    let body = crate::text::scrub_lines(doc.text);
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let head = crate::text::cap_bytes(body, CROWN_DOC_MAX_BYTES);
+    if head.len() == body.len() {
+        Some(format!("{heading} ({}):\n{body}", doc.path))
+    } else {
+        Some(format!(
+            "{heading} ({}):\n{head}…\n({} is {} bytes and this is its first {}; read {} for the rest)",
+            doc.path,
+            doc.path,
+            body.len(),
+            head.len(),
+            doc.path,
+        ))
+    }
+}
+
 /// The crown's own `get_ticket` view's `crown`: what it is for, then how
-/// the board wakes it. The first call after a crowning carries it too
-/// (`Response::CrownRules`, T-930); the receipts carry `CROWN_RULES_AT`.
+/// the board wakes it, followed by any non-empty user-authored global and
+/// board `CROWN.md` files (T-1515).
+pub fn crown_view_with(
+    global: Option<CrownDocInput<'_>>,
+    board: Option<CrownDocInput<'_>>,
+) -> String {
+    let mut out = format!("{CROWN_ROLE} {CROWN_WAKES}");
+    if let Some(block) = global.and_then(|d| format_crown_doc("Global crown instructions", d)) {
+        out.push_str("\n\n");
+        out.push_str(&block);
+    }
+    if let Some(block) = board.and_then(|d| format_crown_doc("Board crown instructions", d)) {
+        out.push_str("\n\n");
+        out.push_str(&block);
+    }
+    out
+}
+
+/// The crown's own `get_ticket` view's `crown` with no user-authored
+/// `CROWN.md` files. The first call after a crowning carries the composed
+/// view (`Response::CrownRules`, T-930); the receipts carry `CROWN_RULES_AT`.
 pub fn crown_view() -> String {
-    format!("{CROWN_ROLE} {CROWN_WAKES}")
+    crown_view_with(None, None)
 }
 
 /// Where a crown reads its rules (T-930), in every `start_agent` and
@@ -2077,10 +2129,12 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::SaveNoteWithAttachments { .. }
         | Command::CreateTicketWithNote { .. }
         | Command::ReadNote { .. }
+        | Command::ReadCrownDoc { .. }
         | Command::ReadNotes { .. }
         | Command::TicketSessions { .. }
         | Command::ArchivedTickets
         | Command::WriteNote { .. }
+        | Command::WriteCrownDoc { .. }
         | Command::RestoreTicket { .. }
         | Command::ArchiveTicket { .. }
         | Command::UnarchiveTicket { .. }
@@ -3494,6 +3548,43 @@ mod tests {
         assert!(!CROWN_WAKES.contains(CROWN_ROLE), "the receipts do not repeat it");
     }
 
+    #[test]
+    fn crown_view_with_inlines_global_then_board_and_caps_each_at_4_kib() {
+        assert_eq!(crown_view_with(None, None), crown_view());
+        assert_eq!(
+            crown_view_with(
+                Some(CrownDocInput { path: "/s/CROWN.md", text: "  \n\t " }),
+                Some(CrownDocInput { path: "/r/.mesimon/CROWN.md", text: "" }),
+            ),
+            crown_view(),
+            "empty and whitespace files add zero bytes"
+        );
+
+        let both = crown_view_with(
+            Some(CrownDocInput { path: "/state/CROWN.md", text: "Keep scopes small.\n" }),
+            Some(CrownDocInput { path: "/repo/.mesimon/CROWN.md", text: "Run cargo ut.\n" }),
+        );
+        let g = both.find("Global crown instructions (/state/CROWN.md):\nKeep scopes small.").unwrap();
+        let b = both
+            .find("Board crown instructions (/repo/.mesimon/CROWN.md):\nRun cargo ut.")
+            .unwrap();
+        assert!(g > CROWN_ROLE.len() && g < b, "{both}");
+
+        // Over-cap multibyte UTF-8 cuts on a char boundary and names the resolved path.
+        let long = "א".repeat(CROWN_DOC_MAX_BYTES); // 8,192 bytes (2 bytes per char)
+        let capped = crown_view_with(
+            Some(CrownDocInput { path: "/state/CROWN.md", text: &long }),
+            None,
+        );
+        assert!(
+            capped.contains(&format!(
+                "(/state/CROWN.md is {} bytes and this is its first {CROWN_DOC_MAX_BYTES}; read /state/CROWN.md for the rest)",
+                long.len()
+            )),
+            "{capped}"
+        );
+    }
+
     /// T-862: a hand on the crown's own ticket is its road to the person,
     /// said once with why: the person reads the board, not the pane. A crown
     /// that only said it in its pane was missed. T-930 cut the rule's form
@@ -4530,10 +4621,15 @@ mod tests {
             Command::NoteToAgent { ticket: t, note: t },
             // The ticket-addressed forms; the agent forms are the tier.
             Command::ReadNote { ticket: t, note: t },
+            Command::ReadCrownDoc { scope: crate::command::CrownScope::Global },
             Command::ReadNotes { notes: vec![crate::command::NoteRef { ticket: t, note: t }] },
             Command::TicketSessions { ticket: t },
             Command::ArchivedTickets,
             Command::WriteNote { ticket: t, note: None, text: "x".into(), rev: None },
+            Command::WriteCrownDoc {
+                scope: crate::command::CrownScope::Board,
+                text: "x".into(),
+            },
         ];
         // The tier's other-ticket writers (T-411) are admitted here and
         // judged by the crown in the daemon; the id-addressed forms above

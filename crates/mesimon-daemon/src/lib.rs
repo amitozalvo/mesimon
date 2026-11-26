@@ -10,6 +10,7 @@ pub mod claudemd;
 mod cloexec_probe;
 pub mod cost;
 pub mod crownacts;
+pub mod crowndocs;
 pub mod diff;
 pub mod feed;
 pub mod forge;

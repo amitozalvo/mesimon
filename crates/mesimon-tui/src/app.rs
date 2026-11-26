@@ -847,8 +847,16 @@ pub struct ReaderRows {
 pub fn reader_key(ed: &Editor) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    if let EditorPurpose::Note { note, .. } = &ed.purpose {
-        note.hash(&mut h);
+    match &ed.purpose {
+        EditorPurpose::Note { note, .. } => {
+            1u8.hash(&mut h);
+            note.hash(&mut h);
+        }
+        EditorPurpose::CrownDoc { scope, .. } => {
+            2u8.hash(&mut h);
+            scope.hash(&mut h);
+        }
+        _ => {}
     }
     ed.body.as_str().hash(&mut h);
     h.finish()
@@ -1263,6 +1271,9 @@ pub enum EditorPurpose {
     /// A note on a ticket that exists. `note: None` until the first save
     /// mints it.
     Note { ticket: ulid::Ulid, note: Option<ulid::Ulid> },
+    /// A user-authored `CROWN.md` file opened from the crowned ticket's page
+    /// (T-1515).
+    CrownDoc { ticket: ulid::Ulid, scope: mesimon_core::command::CrownScope },
     /// The ask field's prompt in the bigger room (T-380): the one-line
     /// field's target and delivery ride along, the body IS the prompt, and
     /// nothing is saved — `^s` sends it through the field's own road. The
@@ -1287,7 +1298,9 @@ impl EditorPurpose {
     pub fn body_limit(&self) -> usize {
         match self {
             EditorPurpose::Ask { .. } => mesimon_core::command::PROMPT_MAX_BYTES,
-            EditorPurpose::Compose { .. } | EditorPurpose::Note { .. } => {
+            EditorPurpose::Compose { .. }
+            | EditorPurpose::Note { .. }
+            | EditorPurpose::CrownDoc { .. } => {
                 mesimon_core::board::NOTE_MAX_BYTES
             }
         }
@@ -1397,6 +1410,8 @@ pub enum RailRow<'a> {
     /// (`App::visit_hands`): open, or lowered since the page opened, which
     /// keeps its row until the person leaves.
     Hand(usize),
+    /// A user-authored `CROWN.md` file above `notes` on a crowned ticket (T-1515).
+    CrownDoc(&'a mesimon_core::command::CrownDocMeta),
     Note(&'a NoteMeta),
 }
 
@@ -1409,6 +1424,7 @@ type RailBefore = (Option<(ulid::Ulid, usize)>, Option<(String, (u64, usize, u16
 enum RailKey {
     Session(uuid::Uuid),
     Hand(String),
+    CrownDoc(mesimon_core::command::CrownScope),
     Note(ulid::Ulid),
 }
 
@@ -2013,6 +2029,11 @@ pub struct App {
     /// What went between the crowns lately (T-733), off the snapshot; the
     /// ones seen, so a touch lights and strikes once.
     pub(crate) board_touches: Vec<mesimon_core::command::BoardTouch>,
+    /// Present, non-empty user-authored `CROWN.md` files (global then board,
+    /// T-1515), off the snapshot.
+    pub crown_docs: Vec<mesimon_core::command::CrownDocMeta>,
+    /// Cached `CROWN.md` bodies fetched by `Command::ReadCrownDoc` (T-1515).
+    pub crown_doc_bodies: std::collections::HashMap<mesimon_core::command::CrownScope, NoteText>,
     /// Bolts between the crown's card and a linked board's name (T-733).
     pub(crate) link_strikes: Vec<crate::strike::LinkStrike>,
     /// The header's lit word for the last board touch (T-733).
@@ -2950,6 +2971,8 @@ impl App {
             crown_touches: Vec::new(),
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: snap.crown_docs,
+            crown_doc_bodies: std::collections::HashMap::new(),
             link_strikes: Vec::new(),
             link_lit: None,
             open_boards: None,
@@ -3629,7 +3652,10 @@ impl App {
     /// the way the transcript's are, once per document: the words drawn,
     /// so the same scrubbed text the draw reads.
     pub(crate) fn reader_links(&self, ed: &Editor) -> std::rc::Rc<TranscriptLinks> {
-        let (Some(r), EditorPurpose::Note { ticket, .. }) = (ed.reader.as_ref(), &ed.purpose)
+        let (
+            Some(r),
+            EditorPurpose::Note { ticket, .. } | EditorPurpose::CrownDoc { ticket, .. },
+        ) = (ed.reader.as_ref(), &ed.purpose)
         else {
             return std::rc::Rc::new(Vec::new());
         };
@@ -3748,6 +3774,7 @@ impl App {
             Mode::Editor(Editor {
                 purpose:
                     EditorPurpose::Note { ticket, .. }
+                    | EditorPurpose::CrownDoc { ticket, .. }
                     | EditorPurpose::Ask { target: AskTarget::Ticket(ticket), .. },
                 ..
             }) => Some(*ticket),
@@ -4549,6 +4576,7 @@ impl App {
             crown_said,
             links,
             board_touches,
+            crown_docs,
             machine_tiers,
             usage,
             costs,
@@ -4669,6 +4697,9 @@ impl App {
         self.forge = forge;
         self.links = links;
         self.absorb_board_touches(board_touches);
+        self.crown_docs = crown_docs;
+        self.crown_doc_bodies
+            .retain(|s, _| self.crown_docs.iter().any(|m| m.scope == *s));
         self.crown_said = crown_said.into_iter().map(|s| (s.ticket, s)).collect();
         let said = &self.crown_said;
         self.crown_said_seen.retain(|t, _| said.contains_key(t));
@@ -5200,9 +5231,10 @@ impl App {
         // A note editor on a ticket that vanished has nowhere to save to,
         // and an ask room on one has nobody to send to.
         match &self.mode {
-            Mode::Editor(Editor { purpose: EditorPurpose::Note { ticket, .. }, .. })
-                if self.board.ticket(*ticket).is_none() =>
-            {
+            Mode::Editor(Editor {
+                purpose: EditorPurpose::Note { ticket, .. } | EditorPurpose::CrownDoc { ticket, .. },
+                ..
+            }) if self.board.ticket(*ticket).is_none() => {
                 self.mode = Mode::Normal;
                 self.status = "ticket gone ∙ note discarded".into();
             }
@@ -6708,7 +6740,7 @@ impl App {
     /// selected note row — fetched once per `(id, rev)`. Edge-triggered,
     /// never a clock: the steady state sends nothing. A refusal is stamped
     /// so it is retried on `NOTE_RETRY`, not every 100 ms.
-    fn poll_notes(&mut self) -> bool {
+    pub(crate) fn poll_notes(&mut self) -> bool {
         let Screen::Ticket { ticket, .. } = self.screen else {
             return false;
         };
@@ -6724,6 +6756,16 @@ impl App {
             }
         }
         let mut changed = false;
+        if let Some(RailRow::CrownDoc(c)) = self.rail_row() {
+            let scope = c.scope;
+            let rev = c.rev;
+            let fresh = self.crown_doc_bodies.get(&scope).is_some_and(|n| {
+                n.rev == rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
+            });
+            if !fresh {
+                changed |= self.poll_crown_doc(scope, rev);
+            }
+        }
         for (id, rev) in wanted {
             let fresh = self.notes.get(&id).is_some_and(|n| {
                 n.rev == rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
@@ -6766,6 +6808,43 @@ impl App {
     /// A note's body, if it has been fetched and is not stale.
     pub fn note_text(&self, meta: &NoteMeta) -> Option<&str> {
         self.notes.get(&meta.id).filter(|n| n.rev == meta.rev).and_then(|n| n.text.as_deref())
+    }
+
+    /// The `CROWN.md` rows visible on `ticket`'s page (T-1515): only while
+    /// `ticket` wears the crown.
+    pub fn ticket_crown_docs(
+        &self,
+        ticket: ulid::Ulid,
+    ) -> &[mesimon_core::command::CrownDocMeta] {
+        if self.board.is_crowned(ticket) {
+            &self.crown_docs
+        } else {
+            &[]
+        }
+    }
+
+    /// A `CROWN.md` file's body, if fetched and at `meta.rev` (T-1515).
+    pub fn crown_doc_text(&self, meta: &mesimon_core::command::CrownDocMeta) -> Option<&str> {
+        self.crown_doc_bodies
+            .get(&meta.scope)
+            .filter(|n| n.rev == meta.rev)
+            .and_then(|n| n.text.as_deref())
+    }
+
+    fn poll_crown_doc(&mut self, scope: mesimon_core::command::CrownScope, rev: u64) -> bool {
+        let got = match self.client.request(Command::ReadCrownDoc { scope }) {
+            Ok(Response::CrownDoc { meta, text }) => {
+                let text = crate::peek::sanitize(&text);
+                self.crown_doc_bodies.insert(
+                    scope,
+                    NoteText { rev: meta.rev, text: Some(text), tried: Instant::now() },
+                );
+                return true;
+            }
+            _ => None,
+        };
+        self.crown_doc_bodies.insert(scope, NoteText { rev, text: got, tried: Instant::now() });
+        false
     }
 
     /// The ticket page's selected rail session, when it is a shell with a
@@ -7119,7 +7198,7 @@ impl App {
             RailRow::Session(s) => (s.kind == SessionKind::Bash && s.state.has_pane())
                 .then_some(TailKey::Session(s.id)),
             RailRow::Terminal(t) => t.ticket.map(TailKey::Terminal),
-            RailRow::NewAgent | RailRow::Hand(_) | RailRow::Note(_) => None,
+            RailRow::NewAgent | RailRow::Hand(_) | RailRow::CrownDoc(_) | RailRow::Note(_) => None,
         }
     }
 
@@ -7141,7 +7220,8 @@ impl App {
     /// exactly this and the rail step stores it, so neither reads the
     /// other's last frame.
     pub(crate) fn rail_window(&self, ticket: ulid::Ulid, rail_idx: usize) -> usize {
-        let notes = self.board.ticket(ticket).map_or(0, |t| t.notes.len());
+        let notes = self.ticket_crown_docs(ticket).len()
+            + self.board.ticket(ticket).map_or(0, |t| t.notes.len());
         let start = self.rail_rows(ticket).len().saturating_sub(notes);
         let cursor = rail_idx.checked_sub(start).filter(|c| *c < notes);
         let top = if self.rail_top.0 == ticket { self.rail_top.1 } else { 0 };
@@ -7162,9 +7242,18 @@ impl App {
     fn selected_note(&self) -> Option<ulid::Ulid> {
         match self.rail_row()? {
             RailRow::Note(n) => Some(n.id),
-            RailRow::NewAgent | RailRow::Terminal(_) | RailRow::Session(_) | RailRow::Hand(_) => {
-                None
-            }
+            RailRow::NewAgent
+            | RailRow::Terminal(_)
+            | RailRow::Session(_)
+            | RailRow::Hand(_)
+            | RailRow::CrownDoc(_) => None,
+        }
+    }
+
+    fn selected_crown_doc(&self) -> Option<mesimon_core::command::CrownScope> {
+        match self.rail_row()? {
+            RailRow::CrownDoc(c) => Some(c.scope),
+            _ => None,
         }
     }
 
@@ -9609,6 +9698,7 @@ impl App {
             git_fetch_note: crate::frame_clock::collect(|| self.git_fetch_note()).0,
             sel_session: selected.is_some(),
             sel_note: matches!(row, Some(RailRow::Note(_))),
+            sel_crown_doc: matches!(row, Some(RailRow::CrownDoc(_))),
             // A start parked behind its worktree (T-1156) has had its press:
             // the row's Enter waits for the agent the launch is making.
             sel_new_agent: matches!(row, Some(RailRow::NewAgent)) && !launching,
@@ -9886,7 +9976,9 @@ impl App {
             editor_asking: editor.is_some_and(|e| e.asking()),
             editor_body: editor.is_some_and(|e| e.focus == Field::Body),
             editor_dirty: editor.is_some_and(|e| e.dirty()),
-            editor_cycles: editor.is_some_and(|e| self.note_ring(e).is_some()),
+            editor_crown_doc: editor
+                .is_some_and(|e| matches!(e.purpose, EditorPurpose::CrownDoc { .. })),
+            editor_cycles: editor.is_some_and(|e| self.reader_cycles(e)),
             reader_scrolls: reader.is_some_and(|r| r.pager.view.get().max > 0),
             reader_unwrapped: self.reader_unwrapped,
             reader_sideways: self.reader_unwrapped && reader.is_some_and(|r| r.max_x.get() > 0),
@@ -10670,10 +10762,14 @@ impl App {
             }
             Verb::NoteEdit | Verb::Describe => {
                 if let Some(ticket) = self.subject() {
-                    let note = self.selected_note().or_else(|| {
-                        self.board.ticket(ticket).and_then(|t| t.description()).map(|n| n.id)
-                    });
-                    self.open_note_editor(ticket, note)?;
+                    if let Some(scope) = self.selected_crown_doc() {
+                        self.open_crown_doc_editor(ticket, scope, false)?;
+                    } else {
+                        let note = self.selected_note().or_else(|| {
+                            self.board.ticket(ticket).and_then(|t| t.description()).map(|n| n.id)
+                        });
+                        self.open_note_editor(ticket, note)?;
+                    }
                 }
             }
             Verb::NoteNew => {
@@ -12328,7 +12424,11 @@ impl App {
     fn selected_session(&self) -> Option<uuid::Uuid> {
         match self.rail_row()? {
             RailRow::Session(s) => Some(s.id),
-            RailRow::NewAgent | RailRow::Terminal(_) | RailRow::Hand(_) | RailRow::Note(_) => None,
+            RailRow::NewAgent
+            | RailRow::Terminal(_)
+            | RailRow::Hand(_)
+            | RailRow::CrownDoc(_)
+            | RailRow::Note(_) => None,
         }
     }
 
@@ -12663,6 +12763,10 @@ impl App {
             },
             Scope::Ticket => {
                 if let Screen::Ticket { ticket, .. } = self.screen {
+                    if let Some(scope) = self.selected_crown_doc() {
+                        let viewer = self.ctx().team_viewer;
+                        return self.open_crown_doc_editor(ticket, scope, viewer);
+                    }
                     if let Some(note) = self.selected_note() {
                         return self.open_note_editor(ticket, Some(note));
                     }
@@ -15099,7 +15203,7 @@ impl App {
             return Ok(());
         };
         let links = self.reader_links(&ed).len();
-        let ring = self.note_ring(&ed).is_some();
+        let ring = self.reader_cycles(&ed);
         let Some(r) = ed.reader.as_mut() else {
             self.mode = Mode::Editor(ed);
             return Ok(());
@@ -15191,7 +15295,12 @@ impl App {
     /// the note it was on, showing what was saved. `false` when the editor
     /// was not opened from one.
     fn back_to_reader(&mut self, ed: &mut Editor) -> bool {
-        if ed.reader.is_none() || !matches!(ed.purpose, EditorPurpose::Note { note: Some(_), .. }) {
+        if ed.reader.is_none()
+            || !matches!(
+                ed.purpose,
+                EditorPurpose::Note { note: Some(_), .. } | EditorPurpose::CrownDoc { .. }
+            )
+        {
             return false;
         }
         ed.reading = true;
@@ -15225,7 +15334,7 @@ impl App {
                 EditorPurpose::Compose { plan, .. } | EditorPurpose::Ask { plan, .. } => {
                     *plan = !*plan
                 }
-                EditorPurpose::Note { .. } => {}
+                EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {}
             },
             // The field's `^r` (T-443) in the room.
             Some(v @ (Verb::TierNext | Verb::TierPrev)) => {
@@ -15282,6 +15391,7 @@ impl App {
                     self.mode = Mode::Editor(ed);
                     return self.set_ticket_workspace(ticket);
                 }
+                EditorPurpose::CrownDoc { .. } => {}
                 // The ask field's delivery ring, in the bigger room.
                 EditorPurpose::Ask { target, queued, immediately, .. } => {
                     let target = target.clone();
@@ -15347,6 +15457,7 @@ impl App {
             EditorPurpose::Ask { target: AskTarget::Column(name, _), .. } => {
                 format!("ask-{}.md", mesimon_core::workspace::slug(name))
             }
+            EditorPurpose::CrownDoc { scope, .. } => format!("{}-CROWN.md", scope.word()),
             EditorPurpose::Note { ticket, note } => {
                 let t = self.board.ticket(*ticket);
                 let key = t.map(|t| t.short_key.as_str()).unwrap_or("ticket");
@@ -15397,7 +15508,17 @@ impl App {
                             self.write_note(&mut ed, ticket, note, body)?;
                         }
                     }
-                    EditorPurpose::Note { .. } => self.status = "unchanged".into(),
+                    EditorPurpose::CrownDoc { scope, .. } if ed.dirty() => {
+                        let body = ed.body.as_str().to_string();
+                        if body.trim().is_empty() {
+                            self.status = format!("emptied ∙ ^s deletes {}", scope.rail_label());
+                        } else {
+                            self.write_crown_doc(&mut ed, scope, body)?;
+                        }
+                    }
+                    EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {
+                        self.status = "unchanged".into()
+                    }
                     EditorPurpose::Compose { .. } => {
                         self.status = format!("edited in {} ∙ ^s saves", self.editor_name())
                     }
@@ -15432,8 +15553,14 @@ impl App {
         if self.back_to_reader(&mut ed) {
             if ed.dirty() {
                 self.status.clear();
-                let EditorPurpose::Note { ticket, note } = ed.purpose else { return Ok(()) };
-                match self.note_editor(ticket, note) {
+                let fresh = match ed.purpose {
+                    EditorPurpose::Note { ticket, note } => self.note_editor(ticket, note),
+                    EditorPurpose::CrownDoc { ticket, scope } => {
+                        self.crown_doc_editor(ticket, scope)
+                    }
+                    _ => return Ok(()),
+                };
+                match fresh {
                     Some(mut fresh) => {
                         fresh.reader = ed.reader.take();
                         fresh.reading = true;
@@ -15456,7 +15583,7 @@ impl App {
                     self.fold_ask(ed);
                     return Ok(());
                 }
-                EditorPurpose::Note { .. } => {}
+                EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {}
             }
         }
         self.mode = Mode::Normal;
@@ -15812,6 +15939,10 @@ impl App {
             // Unbound in the ask room; the one thing the press could mean.
             EditorPurpose::Ask { .. } => self.editor_send(ed),
             EditorPurpose::Compose { .. } => self.mint_composed(ed, true),
+            EditorPurpose::CrownDoc { .. } => {
+                self.mode = Mode::Editor(ed);
+                Ok(())
+            }
             EditorPurpose::Note { ticket, note } => {
                 let body = ed.body.as_str().to_string();
                 let mut note = note;
@@ -15938,6 +16069,44 @@ impl App {
         match ed.purpose.clone() {
             EditorPurpose::Ask { .. } => self.editor_send(ed),
             EditorPurpose::Compose { .. } => self.mint_composed(ed, false),
+            EditorPurpose::CrownDoc { scope, .. } => {
+                let body = ed.body.as_str().to_string();
+                let blank = body.trim().is_empty();
+                if !ed.dirty() {
+                    self.mode =
+                        if self.back_to_reader(&mut ed) { Mode::Editor(ed) } else { Mode::Normal };
+                    return Ok(());
+                }
+                if blank {
+                    if !ed.delete_armed {
+                        ed.delete_armed = true;
+                        self.status =
+                            format!("empty ∙ ^s again deletes {}", scope.rail_label());
+                        self.mode = Mode::Editor(ed);
+                        return Ok(());
+                    }
+                    match self.req(Command::WriteCrownDoc { scope, text: String::new() }) {
+                        Response::CrownDocWritten { .. } => {
+                            self.crown_doc_bodies.remove(&scope);
+                            self.crown_docs.retain(|m| m.scope != scope);
+                            self.status = format!("{} deleted", scope.rail_label());
+                            self.mode = Mode::Normal;
+                        }
+                        Response::Err { message } => {
+                            self.status = message;
+                            self.mode = Mode::Editor(ed);
+                        }
+                        _ => self.mode = Mode::Editor(ed),
+                    }
+                    return self.refresh_soon();
+                }
+                self.mode = match self.write_crown_doc(&mut ed, scope, body)? {
+                    true if self.back_to_reader(&mut ed) => Mode::Editor(ed),
+                    true => Mode::Normal,
+                    false => Mode::Editor(ed),
+                };
+                Ok(())
+            }
             EditorPurpose::Note { ticket, note } => {
                 let body = ed.body.as_str().to_string();
                 let blank = body.trim().is_empty();
@@ -16047,11 +16216,91 @@ impl App {
         Some(ed)
     }
 
+    fn write_crown_doc(
+        &mut self,
+        ed: &mut Editor,
+        scope: mesimon_core::command::CrownScope,
+        body: String,
+    ) -> Result<bool> {
+        match self.req(Command::WriteCrownDoc { scope, text: body.clone() }) {
+            Response::CrownDocWritten { meta: Some(meta), .. } => {
+                ed.saved();
+                ed.opened_rev = Some(meta.rev);
+                self.crown_doc_bodies.insert(
+                    scope,
+                    NoteText {
+                        rev: meta.rev,
+                        text: Some(crate::peek::sanitize(&body)),
+                        tried: Instant::now(),
+                    },
+                );
+                self.refresh()?;
+                self.status = "saved".into();
+                Ok(true)
+            }
+            Response::Err { message } => {
+                self.status = message;
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn open_crown_doc_editor(
+        &mut self,
+        ticket: ulid::Ulid,
+        scope: mesimon_core::command::CrownScope,
+        read_only: bool,
+    ) -> Result<()> {
+        let Some(mut ed) = self.crown_doc_editor(ticket, scope) else {
+            return Ok(());
+        };
+        if read_only {
+            ed.reader = Some(Reader::default());
+            ed.reading = true;
+            ed.grow = None;
+        } else {
+            ed.grow = self.card_grow();
+        }
+        self.mode = Mode::Editor(ed);
+        Ok(())
+    }
+
+    fn crown_doc_editor(
+        &mut self,
+        ticket: ulid::Ulid,
+        scope: mesimon_core::command::CrownScope,
+    ) -> Option<Editor> {
+        let t = self.board.ticket(ticket)?;
+        let title = EditBuffer::from_text(t.title.clone(), mesimon_core::board::TITLE_MAX_BYTES);
+        let (opened_rev, body) = match self.req(Command::ReadCrownDoc { scope }) {
+            Response::CrownDoc { meta, text } => {
+                self.crown_doc_bodies.insert(
+                    scope,
+                    NoteText {
+                        rev: meta.rev,
+                        text: Some(crate::peek::sanitize(&text)),
+                        tried: Instant::now(),
+                    },
+                );
+                (Some(meta.rev), TextArea::from_text(&text, mesimon_core::board::NOTE_MAX_BYTES))
+            }
+            Response::Err { message } => {
+                self.status = message;
+                return None;
+            }
+            _ => return None,
+        };
+        let mut ed =
+            Editor::new(EditorPurpose::CrownDoc { ticket, scope }, title, body, Field::Body);
+        ed.opened_rev = opened_rev;
+        Some(ed)
+    }
+
     /// Where a note editor stands among its ticket's notes (T-440): the
     /// note's place and how many there are, in the rail's order — `None`
     /// unless it is on a note that exists and the ticket has another to
-    /// walk to. The one answer the key, its hint and the heading's `2/3`
-    /// read.
+    /// walk to. Regular ticket notes only (`CrownDoc` wears no `X of Y`).
     pub fn note_ring(&self, ed: &Editor) -> Option<(usize, usize)> {
         let EditorPurpose::Note { ticket, note: Some(id) } = ed.purpose else {
             return None;
@@ -16061,21 +16310,64 @@ impl App {
         (notes.len() > 1).then_some((at, notes.len()))
     }
 
-    /// `tab` in the note reader (T-1139): the ticket's next note, round
-    /// again from the description, in the same dialog, from its top;
-    /// `shift+tab` (`step` -1) the previous one. The reader holds no
-    /// draft, so nothing is ever left behind. Only the reader walks: the
-    /// editor did (T-440, T-1113) until the author asked it not to ("don't
-    /// allow to move between notes while writing").
-    fn reader_walk_notes(&mut self, ed: Editor, step: isize) -> Result<()> {
-        let next = match (&ed.purpose, self.note_ring(&ed)) {
-            (EditorPurpose::Note { ticket, .. }, Some((at, n))) => {
-                let to = (at as isize + step).rem_euclid(n as isize) as usize;
-                self.board.ticket(*ticket).map(|t| (t.id, t.notes[to].id))
-            }
-            _ => None,
+    /// Whether `{ }` in `Scope::Reader` has another row to walk to (T-1515):
+    /// across `♛` crown instruction rows and regular ticket notes on a
+    /// crowned ticket, or regular notes alone elsewhere.
+    pub fn reader_cycles(&self, ed: &Editor) -> bool {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Stop {
+            Crown(mesimon_core::command::CrownScope),
+            Note(ulid::Ulid),
+        }
+        let (ticket, here) = match ed.purpose {
+            EditorPurpose::CrownDoc { ticket, scope } => (ticket, Stop::Crown(scope)),
+            EditorPurpose::Note { ticket, note: Some(id) } => (ticket, Stop::Note(id)),
+            _ => return false,
         };
-        let walked = next.and_then(|(ticket, next)| self.note_editor(ticket, Some(next)));
+        let Some(t) = self.board.ticket(ticket) else { return false };
+        let stops: Vec<Stop> = self
+            .ticket_crown_docs(ticket)
+            .iter()
+            .map(|c| Stop::Crown(c.scope))
+            .chain(t.notes.iter().map(|n| Stop::Note(n.id)))
+            .collect();
+        stops.len() > 1 && stops.contains(&here)
+    }
+
+    /// `{ }` (and `tab` past the last link) in the note reader (T-1139,
+    /// T-1515): walks the ticket's `♛` crown rows and regular notes in rail
+    /// order and wraps round.
+    fn reader_walk_notes(&mut self, ed: Editor, step: isize) -> Result<()> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Stop {
+            Crown(mesimon_core::command::CrownScope),
+            Note(ulid::Ulid),
+        }
+        let next = match ed.purpose {
+            EditorPurpose::CrownDoc { ticket, scope } => Some((ticket, Stop::Crown(scope))),
+            EditorPurpose::Note { ticket, note: Some(id) } => Some((ticket, Stop::Note(id))),
+            _ => None,
+        }
+        .and_then(|(ticket, here)| {
+            let t = self.board.ticket(ticket)?;
+            let stops: Vec<Stop> = self
+                .ticket_crown_docs(ticket)
+                .iter()
+                .map(|c| Stop::Crown(c.scope))
+                .chain(t.notes.iter().map(|n| Stop::Note(n.id)))
+                .collect();
+            if stops.len() <= 1 {
+                return None;
+            }
+            let at = stops.iter().position(|s| *s == here)?;
+            let to = (at as isize + step).rem_euclid(stops.len() as isize) as usize;
+            Some((ticket, stops[to]))
+        });
+        let walked = match next {
+            Some((ticket, Stop::Crown(scope))) => self.crown_doc_editor(ticket, scope),
+            Some((ticket, Stop::Note(id))) => self.note_editor(ticket, Some(id)),
+            None => None,
+        };
         let Some(mut walked) = walked else {
             self.mode = Mode::Editor(ed);
             return Ok(());
@@ -17882,6 +18174,7 @@ impl App {
         if self.new_agent_row(ticket) {
             rows.push(RailRow::NewAgent);
         }
+        rows.extend(self.ticket_crown_docs(ticket).iter().map(RailRow::CrownDoc));
         if let Some(t) = self.board.ticket(ticket) {
             rows.extend(t.notes.iter().map(RailRow::Note));
         }
@@ -17967,6 +18260,7 @@ impl App {
         Some(match self.rail_row()? {
             RailRow::Session(s) => RailKey::Session(s.id),
             RailRow::Hand(_) => RailKey::Hand(self.rail_hand()?.0.id),
+            RailRow::CrownDoc(c) => RailKey::CrownDoc(c.scope),
             RailRow::Note(n) => RailKey::Note(n.id),
             RailRow::NewAgent | RailRow::Terminal(_) => return None,
         })
@@ -17979,6 +18273,7 @@ impl App {
         let at = self.rail_rows(ticket).iter().position(|row| match (row, &held) {
             (RailRow::Session(s), RailKey::Session(id)) => s.id == *id,
             (RailRow::Hand(i), RailKey::Hand(id)) => hands.get(*i).is_some_and(|h| h.id == *id),
+            (RailRow::CrownDoc(c), RailKey::CrownDoc(s)) => c.scope == *s,
             (RailRow::Note(n), RailKey::Note(id)) => n.id == *id,
             _ => false,
         });
@@ -18644,6 +18939,7 @@ struct Snapshot {
     /// The boards this one reaches, and what went between the crowns (T-733).
     links: Vec<mesimon_core::command::LinkView>,
     board_touches: Vec<mesimon_core::command::BoardTouch>,
+    crown_docs: Vec<mesimon_core::command::CrownDocMeta>,
     machine_tiers: mesimon_core::tier::MachineTiers,
     usage: mesimon_core::usage::Usage,
     costs: Vec<mesimon_core::cost::TicketCost>,
@@ -18688,6 +18984,7 @@ impl Snapshot {
                 forge,
                 links,
                 board_touches,
+                crown_docs,
             } => Some(Self {
                 board,
                 archived,
@@ -18713,6 +19010,7 @@ impl Snapshot {
                 crown_said,
                 links,
                 board_touches,
+                crown_docs,
                 machine_tiers,
                 usage,
                 costs,
@@ -18848,6 +19146,8 @@ pub(crate) mod test_support {
         /// what went between the crowns.
         pub links: Vec<mesimon_core::command::LinkView>,
         pub board_touches: Vec<mesimon_core::command::BoardTouch>,
+        pub crown_docs: Vec<mesimon_core::command::CrownDocMeta>,
+        pub crown_doc_bodies: std::collections::HashMap<mesimon_core::command::CrownScope, String>,
     }
 
     /// The fake daemon's fresh ticket: always `T-999` at the bottom of the
@@ -19147,6 +19447,43 @@ pub(crate) mod test_support {
                     self.notes.insert(id, text);
                     return Ok(Response::NoteWritten { note: Some(id) });
                 }
+                Command::ReadCrownDoc { scope } => {
+                    let meta = self.crown_docs.iter().find(|m| m.scope == scope).cloned();
+                    return Ok(match (meta, self.crown_doc_bodies.get(&scope)) {
+                        (Some(meta), Some(text)) => Response::CrownDoc { meta, text: text.clone() },
+                        _ => Response::Err { message: format!("{} is absent", scope.rail_label()) },
+                    });
+                }
+                Command::WriteCrownDoc { scope, text } => {
+                    let text = mesimon_core::board::sanitize_note(&text);
+                    if text.trim().is_empty() {
+                        self.crown_docs.retain(|m| m.scope != scope);
+                        self.crown_doc_bodies.remove(&scope);
+                        return Ok(Response::CrownDocWritten { scope, deleted: true, meta: None });
+                    }
+                    let meta = match self.crown_docs.iter_mut().find(|m| m.scope == scope) {
+                        Some(m) => {
+                            m.rev += 1;
+                            m.clone()
+                        }
+                        None => {
+                            let m = mesimon_core::command::CrownDocMeta {
+                                scope,
+                                rev: 1,
+                                modified_ms: Some(1_000_000),
+                            };
+                            self.crown_docs.push(m.clone());
+                            self.crown_docs.sort_by_key(|d| d.scope);
+                            m
+                        }
+                    };
+                    self.crown_doc_bodies.insert(scope, text);
+                    return Ok(Response::CrownDocWritten {
+                        scope,
+                        deleted: false,
+                        meta: Some(meta),
+                    });
+                }
                 // The daemon's three seats (`Daemon::seat_of`): a pane to
                 // paste into, a parked claude the delivery wakes
                 // (2026-09-04), or none at all, where it starts one (T-294).
@@ -19372,6 +19709,7 @@ pub(crate) mod test_support {
                         costs: Vec::new(),
                         links: self.links.clone(),
                         board_touches: self.board_touches.clone(),
+                        crown_docs: self.crown_docs.clone(),
                     }
                 }),
                 // The column lifecycle (T-117), as the daemon does it — the
@@ -19800,6 +20138,8 @@ pub(crate) mod test_support {
                 clean_checkout: false,
                 links: Vec::new(),
                 board_touches: Vec::new(),
+                crown_docs: Vec::new(),
+                crown_doc_bodies: std::collections::HashMap::new(),
             };
             App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
                 .expect("fake transport snapshot")
@@ -19861,6 +20201,8 @@ pub(crate) mod test_support {
                 clean_checkout: false,
                 links: Vec::new(),
                 board_touches: Vec::new(),
+                crown_docs: Vec::new(),
+                crown_doc_bodies: std::collections::HashMap::new(),
             };
             tune(&mut fake);
             let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
@@ -20124,6 +20466,8 @@ mod tests {
             clean_checkout: false,
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: Vec::new(),
+            crown_doc_bodies: std::collections::HashMap::new(),
         };
         App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot")
@@ -21331,6 +21675,7 @@ mod tests {
             costs: Vec::new(),
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: Vec::new(),
         };
         tx.send(Ok(stale)).unwrap();
         app.pump().unwrap();
@@ -21713,6 +22058,8 @@ mod tests {
             clean_checkout: false,
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: Vec::new(),
+            crown_doc_bodies: std::collections::HashMap::new(),
         };
         let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -21780,6 +22127,8 @@ mod tests {
             clean_checkout: false,
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: Vec::new(),
+            crown_doc_bodies: std::collections::HashMap::new(),
         };
         let app = App::new(Box::new(fake), dir.clone(), theme()).expect("fake transport snapshot");
         (app, sent, dir)
@@ -29457,6 +29806,8 @@ mod tests {
             clean_checkout: false,
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: Vec::new(),
+            crown_doc_bodies: std::collections::HashMap::new(),
         };
         let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -32122,6 +32473,8 @@ mod tests {
                 clean_checkout: clean,
                 links: Vec::new(),
                 board_touches: Vec::new(),
+                crown_docs: Vec::new(),
+                crown_doc_bodies: std::collections::HashMap::new(),
             };
             let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
                 .expect("fake transport snapshot");
@@ -33633,6 +33986,8 @@ mod tests {
             clean_checkout: false,
             links: Vec::new(),
             board_touches: Vec::new(),
+            crown_docs: Vec::new(),
+            crown_doc_bodies: std::collections::HashMap::new(),
         };
         let mut app = App::new(Box::new(fake), dir.clone(), theme()).unwrap();
         let mut team = super::joined_team_fixture();

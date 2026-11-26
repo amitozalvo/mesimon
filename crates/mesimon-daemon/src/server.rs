@@ -1375,6 +1375,9 @@ pub struct Daemon {
     /// Whether the repo's own `CLAUDE.md` tells a session to read its ticket
     /// (T-217), behind an mtime gate — see `claudemd::Sampler`.
     claude_md: crate::claudemd::Sampler,
+    /// User-authored global and board `CROWN.md` files (T-1515), behind a
+    /// `FileStamp` gate — see `crowndocs::Sampler`.
+    crown_docs: crate::crowndocs::Sampler,
     /// A sample (or fetch + sample) is running on a worker thread.
     git_inflight: bool,
     /// Something asked for a sample while one was in flight: run again when
@@ -1858,6 +1861,7 @@ pub fn run(paths: Paths) -> Result<()> {
         .map(|p| (p.session_name.clone(), p.pane_pid))
         .collect();
     d.seed_shell_env();
+    d.crown_docs.refresh(&d.paths);
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);
     // A v7 `[raised]` the crown does not claim is a hand for the person.
@@ -2634,6 +2638,7 @@ impl Daemon {
             self_exe,
             git_cache: mesimon_core::command::RepoGit::default(),
             claude_md: crate::claudemd::Sampler::default(),
+            crown_docs: crate::crowndocs::Sampler::default(),
             git_inflight: false,
             git_wanted: false,
             git_fetch_wanted: false,
@@ -4140,6 +4145,10 @@ impl Daemon {
         self.refresh_machine_tiers();
         // And the machine's board links (T-733), the same way.
         self.refresh_links();
+        // And user-authored global/board `CROWN.md` files (T-1515).
+        if self.refresh_crown_docs() {
+            self.broadcast();
+        }
 
         let resp = match env.command {
             Command::Mesophon { action } => self.control_local(action),
@@ -4289,12 +4298,14 @@ impl Daemon {
                 Draft { column, title, workspace, text, uploads, tags, tier },
             ),
             Command::ReadNote { ticket, note } => self.read_note(ticket, note),
+            Command::ReadCrownDoc { scope } => self.read_crown_doc(scope),
             Command::ReadNotes { notes } => self.read_notes(&notes),
             Command::TicketSessions { ticket } => self.ticket_sessions(ticket),
             Command::ArchivedTickets => self.archived_tickets(),
             Command::WriteNote { ticket, note, text, rev } => {
                 self.write_note(ticket, note, text, rev, &Principal::Local)
             }
+            Command::WriteCrownDoc { scope, text } => self.write_crown_doc(scope, text),
             Command::NoteToAgent { ticket, note } => self.note_to_agent(ticket, note),
             Command::RestoreTicket { id } => self.restore_ticket(id),
             Command::ArchiveTicket { id } => self.archive_ticket(id, &Principal::Local),
@@ -4737,6 +4748,7 @@ impl Daemon {
         if self.ticks.is_multiple_of(TAIL_POLL_TICKS) {
             changed |= stage!(self, "poll_tails", self.poll_tails());
             changed |= stage!(self, "probe_status_files", self.probe_status_files());
+            changed |= stage!(self, "crown_docs", self.refresh_crown_docs());
             self.want_panes();
         }
         if self.ticks.is_multiple_of(inactivity_park_ticks()) {
@@ -9552,7 +9564,7 @@ impl Daemon {
     /// The second value is what the connection writer reports once the line
     /// is written; a failed write leaves the rules owed.
     fn with_crown_rules(
-        &self,
+        &mut self,
         session: uuid::Uuid,
         mut resp: Response,
     ) -> (Response, Option<(uuid::Uuid, u64)>) {
@@ -9566,6 +9578,9 @@ impl Daemon {
         else {
             return (resp, None);
         };
+        if self.refresh_crown_docs() {
+            self.broadcast();
+        }
         let Some(generation) = self.crown_rules.owed(session) else {
             return (resp, None);
         };
@@ -9576,9 +9591,12 @@ impl Daemon {
             return (resp, None);
         }
         let told = Some((session, generation));
+        let tools_off = !self.board.mcp_tools
+            || self.agent_tools_for(crown_ticket) == mesimon_core::board::AgentTools::Off;
+        let rules = if tools_off { mcp::crown_view() } else { self.crown_docs.crown_view() };
         if let Response::AgentTicket { ticket } = &mut resp {
             if ticket.crowned == Some(true) {
-                ticket.crown = Some(mcp::crown_view());
+                ticket.crown = Some(rules);
                 return (resp, told);
             }
         }
@@ -9598,12 +9616,12 @@ impl Daemon {
                 })
                 .unwrap_or_default()
         };
-        (Response::CrownRules { rules: mcp::crown_view(), notes, inner: Box::new(resp) }, told)
+        (Response::CrownRules { rules, notes, inner: Box::new(resp) }, told)
     }
 
     /// `with_crown_rules` for a reply whose caller is a session, where it is.
     fn caller_rules(
-        &self,
+        &mut self,
         caller: Option<uuid::Uuid>,
         resp: Response,
     ) -> (Response, Option<(uuid::Uuid, u64)>) {
@@ -9660,6 +9678,9 @@ impl Daemon {
             return self.mod_next(session, ack, pane, speaks);
         }
         self.hear_agent_call(session);
+        if self.board.is_crowned(ticket) && self.refresh_crown_docs() {
+            self.broadcast();
+        }
         // The column's tier (T-117), against the ticket's column as it
         // stands NOW — the shim listed the tools of the column at spawn, and
         // the model reads the tier it is on in the refusal.
@@ -9699,7 +9720,7 @@ impl Daemon {
                         });
                         view.crowned = Some(self.board.is_crowned(ticket));
                         if full && self.board.is_crowned(ticket) {
-                            view.crown = Some(mesimon_core::mcp::crown_view());
+                            view.crown = Some(self.crown_docs.crown_view());
                         }
                         // A worker the board's crown started reads who merges
                         // under it (T-599): the crown worn now, whichever
@@ -9780,7 +9801,7 @@ impl Daemon {
                                 view.compact();
                             }
                             if full && target == ticket {
-                                view.crown = Some(mesimon_core::mcp::crown_view());
+                                view.crown = Some(self.crown_docs.crown_view());
                             }
                         }
                         Response::AgentTicket { ticket: view }
@@ -14433,6 +14454,7 @@ impl Daemon {
             crown_said: self.crown_said_view(),
             links: self.links_view(),
             board_touches: self.recent_board_touches(),
+            crown_docs: self.crown_docs.metas(),
             machine_tiers: self.machine_tiers.value.clone(),
             usage: self.usage.view(),
             prs,
@@ -17654,6 +17676,40 @@ impl Daemon {
             }
             Err(e) => Response::Err { message: format!("could not read the note: {e}") },
         }
+    }
+
+    fn refresh_crown_docs(&mut self) -> bool {
+        let r = self.crown_docs.refresh(&self.paths);
+        if r.rules_changed {
+            self.crown_rules.forget(None);
+        }
+        r.snapshot_changed
+    }
+
+    fn read_crown_doc(&mut self, scope: mesimon_core::command::CrownScope) -> Response {
+        let (resp, r) = self.crown_docs.read(&self.paths, scope);
+        if r.rules_changed {
+            self.crown_rules.forget(None);
+        }
+        if r.snapshot_changed {
+            self.broadcast();
+        }
+        resp
+    }
+
+    fn write_crown_doc(
+        &mut self,
+        scope: mesimon_core::command::CrownScope,
+        text: String,
+    ) -> Response {
+        let (resp, r) = self.crown_docs.write(&self.paths, scope, text);
+        if r.rules_changed {
+            self.crown_rules.forget(None);
+        }
+        if r.snapshot_changed || matches!(resp, Response::CrownDocWritten { .. }) {
+            self.broadcast();
+        }
+        resp
     }
 
     /// `Command::ReadNotes` (T-882): the picker's corpus. A ref naming no

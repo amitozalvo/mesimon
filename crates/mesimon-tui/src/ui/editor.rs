@@ -73,7 +73,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ed: &Editor) {
     // room the composer no longer opens, kept for the shape) the title is
     // typed on row 2 and the context sits under it.
     let leaf = match &ed.purpose {
-        EditorPurpose::Note { .. } | EditorPurpose::Ask { .. } => {
+        EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } | EditorPurpose::Ask { .. } => {
             Some(ed.title.as_str().to_string())
         }
         EditorPurpose::Compose { .. } => None,
@@ -88,7 +88,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ed: &Editor) {
     ctx.spans.insert(0, Span::raw(" ".repeat(PAGE_PAD as usize)));
     let mut cursor = None;
     let top = match &ed.purpose {
-        EditorPurpose::Note { .. } | EditorPurpose::Ask { .. } => {
+        EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } | EditorPurpose::Ask { .. } => {
             vec![Line::default(), Line::default(), ctx, Line::default()]
         }
         EditorPurpose::Compose { .. } => {
@@ -501,6 +501,27 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool) -> Line<'stati
                 ctx_spans.push(part);
             }
         }
+        EditorPurpose::CrownDoc { scope, .. } => {
+            let mut parts: Vec<Span<'static>> = Vec::new();
+            if !framed {
+                parts.push(Span::styled(heading(app, ed), dim2));
+            }
+            parts.push(Span::styled(scope.display_path().to_string(), dim1));
+            if let Some(ms) = app
+                .crown_docs
+                .iter()
+                .find(|m| m.scope == *scope)
+                .and_then(|m| m.modified_ms)
+            {
+                parts.push(Span::styled(format!("edited {}", age_ago(now, ms)), dim2));
+            }
+            for (i, part) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    ctx_spans.push(Span::styled(" ∙ ".to_string(), dim2));
+                }
+                ctx_spans.push(part);
+            }
+        }
         // The ask room (T-380): the field's delivery row, where the
         // composer shows its workspace pick — `now` or `queued`, and the key
         // that flips it while the checkout is shared, spelled here because
@@ -618,6 +639,7 @@ fn heading_word(app: &App, ed: &Editor) -> &'static str {
         }
         EditorPurpose::Ask { target: AskTarget::Ticket(_), .. } => "ASK AGENT",
         EditorPurpose::Ask { target: AskTarget::Column(_, _), .. } => "ASK EVERY AGENT",
+        EditorPurpose::CrownDoc { scope, .. } => scope.heading(),
         EditorPurpose::Note { ticket, note } => {
             let t = app.board.ticket(*ticket);
             let exists = note.is_some_and(|id| t.is_some_and(|t| t.note(id).is_some()));
@@ -638,6 +660,7 @@ fn heading_word(app: &App, ed: &Editor) -> &'static str {
 fn body_hint(app: &App, ed: &Editor) -> &'static str {
     let describes = match &ed.purpose {
         EditorPurpose::Compose { .. } => true,
+        EditorPurpose::CrownDoc { .. } => return "write crown instructions",
         EditorPurpose::Note { ticket, note } => {
             app.board.ticket(*ticket).is_some_and(|t| t.description().map(|d| d.id) == *note)
         }

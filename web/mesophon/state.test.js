@@ -1616,3 +1616,62 @@ test("two quick prompts are two ghosts until each lands", () => {
   assert.deepEqual(ghostsOf(entry), []);
   assert.deepEqual(entry.ghosts, [], "landed ghosts are let go");
 });
+
+// T-1515: CROWN.md rows projected onto a crowned ticket lead read-only
+// without displacing the first regular note as Description or taking edits.
+test("crown.md rows lead notes read-only while the first regular note stays Description", async () => {
+  const { NoteBook, isCrownRow } = await import("./notes.js");
+  const book = new NoteBook();
+  const rows = [
+    { id: "crown:global", name: "♛ global CROWN.md", by: "you", at: 10, rev: 1 },
+    { id: "crown:board", name: "♛ board CROWN.md", by: "you", at: 20, rev: 2 },
+    { id: "n1", name: "Initial brief", by: "you", at: 30, rev: 1 },
+    { id: "n2", name: "Follow-up", by: "agent", at: 40, rev: 1 },
+  ];
+  book.listed("t1", { notes: rows, description: "Initial brief\n\nBody." }, "s1", 100);
+  assert.equal(book.body("t1", "crown:global"), undefined, "description belongs to n1, not crown:global");
+  assert.equal(book.body("t1", "n1"), "Initial brief\n\nBody.");
+  book.read("t1", { note: rows[0], text: "## Summary\n- [ ] do not extract into ticket summary\n" }, 101);
+  assert.equal(book.body("t1", "crown:global"), "## Summary\n- [ ] do not extract into ticket summary\n");
+  assert.deepEqual(rows.map(isCrownRow), [true, true, false, false]);
+
+  const { NoteMail } = await import("./notes.js");
+  const { Store } = await import("./store.js");
+  const store = Object.assign(Object.create(Store.prototype), {
+    active: { pin: { board: "b1" }, notes: true },
+    live: true,
+    connection: { features: ["notes"], has: () => false, request: () => {} },
+    board: new BoardState(),
+    noteMail: new NoteMail(),
+    noteBooks: new Map([["b1", book]]),
+    noteBook() {
+      return book;
+    },
+    emit() {},
+  });
+  store.board.update({
+    title: "B",
+    columns: ["TODO"],
+    tickets: [{ id: "t1", key: "T-1", title: "Crown", column: "TODO", crown: true, notes: 4, noted: "s1" }],
+  });
+
+  const panes = store.panesOf(store.board.tickets[0]);
+  assert.deepEqual(
+    panes.map((p) => ({ name: p.name, title: p.title, crown: !!p.crown })),
+    [
+      { name: "Transcript", title: undefined, crown: false },
+      { name: "♛ global CROWN.md", title: "♛ global CROWN.md", crown: true },
+      { name: "♛ board CROWN.md", title: "♛ board CROWN.md", crown: true },
+      { name: "Description", title: "Description", crown: false },
+      { name: "Note · Follow-up", title: "Follow-up", crown: false },
+    ],
+  );
+
+  // CROWN.md rows refuse editSheet and summary ticks; n1 opens as Description.
+  store.editNote("t1", "crown:global");
+  assert.equal(store.noteDraft, undefined);
+  store.tickSummary("t1", "crown:global", 1);
+  store.editNote("t1", "n1");
+  assert.equal(store.noteDraft?.description, true);
+  assert.equal(store.noteDraft?.note, "n1");
+});

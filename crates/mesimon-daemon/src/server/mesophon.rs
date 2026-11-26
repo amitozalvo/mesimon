@@ -4880,8 +4880,19 @@ impl Daemon {
         let Some(t) = self.board.ticket(id) else {
             return Reply::Rejected { message: "ticket unavailable".into() };
         };
-        let notes: Vec<_> =
-            t.notes.iter().map(|n| api::NoteRow::of(n, self.control_author(n))).collect();
+        let mut notes = Vec::new();
+        if matches!(by, Principal::Paired { .. } | Principal::Local) && self.board.is_crowned(id) {
+            for meta in self.crown_docs.metas() {
+                notes.push(api::NoteRow {
+                    id: meta.scope.control_id().into(),
+                    name: format!("♛ {}", meta.scope.rail_label()),
+                    by: "you".into(),
+                    at: meta.modified_ms.unwrap_or(0),
+                    rev: meta.rev,
+                });
+            }
+        }
+        notes.extend(t.notes.iter().map(|n| api::NoteRow::of(n, self.control_author(n))));
         let description = t.description().and_then(|meta| match self.read_note(id, meta.id) {
             Response::Note { text, .. } => Some(mesimon_core::board::sanitize_note(&text)),
             _ => None,
@@ -4903,6 +4914,27 @@ impl Daemon {
         };
         if authorize(by, &Action::Read, &Resource::Ticket { id }).denied() {
             return Reply::Revoked;
+        }
+        if let Some(scope) = mesimon_core::command::CrownScope::from_control_id(note) {
+            if !matches!(by, Principal::Paired { .. } | Principal::Local)
+                || !self.board.is_crowned(id)
+            {
+                return Reply::Rejected { message: "the note is gone".into() };
+            }
+            return match self.crown_docs.body(scope) {
+                Some((meta, text)) => Reply::Note {
+                    ticket: ticket.into(),
+                    note: api::NoteRow {
+                        id: scope.control_id().into(),
+                        name: format!("♛ {}", scope.rail_label()),
+                        by: "you".into(),
+                        at: meta.modified_ms.unwrap_or(0),
+                        rev: meta.rev,
+                    },
+                    text: text.to_owned(),
+                },
+                None => Reply::Rejected { message: "the note is gone".into() },
+            };
         }
         match self.control_note_body(ticket, Some(note)) {
             Some((_, meta, text)) => Reply::Note {
@@ -4927,6 +4959,9 @@ impl Daemon {
         rev: Option<u64>,
     ) -> Reply {
         let reject = |message: &str| Reply::Rejected { message: message.into() };
+        if note.and_then(mesimon_core::command::CrownScope::from_control_id).is_some() {
+            return reject("CROWN.md is read-only in Remote Control");
+        }
         let id = match self.control_gate(by, ticket, &Action::Annotate) {
             Ok(id) => id,
             Err(message) => return reject(&message),
@@ -5074,6 +5109,9 @@ impl Daemon {
         ids: &[ulid::Ulid],
     ) -> Reply {
         let reject = |message: &str| Reply::Rejected { message: message.into() };
+        if note.and_then(mesimon_core::command::CrownScope::from_control_id).is_some() {
+            return reject("CROWN.md is read-only in Remote Control");
+        }
         let id = match self.control_gate(by, ticket, &Action::Annotate) {
             Ok(id) => id,
             Err(message) => return reject(&message),
@@ -5274,6 +5312,8 @@ impl Daemon {
     /// A ticket as a phone's card reads it, without its agent or its queued
     /// words, which only a ticket on the board has.
     fn control_card(&self, t: &Ticket, book: &mesimon_core::tier::Book<'_>) -> api::Ticket {
+        let crowned = self.board.is_crowned(t.id);
+        let crown_docs = if crowned { self.crown_docs.metas() } else { Vec::new() };
         api::Ticket {
             file_tools_off: self.agent_tools_for(t.id) == mesimon_core::board::AgentTools::Off,
             id: t.id.to_string(),
@@ -5284,9 +5324,9 @@ impl Daemon {
             column: t.column.clone(),
             tags: projected_tags(&self.board, t),
             picked: projected_pickup(t),
-            notes: u32::try_from(t.notes.len()).unwrap_or(u32::MAX),
-            noted: api::notes_stamp(&t.notes),
-            crown: self.board.is_crowned(t.id),
+            notes: u32::try_from(crown_docs.len() + t.notes.len()).unwrap_or(u32::MAX),
+            noted: api::notes_stamp_with_crown(&crown_docs, &t.notes),
+            crown: crowned,
             tier: Some(book.of_ticket(t.id).id),
             created: mesimon_core::board::stamp_secs(&t.created_at).map(|s| s * 1000),
             crowned: projected_crown_touch(
@@ -13460,6 +13500,82 @@ mod t1476_tests {
         let (_, said, live) = d.control_words(&rec);
         assert_eq!(said.as_deref(), Some("Reading the code."));
         assert_eq!(live, None, "the file holds them");
+    }
+
+    /// T-1515: crowned tickets project read-only `♛ global CROWN.md` and
+    /// `♛ board CROWN.md` rows to `Principal::Paired` (Remote Control) only —
+    /// never persisted on `Ticket.notes` and never shared with Team members.
+    #[test]
+    fn crowned_ticket_projects_read_only_crown_docs_only_to_paired_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let global_crown = d.paths.global_crown_file().unwrap();
+        assert!(
+            global_crown.starts_with(dir.path()),
+            "global_crown_file must stay inside tempdir {:?}, got {:?}",
+            dir.path(),
+            global_crown
+        );
+        std::fs::write(&global_crown, "Global rule\n").unwrap();
+        std::fs::write(d.paths.board_crown_file(), "Board rule\n").unwrap();
+        d.refresh_crown_docs();
+
+        let id = d.board.sessions[0].ticket;
+        d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(id, "TODO", "a0"));
+        let tid = id.to_string();
+        let _ = d.write_note(id, None, "First regular note".into(), None, &Principal::Local);
+        let paired = Principal::Paired { device: "aa".repeat(16), grant: "gg".repeat(16) };
+        let member = Principal::Remote { member: "Dana".into() };
+
+        // Uncrowned: neither card count nor notes list includes CROWN.md.
+        let (Reply::Board { tickets, .. }, _) = d.control_board() else { panic!() };
+        let uncrowned_card = tickets.iter().find(|t| t.id == tid).unwrap();
+        assert_eq!(uncrowned_card.notes, 1);
+        let uncrowned_stamp = uncrowned_card.noted.clone();
+        let Reply::Notes { notes, .. } = d.control_notes(&paired, &tid) else { panic!() };
+        assert_eq!(notes.len(), 1);
+
+        // Crowned: paired owner sees both CROWN.md rows above description, read-only.
+        d.board.crown = Some(id);
+        let (Reply::Board { tickets, .. }, _) = d.control_board() else { panic!() };
+        let crowned_card = tickets.iter().find(|t| t.id == tid).unwrap();
+        assert_eq!(crowned_card.notes, 3);
+        assert_ne!(crowned_card.noted, uncrowned_stamp, "stamp moves on crowning");
+        assert_eq!(d.board.ticket(id).unwrap().notes.len(), 1, "never copied into Ticket.notes");
+
+        let Reply::Notes { notes, description, .. } = d.control_notes(&paired, &tid) else {
+            panic!()
+        };
+        assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0].id, "crown:global");
+        assert_eq!(notes[0].name, "♛ global CROWN.md");
+        assert_eq!(notes[1].id, "crown:board");
+        assert_eq!(notes[1].name, "♛ board CROWN.md");
+        assert_eq!(description.as_deref(), Some("First regular note"));
+
+        let Reply::Note { text, .. } = d.control_note(&paired, &tid, "crown:global") else {
+            panic!()
+        };
+        assert_eq!(text, "Global rule");
+        match d.control_write_note(&paired, &tid, Some("crown:global"), "edit".into(), Some(1)) {
+            Reply::Rejected { message } => {
+                assert_eq!(message, "CROWN.md is read-only in Remote Control");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+
+        // Team member principal never receives CROWN.md rows or bodies.
+        let Reply::Notes { notes: member_notes, .. } = d.control_notes(&member, &tid) else {
+            panic!()
+        };
+        assert_eq!(member_notes.len(), 1);
+        assert!(!member_notes[0].id.starts_with("crown:"));
+        assert!(matches!(
+            d.control_note(&member, &tid, "crown:global"),
+            Reply::Rejected { .. }
+        ));
     }
 }
 

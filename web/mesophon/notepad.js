@@ -8,7 +8,7 @@ import { Markdown } from "./markdown.js";
 // A person's note reads a newline as a break, an agent's as a space, as the
 // desk's `Newline::of_note` reads them (T-626).
 const byPerson = (row) => !!row && row.by !== "agent";
-import { NOTE_MAX_BYTES, ago } from "./notes.js";
+import { NOTE_MAX_BYTES, ago, isCrownRow } from "./notes.js";
 import { extract } from "./summary.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -75,19 +75,20 @@ export function NotePane({ store, ticket, pane, shown }) {
   if (pane.kind === "unread")
     return html`<div class="note-pane"><p class="notes-empty">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? "needs your terminal" : "loading…"}</p></div>`;
   const row = pane.row;
-  const pending = store.noteMail.pending(board, ticket.id, row.id);
+  const crown = !!pane.crown || isCrownRow(row);
+  const pending = crown ? undefined : store.noteMail.pending(board, ticket.id, row.id);
   const body = pending ? pending.text : store.noteBook().body(ticket.id, row.id);
-  const editable = store.canWriteNotes && (body !== undefined || !!pending) && pending?.status !== "sending";
+  const editable = !crown && store.canWriteNotes && (body !== undefined || !!pending) && pending?.status !== "sending";
   const writes = store.canWriteNotes;
-  return html`<div class="note-pane" data-note=${row.id}>
+  return html`<div class="note-pane" data-note=${row.id} data-crown=${crown ? "true" : undefined}>
     <p class="note-pane-meta"><span>${row.by} · ${ago(row.at)}${asOf}</span></p>
     <${PendingStrip} store=${store} item=${pending} />
     ${body !== undefined
       ? html`<div class="note-pane-body"><${Markdown} text=${body} breaks=${byPerson(row)} /></div>`
       : html`<p class="notes-empty">${away ? "Needs your terminal." : "Loading…"}</p>`}
     ${writes && html`<div class="note-pane-foot">
-      <button id=${shown ? "edit-note" : undefined} type="button" class="btn" disabled=${!editable}
-        onClick=${() => store.editNote(ticket.id, row.id)}><${Icon} name="pencil" size=${16} /><span>Edit</span></button>
+      ${!crown && html`<button id=${shown ? "edit-note" : undefined} type="button" class="btn" disabled=${!editable}
+        onClick=${() => store.editNote(ticket.id, row.id)}><${Icon} name="pencil" size=${16} /><span>Edit</span></button>`}
       <button id=${shown ? "add-note" : undefined} type="button" class="btn btn-quiet notes-add" onClick=${() => store.editNote(ticket.id)}>
         <${Icon} name="plus" size=${16} /><span>Note</span></button>
     </div>`}
@@ -135,7 +136,7 @@ export function NotesList({ store, ticket, panes }) {
     .filter(({ pane }) => pane.kind !== "transcript");
   const boxes = [];
   for (const { pane, pending, body } of rows) {
-    if (pane.kind !== "note") continue;
+    if (pane.kind !== "note" || pane.crown || isCrownRow(pane.row)) continue;
     for (const box of extract(body || "")) boxes.push({ ...box, note: pane.row.id, busy: !!pending });
   }
   const done = boxes.filter((b) => b.done).length;
@@ -290,7 +291,8 @@ export function NoteSheet({ store }) {
   });
   if (!draft) return html`<dialog id="note-sheet" class="compose" ref=${ref}></dialog>`;
   const bytes = new TextEncoder().encode(draft.text).length;
-  const heading = draft.description ? "Description" : draft.note ? "Edit note" : store.noteBook().entry(draft.ticket)?.rows.length ? "New note" : "Description";
+  const hasRegular = (store.noteBook().entry(draft.ticket)?.rows || []).some((r) => !isCrownRow(r));
+  const heading = draft.description ? "Description" : draft.note ? "Edit note" : hasRegular ? "New note" : "Description";
   const away = !store.live;
   return html`<dialog id="note-sheet" class="compose note-sheet" ref=${ref} aria-labelledby="note-heading"
       onCancel=${(e) => {

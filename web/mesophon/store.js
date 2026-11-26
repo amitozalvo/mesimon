@@ -1877,10 +1877,19 @@ export class Store {
     const entry = this.noteBook().entry(ticket.id);
     const rows = entry?.rows || [];
     const panes = [{ kind: "transcript", name: "Transcript", key: "transcript" }];
-    // `title` is the note's bare name; the first note is the description.
-    rows.forEach((row, i) => {
-      const title = i === 0 ? "Description" : row.name || "Untitled";
-      panes.push({ kind: "note", name: i === 0 ? title : `Note · ${title}`, title, key: row.id, row });
+    // `title` is the note's bare name; any `♛` CROWN.md rows on a crowned
+    // ticket lead read-only, and the first regular note is the description.
+    let seenRegular = false;
+    rows.forEach((row) => {
+      if (typeof row.id === "string" && row.id.startsWith("crown:")) {
+        const title = row.name || "CROWN.md";
+        panes.push({ kind: "note", crown: true, name: title, title, key: row.id, row });
+        return;
+      }
+      const first = !seenRegular;
+      seenRegular = true;
+      const title = first ? "Description" : row.name || "Untitled";
+      panes.push({ kind: "note", name: first ? title : `Note · ${title}`, title, key: row.id, row });
     });
     if (!rows.length && ticket.notes > 0) panes.push({ kind: "unread", name: "Notes", key: "unread", count: ticket.notes });
     if (board)
@@ -1913,6 +1922,7 @@ export class Store {
   // edit of the note is, on the revision this page read. A note with an
   // edit of this browser's still on its way is left alone.
   tickSummary(ticketId, noteId, line) {
+    if (typeof noteId === "string" && noteId.startsWith("crown:")) return;
     const board = this.active?.pin.board;
     const ticket = this.board?.tickets.find((t) => t.id === ticketId);
     if (!board || !ticket || !this.canWriteNotes) return;
@@ -1963,6 +1973,7 @@ export class Store {
   // The edit sheet, on the words the note has, or on an edit of this
   // browser's that did not land. One still on its way is taken back first.
   editNote(ticket, note) {
+    if (typeof note === "string" && note.startsWith("crown:")) return;
     const board = this.active?.pin.board;
     const t = this.board?.tickets.find((x) => x.id === ticket);
     if (!board || !t || !this.canWriteNotes) return;
@@ -1978,6 +1989,7 @@ export class Store {
       text = book.body(ticket, note);
       if (text === undefined) return;
     }
+    const firstRegular = rows.find((r) => !(typeof r.id === "string" && r.id.startsWith("crown:")));
     this.noteDraft = {
       board,
       ticket,
@@ -1987,7 +1999,7 @@ export class Store {
       text,
       error: "",
       confirmDelete: false,
-      description: !!note && rows[0]?.id === note,
+      description: !!note && firstRegular?.id === note,
       replaces: pending?.id,
       pictures: [],
       reading: 0,

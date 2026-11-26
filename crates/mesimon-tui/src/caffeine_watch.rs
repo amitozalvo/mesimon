@@ -318,6 +318,7 @@ mod tests {
             git: Default::default(),
             automation: Default::default(),
             links: Vec::new(),
+            crown_docs: Vec::new(),
             board_touches: Vec::new(),
             claude_md: Default::default(),
             claude_default_mode: None,

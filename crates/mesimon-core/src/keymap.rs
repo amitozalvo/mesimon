@@ -1899,6 +1899,10 @@ pub struct Ctx {
     pub editor_body: bool,
     /// The editor holds changes not yet saved.
     pub editor_dirty: bool,
+    /// The editor is on a user-authored `CROWN.md` file (T-1515).
+    pub editor_crown_doc: bool,
+    /// The ticket page's rail cursor is on a `♛ CROWN.md` row (T-1515).
+    pub sel_crown_doc: bool,
     /// The editor is on a note that exists, of a ticket with more than one
     /// (T-440): `tab` walks to the next.
     pub editor_cycles: bool,
@@ -3376,6 +3380,10 @@ static TICKET: &[Binding] = &[
                 "enter again confirms"
             } else if c.sel_new_agent {
                 "start agent"
+            } else if c.sel_crown_doc && c.team_viewer {
+                "read"
+            } else if c.sel_crown_doc {
+                "edit"
             } else if c.sel_note && c.team_viewer {
                 // A viewer opens the note to read it; the editor's save
                 // stands down (`Binding::live`).
@@ -3394,7 +3402,9 @@ static TICKET: &[Binding] = &[
                 "focus"
             }
         },
-        avail: |c| c.sel_session || c.sel_note || c.sel_new_agent || c.sel_terminal,
+        avail: |c| {
+            c.sel_session || c.sel_note || c.sel_crown_doc || c.sel_new_agent || c.sel_terminal
+        },
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -3658,7 +3668,15 @@ static TICKET: &[Binding] = &[
         // anything longer than `describe` is what the footer drops, and a
         // described ticket is the common case once this exists. `describe`
         // is true either way — the editor opens on what is there.
-        hint: |c| if c.sel_note { "edit note" } else { "describe" },
+        hint: |c| {
+            if c.sel_crown_doc {
+                "edit"
+            } else if c.sel_note {
+                "edit note"
+            } else {
+                "describe"
+            }
+        },
         // After `d` (90) and before `q`: at 120 columns something has to
         // give, and it is the pop — every screen teaches `q` — never the
         // destructive key the page is where you are meant to find.
@@ -8628,7 +8646,7 @@ static EDITOR: &[Binding] = &[
         // In the ask room (T-853) a picture goes with the words to one
         // ticket's agent, kept with that ticket; a column's seats have no
         // ticket to keep it, so there the key stays off.
-        avail: |c| c.editor_body && (!c.editor_asking || c.ask_ticket),
+        avail: |c| c.editor_body && !c.editor_crown_doc && (!c.editor_asking || c.ask_ticket),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -8704,6 +8722,7 @@ static EDITOR: &[Binding] = &[
             c.editing
                 && c.rich_keys
                 && !c.editor_asking
+                && !c.editor_crown_doc
                 && (c.editor_composing || c.ticket_promptable || !c.ticket_has_agent)
         },
         class: Class::Plain,
@@ -8827,6 +8846,7 @@ static EDITOR: &[Binding] = &[
         hint: |_| "",
         avail: |c| {
             c.editing
+                && !c.editor_crown_doc
                 && if c.editor_asking {
                     c.ask_queueable
                 } else {

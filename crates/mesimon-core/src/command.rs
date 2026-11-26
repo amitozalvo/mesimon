@@ -113,6 +113,75 @@ pub struct NoteBody {
     pub text: String,
 }
 
+/// Which user-authored `CROWN.md` file a row or command names (T-1515):
+/// machine-wide (`~/.local/state/mesimon/CROWN.md`) or this board's
+/// (`<repo>/.mesimon/CROWN.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrownScope {
+    Global,
+    Board,
+}
+
+impl CrownScope {
+    pub const ALL: [Self; 2] = [Self::Global, Self::Board];
+
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Board => "board",
+        }
+    }
+
+    pub const fn rail_label(self) -> &'static str {
+        match self {
+            Self::Global => "global CROWN.md",
+            Self::Board => "board CROWN.md",
+        }
+    }
+
+    pub const fn heading(self) -> &'static str {
+        match self {
+            Self::Global => "GLOBAL CROWN.MD",
+            Self::Board => "BOARD CROWN.MD",
+        }
+    }
+
+    pub const fn display_path(self) -> &'static str {
+        match self {
+            Self::Global => "~/.local/state/mesimon/CROWN.md",
+            Self::Board => ".mesimon/CROWN.md",
+        }
+    }
+
+    pub const fn control_id(self) -> &'static str {
+        match self {
+            Self::Global => "crown:global",
+            Self::Board => "crown:board",
+        }
+    }
+
+    pub fn from_control_id(id: &str) -> Option<Self> {
+        match id {
+            "crown:global" => Some(Self::Global),
+            "crown:board" => Some(Self::Board),
+            _ => None,
+        }
+    }
+}
+
+/// One present, non-empty `CROWN.md` file as the snapshot reports it (T-1515):
+/// bodies stay off the snapshot (`Command::ReadCrownDoc`), while `rev` keys
+/// the TUI's body and markdown caches and `modified_ms` feeds the rail's age.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownDocMeta {
+    pub scope: CrownScope,
+    #[serde(default)]
+    pub rev: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
@@ -461,6 +530,15 @@ pub enum Command {
     ReadNote {
         ticket: ulid::Ulid,
         note: ulid::Ulid,
+    },
+    /// One user-authored `CROWN.md` file's body, read whole on demand (T-1515).
+    ReadCrownDoc {
+        scope: CrownScope,
+    },
+    /// Write or (when blank) unlink one user-authored `CROWN.md` file (T-1515).
+    WriteCrownDoc {
+        scope: CrownScope,
+        text: String,
     },
     /// The sessions, cost and worktree for one ticket. The page and picker
     /// preview request these details when showing an archived ticket.
@@ -1684,6 +1762,7 @@ impl Command {
             | TerminalTail { .. }
             | FocusQuiet
             | ReadNote { .. }
+            | ReadCrownDoc { .. }
             | ReadNotes { .. }
             | TicketSessions { .. }
             | ArchivedTickets
@@ -1808,6 +1887,7 @@ impl Command {
             | SetAgentPrompt { .. }
             | SetBackgroundTaskNotice { .. }
             | IgnoreBriefOffer
+            | WriteCrownDoc { .. }
             // The column lifecycle (T-117): a person's gesture, and the feed
             // is where "who renamed TODO" gets answered.
             | AddColumn { .. }
@@ -2306,6 +2386,10 @@ pub enum Response {
         /// from an older daemon parses as none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         board_touches: Vec<BoardTouch>,
+        /// Present, non-empty user-authored `CROWN.md` files (global then
+        /// board, T-1515). Absent from an older daemon parses as none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        crown_docs: Vec<CrownDocMeta>,
     },
     /// SpawnSession on a worktree ticket that is not provisioned yet: the
     /// worktree is being created off-thread; a BoardChanged follows when the
@@ -2414,6 +2498,20 @@ pub enum Response {
     Note {
         text: String,
         meta: crate::board::NoteMeta,
+    },
+    /// ReadCrownDoc's answer (T-1515): the live file's body and metadata.
+    CrownDoc {
+        meta: CrownDocMeta,
+        text: String,
+    },
+    /// WriteCrownDoc's receipt (T-1515): whether blank text unlinked the file,
+    /// and the fresh metadata when written.
+    CrownDocWritten {
+        scope: CrownScope,
+        #[serde(default)]
+        deleted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta: Option<CrownDocMeta>,
     },
     /// ReadNotes' answer (T-882): the bodies it could read, each with the
     /// `rev` the caller keys its cache on.
