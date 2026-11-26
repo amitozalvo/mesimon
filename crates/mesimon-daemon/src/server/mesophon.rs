@@ -136,6 +136,10 @@ struct Peer {
     channel: Channel,
     subscribed: bool,
     foreground: Option<(String, Instant)>,
+    /// Last `Foreground` ticket observed from this peer: `None` before its
+    /// first `Foreground` frame, `Some(None)` on the board list, `Some(Some(id))`
+    /// viewing a ticket (T-1527).
+    foreground_seen: Option<Option<String>>,
     floor: u64,
     ceiling: u64,
     high: u64,
@@ -431,6 +435,7 @@ pub(super) struct Control {
     /// Interactive Remote Control 15-minute idle policy and off-writer holder (T-1527).
     remote_awake_policy: crate::remote_awake::Policy,
     remote_awake: Option<crate::remote_awake::Handle>,
+    remote_awake_generation: u64,
     pub(super) awake: Option<api::RemoteAwake>,
 }
 /// The most transcript pages read at once (T-626): a phone asks one at a
@@ -519,10 +524,12 @@ impl Control {
             reading: 0,
             remote_awake_policy: crate::remote_awake::Policy::new(),
             remote_awake: None,
+            remote_awake_generation: 0,
             awake: None,
         }
     }
     pub(super) fn remote_awake_stop_async(&mut self) {
+        self.remote_awake_generation += 1;
         self.remote_awake_policy.clear();
         if let Some(mut handle) = self.remote_awake.take() {
             handle.stop_async();
@@ -530,6 +537,7 @@ impl Control {
         self.awake = None;
     }
     pub(super) fn remote_awake_shutdown(&mut self) {
+        self.remote_awake_generation += 1;
         self.remote_awake_policy.clear();
         if let Some(mut handle) = self.remote_awake.take() {
             handle.shutdown();
@@ -814,8 +822,8 @@ impl Daemon {
         self.control.shelf.dirty = true;
         self.control_awareness();
     }
-    pub(super) fn on_remote_awake(&mut self, state: api::RemoteAwake) {
-        if self.control.stored.is_none() {
+    pub(super) fn on_remote_awake(&mut self, generation: u64, state: api::RemoteAwake) {
+        if generation != self.control.remote_awake_generation || self.control.stored.is_none() {
             return;
         }
         if self.control.awake != Some(state) {
@@ -847,6 +855,8 @@ impl Daemon {
         let agents_working = self.control_agents_working();
         let engaged = self.control.remote_awake_policy.tick(Instant::now(), paired, agents_working);
         let handle = self.control.remote_awake.get_or_insert_with(|| {
+            self.control.remote_awake_generation += 1;
+            let generation = self.control.remote_awake_generation;
             let board_name = self
                 .paths
                 .repo_root
@@ -856,7 +866,7 @@ impl Daemon {
             let prefs_path = crate::paths::state_root().ok().map(|r| r.join("prefs.json"));
             let tx = self.control.tx.clone();
             crate::remote_awake::Handle::start(&board_name, prefs_path, move |state| {
-                let _ = tx.send(Msg::RemoteAwake(state));
+                let _ = tx.send(Msg::RemoteAwake(generation, state));
             })
         });
         handle.update(paired, engaged);
@@ -1159,6 +1169,7 @@ impl Daemon {
                     channel,
                     subscribed: false,
                     foreground: None,
+                    foreground_seen: None,
                     floor: next,
                     ceiling,
                     high: next - 1,
@@ -1241,10 +1252,10 @@ impl Daemon {
             return;
         }
         let prev_foreground =
-            self.control.peers.get(peer).and_then(|p| p.foreground.as_ref().map(|(id, _)| id.clone()));
+            self.control.peers.get(peer).and_then(|p| p.foreground_seen.clone());
         let interactive = crate::remote_awake::is_interactive_request(
             &command.request,
-            prev_foreground.as_deref(),
+            prev_foreground.as_ref().map(|o| o.as_deref()),
         );
         if let Some(p) = self.control.peers.get_mut(peer) {
             p.high = command.id;
@@ -1280,6 +1291,7 @@ impl Daemon {
                     Reply::Rejected { message: "ticket unavailable".into() }
                 } else {
                     if let Some(p) = self.control.peers.get_mut(peer) {
+                        p.foreground_seen = Some(ticket.clone());
                         p.foreground = ticket.map(|t| (t, Instant::now()));
                     }
                     Reply::delivery("observed")
@@ -14004,6 +14016,7 @@ mod t1527_remote_awake_tests {
                 channel,
                 subscribed: true,
                 foreground: None,
+                foreground_seen: None,
                 floor: 1,
                 ceiling: 1_000_000,
                 high: 0,
@@ -14074,7 +14087,49 @@ mod t1527_remote_awake_tests {
             "switching from one known ticket to another must arm keep-awake"
         );
 
-        // 4. Async Transcript history scroll (`before: Some`) re-arms despite early return.
+        // 4. Phone tapping a ticket from the board list (`None -> Some(None) -> Some(Some(t1))`):
+        // initial connect on board list is passive; tapping a ticket IS interactive.
+        let peer2 = "peer-phone".to_string();
+        let (ch2, _) = Channel::host(
+            d.control.stored.as_ref().unwrap().board,
+            d.control.stored.as_ref().unwrap().grants[0].id,
+            d.control.incarnation,
+            d.control.stored.as_ref().unwrap().grants[0].public,
+            d.control.keys.as_ref().unwrap(),
+            serde_json::json!({}),
+            ObjectId::random(),
+        )
+        .unwrap();
+        d.control.peers.insert(
+            peer2.clone(),
+            Peer {
+                grant: d.control.stored.as_ref().unwrap().grants[0].id,
+                device: d.control.stored.as_ref().unwrap().grants[0].device,
+                channel: ch2,
+                subscribed: true,
+                foreground: None,
+                foreground_seen: None,
+                floor: 1,
+                ceiling: 1_000_000,
+                high: 0,
+            },
+        );
+        d.control.remote_awake_policy.clear();
+        d.control_command(&peer2, cmd(&d, 1, api::Request::Foreground { ticket: None }));
+        assert!(
+            !d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "initial Foreground(None) on board list must be passive"
+        );
+        d.control_command(
+            &peer2,
+            cmd(&d, 2, api::Request::Foreground { ticket: Some(t1.to_string()) }),
+        );
+        assert!(
+            d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "phone tapping a ticket from the board list (Some(None) -> Some(Some(T))) must arm"
+        );
+
+        // 5. Async Transcript history scroll (`before: Some`) re-arms despite early return.
         d.control.remote_awake_policy.clear();
         assert!(!d.control.remote_awake_policy.is_engaged(Instant::now()));
         d.control_command(
@@ -14096,6 +14151,12 @@ mod t1527_remote_awake_tests {
             d.control.remote_awake_policy.is_engaged(Instant::now()),
             "deliberate Transcript(before: Some) async dispatch must arm keep-awake"
         );
+
+        // 6. Stale worker generation reports are ignored.
+        let retired_gen = d.control.remote_awake_generation;
+        d.control.remote_awake_stop_async();
+        d.on_remote_awake(retired_gen, api::RemoteAwake::Holding);
+        assert_eq!(d.control.awake, None, "retired worker generation must not overwrite awake state");
         d.control.remote_awake_shutdown();
     }
 

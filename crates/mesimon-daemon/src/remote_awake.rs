@@ -33,8 +33,12 @@ const POWER_POLL_EVERY: Duration = Duration::from_secs(5);
 /// Whether a Remote Control request reflects interactive human use rather than
 /// passive background polling or automatic tab prefetches.
 ///
+/// `prev_foreground` distinguishes a brand-new peer before its first
+/// `Foreground` frame (`None`), a peer already on the board list (`Some(None)`),
+/// and a peer viewing ticket `T` (`Some(Some(T))`).
+///
 /// Exhaustive match over [`Request`] so new ops must explicitly choose.
-pub fn is_interactive_request(req: &Request, prev_foreground: Option<&str>) -> bool {
+pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str>>) -> bool {
     match req {
         // Automatic / background polling traffic and prefetches from an open tab
         // (`Store.tick` + `NoteBook` automatically prefetch `Note` bodies).
@@ -46,13 +50,15 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<&str>) -> b
         // Tail polls (`before: None`) are automatic; scrolling into older
         // conversation history (`before: Some(_)`) is deliberate interaction.
         Request::Transcript { before, .. } => before.is_some(),
-        // Only switching from an already-known foreground ticket to a different
-        // ticket is interactive; initial `None -> Some(T)` on connect/reconnect,
-        // same-ticket refreshes, and clearing on tab hide are passive.
-        Request::Foreground { ticket } => matches!(
-            (prev_foreground, ticket.as_deref()),
-            (Some(prev), Some(next)) if prev != next
-        ),
+        // Initial `None -> Some(_)` on connect/reconnect is passive. Once the
+        // peer's prior foreground is known, tapping a ticket from the board
+        // list (`Some(None) -> Some(Some(T))`) or switching between tickets
+        // (`Some(Some(T1)) -> Some(Some(T2))`) is interactive; repeats and
+        // clearing to `None` are passive.
+        Request::Foreground { ticket } => match (prev_foreground, ticket.as_deref()) {
+            (Some(prev), Some(next)) => prev != Some(next),
+            _ => false,
+        },
         // All mutating and control actions.
         Request::LowerHandById { .. }
         | Request::Dialog { .. }
@@ -319,6 +325,12 @@ struct Worker<P, F> {
     last_reported: Option<RemoteAwake>,
 }
 
+enum PassOutcome {
+    Active,
+    Idle,
+    Stop,
+}
+
 impl<P, F> Worker<P, F>
 where
     P: Fn() -> PowerSource,
@@ -330,8 +342,14 @@ where
                 self.keeper.drive(false);
                 return;
             }
-            let active = self.pass();
-            let beat = if active { self.beat_active } else { self.beat_idle };
+            let beat = match self.pass(rx) {
+                PassOutcome::Active => self.beat_active,
+                PassOutcome::Idle => self.beat_idle,
+                PassOutcome::Stop => {
+                    self.keeper.drive(false);
+                    return;
+                }
+            };
             match rx.recv_timeout(beat) {
                 Ok(cmd) => {
                     if !self.apply_cmd(cmd) {
@@ -386,7 +404,7 @@ where
         }
     }
 
-    fn pass(&mut self) -> bool {
+    fn pass(&mut self, rx: &Receiver<WorkerCmd>) -> PassOutcome {
         self.refresh_pref();
         let needs_power_check = self.pref_on && self.paired && self.engaged;
         if needs_power_check {
@@ -399,7 +417,13 @@ where
             // Re-probe fresh the next time engagement starts.
             self.last_power_at = None;
         }
-        let want = needs_power_check && self.last_power.allows_ac_hold();
+        // Check for a pending Shutdown or disengage that arrived during the
+        // power probe before acquiring any hold.
+        if !self.drain(rx) {
+            return PassOutcome::Stop;
+        }
+        let active = self.pref_on && self.paired && self.engaged;
+        let want = active && self.last_power.allows_ac_hold();
         self.keeper.drive(want);
         let state = classify_state(
             self.pref_on,
@@ -413,7 +437,11 @@ where
             self.last_reported = Some(state);
             (self.on_state)(state);
         }
-        needs_power_check
+        if active {
+            PassOutcome::Active
+        } else {
+            PassOutcome::Idle
+        }
     }
 }
 
@@ -459,21 +487,29 @@ mod tests {
             },
             None
         ));
-        // Foreground: initial connect/reconnect (`None -> Some(t1)`), same ticket,
-        // and tab hide (`None`) are all passive; only switching between tickets is interactive.
+        // Foreground: initial connect/reconnect (`None -> Some(_)`), same
+        // value repeated, and clearing to `None` are passive; tapping a ticket
+        // from the board list (`Some(None) -> Some(Some(t1))`) or switching
+        // tickets (`Some(Some(t1)) -> Some(Some(t2))`) is interactive.
+        assert!(!is_interactive_request(&Request::Foreground { ticket: None }, None));
         assert!(!is_interactive_request(
             &Request::Foreground { ticket: Some("t1".into()) },
             None
         ));
+        assert!(!is_interactive_request(&Request::Foreground { ticket: None }, Some(None)));
+        assert!(is_interactive_request(
+            &Request::Foreground { ticket: Some("t1".into()) },
+            Some(None)
+        ));
         assert!(!is_interactive_request(
             &Request::Foreground { ticket: Some("t1".into()) },
-            Some("t1")
+            Some(Some("t1"))
         ));
         assert!(is_interactive_request(
             &Request::Foreground { ticket: Some("t2".into()) },
-            Some("t1")
+            Some(Some("t1"))
         ));
-        assert!(!is_interactive_request(&Request::Foreground { ticket: None }, Some("t1")));
+        assert!(!is_interactive_request(&Request::Foreground { ticket: None }, Some(Some("t1"))));
         // Mutating actions are interactive.
         assert!(is_interactive_request(
             &Request::Prompt {

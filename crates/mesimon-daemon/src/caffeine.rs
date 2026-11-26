@@ -200,6 +200,8 @@ pub fn power_source_from_linux_dir(dir: &Path) -> PowerSource {
         }
     } else if any_battery_discharging {
         PowerSource::Battery
+    } else if unreadable_supply {
+        PowerSource::Unknown
     } else if any_battery_ac_status {
         PowerSource::Ac
     } else {
@@ -521,18 +523,31 @@ fn release(held: Held) {
             if let Some(slot) = win_pid {
                 let pid = *slot.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(pid) = pid {
-                    if let Ok(mut killer) = Command::new("taskkill.exe")
+                    if let Ok(killer) = Command::new("taskkill.exe")
                         .args(["/F", "/PID", &pid.to_string()])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .spawn()
                     {
-                        let _ = std::thread::Builder::new()
+                        let killer = Arc::new(Mutex::new(Some(killer)));
+                        let for_thread = Arc::clone(&killer);
+                        if std::thread::Builder::new()
                             .name("mesimon-awake-reap".into())
                             .spawn(move || {
-                                let _ = killer.wait();
-                            });
+                                let child =
+                                    for_thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+                                if let Some(mut c) = child {
+                                    let _ = c.wait();
+                                }
+                            })
+                            .is_err()
+                        {
+                            let child = killer.lock().unwrap_or_else(|e| e.into_inner()).take();
+                            if let Some(mut c) = child {
+                                let _ = c.wait();
+                            }
+                        }
                     }
                 }
             }
@@ -833,6 +848,12 @@ mod tests {
         // Unreadable supply `type` with no confirmed mains online fails closed to Unknown.
         let unreadable = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(unreadable.path().join("mystery/type")).unwrap();
+        assert_eq!(power_source_from_linux_dir(unreadable.path()), PowerSource::Unknown);
+
+        // BAT0=Full + unreadable second supply + no online mains also fails closed to Unknown.
+        std::fs::create_dir(unreadable.path().join("BAT0")).unwrap();
+        std::fs::write(unreadable.path().join("BAT0/type"), "Battery\n").unwrap();
+        std::fs::write(unreadable.path().join("BAT0/status"), "Full\n").unwrap();
         assert_eq!(power_source_from_linux_dir(unreadable.path()), PowerSource::Unknown);
 
         // Same unreadable supply WITH a confirmed online Mains still returns Ac.
