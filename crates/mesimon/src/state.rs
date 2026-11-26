@@ -129,7 +129,11 @@ fn capabilities(kind: SessionKind) -> Value {
 
 fn codex_runtime(path: &Path, session: &SessionRecord, now_ms: u64) -> Value {
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(path).and_then(|file| file.take(65_537).read_to_end(&mut bytes));
+    let mut modified = None;
+    let read = std::fs::File::open(path).and_then(|file| {
+        modified = file.metadata().ok().and_then(|meta| meta.modified().ok());
+        file.take(65_537).read_to_end(&mut bytes)
+    });
     match read {
         Err(error) => {
             return json!({"status": if error.kind() == std::io::ErrorKind::NotFound {
@@ -138,10 +142,12 @@ fn codex_runtime(path: &Path, session: &SessionRecord, now_ms: u64) -> Value {
         Ok(_) if bytes.len() > 65_536 => return json!({"status": "oversized", "observed": false}),
         _ => {}
     }
-    let Ok(snapshot) = serde_json::from_slice::<mesimon_daemon::agents::codex::Snapshot>(&bytes)
+    let Ok(mut snapshot) =
+        serde_json::from_slice::<mesimon_daemon::agents::codex::Snapshot>(&bytes)
     else {
         return json!({"status": "invalid", "observed": false});
     };
+    snapshot.apply_mtime(modified, now_ms);
     let identity_matches =
         snapshot.session == session.id && Some(snapshot.generation) == session.codex_generation;
     // Native /new and /resume can select a conversation in the same owned
@@ -432,6 +438,7 @@ mod tests {
             generation: 7,
             sequence: 2,
             heartbeat_ms: 1_000,
+            mtime_heartbeat: false,
             thread_id: record.codex_thread_id.clone(),
             turn_id: Some("turn".into()),
             state: record.state.clone(),
@@ -460,8 +467,24 @@ mod tests {
         let current = codex_runtime(&path, &record, 1_200);
         assert_eq!(current["age_ms"], 200);
         assert_eq!(current["observed"], true);
-        assert_eq!(codex_runtime(&path, &record, 6_001)["status"], "stale");
-        assert_eq!(codex_runtime(&path, &record, 6_001)["observed"], false);
+        let stale_at = 1_000 + mesimon_daemon::agents::codex::Snapshot::STALE_MS + 1;
+        assert_eq!(codex_runtime(&path, &record, stale_at)["status"], "stale");
+        assert_eq!(codex_runtime(&path, &record, stale_at)["observed"], false);
+        let wall_now = mesimon_core::clock::now_ms();
+        assert_eq!(
+            codex_runtime(&path, &record, wall_now)["status"],
+            "stale",
+            "mtime_heartbeat: false is not rescued by a fresh OS mtime"
+        );
+        snapshot.mtime_heartbeat = true;
+        save(&snapshot);
+        let wall_now = mesimon_core::clock::now_ms();
+        assert_eq!(codex_runtime(&path, &record, wall_now)["status"], "current");
+        assert_eq!(codex_runtime(&path, &record, wall_now)["observed"], true);
+        snapshot.heartbeat_ms = wall_now + 5_000;
+        save(&snapshot);
+        assert_eq!(codex_runtime(&path, &record, wall_now)["status"], "future_heartbeat");
+        snapshot.mtime_heartbeat = false;
         snapshot.heartbeat_ms = 3_000;
         save(&snapshot);
         assert_eq!(codex_runtime(&path, &record, 1_000)["status"], "future_heartbeat");

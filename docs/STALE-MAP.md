@@ -51538,3 +51538,38 @@ Forensic audit of both local Astra crowns (`T-1475`, `T-720`) measured 11/11 pos
 - Calling `crown_rules.forget(Some(id))` on uncrowned `agy` worker `AgySessionStart`s: `forget` increments `crown_rules.generation` board-wide, which would void a crown's in-flight `CrownTold` ack.
 
 **Checks.** `cargo ut --no-fail-fast` (3,663 passed; `mesimon-core` reproduced only the pre-existing `help::tests::questions_in_a_persons_words_find_their_passage` failure on `main`), `attachments_e2e::` (6/6), `crown_rules_e2e::` (5/5 on hooks and mod roads), `mcp_e2e::` (4/4 on hooks and mod roads), and `agy_e2e::` (49/50 under parallel load; `agy_e2e::changing_the_saved_plan_note_withdraws_the_decision` passed 1/1 on isolated rerun), all fixture audits clean. Full workspace suite owed by the crown batch after merge (`command.rs` and `server.rs` changed).
+## Codex runtime idle heartbeats touch mtime on a 3s / 15s window (T-1496, 2026-11-26)
+
+macOS coalition write diagnostics attributed ~1.1 GB of steady-state APFS churn to `mesimon
+agent-runtime` (the other ~136.3 GB came from short-lived child `rustc`/linker builds inside
+iTerm2/tmux): every awake Codex pane called `write_json` (`.tmp` create, write, rename) once per
+second even while idle.
+
+**What changed.**
+- `codex::runtime` widens `HEARTBEAT` from `1s` to `3s` (`Snapshot::STALE_MS` from `5_000` to
+  `15_000`), sets `Snapshot::mtime_heartbeat = true` (`#[serde(default)]`), writes JSON via
+  `write_json` only when `Snapshot::same_content` changes (or when `set_modified` finds the file
+  missing), and touches `mtime` (`File::set_modified` under `O_NOFOLLOW`) on unchanged idle
+  heartbeats.
+- `Snapshot::effective_heartbeat_ms` / `apply_mtime` folds the file's `modified` timestamp into
+  `heartbeat_ms` only when `mtime_heartbeat && !ahead(now_ms)`. `codex::spawn_observer` keys its
+  parse cache on `(dev, ino, len)` instead of `FileStamp` so idle `set_modified` ticks perform
+  zero file opens or JSON parses while refreshing `heartbeat_ms`; `mesimon state` (`state.rs`)
+  and `codex::recovery` (`evidence`, `ownership_evidence`, `restore_unverified_cleanup`) apply the
+  same helper.
+
+**Refuted.**
+- Touching `mtime` in `runtime.rs` without reader support: `Snapshot::fresh` read `heartbeat_ms`
+  inside the JSON payload and `spawn_observer` keyed its cache on `FileStamp` (`modified`
+  included), which would re-parse unchanged JSON every tick and mark idle Codex seats
+  `ObservationLost` once `STALE_MS` elapsed.
+- Unconditionally folding OS `mtime` into `heartbeat_ms`: rescues `U`-handover runtimes or
+  synthetic stale fixtures (`mtime_heartbeat: false`) written at wall-clock `now`.
+- Sharing `CARGO_TARGET_DIR` or `sccache` across ticket worktrees: already refuted in T-830 and
+  T-1193 (target-lock serialization, overwriting live test binaries, and `sccache` incompatibility
+  with `incremental = true`).
+
+**Checks.** `cargo ut --no-fail-fast` (3,663 passed across workspace; only the pre-existing
+`mesimon-core` `help::tests::questions_in_a_persons_words_find_their_passage` failed);
+`codex_startup_recovery_e2e::` (5/5); `provider_e2e::` (37/37, fixture audits clean);
+`git diff --check`.

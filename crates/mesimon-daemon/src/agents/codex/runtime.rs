@@ -30,8 +30,8 @@ use crate::agents::{AgentActivity, AgentPreview};
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 const MAX_BUFFERED: usize = 256;
 const START_TIMEOUT: Duration = Duration::from_secs(20);
-// The daemon holds a seat whose last heartbeat is over five seconds old.
-const HEARTBEAT: Duration = Duration::from_secs(1);
+// The daemon holds a seat whose last heartbeat is over fifteen seconds old.
+const HEARTBEAT: Duration = Duration::from_secs(3);
 const _: () = assert!(HEARTBEAT.as_millis() as u64 * 5 <= super::Snapshot::STALE_MS);
 const DESCENDANT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
@@ -916,6 +916,7 @@ impl Observation {
                 generation: config.generation,
                 sequence: 0,
                 heartbeat_ms: 0,
+                mtime_heartbeat: true,
                 thread_id: None,
                 launch_phase: if config.resume.is_none() {
                     LaunchPhase::BeforeSelection
@@ -1455,13 +1456,41 @@ impl Observation {
         self.apply_transport_hold();
         self.advance_evidence();
         self.snapshot.hold = self.current_hold();
-        if self.published_snapshot.as_ref() != Some(&self.snapshot)
-            || self.last_write.elapsed() >= HEARTBEAT
-        {
-            self.snapshot.heartbeat_ms = mesimon_core::clock::now_ms();
+        self.snapshot.mtime_heartbeat = true;
+        let content_changed = !self
+            .published_snapshot
+            .as_ref()
+            .is_some_and(|published| published.same_content(&self.snapshot));
+        if content_changed {
+            let now = std::time::SystemTime::now();
+            self.snapshot.heartbeat_ms = mesimon_core::clock::epoch_ms(now).unwrap_or(0);
             write_json(&config.snapshot_path, &self.snapshot)?;
             self.published_snapshot = Some(self.snapshot.clone());
             self.last_write = Instant::now();
+        } else if self.last_write.elapsed() >= HEARTBEAT {
+            let now = std::time::SystemTime::now();
+            let touched = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&config.snapshot_path)
+                .and_then(|file| file.set_modified(now));
+            match touched {
+                Ok(()) => {
+                    let heartbeat_ms = mesimon_core::clock::epoch_ms(now).unwrap_or(0);
+                    self.snapshot.heartbeat_ms = heartbeat_ms;
+                    if let Some(published) = &mut self.published_snapshot {
+                        published.heartbeat_ms = heartbeat_ms;
+                    }
+                    self.last_write = Instant::now();
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    self.snapshot.heartbeat_ms = mesimon_core::clock::epoch_ms(now).unwrap_or(0);
+                    write_json(&config.snapshot_path, &self.snapshot)?;
+                    self.published_snapshot = Some(self.snapshot.clone());
+                    self.last_write = Instant::now();
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         if self.published_preview.as_ref() != Some(&self.preview) {
             // JSON escaping may expand text; bound the serialized artifact too.
@@ -2270,10 +2299,12 @@ mod tests {
         let path = config.snapshot_path.clone();
         let quit = std::thread::spawn(move || {
             let mut native = WebSocket::from_raw_socket(native, Role::Client, None);
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + HEARTBEAT + Duration::from_secs(4);
             while Instant::now() < deadline {
-                let snapshot: Snapshot =
+                let modified = std::fs::metadata(&path).unwrap().modified().ok();
+                let mut snapshot: Snapshot =
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                snapshot.apply_mtime(modified, mesimon_core::clock::now_ms());
                 if snapshot.heartbeat_ms > heartbeat {
                     assert_eq!(snapshot.state, SessionState::Running);
                     assert_eq!(snapshot.turn_id.as_deref(), Some("working"));
@@ -2634,14 +2665,42 @@ else:
     #[test]
     fn snapshot_writes_follow_content_and_the_liveness_deadline() {
         use std::os::unix::fs::MetadataExt;
+        use std::time::SystemTime;
 
         let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            repo_root: "/repo".into(),
+            proj16: "fixture".into(),
+            rt_dir: dir.path().join("rt"),
+            state_dir: dir.path().join("state"),
+            board_dir: "/repo/.mesimon".into(),
+        };
         let mut config = config();
-        config.snapshot_path = dir.path().join("snapshot.json");
-        config.preview_path = dir.path().join("preview.json");
+        config.snapshot_path = super::super::snapshot_path(&paths, config.session);
+        config.preview_path = super::super::preview_path(&paths, config.session);
+        let stem = format!(
+            "cdx-{}-{:08x}",
+            &config.session.simple().to_string()[..16],
+            config.generation as u32
+        );
+        config.upstream_socket = paths.rt_dir.join(format!("{stem}-up.sock"));
+        config.proxy_socket = paths.rt_dir.join(format!("{stem}-ui.sock"));
+        write_json(&paths.hooks_dir().join(format!("{}.codex.json", config.session)), &config)
+            .unwrap();
+        let mut record = mesimon_core::board::SessionRecord::new(
+            config.session,
+            mesimon_core::board::SessionKind::Codex,
+            ulid::Ulid::new(),
+            vec![],
+            "/repo".into(),
+            SessionState::Spawning,
+        );
+        record.codex_generation = Some(config.generation);
+
         let mut observer = Observation::new(&config);
         observer.publish(&config).unwrap();
         let inode = || std::fs::metadata(&config.snapshot_path).unwrap().ino();
+        let mtime = || std::fs::metadata(&config.snapshot_path).unwrap().modified().unwrap();
         let first = inode();
 
         observer.preview.text = Some("reply".into());
@@ -2662,12 +2721,65 @@ else:
                 .unwrap()
         };
         assert_eq!(saved().steers, 1);
+        assert!(saved().mtime_heartbeat);
         let sequence = saved().sequence;
+
+        // Age both the JSON payload's heartbeat_ms and the file's mtime past
+        // STALE_MS, then verify an idle heartbeat keeps the exact same inode
+        // while advancing mtime and refreshing both spawn_observer and recovery.
+        let mut stale_disk = saved();
+        stale_disk.heartbeat_ms =
+            mesimon_core::clock::now_ms().saturating_sub(Snapshot::STALE_MS + 5_000);
+        write_json(&config.snapshot_path, &stale_disk).unwrap();
+        let aged_inode = inode();
+        let aged_time = SystemTime::now() - Duration::from_secs(30);
+        File::options()
+            .write(true)
+            .open(&config.snapshot_path)
+            .unwrap()
+            .set_modified(aged_time)
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let ask = super::super::spawn_observer(move |s| tx.send(s).is_ok());
+        let poll_observer = || {
+            ask.send(vec![(config.session, config.snapshot_path.clone())]).unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().remove(0).1.unwrap()
+        };
+        assert!(!poll_observer().fresh(mesimon_core::clock::now_ms()));
 
         observer.last_write -= HEARTBEAT;
         observer.publish(&config).unwrap();
-        assert_ne!(inode(), steer, "a quiet seat still proves liveness");
+        assert_eq!(inode(), aged_inode, "an idle heartbeat touches mtime without rewriting JSON");
+        assert!(mtime() > aged_time, "idle heartbeat advances mtime");
+        assert_eq!(
+            saved().heartbeat_ms,
+            stale_disk.heartbeat_ms,
+            "on-disk JSON bytes are not rewritten on an idle heartbeat"
+        );
         assert_eq!(saved().sequence, sequence);
+        let now = mesimon_core::clock::now_ms();
+        assert!(poll_observer().fresh(now), "spawn_observer sees fresh mtime heartbeat");
+        let retained = super::super::retain_unverified_cleanup(&paths, &record).unwrap();
+        let retained_json: Value =
+            serde_json::from_slice(&std::fs::read(&retained).unwrap()).unwrap();
+        let retained_snap: Snapshot =
+            serde_json::from_value(retained_json["snapshot"].clone()).unwrap();
+        assert!(retained_snap.fresh(now), "recovery reads fresh mtime heartbeat");
+
+        // If a tmp sweep deleted the snapshot file while idle, the next
+        // heartbeat falls back cleanly to write_json.
+        std::fs::remove_file(&config.snapshot_path).unwrap();
+        observer.last_write -= HEARTBEAT;
+        observer.publish(&config).unwrap();
+        let recreated = inode();
+        assert!(saved().fresh(mesimon_core::clock::now_ms()));
+        assert_eq!(saved().steers, 1);
+
+        // Subsequent content change swaps the inode via write_json.
+        observer.snapshot.steers += 1;
+        observer.publish(&config).unwrap();
+        assert_ne!(inode(), recreated, "content change writes and renames a fresh file");
+        assert_eq!(saved().steers, 2);
     }
 
     #[test]

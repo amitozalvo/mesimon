@@ -633,6 +633,11 @@ pub struct Snapshot {
     pub generation: u64,
     pub sequence: u64,
     pub heartbeat_ms: u64,
+    /// Idle heartbeats touch the file's mtime rather than rewriting JSON.
+    /// Absent on runtimes from before a handover and on synthetic fixtures
+    /// that pin `heartbeat_ms` directly.
+    #[serde(default)]
+    pub mtime_heartbeat: bool,
     pub thread_id: Option<String>,
     #[serde(default)]
     pub launch_phase: LaunchPhase,
@@ -699,7 +704,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// The oldest heartbeat the daemon still trusts the seat by.
-    pub const STALE_MS: u64 = 5_000;
+    pub const STALE_MS: u64 = 15_000;
     /// How far ahead of the reader's clock a heartbeat may be stamped.
     pub const AHEAD_MS: u64 = 1_000;
 
@@ -711,6 +716,81 @@ impl Snapshot {
     /// A heartbeat at most `STALE_MS` old and not ahead of the clock.
     pub fn fresh(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.heartbeat_ms) <= Self::STALE_MS && !self.ahead(now_ms)
+    }
+
+    /// Effective `heartbeat_ms` when paired with the file's `modified` stamp:
+    /// only `mtime_heartbeat` snapshots that are not already ahead of `now_ms`
+    /// fold `mtime_ms` in, preserving handover compatibility and synthetic
+    /// stale or future fixtures.
+    pub fn effective_heartbeat_ms(&self, mtime_ms: Option<u64>, now_ms: u64) -> u64 {
+        match mtime_ms {
+            Some(mtime_ms) if self.mtime_heartbeat && !self.ahead(now_ms) => {
+                self.heartbeat_ms.max(mtime_ms)
+            }
+            _ => self.heartbeat_ms,
+        }
+    }
+
+    /// Fold the snapshot file's `modified` timestamp into `heartbeat_ms`
+    /// according to [`Self::effective_heartbeat_ms`].
+    pub fn apply_mtime(&mut self, modified: Option<std::time::SystemTime>, now_ms: u64) {
+        let mtime_ms = modified.and_then(mesimon_core::clock::epoch_ms);
+        self.heartbeat_ms = self.effective_heartbeat_ms(mtime_ms, now_ms);
+    }
+
+    /// Equality across every observed field except `heartbeat_ms`.
+    pub fn same_content(&self, other: &Self) -> bool {
+        let Self {
+            session,
+            generation,
+            sequence,
+            heartbeat_ms: _,
+            mtime_heartbeat,
+            thread_id,
+            launch_phase,
+            turn_id,
+            turn_number,
+            state,
+            observation_hold,
+            history_path,
+            title,
+            plan,
+            plan_key,
+            request,
+            stopped,
+            rate_limits,
+            rate_limits_at_ms,
+            hold,
+            releases,
+            last_release,
+            steers,
+            compactions,
+            collaboration_mode,
+        } = self;
+        session == &other.session
+            && generation == &other.generation
+            && sequence == &other.sequence
+            && mtime_heartbeat == &other.mtime_heartbeat
+            && thread_id == &other.thread_id
+            && launch_phase == &other.launch_phase
+            && turn_id == &other.turn_id
+            && turn_number == &other.turn_number
+            && state == &other.state
+            && observation_hold == &other.observation_hold
+            && history_path == &other.history_path
+            && title == &other.title
+            && plan == &other.plan
+            && plan_key == &other.plan_key
+            && request == &other.request
+            && stopped == &other.stopped
+            && rate_limits == &other.rate_limits
+            && rate_limits_at_ms == &other.rate_limits_at_ms
+            && hold == &other.hold
+            && releases == &other.releases
+            && last_release == &other.last_release
+            && steers == &other.steers
+            && compactions == &other.compactions
+            && collaboration_mode == &other.collaboration_mode
     }
 }
 
@@ -846,49 +926,90 @@ impl Hold {
     }
 }
 
-/// What a snapshot file looked like when it was last parsed. `write_json`
-/// renames a fresh file in, so a rewrite always moves the inode, whatever
-/// the filesystem's mtime grain.
-type Stamp = crate::paths::FileStamp;
+/// Content identity of a snapshot file when it was last parsed. `write_json`
+/// renames a fresh file in, so a content rewrite always moves `(dev, ino)`,
+/// while an idle `set_modified` heartbeat advances only `modified`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ContentStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+}
 
-/// The snapshot file at `path`, or `None` where it is missing, oversized or
-/// not a snapshot. Lost evidence is the daemon's to judge.
-fn read_snapshot(path: &Path) -> Option<Snapshot> {
-    use std::io::Read;
-    let mut data = Vec::new();
-    std::fs::File::open(path).ok()?.take(65537).read_to_end(&mut data).ok()?;
-    if data.len() > 65536 {
-        return None;
+impl ContentStamp {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self { dev: meta.dev(), ino: meta.ino(), len: meta.len() }
     }
-    serde_json::from_slice(&data).ok()
+}
+
+fn stat_snapshot(path: &Path) -> Option<(ContentStamp, Option<std::time::SystemTime>)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((ContentStamp::from_meta(&meta), meta.modified().ok()))
+}
+
+/// Read and parse the snapshot file at `path` alongside the exact descriptor's
+/// content stamp and `modified` time, or `None` when missing. Oversized or
+/// malformed files still cache `None` under their content stamp until replaced.
+fn read_snapshot(
+    path: &Path,
+) -> Option<(ContentStamp, Option<std::time::SystemTime>, Option<Snapshot>)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let stamp = ContentStamp::from_meta(&meta);
+    let modified = meta.modified().ok();
+    let mut data = Vec::new();
+    if file.take(65537).read_to_end(&mut data).is_err() || data.len() > 65536 {
+        return Some((stamp, modified, None));
+    }
+    Some((stamp, modified, serde_json::from_slice(&data).ok()))
 }
 
 /// The observer: one worker for the daemon's life (T-688), asked each tick
 /// for the live runtimes' snapshot files and answering each ask through
-/// `report`. A file is parsed again only when its `Stamp` moved; until then
-/// the last parse is reported again, and the daemon judges it by the
-/// heartbeat it carries, as it judged every re-parse before. The worker ends
+/// `report`. A file is parsed again only when its `(dev, ino, len)` moved;
+/// idle `set_modified` heartbeats reuse the cached parse and fold `modified`
+/// into `heartbeat_ms`, with zero file opens or JSON parses. The worker ends
 /// with its asker or with the first report nobody takes.
 pub fn spawn_observer(
     report: impl Fn(Vec<(uuid::Uuid, Option<Snapshot>)>) -> bool + Send + 'static,
 ) -> std::sync::mpsc::Sender<Vec<(uuid::Uuid, PathBuf)>> {
     let (ask, asks) = std::sync::mpsc::channel::<Vec<(uuid::Uuid, PathBuf)>>();
     std::thread::spawn(move || {
-        let mut seen: std::collections::HashMap<PathBuf, (Stamp, Option<Snapshot>)> =
+        let mut seen: std::collections::HashMap<PathBuf, (ContentStamp, Option<Snapshot>)> =
             std::collections::HashMap::new();
         while let Ok(paths) = asks.recv() {
             seen.retain(|p, _| paths.iter().any(|(_, q)| q == p));
+            let now_ms = mesimon_core::clock::now_ms();
             let snapshots = paths
                 .into_iter()
                 .map(|(id, path)| {
-                    let snapshot = match (Stamp::of(&path), seen.get(&path)) {
-                        (Some(stamp), Some((was, kept))) if *was == stamp => kept.clone(),
-                        (Some(stamp), _) => {
-                            let fresh = read_snapshot(&path);
-                            seen.insert(path, (stamp, fresh.clone()));
-                            fresh
-                        }
-                        (None, _) => {
+                    let snapshot = match stat_snapshot(&path) {
+                        Some((stamp, modified)) => match seen.get(&path) {
+                            Some((was, kept)) if *was == stamp => {
+                                let mut out = kept.clone();
+                                if let Some(s) = &mut out {
+                                    s.apply_mtime(modified, now_ms);
+                                }
+                                out
+                            }
+                            _ => match read_snapshot(&path) {
+                                Some((fd_stamp, fd_modified, parsed)) => {
+                                    let mut out = parsed.clone();
+                                    seen.insert(path, (fd_stamp, parsed));
+                                    if let Some(s) = &mut out {
+                                        s.apply_mtime(fd_modified, now_ms);
+                                    }
+                                    out
+                                }
+                                None => {
+                                    seen.remove(&path);
+                                    None
+                                }
+                            },
+                        },
+                        None => {
                             seen.remove(&path);
                             None
                         }
@@ -1341,6 +1462,7 @@ mod tests {
             generation: 1,
             sequence,
             heartbeat_ms: 1_000 * sequence,
+            mtime_heartbeat: false,
             thread_id: None,
             launch_phase: LaunchPhase::default(),
             turn_id: None,
@@ -1390,7 +1512,72 @@ mod tests {
         assert_eq!(round(), None);
         write_json(&path, &snapshot(3)).unwrap();
         assert_eq!(round().map(|s| s.sequence), Some(3));
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn observer_folds_mtime_without_reparsing_and_preserves_legacy_or_future_heartbeats() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cdx.json");
+        let id = uuid::Uuid::new_v4();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ask = spawn_observer(move |s| tx.send(s).is_ok());
+        let round = || {
+            ask.send(vec![(id, path.clone())]).unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().remove(0).1
+        };
+
+        // 1. mtime_heartbeat: true reuses the cached parse across set_modified
+        // while advancing heartbeat_ms from the file's mtime.
+        let mut opted_in = snapshot(1);
+        opted_in.mtime_heartbeat = true;
+        opted_in.heartbeat_ms = 1_000;
+        write_json(&path, &opted_in).unwrap();
+        let len = std::fs::metadata(&path).unwrap().len() as usize;
+        // Backdate mtime so the cached entry starts stale, then parse once.
+        let old_time = SystemTime::now() - Duration::from_secs(30);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        let first = round().unwrap();
+        assert!(!first.fresh(mesimon_core::clock::now_ms()));
+
+        // Overwrite bytes in-place with same-length non-JSON and bump mtime:
+        // `(dev, ino, len)` stays identical, so a re-parse would return `None`.
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(&vec![b'x'; len]).unwrap();
+        let touched = SystemTime::now();
+        file.set_modified(touched).unwrap();
+        drop(file);
+
+        let refreshed = round().expect("cached parse reused without re-opening or re-parsing");
+        assert_eq!(refreshed.sequence, 1);
+        assert!(refreshed.fresh(mesimon_core::clock::now_ms()));
+        assert_eq!(refreshed.heartbeat_ms, mesimon_core::clock::epoch_ms(touched).unwrap());
+
+        // 2. Legacy / synthetic stale snapshot (`mtime_heartbeat: false`) is NOT
+        // rescued by a fresh OS mtime.
+        let legacy = snapshot(2);
+        write_json(&path, &legacy).unwrap();
+        let seen_legacy = round().unwrap();
+        assert_eq!(seen_legacy.heartbeat_ms, 2_000);
+        assert!(!seen_legacy.fresh(mesimon_core::clock::now_ms()));
+
+        // 3. Future heartbeat remains ahead even with mtime_heartbeat: true.
+        let mut future = snapshot(3);
+        future.mtime_heartbeat = true;
+        future.heartbeat_ms = mesimon_core::clock::now_ms() + Snapshot::AHEAD_MS + 5_000;
+        write_json(&path, &future).unwrap();
+        let seen_future = round().unwrap();
+        assert!(seen_future.ahead(mesimon_core::clock::now_ms()));
+        assert!(!seen_future.fresh(mesimon_core::clock::now_ms()));
     }
 
     /// T-1511: both workers and crowned Codex seats keep `hooks.SessionStart`

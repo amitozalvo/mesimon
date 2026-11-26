@@ -963,6 +963,13 @@ fn lost_codex_observation_holds_the_checkout_and_recovers_without_duplicate_subm
     let id = c.spawn_claude(holder);
     h.codex_ready(&mut c, id);
     h.control(id, json!({"publish":false}));
+    std::thread::sleep(Duration::from_millis(250));
+    let snap_path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
+    let mut aging: mesimon_daemon::agents::codex::Snapshot =
+        serde_json::from_slice(&std::fs::read(&snap_path).unwrap()).unwrap();
+    aging.heartbeat_ms = mesimon_core::clock::now_ms()
+        .saturating_sub(mesimon_daemon::agents::codex::Snapshot::STALE_MS - 300);
+    mesimon_daemon::agents::codex::write_json(&snap_path, &aging).unwrap();
     c.await_state(id, "lost observation", |s| matches!(s, SessionState::Unknown { .. }));
     assert!(session(&mut c, id).observation_hold);
     select(&mut c, AgentProvider::ClaudeCode);

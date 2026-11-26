@@ -27,25 +27,46 @@ fn regular_file(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// `read_bounded`, except that a file which is not there answers `None`
-/// rather than refusing. Every other failure is still a refusal: an
-/// unreadable artefact is lost evidence, and lost evidence never means done.
-fn read_bounded_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match regular_file(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        _ => read_bounded(path).map(Some),
-    }
+fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    read_bounded_with_mtime(path).map(|(bytes, _)| bytes)
 }
 
-fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
+fn read_bounded_with_mtime(
+    path: &Path,
+) -> Result<(Vec<u8>, Option<std::time::SystemTime>), String> {
     let mut bytes = Vec::new();
-    regular_file(path)
-        .and_then(|file| file.take(ARTIFACT_LIMIT + 1).read_to_end(&mut bytes))
+    let file = regular_file(path)
+        .map_err(|error| format!("Cannot inspect Codex recovery evidence: {error}"))?;
+    let modified = file.metadata().ok().and_then(|meta| meta.modified().ok());
+    file.take(ARTIFACT_LIMIT + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| format!("Cannot inspect Codex recovery evidence: {error}"))?;
     if bytes.len() as u64 > ARTIFACT_LIMIT {
         return Err("Codex recovery evidence exceeds its inspection bound".into());
     }
-    Ok(bytes)
+    Ok((bytes, modified))
+}
+
+fn read_recovery_snapshot_at(path: &Path, now_ms: u64) -> Result<Snapshot, String> {
+    let (bytes, modified) = read_bounded_with_mtime(path)?;
+    let mut snapshot: Snapshot =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid Codex recovery snapshot")?;
+    snapshot.apply_mtime(modified, now_ms);
+    Ok(snapshot)
+}
+
+fn read_recovery_snapshot(path: &Path) -> Result<Snapshot, String> {
+    read_recovery_snapshot_at(path, mesimon_core::clock::now_ms())
+}
+
+/// `read_recovery_snapshot`, except that a file which is not there answers
+/// `None` rather than refusing. Every other failure is still a refusal: an
+/// unreadable artefact is lost evidence, and lost evidence never means done.
+fn read_recovery_snapshot_optional(path: &Path) -> Result<Option<Snapshot>, String> {
+    match regular_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => read_recovery_snapshot(path).map(Some),
+    }
 }
 
 fn evidence(
@@ -55,9 +76,7 @@ fn evidence(
     let config_path = paths.hooks_dir().join(format!("{}.codex.json", record.id));
     let config: RuntimeConfig = serde_json::from_slice(&read_bounded(&config_path)?)
         .map_err(|_| "Invalid Codex recovery configuration")?;
-    let snapshot: Snapshot =
-        serde_json::from_slice(&read_bounded(&super::snapshot_path(paths, record.id))?)
-            .map_err(|_| "Invalid Codex recovery snapshot")?;
+    let snapshot = read_recovery_snapshot(&super::snapshot_path(paths, record.id))?;
     validate_evidence(paths, record, &config, Some(&snapshot))?;
     Ok((config_path, config, snapshot))
 }
@@ -130,13 +149,7 @@ fn ownership_evidence(
     let config_path = paths.hooks_dir().join(format!("{}.codex.json", record.id));
     let config: RuntimeConfig = serde_json::from_slice(&read_bounded(&config_path)?)
         .map_err(|_| "Invalid Codex recovery configuration")?;
-    let snapshot: Option<Snapshot> =
-        match read_bounded_optional(&super::snapshot_path(paths, record.id))? {
-            Some(bytes) => Some(
-                serde_json::from_slice(&bytes).map_err(|_| "Invalid Codex recovery snapshot")?,
-            ),
-            None => None,
-        };
+    let snapshot = read_recovery_snapshot_optional(&super::snapshot_path(paths, record.id))?;
     validate_evidence(paths, record, &config, snapshot.as_ref())?;
     Ok((config_path, config))
 }
@@ -427,8 +440,7 @@ pub fn restore_unverified_cleanup(
     validate_evidence(paths, &expected_record, &prepared, Some(&expected_snapshot))?;
     // A child that actually started despite a reported spawn error is not a
     // failed preparation to roll back. Leave all evidence held for inspection.
-    let current_snapshot: Snapshot =
-        serde_json::from_slice(&read_bounded(&config.snapshot_path)?).map_err(|e| e.to_string())?;
+    let current_snapshot = read_recovery_snapshot(&config.snapshot_path)?;
     validate_evidence(paths, record, &config, Some(&current_snapshot))?;
     super::write_json(&config_path, &config).map_err(|e| e.to_string())
 }
@@ -576,6 +588,7 @@ mod tests {
             generation: 5,
             sequence: 1,
             heartbeat_ms: 0,
+            mtime_heartbeat: false,
             thread_id: None,
             turn_id: None,
             state: SessionState::Sleeping,
@@ -732,5 +745,28 @@ mod tests {
         super::super::write_json(&config.snapshot_path, &started).unwrap();
         assert!(restore_unverified_cleanup(&paths, &record, &archive, 6).is_err());
         assert_eq!(std::fs::read(&config_path).unwrap(), prepared_bytes);
+    }
+
+    #[test]
+    fn recovery_snapshot_helper_folds_mtime_only_for_opted_in_non_future_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, config, mut snapshot) = fixture_records(dir.path());
+        snapshot.heartbeat_ms = 1_000;
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        let now = mesimon_core::clock::now_ms();
+        let legacy = read_recovery_snapshot_at(&config.snapshot_path, now).unwrap();
+        assert_eq!(legacy.heartbeat_ms, 1_000);
+        assert!(!legacy.fresh(now), "mtime_heartbeat: false keeps its stale heartbeat_ms");
+
+        snapshot.mtime_heartbeat = true;
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        let now = mesimon_core::clock::now_ms();
+        let touched = read_recovery_snapshot_at(&config.snapshot_path, now).unwrap();
+        assert!(touched.fresh(now), "mtime_heartbeat: true folds the file's mtime");
+
+        snapshot.heartbeat_ms = now + Snapshot::AHEAD_MS + 5_000;
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        let future = read_recovery_snapshot_at(&config.snapshot_path, now).unwrap();
+        assert!(future.ahead(now), "future heartbeat stays ahead");
     }
 }
