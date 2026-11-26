@@ -6,6 +6,9 @@ const REFRESH: &str = "this session's Mesimon tools need refreshing after an upd
     this request was not applied. Sleeping and waking this agent from its card reloads \
     its tools. raise_hand remains available to tell the person that this session needs \
     sleep and wake";
+const HANDOVER: &str = "The running Mesimon daemon is older than this session's Mesimon binary. \
+    This request was not applied. Pressing U on the board hands over the daemon to the newer binary. \
+    raise_hand remains available to tell the person that the daemon needs a handover.";
 
 /// A reader contract is not a permission: the ordinary agent allowlist,
 /// session binding and authorization still judge every admitted command.
@@ -58,6 +61,7 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
             | Command::AgentTagTicket { .. } => Ok(()),
             _ => Err(REFRESH),
         },
+        newer if newer > MCP_PROTOCOL => Err(HANDOVER),
         _ => Err(REFRESH),
     }
 }
@@ -140,20 +144,36 @@ mod tests {
         assert!(prepare(0, &mut read).is_ok());
         assert!(matches!(read, Command::AgentReadTicket { full: true, plan: true, .. }));
         let mut sample = Command::AgentSampleTicket { key: "T-1".into() };
-        assert_eq!(prepare(0, &mut sample), Err(REFRESH));
+        let refusal = prepare(0, &mut sample).unwrap_err();
+        assert_eq!(refusal, REFRESH);
+        assert!(refusal.contains("not applied"));
+        assert!(refusal.contains("raise_hand"));
+        assert!(refusal.contains("Sleeping and waking"));
+        assert!(!refusal.contains("handover"));
         assert!(prepare(1, &mut sample).is_ok());
         assert!(prepare(MCP_PROTOCOL, &mut sample).is_ok());
     }
 
     #[test]
-    fn unknown_contract_keeps_the_way_to_reach_the_person() {
+    fn a_newer_reader_is_told_the_daemon_needs_a_handover() {
         let mut read = Command::AgentGetTicket { full: false };
-        assert_eq!(prepare(MCP_PROTOCOL + 1, &mut read), Err(REFRESH));
-        let mut hand = Command::AgentRaiseHand { reason: "tools need refresh".into() };
-        assert!(prepare(MCP_PROTOCOL + 1, &mut hand).is_ok());
-        assert!(REFRESH.contains("not applied"));
-        assert!(REFRESH.contains("raise_hand"));
-        assert!(REFRESH.contains("Sleeping and waking"));
+        let refusal = prepare(MCP_PROTOCOL + 1, &mut read).unwrap_err();
+        assert_eq!(refusal, HANDOVER);
+        assert!(refusal.contains("daemon is older than this session's Mesimon binary"));
+        assert!(refusal.contains("not applied"));
+        assert!(refusal.contains("Pressing U on the board hands over the daemon"));
+        assert!(refusal.contains("raise_hand"));
+        assert!(!refusal.to_lowercase().contains("sleep"));
+    }
+
+    #[test]
+    fn mismatched_readers_can_still_raise_a_hand() {
+        for protocol in [0, MCP_PROTOCOL + 1] {
+            let mut legacy = Command::AgentRaiseHand { reason: "protocol mismatch".into() };
+            let mut current = Command::AgentHand { id: None, reason: "protocol mismatch".into() };
+            assert!(prepare(protocol, &mut legacy).is_ok());
+            assert!(prepare(protocol, &mut current).is_ok());
+        }
     }
 
     #[test]

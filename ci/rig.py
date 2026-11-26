@@ -4646,9 +4646,11 @@ Reply with the single word ready and end your turn."""
                     with open(test["mcp_probe_receipt"]) as f:
                         receipt = json.load(f)
                     response = receipt["response"]
+                    message = response.get("message", "")
                     check(c, receipt["unchanged"] and response.get("resp") == "err"
-                          and "not applied" in response.get("message", "")
-                          and "raise_hand" in response.get("message", ""), str(response))
+                          and "not applied" in message and "raise_hand" in message
+                          and "Pressing U on the board hands over the daemon" in message
+                          and "sleep" not in message.lower(), str(response))
                 except (OSError, KeyError, ValueError) as error:
                     check(c, False, str(error))
             elif name == "keyed":

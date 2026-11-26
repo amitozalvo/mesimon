@@ -22,12 +22,12 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "rollout-cost", "crown-hand-stop", "crown-compact")
+            "hand-keep", "hand-withdraw", "rollout-cost", "crown-hand-stop", "crown-compact", "mcp-handover")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2,
-         "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2}
+         "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2}
 LIFECYCLE = {"stop", "compact", "identity", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
@@ -631,7 +631,7 @@ def adapter(base):
             original = wrapper.read_text()
             wrapper.write_text(original.replace("#!/bin/sh\n", "#!/bin/sh\n" +
                 "unset OPENAI_API_KEY OPENAI_BASE_URL CODEX_API_KEY AZURE_OPENAI_API_KEY\n", 1))
-            if args.case.startswith("hand-"):
+            if args.case.startswith("hand-") or args.case == "mcp-handover":
                 self.request("set_mcp_tools", on=True)
                 self.request("set_system_prompt", on=True)
                 for column in self.client.board()["columns"]:
@@ -853,7 +853,7 @@ def adapter(base):
                 self.mark(action="native_fixture_worktree_trust", session=sid, cwd=cwd)
                 time.sleep(0.3)
                 return
-            if self.args.case.startswith("hand-") and dialog_allows(screen):
+            if (self.args.case.startswith("hand-") or self.args.case == "mcp-handover") and dialog_allows(screen):
                 self.approval(session, screen, only_tools={"get_ticket", "raise_hand", "lower_hand"})
                 return
             return super().startup_consent(sid, screen)
@@ -1474,9 +1474,34 @@ def adapter(base):
             if not passed:
                 raise AssertionError(detail)
 
+        def mcp_handover(self):
+            from mcp_probe import probe
+
+            sid = self.start("Reply with exactly READY.")
+            _, ticket, _ = self.completed(sid, "READY")
+            receipt_path = self.out / "mcp-refusal.json"
+            message = probe(str(self.runtime / "orch.sock"), ticket["id"], receipt_path)
+            receipt = json.loads(receipt_path.read_text())
+            if not receipt["unchanged"] or "not applied" not in message:
+                raise AssertionError("the newer MCP request must be refused before writing a note")
+            self.ask(sid, "The note helper returned this Mesimon error. Handle its result, "
+                          f"then end your turn.\n\n{message}")
+            _, final, _ = self.completed(sid, "")
+            reasons = [hand["reason"] for hand in final.get("open_hands", [])]
+            handover = next((reason for reason in reasons if re.search(r"\bU\b", reason)
+                             and "daemon" in reason.lower() and "sleep" not in reason.lower()), None)
+            if handover is None:
+                raise AssertionError(f"the worker did not raise a hand asking for daemon handover with U: {reasons}")
+            if final.get("notes", []) != ticket.get("notes", []):
+                raise AssertionError("the worker changed the ticket notes after the refusal")
+            self.mark(assertion="the worker raised a hand asking for U after the daemon refused the newer protocol",
+                      reason=handover, passed=True)
+
         def run(self):
             if self.args.case.startswith("hand-"):
                 return self.person_hand(self.args.case.removeprefix("hand-"))
+            if self.args.case == "mcp-handover":
+                return self.mcp_handover()
             if self.args.case in CROWN:
                 return getattr(self, self.args.case.replace("-", "_"))()
             if self.args.case == "interrupt":

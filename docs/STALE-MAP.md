@@ -51836,3 +51836,22 @@ failure from T-1491 remained. The earlier Codex socket failures
 `working_relay_survives_descendant_eperm` and `working_relay_survives_descendant_esrch`
 passed on isolated reruns and in the final run. `git diff --check` passed. The full
 workspace suite follows the crown's post-merge batch.
+
+## MCP protocol skew points to the component that needs reloading (T-1525, 2026-11-26)
+
+`mcpcompat::prepare` tells a newer shim that the running daemon refused the
+request and that `U` on the board hands over the daemon. An unsupported tool
+from the legacy shim still gets the sleep-and-wake refusal. Both refusals say
+that the request was not applied and that `raise_hand` is available.
+
+T-1517 refuted using sleep and wake for both directions. It respawns the same
+newer shim against the same older daemon. The socket regression checks that
+both refusals leave the board state intact and both hand commands reach the
+person.
+
+The compatibility unit tests and MCP integration tests passed on hooks and
+mod. `cargo ut` reproduced only the existing T-1491 help-search failure.
+In the live Codex rig, `gpt-6.2-sol` at high effort raised a hand asking for
+`U` after reading the daemon's refusal. The rerun accounted for the wire
+omitting empty note lists. Claude MR1 reached its weekly quota before the
+worker started.

@@ -138,6 +138,7 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
 
     // With a contract the daemon cannot speak, the same authorized write
     // is refused before dispatch, not after its result becomes unreadable.
+    let newer = Some(mesimon_core::command::MCP_PROTOCOL + 1);
     let refused = compatibility_call(
         &mut c,
         sid,
@@ -146,12 +147,14 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
             title: "must not happen".into(),
             seen: Some(renamed["ticket"]["seen"].as_str().unwrap().into()),
         },
-        Some(mesimon_core::command::MCP_PROTOCOL + 1),
+        newer,
     );
     let LegacyResponse::Err { message } = legacy(&refused) else { panic!("{refused}") };
+    assert!(message.contains("daemon is older than this session's Mesimon binary"));
     assert!(message.contains("not applied"));
-    assert!(message.contains("Sleeping and waking"));
+    assert!(message.contains("Pressing U on the board hands over the daemon"));
     assert!(message.contains("raise_hand"));
+    assert!(!message.to_lowercase().contains("sleep"));
     assert_eq!(c.board().ticket(other).unwrap().title, "legacy rename");
 
     // A post-beta.13 command carrying no reader capability is also stopped
@@ -166,17 +169,35 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
         },
         None,
     );
-    assert!(matches!(legacy(&hold), LegacyResponse::Err { .. }));
+    let LegacyResponse::Err { message } = legacy(&hold) else { panic!("{hold}") };
+    assert!(message.contains("not applied"));
+    assert!(message.contains("Sleeping and waking"));
+    assert!(message.contains("raise_hand"));
+    assert!(!message.contains("handover"));
     assert!(!c.board().ticket(other).unwrap().manual_merge);
-    let raised = compatibility_call(
-        &mut c,
-        sid,
-        Command::AgentRaiseHand {
-            reason: "Please sleep and wake this agent to refresh its tools".into(),
-        },
-        Some(mesimon_core::command::MCP_PROTOCOL + 1),
-    );
-    assert!(matches!(legacy(&raised), LegacyResponse::AgentRaised { .. }));
+    for (protocol, reason) in [
+        (None, "Please sleep and wake this agent to refresh its tools"),
+        (newer, "Please press U on the board to hand over the daemon"),
+    ] {
+        let hand = compatibility_call(
+            &mut c,
+            sid,
+            Command::AgentHand { reason: reason.into(), id: None },
+            protocol,
+        );
+        assert_eq!(hand["resp"], "agent_hand_receipt", "{hand}");
+        assert_eq!(hand["status"], "opened");
+        assert_eq!(hand["reason"], reason);
+        let raised = compatibility_call(
+            &mut c,
+            sid,
+            Command::AgentRaiseHand { reason: reason.into() },
+            protocol,
+        );
+        assert!(
+            matches!(legacy(&raised), LegacyResponse::AgentRaised { reason: kept, .. } if kept == reason)
+        );
+    }
 }
 
 // ------------------------------------------------------------ the wire

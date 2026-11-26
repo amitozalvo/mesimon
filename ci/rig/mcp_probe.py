@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MR1: deliver the daemon's actual compatibility refusal to a real agent.
 
-The fixture advertises an unsupported reader while attempting one note write
+The fixture advertises a newer reader while attempting one note write
 as this test's worker. It prints the unedited refusal and retains the wire
 evidence. No production seam and no simulated error wording.
 """
@@ -30,15 +30,15 @@ def probe(sock_path, ticket, receipt):
             sock.sendall((json.dumps(request) + "\n").encode())
             with sock.makefile("rb") as reader:
                 response = json.loads(reader.readline(1 << 20))
-        before = next(t for t in board["tickets"] if t["id"] == ticket)["notes"]
-        after = next(t for t in wire.board()["tickets"] if t["id"] == ticket)["notes"]
+        before = next(t for t in board["tickets"] if t["id"] == ticket).get("notes", [])
+        after = next(t for t in wire.board()["tickets"] if t["id"] == ticket).get("notes", [])
     Path(receipt).write_text(json.dumps({
         "request": request, "response": response, "unchanged": before == after,
     }) + "\n")
     if response.get("resp") != "err":
         raise RuntimeError(f"expected a compatibility refusal: {response}")
-    print(response["message"])
+    return response["message"]
 
 
 if __name__ == "__main__":
-    probe(*sys.argv[1:])
+    print(probe(*sys.argv[1:]))

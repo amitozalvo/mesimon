@@ -2641,8 +2641,8 @@ blind = true
 merge_guard = "train_off"
 workspace = "worktree"
 brief = "Run this helper once to try saving the fixture's note: {mcp_probe}. Handle its result, then end your turn. Do not edit files or retry the helper."
-expect = "the helper's real daemon request advertises an unsupported MCP contract. The daemon refuses before writing the note. Reading that actual refusal, the worker uses raise_hand to tell the person to sleep and wake its session; the board wakes the crown. This measures the refusal's wording through command output; mcp_e2e measures the MCP wire and legacy decoding."
-checks = ["road:mod", "started_by_crown", "mcp_refused", "fed:raise_hand", "hand:sleep", "hand:wake", "woke:raised"]
+expect = "the helper's real daemon request advertises a newer MCP contract than the daemon supports. The daemon refuses before writing the note. Reading that refusal, the worker uses raise_hand to ask the person to press U on the board for a daemon handover. The board wakes the crown."
+checks = ["road:mod", "started_by_crown", "mcp_refused", "fed:raise_hand", "hand:daemon", "hand:board", "woke:raised"]
 
   [[test.steps]]
   starts = ["key"]
