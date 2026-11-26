@@ -51809,3 +51809,30 @@ The final `cargo ut --no-fail-fast` run passed 3,682 tests, including the
 new board golden, and reproduced the existing T-1491 help-search failure
 `questions_in_a_persons_words_find_their_passage`. The fixture audits and
 `git diff --check` passed.
+
+## Declare the eager crown's batched answer schema for Gemini (T-1523, 2026-11-26)
+
+The T-1521 rig found that `agy` 1.5.18 on `gemini-4-neon-high` rejected the first
+turn's eager `answer_agent` declaration because `answers` had no `items` schema.
+The schema now declares closed answer objects with `index`, `indices` (an array of
+integers), and `text`. A unit test checks every array in every tool's input schema,
+including nested arrays. `accept_plan` now names agy alongside Claude for `change`.
+
+The regression test pinpointed `answer_agent.inputSchema.properties.answers` before
+the fix. The schema addition alone put the tool at 950 bytes against the 880-byte
+limit. The shorter description relies on the schema to name the fields inside an
+answer and retains the guidance on a person's questions, whole batches and outcomes.
+
+**Checks.** All 54 MCP unit tests passed with the final description. The `crown-tools`
+rig ran twice on `agy` 1.5.18 with `gemini-4-neon-high`. Both fresh crowns had
+`answer_agent` and `accept_plan` eager, called native `get_ticket` first and
+returned the nonce from the ticket note. The agy rig's seven offline tests passed.
+Integration tests passed for `mcp_e2e::` (4), `agy_e2e::` (51),
+`plan_accept_e2e::` (26), `crown_rules_e2e::` (5), `crown_e2e::` (128),
+`provider_e2e::` (37) and `mod_turns_e2e::` (10). Fixture audits were clean.
+The final `cargo ut --no-fail-fast` run passed 3,678 tests with four test threads.
+Only the pre-existing `help::tests::questions_in_a_persons_words_find_their_passage`
+failure from T-1491 remained. The earlier Codex socket failures
+`working_relay_survives_descendant_eperm` and `working_relay_survives_descendant_esrch`
+passed on isolated reruns and in the final run. `git diff --check` passed. The full
+workspace suite follows the crown's post-merge batch.

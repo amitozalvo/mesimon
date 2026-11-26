@@ -25,6 +25,9 @@ get_ticket at the login chooser, and sends no keys.
 
 Case `worktree-trust` reads the board and get_ticket while the new seat is
 at its folder dialog. It leaves the decision pending and calls no model.
+
+Case `crown-tools` submits a fresh crown's first turn with its eager tools
+enabled. Gemini must accept the declarations before agy can call get_ticket.
 """
 import datetime
 import json
@@ -39,9 +42,10 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ("brief", "worktree-trust", "sign-in", "file", "plan", "plan-revision", "ask-receipt",
-         "crown-wake", "crown-quota")
+         "crown-wake", "crown-quota", "crown-tools")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
+CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
 
 
 class Inconclusive(Exception):
@@ -106,17 +110,19 @@ def tool_calls(rows):
     return calls
 
 
-def verdict(rows, nonce):
-    """The `brief` case's checkpoints off agy's transcript: a list of
+def verdict(rows, nonce, *, crown=False):
+    """The `brief` and `crown-tools` checkpoints off agy's transcript: a list of
     `(name, passed, detail)`."""
     points = []
-    braced = [row for row in rows if BRIEF_MARK in json.dumps(row)]
-    points.append(("brief in the conversation", bool(braced),
-                   braced[0].get("type", "") if braced else "no step carries the brief"))
+    if not crown:
+        braced = [row for row in rows if BRIEF_MARK in json.dumps(row)]
+        points.append(("brief in the conversation", bool(braced),
+                       braced[0].get("type", "") if braced else "no step carries the brief"))
+    title = CROWN_TOOLS_TITLE if crown else TITLE
     prompts = [row.get("content", "") for row in rows if row.get("type") == "USER_INPUT"]
     request, closing, _ = (prompts[0] if prompts else "").partition("</USER_REQUEST>")
-    title_only = len(prompts) == 1 and bool(closing) and request.strip() == "<USER_REQUEST>\n" + TITLE
-    points.append(("only the title was submitted", title_only, TITLE))
+    title_only = len(prompts) == 1 and bool(closing) and request.strip() == "<USER_REQUEST>\n" + title
+    points.append(("only the title was submitted", title_only, title))
     calls = tool_calls(rows)
     first = calls[0] if calls else None
     points.append(("get_ticket first", bool(first and first[0] == "mcp_mesimon_get_ticket"),
@@ -226,10 +232,14 @@ class Case:
         if self.result["case"] in ("crown-wake", "crown-quota"):
             self.check_crown_wake()
             return
-        title = TITLE if self.args.live else "/mcp"
+        crown_tools = self.result["case"] == "crown-tools"
+        title = CROWN_TOOLS_TITLE if crown_tools else TITLE if self.args.live else "/mcp"
         ticket = self.request("create_ticket", column="TODO", title=title,
                               workspace="shared_checkout")["id"]
-        first_word = self.nonce if self.result["case"] == "brief" else "READY"
+        if crown_tools:
+            self.request("set_crown_mode", mode="autonomous")
+            self.request("crown_ticket", id=ticket)
+        first_word = self.nonce if self.result["case"] == "brief" or crown_tools else "READY"
         self.request("write_note", ticket=ticket, note=None, text=(
             f"# Question\n\nReply with the word {first_word} and nothing else. "
             "Run no command and change no file."))
@@ -249,6 +259,10 @@ class Case:
         config = json.loads((folder / ".agents" / "mcp_config.json").read_text())
         self.mark("mcp_config.json names the shim", "mesimon" in config.get("mcpServers", {}),
                   " ".join(config["mcpServers"]["mesimon"]["args"][:1]))
+        if crown_tools:
+            tools = config["mcpServers"]["mesimon"]["tools"]
+            for tool in ("get_ticket", "answer_agent", "accept_plan"):
+                self.mark(f"{tool} is eager", tools.get(tool, {}).get("eager") is True)
         # Start without submitting the composed ticket (which includes its note).
         # The board prefills the title alone. Verify the draft before its one Enter.
         def prefilled():
@@ -287,13 +301,15 @@ class Case:
         shutil.copyfile(path, self.out / "transcript_full.jsonl")
         models = sorted({row["model"] for row in rows if row.get("model")})
         self.result["model"] = ", ".join(models)
+        if crown_tools:
+            self.mark("agy used the selected model", models == [self.args.model], self.result["model"])
         if self.result["case"] == "file":
             replied = any(self.nonce in row.get("content", "") for row in rows if row.get("type") == "PLANNER_RESPONSE")
             self.mark("agy replies with the word held only in the file", replied)
             self.mark("agy reads the ticket attachment", any(name.endswith("read_attachment") or "read_attachment" in str(args)
                       for name, args in tool_calls(rows)))
             return
-        for name, passed, detail in verdict(rows, self.nonce):
+        for name, passed, detail in verdict(rows, self.nonce, crown=crown_tools):
             self.mark(name, passed, detail)
 
     def check_ask_receipt(self, worker):
@@ -595,6 +611,8 @@ def run(repo, args, parser):
     print(f"agy rig: {', '.join(cases)}; {'live' if args.live else 'no model call'}", flush=True)
     if args.lay:
         return 0
+    if "crown-tools" in cases and (not args.live or not args.model):
+        parser.error("crown-tools requires --live and --model to verify the first turn")
     live_cases = {"file", "plan", "plan-revision", "ask-receipt", "crown-wake", "crown-quota"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")

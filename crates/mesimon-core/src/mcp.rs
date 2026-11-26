@@ -1127,14 +1127,12 @@ pub fn tools() -> Vec<Value> {
         // crown's judgement, described here and in the receipt.
         json!({
             "name": "answer_agent",
-            "description": "Answers a question an agent the crown started stops on \
-                            (crown only, if the board lets it): request: needs_you.request; \
-                            index or text, or answers: {index}, {indices} or {text} per \
-                            question. A person's: secrets or credentials, spend or quota, a \
-                            destructive or irreversible act (deleting, force-pushing, \
-                            publishing, sending to people), a preference the brief leaves \
-                            open, scope beyond it, a batch holding one (submitted whole). \
-                            Outcome: answered, input_sent or unknown.",
+            "description": "Answers an agent the crown started (crown only, gated) via \
+                            needs_you.request with index, text or answers (one per question). \
+                            The person owns secrets or credentials, spend or quota, destructive \
+                            or irreversible acts (deleting, force-pushing, publishing, sending \
+                            to people), choices the brief leaves open, scope beyond it, batches with \
+                            one (submitted whole). Returns answered, input_sent or unknown.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1143,7 +1141,18 @@ pub fn tools() -> Vec<Value> {
                     "request": { "type": "string" },
                     "index": { "type": "integer" },
                     "text": { "type": "string" },
-                    "answers": { "type": "array" },
+                    "answers": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "index": { "type": "integer" },
+                                "indices": { "type": "array", "items": { "type": "integer" } },
+                                "text": { "type": "string" },
+                            },
+                            "additionalProperties": false,
+                        },
+                    },
                 },
                 "required": ["key", "seen", "request"],
                 "additionalProperties": false,
@@ -1161,7 +1170,7 @@ pub fn tools() -> Vec<Value> {
             "description": "Accepts the plan an agent the crown started stops on (crown \
                             only, if the board lets it): Enter on its dialog's default row. \
                             request: needs_you.request; needs_you.plan is the plan. With change \
-                            (Claude only): the words go in through the feedback row, Tell \
+                            (Claude or agy): the words go in through the feedback row, Tell \
                             Claude what to change, instead. A plan past the brief is a \
                             person's. Outcome: \
                             accepted, input_sent, queued (checkout busy) or unknown; with \
@@ -3629,7 +3638,7 @@ mod tests {
             "needs_you.request",
             "needs_you.plan",
             "default row",
-            "With change",
+            "With change (Claude or agy)",
             "feedback row, Tell Claude what to change",
         ] {
             assert!(description.contains(words), "accept_plan says {words:?}");
@@ -4220,6 +4229,34 @@ mod tests {
     fn no_column_name_can_reach_a_schema() {
         let blob = serde_json::to_string(&tools()).unwrap();
         assert!(!blob.contains("\"enum\""), "an enum in a schema is model-visible prose");
+    }
+
+    /// Gemini validates every array in an eager tool's declaration, including nested arrays.
+    #[test]
+    fn every_tool_schema_array_defines_items() {
+        fn check(node: &Value, path: &str) {
+            match node {
+                Value::Object(fields) => {
+                    if node["type"] == "array" {
+                        assert!(!node["items"].is_null(), "{path} must define items");
+                    }
+                    for (key, value) in fields {
+                        check(value, &format!("{path}.{key}"));
+                    }
+                }
+                Value::Array(values) => {
+                    for (index, value) in values.iter().enumerate() {
+                        check(value, &format!("{path}[{index}]"));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for tool in tools() {
+            let name = tool["name"].as_str().unwrap();
+            check(&tool["inputSchema"], &format!("{name}.inputSchema"));
+        }
     }
 
     #[test]
