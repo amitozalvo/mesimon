@@ -51875,3 +51875,26 @@ crown must file one follow-up without a reminder.
 
 Offline verdict tests and a daemon smoke with a scripted seat verified the rig
 and fixture. Live scores remain pending until Claude quota resets.
+
+## Keep awake through short turn gaps (T-1526, 2026-11-26)
+
+On macOS the last worker's turn ended, the TUI released its idle-sleep
+assertion, and Deep Idle Sleep began five seconds later during the crown's
+next turn. Immediate release left the handoff exposed.
+
+The observer keeps an existing hold for 60 seconds after activity stops.
+Repeated idle snapshots leave the deadline alone and renewed activity cancels
+it. Idle startup acquires nothing. Disabling keep awake or dropping either the
+monitor or its worker releases synchronously.
+
+The existing snapshot covers ready automatic asks, unacknowledged submissions,
+and crown wakes marked `sending`. An owed crown wake can remain queued after
+failed delivery, and an `unconfirmed` agy wake can outlive its acknowledgment
+window across restarts. The monitor uses the live delivery attempt as its
+signal and keeps the grace deadline in memory for unsignaled handoffs,
+including merge and rebase gaps. Injected timestamps exercise expiry on the
+observer's beat and cancellation when activity returns.
+
+All 20 caffeine tests passed with a clean audit on rerun after a sandbox `ps`
+denial. `cargo ut --no-fail-fast` reproduced only the existing T-1491 help-search
+failure. `state_lab_e2e` passed on hooks and mod, eight tests per road.

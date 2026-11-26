@@ -2,6 +2,7 @@
 //!
 //! The observer never starts or restarts a daemon. A disconnected daemon
 //! leaves the last activity level in place until a fresh snapshot arrives.
+//! A held assertion gets a short grace period when activity stops.
 //! The holder's lock is never held across daemon I/O: disabling the preference
 //! or dropping the board releases it immediately, even if a request is stuck.
 //!
@@ -17,23 +18,38 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use mesimon_core::board::Board;
-use mesimon_core::command::{Command, Pending, Response};
+use mesimon_core::command::{Command, Pending, PendingAction, Response};
 
 use crate::caffeine::{Caffeine, Hold};
 use crate::client::{Client, Transport};
 
 const BEAT: Duration = Duration::from_millis(100);
 const DIAL_EVERY: Duration = Duration::from_secs(2);
+const RELEASE_GRACE: Duration = Duration::from_secs(60);
 
 fn mid_turn(board: &Board, pending: &[Pending]) -> bool {
     board.sessions.iter().any(mesimon_core::quiet::is_mid_turn)
-        || pending.iter().any(|p| p.in_flight)
+        || pending.iter().any(|p| {
+            p.in_flight
+                || match p.action {
+                    // Owed wakes can sit after failed delivery, and timed-out
+                    // sends can remain visible as "unconfirmed" indefinitely.
+                    PendingAction::CrownWake => p.held.as_deref() == Some("sending"),
+                    _ => {
+                        p.is_queued_ask()
+                            && !p.is_held()
+                            && p.person.is_none()
+                            && p.waits_on.is_empty()
+                    }
+                }
+        })
 }
 
 struct State {
     keeper: Caffeine,
     enabled: bool,
     mid_turn: bool,
+    release_at: Option<Instant>,
     generation: u64,
     /// Whether the board is what the terminal shows (T-686). On screen the
     /// main loop is the observer's source; handed away, the daemon is.
@@ -41,8 +57,27 @@ struct State {
 }
 
 impl State {
-    fn drive(&mut self) {
-        self.keeper.drive(self.enabled && self.mid_turn);
+    fn observe(&mut self, mid_turn: bool, now: Instant) {
+        if mid_turn {
+            self.release_at = None;
+        } else if self.mid_turn && self.keeper.holding() {
+            self.release_at = Some(now + RELEASE_GRACE);
+        }
+        self.mid_turn = mid_turn;
+        self.drive(now);
+    }
+
+    fn drive(&mut self, now: Instant) {
+        if self.release_at.is_some_and(|at| now >= at) {
+            self.release_at = None;
+        }
+        self.keeper.drive(self.enabled && (self.mid_turn || self.release_at.is_some()));
+    }
+
+    fn reset_activity(&mut self) {
+        self.mid_turn = false;
+        self.release_at = None;
+        self.keeper.drive(false);
     }
 }
 
@@ -69,7 +104,7 @@ impl Monitor {
         {
             let mut state = monitor.state();
             state.enabled = false;
-            state.drive();
+            state.reset_activity();
             state.keeper = Caffeine::new(Hold::None);
             // Keep the failure visible through the same status channel as
             // holder failures; no unobserved assertion survives startup.
@@ -84,10 +119,11 @@ impl Monitor {
             keeper: Caffeine::new(hold),
             enabled,
             mid_turn,
+            release_at: None,
             generation: 0,
             on_screen: true,
         };
-        state.drive();
+        state.drive(Instant::now());
         (Self { shared: Arc::new(Mutex::new(state)), wake }, rx)
     }
 
@@ -107,8 +143,7 @@ impl Monitor {
         state.generation += 1;
         // Re-enabling must fetch current activity, not resurrect a snapshot
         // from before the observer was disabled.
-        state.mid_turn = false;
-        state.drive();
+        state.reset_activity();
         let _ = self.wake.send(());
         true
     }
@@ -121,8 +156,7 @@ impl Monitor {
         if !state.enabled {
             return;
         }
-        state.mid_turn = mid_turn(board, pending);
-        state.drive();
+        state.observe(mid_turn(board, pending), Instant::now());
     }
 
     /// The board gave its terminal away, or took it back (T-686). Away, the
@@ -172,7 +206,7 @@ impl Drop for Worker {
             // An unexpected observer exit must not leave an unobserved
             // assertion alive in the board process.
             state.enabled = false;
-            state.mid_turn = false;
+            state.reset_activity();
             state.keeper = Caffeine::new(Hold::None);
             state.keeper.report_trouble("keep awake: observer stopped".into());
         }
@@ -186,7 +220,7 @@ impl Worker {
 
     fn run(&mut self, wake: &Receiver<()>) {
         loop {
-            self.pass();
+            self.pass(Instant::now);
             match wake.recv_timeout(BEAT) {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -194,11 +228,11 @@ impl Worker {
         }
     }
 
-    fn pass(&mut self) {
+    fn pass(&mut self, now: impl Fn() -> Instant) {
         let (enabled, generation, on_screen) = {
             let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            // Poll child liveness even when no new snapshot is available.
-            state.drive();
+            // Poll child liveness and expire the grace even without a new snapshot.
+            state.drive(now());
             (state.enabled, state.generation, state.on_screen)
         };
         if !enabled {
@@ -212,10 +246,11 @@ impl Worker {
             self.owes_look = true;
         }
         if !self.client.as_mut().is_some_and(|c| c.healthy()) {
-            if self.last_dial.is_some_and(|t| t.elapsed() < DIAL_EVERY) {
+            let dial_at = now();
+            if self.last_dial.is_some_and(|t| dial_at.duration_since(t) < DIAL_EVERY) {
                 return;
             }
-            self.last_dial = Some(Instant::now());
+            self.last_dial = Some(dial_at);
             self.client = Client::connect_observer(&self.repo)
                 .ok()
                 .map(|c| Box::new(c) as Box<dyn Transport + Send>);
@@ -235,8 +270,7 @@ impl Worker {
             // A response begun before a disable/re-enable cannot authorize
             // a new hold. The next pass will request a fresh snapshot.
             if state.enabled && state.generation == generation {
-                state.mid_turn = mid_turn(&board, &pending);
-                state.drive();
+                state.observe(mid_turn(&board, &pending), now());
                 self.owes_look = false;
             }
         }
@@ -269,6 +303,24 @@ mod tests {
         }
     }
 
+    fn pending_ask(in_flight: bool) -> Pending {
+        Pending {
+            ticket: ulid::Ulid(1),
+            action: PendingAction::Ask,
+            waits_on: vec![],
+            asking: Vec::new(),
+            text: None,
+            in_flight,
+            by: None,
+            sends: false,
+            accept_plan: false,
+            held: None,
+            plan: false,
+            deliver: mesimon_core::command::Deliver::Idle,
+            person: None,
+        }
+    }
+
     fn snapshot(kind: SessionKind, state: SessionState, in_flight: bool) -> Response {
         let mut board = Board::default();
         board.sessions.push(SessionRecord::new(
@@ -288,25 +340,7 @@ mod tests {
             usage: Default::default(),
             board_cost: None,
             costs: Default::default(),
-            pending: if in_flight {
-                vec![Pending {
-                    ticket: ulid::Ulid(1),
-                    action: mesimon_core::command::PendingAction::Ask,
-                    waits_on: vec![],
-                    asking: Vec::new(),
-                    text: None,
-                    in_flight: true,
-                    by: None,
-                    sends: false,
-                    accept_plan: false,
-                    held: None,
-                    plan: false,
-                    deliver: mesimon_core::command::Deliver::Idle,
-                    person: None,
-                }]
-            } else {
-                vec![]
-            },
+            pending: if in_flight { vec![pending_ask(true)] } else { vec![] },
             grace: vec![],
             external: vec![],
             external_scanning: false,
@@ -368,49 +402,42 @@ mod tests {
         }
     }
 
-    fn wait_for(monitor: &Monitor, held: bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while monitor.status().0 != held {
-            assert!(Instant::now() < deadline, "observer did not reach holding={held}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     #[test]
     fn observes_work_permission_and_completion_without_any_app_ticks() {
-        let (monitor, wake) = Monitor::channel(Hold::program("cat"), true, false);
+        let (monitor, _wake) = Monitor::channel(Hold::program("cat"), true, false);
         let mut worker = Worker::new("/repo".into(), monitor.shared.clone());
         let tx = daemon(&mut worker, snapshot(SessionKind::Claude, idle(), false));
-        let thread = std::thread::spawn(move || worker.run(&wake));
-        // The main thread does no App work: it can be blocked in a handover
-        // for the entire sequence, with notifications disabled.
         monitor.saw_board(false);
+        let mut now = Instant::now();
+        // Only observer passes see the snapshots while the terminal is away.
+        let mut push = |snapshot, active: bool| {
+            tx.send(snapshot).unwrap();
+            worker.pass(|| now);
+            assert!(monitor.status().0, "hold stays up through a new idle snapshot");
+            assert_eq!(monitor.state().mid_turn, active);
+            if !active {
+                now += RELEASE_GRACE;
+                worker.pass(|| now);
+                assert!(!monitor.status().0, "idle past the grace releases the hold");
+            }
+        };
         for kind in [SessionKind::Claude, SessionKind::Codex] {
-            tx.send(snapshot(kind, SessionState::Running, false)).unwrap();
-            wait_for(&monitor, true);
-            tx.send(snapshot(
-                kind,
-                SessionState::RequiresAction { reason: Reason::Permission },
+            push(snapshot(kind, SessionState::Running, false), true);
+            push(
+                snapshot(kind, SessionState::RequiresAction { reason: Reason::Permission }, false),
                 false,
-            ))
-            .unwrap();
-            wait_for(&monitor, false);
-            tx.send(snapshot(kind, SessionState::Running, false)).unwrap();
-            wait_for(&monitor, true);
+            );
+            push(snapshot(kind, SessionState::Running, false), true);
             // A finished Claude record is provably quiet; unobserved Codex
             // intentionally holds, as quiet::is_mid_turn already tests.
-            tx.send(snapshot(SessionKind::Claude, idle(), false)).unwrap();
-            wait_for(&monitor, false);
+            push(snapshot(SessionKind::Claude, idle(), false), false);
         }
-        tx.send(snapshot(SessionKind::Bash, SessionState::Running, true)).unwrap();
-        wait_for(&monitor, true);
-        tx.send(snapshot(SessionKind::Bash, SessionState::Running, false)).unwrap();
-        wait_for(&monitor, false);
+        push(snapshot(SessionKind::Bash, SessionState::Running, true), true);
+        push(snapshot(SessionKind::Bash, SessionState::Running, false), false);
         // T-357: a Codex record whose runtime died before confirming cleanup
         // keeps `codex_stopping` (the checkout is still owned), but with no
         // pane there is nothing to keep the machine awake for.
-        tx.send(snapshot(SessionKind::Codex, SessionState::Running, false)).unwrap();
-        wait_for(&monitor, true);
+        push(snapshot(SessionKind::Codex, SessionState::Running, false), true);
         let mut dismissed = snapshot(
             SessionKind::Codex,
             SessionState::Exited { reason: mesimon_core::board::ExitReason::Dismissed },
@@ -421,18 +448,17 @@ mod tests {
             board.sessions[0].observation_hold = true;
             assert!(mesimon_core::quiet::is_working(&board.sessions[0]));
         }
-        tx.send(dismissed).unwrap();
-        wait_for(&monitor, false);
-        drop(monitor);
-        thread.join().unwrap();
+        push(dismissed, false);
     }
 
     /// T-939: an agent idle while its watch or background command runs
     /// still holds the machine — a rig run slept ten hours when its park
-    /// went stale to `Idle{Monitoring}` — and the turn's plain end releases.
+    /// went stale to `Idle{Monitoring}`.
     #[test]
-    fn a_monitoring_idle_holds_and_a_finished_turn_releases() {
+    fn a_monitoring_idle_holds_and_a_finished_turn_releases_after_grace() {
         let (monitor, _wake) = Monitor::channel(Hold::program("cat"), true, false);
+        let mut worker = Worker::new("/repo".into(), monitor.shared.clone());
+        daemon(&mut worker, snapshot(SessionKind::Claude, idle(), false));
         let monitoring = SessionState::Idle { stop_reason: StopReason::Monitoring };
         let snap = snapshot(SessionKind::Claude, monitoring, false);
         let (board, pending) = slices(&snap);
@@ -441,7 +467,83 @@ mod tests {
         let snap = snapshot(SessionKind::Claude, idle(), false);
         let (board, pending) = slices(&snap);
         monitor.observe(board, pending);
-        assert!(!monitor.status().0, "a finished turn holds nothing");
+        let release_at = monitor.state().release_at.unwrap();
+        let just_before = release_at - BEAT;
+        monitor.state().observe(false, just_before);
+        worker.pass(|| just_before);
+        assert!(monitor.status().0, "the hold survives until the deadline");
+        worker.pass(|| release_at);
+        assert!(!monitor.status().0, "another idle snapshot never extends the grace");
+        assert!(monitor.state().release_at.is_none());
+        worker.pass(|| release_at + BEAT);
+        assert!(!monitor.status().0);
+    }
+
+    #[test]
+    fn idle_startup_never_arms_grace() {
+        let (monitor, _wake) = Monitor::channel(Hold::program("cat"), true, false);
+        let snap = snapshot(SessionKind::Claude, idle(), false);
+        let (board, pending) = slices(&snap);
+        monitor.observe(board, pending);
+        assert!(!monitor.status().0);
+        assert!(monitor.state().release_at.is_none());
+    }
+
+    #[test]
+    fn the_next_turn_cancels_grace_and_its_end_starts_a_new_one() {
+        let (monitor, _wake) = Monitor::channel(Hold::program("cat"), true, true);
+        let mut state = monitor.state();
+        let first_idle = Instant::now();
+        state.observe(false, first_idle);
+        assert!(state.keeper.holding());
+        let resumed = first_idle + Duration::from_secs(5);
+        state.observe(true, resumed);
+        assert!(state.keeper.holding());
+        assert!(state.release_at.is_none());
+
+        let second_idle = resumed + BEAT;
+        state.observe(false, second_idle);
+        state.drive(first_idle + RELEASE_GRACE);
+        assert!(state.keeper.holding(), "the previous deadline has no effect");
+        state.drive(second_idle + RELEASE_GRACE);
+        assert!(!state.keeper.holding());
+    }
+
+    #[test]
+    fn snapshot_handoffs_count_while_ready_or_sending() {
+        let board = Board::default();
+        let active = |row: &Pending| mid_turn(&board, std::slice::from_ref(row));
+        let mut row = pending_ask(false);
+        for action in [PendingAction::Ask, PendingAction::Start, PendingAction::Wake] {
+            row.action = action;
+            assert!(active(&row), "{action:?} is ready for automatic delivery");
+        }
+        row.action = PendingAction::Ask;
+        row.by = Some("T-2".into());
+        assert!(!active(&row), "the person must send the crown's held ask");
+        row.sends = true;
+        assert!(active(&row), "the crown's auto-send goes on the queue's clock");
+        row.person = Some("after your draft".into());
+        assert!(!active(&row));
+        row.person = None;
+        row.waits_on.push("T-3".into());
+        assert!(!active(&row));
+        assert!(active(&pending_ask(true)), "a submitted ask is awaiting its receipt");
+
+        row = pending_ask(false);
+        row.action = PendingAction::CrownWake;
+        assert!(!active(&row), "owed news need not have a live delivery attempt");
+        row.waits_on.push("T-2".into());
+        row.held = Some("sending".into());
+        assert!(active(&row), "the crown's wake is being sent");
+        row.held = Some("unconfirmed".into());
+        assert!(!active(&row), "the wake's acknowledgment deadline elapsed");
+
+        row = pending_ask(false);
+        for action in [PendingAction::Merge, PendingAction::Rebase] {
+            row.action = action;
+            assert!(!active(&row), "{action:?} is a plan for the train's next pass");
+        }
     }
 
     #[test]
@@ -449,18 +551,20 @@ mod tests {
         let (monitor, _wake) = Monitor::channel(Hold::program("cat"), true, true);
         monitor.saw_board(false);
         let mut worker = Worker::new("/repo".into(), monitor.shared.clone());
-        daemon(&mut worker, snapshot(SessionKind::Claude, SessionState::Running, false));
-        worker.pass();
+        daemon(&mut worker, snapshot(SessionKind::Claude, idle(), false));
+        worker.pass(Instant::now);
         assert!(monitor.status().0);
+        assert!(monitor.state().release_at.is_some());
         assert!(monitor.set_enabled(false), "the switch moved");
         assert!(!monitor.status().0, "release does not wait for the observer");
-        worker.pass();
+        assert!(monitor.state().release_at.is_none());
+        worker.pass(Instant::now);
         assert!(worker.client.is_none(), "off drops the subscription");
         assert!(monitor.set_enabled(true));
         assert!(!monitor.set_enabled(true), "and a switch already there says so");
         assert!(!monitor.status().0, "old activity cannot acquire a hold");
         daemon(&mut worker, snapshot(SessionKind::Claude, idle(), false));
-        worker.pass();
+        worker.pass(Instant::now);
         assert!(!monitor.status().0);
     }
 
@@ -470,10 +574,13 @@ mod tests {
         monitor.saw_board(false);
         let mut worker = Worker::new("/repo".into(), monitor.shared.clone());
         worker.last_dial = Some(Instant::now());
-        worker.pass();
+        worker.pass(Instant::now);
         assert!(monitor.status().0, "a reconnect blip must not interrupt a turn");
         daemon(&mut worker, snapshot(SessionKind::Claude, idle(), false));
-        worker.pass();
+        worker.pass(Instant::now);
+        assert!(monitor.status().0, "the fresh idle snapshot starts the grace");
+        let release_at = monitor.state().release_at.unwrap();
+        worker.pass(|| release_at);
         assert!(!monitor.status().0);
     }
 
@@ -498,13 +605,13 @@ mod tests {
         monitor.observe(board, pending);
         assert!(monitor.status().0, "what the main loop read is the hold");
         pushed.send(()).unwrap();
-        worker.pass();
-        worker.pass();
+        worker.pass(Instant::now);
+        worker.pass(Instant::now);
         assert_eq!(*asked.lock().unwrap(), 0, "the push was drained, not answered");
         let idle = snapshot(SessionKind::Claude, idle(), false);
         let (board, pending) = slices(&idle);
         monitor.observe(board, pending);
-        assert!(!monitor.status().0);
+        assert!(monitor.status().0);
 
         // Re-enabling on screen: the caller is told the switch moved and
         // observes at once, so the hold does not wait for the next push.
@@ -513,27 +620,28 @@ mod tests {
         let (board, pending) = slices(&running);
         monitor.observe(board, pending);
         assert!(monitor.status().0);
-        worker.pass();
+        worker.pass(Instant::now);
         assert_eq!(*asked.lock().unwrap(), 0);
 
         // Handed away: the edge is one look, a push one more, and the
         // daemon's answer drives the hold.
         monitor.saw_board(false);
-        worker.pass();
+        worker.pass(Instant::now);
         assert_eq!(*asked.lock().unwrap(), 1);
         pushed.send(()).unwrap();
-        worker.pass();
+        worker.pass(Instant::now);
         assert_eq!(*asked.lock().unwrap(), 2);
-        worker.pass();
+        worker.pass(Instant::now);
         assert_eq!(*asked.lock().unwrap(), 2, "a quiet daemon is not asked");
         // Back on screen: `observe` is the source again, and a daemon's
         // answer that is still in flight cannot overrule it.
         monitor.saw_board(true);
         let (board, pending) = slices(&idle);
         monitor.observe(board, pending);
-        assert!(!monitor.status().0);
+        assert!(monitor.status().0);
         pushed.send(()).unwrap();
-        worker.pass();
+        let release_at = monitor.state().release_at.unwrap();
+        worker.pass(|| release_at);
         assert_eq!(*asked.lock().unwrap(), 2);
         assert!(!monitor.status().0);
     }
@@ -555,18 +663,38 @@ mod tests {
             }
         }
         let (monitor, _wake) = Monitor::channel(Hold::program("cat"), true, true);
+        let snap = snapshot(SessionKind::Claude, idle(), false);
+        let (board, pending) = slices(&snap);
+        monitor.observe(board, pending);
+        assert!(monitor.state().release_at.is_some());
         monitor.saw_board(false);
         let shared = monitor.shared.clone();
         let mut worker = Worker::new("/repo".into(), shared.clone());
         let (entered, waiting) = channel();
         let (resume, paused) = channel();
         worker.client = Some(Box::new(Blocked { entered, resume: paused }));
-        let thread = std::thread::spawn(move || worker.pass());
+        let thread = std::thread::spawn(move || worker.pass(Instant::now));
         waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(monitor.status().0);
         drop(monitor);
         assert!(!shared.lock().unwrap().keeper.holding());
+        assert!(shared.lock().unwrap().release_at.is_none());
         resume.send(()).unwrap();
         thread.join().unwrap();
         assert!(!shared.lock().unwrap().keeper.holding(), "late reply cannot revive the hold");
+    }
+
+    #[test]
+    fn unexpected_worker_drop_releases_during_grace() {
+        let (monitor, _wake) = Monitor::channel(Hold::program("cat"), true, true);
+        let worker = Worker::new("/repo".into(), monitor.shared.clone());
+        monitor.state().observe(false, Instant::now());
+        assert!(monitor.status().0);
+        assert!(monitor.state().release_at.is_some());
+        drop(worker);
+        assert!(monitor.state().release_at.is_none());
+        let (holding, trouble) = monitor.status();
+        assert!(!holding);
+        assert!(trouble.unwrap().contains("observer stopped"));
     }
 }
