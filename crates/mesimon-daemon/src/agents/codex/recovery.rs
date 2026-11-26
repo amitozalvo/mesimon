@@ -581,6 +581,7 @@ mod tests {
             resume: None,
             config_flags: vec![],
             env: vec![],
+            mtime_heartbeat: false,
         };
         let snapshot = Snapshot {
             launch_phase: super::super::LaunchPhase::Unknown,

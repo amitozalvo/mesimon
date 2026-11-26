@@ -33,6 +33,9 @@ pub struct RuntimeConfig {
     pub resume: Option<String>,
     pub config_flags: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// The spawning daemon reads idle heartbeats from the snapshot's mtime.
+    #[serde(default)]
+    pub mtime_heartbeat: bool,
 }
 
 pub fn snapshot_path(paths: &crate::paths::Paths, id: uuid::Uuid) -> PathBuf {
@@ -497,6 +500,7 @@ fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<Launch
             ("MESIMON_GATE_ALLOW".into(), context.paths.worktrees_root().display().to_string()),
             ("MESIMON_HOOK_SOCK".into(), context.paths.hook_sock().display().to_string()),
         ],
+        mtime_heartbeat: true,
     };
     let path = context.paths.hooks_dir().join(format!("{id}.codex.json"));
     write_json(&path, &config).map_err(|e| format!("Codex runtime configuration: {e}"))?;
@@ -1461,6 +1465,25 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn runtime_config_from_an_older_daemon_uses_json_heartbeats() {
+        let config: RuntimeConfig = serde_json::from_value(serde_json::json!({
+            "session": uuid::Uuid::nil(),
+            "generation": 1,
+            "cwd": "/repo",
+            "executable": "codex",
+            "upstream_socket": "/tmp/up.sock",
+            "proxy_socket": "/tmp/ui.sock",
+            "snapshot_path": "/tmp/snapshot.json",
+            "preview_path": "/tmp/preview.json",
+            "resume": null,
+            "config_flags": [],
+            "env": []
+        }))
+        .unwrap();
+        assert!(!config.mtime_heartbeat);
+    }
+
     fn snapshot(sequence: u64) -> Snapshot {
         Snapshot {
             session: uuid::Uuid::nil(),
@@ -1640,7 +1663,10 @@ mod tests {
                 Codex.start(&ctx, &session.to_string()).unwrap()
             };
             let cfg_path = &spec.argv[3];
-            serde_json::from_str(&std::fs::read_to_string(cfg_path).unwrap()).unwrap()
+            let cfg: RuntimeConfig =
+                serde_json::from_str(&std::fs::read_to_string(cfg_path).unwrap()).unwrap();
+            assert!(cfg.mtime_heartbeat, "the spawning daemon opts in on start and resume");
+            cfg
         };
 
         for resume in [false, true] {

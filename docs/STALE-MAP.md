@@ -51749,3 +51749,22 @@ reader recognized that footer.
 - Injecting `crown:*` entries directly into `Reply::Notes.notes[0]` or omitting `crowned` from `shelf_plan`'s notes key: older browsers and `shelf_notes` mistook `crown:global` for Description, and uncrowning without editing a regular note left stale `CROWN.md` rows on the paired shelf.
 
 **Checks.** Rebased onto `main` (`df0d8a72`). `cargo ut --no-fail-fast` (3,682 passed; `mesimon-core` reproduced only the pre-existing `help::tests::questions_in_a_persons_words_find_their_passage` failure from T-1491, and untouched `agents::codex::runtime::tests::working_relay_survives_descendant_esrch` passed 1/1 on isolated rerun), `crown_rules_e2e::` (6/6 on hooks and mod roads), `mcp_e2e::` (4/4 on hooks and mod roads), `notes_e2e::` (3/3), `web/mesophon` (`node --test state.test.js assets.test.js`, 76/76), and `git diff --check`, all fixture audits clean. Full workspace suite owed by the crown batch after merge (`command.rs`, `mcp.rs`, and `server.rs` changed).
+
+## The spawning daemon opts in to Codex mtime heartbeats (T-1524, 2026-11-26)
+
+Codex launch and resume configs from an mtime-aware daemon set
+`RuntimeConfig::mtime_heartbeat`. The runtime copies that flag into its snapshot
+and touches the file every three seconds when the snapshot content is unchanged.
+Configs without the field default to one-second JSON rewrites that advance
+`heartbeat_ms`.
+
+**Refuted.** Updating the reader and defaulting the snapshot flag covered a new
+daemon reading an old runtime. Installing a new binary before `U` handover also
+lets the old daemon spawn the new runtime. An unconditional mtime touch leaves
+the old daemon's JSON heartbeat stale after five seconds, marking idle seats
+`observation_lost` and blocking sleep and merge.
+
+**Checks.** The heartbeat unit tests passed. `cargo ut --no-fail-fast` hit the
+known T-1491 help-search failure and a Mesophon socket-close race that passed
+alone. Provider (37/37) and Codex startup recovery (5/5) e2es passed with clean
+fixture audits.
