@@ -663,6 +663,7 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
             done.push(read);
         }
     }
+    let mut scanned = HashMap::new();
     while let Some(((ticket, path), cursor)) = codex.pop_first() {
         let jobs = crate::agents::codex::discovery::rollout_chain(Path::new(&path))
             .into_iter()
@@ -678,21 +679,33 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
                 Job { ticket, path: segment, cursor }
             })
             .collect();
-        scan_codex(jobs, now_ms, &mut done);
+        scan_codex(jobs, now_ms, scanned.entry(ticket).or_default(), &mut done);
     }
     done
 }
 
-fn scan_codex(jobs: Vec<Job>, now_ms: u64, done: &mut Vec<Done>) {
-    let mut previous: Option<(Arc<Cursor>, Done)> = None;
-    for job in jobs {
-        let Ok(meta) = std::fs::metadata(&job.path) else { break };
-        let len = meta.len();
-        let prior = previous.as_ref().map(|(_, d)| &d.cursor);
-        let mut result = read_at(&job, now_ms, len, prior)
-            .unwrap_or_else(|| job.done(Cursor::clone(&job.cursor)));
+fn scan_codex(
+    jobs: Vec<Job>,
+    now_ms: u64,
+    scanned: &mut HashMap<String, (Arc<Cursor>, bool)>,
+    done: &mut Vec<Done>,
+) {
+    let mut previous: Option<(Arc<Cursor>, Done, bool)> = None;
+    for mut job in jobs {
+        let prior = previous.as_ref().map(|(_, d, _)| &d.cursor);
+        let (len, was_incomplete) = if let Some((cursor, reached_end)) = scanned.get(&job.path) {
+            // Join a newly discovered boundary without reading any bytes twice.
+            job.cursor = cursor.clone();
+            (cursor.offset, !reached_end)
+        } else {
+            let Ok(meta) = std::fs::metadata(&job.path) else { break };
+            (meta.len(), false)
+        };
+        let Ok((reading, reached_end)) = read_at(&job, now_ms, len, prior) else { break };
+        let reached_end = reached_end && !was_incomplete;
+        let mut result = reading.unwrap_or_else(|| job.done(Cursor::clone(&job.cursor)));
 
-        if let Some((old, mut preceding)) = previous.take() {
+        if let Some((old, mut preceding, reached_end)) = previous.take() {
             if !job.cursor.codex_joined && job.cursor.totals.is_some() {
                 result.codex_overlap = preceding
                     .cursor
@@ -701,25 +714,37 @@ fn scan_codex(jobs: Vec<Job>, now_ms: u64, done: &mut Vec<Done>) {
             }
             result.cursor.codex_joined = true;
             preceding.cursor.codex_next = Some(job.path);
-            push_codex(done, &old, preceding);
+            push_codex(done, scanned, old, preceding, reached_end);
         }
 
-        // The predecessor's final totals must be known before opening its successor.
-        let at_end = result.cursor.offset == len;
-        previous = Some((job.cursor, result));
-        if !at_end {
+        // A trailing fragment leaves the cursor behind EOF. Once we have read
+        // all the available bytes, it cannot hide another complete record.
+        previous = Some((job.cursor, result, reached_end));
+        if !reached_end {
             break;
         }
     }
-    if let Some((old, result)) = previous {
-        push_codex(done, &old, result);
+    if let Some((old, result, reached_end)) = previous {
+        push_codex(done, scanned, old, result, reached_end);
     }
 }
 
-fn push_codex(done: &mut Vec<Done>, old: &Cursor, result: Done) {
-    if &result.cursor != old || result.codex_overlap.is_some() {
+fn push_codex(
+    done: &mut Vec<Done>,
+    scanned: &mut HashMap<String, (Arc<Cursor>, bool)>,
+    old: Arc<Cursor>,
+    result: Done,
+    reached_end: bool,
+) {
+    let path = result.path.clone();
+    let cursor = if result.cursor != *old || result.codex_overlap.is_some() {
+        let cursor = Arc::new(result.cursor.clone());
         done.push(result);
-    }
+        cursor
+    } else {
+        old
+    };
+    scanned.insert(path, (cursor, reached_end));
 }
 
 fn codex_overlap(path: &str, offset: u64, baseline: &Tokens) -> Option<(u64, String, Tokens)> {
@@ -758,10 +783,15 @@ impl Job {
 /// again from the start.
 fn read(job: Job, now_ms: u64) -> Option<Done> {
     let len = std::fs::metadata(&job.path).ok()?.len();
-    read_at(&job, now_ms, len, None)
+    read_at(&job, now_ms, len, None).ok()?.0
 }
 
-fn read_at(job: &Job, now_ms: u64, len: u64, prior: Option<&Cursor>) -> Option<Done> {
+fn read_at(
+    job: &Job,
+    now_ms: u64,
+    len: u64,
+    prior: Option<&Cursor>,
+) -> std::io::Result<(Option<Done>, bool)> {
     let cursor = &job.cursor;
     let new = cursor.offset == 0 && cursor.recent.is_empty() && cursor.totals.is_none();
     // A subagent's transcript is no reading of its session's context.
@@ -772,7 +802,7 @@ fn read_at(job: &Job, now_ms: u64, len: u64, prior: Option<&Cursor>) -> Option<D
     let searched = !cursor.fill_seen && len >= cursor.offset;
     let joining = prior.is_some() && !cursor.codex_joined;
     if len == cursor.offset && !new && !searched && !joining {
-        return None;
+        return Ok((None, true));
     }
     let mut cursor = Cursor::clone(cursor);
     if searched {
@@ -796,14 +826,16 @@ fn read_at(job: &Job, now_ms: u64, len: u64, prior: Option<&Cursor>) -> Option<D
         cursor.model = cursor.model.or_else(|| prior.model.clone());
         cursor.fill = cursor.fill.or_else(|| prior.fill.clone());
     }
-    let mut file = std::fs::File::open(&job.path).ok()?;
-    file.seek(SeekFrom::Start(cursor.offset)).ok()?;
+    let mut file = std::fs::File::open(&job.path)?;
+    file.seek(SeekFrom::Start(cursor.offset))?;
     let mut buf = Vec::new();
-    file.take(READ_CAP.min(len - cursor.offset)).read_to_end(&mut buf).ok()?;
+    let remaining = len - cursor.offset;
+    file.take(READ_CAP.min(remaining)).read_to_end(&mut buf)?;
+    let reached_end = buf.len() as u64 == remaining;
     let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
         // Nothing whole yet; a new transcript is still worth recording, and
         // so is a reading the search found.
-        return (new || searched || joining).then(|| job.done(cursor));
+        return Ok(((new || searched || joining).then(|| job.done(cursor)), reached_end));
     };
     let text = String::from_utf8_lossy(&buf[..end]);
     let mut added = Vec::new();
@@ -850,7 +882,7 @@ fn read_at(job: &Job, now_ms: u64, len: u64, prior: Option<&Cursor>) -> Option<D
         }
     }
     cursor.offset += end as u64 + 1;
-    Some(Done { added, pr_urls, pr_acted, ..job.done(cursor) })
+    Ok((Some(Done { added, pr_urls, pr_acted, ..job.done(cursor) }), reached_end))
 }
 
 /// How far back `last_reading` searches a transcript it had passed: the
@@ -1741,6 +1773,51 @@ mod tests {
         format!("2026-10-01T{hour:02}:00:00Z")
     }
 
+    fn codex_cost_rollout(path: &Path, hour: u32, input: u64) {
+        let head = serde_json::json!({"timestamp":at(hour), "type":"session_meta",
+            "payload":{"id":"thread", "cwd":path.parent().unwrap()}});
+        let count = serde_json::json!({"timestamp":at(hour), "type":"event_msg",
+            "payload":{"type":"token_count", "info":{"total_token_usage":{"input_tokens":input}}}});
+        std::fs::write(path, format!("{head}\n{count}\n")).unwrap();
+    }
+
+    #[test]
+    fn codex_a_later_anchor_reuses_its_already_scanned_predecessor() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("rollout-base-thread.jsonl");
+        // A directly learned path can discover the base without itself
+        // matching the filename filter in the base's directory walk.
+        let next = dir.path().join("selected-thread_segment.jsonl");
+        codex_cost_rollout(&base, 10, 100);
+        codex_cost_rollout(&next, 11, 200);
+        let ticket = ulid::Ulid::new();
+        let mut ledger = Ledger::default();
+        ledger.learn(ticket, base.to_str().unwrap(), Reader::Codex, false);
+        ledger.learn(ticket, next.to_str().unwrap(), Reader::Codex, false);
+        ledger.apply(scan(ledger.jobs(), NOW));
+        assert_eq!(ledger.account(ticket, NOW).unwrap().0.tokens, 200);
+        assert!(!ledger.apply(scan(ledger.jobs(), NOW)));
+    }
+
+    #[test]
+    fn codex_a_partial_predecessor_line_does_not_block_its_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("rollout-base-thread.jsonl");
+        let next = dir.path().join("rollout-next-thread_segment.jsonl");
+        codex_cost_rollout(&base, 10, 100);
+        let complete = base.metadata().unwrap().len();
+        append(&base, r#"{"type":"event_msg","payload": {"#);
+        codex_cost_rollout(&next, 11, 200);
+        let ticket = ulid::Ulid::new();
+        let mut ledger = Ledger::default();
+        ledger.learn(ticket, base.to_str().unwrap(), Reader::Codex, false);
+        ledger.apply(scan(ledger.jobs(), NOW));
+        assert_eq!(ledger.account(ticket, NOW).unwrap().0.tokens, 200);
+        assert_eq!(ledger.tickets[&ticket].conversations[base.to_str().unwrap()].offset, complete);
+        assert_eq!(ledger.current_rollout(ticket, base.to_str().unwrap()), next.to_str().unwrap());
+        assert!(!ledger.apply(scan(ledger.jobs(), NOW)));
+    }
+
     #[test]
     fn codex_legacy_resume_cursor_moves_its_opening_overlap_back_to_the_base_hours() {
         let dir = tempfile::tempdir().unwrap();
@@ -1799,6 +1876,11 @@ mod tests {
         append(&next, &format!("{}\n", count(11, 200)));
         ledger.apply(scan(ledger.jobs(), NOW));
         assert_eq!(ledger.account(ticket, NOW).unwrap().0.tokens, 200);
+        let hours = &ledger.tickets[&ticket].hours;
+        let hour = |h| mesimon_core::usage::rfc3339_ms(&at(h)).unwrap() / 3_600_000;
+        assert_eq!(hours.len(), 2);
+        assert_eq!(hours[&hour(10)]["codex"].input, 100);
+        assert_eq!(hours[&hour(11)]["codex"].input, 100);
     }
 
     fn append(path: &Path, text: &str) {

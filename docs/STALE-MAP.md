@@ -51486,3 +51486,15 @@ asserts the public context and cost through the MCP shim.
 The targeted integration rerun passed all 104 tests on hooks, including the Codex provider,
 crown reads, quota, cost, forge and MCP coverage. The continuation, crown reads and cost
 tests passed all six on the mod road. Both fixture audits were clean.
+
+### Cold review follow-up
+
+Overlapping discovery walks reuse each file's cursor within the cost pass. Before the fix,
+the overlap fixture booked 300 tokens against 200. A predecessor that reaches EOF with a
+torn line can now hand off its last complete total. The torn line leaves the cursor at the
+last newline. The header-only legacy fixture also checks the exact 100-token bucket for
+each of its two hours.
+
+All 16 daemon cost tests and the Codex handover integration test passed.
+`cargo ut --no-fail-fast` passed 3,661 tests and reproduced the existing `mesimon-core`
+help-search failure.
