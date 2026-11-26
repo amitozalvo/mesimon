@@ -568,9 +568,10 @@ fn render(resp: Response) -> Value {
         // The crown's rules and its own ticket's note index inside the call's
         // `content[0]` JSON (T-930, T-1511): Codex code-mode `exec` wrappers
         // parse `content[0]` and drop `content[1]`, which lost post-compaction
-        // refreshes once the daemon marked the reply written. Non-JSON text
-        // (`read_note` markdown, a tool refusal) keeps one `content[0]` block
-        // with the rules appended; an image prepends a text block at `0`.
+        // refreshes once the daemon marked the reply written. `read_attachment`
+        // and `read_note` defer delivery at the daemon; refusals append static
+        // `crown_rules` alone (omitting `crown_notes`); any non-text fallback
+        // pushes rather than displacing `content[0]`.
         Response::CrownRules { rules, notes, inner } => {
             let is_note = matches!(&*inner, Response::Note { .. });
             let mut result = render(*inner);
@@ -579,7 +580,9 @@ fn render(resp: Response) -> Value {
                 if let Some(body) = result["content"][0]["text"].as_str() {
                     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(body) {
                         map.insert("crown_rules".into(), json!(rules));
-                        map.insert("crown_notes".into(), json!(notes));
+                        if !notes.is_empty() {
+                            map.insert("crown_notes".into(), json!(notes));
+                        }
                         if let Ok(merged) = serde_json::to_string(&Value::Object(map)) {
                             result["content"][0]["text"] = Value::String(merged);
                             return result;
@@ -587,16 +590,17 @@ fn render(resp: Response) -> Value {
                     }
                 }
             }
-            let extra = serde_json::to_string(&json!({
-                "crown_rules": rules,
-                "crown_notes": notes,
-            }))
-            .unwrap_or_default();
+            let extra_val = if is_error || notes.is_empty() {
+                json!({ "crown_rules": rules })
+            } else {
+                json!({ "crown_rules": rules, "crown_notes": notes })
+            };
+            let extra = serde_json::to_string(&extra_val).unwrap_or_default();
             if let Some(existing) = result["content"][0]["text"].as_str().map(str::to_owned) {
                 result["content"][0]["text"] =
                     Value::String(format!("{existing}\n\n{}\n{extra}", mcp::CROWN_RULES_HEAD));
             } else if let Some(blocks) = result["content"].as_array_mut() {
-                blocks.insert(0, json!({ "type": "text", "text": extra }));
+                blocks.push(json!({ "type": "text", "text": extra }));
             }
             result
         }
@@ -948,8 +952,7 @@ mod tests {
 
     /// T-930, T-1511: the crown's rules and its own note index ride inside
     /// `content[0]` JSON (never a `content[1]` block that code-mode wrappers
-    /// drop), while non-JSON answers (`read_note`, refusals) still keep a
-    /// single `content[0]` text block.
+    /// drop), omitting `crown_notes` when empty or on `Response::Err`.
     #[test]
     fn the_crown_s_rules_ride_beside_the_call_s_own_answer() {
         let rules = mcp::crown_view();
@@ -971,28 +974,15 @@ mod tests {
         assert_eq!(body["crown_rules"], rules);
         assert_eq!(body["crown_notes"], json!([{ "id": note_id, "name": "Standing ledger" }]));
 
-        let note = render(Response::CrownRules {
+        let empty_notes = render(Response::CrownRules {
             rules: rules.clone(),
-            notes: notes.clone(),
-            inner: Box::new(Response::Note {
-                text: "{\"not\":\"a receipt\"}".into(),
-                meta: mesimon_core::board::NoteMeta {
-                    id: note_id,
-                    name: "Standing ledger".into(),
-                    rev: 1,
-                    created_at: "@1".into(),
-                    created_by: "local".into(),
-                    edited_at: "@1".into(),
-                    edited_by: "local".into(),
-                },
-            }),
+            notes: Vec::new(),
+            inner: Box::new(Response::AgentRaised { reason: "r".into(), board_version: 1 }),
         });
-        assert_eq!(note["isError"], false);
-        assert_eq!(note["content"].as_array().unwrap().len(), 1);
-        let note_text = note["content"][0]["text"].as_str().unwrap();
-        assert!(note_text.starts_with("{\"not\":\"a receipt\"}\n\n"), "{note_text}");
-        assert!(note_text.contains(mcp::CROWN_RULES_HEAD) && note_text.contains(&rules));
-        assert!(note_text.contains("Standing ledger"));
+        let empty_body: Value =
+            serde_json::from_str(empty_notes["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(empty_body["crown_rules"], rules);
+        assert!(empty_body.get("crown_notes").is_none(), "{empty_body}");
 
         let refused = render(Response::CrownRules {
             rules: rules.clone(),
@@ -1003,7 +993,11 @@ mod tests {
         assert_eq!(refused["content"].as_array().unwrap().len(), 1);
         let err_text = refused["content"][0]["text"].as_str().unwrap();
         assert!(err_text.starts_with("no such column: NOPE\n\n"), "{err_text}");
-        assert!(err_text.contains(&rules) && err_text.contains("Standing ledger"));
+        assert!(err_text.contains(&rules));
+        assert!(
+            !err_text.contains("crown_notes") && !err_text.contains("Standing ledger"),
+            "refusals must not disclose crown notes: {err_text}"
+        );
     }
 
     #[test]

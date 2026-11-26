@@ -352,10 +352,20 @@ pub fn mcp_config_flag(config: &serde_json::Value) -> String {
 }
 
 /// Whether `session` belongs to the ticket currently wearing the board's crown
-/// on disk (`columns.toml` + `sessions.json`), so `mesimon agent-brief`
-/// suppresses worker-only `brief::TEXT` on compaction even if a Codex seat was
-/// crowned live mid-run before its next wake rebuilt argv (T-1511).
+/// on disk (`columns.toml` + `sessions.json`, falling back to `ticket_key`'s
+/// `ticket.toml` before `sessions.json` flushes a brand-new seat), so `mesimon
+/// agent-brief` suppresses worker-only `brief::TEXT` while crowned and restores
+/// it on compaction if uncrowned live without relaunch (T-1511).
 pub fn session_is_crowned(board_dir: &Path, state_dir: &Path, session: uuid::Uuid) -> bool {
+    session_is_crowned_with_ticket(board_dir, state_dir, session, None)
+}
+
+fn session_is_crowned_with_ticket(
+    board_dir: &Path,
+    state_dir: &Path,
+    session: uuid::Uuid,
+    ticket_key: Option<&str>,
+) -> bool {
     #[derive(Deserialize)]
     struct CrownOnly {
         crown: Option<ulid::Ulid>,
@@ -370,6 +380,10 @@ pub fn session_is_crowned(board_dir: &Path, state_dir: &Path, session: uuid::Uui
         #[serde(default)]
         sessions: Vec<SeatOnly>,
     }
+    #[derive(Deserialize)]
+    struct TicketOnly {
+        id: ulid::Ulid,
+    }
     let Some(crown) = std::fs::read_to_string(board_dir.join("board/columns.toml"))
         .ok()
         .and_then(|s| toml::from_str::<CrownOnly>(&s).ok())
@@ -377,15 +391,26 @@ pub fn session_is_crowned(board_dir: &Path, state_dir: &Path, session: uuid::Uui
     else {
         return false;
     };
-    let Ok(raw) = std::fs::read_to_string(state_dir.join("sessions.json")) else {
+    if let Ok(raw) = std::fs::read_to_string(state_dir.join("sessions.json")) {
+        let seats = if raw.trim_start().starts_with('[') {
+            serde_json::from_str::<Vec<SeatOnly>>(&raw).ok()
+        } else {
+            serde_json::from_str::<SessionsOnly>(&raw).ok().map(|f| f.sessions)
+        };
+        if let Some(seat) = seats.and_then(|list| list.into_iter().find(|s| s.id == session)) {
+            return seat.ticket == crown;
+        }
+    }
+    let Some(key) = ticket_key.filter(|k| {
+        k.strip_prefix(mesimon_core::board::KEY_PREFIX)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }) else {
         return false;
     };
-    let seats = if raw.trim_start().starts_with('[') {
-        serde_json::from_str::<Vec<SeatOnly>>(&raw).ok()
-    } else {
-        serde_json::from_str::<SessionsOnly>(&raw).ok().map(|f| f.sessions)
-    };
-    seats.is_some_and(|list| list.iter().any(|s| s.id == session && s.ticket == crown))
+    std::fs::read_to_string(board_dir.join("board/tickets").join(key).join("ticket.toml"))
+        .ok()
+        .and_then(|s| toml::from_str::<TicketOnly>(&s).ok())
+        .is_some_and(|t| t.id == crown)
 }
 
 /// [`session_is_crowned`] from the Codex runtime's `MESIMON_*` environment.
@@ -400,7 +425,8 @@ pub fn session_is_crowned_from_env() -> bool {
     let Ok(id) = session.parse::<uuid::Uuid>() else {
         return false;
     };
-    session_is_crowned(Path::new(&board), Path::new(&state), id)
+    let ticket_key = std::env::var("MESIMON_TICKET").ok();
+    session_is_crowned_with_ticket(Path::new(&board), Path::new(&state), id, ticket_key.as_deref())
 }
 
 fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<LaunchSpec, String> {
@@ -431,12 +457,12 @@ fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<Launch
     let gate = serde_json::to_string(&format!("{quoted} gate --provider codex --from-env"))
         .map_err(|e| e.to_string())?;
     config_flags.extend(["-c".into(), format!("hooks.PreToolUse=[{{matcher=\"^apply_patch$\",hooks=[{{type=\"command\",command={gate},timeout=2}}]}}]")]);
-    // Worker-only `brief::TEXT` ("Work stays on this ticket; FIRST call
-    // get_ticket") fires on every Codex `SessionStart`, resume and compaction
-    // included; crowned seats take `CROWN_ROLE` from their first tool reply
-    // instead and omit it (T-1511).
-    let brief =
-        context.brief && !context.crowned && context.tools != mesimon_core::board::AgentTools::Off;
+    // Keep `hooks.SessionStart` (`mesimon agent-brief`) wired whenever the
+    // brief and tools are on, crowned seats included: `agent-brief` checks
+    // `session_is_crowned_from_env()` dynamically on each `SessionStart`,
+    // suppressing worker-only `brief::TEXT` while crowned and restoring it on
+    // compaction if uncrowned live without relaunch (T-1511).
+    let brief = context.brief && context.tools != mesimon_core::board::AgentTools::Off;
     if brief {
         let command =
             serde_json::to_string(&format!("{quoted} agent-brief")).map_err(|e| e.to_string())?;
@@ -1367,10 +1393,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// T-1511: ordinary Codex workers carry `hooks.SessionStart` (`agent-brief`)
-    /// and `MESIMON_AGENT_BRIEF=1` across start and resume; crowned Codex seats
-    /// omit both on start and resume, and `session_is_crowned` suppresses a
-    /// seat crowned mid-run before its next wake.
+    /// T-1511: both workers and crowned Codex seats keep `hooks.SessionStart`
+    /// (`agent-brief`) and `MESIMON_AGENT_BRIEF=1` wired whenever the brief and
+    /// tools are on, while `session_is_crowned` tracks live crowning in both
+    /// directions (worker -> crowned suppresses `brief::TEXT`; crowned ->
+    /// uncrowned restores it on compaction without relaunch).
     #[test]
     fn crowned_codex_seats_suppress_worker_session_start_brief() {
         use crate::hook_settings::HookSet;
@@ -1387,24 +1414,25 @@ mod tests {
         paths.state_dir = root.path().join("state");
         std::fs::create_dir_all(paths.hooks_dir()).unwrap();
         let session = uuid::Uuid::from_u128(42);
+        let ticket_id = ulid::Ulid::from_parts(1, 9);
         let mut record = SessionRecord::new(
             session,
             SessionKind::Codex,
-            ulid::Ulid::from_parts(1, 9),
+            ticket_id,
             vec!["codex".into()],
             repo.display().to_string(),
             SessionState::Sleeping,
         );
         record.codex_thread_id = Some("thr_crown".into());
 
-        let inspect = |crowned: bool, resume: bool| -> RuntimeConfig {
+        let inspect = |crowned: bool, brief: bool, resume: bool| -> RuntimeConfig {
             let ctx = LaunchContext {
                 paths: &paths,
                 cwd: &repo,
                 managed_git_worktree: false,
                 session,
                 tools: AgentTools::Full,
-                brief: true,
+                brief,
                 crowned,
                 column: ColumnSettings::default(),
                 plan: false,
@@ -1423,30 +1451,49 @@ mod tests {
         };
 
         for resume in [false, true] {
-            let worker = inspect(false, resume);
-            assert!(
-                worker.config_flags.iter().any(|f| f.starts_with("hooks.SessionStart=")),
-                "worker (resume={resume}) keeps SessionStart brief: {:?}",
-                worker.config_flags
-            );
-            assert!(worker.env.contains(&("MESIMON_AGENT_BRIEF".into(), "1".into())));
-
-            let crown = inspect(true, resume);
-            assert!(
-                !crown.config_flags.iter().any(|f| f.starts_with("hooks.SessionStart=")),
-                "crowned seat (resume={resume}) omits SessionStart brief: {:?}",
-                crown.config_flags
-            );
-            assert!(
-                crown.config_flags.iter().any(|f| f.starts_with("mcp_servers.mesimon=")),
-                "crowned seat keeps MCP server: {:?}",
-                crown.config_flags
-            );
-            assert!(crown.env.contains(&("MESIMON_AGENT_BRIEF".into(), "0".into())));
+            for crowned in [false, true] {
+                let cfg = inspect(crowned, true, resume);
+                assert!(
+                    cfg.config_flags.iter().any(|f| f.starts_with("hooks.SessionStart=")),
+                    "seat (crowned={crowned}, resume={resume}) keeps SessionStart hook wired: {:?}",
+                    cfg.config_flags
+                );
+                assert!(
+                    cfg.config_flags.iter().any(|f| f.starts_with("mcp_servers.mesimon=")),
+                    "seat keeps MCP server: {:?}",
+                    cfg.config_flags
+                );
+                assert!(cfg.env.contains(&("MESIMON_AGENT_BRIEF".into(), "1".into())));
+            }
+            let off = inspect(false, false, resume);
+            assert!(!off.config_flags.iter().any(|f| f.starts_with("hooks.SessionStart=")));
+            assert!(off.env.contains(&("MESIMON_AGENT_BRIEF".into(), "0".into())));
         }
 
-        // Mid-run crowning on disk before a wake rebuilds argv.
+        // Pre-flush spawn on an already-crowned ticket falls back to `ticket.toml`
+        // via `MESIMON_TICKET`, then flips false on live uncrowning.
         let mut board = mesimon_core::board::Board::with_default_columns();
+        board.crown = Some(ticket_id);
+        let ticket_dir = paths.board_dir.join("board/tickets/T-9");
+        std::fs::create_dir_all(&ticket_dir).unwrap();
+        crate::store::save_columns(&paths, &board).unwrap();
+        std::fs::write(ticket_dir.join("ticket.toml"), format!("id = \"{ticket_id}\"\n")).unwrap();
+        assert!(session_is_crowned_with_ticket(
+            &paths.board_dir,
+            &paths.state_dir,
+            session,
+            Some("T-9"),
+        ));
+        board.crown = None;
+        crate::store::save_columns(&paths, &board).unwrap();
+        assert!(!session_is_crowned_with_ticket(
+            &paths.board_dir,
+            &paths.state_dir,
+            session,
+            Some("T-9"),
+        ));
+
+        // Live worker -> crowned -> uncrowned transitions with `sessions.json`.
         board.sessions.push(record.clone());
         let other = uuid::Uuid::from_u128(43);
         board.sessions.push(SessionRecord::new(
@@ -1457,15 +1504,18 @@ mod tests {
             repo.display().to_string(),
             SessionState::Running,
         ));
-        std::fs::create_dir_all(paths.board_dir.join("board")).unwrap();
-        crate::store::save_columns(&paths, &board).unwrap();
         crate::store::save_sessions(&paths, &board).unwrap();
         assert!(!session_is_crowned(&paths.board_dir, &paths.state_dir, session));
 
+        // Worker -> crowned: suppresses `brief::TEXT`.
         board.crown = Some(record.ticket);
-        std::fs::create_dir_all(paths.board_dir.join("board")).unwrap();
         crate::store::save_columns(&paths, &board).unwrap();
         assert!(session_is_crowned(&paths.board_dir, &paths.state_dir, session));
         assert!(!session_is_crowned(&paths.board_dir, &paths.state_dir, other));
+
+        // Crowned -> uncrowned: restores `brief::TEXT` without relaunch.
+        board.crown = None;
+        crate::store::save_columns(&paths, &board).unwrap();
+        assert!(!session_is_crowned(&paths.board_dir, &paths.state_dir, session));
     }
 }

@@ -6724,16 +6724,18 @@ impl Daemon {
                 crate::agents::adapter(hook_kind).map(|adapter| adapter.parse_hook(&frame, record))
             })
             .unwrap_or_default();
-        // On agy, a lead's initial `AgySessionStart` or an in-pane `AgyTitle`
-        // conversation switch (`/clear`, `/resume`) opens a context without
-        // the crown's rules; child subagent hooks leave `agy_conversation_id`
-        // untouched and never reset the lead's record (T-1511).
+        // On agy, a crowned lead's initial `AgySessionStart` or in-pane
+        // `AgyTitle` conversation switch (`/clear`, `/resume`) opens a context
+        // without the crown's rules; child subagent hooks and uncrowned worker
+        // starts leave `crown_rules.generation` untouched (T-1511).
         let agy_now = self.board.session(id).and_then(|s| s.agy_conversation_id.as_deref());
         let agy_switched = agy_lead.is_some() && agy_now != agy_lead.as_deref();
         let agy_started = frame.event == crate::agents::agy::SESSION_START
             && agy_now.is_some()
             && crate::agents::agy::frame_conversation(&frame) == agy_now;
-        if agy_switched || agy_started {
+        if (agy_switched || agy_started)
+            && self.board.session(id).is_some_and(|s| self.board.is_crowned(s.ticket))
+        {
             self.crown_rules.forget(Some(id));
         }
         // Pane death is transport lifecycle shared by shells and both agents.
@@ -9492,6 +9494,12 @@ impl Daemon {
         let Some(generation) = self.crown_rules.owed(session) else {
             return (resp, None);
         };
+        // Non-JSON payload tools (`read_attachment` PNG at `content[0]`,
+        // `read_note` verbatim markdown) stay untouched and leave the rules
+        // owed for the crown's next structured tool call (T-1511).
+        if matches!(resp, Response::Attachment { .. } | Response::Note { .. }) {
+            return (resp, None);
+        }
         let told = Some((session, generation));
         if let Response::AgentTicket { ticket } = &mut resp {
             if ticket.crowned == Some(true) {
@@ -9499,19 +9507,22 @@ impl Daemon {
                 return (resp, told);
             }
         }
-        let notes = self
-            .board
-            .ticket(crown_ticket)
-            .map(|t| {
-                t.notes
-                    .iter()
-                    .map(|n| mesimon_core::command::CrownNoteView {
-                        id: n.id,
-                        name: n.name.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let notes = if matches!(resp, Response::Err { .. }) {
+            Vec::new()
+        } else {
+            self.board
+                .ticket(crown_ticket)
+                .map(|t| {
+                    t.notes
+                        .iter()
+                        .map(|n| mesimon_core::command::CrownNoteView {
+                            id: n.id,
+                            name: n.name.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         (Response::CrownRules { rules: mcp::crown_view(), notes, inner: Box::new(resp) }, told)
     }
 
@@ -27270,6 +27281,127 @@ mod crown_checkout_tests {
             d.agent_board_view(crown).checkout_held_by,
             vec!["T-1"],
             "a person's queued start reserves too"
+        );
+    }
+
+    #[test]
+    fn crown_rules_defer_notes_omit_notes_on_err_and_ignore_uncrowned_agy_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let crown_ticket = d.board.sessions[0].ticket;
+        let crown_session = d.board.sessions[0].id;
+        d.board.sessions[0].kind = SessionKind::Agy;
+        d.board.sessions[0].agy_conversation_id =
+            Some("11111111-2222-4333-8444-555555555555".into());
+        d.board.crown = Some(crown_ticket);
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(
+            crown_ticket,
+            "IN PROGRESS",
+            "crown",
+        ));
+        let note_meta = mesimon_core::board::NoteMeta {
+            id: ulid::Ulid::from_parts(1, 77),
+            name: "Private crown ledger".into(),
+            rev: 1,
+            created_at: "@1".into(),
+            created_by: "local".into(),
+            edited_at: "@1".into(),
+            edited_by: "local".into(),
+        };
+        d.board.tickets[0].notes.push(note_meta.clone());
+
+        // `Response::Note` is returned untouched and leaves `crown_rules` owed.
+        let (note_resp, note_told) = d.with_crown_rules(
+            crown_session,
+            Response::Note { text: "# Verbatim\n".into(), meta: note_meta },
+        );
+        assert!(note_told.is_none());
+        assert!(matches!(note_resp, Response::Note { ref text, .. } if text == "# Verbatim\n"));
+        assert!(d.crown_rules.owed(crown_session).is_some());
+
+        // `Response::Err` carries static `crown_rules` with empty `notes`.
+        let (err_resp, err_told) =
+            d.with_crown_rules(crown_session, Response::Err { message: "denied".into() });
+        assert!(err_told.is_some());
+        match err_resp {
+            Response::CrownRules { notes, inner, .. } => {
+                assert!(notes.is_empty(), "refusals never disclose crown note metadata: {notes:?}");
+                assert!(matches!(*inner, Response::Err { .. }));
+            }
+            other => panic!("expected CrownRules over Err, got {other:?}"),
+        }
+
+        // An uncrowned agy worker's `AgySessionStart` and `AgyTitle` switch must
+        // not bump `crown_rules.generation` while a crown reply is in flight.
+        let worker_ticket = ulid::Ulid::new();
+        let mut wt = d.board.tickets[0].clone();
+        wt.id = worker_ticket;
+        wt.short_key = "T-2".into();
+        d.board.tickets.push(wt);
+        let worker_session = uuid::Uuid::new_v4();
+        d.board.sessions.push(SessionRecord::new(
+            worker_session,
+            SessionKind::Agy,
+            worker_ticket,
+            vec!["agy".into()],
+            d.paths.repo_root.display().to_string(),
+            SessionState::Running,
+        ));
+        let (_, Some((_, gen_in_flight))) =
+            d.with_crown_rules(crown_session, Response::NoteWritten { note: None })
+        else {
+            panic!("crown rules owed");
+        };
+        d.hook_frame(HookFrame {
+            session: worker_session.to_string(),
+            event: crate::agents::agy::SESSION_START.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversationId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+            }),
+        });
+        d.hook_frame(HookFrame {
+            session: worker_session.to_string(),
+            event: crate::agents::agy::TITLE.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversation_id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+                "agent_state": "working"
+            }),
+        });
+        d.crown_rules.acked(crown_session, gen_in_flight, now_ms());
+        assert_eq!(
+            d.crown_rules.owed(crown_session),
+            None,
+            "uncrowned agy worker hooks must not void an in-flight crown ack"
+        );
+
+        // By contrast, the crowned agy lead's own conversation switch voids an in-flight ack.
+        d.crown_rules.forget(Some(crown_session));
+        let (_, Some((_, crown_gen))) =
+            d.with_crown_rules(crown_session, Response::NoteWritten { note: None })
+        else {
+            panic!("crown rules owed after forget");
+        };
+        d.hook_frame(HookFrame {
+            session: crown_session.to_string(),
+            event: crate::agents::agy::TITLE.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversation_id": "99999999-8888-4777-8666-555555555555",
+                "agent_state": "working"
+            }),
+        });
+        d.crown_rules.acked(crown_session, crown_gen, now_ms());
+        assert!(
+            d.crown_rules.owed(crown_session).is_some(),
+            "crowned agy lead conversation switch voids in-flight ack"
         );
     }
 }

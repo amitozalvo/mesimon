@@ -502,4 +502,97 @@ fn crown_rules_and_note_index_ride_content_zero_json() {
     assert_eq!(own["crown"], crown_view());
     assert!(own.get("crown_rules").is_none(), "{own}");
     assert_eq!(own["notes"].as_array().unwrap().len(), 2);
+
+    // 3. `read_note` returns verbatim markdown without wrapping or consuming
+    // `crown_rules`, leaving `crown_rules` + `crown_notes` owed for the next
+    // structured JSON tool call.
+    crown_again(&mut c, sa);
+    let note_raw =
+        mcp.call("read_note", json!({ "key": worker_key, "note": worker_note.to_string() }));
+    assert_eq!(note_raw["isError"], false, "{note_raw}");
+    assert_eq!(note_raw["content"].as_array().unwrap().len(), 1, "{note_raw}");
+    assert_eq!(note_raw["content"][0]["text"], "# Worker spec\n\nShip the fix.");
+    let after_note = mcp.call_ok("list_board", json!({}));
+    assert_eq!(after_note["crown_rules"], crown_view(), "{after_note}");
+    assert_eq!(after_note["crown_notes"], expected_notes, "{after_note}");
+
+    // 4. `read_attachment` keeps its PNG at `content[0]` without consuming
+    // `crown_rules`, leaving `crown_rules` + `crown_notes` owed for the next
+    // structured JSON tool call.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let Response::AttachmentUploaded { upload: pic_id } = c.request(Command::UploadAttachment {
+        file: None,
+        upload: None,
+        offset: 0,
+        data: PNG.into(),
+        complete: true,
+    }) else {
+        panic!("upload attachment");
+    };
+    assert!(matches!(
+        c.request(Command::SaveNoteWithAttachments {
+            ticket: worker_t,
+            note: None,
+            text: format!("[Image #1]({})", mesimon_core::attachment::target(pic_id)),
+            uploads: vec![pic_id],
+        }),
+        Response::NoteWritten { .. }
+    ));
+    crown_again(&mut c, sa);
+    let pic_raw =
+        mcp.call("read_attachment", json!({ "key": worker_key, "attachment": pic_id.to_string() }));
+    assert_eq!(pic_raw["isError"], false, "{pic_raw}");
+    assert_eq!(pic_raw["content"].as_array().unwrap().len(), 1, "{pic_raw}");
+    assert_eq!(pic_raw["content"][0]["type"], "image");
+    assert_eq!(pic_raw["content"][0]["data"], PNG);
+    let after_pic = mcp.call_ok("list_board", json!({}));
+    assert_eq!(after_pic["crown_rules"], crown_view(), "{after_pic}");
+    assert_eq!(after_pic["crown_notes"], expected_notes, "{after_pic}");
+
+    // 5. Tools-Off / `Response::Err` refusals carry static `crown_rules`
+    // without disclosing crown note IDs or names.
+    crown_again(&mut c, sa);
+    assert!(matches!(c.request(Command::SetMcpTools { on: false }), Response::Ok));
+    let denied = mcp.call("list_board", json!({}));
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert_eq!(denied["content"].as_array().unwrap().len(), 1, "{denied}");
+    let denied_text = denied["content"][0]["text"].as_str().unwrap();
+    assert!(denied_text.contains(&crown_view()), "{denied_text}");
+    for secret in [
+        "crown_notes",
+        "Crown brief",
+        "Standing ledger",
+        &desc_id.to_string(),
+        &ledger_id.to_string(),
+    ] {
+        assert!(!denied_text.contains(secret), "refusal leaked {secret:?}: {denied_text}");
+    }
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+
+    // 6. `mesimon agent-brief` suppresses `brief::TEXT` while crowned and
+    // restores it dynamically when uncrowned live without relaunch.
+    let crown_short_key = c.board().ticket(crown_t).unwrap().short_key.clone();
+    wait_until(std::time::Duration::from_secs(5), "sessions.json flushed", || {
+        h.paths.state_dir.join("sessions.json").exists()
+    });
+    let run_brief = || -> String {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mesimon"))
+            .arg("agent-brief")
+            .env("MESIMON_AGENT_BRIEF", "1")
+            .env("MESIMON_GATE_BOARD", &h.paths.board_dir)
+            .env("MESIMON_GATE_STATE", &h.paths.state_dir)
+            .env("MESIMON_SESSION", sa.to_string())
+            .env("MESIMON_TICKET", &crown_short_key)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(run_brief(), "", "crowned seat suppresses worker brief");
+    assert!(matches!(c.request(Command::Uncrown), Response::Ok));
+    let restored: Value = serde_json::from_str(&run_brief())
+        .expect("live uncrowning restores worker brief JSON without relaunch");
+    assert_eq!(restored["hookSpecificOutput"]["additionalContext"], mesimon_core::brief::TEXT);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
+    assert_eq!(run_brief(), "", "re-crowning suppresses worker brief again");
 }
