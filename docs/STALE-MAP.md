@@ -51969,24 +51969,34 @@ named `mesimon: Remote Control (<repo>)` when all of the following hold:
 - This board has Remote Control enabled with at least one paired device.
 - Interactive Remote Control occurred within the 15-minute idle grace window
   (`remote_awake::IDLE_GRACE`), excluding passive browser polls (`Snapshot`,
-  `Status`, `Preview`, `Notes`, tail `Transcript`, repeated `Foreground`) so an
-  idle tab cannot hold a machine awake indefinitely. While engaged, active agent
-  work extends the window so the owner always gets 15 minutes after work ends;
-  local-only turns with no prior interactive remote use never engage.
-- The host is on AC power or has no internal battery (polled every 5 s; switching
-  to battery releases the hold; WSL2 remains unsupported by default).
+  `Status`, `Preview`, `Notes`, `Note` prefetches, tail `Transcript`, same-ticket
+  or initial reconnect `Foreground`) so an idle tab or reconnect cannot hold a
+  machine awake indefinitely. Deliberate history scrolls (`Transcript` with
+  `before: Some`) renew on async dispatch, and offline `Mail` renews only when
+  at least one authenticated, non-replayed item is actually applied. While
+  engaged, active agent work (including live `!` foreground commands in
+  `self.foregrounds`) extends the window so the owner always gets 15 minutes
+  after work ends; local-only turns with no prior interactive remote use never
+  engage.
+- The host is on AC power or has no internal battery (polled every 5 s on the
+  off-writer worker; backend discovery, power probing, and subprocess reaping
+  stay off the writer with no shared mutex). Linux `/sys/class/power_supply`
+  ignores `scope=Device` peripheral batteries, treats discharging `UPS` as
+  battery, and fails closed to `Unknown` (`RemoteAwake::PowerUnknown`) when a
+  supply's `type` is unreadable without confirmed mains online. WSL2 `taskkill.exe`
+  fallback is reaped on a detached helper thread.
 
 `mesophon::Info.awake` projects live hold state (`off | unavailable | idle |
-battery | holding`) to the TUI without web (`web/mesophon`) changes: the existing
-fixed-width header `☕️`/`☾ ` chip lights on either TUI or daemon holds with no
-layout shift, *Esc › Remote Control* shows a status row jumping to Settings, and
-`mesimon doctor` reports both preferences, current power source, and platform
-limits (macOS closed lid without external display still sleeps; Linux `idle:sleep`
-may block explicit suspend).
+battery | power_unknown | holding`) to the TUI without web (`web/mesophon`)
+changes: the existing fixed-width header `☕️`/`☾ ` chip lights on either TUI or
+daemon holds with no layout shift, *Esc › Remote Control* shows a status row
+jumping to Settings, open boards reconcile `keep_awake_remote` from disk before
+saving unrelated prefs and on ticks/awake changes so two boards never clobber
+each other, and `mesimon doctor` reports both preferences, current power source,
+and platform limits (macOS closed lid without external display still sleeps;
+Linux `idle:sleep` may block explicit suspend).
 
-Verified: `cargo test --workspace --lib --no-fail-fast` (3,631 passed across
-`mesimon-backend-tmux`, `mesimon-core`, `mesimon-daemon`, `mesimon-team`,
-`mesimon-tui`, `mesimon-web`; only failure is the pre-existing T-1491
-`help::tests::questions_in_a_persons_words_find_their_passage`), `doctor_e2e`
-and `relay_sign_in_e2e` under `ci/test-run.py` (clean fixture audits), and
-4 updated `Settings › Behaviour` goldens inspected via `git diff`.
+Verified after Round-1 review fixes and rebase onto `main`: `cargo ut`
+(`cargo test --workspace --lib --no-fail-fast`), `doctor_e2e` and
+`relay_sign_in_e2e` under `ci/test-run.py`, `git diff --check`, and 4 updated
+`Settings › Behaviour` goldens inspected via `git diff`.

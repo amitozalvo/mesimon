@@ -52,6 +52,9 @@ pub enum RemoteAwake {
     Idle,
     /// Interactive Remote Control was used within the grace window, paused on battery.
     Battery,
+    /// Interactive Remote Control was used within the grace window, paused
+    /// because the host power source could not be determined.
+    PowerUnknown,
     /// Actively holding the machine awake on AC power.
     Holding,
 }

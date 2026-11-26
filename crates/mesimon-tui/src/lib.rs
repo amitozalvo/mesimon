@@ -239,6 +239,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     app.machine_prefs = loaded.prefs;
     app.prefs_path = prefs_path;
     app.prefs_write_barred = loaded.write_barred;
+    app.seed_keep_awake_remote_seen();
     app.board_prefs = board.prefs;
     app.board_prefs_path = board_prefs_path;
     app.board_prefs_write_barred = board.write_barred;

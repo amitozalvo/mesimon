@@ -133,32 +133,47 @@ fn parse_power_source_override(raw: &str) -> Option<PowerSource> {
 }
 
 /// Classify Linux power state from a `/sys/class/power_supply`-shaped directory.
-/// Pure filesystem read so unit tests exercise every laptop/desktop/USB-C case
-/// on any OS.
+/// Pure filesystem read so unit tests exercise every laptop/desktop/USB-C/UPS
+/// and peripheral-battery case on any OS.
 pub fn power_source_from_linux_dir(dir: &Path) -> PowerSource {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return PowerSource::Unknown;
     };
-    let mut has_battery = false;
+    let mut has_system_battery = false;
     let mut any_external_online = false;
     let mut any_battery_discharging = false;
+    let mut any_ups_discharging = false;
     let mut any_battery_ac_status = false;
+    let mut unreadable_supply = false;
 
     for entry in entries.flatten() {
         let path = entry.path();
+        // Ignore peripheral / device supplies (e.g. wireless mouse or keyboard
+        // batteries) so they never make a mains desktop read as on battery.
+        if let Ok(scope) = std::fs::read_to_string(path.join("scope")) {
+            if scope.trim().eq_ignore_ascii_case("Device") {
+                continue;
+            }
+        }
         let Ok(kind) = std::fs::read_to_string(path.join("type")) else {
+            unreadable_supply = true;
             continue;
         };
         let kind = kind.trim();
-        if kind.eq_ignore_ascii_case("Battery") {
-            has_battery = true;
+        if kind.eq_ignore_ascii_case("Battery") || kind.eq_ignore_ascii_case("UPS") {
+            let is_ups = kind.eq_ignore_ascii_case("UPS");
+            has_system_battery = true;
             if let Ok(status) = std::fs::read_to_string(path.join("status")) {
                 let status = status.trim();
                 if status.eq_ignore_ascii_case("Discharging") {
                     any_battery_discharging = true;
+                    if is_ups {
+                        any_ups_discharging = true;
+                    }
                 } else if status.eq_ignore_ascii_case("Charging")
                     || status.eq_ignore_ascii_case("Full")
                     || status.eq_ignore_ascii_case("Not charging")
+                    || (is_ups && status.eq_ignore_ascii_case("Online"))
                 {
                     any_battery_ac_status = true;
                 }
@@ -167,18 +182,22 @@ pub fn power_source_from_linux_dir(dir: &Path) -> PowerSource {
             kind,
             "Mains" | "USB" | "USB_PD" | "USB_C" | "USB_DCP" | "USB_CDP" | "USB_ACA"
         ) {
-            if std::fs::read_to_string(path.join("online"))
-                .is_ok_and(|v| v.trim() == "1")
-            {
+            if std::fs::read_to_string(path.join("online")).is_ok_and(|v| v.trim() == "1") {
                 any_external_online = true;
             }
         }
     }
 
-    if !has_battery {
-        PowerSource::Desktop
+    if any_ups_discharging {
+        PowerSource::Battery
     } else if any_external_online {
         PowerSource::Ac
+    } else if !has_system_battery {
+        if unreadable_supply {
+            PowerSource::Unknown
+        } else {
+            PowerSource::Desktop
+        }
     } else if any_battery_discharging {
         PowerSource::Battery
     } else if any_battery_ac_status {
@@ -502,12 +521,19 @@ fn release(held: Held) {
             if let Some(slot) = win_pid {
                 let pid = *slot.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(pid) = pid {
-                    let _ = Command::new("taskkill.exe")
+                    if let Ok(mut killer) = Command::new("taskkill.exe")
                         .args(["/F", "/PID", &pid.to_string()])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
-                        .spawn();
+                        .spawn()
+                    {
+                        let _ = std::thread::Builder::new()
+                            .name("mesimon-awake-reap".into())
+                            .spawn(move || {
+                                let _ = killer.wait();
+                            });
+                    }
                 }
             }
         }
@@ -782,6 +808,38 @@ mod tests {
         std::fs::write(dir.path().join("ucsi-source/type"), "USB_PD\n").unwrap();
         std::fs::write(dir.path().join("ucsi-source/online"), "1\n").unwrap();
         assert_eq!(power_source_from_linux_dir(dir.path()), PowerSource::Ac);
+    }
+
+    #[test]
+    fn linux_power_supply_ignores_peripheral_device_batteries_and_handles_ups_and_errors() {
+        // Desktop with a discharging wireless mouse (`scope=Device`) is still Desktop.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("hidpp_battery_0")).unwrap();
+        std::fs::write(dir.path().join("hidpp_battery_0/scope"), "Device\n").unwrap();
+        std::fs::write(dir.path().join("hidpp_battery_0/type"), "Battery\n").unwrap();
+        std::fs::write(dir.path().join("hidpp_battery_0/status"), "Discharging\n").unwrap();
+        assert_eq!(power_source_from_linux_dir(dir.path()), PowerSource::Desktop);
+
+        // Discharging UPS is classified as Battery, not Desktop.
+        std::fs::create_dir(dir.path().join("hid-ups")).unwrap();
+        std::fs::write(dir.path().join("hid-ups/type"), "UPS\n").unwrap();
+        std::fs::write(dir.path().join("hid-ups/status"), "Discharging\n").unwrap();
+        assert_eq!(power_source_from_linux_dir(dir.path()), PowerSource::Battery);
+
+        // UPS back on AC (`Online` or `Charging`) returns Ac.
+        std::fs::write(dir.path().join("hid-ups/status"), "Online\n").unwrap();
+        assert_eq!(power_source_from_linux_dir(dir.path()), PowerSource::Ac);
+
+        // Unreadable supply `type` with no confirmed mains online fails closed to Unknown.
+        let unreadable = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(unreadable.path().join("mystery/type")).unwrap();
+        assert_eq!(power_source_from_linux_dir(unreadable.path()), PowerSource::Unknown);
+
+        // Same unreadable supply WITH a confirmed online Mains still returns Ac.
+        std::fs::create_dir(unreadable.path().join("AC")).unwrap();
+        std::fs::write(unreadable.path().join("AC/type"), "Mains\n").unwrap();
+        std::fs::write(unreadable.path().join("AC/online"), "1\n").unwrap();
+        assert_eq!(power_source_from_linux_dir(unreadable.path()), PowerSource::Ac);
     }
 
     #[test]

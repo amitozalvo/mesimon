@@ -1404,6 +1404,19 @@ pub(crate) fn saved_release_word(path: &Path) -> Option<Option<Value>> {
     Some(doc.get(RELEASE_CHANNEL_KEY).cloned())
 }
 
+/// The global `keep_awake_remote` value on disk (T-1527): `Some(false)` when
+/// absent (or no file), `None` when unreadable so a transient error never flips
+/// the in-memory switch.
+pub(crate) fn saved_keep_awake_remote(path: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else { return None };
+    Some(doc.get(KEEP_AWAKE_REMOTE_KEY).and_then(Value::as_bool).unwrap_or(false))
+}
+
 /// `mesimon channel <word>` (T-946): the choice saved through this file's
 /// own writer, which is what `install.sh --channel` calls, so the shell never
 /// writes JSON. That one field is replaced, a word this build does not know

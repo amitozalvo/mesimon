@@ -1,19 +1,20 @@
 //! Daemon-owned, AC-power-gated keep-awake for interactive Remote Control (T-1527).
 //!
-//! Each paired board's daemon drives a small dedicated worker thread — never
-//! forking on the writer tick (T-857) — that holds a platform sleep assertion
-//! when:
+//! Each paired board's daemon drives a dedicated off-writer worker thread —
+//! never forking, probing PATH/IOKit, or waiting on child processes on the
+//! writer tick (T-857). The worker holds a platform sleep assertion when:
 //! 1. The global machine preference `keep_awake_remote` is enabled in
 //!    `~/.local/state/mesimon/prefs.json`.
 //! 2. Remote Control is enabled on this board with at least one paired device.
 //! 3. Interactive Remote Control has been used within `IDLE_GRACE` (15 minutes),
 //!    with that countdown paused/extended while any agent on this board works
-//!    so the owner always gets a full 15 minutes after work finishes.
+//!    (including live `!` foreground commands) so the owner always gets a full
+//!    15 minutes after work finishes.
 //! 4. The host is on AC power (or has no internal battery).
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use mesimon_core::mesophon::{RemoteAwake, Request};
@@ -30,27 +31,30 @@ const WORKER_BEAT_ACTIVE: Duration = Duration::from_millis(250);
 const POWER_POLL_EVERY: Duration = Duration::from_secs(5);
 
 /// Whether a Remote Control request reflects interactive human use rather than
-/// passive background polling by an open browser tab.
+/// passive background polling or automatic tab prefetches.
 ///
 /// Exhaustive match over [`Request`] so new ops must explicitly choose.
 pub fn is_interactive_request(req: &Request, prev_foreground: Option<&str>) -> bool {
     match req {
-        // Automatic / background polling traffic from an open tab.
+        // Automatic / background polling traffic and prefetches from an open tab
+        // (`Store.tick` + `NoteBook` automatically prefetch `Note` bodies).
         Request::Snapshot
         | Request::Status { .. }
         | Request::Preview { .. }
-        | Request::Notes { .. } => false,
+        | Request::Notes { .. }
+        | Request::Note { .. } => false,
         // Tail polls (`before: None`) are automatic; scrolling into older
         // conversation history (`before: Some(_)`) is deliberate interaction.
         Request::Transcript { before, .. } => before.is_some(),
-        // Navigating to a different ticket is interactive; repeating the same
-        // ticket or clearing on tab hide is not.
-        Request::Foreground { ticket } => {
-            ticket.is_some() && ticket.as_deref() != prev_foreground
-        }
-        // Opening a specific note body and all mutating/control actions.
-        Request::Note { .. }
-        | Request::LowerHandById { .. }
+        // Only switching from an already-known foreground ticket to a different
+        // ticket is interactive; initial `None -> Some(T)` on connect/reconnect,
+        // same-ticket refreshes, and clearing on tab hide are passive.
+        Request::Foreground { ticket } => matches!(
+            (prev_foreground, ticket.as_deref()),
+            (Some(prev), Some(next)) if prev != next
+        ),
+        // All mutating and control actions.
+        Request::LowerHandById { .. }
         | Request::Dialog { .. }
         | Request::Permission { .. }
         | Request::Prompt { .. }
@@ -142,12 +146,18 @@ pub fn classify_state(
         RemoteAwake::Unavailable
     } else if !paired || !engaged {
         RemoteAwake::Idle
-    } else if !power.allows_ac_hold() {
-        RemoteAwake::Battery
-    } else if holding {
-        RemoteAwake::Holding
     } else {
-        RemoteAwake::Unavailable
+        match power {
+            PowerSource::Battery => RemoteAwake::Battery,
+            PowerSource::Unknown => RemoteAwake::PowerUnknown,
+            PowerSource::Ac | PowerSource::Desktop => {
+                if holding {
+                    RemoteAwake::Holding
+                } else {
+                    RemoteAwake::Unavailable
+                }
+            }
+        }
     }
 }
 
@@ -174,20 +184,22 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some(FileStamp { modified: md.modified().ok(), len: md.len() })
 }
 
-struct Shared {
-    keeper: Caffeine,
-    paired: bool,
-    engaged: bool,
-    shutdown: bool,
+enum WorkerCmd {
+    Update { paired: bool, engaged: bool },
+    Shutdown,
 }
 
 /// Daemon handle for the Remote Control keep-awake worker thread.
 ///
-/// Dropping or calling `shutdown()` releases any held assertion synchronously
-/// without waiting for the worker thread.
+/// All backend discovery (`caffeine::find()`), power probing, subprocess
+/// spawning, and child reaping happen strictly on the worker thread; `update`
+/// and `stop_async` are non-blocking channel sends with zero shared locks.
 pub struct Handle {
-    shared: Arc<Mutex<Shared>>,
-    wake: Option<Sender<()>>,
+    tx: Option<Sender<WorkerCmd>>,
+    thread: Option<JoinHandle<()>>,
+    sent_initial: bool,
+    last_paired: bool,
+    last_engaged: bool,
 }
 
 impl Handle {
@@ -197,37 +209,42 @@ impl Handle {
         on_state: impl Fn(RemoteAwake) + Send + 'static,
     ) -> Self {
         Self::start_with(
-            crate::caffeine::find(),
+            crate::caffeine::find,
             crate::caffeine::remote_why(board_name),
             prefs_path,
+            POWER_POLL_EVERY,
+            WORKER_BEAT_ACTIVE,
+            WORKER_BEAT_IDLE,
             crate::caffeine::power_source,
             on_state,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_with(
-        hold: Hold,
+        find_hold: impl FnOnce() -> Hold + Send + 'static,
         why: String,
         prefs_path: Option<PathBuf>,
+        power_poll_every: Duration,
+        beat_active: Duration,
+        beat_idle: Duration,
         power_probe: impl Fn() -> PowerSource + Send + 'static,
         on_state: impl Fn(RemoteAwake) + Send + 'static,
     ) -> Self {
-        let shared = Arc::new(Mutex::new(Shared {
-            keeper: Caffeine::new_with_why(hold, why),
-            paired: false,
-            engaged: false,
-            shutdown: false,
-        }));
         let (tx, rx) = channel();
-        let worker_shared = Arc::clone(&shared);
-        let spawned = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("mesimon-remote-awake".into())
             .spawn(move || {
                 let mut worker = Worker {
-                    shared: worker_shared,
+                    keeper: Caffeine::new_with_why(find_hold(), why),
                     prefs_path,
+                    power_poll_every,
+                    beat_active,
+                    beat_idle,
                     power_probe,
                     on_state,
+                    paired: false,
+                    engaged: false,
                     pref_stamp: None,
                     pref_checked: false,
                     pref_on: false,
@@ -236,44 +253,45 @@ impl Handle {
                     last_reported: None,
                 };
                 worker.run(&rx);
-            });
-        let wake = spawned.ok().map(|_| tx);
-        Self { shared, wake }
+            })
+            .ok();
+        let tx = thread.as_ref().map(|_| tx);
+        Self { tx, thread, sent_initial: false, last_paired: false, last_engaged: false }
     }
 
-    /// Update the board's paired / engaged flags. Wakes the worker on changes.
-    pub fn update(&self, paired: bool, engaged: bool) {
-        let changed = {
-            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            if s.shutdown || (s.paired == paired && s.engaged == engaged) {
-                false
-            } else {
-                s.paired = paired;
-                s.engaged = engaged;
-                if !paired || !engaged {
-                    // Release synchronously on drop-out edges.
-                    s.keeper.drive(false);
-                }
-                true
-            }
-        };
-        if changed {
-            if let Some(tx) = &self.wake {
-                let _ = tx.send(());
-            }
+    /// Non-blocking state update for the worker thread.
+    pub fn update(&mut self, paired: bool, engaged: bool) {
+        if self.sent_initial && self.last_paired == paired && self.last_engaged == engaged {
+            return;
+        }
+        self.sent_initial = true;
+        self.last_paired = paired;
+        self.last_engaged = engaged;
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WorkerCmd::Update { paired, engaged });
         }
     }
 
-    /// Synchronously release any active hold and stop the worker thread.
+    /// Ask the worker to release its hold and exit without blocking the writer
+    /// thread (used when Remote Control is disabled live).
+    pub fn stop_async(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(WorkerCmd::Shutdown);
+        }
+        // Detach: the worker exits immediately on `Shutdown` and releases its
+        // `Caffeine` hold on drop without stalling the daemon main loop.
+        self.thread.take();
+    }
+
+    /// Stop the worker thread and wait for it to release any active hold
+    /// synchronously (used during daemon shutdown and handle drop).
     pub fn shutdown(&mut self) {
-        {
-            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            s.shutdown = true;
-            s.paired = false;
-            s.engaged = false;
-            s.keeper.drive(false);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(WorkerCmd::Shutdown);
         }
-        self.wake.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -284,10 +302,15 @@ impl Drop for Handle {
 }
 
 struct Worker<P, F> {
-    shared: Arc<Mutex<Shared>>,
+    keeper: Caffeine,
     prefs_path: Option<PathBuf>,
+    power_poll_every: Duration,
+    beat_active: Duration,
+    beat_idle: Duration,
     power_probe: P,
     on_state: F,
+    paired: bool,
+    engaged: bool,
     pref_stamp: Option<FileStamp>,
     pref_checked: bool,
     pref_on: bool,
@@ -301,14 +324,52 @@ where
     P: Fn() -> PowerSource,
     F: Fn(RemoteAwake),
 {
-    fn run(&mut self, rx: &Receiver<()>) {
+    fn run(&mut self, rx: &Receiver<WorkerCmd>) {
         loop {
-            let active = self.pass();
-            let beat = if active { WORKER_BEAT_ACTIVE } else { WORKER_BEAT_IDLE };
-            match rx.recv_timeout(beat) {
-                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+            if !self.drain(rx) {
+                self.keeper.drive(false);
+                return;
             }
+            let active = self.pass();
+            let beat = if active { self.beat_active } else { self.beat_idle };
+            match rx.recv_timeout(beat) {
+                Ok(cmd) => {
+                    if !self.apply_cmd(cmd) {
+                        self.keeper.drive(false);
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.keeper.drive(false);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn drain(&mut self, rx: &Receiver<WorkerCmd>) -> bool {
+        loop {
+            match rx.try_recv() {
+                Ok(cmd) => {
+                    if !self.apply_cmd(cmd) {
+                        return false;
+                    }
+                }
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => return false,
+            }
+        }
+    }
+
+    fn apply_cmd(&mut self, cmd: WorkerCmd) -> bool {
+        match cmd {
+            WorkerCmd::Update { paired, engaged } => {
+                self.paired = paired;
+                self.engaged = engaged;
+                true
+            }
+            WorkerCmd::Shutdown => false,
         }
     }
 
@@ -327,16 +388,9 @@ where
 
     fn pass(&mut self) -> bool {
         self.refresh_pref();
-        let (paired, engaged, shutdown) = {
-            let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (s.paired, s.engaged, s.shutdown)
-        };
-        if shutdown {
-            return false;
-        }
-        let needs_power_check = self.pref_on && paired && engaged;
+        let needs_power_check = self.pref_on && self.paired && self.engaged;
         if needs_power_check {
-            let stale = self.last_power_at.is_none_or(|t| t.elapsed() >= POWER_POLL_EVERY);
+            let stale = self.last_power_at.is_none_or(|t| t.elapsed() >= self.power_poll_every);
             if stale {
                 self.last_power = (self.power_probe)();
                 self.last_power_at = Some(Instant::now());
@@ -346,31 +400,20 @@ where
             self.last_power_at = None;
         }
         let want = needs_power_check && self.last_power.allows_ac_hold();
-        let (possible, holding, shutdown_now) = {
-            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            if s.shutdown {
-                return false;
-            }
-            let effective_want = want && s.paired && s.engaged;
-            s.keeper.drive(effective_want);
-            (s.keeper.possible(), s.keeper.holding(), s.shutdown)
-        };
-        if shutdown_now {
-            return false;
-        }
+        self.keeper.drive(want);
         let state = classify_state(
             self.pref_on,
-            possible,
-            paired,
-            engaged,
+            self.keeper.possible(),
+            self.paired,
+            self.engaged,
             self.last_power,
-            holding,
+            self.keeper.holding(),
         );
         if self.last_reported != Some(state) {
             self.last_reported = Some(state);
             (self.on_state)(state);
         }
-        want
+        needs_power_check
     }
 }
 
@@ -378,9 +421,10 @@ where
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Arc;
 
     #[test]
-    fn interactive_request_classifier_filters_background_polls() {
+    fn interactive_request_classifier_filters_background_polls_notes_and_reconnect_foreground() {
         assert!(!is_interactive_request(&Request::Snapshot, None));
         assert!(!is_interactive_request(&Request::Status { command: 1 }, None));
         assert!(!is_interactive_request(
@@ -388,6 +432,11 @@ mod tests {
             None
         ));
         assert!(!is_interactive_request(&Request::Notes { ticket: "t".into() }, None));
+        // Note body reads are auto-prefetched by NoteBook and must not renew.
+        assert!(!is_interactive_request(
+            &Request::Note { ticket: "t".into(), note: "n".into() },
+            None
+        ));
         assert!(!is_interactive_request(
             &Request::Transcript {
                 ticket: "t".into(),
@@ -410,8 +459,9 @@ mod tests {
             },
             None
         ));
-        // Foreground: changing ticket is interactive; same ticket or None is not.
-        assert!(is_interactive_request(
+        // Foreground: initial connect/reconnect (`None -> Some(t1)`), same ticket,
+        // and tab hide (`None`) are all passive; only switching between tickets is interactive.
+        assert!(!is_interactive_request(
             &Request::Foreground { ticket: Some("t1".into()) },
             None
         ));
@@ -424,11 +474,7 @@ mod tests {
             Some("t1")
         ));
         assert!(!is_interactive_request(&Request::Foreground { ticket: None }, Some("t1")));
-        // Actions and opening a note are interactive.
-        assert!(is_interactive_request(
-            &Request::Note { ticket: "t".into(), note: "n".into() },
-            None
-        ));
+        // Mutating actions are interactive.
         assert!(is_interactive_request(
             &Request::Prompt {
                 ticket: "t".into(),
@@ -502,7 +548,7 @@ mod tests {
         );
         assert_eq!(
             classify_state(true, true, true, true, PowerSource::Unknown, false),
-            RemoteAwake::Battery
+            RemoteAwake::PowerUnknown
         );
         assert_eq!(
             classify_state(true, true, true, true, PowerSource::Ac, true),
@@ -531,22 +577,41 @@ mod tests {
         assert!(!read_global_pref(&path));
     }
 
+    /// Exercises direct AC -> Battery -> Unknown -> AC transitions while
+    /// actively engaged, plus synchronous child release on `shutdown()` while
+    /// actively holding (using a real helper script that writes its pid).
     #[test]
-    fn worker_holds_on_ac_pauses_on_battery_and_releases_on_shutdown() {
+    fn worker_transitions_ac_to_battery_and_releases_active_hold_on_shutdown() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         let prefs = dir.path().join("prefs.json");
         std::fs::write(&prefs, r#"{"keep_awake_remote": true}"#).unwrap();
 
-        let power = Arc::new(AtomicU8::new(0)); // 0 = Ac, 1 = Battery
+        let pid_file = dir.path().join("holder.pid");
+        let holder_script = dir.path().join("holder.sh");
+        std::fs::write(
+            &holder_script,
+            format!("#!/bin/sh\necho $$ > \"{}\"\nexec cat\n", pid_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&holder_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let power = Arc::new(AtomicU8::new(0)); // 0 = Ac, 1 = Battery, 2 = Unknown
         let power_for_probe = Arc::clone(&power);
         let (tx, rx) = channel();
+        let script_str = holder_script.to_string_lossy().into_owned();
         let mut handle = Handle::start_with(
-            Hold::program("cat"),
+            move || Hold::program(&script_str),
             "mesimon: Remote Control (test)".into(),
             Some(prefs.clone()),
+            Duration::from_millis(30),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
             move || match power_for_probe.load(Ordering::Relaxed) {
                 0 => PowerSource::Ac,
-                _ => PowerSource::Battery,
+                1 => PowerSource::Battery,
+                _ => PowerSource::Unknown,
             },
             move |state| {
                 let _ = tx.send(state);
@@ -566,27 +631,44 @@ mod tests {
             }
         };
 
+        let read_pid = || -> Option<i32> {
+            std::fs::read_to_string(&pid_file).ok()?.trim().parse::<i32>().ok()
+        };
+        let wait_pid = || -> i32 {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Some(pid) = read_pid() {
+                    return pid;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("holder script never wrote pid");
+        };
+
         wait_state(RemoteAwake::Idle);
         handle.update(true, true);
         wait_state(RemoteAwake::Holding);
-        assert!(handle.shared.lock().unwrap().keeper.holding());
+        let pid1 = wait_pid();
+        assert_eq!(unsafe { libc::kill(pid1, 0) }, 0, "holder should be alive on AC");
 
-        // Switching to battery pauses and releases the holder.
+        // Direct AC -> Battery while still engaged (no disengage in between).
         power.store(1, Ordering::Relaxed);
-        // Trigger a fresh power probe by toggling engaged off/on or waiting;
-        // disengaging releases synchronously, re-engaging probes immediately.
-        handle.update(true, false);
-        assert!(!handle.shared.lock().unwrap().keeper.holding());
-        wait_state(RemoteAwake::Idle);
-        handle.update(true, true);
         wait_state(RemoteAwake::Battery);
-        assert!(!handle.shared.lock().unwrap().keeper.holding());
+        assert_eq!(unsafe { libc::kill(pid1, 0) }, -1, "holder must exit when switching to battery");
 
-        // Turning global pref off reports Off.
-        std::fs::write(&prefs, r#"{"keep_awake_remote": false}"#).unwrap();
-        wait_state(RemoteAwake::Off);
+        // Direct Battery -> Unknown reports PowerUnknown (not Battery).
+        power.store(2, Ordering::Relaxed);
+        wait_state(RemoteAwake::PowerUnknown);
 
+        // Direct Unknown -> AC re-acquires a fresh holder.
+        let _ = std::fs::remove_file(&pid_file);
+        power.store(0, Ordering::Relaxed);
+        wait_state(RemoteAwake::Holding);
+        let pid2 = wait_pid();
+        assert_eq!(unsafe { libc::kill(pid2, 0) }, 0, "re-acquired holder alive on AC");
+
+        // Shutdown while actively holding releases and reaps the child synchronously.
         handle.shutdown();
-        assert!(!handle.shared.lock().unwrap().keeper.holding());
+        assert_eq!(unsafe { libc::kill(pid2, 0) }, -1, "shutdown must kill & reap active holder");
     }
 }

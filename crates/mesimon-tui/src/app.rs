@@ -2783,6 +2783,11 @@ pub struct App {
     /// undoes a choice made here that could not be saved.
     release_word_seen: Option<Option<serde_json::Value>>,
     release_pref_checked: Option<Instant>,
+    /// Global `keep_awake_remote` value last seen in `prefs.json` (T-1527), so
+    /// a toggle in another open board is picked up and never overwritten by an
+    /// unrelated save here.
+    keep_awake_remote_seen: Option<bool>,
+    keep_awake_remote_checked: Option<Instant>,
     pub board_prefs: crate::prefs::BoardPrefs,
     pub board_prefs_path: Option<PathBuf>,
     pub board_prefs_write_barred: bool,
@@ -3091,6 +3096,8 @@ impl App {
             prefs_write_barred: false,
             release_word_seen: None,
             release_pref_checked: None,
+            keep_awake_remote_seen: None,
+            keep_awake_remote_checked: None,
             board_prefs: Default::default(),
             board_prefs_path: None,
             board_prefs_write_barred: false,
@@ -4680,7 +4687,11 @@ impl App {
         self.status_top = status_top;
         self.worn_theme = worn_theme;
         self.team = team;
+        let awake_changed = self.control.awake != mesophon.awake;
         self.control = mesophon;
+        if awake_changed {
+            self.reconcile_keep_awake_remote();
+        }
         self.terminals = terminals;
         self.follow_rail_key(held);
         self.machine_tiers = machine_tiers;
@@ -5444,6 +5455,11 @@ impl App {
         if self.release.eligible()
             && self.release_pref_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
             && self.reconcile_release_channel()
+        {
+            dirty = true;
+        }
+        if self.keep_awake_remote_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            && self.reconcile_keep_awake_remote()
         {
             dirty = true;
         }
@@ -7502,6 +7518,7 @@ impl App {
             }
         } else {
             self.reconcile_release_channel();
+            self.reconcile_keep_awake_remote();
             let flavor = pick.unwrap_or(self.machine_prefs.for_ground(self.ground));
             match slot {
                 Slot::One(g) => self.machine_prefs.set(g, flavor),
@@ -7768,9 +7785,10 @@ impl App {
     /// One preference changed: apply it, save the file, and say so — the
     /// Settings rows' shared tail.
     fn set_pref(&mut self, word: &str, set: impl FnOnce(&mut crate::prefs::Prefs)) {
-        // A channel saved elsewhere is taken up before this write carries the
-        // whole document back (T-946).
+        // A channel or global remote keep-awake saved elsewhere is taken up
+        // before this write carries the whole document back (T-946, T-1527).
         self.reconcile_release_channel();
+        self.reconcile_keep_awake_remote();
         set(&mut self.machine_prefs);
         self.resolve_prefs();
         self.after_pref_change();
@@ -7867,6 +7885,36 @@ impl App {
         before != (self.machine_prefs.release_word(), self.release.tag())
     }
 
+    /// Record the loaded `keep_awake_remote` value as last seen on disk so an
+    /// unchanged file never undoes an unsaved in-session toggle, while a toggle
+    /// saved by another open board is always adopted (T-1527).
+    pub(crate) fn seed_keep_awake_remote_seen(&mut self) {
+        if self.prefs_path.is_some() {
+            self.keep_awake_remote_seen = Some(self.machine_prefs.keep_awake_remote);
+        }
+    }
+
+    /// Take up a global `keep_awake_remote` toggle saved by another open board
+    /// since this board last looked (T-1527), so an unrelated save here never
+    /// clobbers it and this board's UI stays in sync with its daemon.
+    pub(crate) fn reconcile_keep_awake_remote(&mut self) -> bool {
+        self.keep_awake_remote_checked = Some(Instant::now());
+        let Some(path) = self.prefs_path.as_ref() else { return false };
+        let Some(disk) = crate::prefs::saved_keep_awake_remote(path) else { return false };
+        if self.keep_awake_remote_seen == Some(disk) {
+            return false;
+        }
+        self.keep_awake_remote_seen = Some(disk);
+        if self.machine_prefs.keep_awake_remote != disk {
+            self.machine_prefs.keep_awake_remote = disk;
+            self.resolve_prefs();
+            self.settle_header();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Before a download replaces this binary (T-946): the record a
     /// promotion needs is saved, by `mesimon update`'s writer, and the
     /// channel this board follows is the one on disk. Otherwise the offer
@@ -7957,6 +8005,9 @@ impl App {
         // not a change made elsewhere.
         if saved.is_ok() && self.release_word_seen.is_some() {
             self.release_word_seen = Some(self.machine_prefs.release_word());
+        }
+        if saved.is_ok() && self.prefs_path.is_some() {
+            self.keep_awake_remote_seen = Some(self.machine_prefs.keep_awake_remote);
         }
         saved
     }
@@ -13847,6 +13898,9 @@ impl App {
                         "holding awake on AC ∙ releases after 15 min idle ∙ display and closed lid still sleep"
                     }
                     Some(RemoteAwake::Battery) => "paused on battery ∙ resumes on AC power",
+                    Some(RemoteAwake::PowerUnknown) => {
+                        "power source unknown ∙ paused to avoid battery drain"
+                    }
                     Some(RemoteAwake::Unavailable) => {
                         "nothing on this machine can hold it awake ∙ mesimon doctor says what would"
                     }
@@ -32935,6 +32989,67 @@ mod tests {
         app.mode = Mode::Sharing { idx, editing: None, armed: false };
         app.sharing_act().unwrap();
         assert!(matches!(app.mode, Mode::Settings { .. }));
+
+        // PowerUnknown uses explicit wording rather than blaming battery.
+        app.control.awake = Some(RemoteAwake::PowerUnknown);
+        let (_, unknown_detail, _) = app.sharing_words(&SharingRow::ControlAwake, false);
+        assert!(unknown_detail.contains("power source unknown"), "{unknown_detail}");
+    }
+
+    /// Two open boards sharing `prefs.json` (T-1527): toggling an unrelated
+    /// preference in Board B never clobbers Board A's `keep_awake_remote`
+    /// change on disk, and Board B's UI adopts the live disk value.
+    #[test]
+    fn two_open_boards_preserve_remote_keep_awake_toggle_across_unrelated_saves() {
+        let dir = std::env::temp_dir().join(format!("msmn-two-boards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        let mut seed = crate::prefs::Prefs::default();
+        seed.keep_awake_remote = true;
+        crate::prefs::save(&path, &seed).unwrap();
+
+        let make_board = |p: &std::path::Path| {
+            let mut app = app_three_columns();
+            let loaded = crate::prefs::load(p);
+            app.machine_prefs = loaded.prefs;
+            app.prefs_path = Some(p.to_path_buf());
+            app.seed_keep_awake_remote_seen();
+            app.resolve_prefs();
+            app
+        };
+
+        let mut board_a = make_board(&path);
+        let mut board_b = make_board(&path);
+        assert!(board_a.prefs.keep_awake_remote);
+        assert!(board_b.prefs.keep_awake_remote);
+
+        // Board A disables keep_awake_remote.
+        let ctx_a = board_a.ctx();
+        board_a.dispatch(Verb::KeepAwakeRemote, Key::Enter, Scope::Menu, &ctx_a).unwrap();
+        assert!(!board_a.prefs.keep_awake_remote);
+        assert_eq!(crate::prefs::saved_keep_awake_remote(&path), Some(false));
+
+        // Board B (still caching `true` in memory) toggles an unrelated pref (Mouse).
+        let ctx_b = board_b.ctx();
+        board_b.dispatch(Verb::Mouse, Key::Enter, Scope::Menu, &ctx_b).unwrap();
+
+        // Disk must keep `keep_awake_remote: false` and Board B's UI must agree.
+        assert_eq!(
+            crate::prefs::saved_keep_awake_remote(&path),
+            Some(false),
+            "Board B must not clobber Board A's keep_awake_remote toggle"
+        );
+        assert!(
+            !board_b.prefs.keep_awake_remote,
+            "Board B must reconcile its in-memory keep_awake_remote to disk"
+        );
+        let reloaded = crate::prefs::load(&path).prefs;
+        assert!(!reloaded.keep_awake_remote);
+        assert!(!reloaded.mouse);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The menu row flips the preference and the next snooze carries it.

@@ -522,6 +522,13 @@ impl Control {
             awake: None,
         }
     }
+    pub(super) fn remote_awake_stop_async(&mut self) {
+        self.remote_awake_policy.clear();
+        if let Some(mut handle) = self.remote_awake.take() {
+            handle.stop_async();
+        }
+        self.awake = None;
+    }
     pub(super) fn remote_awake_shutdown(&mut self) {
         self.remote_awake_policy.clear();
         if let Some(mut handle) = self.remote_awake.take() {
@@ -727,7 +734,7 @@ impl Daemon {
                     });
                 }
                 self.control.shelf.forget();
-                self.control.remote_awake_shutdown();
+                self.control.remote_awake_stop_async();
                 self.control.stored = None;
                 self.control.barred = false;
                 self.control.high.clear();
@@ -821,16 +828,23 @@ impl Daemon {
         self.control.remote_awake_policy.on_interactive(Instant::now(), paired);
         self.control_drive_remote_awake();
     }
+    pub(super) fn control_agents_working(&self) -> bool {
+        self.board.sessions.iter().any(|s| {
+            mesimon_core::quiet::is_mid_turn(s)
+                || (s.kind.is_agent()
+                    && s.state.has_pane()
+                    && self.foregrounds.contains_key(&s.id))
+        }) || !self.owed.is_empty()
+    }
     fn control_drive_remote_awake(&mut self) {
         if self.control.stored.is_none() {
             if self.control.remote_awake.is_some() || self.control.awake.is_some() {
-                self.control.remote_awake_shutdown();
+                self.control.remote_awake_stop_async();
             }
             return;
         }
         let paired = self.control.stored.as_ref().is_some_and(|s| !s.grants.is_empty());
-        let agents_working = self.board.sessions.iter().any(mesimon_core::quiet::is_mid_turn)
-            || !self.owed.is_empty();
+        let agents_working = self.control_agents_working();
         let engaged = self.control.remote_awake_policy.tick(Instant::now(), paired, agents_working);
         let handle = self.control.remote_awake.get_or_insert_with(|| {
             let board_name = self
@@ -1311,7 +1325,12 @@ impl Daemon {
                     conversation,
                 ) {
                     Some(reply) => reply,
-                    None => return,
+                    None => {
+                        if interactive {
+                            self.control_note_interactive();
+                        }
+                        return;
+                    }
                 }
             }
             api::Request::Prompt { ticket, session, text, queued, tier, uploads } => {
@@ -4674,12 +4693,16 @@ impl Daemon {
     fn control_mail(&mut self, items: Vec<control::MailItem>) {
         let Some(board) = self.control.stored.as_ref().map(|s| s.board) else { return };
         let more = !items.is_empty();
+        let mut accepted = false;
         for item in items {
-            let answer = self.control_file_mail(board, item);
+            let (answer, applied) = self.control_file_mail(board, item);
+            accepted |= applied;
             self.control.send(answer);
         }
-        if more {
+        if accepted {
             self.control_note_interactive();
+        }
+        if more {
             self.control.send(Wire::Collect { board });
         }
     }
@@ -4687,7 +4710,9 @@ impl Daemon {
     /// One envelope: opened with the grant it claims, filed at most once, and
     /// answered by a receipt only that grant's browser can open. A sender
     /// with no grant, or a letter that does not open, is dropped unanswered.
-    fn control_file_mail(&mut self, board: BoardId, item: control::MailItem) -> Wire {
+    /// Returns `(wire, accepted)` where `accepted` is true only when a freshly
+    /// authenticated, non-replayed, non-rejected letter was applied.
+    fn control_file_mail(&mut self, board: BoardId, item: control::MailItem) -> (Wire, bool) {
         let control::MailItem { device, envelope } = item;
         let id = envelope.id;
         let discard = Wire::Discard { device, id };
@@ -4698,31 +4723,31 @@ impl Daemon {
             .and_then(|s| s.grants.iter().find(|g| g.device == device))
             .cloned()
         else {
-            return discard;
+            return (discard, false);
         };
         if !self.control_granted(grant.id, device) {
-            return discard;
+            return (discard, false);
         }
         let Some(body) = self.control.keys.as_ref().and_then(|keys| {
             control::open_mail(board, grant.id, &envelope, keys, &grant.public).ok()
         }) else {
-            return discard;
+            return (discard, false);
         };
-        let reply = self.control_filed(&grant, id, body);
+        let (reply, applied) = self.control_filed(&grant, id, body);
         let receipt = serde_json::to_value(&reply).ok().and_then(|body| {
             let keys = self.control.keys.as_ref()?;
             control::seal_receipt(board, grant.id, id, keys, &grant.public, body).ok()
         });
         match receipt {
-            Some(receipt) => Wire::Collected { device, receipt: Box::new(receipt) },
-            None => discard,
+            Some(receipt) => (Wire::Collected { device, receipt: Box::new(receipt) }, applied),
+            None => (discard, false),
         }
     }
 
     /// File one opened envelope, or give the answer it already had. Written
     /// while its browser was away, it lands where it can: a column the board
     /// has since lost becomes the default one, and a tag it lost is dropped.
-    fn control_filed(&mut self, grant: &Grant, id: ObjectId, body: serde_json::Value) -> Reply {
+    fn control_filed(&mut self, grant: &Grant, id: ObjectId, body: serde_json::Value) -> (Reply, bool) {
         let letter = api::read_letter(body);
         if let Some(api::Letter::Note(note)) = letter {
             return self.control_filed_note(grant, id, note);
@@ -4732,23 +4757,29 @@ impl Daemon {
         }
         let hex = id.to_hex();
         if let Some(t) = self.board.tickets.iter().find(|t| t.envelope.as_deref() == Some(&hex)) {
-            return Reply::Created {
-                ticket: t.id.to_string(),
-                key: t.short_key.clone(),
-                column: t.column.clone(),
-            };
+            return (
+                Reply::Created {
+                    ticket: t.id.to_string(),
+                    key: t.short_key.clone(),
+                    column: t.column.clone(),
+                },
+                false,
+            );
         }
         if let Some(f) =
             self.control.stored.as_ref().and_then(|s| s.filed.iter().find(|f| f.envelope == id))
         {
-            return Reply::Created {
-                ticket: f.ticket.clone(),
-                key: f.key.clone(),
-                column: f.column.clone(),
-            };
+            return (
+                Reply::Created {
+                    ticket: f.ticket.clone(),
+                    key: f.key.clone(),
+                    column: f.column.clone(),
+                },
+                false,
+            );
         }
         let Some(api::Letter::Ticket(ticket)) = letter else {
-            return Reply::Rejected { message: "the ticket did not read".into() };
+            return (Reply::Rejected { message: "the ticket did not read".into() }, false);
         };
         let column = ticket.column.filter(|c| self.board.column(c).is_some());
         let tags: Vec<_> = ticket
@@ -4765,6 +4796,7 @@ impl Daemon {
             &tags,
             Via::Mail(id),
         );
+        let applied = matches!(reply, Reply::Created { .. });
         if let Reply::Created { ticket, key, column } = &reply {
             if let Some(mut s) = self.control.stored.clone() {
                 s.filed.push(Filed {
@@ -4781,7 +4813,7 @@ impl Daemon {
                 self.control.stored = Some(s);
             }
         }
-        reply
+        (reply, applied)
     }
 
     // ---- notes (T-532) ----------------------------------------------------
@@ -4789,9 +4821,14 @@ impl Daemon {
     /// A note edit written while the terminal was away, applied once. A
     /// replayed letter gets the answer it had; an edit whose words the note
     /// already holds was this letter, written before a crash cut its answer.
-    fn control_filed_note(&mut self, grant: &Grant, id: ObjectId, note: api::MailNote) -> Reply {
+    fn control_filed_note(
+        &mut self,
+        grant: &Grant,
+        id: ObjectId,
+        note: api::MailNote,
+    ) -> (Reply, bool) {
         if let Some(answer) = self.control_answered(id) {
-            return answer;
+            return (answer, false);
         }
         let by = Principal::Paired { device: grant.device.to_hex(), grant: grant.id.to_hex() };
         let already = self.control_note_body(&note.ticket, note.note.as_deref()).and_then(
@@ -4805,13 +4842,24 @@ impl Daemon {
                 })
             },
         );
-        let answer = already.unwrap_or_else(|| {
-            self.control_write_note(&by, &note.ticket, note.note.as_deref(), note.text, note.rev)
-        });
+        let (answer, applied) = match already {
+            Some(answer) => (answer, false),
+            None => {
+                let answer = self.control_write_note(
+                    &by,
+                    &note.ticket,
+                    note.note.as_deref(),
+                    note.text,
+                    note.rev,
+                );
+                let ok = !matches!(answer, Reply::Revoked | Reply::Rejected { .. });
+                (answer, ok)
+            }
+        };
         // A failed save costs the replay guard only: an edit is answered
         // again by its words, a delete by the note being gone.
         self.control_keep_answer(id, &answer);
-        answer
+        (answer, applied)
     }
 
     /// The answer a note's or a prompt's letter already had, if any.
@@ -4844,19 +4892,20 @@ impl Daemon {
         grant: &Grant,
         id: ObjectId,
         prompt: api::MailPrompt,
-    ) -> Reply {
+    ) -> (Reply, bool) {
         if let Some(answer) = self.control_answered(id) {
-            return answer;
+            return (answer, false);
         }
         let by = Principal::Paired { device: grant.device.to_hex(), grant: grant.id.to_hex() };
         let target = (prompt.ticket.as_str(), prompt.session.as_deref());
         let answer = self.control_mail_prompt(&by, target, prompt.text);
         self.control_keep_answer(id, &answer);
+        let applied = !matches!(answer, Reply::Revoked | Reply::Rejected { .. });
         if let Reply::Delivery { .. } = answer {
             self.drain_queue();
             self.broadcast();
         }
-        answer
+        (answer, applied)
     }
 
     /// Words already going into the pane `id`: a launch's parked words, a
@@ -13899,5 +13948,226 @@ mod t1518_tests {
             );
             assert!(d.control.dialog_deliveries[&worker_id].walk.decision_seen);
         });
+    }
+}
+
+#[cfg(test)]
+mod t1527_remote_awake_tests {
+    use super::*;
+
+    fn paired_daemon(dir: &std::path::Path) -> (Daemon, mesimon_team::crypto::DeviceKeys, Grant, String) {
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir);
+        let credential = mesimon_team::wire::Credential::generate();
+        d.control.identity = Some(hex::encode(&credential.hash()));
+        let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
+        d.team.device = Some(crate::team::device::DeviceFile {
+            credential: Some(credential),
+            ..crate::team::device::DeviceFile::fresh("host".into(), relay)
+        });
+        let host_keys = mesimon_team::crypto::DeviceKeys::generate();
+        let phone_keys = mesimon_team::crypto::DeviceKeys::generate();
+        let board_id = BoardId::random();
+        let grant = Grant {
+            id: BoardId::random(),
+            device: phone_keys.id(),
+            public: phone_keys.public(),
+            name: "Phone".into(),
+        };
+        let challenge = ObjectId::random();
+        let (channel, _) = Channel::host(
+            board_id,
+            grant.id,
+            d.control.incarnation,
+            phone_keys.public(),
+            &host_keys,
+            serde_json::json!({}),
+            challenge,
+        )
+        .unwrap();
+        let host_id = host_keys.id();
+        d.control.keys = Some(host_keys);
+        d.control.stored = Some(Stored {
+            schema: 1,
+            board: board_id,
+            host: host_id,
+            grants: vec![grant.clone()],
+            filed: Vec::new(),
+            noted: Vec::new(),
+            shelf_off: false,
+        });
+        let peer_id = "peer-1".to_string();
+        d.control.peers.insert(
+            peer_id.clone(),
+            Peer {
+                grant: grant.id,
+                device: phone_keys.id(),
+                channel,
+                subscribed: true,
+                foreground: None,
+                floor: 1,
+                ceiling: 1_000_000,
+                high: 0,
+            },
+        );
+        (d, phone_keys, grant, peer_id)
+    }
+
+    fn cmd(d: &Daemon, id: u64, request: api::Request) -> api::Command {
+        api::Command { incarnation: d.control.incarnation.to_hex(), id, request }
+    }
+
+    /// Blockers #1 & #2: passive Note prefetches and initial reconnect
+    /// Foreground(None -> Some(T)) do not arm the 15-min timer; deliberate
+    /// ticket switches and async Transcript history scrolls (`before: Some`) do.
+    #[test]
+    fn passive_note_and_reconnect_foreground_do_not_arm_but_history_scroll_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _, peer) = paired_daemon(dir.path());
+        let session = d.board.sessions[0].id;
+        let t1 = d.board.sessions[0].ticket;
+        let t2 = ulid::Ulid(222);
+        let mk_ticket = |id: ulid::Ulid, key: &str| -> Ticket {
+            serde_json::from_value(serde_json::json!({
+                "id": id.to_string(),
+                "short_key": key,
+                "title": key,
+                "column": "TODO",
+                "order": key,
+                "created_at": "@0"
+            }))
+            .unwrap()
+        };
+        d.board.tickets.push(mk_ticket(t1, "T-1"));
+        d.board.tickets.push(mk_ticket(t2, "T-2"));
+
+        // Write a real transcript file so `control_transcript` takes the async
+        // background-read path (returning `None` from `control_transcript`).
+        let transcript_path = dir.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript_path,
+            "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+        d.board.sessions[0].transcript_path = Some(transcript_path.to_string_lossy().into_owned());
+
+        // 1. Reconnect Foreground (None -> Some(t1)) is passive.
+        d.control_command(&peer, cmd(&d, 1, api::Request::Foreground { ticket: Some(t1.to_string()) }));
+        assert!(
+            !d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "initial Foreground on connect/reconnect must not arm keep-awake"
+        );
+
+        // 2. Passive Note body prefetch does not arm.
+        d.control_command(
+            &peer,
+            cmd(&d, 2, api::Request::Note { ticket: t1.to_string(), note: "01".into() }),
+        );
+        assert!(
+            !d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "Note body read must not arm keep-awake"
+        );
+
+        // 3. Explicit ticket switch (Some(t1) -> Some(t2)) DOES arm.
+        d.control_command(&peer, cmd(&d, 3, api::Request::Foreground { ticket: Some(t2.to_string()) }));
+        assert!(
+            d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "switching from one known ticket to another must arm keep-awake"
+        );
+
+        // 4. Async Transcript history scroll (`before: Some`) re-arms despite early return.
+        d.control.remote_awake_policy.clear();
+        assert!(!d.control.remote_awake_policy.is_engaged(Instant::now()));
+        d.control_command(
+            &peer,
+            cmd(
+                &d,
+                4,
+                api::Request::Transcript {
+                    ticket: t1.to_string(),
+                    session: session.to_string(),
+                    before: Some(10),
+                    after: None,
+                    conversation: None,
+                    limit: Some(10),
+                },
+            ),
+        );
+        assert!(
+            d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "deliberate Transcript(before: Some) async dispatch must arm keep-awake"
+        );
+        d.control.remote_awake_shutdown();
+    }
+
+    /// Blocker #3: discarded/revoked/replayed mail does not arm the timer;
+    /// only a freshly accepted, authenticated mail item does.
+    #[test]
+    fn revoked_and_replayed_mail_do_not_arm_but_fresh_mail_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, phone_keys, grant, _) = paired_daemon(dir.path());
+        let host_pub = d.control.keys.as_ref().unwrap().public();
+        let board_id = d.control.stored.as_ref().unwrap().board;
+
+        // 1. Unknown/revoked device mail is discarded and does not engage.
+        let stranger = mesimon_team::crypto::DeviceKeys::generate();
+        let bad_env = control::seal_mail(
+            board_id,
+            grant.id,
+            &stranger,
+            &host_pub,
+            serde_json::json!({ "title": "Stranger" }),
+        )
+        .unwrap();
+        d.control_mail(vec![control::MailItem { device: stranger.id(), envelope: bad_env }]);
+        assert!(
+            !d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "discarded stranger mail must not arm keep-awake"
+        );
+
+        // 2. Fresh authenticated mail ticket DOES engage.
+        let good_env = control::seal_mail(
+            board_id,
+            grant.id,
+            &phone_keys,
+            &host_pub,
+            serde_json::json!({ "title": "From phone" }),
+        )
+        .unwrap();
+        d.control_mail(vec![control::MailItem {
+            device: phone_keys.id(),
+            envelope: good_env.clone(),
+        }]);
+        assert!(
+            d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "freshly accepted mail ticket must arm keep-awake"
+        );
+
+        // 3. Replaying the same already-filed envelope does NOT re-arm.
+        d.control.remote_awake_policy.clear();
+        d.control_mail(vec![control::MailItem { device: phone_keys.id(), envelope: good_env }]);
+        assert!(
+            !d.control.remote_awake_policy.is_engaged(Instant::now()),
+            "replayed mail envelope must not re-arm keep-awake"
+        );
+        d.control.remote_awake_shutdown();
+    }
+
+    /// Blocker #7: a live `!` foreground command recorded in `self.foregrounds`
+    /// counts as active work and extends an engaged Remote Control window.
+    #[test]
+    fn live_foreground_command_extends_engaged_remote_awake_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _, _) = paired_daemon(dir.path());
+        let sid = d.board.sessions[0].id;
+        d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        d.owed.clear();
+        assert!(!d.control_agents_working(), "idle seat with no foreground is quiet");
+
+        d.foregrounds.insert(sid, "cargo test".into());
+        assert!(
+            d.control_agents_working(),
+            "live foreground `!` command must count as active work for remote keep-awake"
+        );
+        d.control.remote_awake_shutdown();
     }
 }
