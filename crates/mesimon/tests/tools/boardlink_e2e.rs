@@ -571,31 +571,30 @@ fn ambiguous_peer_send_after_request_write_is_explicit_and_settles_on_reply() {
         })
     });
 
-    // If the peer did process the ask and its crown replies back to A, A classifies
-    // the incoming message as a reply (`GotReply` + Board reply template) and settles.
+    // An incoming ask from that peer while our send was ambiguous is NOT falsely
+    // stamped `reply: true` (the peer may have dropped our send and asked its own
+    // question); a subsequent confirmed outbound ask settles the exchange cleanly.
     let got_a = a.stub.as_ref().unwrap().with_file_name("got.txt");
     match ca.send(
         Principal::Peer { board: root.clone() },
         Command::PeerAsk {
             crown_key: "T-7".into(),
             crown_title: "Peer crown".into(),
-            text: "mesimon-amb-1513-ack deployed".into(),
+            text: "mesimon-amb-1513-question".into(),
         },
     ) {
         Response::PeerAsked(PeerAnswer { reply, .. }) => {
-            assert!(reply, "incoming words after ambiguous outbound ask are recognized as reply");
+            assert!(!reply, "unconfirmed outbound ask must not stamp incoming ask as reply");
         }
-        other => panic!("peer reply to A: {other:?}"),
+        other => panic!("peer ask to A: {other:?}"),
     }
-    wait_until(Duration::from_secs(10), "peer reply to land in A's pane", || {
-        std::fs::read_to_string(&got_a)
-            .unwrap_or_default()
-            .contains("mesimon-amb-1513-ack deployed")
+    wait_until(Duration::from_secs(10), "peer question to land in A's pane", || {
+        std::fs::read_to_string(&got_a).unwrap_or_default().contains("mesimon-amb-1513-question")
     });
     let text_a = std::fs::read_to_string(&got_a).unwrap();
     assert!(
-        text_a.contains(&format!("The crown of the {name} board replied:")),
-        "rendered with Board reply template: {text_a}"
+        text_a.contains(&format!("The crown of the {name} board (T-7 \"Peer crown\") asks:")),
+        "rendered with Board ask template rather than false reply: {text_a}"
     );
-    assert!(touches_of(&mut ca).iter().any(|t| t.action == TouchAction::GotReply));
+    assert!(touches_of(&mut ca).iter().any(|t| t.action == TouchAction::Received));
 }

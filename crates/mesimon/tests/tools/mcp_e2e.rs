@@ -132,6 +132,10 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
     assert!(matches!(legacy(&filed), LegacyResponse::AgentCreated { replayed: false, .. }));
     assert!(filed["seen"].as_str().is_some_and(|s| s.starts_with("receipt:")), "{filed}");
 
+    // Protocol 1 shims remain supported alongside protocol 0 and current MCP_PROTOCOL.
+    let p1_read = compatibility_call(&mut c, sid, Command::AgentGetTicket { full: false }, Some(1));
+    assert_eq!(p1_read["resp"], "agent_ticket", "{p1_read}");
+
     // With a contract the daemon cannot speak, the same authorized write
     // is refused before dispatch, not after its result becomes unreadable.
     let refused = compatibility_call(

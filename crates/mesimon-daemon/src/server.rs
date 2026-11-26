@@ -3812,7 +3812,7 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
         }
         let mut delivered = None;
         let mut told = None;
-        let mut legacy_agent = false;
+        let mut client_protocol = mesimon_core::command::MCP_PROTOCOL;
         let resp = match serde_json::from_str::<mesimon_core::command::WireRequest>(&line) {
             Ok(request) => {
                 let env = request.envelope;
@@ -3822,8 +3822,9 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
                         break;
                     }
                 }
-                legacy_agent = matches!(env.principal, Principal::Agent { .. })
-                    && request.mcp_protocol != mesimon_core::command::MCP_PROTOCOL;
+                if matches!(env.principal, Principal::Agent { .. }) {
+                    client_protocol = request.mcp_protocol;
+                }
                 let forward = |env| {
                     let (rtx, rrx) = channel();
                     tx.send(Msg::Request(env, request.mcp_protocol, rtx, writer.clone())).ok()?;
@@ -3856,9 +3857,10 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
             }
             Err(e) => Response::Err { message: format!("bad envelope: {e}") },
         };
-        // Deferred replies take this path too. A legacy MCP reader does not
-        // know the wrapper, and stripping it must not mark its rules told.
-        let (resp, told) = mcpcompat::wire_reply(resp, told, legacy_agent);
+        // Deferred replies take this path too. Older MCP readers downgrade
+        // variants introduced in newer contracts; stripping rules on protocol 0
+        // must not mark them told.
+        let (resp, told) = mcpcompat::wire_reply(resp, told, client_protocol);
         // Serialize before taking the socket lock shared with notifications.
         let Ok(json) = serde_json::to_string(&resp) else { break };
         if !write_reply(&writer, &json, told, &tx) {
@@ -17124,6 +17126,8 @@ impl Daemon {
             return Err("enter a shell command after `!`".into());
         }
         if rec.pending_submit || self.owed.contains_key(&id) {
+            let why = if self.brief_parked(id) { BRIEF_WAITING } else { PROMPT_WAITING };
+            self.refuse_before_keys(id, ticket, why);
             return Err("a prompt is already waiting for this session".into());
         }
         if rec.state == SessionState::Running && !plan {
@@ -18372,7 +18376,15 @@ impl Daemon {
             return Err(road::SHELL_LINE_REFUSED.into());
         }
         let t = self.open_ticket(ticket).map_err(str::to_string)?;
-        if (by.is_some() || peer.is_some())
+        if by.is_some() {
+            if let Some(q) = self.queued.iter().find(|q| q.ticket == ticket && q.by.is_none()) {
+                let whose = if q.from_board.is_some() { "a linked board's" } else { "a person's" };
+                return Err(format!(
+                    "{} already has {whose} ask queued; it goes first",
+                    t.short_key
+                ));
+            }
+        } else if peer.is_some()
             && self
                 .queued
                 .iter()
@@ -18973,16 +18985,23 @@ impl Daemon {
             self.want_person(&sid);
         }
         let mut seen: Vec<String> = Vec::new();
+        let mut held_tickets: std::collections::HashSet<ulid::Ulid> =
+            std::collections::HashSet::new();
         let mut take: Vec<usize> = Vec::new();
         let reaping = self.crown_checkout_reaping();
         for i in self.queue_order() {
+            let ticket = self.queued[i].ticket;
+            if held_tickets.contains(&ticket) {
+                continue;
+            }
             // A held ask (T-413) is a person's to send; it neither goes nor
             // takes the checkout's turn from the ask behind it. The same
-            // for one the daemon held on a question (T-420). The crown's
-            // ask the board lets it send (T-550) goes like a person's.
-            if self.board.pane_target(self.queued[i].ticket).is_some_and(|s| s.agy_review_count > 0)
+            // for one the daemon held on a question (T-420). Later asks on
+            // the SAME ticket stay behind its held head in FIFO order.
+            if self.board.pane_target(ticket).is_some_and(|s| s.agy_review_count > 0)
                 || self.queued[i].held_for_person()
             {
+                held_tickets.insert(ticket);
                 continue;
             }
             let cwd = self.queued[i].cwd.clone();

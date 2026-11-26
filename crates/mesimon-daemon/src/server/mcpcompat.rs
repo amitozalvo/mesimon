@@ -21,7 +21,7 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
         return Ok(());
     }
     match protocol {
-        MCP_PROTOCOL => Ok(()),
+        1 | MCP_PROTOCOL => Ok(()),
         0 => match command {
             Command::AgentGetTicket { full } => {
                 *full = true;
@@ -76,7 +76,7 @@ impl Daemon {
             return Response::Err { message: message.into() };
         }
         let response = self.handle(env, stream);
-        if protocol == MCP_PROTOCOL {
+        if protocol >= 1 {
             return response;
         }
         match response {
@@ -91,22 +91,41 @@ impl Daemon {
     }
 }
 
+fn downgrade_ambiguous(response: Response) -> Response {
+    match response {
+        Response::AgentBoardAskUnknown { board, reason, detail, .. } => {
+            Response::Err { message: format!("{board} {reason} ∙ {detail}") }
+        }
+        other => other,
+    }
+}
+
 pub(super) fn wire_reply(
     response: Response,
     told: Option<(uuid::Uuid, u64)>,
-    legacy: bool,
+    protocol: u32,
 ) -> (Response, Option<(uuid::Uuid, u64)>) {
-    if legacy {
-        let inner = match response {
+    if protocol == 0 {
+        let (inner, told) = match response {
             Response::CrownRules { inner, .. } => (*inner, None),
             other => (other, told),
         };
-        return match inner {
-            (Response::AgentBoardAskUnknown { board, reason, detail, .. }, _) => {
-                (Response::Err { message: format!("{board} {reason} ∙ {detail}") }, None)
+        return (downgrade_ambiguous(inner), told);
+    }
+    if protocol < MCP_PROTOCOL {
+        let response = match response {
+            Response::CrownRules { rules, inner, .. }
+                if matches!(*inner, Response::AgentBoardAskUnknown { .. }) =>
+            {
+                Response::CrownRules {
+                    rules,
+                    notes: Vec::new(),
+                    inner: Box::new(downgrade_ambiguous(*inner)),
+                }
             }
-            other => other,
+            other => downgrade_ambiguous(other),
         };
+        return (response, told);
     }
     (response, told)
 }
@@ -122,6 +141,7 @@ mod tests {
         assert!(matches!(read, Command::AgentReadTicket { full: true, plan: true, .. }));
         let mut sample = Command::AgentSampleTicket { key: "T-1".into() };
         assert_eq!(prepare(0, &mut sample), Err(REFRESH));
+        assert!(prepare(1, &mut sample).is_ok());
         assert!(prepare(MCP_PROTOCOL, &mut sample).is_ok());
     }
 
@@ -144,29 +164,53 @@ mod tests {
             notes: Vec::new(),
             inner: Box::new(Response::Err { message: "a refusal".into() }),
         };
-        let (old, old_told) = wire_reply(wrapped(), told, true);
+        let (old, old_told) = wire_reply(wrapped(), told, 0);
         assert!(matches!(old, Response::Err { .. }));
         assert_eq!(old_told, None);
-        let (new, new_told) = wire_reply(wrapped(), told, false);
+        let (p1, p1_told) = wire_reply(wrapped(), told, 1);
+        assert!(matches!(p1, Response::CrownRules { .. }));
+        assert_eq!(p1_told, told);
+        let (new, new_told) = wire_reply(wrapped(), told, MCP_PROTOCOL);
         assert!(matches!(new, Response::CrownRules { .. }));
         assert_eq!(new_told, told);
 
-        let ambiguous = Response::AgentBoardAskUnknown {
+        let ambiguous = || Response::AgentBoardAskUnknown {
             board: "relay".into(),
             reply: false,
             reason: "did not answer in time".into(),
             detail: "the ask was written before timeout; do not resend blindly".into(),
         };
-        let (legacy_amb, legacy_told) = wire_reply(ambiguous.clone(), told, true);
-        match legacy_amb {
+        let (p0_amb, p0_told) = wire_reply(ambiguous(), told, 0);
+        match p0_amb {
             Response::Err { message } => {
-                assert!(message.contains("relay"));
-                assert!(message.contains("do not resend blindly"));
+                assert!(message.contains("relay") && message.contains("do not resend blindly"));
             }
-            other => panic!("expected legacy Err fallback, got {other:?}"),
+            other => panic!("expected protocol 0 Err fallback, got {other:?}"),
         }
-        assert_eq!(legacy_told, None);
-        let (modern_amb, modern_told) = wire_reply(ambiguous, told, false);
+        assert_eq!(p0_told, told);
+
+        // Protocol 1 downgrades AgentBoardAskUnknown to Err while keeping CrownRules intact.
+        let (p1_amb, p1_amb_told) = wire_reply(ambiguous(), told, 1);
+        assert!(matches!(p1_amb, Response::Err { .. }));
+        assert_eq!(p1_amb_told, told);
+
+        let wrapped_amb = Response::CrownRules {
+            rules: "rules".into(),
+            notes: Vec::new(),
+            inner: Box::new(ambiguous()),
+        };
+        let (p0_wrapped, p0_wrapped_told) = wire_reply(wrapped_amb.clone(), told, 0);
+        assert!(matches!(p0_wrapped, Response::Err { .. }));
+        assert_eq!(p0_wrapped_told, None);
+
+        let (p1_wrapped, p1_wrapped_told) = wire_reply(wrapped_amb, told, 1);
+        match p1_wrapped {
+            Response::CrownRules { inner, .. } => assert!(matches!(*inner, Response::Err { .. })),
+            other => panic!("expected protocol 1 CrownRules(Err), got {other:?}"),
+        }
+        assert_eq!(p1_wrapped_told, told);
+
+        let (modern_amb, modern_told) = wire_reply(ambiguous(), told, MCP_PROTOCOL);
         assert!(matches!(modern_amb, Response::AgentBoardAskUnknown { .. }));
         assert_eq!(modern_told, told);
     }
