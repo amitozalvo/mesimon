@@ -10,7 +10,10 @@ use mesimon_team::hex;
 use mesimon_team::relay::RelayEndpoint;
 use mesimon_team::wire::Credential;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 pub const DEVICE_SCHEMA: u32 = 1;
 
@@ -21,7 +24,7 @@ pub struct DeviceFile {
     pub seed: String,
     pub display_name: String,
     pub relay: RelayEndpoint,
-    /// Absent between generating the seed and the relay accepting it.
+    /// Absent on a registration candidate or in an older, unsigned file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<Credential>,
     /// The access code this machine signed in or last renewed with (T-515),
@@ -57,6 +60,10 @@ impl DeviceFile {
         hex::decode::<32>(&self.seed).map(DeviceKeys::from_seed)
     }
 
+    pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        self.seed == other.seed && self.relay == other.relay && self.credential == other.credential
+    }
+
     /// `None` when the file does not exist; an error when it exists and
     /// cannot be read, so a corrupt identity is said out loud rather than
     /// silently replaced.
@@ -78,10 +85,55 @@ impl DeviceFile {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        DeviceLock::acquire(path.to_owned())?.save(self)
+    }
+}
+
+/// One writer for the machine identity, across all of its board daemons.
+/// Keep the lock through registration so only one candidate reaches the relay.
+pub(crate) struct DeviceLock {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl DeviceLock {
+    pub(crate) fn acquire(path: PathBuf) -> Result<Self> {
         if let Some(dir) = path.parent() {
             crate::paths::own_private_dir(dir)?;
         }
-        crate::store::write_atomic(path, &toml::to_string_pretty(self)?, 0o600)
+        let lock_path = path.with_extension("lock");
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .with_context(|| format!("open {}", lock_path.display()))?;
+        // SAFETY: the owned descriptor stays open for the guard's lifetime.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                anyhow::bail!("another relay sign-in or account change is in progress");
+            }
+            return Err(error).with_context(|| format!("lock {}", lock_path.display()));
+        }
+        Ok(Self { path, _lock: lock })
+    }
+
+    pub(crate) fn load(&self) -> Result<Option<DeviceFile>> {
+        DeviceFile::load(&self.path)
+    }
+
+    pub(crate) fn save(&self, device: &DeviceFile) -> Result<()> {
+        crate::store::write_atomic(&self.path, &toml::to_string_pretty(device)?, 0o600)
+    }
+
+    pub(crate) fn remove(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("remove {}", self.path.display())),
+        }
     }
 }
 

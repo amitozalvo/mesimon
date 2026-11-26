@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import traceback
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -137,7 +138,31 @@ def main():
         "browsers": {},        # cred_hex -> {"device": dev_hex, "name": str, "public": dict}
         "peers": {},           # peer_id -> (sock, lock)
         "next_peer": 1,
+        "registrations": {},
     }
+
+    def register(req):
+        code = req.get("code")
+        device = device_id_of(req["public"])
+        with mu:
+            if device in state["registrations"]:
+                resp = {"kind": "error", "code": "denied"}
+            elif code is None:
+                resp = {"kind": "error", "code": "code_required"}
+            elif code != "MSMN-TEST-ONCE" or state["registrations"]:
+                resp = {"kind": "error", "code": "code_invalid"}
+            else:
+                credential = secrets.token_hex(32)
+                state["registrations"][device] = credential
+                resp = {"kind": "registered", "device": device, "credential": credential}
+        # Hold the reply while the test checks what another board can see or do.
+        gate = os.path.join(state_dir, "register-pending")
+        if os.path.exists(gate):
+            with open(os.path.join(state_dir, "register-arrived"), "w"):
+                pass
+            while os.path.exists(gate):
+                time.sleep(0.01)
+        return resp
 
     def handle_tls(raw):
         try:
@@ -151,7 +176,18 @@ def main():
                 frame = json.loads(line.decode("utf-8"))
                 req = frame.get("request", {})
                 kind = req if isinstance(req, str) else req.get("kind")
-                if kind == "control_info":
+                if kind == "register":
+                    resp = register(req)
+                elif kind == "redeem":
+                    with mu:
+                        known = frame.get("credential") in state["registrations"].values()
+                    if known and req.get("code") == "MSMN-TEST-RENEW":
+                        resp = {"kind": "ok"}
+                    else:
+                        resp = {"kind": "error", "code": "code_invalid"}
+                elif kind == "grant":
+                    resp = {"kind": "grant", "until": None}
+                elif kind == "control_info":
                     resp = {"kind": "control_info", "version": 1, "origin": origin}
                 elif kind == "control_mail":
                     resp = {"kind": "control_mail", "version": 1}

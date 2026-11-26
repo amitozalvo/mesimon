@@ -51573,3 +51573,22 @@ second even while idle.
 `mesimon-core` `help::tests::questions_in_a_persons_words_find_their_passage` failed);
 `codex_startup_recovery_e2e::` (5/5); `provider_e2e::` (37/37, fixture audits clean);
 `git diff --check`.
+
+## Open boards pick up the machine's relay sign-in (T-1509, 2026-11-26)
+
+Unsigned daemons check the shared device file once a second and publish a new
+snapshot when they find a registered credential. A sign-in command reads the
+file again under the device lock, so it can adopt a sign-in that landed between
+checks. Remote Control enablement and browser pairing still require explicit
+actions on each board.
+
+The daemon keeps a registration candidate in memory and saves it only after
+the relay accepts it. A nonblocking per-device lock serializes registration
+and account writes across daemons and protects the atomic writer's temporary
+file. A newly entered renewal key is saved after acceptance.
+
+Startup-only loading was ruled out by the two-board reproduction. Restarting
+the second board picked up the identity only after the original credential
+was restored. The loopback regression checks live adoption before the second
+board attempts sign-in. It holds a rejected reply during a racing attempt and
+checks both restarts against the same disposable identity.

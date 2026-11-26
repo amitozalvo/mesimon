@@ -40,6 +40,12 @@ pub enum Job {
         tag: Tag,
         request: Request,
     },
+    /// Try a candidate without changing the connection used by board jobs.
+    SignIn {
+        endpoint: RelayEndpoint,
+        credential: Option<Credential>,
+        request: Request,
+    },
 }
 
 pub struct Done {
@@ -70,6 +76,12 @@ fn run(rx: Receiver<Job>, report: impl Fn(Done)) {
                     None => Err(ErrorCode::Unavailable),
                 };
                 report(Done { tag, result });
+            }
+            Job::SignIn { endpoint, credential, request } => {
+                let result = RelayClient::new(endpoint)
+                    .map_err(|_| ErrorCode::Unavailable)
+                    .and_then(|client| client.call(credential.as_ref(), request));
+                report(Done { tag: Tag::SignIn, result });
             }
         }
     }

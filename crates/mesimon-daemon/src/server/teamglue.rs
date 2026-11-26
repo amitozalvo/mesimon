@@ -9,7 +9,7 @@
 //! retain a durable revision floor and encrypted intent before content writes.
 //! Publication finishes only after the content and sharing-state writes succeed.
 use super::*;
-use crate::team::device::DeviceFile;
+use crate::team::device::{DeviceFile, DeviceLock};
 use crate::team::project;
 use crate::team::state::{
     LocalSnapshot, PendingInvite, PendingRecord, Published, TeamState, VerifiedMember,
@@ -45,6 +45,8 @@ const MAX_PENDING_RECORDS: usize = 1024;
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RETRY_RECORDS: usize = 64;
 const OFFLINE_BACKOFF: u64 = 20;
+/// An unsigned board looks for a sign-in made by another daemon once a second.
+const DEVICE_CHECK_EVERY: u64 = 1_000 / TICK_MS;
 /// Ticks between asking the relay when this device's grant ends: an hour.
 const GRANT_EVERY: u64 = 3_600_000 / TICK_MS;
 /// A grant is renewed by itself inside its last day (T-522), in seconds.
@@ -71,6 +73,8 @@ const TEAMS_OFF: &str = "board sharing is off; start mesimon with MESIMON_TEAMS=
 pub(super) struct TeamCtx {
     jobs: Sender<Job>,
     pub(super) device: Option<DeviceFile>,
+    sign_in: Option<PendingSignIn>,
+    redeem: Option<(DeviceLock, String)>,
     state: Option<TeamState>,
     inflight: HashSet<Tag>,
     busy: Option<&'static str>,
@@ -112,9 +116,6 @@ pub(super) struct TeamCtx {
     lapsed: bool,
     /// The last code was accepted.
     granted: bool,
-    /// A code typed at sign-in on a device the relay already knew: the
-    /// register answers `Denied` (known key) and the code goes as `Redeem`.
-    redeem_after_sign_in: bool,
     /// The one renewal tried by itself after a lapse, with the stored code;
     /// a second needs a person. Reset when a code is accepted.
     renewal_tried: bool,
@@ -128,6 +129,12 @@ pub(super) struct TeamCtx {
     renew_after: u64,
 }
 
+struct PendingSignIn {
+    lock: DeviceLock,
+    device: DeviceFile,
+    code: Option<String>,
+}
+
 impl TeamCtx {
     pub(super) fn new(tx: Sender<Msg>) -> Self {
         Self::with_jobs(crate::team::sync::spawn(move |done| {
@@ -139,6 +146,8 @@ impl TeamCtx {
         Self {
             jobs,
             device: None,
+            sign_in: None,
+            redeem: None,
             state: None,
             inflight: HashSet::new(),
             busy: None,
@@ -167,7 +176,6 @@ impl TeamCtx {
             code_required: false,
             lapsed: false,
             granted: false,
-            redeem_after_sign_in: false,
             renewal_tried: false,
             grant_until: None,
             last_grant: 0,
@@ -244,7 +252,7 @@ impl TeamCtx {
     /// last renewal failed and no code has been accepted since.
     fn renew(&mut self, now: u64) -> bool {
         let Some(code) = self.stored_code() else { return false };
-        if self.renewal_tried || self.inflight.contains(&Tag::Redeem) {
+        if self.renewal_tried || self.sign_in.is_some() || self.inflight.contains(&Tag::Redeem) {
             return false;
         }
         self.renewal_tried = true;
@@ -286,6 +294,12 @@ fn clean_code(code: &str) -> Result<String, &'static str> {
         return Err("a license key is one to 128 characters");
     }
     Ok(code)
+}
+
+fn team_device_for_update() -> Result<(DeviceLock, Option<DeviceFile>)> {
+    let lock = DeviceLock::acquire(Paths::team_device_file()?)?;
+    let device = lock.load().context("read saved relay identity")?;
+    Ok((lock, device))
 }
 
 impl Daemon {
@@ -349,6 +363,22 @@ impl Daemon {
             self.team.call(Tag::Boards, Request::Boards);
             self.team.ask_grant(self.ticks);
         }
+    }
+
+    fn team_attach_device(&mut self, device: DeviceFile, granted: bool) {
+        self.team.device = Some(device);
+        self.team.error = None;
+        self.team.code_required = false;
+        self.team.granted = granted;
+        self.team.lapsed = false;
+        self.team.renewal_tried = false;
+        self.team.renew_after = 0;
+        self.team.grant_until = None;
+        self.team.backoff_until = 0;
+        self.team.boards.clear();
+        self.team.connect();
+        self.team.call(Tag::Boards, Request::Boards);
+        self.team.ask_grant(self.ticks);
     }
 
     fn team_save(&mut self) -> bool {
@@ -482,7 +512,8 @@ impl Daemon {
             device,
             board,
             boards,
-            busy: self.team.busy.map(str::to_owned),
+            busy: if self.team.sign_in.is_some() { Some("signing in") } else { self.team.busy }
+                .map(str::to_owned),
             error: self.team.error.clone(),
             code_required: self.team.code_required,
             lapsed: self.team.lapsed,
@@ -498,6 +529,9 @@ impl Daemon {
         display_name: String,
         code: Option<String>,
     ) -> Response {
+        if self.team.sign_in.is_some() || self.team.inflight.contains(&Tag::Redeem) {
+            return err("a relay account change is in progress");
+        }
         let Some(endpoint) = RelayEndpoint::parse(&relay) else {
             return err("relay is host[:port], then a space and the pin for a self-hosted relay");
         };
@@ -510,59 +544,76 @@ impl Daemon {
             Some(Ok(code)) => Some(code),
             None => None,
         };
+        let (lock, saved) = match team_device_for_update() {
+            Ok(update) => update,
+            Err(e) => return err(e.to_string()),
+        };
+        let saved = saved.filter(|d| d.credential.is_some());
+        // The command may arrive before this daemon's next device check.
+        if !self.team.signed_in() {
+            if let Some(device) = saved {
+                self.team_attach_device(device, false);
+                self.broadcast();
+                return Response::Ok;
+            }
+        }
         // Keep the keys across sign-ins to the same relay: the boards this
         // device belongs to stay reachable. A new relay is a new identity.
-        let known = self
-            .team
-            .device
-            .as_ref()
-            .is_some_and(|d| d.relay == endpoint && d.credential.is_some());
-        let device = match self.team.device.take() {
-            Some(d) if known => {
-                DeviceFile { display_name: name, access_code: code.clone().or(d.access_code), ..d }
-            }
-            _ => DeviceFile { access_code: code.clone(), ..DeviceFile::fresh(name, endpoint) },
+        let device = match saved.filter(|d| d.relay == endpoint) {
+            Some(d) => DeviceFile { display_name: name, ..d },
+            None => DeviceFile::fresh(name, endpoint),
         };
         let Some(keys) = device.keys() else { return err("could not derive device keys") };
-        if let Err(e) = Paths::team_device_file().and_then(|p| device.save(&p)) {
-            return err(format!("could not save the identity: {e}"));
+        let request = Request::Register {
+            display_name: device.display_name.clone(),
+            public: keys.public(),
+            code: code.clone(),
+        };
+        let job = Job::SignIn {
+            endpoint: device.relay.clone(),
+            credential: device.credential.clone(),
+            request,
+        };
+        if self.team.jobs.send(job).is_err() {
+            return err("the relay worker is unavailable");
         }
-        let display_name = device.display_name.clone();
-        self.team.device = Some(device);
+        self.team.sign_in = Some(PendingSignIn { lock, device, code });
         self.team.error = None;
         self.team.code_required = false;
-        self.team.granted = false;
-        self.team.grant_until = None;
-        self.team.redeem_after_sign_in = known && code.is_some();
-        self.team.busy = Some("signing in");
-        self.team.connect();
-        // A key the relay already knows is refused with `Denied` and keeps
-        // its credential; `on_team` reads that as "only the name changed"
-        // and sends a code typed beside it as `Redeem`.
-        self.team
-            .call(Tag::SignIn, Request::Register { display_name, public: keys.public(), code });
         Response::Ok
     }
 
     /// An access code on the signed-in device (T-515). The code is kept in
     /// the device file so a lapse can renew by itself once.
     pub(super) fn team_redeem(&mut self, code: String) -> Response {
-        if !self.team.signed_in() {
+        let Some(device) = self.team.device.as_ref().filter(|d| d.credential.is_some()) else {
             return err("sign in to the relay first");
+        };
+        if self.team.inflight.contains(&Tag::Redeem) {
+            return err("a license key is already being redeemed");
         }
         let code = match clean_code(&code) {
             Ok(code) => code,
             Err(message) => return err(message),
         };
-        if let Some(d) = &mut self.team.device {
-            d.access_code = Some(code.clone());
-            let _ = Paths::team_device_file().and_then(|p| d.save(&p));
-        }
+        let (lock, saved) = match team_device_for_update() {
+            Ok(update) => update,
+            Err(e) => return err(e.to_string()),
+        };
+        let Some(saved) = saved.filter(|d| d.same_identity(device)) else {
+            return err("the saved relay identity changed");
+        };
+        self.team.device = Some(saved);
+        self.team_begin_redeem(lock, code);
+        Response::Ok
+    }
+
+    fn team_begin_redeem(&mut self, lock: DeviceLock, code: String) {
+        self.team.redeem = Some((lock, code.clone()));
         self.team.error = None;
         self.team.granted = false;
         self.team.busy = Some("redeeming");
         self.team.call(Tag::Redeem, Request::Redeem { code });
-        Response::Ok
     }
 
     /// A write came back `GrantLapsed`, or the relay refused the phone's
@@ -572,8 +623,17 @@ impl Daemon {
     }
 
     pub(super) fn team_sign_out(&mut self) -> Response {
-        if let Ok(path) = Paths::team_device_file() {
-            let _ = std::fs::remove_file(path);
+        let (lock, saved) = match team_device_for_update() {
+            Ok(update) => update,
+            Err(e) => return err(e.to_string()),
+        };
+        if let Some(saved) = saved {
+            if self.team.device.as_ref().is_none_or(|d| !d.same_identity(&saved)) {
+                return err("the saved relay identity changed");
+            }
+            if let Err(e) = lock.remove() {
+                return err(format!("could not remove the identity: {e}"));
+            }
         }
         self.team.device = None;
         self.team.boards.clear();
@@ -708,6 +768,17 @@ impl Daemon {
     // ---- the wheel ----------------------------------------------------------
 
     pub(super) fn team_tick(&mut self) {
+        if self.team.sign_in.is_some() {
+            return;
+        }
+        if !self.team.signed_in() && self.ticks.is_multiple_of(DEVICE_CHECK_EVERY) {
+            if let Ok(Some(device)) = Paths::team_device_file().and_then(|p| DeviceFile::load(&p)) {
+                if device.credential.is_some() {
+                    self.team_attach_device(device, false);
+                    self.broadcast();
+                }
+            }
+        }
         if !self.team.signed_in() || self.ticks < self.team.backoff_until {
             return;
         }
@@ -768,7 +839,8 @@ impl Daemon {
     /// Send the next queued edit, if nothing is in flight and the key for
     /// the current epoch is in hand.
     fn team_pump(&mut self) {
-        if self.team.put_inflight().is_some()
+        if self.team.sign_in.is_some()
+            || self.team.put_inflight().is_some()
             || self.team.lapsed
             || self.team.sync_word == "frozen"
             || self.team.sync_word == "gone"
@@ -829,14 +901,61 @@ impl Daemon {
 
     // ---- results ------------------------------------------------------------
 
+    fn team_finish_sign_in(&mut self, result: Result<Wire, ErrorCode>) {
+        let Some(PendingSignIn { lock, mut device, code }) = self.team.sign_in.take() else {
+            return;
+        };
+        let registered = match result {
+            Ok(Wire::Registered { credential, .. }) => {
+                device.credential = Some(credential);
+                device.access_code = code.clone().or(device.access_code);
+                true
+            }
+            // The relay already knows this key. Keep its credential and
+            // send any newly entered license key over the authenticated road.
+            Err(ErrorCode::Denied) if device.credential.is_some() => false,
+            Err(ErrorCode::Unavailable) => {
+                self.team.error = Some("the relay did not answer".into());
+                return;
+            }
+            Err(code) => {
+                self.team.code_required = code == ErrorCode::CodeRequired;
+                self.team.error = Some(format!("signing in: {code}"));
+                return;
+            }
+            Ok(other) => {
+                self.team.error =
+                    Some(format!("unexpected relay answer to sign-in: {}", other_word(&other)));
+                return;
+            }
+        };
+        if let Err(e) = lock.save(&device) {
+            self.team.error = Some(format!("could not save the identity: {e}"));
+            return;
+        }
+        if registered
+            || self.team.device.as_ref().is_none_or(|current| !current.same_identity(&device))
+        {
+            self.team_attach_device(device, registered && code.is_some());
+        } else {
+            self.team.device = Some(device);
+        }
+        if !registered {
+            if let Some(code) = code {
+                self.team_begin_redeem(lock, code);
+            }
+        }
+    }
+
     pub(super) fn on_team(&mut self, done: Done) {
         let Done { tag, result } = done;
         self.team.inflight.remove(&tag);
-        if let Err(ErrorCode::Unavailable) = &result {
+        let redeem = if tag == Tag::Redeem { self.team.redeem.take() } else { None };
+        if tag != Tag::SignIn && matches!(&result, Err(ErrorCode::Unavailable)) {
             // A renewal by itself the relay did not answer (it, or the
             // provider behind it, stumbled) was not a try: the next one
             // waits out `RENEW_AGAIN`, not a person.
-            if tag == Tag::Redeem && self.team.busy != Some("redeeming") {
+            if tag == Tag::Redeem && redeem.is_none() {
                 self.team.renewal_tried = false;
             }
             self.team.sync_word = "offline";
@@ -849,43 +968,17 @@ impl Daemon {
             return;
         }
         match (tag, result) {
-            (Tag::SignIn, Ok(Wire::Registered { credential, .. })) => {
-                if let Some(d) = &mut self.team.device {
-                    d.credential = Some(credential);
-                    let _ = Paths::team_device_file().and_then(|p| d.save(&p));
+            (Tag::SignIn, result) => self.team_finish_sign_in(result),
+            (Tag::Redeem, Ok(Wire::Ok)) => {
+                let mut save = Ok(());
+                if let (Some((lock, code)), Some(device)) = (redeem, &mut self.team.device) {
+                    let updated = DeviceFile { access_code: Some(code), ..device.clone() };
+                    save = lock.save(&updated).map(|()| *device = updated);
                 }
-                self.team.busy = None;
-                self.team.granted =
-                    self.team.device.as_ref().is_some_and(|d| d.access_code.is_some());
-                self.team.lapsed = false;
-                self.team.renewal_tried = false;
-                self.team.connect();
-                self.team.call(Tag::Boards, Request::Boards);
-                self.team.ask_grant(self.ticks);
-            }
-            (Tag::SignIn, Err(ErrorCode::Denied))
-                if self.team.device.as_ref().is_some_and(|d| d.credential.is_some()) =>
-            {
-                // Known key, kept credential: the name is all that changed —
-                // and a code typed beside it goes on its own.
-                self.team.busy = None;
-                self.team.connect();
-                if std::mem::take(&mut self.team.redeem_after_sign_in) {
-                    if let Some(code) =
-                        self.team.device.as_ref().and_then(|d| d.access_code.clone())
-                    {
-                        self.team.busy = Some("redeeming");
-                        self.team.call(Tag::Redeem, Request::Redeem { code });
-                    }
-                }
-            }
-            (Tag::SignIn, Err(ErrorCode::CodeRequired)) => {
-                self.team.code_required = true;
-                self.team.fail("signing in", ErrorCode::CodeRequired);
-            }
-            (Tag::SignIn, Err(code)) => self.team.fail("signing in", code),
-            (Tag::Redeem, Ok(_)) => {
                 self.team.redeemed(self.ticks);
+                if let Err(e) = save {
+                    self.team.error = Some(format!("could not save the license key: {e}"));
+                }
                 // The edits that waited go again.
                 self.team_after_broadcast();
             }
@@ -893,7 +986,7 @@ impl Daemon {
                 // A code a person typed reads as its own failure; a renewal
                 // by itself as the lapse it was trying to end, or — tried in
                 // the grant's last day, before any refusal — as a renewal.
-                if self.team.busy == Some("redeeming") {
+                if redeem.is_some() {
                     self.team.fail("redeeming", code);
                 } else if self.team.lapsed {
                     self.team.error = Some(format!("{}", ErrorCode::GrantLapsed));
@@ -3127,7 +3220,7 @@ mod tests {
         rx.try_iter()
             .filter_map(|job| match job {
                 Job::Call { tag, .. } => Some(tag),
-                Job::Connect { .. } => None,
+                Job::Connect { .. } | Job::SignIn { .. } => None,
             })
             .collect()
     }
