@@ -160,20 +160,14 @@ pub fn is_mid_turn(s: &SessionRecord) -> bool {
 /// board cannot see. `Err` is the refusal's clause, and the daemon's
 /// `sleep_eligible` starts here before it adds what only it knows (the bulk
 /// sweep's age floor, the Codex observation hold, a shell's live children).
-/// The TUI's `snooze_blocked` asks the same function at the first `z`, so
-/// the chord never arms for an Enter the daemon would refuse and never
-/// refuses in words the daemon would not — a new clause (a pin, a floor)
-/// lands in both at once (T-249).
-///
-/// A stop on a limit sleeps as an idle does (T-808): the turn is over, and
-/// the conversation is kept for a wake on this tier or another.
+/// A stop on a limit (T-808) or a plan can also be parked deliberately,
+/// keeping the conversation for a wake on this tier or another.
 pub fn sleep_eligible(kind: SessionKind, state: &SessionState) -> Result<(), &'static str> {
     if kind.is_agent() {
-        return if matches!(state, SessionState::Idle { .. }) || state.stopped_on_limit() {
-            Ok(())
-        } else {
-            Err("only idle sessions sleep")
-        };
+        if *state == (SessionState::RequiresAction { reason: Reason::Plan }) {
+            return Ok(());
+        }
+        return bulk_sleep_eligible(kind, state);
     }
     // Bash has no hook surface: Running IS its only live state, so the
     // manual path accepts it — the daemon then checks for live children.
@@ -183,12 +177,15 @@ pub fn sleep_eligible(kind: SessionKind, state: &SessionState) -> Result<(), &'s
     }
 }
 
-/// Ticket and server lifecycle actions may park agents, but never close a person's shell.
+/// Ticket and server lifecycle actions leave plan dialogs and shells open.
+/// The TUI's snooze chord uses the same gate as the daemon.
 pub fn bulk_sleep_eligible(kind: SessionKind, state: &SessionState) -> Result<(), &'static str> {
     if kind == SessionKind::Bash {
         Err("close the shell first (x)")
+    } else if matches!(state, SessionState::Idle { .. }) || state.stopped_on_limit() {
+        Ok(())
     } else {
-        sleep_eligible(kind, state)
+        Err("only idle sessions sleep")
     }
 }
 
@@ -817,5 +814,22 @@ mod shell_bulk_close_tests {
         let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
         assert!(bulk_sleep_eligible(SessionKind::Claude, &idle).is_ok());
         assert!(bulk_sleep_eligible(SessionKind::Claude, &SessionState::Running).is_err());
+    }
+
+    #[test]
+    fn only_deliberate_sleep_parks_an_agent_on_a_plan() {
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+            let plan = SessionState::RequiresAction { reason: Reason::Plan };
+            assert!(sleep_eligible(kind, &plan).is_ok());
+            assert!(bulk_sleep_eligible(kind, &plan).is_err());
+            for state in [
+                SessionState::RequiresAction { reason: Reason::Question },
+                SessionState::RequiresAction { reason: Reason::Permission },
+                SessionState::Running,
+            ] {
+                assert!(sleep_eligible(kind, &state).is_err(), "{kind:?} {state:?}");
+                assert!(bulk_sleep_eligible(kind, &state).is_err(), "{kind:?} {state:?}");
+            }
+        }
     }
 }

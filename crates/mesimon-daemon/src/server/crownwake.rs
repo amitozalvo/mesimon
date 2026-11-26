@@ -2903,6 +2903,27 @@ impl Daemon {
         woke
     }
 
+    /// A first look after handover can show a plan left in a completed ticket's pane.
+    pub(super) fn crown_stop_edge(
+        &self,
+        seat: &SessionRecord,
+        change: &Change,
+    ) -> Option<WakeCause> {
+        let cause = asks_the_crown(self.board.crown_mode, seat.kind, change)?;
+        // The merge gate identifies the board's done column, even if renamed.
+        if cause == WakeCause::Planned
+            && matches!(change.from, SessionState::Unknown { reason: UnknownReason::DaemonRestarted })
+            && self
+                .board
+                .ticket(seat.ticket)
+                .and_then(|t| self.board.column(&t.column))
+                .is_some_and(|c| c.settings.requires_merge)
+        {
+            return None;
+        }
+        Some(cause)
+    }
+
     /// Record that the crown is owed a wake about `worker`, and try to
     /// deliver it now. Only while the crown is worn, and — an answer aside,
     /// which the crown asked for — only for an agent a crown started, or

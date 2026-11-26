@@ -6,7 +6,7 @@
 //! mesimon-minted UUID. The extended chain (branch → worktree → PR) arrives with
 //! adoption in M3. Entities mesimon did not create are normal input, never errors.
 
-use crate::board::{ExitReason, SessionRecord, SessionState, UnknownReason};
+use crate::board::{ExitReason, Reason, SessionKind, SessionRecord, SessionState, UnknownReason};
 
 /// One pane row from `list-panes -a` on the private server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +42,19 @@ pub fn restored_state(link: &Link, record: &SessionRecord) -> SessionState {
     if record.child_dialog && matches!(link, Link::Live { .. }) {
         return SessionState::Unknown { reason: UnknownReason::DaemonRestarted };
     }
+    // Older daemons let even a silent plan go stale. agy's outstanding
+    // review count survived that demotion and is cleared by a new invocation
+    // or the title reporting that review ended.
+    if matches!(link, Link::Live { .. })
+        && record.kind == SessionKind::Agy
+        && record.agy_review_count > 0
+        && matches!(
+            record.state,
+            SessionState::Unknown { reason: UnknownReason::NoSignal | UnknownReason::DaemonRestarted }
+        )
+    {
+        return SessionState::RequiresAction { reason: Reason::Plan };
+    }
     state_for(link, &record.state, record.kind.is_agent())
 }
 
@@ -55,7 +68,7 @@ pub fn state_for(link: &Link, prior: &SessionState, hook_instrumented: bool) -> 
             // A live pane proves a process, nothing more. A persisted
             // RequiresAction / Idle / Throttled / Failed claim survives — it is
             // sticky by design and the hook stream picks up from where it left
-            // off (needs-you additionally has the 15-min stale demote). But an
+            // off (other attention states have a 15-min stale demote). But an
             // ACTIVITY claim (`Running` / `Spawning`) cannot be trusted across
             // daemon downtime: the `Stop` that ended the turn may have fired
             // into the void, and there is no polling to ever correct it
@@ -155,6 +168,26 @@ mod tests {
             pane_pid: 42,
             pane_dead: dead,
             dead_status: status,
+        }
+    }
+
+    #[test]
+    fn a_live_agy_review_survives_a_legacy_no_signal_demotion() {
+        let live = Link::Live { session_name: "agy".into(), pane_pid: 42 };
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        for reason in [UnknownReason::NoSignal, UnknownReason::DaemonRestarted] {
+            let mut r = rec(SessionState::Unknown { reason });
+            r.kind = SessionKind::Agy;
+            assert_eq!(
+                restored_state(&live, &r),
+                SessionState::Unknown { reason: UnknownReason::DaemonRestarted }
+            );
+            r.agy_review_count = 2;
+            assert_eq!(restored_state(&live, &r), plan);
+            assert_eq!(
+                restored_state(&Link::Missing, &r),
+                SessionState::Exited { reason: ExitReason::Crashed }
+            );
         }
     }
 

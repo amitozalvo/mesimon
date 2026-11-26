@@ -6715,6 +6715,13 @@ impl Daemon {
         if self.stale_pane_hook(id, &frame) {
             return;
         }
+        // A last hook from the pane being parked can arrive before its death.
+        // It can no longer replace the conversation's metadata or reopen a dialog.
+        if frame.event != "PaneDied"
+            && self.board.session(id).is_some_and(|s| s.state == SessionState::Sleeping)
+        {
+            return;
+        }
         self.hear_prompt_id(id, &frame);
         // A conversation that starts again holds none of the crown's rules
         // (T-930): a startup, a `/clear` or a compaction's new start. A
@@ -9415,8 +9422,7 @@ impl Daemon {
         // crown (T-569, T-582) where the board lets it answer; off, the
         // person is the one to wake, and the card's needs-you already does.
         // A secret, a form or a permission is never the crown's.
-        if let Some(cause) = crownwake::asks_the_crown(self.board.crown_mode, snapshot.kind, change)
-        {
+        if let Some(cause) = self.crown_stop_edge(&snapshot, change) {
             self.note_crown_wake(snapshot.ticket, cause, None, None);
         }
         // A worker stopped on a usage limit wakes the crown that started or
@@ -10671,7 +10677,7 @@ impl Daemon {
                 }
             }
             // The crown's sleep (T-539): `x` on a card the crown started. The
-            // gate is `sleep_one`'s own — idle only, no age floor, since a
+            // gate is `sleep_one`'s own, with no age floor since a
             // keyed call is as deliberate as a keypress — and the scope is
             // `started_by`: a person's agent is the person's to park.
             Command::AgentSleepTicket { key, seen } => {
@@ -15216,8 +15222,7 @@ impl Daemon {
     }
 
     /// The header's sleep suggestion: sessions on sleep-safe tickets that
-    /// pass the D23 floors RIGHT NOW (same predicate the sleep keys use — the
-    /// suggestion never offers what a keystroke would refuse), plus the RSS
+    /// pass the bulk gate and D23 floors now, plus the RSS
     /// they hold. Which columns are sleep-safe is each column's `reclaim`
     /// setting (T-117).
     fn reclaim_figures(&self) -> (u64, usize) {
@@ -15238,7 +15243,10 @@ impl Daemon {
         self.board
             .sessions
             .iter()
-            .filter(|r| safe.contains(&r.ticket) && r.kind.is_agent())
+            .filter(|r| {
+                safe.contains(&r.ticket)
+                    && mesimon_core::quiet::bulk_sleep_eligible(r.kind, &r.state).is_ok()
+            })
             .filter(|r| self.sleep_eligible(r, now, true).is_ok())
             .map(|r| r.id)
             .collect()
@@ -20261,7 +20269,7 @@ impl Daemon {
     /// archive REFUSES over an awake session, a snooze puts it to sleep
     /// first (2026-09-04, user request): a snooze says "not now", and an
     /// agent that has stopped is exactly what `x` would have parked before
-    /// the `z`. Only what `x` would accept goes — `sleep_eligible` without
+    /// the `z`. The ticket-wide sleep gate applies without
     /// the bulk sweep's age floor, since a `z` is as deliberate as an `x` —
     /// and it is all-or-nothing: every pane on the ticket is judged BEFORE
     /// any is signalled, so a claude still working (or waiting on the user,
@@ -24325,6 +24333,7 @@ impl Daemon {
     }
 
     fn inactive_candidate(&self, rec: &SessionRecord, now: u64) -> Option<(&'static str, u64)> {
+        mesimon_core::quiet::bulk_sleep_eligible(rec.kind, &rec.state).ok()?;
         let (rule, timeout) = self.board.idle_park_due(rec, now, inactivity_minute_ms())?;
         let id = rec.id;
         // Any hand up keeps the ticket's agents awake, a hand for the person
@@ -24481,6 +24490,7 @@ impl Daemon {
     /// Keep the conversation in the agent's store for wake. Latch the record
     /// and machine as Sleeping before the pane's death can reach them.
     fn park_record(&mut self, id: uuid::Uuid, now: u64, park: Park) {
+        let at_plan = self.session_at_plan(id);
         if let Some(ticket) = self.board.sessions.iter().find(|s| s.id == id).map(|s| s.ticket) {
             if park == Park::Crown {
                 // The checked write owns this park (T-1050). Keep its
@@ -24516,6 +24526,13 @@ impl Daemon {
             rec.detail = None;
         }
         self.machines.insert(id, Machine::new(SessionState::Sleeping, now));
+        if at_plan {
+            self.plan_accept.remove(&id);
+            self.plan_accept_tries.remove(&id);
+            self.crown_answer_lines.remove(&id);
+            self.park_plan_dialog(id);
+            self.park_crown_plan(id);
+        }
         if !matches!(park, Park::Automatic | Park::Inactivity) {
             self.lower_hand_of(id);
         }
@@ -26326,6 +26343,36 @@ mod queued_person_push_tests {
         assert_eq!(d.reclaim_all(), (3, 0), "X sleeps what the offer counted");
         assert!(d.board.sessions.iter().all(|s| s.state == SessionState::Sleeping));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_is_absent_from_bulk_sleep_and_clears_its_accept_on_deliberate_park() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _sid, _rx) = daemon(dir.path());
+        let done = ulid::Ulid::new();
+        d.board.tickets.push(worker_ticket(done, "DONE", "a"));
+        d.board.column_mut("DONE").unwrap().settings.sleep_after_minutes = 1;
+        let now = now_ms();
+        let r = &mut d.board.sessions[0];
+        r.ticket = done;
+        r.set_state(SessionState::RequiresAction { reason: Reason::Plan });
+        r.state_changed_at = Some(now - 10 * 60_000);
+        r.dialog_call = Some("tool-plan".into());
+        r.confidence = Confidence::High;
+        let id = r.id;
+        d.plan_accept.insert(id, now + 10_000);
+        d.plan_accept_tries.insert(id, 1);
+
+        assert!(d.inactive_candidate(d.board.session(id).unwrap(), now).is_none());
+        assert!(d.sleep_one(id, false, Park::Inactivity).is_err());
+        assert!(d.reclaim_candidates().is_empty());
+        assert_eq!(d.reclaim_all(), (0, 0));
+
+        d.sleep_one(id, false, Park::Deliberate).unwrap();
+        assert_eq!(d.board.session(id).unwrap().state, SessionState::Sleeping);
+        assert!(d.board.session(id).unwrap().dialog_call.is_none());
+        assert!(!d.plan_accept.contains_key(&id));
+        assert!(!d.plan_accept_tries.contains_key(&id));
     }
 }
 

@@ -6,7 +6,7 @@ use common::*;
 
 use std::time::Duration;
 
-use mesimon_core::board::{SessionKind, SessionState, StopReason};
+use mesimon_core::board::{Reason, SessionKind, SessionState, StopReason};
 use mesimon_core::command::{Command, Response};
 
 const STUB: &str = "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n";
@@ -134,6 +134,12 @@ fn inactivity_parks_only_idle_resumable_agents_and_wakes_the_same_conversation()
         r#"{"notification_type":"permission_prompt","message":"permission"}"#,
     );
     c.await_state(attention, "attention", |s| matches!(s, SessionState::RequiresAction { .. }));
+    let (plan, _) = start(&h, &mut c, "plan");
+    hook(&h, plan, "UserPromptSubmit", "{}");
+    c.await_state(plan, "planning", |s| *s == SessionState::Running);
+    hook(&h, plan, "PreToolUse", r#"{"tool_name":"ExitPlanMode","tool_use_id":"plan"}"#);
+    let reviewing = SessionState::RequiresAction { reason: Reason::Plan };
+    c.await_state(plan, "reviewing", |s| *s == reviewing);
     let (missing, missing_conversation) = start(&h, &mut c, "missing history");
     finish(&h, &mut c, missing);
     std::fs::remove_file(h.dir.join(format!("{missing_conversation}.jsonl"))).unwrap();
@@ -158,6 +164,7 @@ fn inactivity_parks_only_idle_resumable_agents_and_wakes_the_same_conversation()
         SessionState::Idle { .. }
     ));
     c.await_state(idle, "automatically sleeping", |s| *s == SessionState::Sleeping);
+    assert_eq!(c.record(plan).state, reviewing);
     let board = c.board();
     for id in background_sessions.into_iter().chain([attention, missing]) {
         assert!(

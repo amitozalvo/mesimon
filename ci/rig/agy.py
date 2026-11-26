@@ -41,7 +41,8 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-CASES = ("brief", "worktree-trust", "sign-in", "file", "plan", "plan-revision", "ask-receipt",
+PLAN_CASES = ("plan", "plan-revision", "plan-park")
+CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, "ask-receipt",
          "crown-wake", "crown-quota", "crown-tools")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
@@ -156,7 +157,7 @@ class Case:
         # settings are written here; agy keeps its own home and sign-in.
         trust = guard.root / "agy-trust"
         trust.mkdir(mode=0o700)
-        if result["case"] in ("plan", "plan-revision"):
+        if result["case"] in PLAN_CASES:
             (trust / "brain").symlink_to(agy_home() / "brain", target_is_directory=True)
         trusted = [] if result["case"] == "worktree-trust" else [str(self.repo.resolve())]
         (trust / "settings.json").write_text(json.dumps({"trustedWorkspaces": trusted}))
@@ -172,10 +173,16 @@ class Case:
             fixture.write_text("#!/bin/sh\nexec sleep 600\n")
             fixture.chmod(0o700)
             env["MESIMON_CLAUDE_BIN"] = str(fixture)
-        guard.request(op="spawn", argv=[str(args.binary), "daemon", "--repo", str(self.repo)], env=env)
+        self.daemon_env = env
+        self.start_daemon()
+        self.nonce = "PERIWINKLE-" + uuid.uuid4().hex[:8].upper()
+
+    def start_daemon(self):
+        self.guard.request(op="spawn",
+                           argv=[str(self.args.binary), "daemon", "--repo", str(self.repo)],
+                           env=self.daemon_env)
         self.lab.wait_for(lambda: (self.runtime / "orch.sock").exists(), timeout=15)
         self.client = self.lab.Client(self.repo)
-        self.nonce = "PERIWINKLE-" + uuid.uuid4().hex[:8].upper()
 
     def mark(self, name, passed, detail=""):
         self.result["checkpoints"].append(dict(
@@ -223,7 +230,7 @@ class Case:
         if self.result["case"] == "sign-in":
             self.check_sign_in()
             return
-        if self.result["case"] in ("plan", "plan-revision"):
+        if self.result["case"] in PLAN_CASES:
             self.check_plan()
             return
         if self.result["case"] == "worktree-trust":
@@ -543,6 +550,9 @@ class Case:
         self.wait("plan review", lambda: self.session()["state"] ==
                   {"state": "requires_action", "reason": "plan"}, self.args.timeout)
         rec = self.session()
+        if self.result["case"] == "plan-park":
+            self.check_plan_park(ticket, rec["agy_conversation_id"])
+            return
         reply = self.request("read_note", ticket=ticket, note=rec["plan_note"])
         text = reply["text"]
         artifact = agy_home() / "brain" / rec["agy_conversation_id"] / rec["agy_plan_request"].split("/")[-1]
@@ -573,6 +583,27 @@ class Case:
         self.wait("reply after approval", lambda: any(self.nonce in r.get("content", "")
                   for r in read_transcript(path)[turn_start:] if r.get("type") == "PLANNER_RESPONSE"), self.args.timeout)
         self.mark("agy continued after approval", True)
+
+    def check_plan_park(self, ticket, conversation):
+        plan = {"state": "requires_action", "reason": "plan"}
+        self.request("move_ticket", id=ticket, column="DONE")
+        self.request("shutdown")
+        self.client.close()
+        self.wait("daemon shutdown", lambda: not (self.runtime / "orch.sock").exists(), 15)
+        self.start_daemon()
+        self.tm("resize-window", "-t", self.pane, "-x", "100", "-y", "36")
+        self.mark("the open plan survives handover and resize", self.session()["state"] == plan)
+        self.mark("bulk reclaim skips the plan", self.request("reclaim_all")["slept"] == 0)
+        self.request("sleep_session", id=self.sid)
+        self.mark("deliberate sleep parks the plan", self.session()["state"] == {"state": "sleeping"})
+        self.request("wake_session", id=self.sid)
+        def resumed():
+            argv = self.session()["argv"]
+            return self.session()["state"]["state"] != "sleeping" and "--conversation" in argv
+        self.wait("agy's resume launch", resumed, 30)
+        argv = self.session()["argv"]
+        self.mark("wake selects the same agy conversation",
+                  argv[argv.index("--conversation") + 1] == conversation)
 
     def check_worktree_trust(self):
         ticket = self.request("create_ticket", column="TODO", title="Inspect the worktree",
@@ -613,7 +644,7 @@ def run(repo, args, parser):
         return 0
     if "crown-tools" in cases and (not args.live or not args.model):
         parser.error("crown-tools requires --live and --model to verify the first turn")
-    live_cases = {"file", "plan", "plan-revision", "ask-receipt", "crown-wake", "crown-quota"}.intersection(cases)
+    live_cases = {"file", *PLAN_CASES, "ask-receipt", "crown-wake", "crown-quota"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

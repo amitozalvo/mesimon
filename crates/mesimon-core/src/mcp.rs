@@ -1047,7 +1047,7 @@ pub fn tools() -> Vec<Value> {
                             card does: the conversation is kept, and a person's c wakes \
                             it, or start_agent one the crown started. Only an agent the \
                             crown started or one on a ticket it watches, once idle or \
-                            stopped on a usage limit; any other is refused in words. A parked agent holds no seat in the crown's \
+                            stopped on a plan or a usage limit. A parked agent holds no seat in the crown's \
                             budget until it is woken, so parking a finished worker frees its \
                             seat; move_ticket then closes its ticket in the done column, and \
                             archive_ticket, where the board lets it, reclaims its worktree.",

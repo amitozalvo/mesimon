@@ -1314,9 +1314,13 @@ impl Machine {
         if self.pending.as_ref().is_some_and(|p| now >= p.deadline) {
             return self.flush_lead(now);
         }
-        // Stale demotion: never latch red (11 §11.7.4) — but never drop a
-        // wait the evidence keeps affirming either (T-363).
-        if is_attention(&self.state) && now.saturating_sub(self.affirmed_at) >= STALE_DEMOTE_MS {
+        // Plans can wait indefinitely without a hook (T-1528). Their
+        // departure needs evidence, such as the next invocation or result.
+        // Other attention states retain the stale clock (T-363).
+        if is_attention(&self.state)
+            && self.state != (SessionState::RequiresAction { reason: Reason::Plan })
+            && now.saturating_sub(self.affirmed_at) >= STALE_DEMOTE_MS
+        {
             let wait = match self.state {
                 SessionState::RequiresAction { reason } => Some(reason),
                 _ => None,
@@ -3561,18 +3565,28 @@ mod tests {
         assert!(!at(&SessionState::Running, &stale));
     }
 
-    /// T-363: a plan dialog left open for an hour is still a plan dialog.
-    /// The recovery adapter restates the wait off the transcript tail while
-    /// the dialog is open, and every restatement re-arms the clock; the
-    /// demote fires fifteen minutes after the LAST affirmation, so a wait
-    /// whose clearing event really was lost still never latches red.
+    #[test]
+    fn a_plan_wait_survives_silence_and_leaves_on_its_result() {
+        let mut m = m(SessionState::Running);
+        let tool = AttentionTool::ExitPlanMode;
+        m.apply(&Signal::PreToolUse { tool }, 1000).unwrap();
+        let redraw = 1000 + STALE_DEMOTE_MS * 2;
+        assert!(m.tick(redraw).is_none());
+        assert!(m.apply(&Signal::Attention { reason: Reason::Plan }, redraw).is_none());
+        assert_eq!(*m.state(), SessionState::RequiresAction { reason: Reason::Plan });
+        m.apply(&Signal::PostToolUse { tool }, redraw + 1);
+        assert_eq!(m.tick(redraw + 1 + SETTLE_MS).unwrap().to, SessionState::Running);
+    }
+
+    /// T-363: the demote clock for a question runs from its last affirmation.
     #[test]
     fn a_restated_wait_re_arms_the_stale_clock() {
         let mut m = m(SessionState::Running);
-        m.apply(&Signal::PreToolUse { tool: AttentionTool::ExitPlanMode }, 1000).unwrap();
+        m.apply(&Signal::PreToolUse { tool: AttentionTool::AskUserQuestion }, 1000).unwrap();
         let affirmed = 1000 + 10 * 60 * 1000;
         assert!(
-            m.apply(&Signal::TranscriptHint { kind: TailHint::ExitPlanMode }, affirmed).is_none(),
+            m.apply(&Signal::TranscriptHint { kind: TailHint::AskUserQuestion }, affirmed)
+                .is_none(),
             "a restatement is not a transition"
         );
         assert_eq!(m.confidence(), Confidence::High, "a Low restatement never lowers a High state");

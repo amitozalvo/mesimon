@@ -355,6 +355,12 @@ impl Daemon {
         changed
     }
 
+    pub(super) fn park_crown_plan(&mut self, id: uuid::Uuid) {
+        if let Some(plan) = self.crown_plans.remove(&id) {
+            self.crown_plan_settled(id, plan, "unknown", Some("state_changed".into()));
+        }
+    }
+
     /// Everyone sees the crown's accept (T-582): the feed's `accept_plan`
     /// with its outcome, and once the Enter went in and the dialog did not
     /// stay standing, `♛ accepted plan` on the card and the claude's line

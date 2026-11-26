@@ -51918,3 +51918,19 @@ checklist and the ask field take priority on short screens.
 Anchor tests cover wraps, bounds, ordinary output, and a checklist at the
 top of the pane. The six-step page golden checks placement, and the buffer
 test checks that all seven rows keep their live styling.
+
+## Park a plan deliberately and keep redraws quiet (T-1528)
+
+T-1519's agy review went to `NoSignal` at exactly fifteen minutes. Its review
+count survived, so opening the pane after a handover reasserted the same plan
+and looked like a new stop. Silence now leaves a plan standing. Reconcile
+recovers older agy records from the retained review count when the pane is
+live. A restart's first plan reading in a merge-gated completion column is
+quiet. A known dialog's projection can be rebuilt without another wake, and
+a replacement call still wakes the crown during T-943's replan settle.
+
+`x` and `sleep_agent` park a plan, close its board dialog and settle pending
+decisions while retaining the conversation. The bulk offer and inactivity,
+snooze and other automatic parks use the stricter sleep gate. The agy e2e
+replays the old record and checks a first unseen plan on an active ticket as
+well as a redraw on a completed ticket.

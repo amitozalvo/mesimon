@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "held-plan-outlives-the-stale-clock",
-  "title": "A plan dialog the transcript still shows open is not demoted at fifteen minutes",
+  "title": "A held plan stays visible through silence",
   "provenance": {
     "kind": "dogfood_regression",
     "board": "simbly",
@@ -84,11 +84,11 @@
       },
       "expect": {
         "state": {
-          "state": "unknown",
-          "reason": "no_signal"
+          "state": "requires_action",
+          "reason": "plan"
         },
         "column": "IN PROGRESS",
-        "confidence": "stale"
+        "confidence": "high"
       }
     }
   ]

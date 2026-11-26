@@ -14,8 +14,8 @@ use std::process::{Child, Command as Proc, Stdio};
 use std::time::Duration;
 
 use mesimon_core::board::{
-    AgentProvider, AgyMode, CrownMode, Reason, SessionKind, SessionRecord, SessionState,
-    StopReason, WorkspaceStrategy,
+    AgentProvider, AgyMode, Confidence, CrownMode, Reason, SessionKind, SessionRecord,
+    SessionState, StopReason, UnknownReason, WorkspaceStrategy,
 };
 use mesimon_core::command::{Command, Deliver, PendingAction, Response};
 use mesimon_core::mesophon::{
@@ -310,6 +310,134 @@ fn an_agy_quota_stop_needs_you_and_wakes_the_crown() {
     let needs = c.agent_read(crown_session, &key).unwrap().needs_you.expect("quota stop");
     assert_eq!(needs.reason, "quota");
     assert_eq!(needs.detail.as_deref(), Some(detail.as_str()));
+}
+
+#[test]
+fn agy_plan_redraws_are_quiet_but_an_unseen_active_plan_wakes_the_crown() {
+    let Some(bed) = Bed::boot("agy-plan-redraw", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-plan-redraw");
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id: crown_session, .. } = start(&mut c, crown, true) else {
+        panic!("spawn agy crown")
+    };
+    bed.await_prompt(0, "turn", "Coordinate");
+    bed.cue("stop");
+    c.await_state(crown_session, "crown idle", |s| matches!(s, SessionState::Idle { .. }));
+
+    let worker = ticket(&mut c, "Propose a parser");
+    let key = c.key_of(worker);
+    assert!(matches!(
+        c.crown_start(crown_session, &key, "shared_checkout"),
+        Response::AgentStarted { session_started: true, .. }
+    ));
+    let id = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(1, "turn", "Propose a parser");
+    c.await_state(id, "worker running", |s| *s == SessionState::Running);
+    let session = id.to_string();
+    let hook = |event: &str, body: serde_json::Value| {
+        hook_send(&h.paths.hook_sock(), &session, event, &body.to_string());
+    };
+    let review = || {
+        hook("AgyTitle", serde_json::json!({
+            "conversation_id": MINTED, "agent_state": "reviewing", "artifact_count": 2
+        }));
+    };
+    let begin = || {
+        hook("AgyPreInvocation", serde_json::json!({
+            "conversationId": MINTED, "invocationNum": 0
+        }));
+    };
+    let worker_id = worker.to_string();
+    let wakes = || {
+        h.feed()
+            .lines()
+            .filter(|line| {
+                line.contains("\"kind\":\"crown_wake\"")
+                    && line.contains("\"cause\":\"planned\"")
+                    && line.contains(&worker_id)
+            })
+            .count()
+    };
+    let plan = SessionState::RequiresAction { reason: Reason::Plan };
+    review();
+    c.await_state(id, "first plan", |s| *s == plan);
+    wait_until(Duration::from_secs(10), "the first plan reaches the crown", || {
+        feed_count(h, "crown_wake_delivered", crown) == 1
+    });
+    assert_eq!(wakes(), 1);
+
+    // Load an older daemon's record after its 15-minute NoSignal demotion.
+    h.restart_after(|| {
+        let file = h.paths.sessions_file();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let worker = saved["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|rec| rec["id"] == session)
+            .unwrap();
+        worker["state"] = serde_json::json!({"state": "unknown", "reason": "no_signal"});
+        worker["confidence"] = serde_json::json!("stale");
+        std::fs::write(file, saved.to_string()).unwrap();
+    });
+    c = h.client("agy-plan-redraw-restored");
+    review();
+    wait_until(Duration::from_secs(5), "redraw affirms the restored plan", || {
+        let seat = c.record(id);
+        seat.state == plan && seat.confidence == Confidence::High
+    });
+    assert_eq!(wakes(), 1);
+
+    // This next plan was reached in the restart gap, after a real invocation.
+    begin();
+    c.await_state(id, "new invocation", |s| *s == SessionState::Running);
+    h.restart();
+    c = h.client("agy-plan-unseen");
+    assert_eq!(
+        c.record(id).state,
+        SessionState::Unknown { reason: UnknownReason::DaemonRestarted }
+    );
+    review();
+    c.await_state(id, "unseen plan", |s| *s == plan);
+    wait_until(Duration::from_secs(5), "the unseen plan is owed to the crown", || wakes() == 2);
+
+    begin();
+    c.await_state(id, "next invocation", |s| *s == SessionState::Running);
+    assert!(matches!(c.request(Command::MoveTicket {
+        id: worker, column: "DONE".into(), before: None,
+    }), Response::Ok));
+    h.restart();
+    c = h.client("agy-plan-done");
+    review();
+    c.await_state(id, "the done card shows its plan", |s| *s == plan);
+    assert_eq!(wakes(), 2);
+    assert!(matches!(
+        c.request(Command::ReclaimAll),
+        Response::Reclaimed { slept: 0, skipped: 0 }
+    ));
+    assert!(matches!(
+        c.request(Command::SnoozeTicket {
+            id: worker,
+            until: mesimon_core::clock::now_ms() / 1000 + 60,
+            needs_you: false,
+        }),
+        Response::Err { .. }
+    ));
+    assert!(matches!(
+        c.crown_sleep(crown_session, &key),
+        Response::AgentTicketUpdated { .. }
+    ));
+    let parked = c.record(id);
+    assert_eq!(parked.state, SessionState::Sleeping);
+    assert_eq!(parked.agy_conversation_id.as_deref(), Some(MINTED));
+    assert_eq!(parked.agy_review_count, 0);
+    assert!(parked.detail.is_none());
 }
 
 #[test]
@@ -1504,6 +1632,34 @@ fn assert_pane_only(f: &mut ReviewFixture) {
         s.on_plan_dialog()
             && s.agy_plan_request.is_none()
             && s.detail.as_deref().is_some_and(|d| d.contains("agy's pane"))
+    });
+}
+
+#[test]
+fn a_person_can_park_an_agy_plan_and_resume_the_conversation() {
+    let Some(mut f) = ReviewFixture::start("review-park") else { return };
+    let plan = f.open_panel_request();
+    assert!(plan.on_plan_dialog());
+    let former_request = plan.agy_plan_request.unwrap();
+    assert!(matches!(f.client.request(Command::SleepSession { id: f.session }), Response::Ok));
+    let titles = || f.bed.h.feed().matches("\"event\":\"AgyTitle\"").count();
+    let before = titles();
+    f.reviewing();
+    wait_until(Duration::from_secs(5), "late title hook received", || titles() > before);
+    let parked = f.client.record(f.session);
+    assert_eq!(parked.state, SessionState::Sleeping);
+    assert_eq!(parked.agy_conversation_id, plan.agy_conversation_id);
+    assert!(parked.agy_plan_request.is_none());
+    assert_eq!(parked.agy_review_count, 0);
+    assert!(parked.detail.is_none());
+    assert_eq!(f.note().as_deref(), Some("Visible plan"));
+    assert!(matches!(f.decide(former_request), Response::Err { .. }));
+    assert!(!matches!(
+        f.client.request(Command::WakeSession { id: f.session }),
+        Response::Err { .. }
+    ));
+    wait_until(Duration::from_secs(10), "agy resumes the parked conversation", || {
+        f.bed.launches().last().is_some_and(|argv| pair(argv, "--conversation") == [MINTED])
     });
 }
 

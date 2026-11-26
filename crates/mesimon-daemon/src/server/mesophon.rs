@@ -1424,6 +1424,12 @@ impl Daemon {
         // go `PreToolUse(A) PreToolUse(B) PermissionRequest(A)
         // PermissionRequest(B)`, and A's request is no replacement of B.
         let print = interaction.then(|| interaction_print(tool, &frame.payload["tool_input"]));
+        let known_plan = tool == "ExitPlanMode"
+            && frame.payload["tool_use_id"].as_str().is_some_and(|call| {
+                self.board.session(id).is_some_and(|s| {
+                    s.on_plan_dialog() && s.dialog_call.as_deref() == Some(call)
+                })
+            });
         let repeat = frame.event == "PermissionRequest"
             && frame.payload["tool_use_id"].is_null()
             && print.as_ref().is_some_and(|print| {
@@ -1499,7 +1505,7 @@ impl Daemon {
         {
             return;
         }
-        self.control_project(id, request, content);
+        self.control_project(id, request, content, !known_plan);
     }
 
     /// A plan's or a question's answer, read against the call the seat is
@@ -1593,7 +1599,7 @@ impl Daemon {
         // Drawn for the board as its own hook would have been.
         let projected = self.control.dialogs.get(&id).is_some_and(|d| d.request == next);
         if let (false, Some(content)) = (projected, content) {
-            self.control_project(id, next, content);
+            self.control_project(id, next, content, true);
         }
         self.feed.board("automation", "sibling_dialog_stands", Some(ticket));
         Some(Answered::Stands(tool))
@@ -1609,7 +1615,13 @@ impl Daemon {
     }
 
     /// `content` drawn for the board as `id`'s dialog under `request`.
-    fn control_project(&mut self, id: uuid::Uuid, request: String, content: api::DialogContent) {
+    fn control_project(
+        &mut self,
+        id: uuid::Uuid,
+        request: String,
+        content: api::DialogContent,
+        new_stop: bool,
+    ) {
         // A new dialog on a record already stopped on that kind of dialog
         // has no state edge to wake the crown with (T-943): a plan sent
         // back is replanned and stopped on again inside the attention
@@ -1621,7 +1633,7 @@ impl Daemon {
             api::DialogContent::Questions { .. } => Some(Reason::Question),
             api::DialogContent::Trust { .. } => None,
         };
-        let restop = reason
+        let restop = reason.filter(|_| new_stop)
             .and_then(|reason| {
                 let stopped = SessionState::RequiresAction { reason };
                 self.board.sessions.iter().find(|s| s.id == id && s.state == stopped)
@@ -1778,6 +1790,14 @@ impl Daemon {
         if let Some(dialog) = self.control.dialogs.remove(&id) {
             self.control.dialog_edges.insert(id, (dialog.request, DialogEdge::Closed));
             self.control_changed();
+        }
+    }
+
+    pub(super) fn park_plan_dialog(&mut self, id: uuid::Uuid) {
+        self.retire_lead_dialog(id);
+        self.dialog_heard.remove(&id);
+        if let Some(pending) = self.control.dialog_deliveries.remove(&id) {
+            self.control_settle_dialog(id, pending, "unknown", Some("state_changed".into()), "");
         }
     }
 
@@ -3609,7 +3629,8 @@ impl Daemon {
             let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
                 return;
             };
-            if rec.agy_plan_request != candidate {
+            let new_stop = rec.agy_plan_request != candidate;
+            if new_stop {
                 // Retire the old card before attempting to replace the note.
                 observation.metadata_changed |= rec.agy_plan_request.take().is_some();
             }
@@ -3636,7 +3657,7 @@ impl Daemon {
                             q.send_on_accept = false;
                         }
                     }
-                    self.control_project(id, request, api::DialogContent::Plan { markdown });
+                    self.control_project(id, request, api::DialogContent::Plan { markdown }, new_stop);
                 }
             } else {
                 self.close_agy_dialog(id, DialogEdge::Closed);
@@ -3686,7 +3707,7 @@ impl Daemon {
                     {
                         return;
                     }
-                    self.control_project(id, call.id, content);
+                    self.control_project(id, call.id, content, true);
                 } else {
                     self.control.agy_calls.insert(
                         id,
@@ -13649,6 +13670,7 @@ mod t1518_tests {
                 worker_id,
                 "codex-plan-1".into(),
                 api::DialogContent::Plan { markdown: "# Codex plan".into() },
+                true,
             );
             let codex_err = d
                 .crown_plan_revise(
