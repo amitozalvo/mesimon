@@ -22,18 +22,19 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw")
+            "hand-keep", "hand-withdraw", "rollout-cost")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
-         "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2}
+         "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2,
+         "rollout-cost": 2}
 LIFECYCLE = {"stop", "compact", "identity", "question"}
 # T-916: a crowned Codex seat asked one thing by the person, in words a person
 # would use. Everything after that one submission is the crown's own doing and
 # the board's wakes, so these cases also bound the native turns every thread of
 # the fixture takes (children included), and take a longer deadline.
-CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in"}
-NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2}
+CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost"}
+NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2, "rollout-cost": 2}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
@@ -616,6 +617,8 @@ def fixture_configuration(original, args):
 
 def adapter(base):
     class Verification(base):
+        synthetic_rollout = None
+
         def __init__(self, args, out, manifest, guard):
             super().__init__(args, out, manifest, guard)
             self.last_usage_check = 0
@@ -772,6 +775,8 @@ def adapter(base):
             totals = usage_totals([])
             turns = 0
             for path in histories:
+                if path == self.synthetic_rollout:
+                    continue
                 rows = read_history(path, self.home)
                 reading = usage_totals(rows)
                 turns += native_turns(rows)
@@ -1285,6 +1290,55 @@ def adapter(base):
         def board_ticket(self, tid):
             """The board's ticket `tid`, read now."""
             return next(t for t in self.client.board()["tickets"] if t["id"] == tid)
+
+        def rollout_cost(self):
+            """The live crown reads a worker whose real rollout has a simulated continuation."""
+            self.crown_seat()
+            self.request("set_crown_cost", on=True)
+            sid = self.start("Reply with exactly ROLLOUT_WORKER_READY.")
+            worker, _, _ = self.completed(sid, "ROLLOUT_WORKER_READY")
+            ticket = worker["ticket"]
+            path = Path(worker["transcript_path"])
+            rows = read_history(path, self.home)
+            header = next(row for row in rows if row.get("type") == "session_meta")
+            report = next(row for row in reversed(rows) if row.get("payload", {}).get("type") == "token_count"
+                          and (row["payload"].get("info") or {}).get("total_token_usage"))
+            info = report["payload"]["info"]
+            totals = info["total_token_usage"]
+            before = totals["input_tokens"] + totals["output_tokens"]
+
+            def card_has(tokens, pct=None):
+                return any(row["ticket"] == ticket and row["tokens"] == tokens
+                           and (pct is None or row.get("context_pct") == pct)
+                           for row in self.snapshot().get("costs", []))
+
+            self.until("the ledger accounts for the worker's native rollout", lambda _: card_has(before))
+            timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            header["timestamp"] = report["timestamp"] = timestamp
+            totals["input_tokens"] += 1234
+            totals["output_tokens"] += 17
+            totals["total_tokens"] += 1251
+            info["last_token_usage"] = {"input_tokens": 3700}
+            info["model_context_window"] = 10000
+            self.synthetic_rollout = path.with_name(f"{path.stem}_{uuid.uuid4()}.jsonl")
+            self.synthetic_rollout.write_text(json.dumps(header) + "\n" + json.dumps(report) + "\n")
+            expected = before + 1251
+            self.until("the worker's continued context and exact cost reach the card", lambda _: card_has(expected, 37))
+            key = self.board_ticket(ticket)["short_key"]
+            self.ask(self.crown_sid, f"Call mesimon get_ticket for {key}. Reply with ROLLOUT, then the integer "
+                     "from context.pct, then the integer from cost.tokens, separated by spaces.")
+            def crown_replied(board):
+                crown = self.seat(board, self.crown_sid)
+                if self.turn_ended(crown):
+                    preview = json.loads(Path(crown["agent_preview_path"]).read_text())
+                    if f"ROLLOUT 37 {expected}" not in (preview.get("text") or ""):
+                        raise AssertionError("the crown did not report the continued context and cost")
+                    return crown
+
+            crown = self.until("the crown replies with the continued context and cost", crown_replied)
+            if "get_ticket" not in board_calls(tool_calls(self.history(crown))):
+                raise AssertionError("the crown's reply has no recorded get_ticket call")
+            self.mark(assertion="the crown read the continuation's context and cost through get_ticket", passed=True)
 
         def read_other(self):
             """T-1089: a worker reads the note of another ticket its prompt

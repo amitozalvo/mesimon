@@ -74,7 +74,7 @@ while not stopping:
     if instruction.get('publish',True):
         value={'session':config['session'],'generation':config['generation'],'sequence':sequence,
                'heartbeat_ms':time.time_ns()//1000000,'thread_id':thread,'turn_id':turn,'turn_number':turn_number,'launch_phase':'selected',
-               'state':state,'observation_hold':instruction.get('hold',False),'history_path':history,'stopped':False,
+               'state':state,'observation_hold':instruction.get('hold',False),'history_path':instruction.get('history_path',history),'stopped':False,
                'hold':instruction.get('hold_reasons'),'releases':instruction.get('releases',0),'last_release':instruction.get('last_release'),
                'steers':steers,
                'request':instruction.get('request'),'plan':instruction.get('plan'),'plan_key':instruction.get('plan_key'),

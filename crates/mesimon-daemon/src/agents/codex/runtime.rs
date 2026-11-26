@@ -1096,11 +1096,16 @@ impl Observation {
                             self.snapshot.plan = None;
                             self.snapshot.plan_key = None;
                             self.snapshot.collaboration_mode = None;
+                            self.snapshot.history_path = None;
                         }
                         self.snapshot.thread_id = Some(id.into());
                         self.snapshot.launch_phase = LaunchPhase::Selected;
                         self.owned_threads.insert(id.into());
-                        self.snapshot.history_path = thread["path"].as_str().map(str::to_owned);
+                        // This is the app-server's selection path. The daemon
+                        // resolves its continuation files on the cost worker.
+                        if let Some(path) = thread["path"].as_str() {
+                            self.snapshot.history_path = Some(path.into());
+                        }
                         self.snapshot.title =
                             thread["name"].as_str().map(|name| bound_text(name.into(), 512));
                         let existing = self.ledger.take().or_else(|| self.retired.remove(id));

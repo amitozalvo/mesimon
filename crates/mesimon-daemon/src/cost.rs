@@ -10,6 +10,8 @@
 //! (`<session>/subagents/agent-*.jsonl`) are found beside the session's own
 //! and counted to the same ticket. What a ticket held before this file
 //! existed is counted from the transcripts its live records still name.
+//! Codex rotations keep one cursor per file and carry the thread's running
+//! totals and context reading across the boundary.
 //!
 //! A Claude session whose mod reports its turns (T-581) is counted from
 //! those reports instead: the engine's own sum of each turn's requests,
@@ -71,6 +73,12 @@ pub struct Cursor {
     pub totals: Option<Tokens>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The next verified file of the same Codex thread, after this cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_next: Option<String>,
+    /// The preceding file's totals have been accounted for at this boundary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_joined: bool,
     /// Unix ms from which the session's mod counts this conversation's turns
     /// (T-581): a transcript line stamped at or after it is the check's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +232,9 @@ pub struct Done {
     pub path: String,
     pub cursor: Cursor,
     pub added: Vec<(u64, String, Tokens)>,
+    /// A continuation an older build counted from zero. Remove the opening
+    /// report's overlap from the hour and model where it was first booked.
+    codex_overlap: Option<(u64, String, Tokens)>,
     /// PR URLs the pass found in a `pr create`'s result (T-739).
     pub pr_urls: Vec<String>,
     /// The PRs the pass found an act was about (T-859).
@@ -442,6 +453,16 @@ impl Ledger {
                     named.push(d.ticket);
                 }
             }
+            if let Some((at_ms, model, overlap)) = d.codex_overlap {
+                if let Some(tokens) =
+                    t.hours.get_mut(&(at_ms / 3_600_000)).and_then(|h| h.get_mut(&model))
+                {
+                    tokens.input = tokens.input.saturating_sub(overlap.input);
+                    tokens.output = tokens.output.saturating_sub(overlap.output);
+                    tokens.read = tokens.read.saturating_sub(overlap.read);
+                    moved = true;
+                }
+            }
             for (at_ms, model, tokens) in d.added {
                 if tokens.is_empty() {
                     continue;
@@ -537,7 +558,23 @@ impl Ledger {
     /// What the transcript at `path` last said about its conversation's
     /// size (T-969), as the last pass read it.
     pub fn fill(&self, ticket: ulid::Ulid, path: &str) -> Option<&Fill> {
-        self.tickets.get(&ticket)?.conversations.get(path)?.fill.as_ref()
+        self.rollout_tail(ticket, path)?.1.fill.as_ref()
+    }
+
+    /// The latest accounted segment, for native previews whose caches key on path.
+    pub(crate) fn current_rollout<'a>(&'a self, ticket: ulid::Ulid, path: &'a str) -> &'a str {
+        self.rollout_tail(ticket, path).map_or(path, |(tail, _)| tail)
+    }
+
+    fn rollout_tail(&self, ticket: ulid::Ulid, path: &str) -> Option<(&str, &Cursor)> {
+        let conversations = &self.tickets.get(&ticket)?.conversations;
+        let (mut path, mut cursor) = conversations.get_key_value(path)?;
+        for _ in 1..conversations.len() {
+            let Some(next) = cursor.codex_next.as_ref() else { break };
+            let Some(found) = conversations.get(next) else { break };
+            (path, cursor) = (next, found);
+        }
+        Some((path.as_str(), cursor))
     }
 
     /// One ticket's account as of `now_ms` (T-969): the snapshot's figure
@@ -617,7 +654,103 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
         .filter(|j| !known.contains(&j.path))
         .collect();
     all.extend(found);
-    all.into_iter().filter_map(|j| read(j, now_ms)).collect()
+    let mut codex = BTreeMap::new();
+    let mut done = Vec::new();
+    for job in all {
+        if job.cursor.reader() == Reader::Codex {
+            codex.insert((job.ticket, job.path), job.cursor);
+        } else if let Some(read) = read(job, now_ms) {
+            done.push(read);
+        }
+    }
+    while let Some(((ticket, path), cursor)) = codex.pop_first() {
+        let jobs = crate::agents::codex::discovery::rollout_chain(Path::new(&path))
+            .into_iter()
+            .map(|segment| {
+                let segment = segment.to_string_lossy().into_owned();
+                let cursor = if segment == path {
+                    cursor.clone()
+                } else {
+                    codex
+                        .remove(&(ticket, segment.clone()))
+                        .unwrap_or_else(|| Arc::new(Cursor::fresh(Reader::Codex)))
+                };
+                Job { ticket, path: segment, cursor }
+            })
+            .collect();
+        scan_codex(jobs, now_ms, &mut done);
+    }
+    done
+}
+
+fn scan_codex(jobs: Vec<Job>, now_ms: u64, done: &mut Vec<Done>) {
+    let mut previous: Option<(Arc<Cursor>, Done)> = None;
+    for job in jobs {
+        let Ok(meta) = std::fs::metadata(&job.path) else { break };
+        let len = meta.len();
+        let prior = previous.as_ref().map(|(_, d)| &d.cursor);
+        let mut result = read_at(&job, now_ms, len, prior)
+            .unwrap_or_else(|| job.done(Cursor::clone(&job.cursor)));
+
+        if let Some((old, mut preceding)) = previous.take() {
+            if !job.cursor.codex_joined && job.cursor.totals.is_some() {
+                result.codex_overlap = preceding
+                    .cursor
+                    .totals
+                    .and_then(|totals| codex_overlap(&job.path, job.cursor.offset, &totals));
+            }
+            result.cursor.codex_joined = true;
+            preceding.cursor.codex_next = Some(job.path);
+            push_codex(done, &old, preceding);
+        }
+
+        // The predecessor's final totals must be known before opening its successor.
+        let at_end = result.cursor.offset == len;
+        previous = Some((job.cursor, result));
+        if !at_end {
+            break;
+        }
+    }
+    if let Some((old, result)) = previous {
+        push_codex(done, &old, result);
+    }
+}
+
+fn push_codex(done: &mut Vec<Done>, old: &Cursor, result: Done) {
+    if &result.cursor != old || result.codex_overlap.is_some() {
+        done.push(result);
+    }
+}
+
+fn codex_overlap(path: &str, offset: u64, baseline: &Tokens) -> Option<(u64, String, Tokens)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut model = "codex".to_string();
+    for line in std::io::BufReader::new(file.take(offset.min(READ_CAP))).lines() {
+        match codex_line(&line.ok()?) {
+            Some(CodexLine::Model(m)) => model = m,
+            Some(CodexLine::Totals { at_ms, tokens, .. }) => {
+                let overlap = delta(&delta(baseline, &tokens), &tokens);
+                // An undated legacy report's original scan hour is unknown.
+                return (at_ms != 0 && !overlap.is_empty()).then_some((at_ms, model, overlap));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+impl Job {
+    fn done(&self, cursor: Cursor) -> Done {
+        Done {
+            ticket: self.ticket,
+            path: self.path.clone(),
+            cursor,
+            added: Vec::new(),
+            codex_overlap: None,
+            pr_urls: Vec::new(),
+            pr_acted: Vec::new(),
+        }
+    }
 }
 
 /// One transcript from its cursor to the last whole line, or `None` when it
@@ -625,7 +758,11 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
 /// again from the start.
 fn read(job: Job, now_ms: u64) -> Option<Done> {
     let len = std::fs::metadata(&job.path).ok()?.len();
-    let cursor = job.cursor;
+    read_at(&job, now_ms, len, None)
+}
+
+fn read_at(job: &Job, now_ms: u64, len: u64, prior: Option<&Cursor>) -> Option<Done> {
+    let cursor = &job.cursor;
     let new = cursor.offset == 0 && cursor.recent.is_empty() && cursor.totals.is_none();
     // A subagent's transcript is no reading of its session's context.
     let own = !job.path.contains("/subagents/");
@@ -633,10 +770,11 @@ fn read(job: Job, now_ms: u64) -> Option<Done> {
     // round 1) has them searched once, here, before what grew is read: an
     // idle session's transcript at its end gets its reading too.
     let searched = !cursor.fill_seen && len >= cursor.offset;
-    if len == cursor.offset && !new && !searched {
+    let joining = prior.is_some() && !cursor.codex_joined;
+    if len == cursor.offset && !new && !searched && !joining {
         return None;
     }
-    let mut cursor = Arc::unwrap_or_clone(cursor);
+    let mut cursor = Cursor::clone(cursor);
     if searched {
         cursor.fill_seen = true;
         if own && cursor.offset > 0 {
@@ -646,6 +784,18 @@ fn read(job: Job, now_ms: u64) -> Option<Done> {
     if len < cursor.offset {
         cursor = Cursor::fresh(cursor.reader());
     }
+    if let Some(prior) = prior.filter(|_| cursor.offset == 0) {
+        cursor.totals = prior.totals;
+        cursor.model.clone_from(&prior.model);
+        cursor.fill.clone_from(&prior.fill);
+        cursor.pending_create.clone_from(&prior.pending_create);
+        cursor.pending_act.clone_from(&prior.pending_act);
+    } else if let Some(prior) = prior.filter(|_| joining && cursor.totals.is_none()) {
+        // An older daemon can have passed the header before the first usage report.
+        cursor.totals = prior.totals;
+        cursor.model = cursor.model.or_else(|| prior.model.clone());
+        cursor.fill = cursor.fill.or_else(|| prior.fill.clone());
+    }
     let mut file = std::fs::File::open(&job.path).ok()?;
     file.seek(SeekFrom::Start(cursor.offset)).ok()?;
     let mut buf = Vec::new();
@@ -653,14 +803,7 @@ fn read(job: Job, now_ms: u64) -> Option<Done> {
     let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
         // Nothing whole yet; a new transcript is still worth recording, and
         // so is a reading the search found.
-        return (new || searched).then_some(Done {
-            ticket: job.ticket,
-            path: job.path,
-            cursor,
-            added: Vec::new(),
-            pr_urls: Vec::new(),
-            pr_acted: Vec::new(),
-        });
+        return (new || searched || joining).then(|| job.done(cursor));
     };
     let text = String::from_utf8_lossy(&buf[..end]);
     let mut added = Vec::new();
@@ -707,7 +850,7 @@ fn read(job: Job, now_ms: u64) -> Option<Done> {
         }
     }
     cursor.offset += end as u64 + 1;
-    Some(Done { ticket: job.ticket, path: job.path, cursor, added, pr_urls, pr_acted })
+    Some(Done { added, pr_urls, pr_acted, ..job.done(cursor) })
 }
 
 /// How far back `last_reading` searches a transcript it had passed: the
@@ -1390,6 +1533,7 @@ mod tests {
             path: c.clone(),
             cursor: passed(false),
             added: Vec::new(),
+            codex_overlap: None,
             pr_urls: Vec::new(),
             pr_acted: Vec::new(),
         };
@@ -1510,6 +1654,151 @@ mod tests {
         std::fs::write(paths.costs_file(), "{not json").unwrap();
         let (fresh, notices, barred) = load_or_recover(&paths);
         assert!(!barred && fresh.tickets.is_empty() && notices[0].text.contains("set aside"));
+    }
+
+    #[test]
+    fn codex_segments_book_the_same_hours_and_context_as_an_unsplit_rollout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Paths::for_repo(dir.path()).unwrap();
+        paths.state_dir = dir.path().join("state");
+        std::fs::create_dir(&paths.state_dir).unwrap();
+        let base = dir.path().join("rollout-base-thread.jsonl");
+        let second = dir.path().join("rollout-second-thread_z.jsonl");
+        let third = dir.path().join("rollout-third-thread_a.jsonl");
+        let whole = dir.path().join("unsplit.jsonl");
+        let head = |hour| {
+            serde_json::json!({"type":"session_meta", "timestamp":at(hour),
+                "payload":{"id":"thread", "cwd":dir.path()}})
+        };
+        let model = serde_json::json!({"type":"turn_context", "payload":{"model":"gpt-6-astra"}});
+        let count = |hour, input, cached, output, last| {
+            serde_json::json!({"timestamp":at(hour), "type":"event_msg", "payload":{
+                "type":"token_count", "info":{"model_context_window":1000,
+                    "total_token_usage":{"input_tokens":input, "cached_input_tokens":cached, "output_tokens":output},
+                    "last_token_usage":{"input_tokens":last}}}})
+        };
+        let a = count(10, 100, 20, 10, 100);
+        let b = count(11, 400, 50, 25, 300);
+        let c = count(12, 900, 130, 55, 500);
+        std::fs::write(&base, format!("{}\n{model}\n{a}\n", head(10))).unwrap();
+        let ticket = ulid::Ulid::new();
+        let base_path = base.to_str().unwrap();
+        let mut split = Ledger::default();
+        split.learn(ticket, base_path, Reader::Codex, false);
+        split.apply(scan(split.jobs(), NOW));
+        save(&paths, &split).unwrap();
+
+        // Rotation after the first checkpoint, with a repeated cumulative report
+        // and no new turn_context to supply the model at either boundary.
+        std::fs::write(&second, format!("{}\n{a}\n{b}\n", head(11))).unwrap();
+        let mut split = load_or_recover(&paths).0;
+        split.apply(scan(split.jobs(), NOW));
+        let pct = |l: &Ledger| {
+            mesimon_core::context::codex_view(l.fill(ticket, base_path).unwrap()).unwrap().pct
+        };
+        assert_eq!(pct(&split), Some(30));
+        assert_eq!(split.current_rollout(ticket, base_path), second.to_str().unwrap());
+        save(&paths, &split).unwrap();
+
+        std::fs::write(&third, format!("{}\n{c}\n", head(12))).unwrap();
+        // Touching an old file must not move the scan boundary behind the newer header.
+        std::fs::File::options()
+            .write(true)
+            .open(&base)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        let mut split = load_or_recover(&paths).0;
+        split.learn(ticket, third.to_str().unwrap(), Reader::Codex, false);
+        split.apply(scan(split.jobs(), NOW));
+        assert_eq!(pct(&split), Some(50));
+        assert_eq!(split.current_rollout(ticket, base_path), third.to_str().unwrap());
+
+        std::fs::write(&whole, format!("{model}\n{a}\n{a}\n{b}\n{c}\n")).unwrap();
+        let mut unsplit = Ledger::default();
+        unsplit.learn(ticket, whole.to_str().unwrap(), Reader::Codex, false);
+        unsplit.apply(scan(unsplit.jobs(), NOW));
+        assert_eq!(split.tickets[&ticket].hours, unsplit.tickets[&ticket].hours);
+        assert_eq!(split.account(ticket, NOW), unsplit.account(ticket, NOW));
+        assert_eq!(split.account(ticket, NOW).unwrap().0.tokens, 955);
+        assert_eq!(split.tickets[&ticket].hours.len(), 3);
+        assert_eq!(split.fill(ticket, base_path), unsplit.fill(ticket, whole.to_str().unwrap()));
+
+        save(&paths, &split).unwrap();
+        let mut reopened = load_or_recover(&paths).0;
+        assert!(!reopened.apply(scan(reopened.jobs(), NOW)));
+        assert_eq!(reopened.tickets, split.tickets);
+
+        // A resume may initially name the newest file. A fresh ledger still
+        // reads its predecessors first and books the same three hours.
+        let mut resumed = Ledger::default();
+        resumed.learn(ticket, third.to_str().unwrap(), Reader::Codex, false);
+        resumed.apply(scan(resumed.jobs(), NOW));
+        assert_eq!(resumed.tickets[&ticket].hours, split.tickets[&ticket].hours);
+    }
+
+    fn at(hour: u32) -> String {
+        format!("2026-10-01T{hour:02}:00:00Z")
+    }
+
+    #[test]
+    fn codex_legacy_resume_cursor_moves_its_opening_overlap_back_to_the_base_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("rollout-base-thread.jsonl");
+        let next = dir.path().join("rollout-next-thread_segment.jsonl");
+        let write = |path, hour, input, output| {
+            std::fs::write(path, format!("{}\n{}\n{}\n",
+                serde_json::json!({"timestamp":at(hour), "type":"session_meta",
+                    "payload":{"id":"thread", "cwd":dir.path()}}),
+                r#"{"type":"turn_context","payload":{"model":"gpt-6-astra"}}"#,
+                serde_json::json!({"timestamp":at(hour), "type":"event_msg", "payload":{
+                    "type":"token_count", "info":{"total_token_usage":{"input_tokens":input, "output_tokens":output}}}}),
+            )).unwrap();
+        };
+        write(&next, 11, 200, 15);
+        let ticket = ulid::Ulid::new();
+        let mut ledger = Ledger::default();
+        ledger.learn(ticket, next.to_str().unwrap(), Reader::Codex, false);
+        // Same persisted cursor and hours as an older daemon that saw only a resume.
+        ledger.apply(scan(ledger.jobs(), NOW));
+        assert_eq!(ledger.account(ticket, NOW).unwrap().0.tokens, 215);
+        write(&base, 10, 100, 10);
+        ledger.apply(scan(ledger.jobs(), NOW));
+        let hours = &ledger.tickets[&ticket].hours;
+        let hour = |h| mesimon_core::usage::rfc3339_ms(&at(h)).unwrap() / 3_600_000;
+        assert_eq!(hours[&hour(10)]["gpt-6-astra"].total(), 110);
+        assert_eq!(hours[&hour(11)]["gpt-6-astra"].total(), 105);
+        let bytes = serde_json::to_vec(&ledger).unwrap();
+        let mut reopened: Ledger = serde_json::from_slice(&bytes).unwrap();
+        assert!(!reopened.apply(scan(reopened.jobs(), NOW)));
+        assert_eq!(reopened.tickets, ledger.tickets);
+    }
+
+    #[test]
+    fn codex_legacy_cursor_past_the_header_inherits_totals_before_its_first_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("rollout-base-thread.jsonl");
+        let next = dir.path().join("rollout-next-thread_segment.jsonl");
+        let head = |hour| {
+            serde_json::json!({"timestamp":at(hour), "type":"session_meta",
+            "payload":{"id":"thread", "cwd":dir.path()}})
+        };
+        let count = |hour, input| {
+            serde_json::json!({"timestamp":at(hour), "type":"event_msg",
+            "payload":{"type":"token_count", "info":{"total_token_usage":{"input_tokens":input}}}})
+        };
+        std::fs::write(&next, format!("{}\n", head(11))).unwrap();
+        let ticket = ulid::Ulid::new();
+        let mut ledger = Ledger::default();
+        ledger.learn(ticket, next.to_str().unwrap(), Reader::Codex, false);
+        ledger.apply(scan(ledger.jobs(), NOW));
+        assert!(ledger.account(ticket, NOW).is_none());
+
+        std::fs::write(&base, format!("{}\n{}\n", head(10), count(10, 100))).unwrap();
+        ledger.apply(scan(ledger.jobs(), NOW));
+        append(&next, &format!("{}\n", count(11, 200)));
+        ledger.apply(scan(ledger.jobs(), NOW));
+        assert_eq!(ledger.account(ticket, NOW).unwrap().0.tokens, 200);
     }
 
     fn append(path: &Path, text: &str) {

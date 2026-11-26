@@ -51,6 +51,7 @@ impl Ownership {
 struct Head {
     id: String,
     cwd: String,
+    at_ms: Option<u64>,
 }
 
 fn head(bytes: &[u8]) -> Option<Head> {
@@ -72,7 +73,8 @@ fn head(bytes: &[u8]) -> Option<Head> {
         {
             return None;
         }
-        return Some(Head { id: id.into(), cwd: cwd.into() });
+        let at_ms = value["timestamp"].as_str().and_then(mesimon_core::usage::rfc3339_ms);
+        return Some(Head { id: id.into(), cwd: cwd.into(), at_ms });
     }
     None
 }
@@ -253,18 +255,24 @@ pub fn read_preview(path: &Path) -> Option<super::super::AgentPreview> {
 }
 
 pub fn current_rollout(path: &Path) -> PathBuf {
+    rollout_chain(path).pop().unwrap_or_else(|| path.to_path_buf())
+}
+
+/// The selected thread's native files in creation order, from any known segment.
+/// Codex gives each continuation an opaque suffix and dates its own session header.
+/// File modification time breaks ties and covers older headers without a date.
+pub(crate) fn rollout_chain(path: &Path) -> Vec<PathBuf> {
     let mut budget = SCAN_BYTES;
-    let Some(original) = window(path, false, &mut budget).and_then(|bytes| head(&bytes)) else {
-        return path.to_path_buf();
+    let Some((original, modified)) = rollout_head(path, &mut budget) else {
+        return vec![path.to_path_buf()];
     };
-    let Some(directory) = path.parent() else { return path.to_path_buf() };
+    let Some(directory) = path.parent() else { return vec![path.to_path_buf()] };
     let root = directory
         .ancestors()
         .nth(3)
         .filter(|root| root.file_name().is_some_and(|name| name == "sessions"))
         .unwrap_or(directory);
-    let mut chosen = path.to_path_buf();
-    let mut modified = path.metadata().and_then(|meta| meta.modified()).ok();
+    let mut found = vec![(rollout_order(&original, modified), path.to_path_buf())];
     let marker = format!("-{}", original.id);
     for candidate in rollout_paths(root, if root == directory { 0 } else { 3 }) {
         if candidate == path {
@@ -279,22 +287,27 @@ pub fn current_rollout(path: &Path) -> PathBuf {
         if !matches {
             continue;
         }
-        let Ok(next_modified) = candidate.metadata().and_then(|meta| meta.modified()) else {
-            continue;
-        };
-        if modified.is_some_and(|previous| next_modified <= previous) {
-            continue;
-        }
-        let Some(next) = window(&candidate, false, &mut budget).and_then(|bytes| head(&bytes))
-        else {
+        let Some((next, modified)) = rollout_head(&candidate, &mut budget) else {
             continue;
         };
         if next.id == original.id && next.cwd == original.cwd {
-            chosen = candidate;
-            modified = Some(next_modified);
+            found.push((rollout_order(&next, modified), candidate));
         }
     }
-    chosen
+    found.sort_unstable();
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
+fn rollout_head(path: &Path, budget: &mut u64) -> Option<(Head, std::time::SystemTime)> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((head(&window(path, false, budget)?)?, meta.modified().ok()?))
+}
+
+fn rollout_order(head: &Head, modified: std::time::SystemTime) -> (u64, std::time::SystemTime) {
+    (head.at_ms.or_else(|| mesimon_core::clock::epoch_ms(modified)).unwrap_or(0), modified)
 }
 
 /// Scan only native sessions, at the documented year/month/day depth. Symlinks,

@@ -173,6 +173,98 @@ fn session(c: &mut TestClient, id: uuid::Uuid) -> SessionRecord {
 }
 
 #[test]
+fn codex_continuations_refresh_ticket_reads_and_hourly_cost_across_handover() {
+    let Some(h) = Fixture::boot("codex-rollouts") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let crown = ticket(&mut c, "Read ticket usage", None);
+    let sa = c.spawn_claude(crown);
+    h.codex_ready(&mut c, sa);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownCost { on: true }), Response::Ok));
+    let worker = ticket(&mut c, "Rotate a rollout", None);
+    let key = c.key_of(worker);
+    let sid = c.spawn_claude(worker);
+    h.codex_ready(&mut c, sid);
+    let thread = session(&mut c, sid).codex_thread_id.unwrap();
+    let day = h.owner.dir.join("synthetic-codex-home/sessions/2026/10/01");
+    std::fs::create_dir_all(&day).unwrap();
+    let base = day.join(format!("rollout-base-{thread}.jsonl"));
+    let second = day.join(format!("rollout-second-{thread}_z.jsonl"));
+    let third = day.join(format!("rollout-third-{thread}_a.jsonl"));
+    let stamp = |hour| format!("2026-10-01T{hour}:00:00Z");
+    let write_rollout = |path, hour, model, input, cached, output, last, reply| {
+        let header = json!({"timestamp":stamp(hour), "type":"session_meta",
+            "payload":{"id":thread,"cwd":h.repo,"thread_source":"user"}});
+        let tokens = json!({"timestamp":stamp(hour),"type":"event_msg","payload":{
+            "type":"token_count","info":{"model_context_window":1000,
+                "total_token_usage":{"input_tokens":input,"cached_input_tokens":cached,"output_tokens":output},
+                "last_token_usage":{"input_tokens":last}}}});
+        let message = json!({"timestamp":stamp(hour),"type":"response_item","payload":{
+            "type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}});
+        let records = if model {
+            format!(
+                "{header}\n{}\n{tokens}\n{message}\n",
+                json!({"type":"turn_context","payload":{"model":"gpt-6-astra"}})
+            )
+        } else {
+            format!("{header}\n{tokens}\n{message}\n")
+        };
+        std::fs::write(path, records).unwrap();
+    };
+    let complete = |turn| {
+        h.control(
+            sid,
+            json!({"state":{"state":"idle","stop_reason":"end_turn"},
+            "turn_id":turn,"history_path":base}),
+        );
+    };
+    let await_read = |c: &mut TestClient, path: &std::path::Path, pct, total| {
+        wait_until(Duration::from_secs(10), "the continuation's context and cost", || {
+            matches!(c.send(Principal::Agent { session: sa },
+                Command::AgentReadTicket { key: key.clone(), full: false, plan: false }),
+                Response::AgentTicket { ticket } if ticket.context.as_ref().and_then(|v| v.pct) == Some(pct)
+                    && ticket.cost.as_ref().is_some_and(|v| v.tokens == total && v.unpriced == 0))
+        });
+        let mut shim = Shim::start(&h.paths.orch_sock(), sa);
+        shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+        shim.notify("notifications/initialized");
+        let answer = shim.call_ok("get_ticket", json!({"key":key}));
+        assert_eq!(answer["context"]["pct"], json!(pct));
+        assert_eq!(answer["cost"]["tokens"], json!(total));
+        let rec = session(c, sid);
+        assert_eq!(rec.transcript_path.as_deref(), path.to_str());
+        let preview = mesimon_daemon::agents::read_preview(SessionKind::Codex, path).unwrap();
+        assert_eq!(preview.text, Some(format!("Reply at {pct}%")));
+    };
+
+    write_rollout(&base, 10, true, 100, 20, 10, 100, "Reply at 10%");
+    complete("turn-1");
+    await_read(&mut c, &base, 10, 110);
+    write_rollout(&second, 11, false, 400, 50, 25, 300, "Reply at 30%");
+    complete("turn-2");
+    await_read(&mut c, &second, 30, 425);
+
+    let mut c = h.restart(&mut c);
+    await_read(&mut c, &second, 30, 425);
+    write_rollout(&third, 12, false, 900, 130, 55, 500, "Reply at 50%");
+    complete("turn-3");
+    await_read(&mut c, &third, 50, 955);
+    let mut c = h.restart(&mut c);
+    await_read(&mut c, &third, 50, 955);
+
+    let disk = mesimon_daemon::cost::read_only(&h.paths).unwrap();
+    let row = &disk.tickets[&worker];
+    assert_eq!(row.conversations.len(), 3);
+    assert_eq!(row.hours.len(), 3);
+    for (hour, expected) in [(10, (80, 20, 10)), (11, (270, 30, 15)), (12, (420, 80, 30))] {
+        let hour = mesimon_core::usage::rfc3339_ms(&stamp(hour)).unwrap() / 3_600_000;
+        let tokens = row.hours[&hour]["gpt-6-astra"];
+        assert_eq!((tokens.input, tokens.read, tokens.output), expected);
+    }
+}
+
+#[test]
 fn project_switches_preserve_old_running_and_sleeping_sessions_and_scoped_tools() {
     let Some(h) = Fixture::boot("providers") else { return };
     let mut c = h.client();

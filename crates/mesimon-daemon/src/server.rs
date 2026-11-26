@@ -5785,8 +5785,11 @@ impl Daemon {
                 dirty = true;
             }
             if let Some(history) = snapshot.history_path {
-                dirty |= rec.transcript_path.as_ref() != Some(&history);
-                rec.transcript_path = Some(history);
+                if rec.transcript_path.as_ref() != Some(&history) {
+                    rec.transcript_path = Some(history);
+                    self.cost_due = true;
+                    dirty = true;
+                }
             }
             if let (Some(title), Some(adapter)) =
                 (&snapshot.title, crate::agents::adapter(rec.kind))
@@ -5814,6 +5817,7 @@ impl Daemon {
                 }
             }
             if snapshot.stopped {
+                self.cost_due |= snapshot.sequence > rec.codex_observed_seq;
                 if let Some(turn) = snapshot.turn_id {
                     dirty |= rec.codex_turn_id.as_ref() != Some(&turn);
                     rec.codex_turn_id = Some(turn);
@@ -5873,6 +5877,11 @@ impl Daemon {
                     dirty = true;
                 }
                 continue;
+            }
+            if rec.codex_pending_seq != Some(snapshot.sequence)
+                && matches!(snapshot.state, SessionState::Idle { stop_reason: StopReason::EndTurn })
+            {
+                self.cost_due = true;
             }
             rec.codex_pending_seq = Some(snapshot.sequence);
             rec.codex_turn_number = snapshot.turn_number.unwrap_or_default();
@@ -14712,7 +14721,8 @@ impl Daemon {
 
     /// Read what the tickets' transcripts grew since the last pass, on a
     /// worker (T-327). Every transcript a session points at now is learned
-    /// first: the ledger keeps it after the record forgets it.
+    /// first: the ledger keeps it after the record forgets it. The worker
+    /// discovers a Codex thread's rotated files from any of those paths.
     fn queue_cost_scan(&mut self) {
         self.cost_due = false;
         let mut active: std::collections::HashSet<_> =
@@ -17390,6 +17400,18 @@ impl Daemon {
         // And whether the seat never took a prompt (T-603): one `stat`
         // per idle or parked claude.
         rec.unprompted = self.unprompted_hint(rec);
+        if let Some(path) = self.codex_history_tail(rec) {
+            if rec.transcript_path.as_deref() != Some(path) {
+                rec.transcript_path = Some(path.to_owned());
+            }
+        }
+    }
+
+    /// The native selection path stays on disk for recovery evidence. Views
+    /// use the latest segment the worker accounted for, without doing I/O here.
+    fn codex_history_tail<'a>(&'a self, rec: &'a SessionRecord) -> Option<&'a str> {
+        let path = rec.transcript_path.as_deref()?;
+        (rec.kind == SessionKind::Codex).then(|| self.costs.current_rollout(rec.ticket, path))
     }
 
     /// `Command::ArchivedTickets` (T-842): every archived ticket, newest

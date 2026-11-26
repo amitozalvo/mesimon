@@ -51449,3 +51449,40 @@ Measured on `agy` 1.5.17 (`PromptModel.View`, `ActiveItemsModel.View`, `Conversa
 - Dropping the `rec.unsent = Some(Unsent { brief: true })` checkpoint at spawn on `submit == false`: a daemon crash or `U` handover before first paint publishes the unprefilled pane through `agy_startup::recover`, which relies on that checkpoint (`agy_e2e::staged_launch::{crash,reload}`).
 
 **Checks.** `cargo ut` (`mesimon` 73, `mesimon-backend-tmux` 19, `mesimon-daemon` 1,061, `mesimon-team` 24, `mesimon-tui` 1,618 passed; `mesimon-core` 861 passed + the pre-existing `help::tests::questions_in_a_persons_words_find_their_passage` failure already noted in T-1491); `python3 -B ci/test-run.py -- cargo test -p mesimon --test agents agy_e2e::` (50/50 passed, including `staged_launch::a_slow_cold_boot_in_plan_mode_still_warms_tools_and_sends_the_brief`, fixture audit clean). Full workspace suite owed after merge (`server.rs` and `mesimon-backend-tmux` changed).
+
+## Codex cost and context follow rollout continuations (T-1510, 2026-11-26)
+
+Codex 0.171 gives a rotated rollout a new session header and an opaque filename suffix. The
+continuation keeps the original thread id and resumes its cumulative `token_count` totals.
+On all three local split histories checked, the first increase across the boundary matched the
+first continuation request's input, cached input and output exactly. Treating each file as a
+new conversation would book the preceding totals again in the continuation's first hour.
+Replacing the selected path with the newest file alone would also skip unread earlier records.
+
+The cost worker uses the conversation viewer's discovery rules and reads matching headers in
+creation order. Each file keeps its own durable offset. Its predecessor supplies the running
+totals, model and context reading. The cursor, continuation link and hourly changes land in one
+ledger checkpoint. If an older daemon already counted a continuation from zero, a timestamped
+opening report lets the worker remove the overlap from the hour and model that booked it.
+
+The runtime's selected path remains the anchor for recovery. The board and Remote Control use
+the accounted continuation for native previews. `get_ticket` uses the newest ledger reading
+and the same cost buckets as the board. A Codex selection or completed turn requests a scan
+alongside the regular polling cadence.
+
+The two- and three-segment fixtures match the unsplit account by hour and model. The daemon
+fixture checks previews and `get_ticket` over two handovers. The live `rollout-cost` rig on
+Codex 0.171 and `gpt-6.2-astra` (high) used a simulated continuation of a real worker rollout.
+The crown's reply carried the exact continued values from its recorded `get_ticket` call.
+All 39 offline rig tests passed.
+
+`cargo ut --no-fail-fast` passed 3,659 tests. Its only failure was the existing
+`mesimon-core` help-search test `questions_in_a_persons_words_find_their_passage`, already
+recorded on the base in T-1491. The supported local-socket run replaced an initial sandboxed
+cost filter that could not bind a socket. The first integration run exposed a fixture
+assertion on an omitted zero `unpriced` field. The fixture now checks the typed value and
+asserts the public context and cost through the MCP shim.
+
+The targeted integration rerun passed all 104 tests on hooks, including the Codex provider,
+crown reads, quota, cost, forge and MCP coverage. The continuation, crown reads and cost
+tests passed all six on the mod road. Both fixture audits were clean.

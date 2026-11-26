@@ -5099,7 +5099,8 @@ impl Daemon {
             theme: self.worn_theme.clone(),
         };
         // A transcript no live agent reads any more leaves the cache.
-        let live: HashSet<&str> = self.board.sessions.iter().filter_map(preview_path).collect();
+        let live: HashSet<&str> =
+            self.board.sessions.iter().filter_map(|s| self.control_preview_path(s)).collect();
         self.control.words.borrow_mut().retain(|path, _| live.contains(path.as_str()));
         // The board must fit one answer (`Control::answer`'s cap): the
         // agents' words are what a crowded board goes without first, then
@@ -5460,12 +5461,20 @@ impl Daemon {
         }
     }
 
+    /// Codex's normalized preview takes precedence over its native rollout.
+    fn control_preview_path<'a>(&'a self, s: &'a SessionRecord) -> Option<&'a str> {
+        s.agent_preview_path
+            .as_deref()
+            .or_else(|| self.codex_history_tail(s))
+            .or(s.transcript_path.as_deref())
+    }
+
     /// A live agent's step (while it works) and its latest reply's first
     /// line, from the transcript the TUI's card reads (T-497), and the words
     /// the mod heard that the file does not hold yet (T-1476). Re-read only
     /// when the file's length or mtime moved.
     fn control_words(&self, s: &SessionRecord) -> AgentWords {
-        let Some(path) = preview_path(s) else { return (None, None, None) };
+        let Some(path) = self.control_preview_path(s) else { return (None, None, None) };
         let Ok(meta) = std::fs::metadata(path) else { return (None, None, None) };
         let mtime_ms = meta.modified().ok().and_then(mesimon_core::clock::epoch_ms).unwrap_or(0);
         let mut words = self.control.words.borrow_mut();
@@ -6453,12 +6462,6 @@ fn projected_pickup(t: &Ticket) -> Option<api::Picked> {
     let p = t.picked.as_ref().filter(|_| t.from_phone())?;
     let at = mesimon_core::board::stamp_secs(&p.at)? * 1000;
     Some(api::Picked { by: p.by.clone(), at })
-}
-
-/// Where a session's words are read: Codex's normalized artifact, else the
-/// native transcript — the TUI's `peek::preview_path`, the same order.
-fn preview_path(s: &SessionRecord) -> Option<&str> {
-    s.agent_preview_path.as_deref().or(s.transcript_path.as_deref())
 }
 
 /// The title a phone's rename writes (T-530), scrubbed and capped as the
