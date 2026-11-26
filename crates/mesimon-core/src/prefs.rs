@@ -46,6 +46,9 @@ pub enum PrefKey {
     /// iTerm2's tab icon is the shin, resting or needs-you by state.
     TabIcon,
     KeepAwake,
+    /// Hold this machine awake on AC power for 15 minutes after interactive
+    /// Remote Control use (T-1527). Global only, off by default.
+    KeepAwakeRemote,
     /// A snake plays itself over the board after an hour with no key or
     /// click (T-870), only once the person turns it on (T-884). About the
     /// person, so the machine's alone.
@@ -151,7 +154,7 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    pub const ALL: [PrefKey; 52] = [
+    pub const ALL: [PrefKey; 53] = [
         PrefKey::Dark,
         PrefKey::Light,
         PrefKey::Theme,
@@ -169,6 +172,7 @@ impl PrefKey {
         PrefKey::TabSubtitle,
         PrefKey::TabIcon,
         PrefKey::KeepAwake,
+        PrefKey::KeepAwakeRemote,
         PrefKey::IdleSnake,
         PrefKey::EnterTicketPage,
         PrefKey::PageDescription,
@@ -226,6 +230,7 @@ impl PrefKey {
             PrefKey::TabSubtitle => "tab_subtitle",
             PrefKey::TabIcon => "tab_icon",
             PrefKey::KeepAwake => "keep_awake",
+            PrefKey::KeepAwakeRemote => "keep_awake_remote",
             PrefKey::IdleSnake => "snake_while_idle",
             PrefKey::EnterTicketPage => "enter_opens_ticket_page",
             PrefKey::PageDescription => "ticket_page_description",
@@ -314,6 +319,7 @@ impl PrefKey {
                 | PrefKey::Mouse
                 | PrefKey::CardPrs
                 | PrefKey::Editor
+                | PrefKey::KeepAwakeRemote
                 | PrefKey::IdleSnake
                 | PrefKey::EnterTicketPage
                 | PrefKey::PageDescription
@@ -341,6 +347,7 @@ impl PrefKey {
             PrefKey::TabSubtitle => "tab subtitle",
             PrefKey::TabIcon => "tab icon",
             PrefKey::KeepAwake => "keep awake",
+            PrefKey::KeepAwakeRemote => "keep awake for remote control",
             PrefKey::IdleSnake => "snake while idle",
             PrefKey::EnterTicketPage => "enter on a working card",
             PrefKey::PageDescription => "description on the ticket page",
@@ -437,6 +444,7 @@ mod tests {
                 PrefKey::TabColor,
                 PrefKey::TabSubtitle,
                 PrefKey::TabIcon,
+                PrefKey::KeepAwakeRemote,
                 PrefKey::IdleSnake,
                 PrefKey::EnterTicketPage,
                 PrefKey::PageDescription,

@@ -603,6 +603,8 @@ enum Msg {
     WorktreeFlags(WorktreeSample),
     /// A forge pass landed (T-739): the generation it was asked under, and
     /// what it found.
+    /// Daemon-owned Remote Control keep-awake state changed (T-1527).
+    RemoteAwake(mesimon_core::mesophon::RemoteAwake),
     ForgeRemotes(u64, Vec<(std::path::PathBuf, crate::forge::RemoteRead)>),
     ForgeSampled(u64, crate::forge::Sample),
     AgyQueueHistory(uuid::Uuid, Sender<Result<Option<String>, String>>),
@@ -2059,6 +2061,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::HandTipRead(..) => "raised hand tip read".into(),
             Msg::Team(_) => "team".into(),
             Msg::Control(..) => "mesophon".into(),
+            Msg::RemoteAwake(_) => "remote awake".into(),
             Msg::TranscriptRead(..) => "transcript read".into(),
             Msg::ShelfRead(..) => "shelf read".into(),
             Msg::AgentSampled(..) => "agent sampled".into(),
@@ -2081,6 +2084,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.on_control(generation, event);
                 let _ = ack.send(());
             }
+            Msg::RemoteAwake(state) => d.on_remote_awake(state),
             // SIGTERM (`pkill -f "mesimon daemon"` after a rebuild) takes the
             // same road as `Shutdown`: the handler only raises a flag, and the
             // wheel — ≤250 ms away — is where it is honoured, on the writer
@@ -4831,6 +4835,7 @@ impl Daemon {
     /// runs the ordinary `apply_change` path, so the automove fires and the
     /// records are persisted before the socket goes.
     fn begin_shutdown(&mut self, why: &str) {
+        self.control.remote_awake_shutdown();
         self.journal.line(&format!("stopping: {why}"));
         self.stop_started = Some(Instant::now());
         self.poll_codex();

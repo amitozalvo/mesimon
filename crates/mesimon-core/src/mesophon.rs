@@ -38,6 +38,24 @@ pub struct Permission {
     pub expires_at: u64,
 }
 
+/// Daemon-owned Remote Control keep-awake state (T-1527), projected onto
+/// [`Info`] so the TUI header and Remote Control dialog reflect reality
+/// without duplicating the hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteAwake {
+    /// Global preference is off.
+    Off,
+    /// Preference is on, but nothing on this machine can hold it awake.
+    Unavailable,
+    /// Preference is on, waiting for interactive Remote Control use.
+    Idle,
+    /// Interactive Remote Control was used within the grace window, paused on battery.
+    Battery,
+    /// Actively holding the machine awake on AC power.
+    Holding,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Info {
     pub enabled: bool,
@@ -51,6 +69,10 @@ pub struct Info {
     /// before, which keeps none and offers no row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shelf: Option<bool>,
+    /// Live state of the daemon's AC-gated Remote Control keep-awake hold
+    /// (T-1527). `None` when Remote Control is disabled or from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake: Option<RemoteAwake>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -51949,3 +51949,44 @@ composer for up to two capture intervals. New pane content takes effect
 immediately. The regression test drives Shift+Enter and Backspace through one
 to four lines, checks the pane size, field and cursor on each frame, replays
 the partial captures, and verifies a real terminal resize.
+## Optional AC keep-awake for interactive Remote Control (T-1527, 2026-11-27)
+
+Reproduced live on 2026-11-26: a plugged-in MacBook with its display off entered
+Deep Idle Sleep 16 seconds after all agents went idle because `caffeine_watch`
+lives in `mesimon-tui` and holds only while agents work.
+
+Moved the platform keep-awake primitive (`caffeine.rs`, plus AC-power probing via
+IOKit `IOPSGetProvidingPowerSourceType` on macOS and `/sys/class/power_supply` on
+Linux) into `mesimon-daemon::caffeine`, shared with `mesimon-tui` while keeping
+`mesimon-core` I/O-free. Local agent keep-awake remains TUI-owned (preserving
+T-288's close-board behavior). Each board with Remote Control enabled now runs a
+lazy off-writer `remote_awake` worker thread (respecting T-857's no-fork tick
+rule) that holds `PreventUserIdleSystemSleep` / `systemd-inhibit --what=idle:sleep`
+named `mesimon: Remote Control (<repo>)` when all of the following hold:
+- Global preference `keep_awake_remote` is on (`~/.local/state/mesimon/prefs.json`,
+  `board_overridable() == false`, off by default; *Settings › Behaviour › Awake on
+  Remote Control*).
+- This board has Remote Control enabled with at least one paired device.
+- Interactive Remote Control occurred within the 15-minute idle grace window
+  (`remote_awake::IDLE_GRACE`), excluding passive browser polls (`Snapshot`,
+  `Status`, `Preview`, `Notes`, tail `Transcript`, repeated `Foreground`) so an
+  idle tab cannot hold a machine awake indefinitely. While engaged, active agent
+  work extends the window so the owner always gets 15 minutes after work ends;
+  local-only turns with no prior interactive remote use never engage.
+- The host is on AC power or has no internal battery (polled every 5 s; switching
+  to battery releases the hold; WSL2 remains unsupported by default).
+
+`mesophon::Info.awake` projects live hold state (`off | unavailable | idle |
+battery | holding`) to the TUI without web (`web/mesophon`) changes: the existing
+fixed-width header `☕️`/`☾ ` chip lights on either TUI or daemon holds with no
+layout shift, *Esc › Remote Control* shows a status row jumping to Settings, and
+`mesimon doctor` reports both preferences, current power source, and platform
+limits (macOS closed lid without external display still sleeps; Linux `idle:sleep`
+may block explicit suspend).
+
+Verified: `cargo test --workspace --lib --no-fail-fast` (3,631 passed across
+`mesimon-backend-tmux`, `mesimon-core`, `mesimon-daemon`, `mesimon-team`,
+`mesimon-tui`, `mesimon-web`; only failure is the pre-existing T-1491
+`help::tests::questions_in_a_persons_words_find_their_passage`), `doctor_e2e`
+and `relay_sign_in_e2e` under `ci/test-run.py` (clean fixture audits), and
+4 updated `Settings › Behaviour` goldens inspected via `git diff`.

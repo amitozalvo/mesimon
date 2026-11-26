@@ -428,6 +428,10 @@ pub(super) struct Control {
     words: RefCell<HashMap<String, Words>>,
     /// Transcript pages being read off the writer thread (T-626).
     reading: usize,
+    /// Interactive Remote Control 15-minute idle policy and off-writer holder (T-1527).
+    remote_awake_policy: crate::remote_awake::Policy,
+    remote_awake: Option<crate::remote_awake::Handle>,
+    pub(super) awake: Option<api::RemoteAwake>,
 }
 /// The most transcript pages read at once (T-626): a phone asks one at a
 /// time, so this is several phones, and a further ask is refused.
@@ -513,7 +517,17 @@ impl Control {
             dirty: false,
             words: RefCell::new(HashMap::new()),
             reading: 0,
+            remote_awake_policy: crate::remote_awake::Policy::new(),
+            remote_awake: None,
+            awake: None,
         }
+    }
+    pub(super) fn remote_awake_shutdown(&mut self) {
+        self.remote_awake_policy.clear();
+        if let Some(mut handle) = self.remote_awake.take() {
+            handle.shutdown();
+        }
+        self.awake = None;
     }
     pub(super) fn send(&mut self, wire: Wire) {
         if self.jobs.as_ref().is_some_and(|tx| tx.try_send(wire).is_err()) {
@@ -644,6 +658,7 @@ impl Daemon {
                 })
                 .unwrap_or_default(),
             shelf: self.control.stored.as_ref().map(|s| !s.shelf_off),
+            awake: self.control.awake,
         }
     }
     pub(super) fn control_local(&mut self, action: LocalAction) -> Response {
@@ -712,6 +727,7 @@ impl Daemon {
                     });
                 }
                 self.control.shelf.forget();
+                self.control.remote_awake_shutdown();
                 self.control.stored = None;
                 self.control.barred = false;
                 self.control.high.clear();
@@ -765,6 +781,7 @@ impl Daemon {
                 self.control.high.remove(&id);
                 self.control.receipts.remove(&id);
                 self.control_publish();
+                self.control_drive_remote_awake();
             }
         }
         self.broadcast();
@@ -790,10 +807,51 @@ impl Daemon {
         self.control.shelf.dirty = true;
         self.control_awareness();
     }
+    pub(super) fn on_remote_awake(&mut self, state: api::RemoteAwake) {
+        if self.control.stored.is_none() {
+            return;
+        }
+        if self.control.awake != Some(state) {
+            self.control.awake = Some(state);
+            self.broadcast();
+        }
+    }
+    fn control_note_interactive(&mut self) {
+        let paired = self.control.stored.as_ref().is_some_and(|s| !s.grants.is_empty());
+        self.control.remote_awake_policy.on_interactive(Instant::now(), paired);
+        self.control_drive_remote_awake();
+    }
+    fn control_drive_remote_awake(&mut self) {
+        if self.control.stored.is_none() {
+            if self.control.remote_awake.is_some() || self.control.awake.is_some() {
+                self.control.remote_awake_shutdown();
+            }
+            return;
+        }
+        let paired = self.control.stored.as_ref().is_some_and(|s| !s.grants.is_empty());
+        let agents_working = self.board.sessions.iter().any(mesimon_core::quiet::is_mid_turn)
+            || !self.owed.is_empty();
+        let engaged = self.control.remote_awake_policy.tick(Instant::now(), paired, agents_working);
+        let handle = self.control.remote_awake.get_or_insert_with(|| {
+            let board_name = self
+                .paths
+                .repo_root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let prefs_path = crate::paths::state_root().ok().map(|r| r.join("prefs.json"));
+            let tx = self.control.tx.clone();
+            crate::remote_awake::Handle::start(&board_name, prefs_path, move |state| {
+                let _ = tx.send(Msg::RemoteAwake(state));
+            })
+        });
+        handle.update(paired, engaged);
+    }
     pub(super) fn control_tick(&mut self) {
         self.control_expire_permissions();
         self.control_recover_dialogs();
         self.control_deliver_dialogs();
+        self.control_drive_remote_awake();
         if self.control.stored.is_none() && self.control.retired.is_none() {
             return;
         }
@@ -1168,6 +1226,12 @@ impl Daemon {
             self.control_session_reply(peer, grant, command.id, reply, None, true);
             return;
         }
+        let prev_foreground =
+            self.control.peers.get(peer).and_then(|p| p.foreground.as_ref().map(|(id, _)| id.clone()));
+        let interactive = crate::remote_awake::is_interactive_request(
+            &command.request,
+            prev_foreground.as_deref(),
+        );
         if let Some(p) = self.control.peers.get_mut(peer) {
             p.high = command.id;
         }
@@ -1344,6 +1408,9 @@ impl Daemon {
                 self.control_pictured(grant, &ticket, text, &uploads, resume)
             }
         };
+        if interactive && !matches!(reply, Reply::Revoked) {
+            self.control_note_interactive();
+        }
         if !sessionless {
             self.persist_sessions();
         }
@@ -4612,6 +4679,7 @@ impl Daemon {
             self.control.send(answer);
         }
         if more {
+            self.control_note_interactive();
             self.control.send(Wire::Collect { board });
         }
     }

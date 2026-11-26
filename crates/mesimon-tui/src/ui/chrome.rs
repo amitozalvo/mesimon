@@ -103,11 +103,12 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
     let mut awake = Vec::new();
     // The preference reserves a fixed-width label; activity changes its text
     // and brightness. Focus preserves both geometry and the idle dimming.
-    if app.prefs.keep_awake {
-        let label = crate::glyphs::awake_label(theme.glyph_tier(), app.caffeinated);
-        let mut style = if app.caffeinated { theme.base() } else { theme.dim3() };
+    if app.awake_chip_present() {
+        let lit = app.awake_chip_lit();
+        let label = crate::glyphs::awake_label(theme.glyph_tier(), lit);
+        let mut style = if lit { theme.base() } else { theme.dim3() };
         if header_on(app, HeaderChip::Awake) {
-            style = selected_chip(theme, style, app.caffeinated);
+            style = selected_chip(theme, style, lit);
         }
         awake.push(Span::raw(" "));
         awake.push(Span::styled(label, style));

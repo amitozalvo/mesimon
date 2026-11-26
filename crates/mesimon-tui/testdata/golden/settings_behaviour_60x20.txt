@@ -2,6 +2,7 @@
   ╭─ SETTINGS ∙ BEHAVIOUR ∙ MACHINE ─────────────────────╮
   │                                                      │
   │  Keep this machine awake   ○ off                     │
+  │  Awake on Remote Control   ○ off                     │
   │  Snake while idle          ○ off                     │
   │  Enter on a working card   ● agent   ○ ticket page   │
   │  Mouse                     ● on                      │
@@ -13,7 +14,6 @@
   │                                                      │
   │ MERGE                                                │
   │  Merge into                ● main    ○ pull requests │
-  │  Integration branch        not set                   │
   │                                                      │
   │ the machine sleeps on its own clock, agents or not   │
   ╰──────────── jk select ∙ enter change ∙ b this board ─╯

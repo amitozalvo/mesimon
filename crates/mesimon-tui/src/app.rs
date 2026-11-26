@@ -344,6 +344,9 @@ pub enum SharingRow {
     /// `Keep a copy at the relay` (T-698): the board's sealed copy for its
     /// paired browsers to read while this Mac is away.
     ControlShelf,
+    /// `Keep awake on AC power` (T-1527): live status of the daemon's AC-gated
+    /// Remote Control hold, jumping to Settings › Behaviour.
+    ControlAwake,
     ControlDevice(String),
     Publish,
     InviteContributor,
@@ -8239,6 +8242,18 @@ impl App {
             || self.pending.iter().any(|p| p.in_flight && self.shared_checkout(p.ticket))
     }
 
+    /// Whether the header draws the awake chip (`☕️` / `☾ `).
+    pub(crate) fn awake_chip_present(&self) -> bool {
+        self.prefs.keep_awake || (self.prefs.keep_awake_remote && self.control.enabled)
+    }
+
+    /// Whether the awake chip is currently lit (either the TUI's working-agent
+    /// hold or the daemon's AC-gated Remote Control hold is active).
+    pub(crate) fn awake_chip_lit(&self) -> bool {
+        self.caffeinated
+            || self.control.awake == Some(mesimon_core::mesophon::RemoteAwake::Holding)
+    }
+
     /// Synchronize the preference and display the observer's actual hold.
     /// Activity is observed on its own thread, including during handover.
     fn drive_caffeine(&mut self) -> bool {
@@ -9925,6 +9940,7 @@ impl App {
             notify_via_terminal: self.prefs.notify_via == crate::prefs::NotifyVia::Terminal,
             terminal_posts: self.terminal.poster().is_some(),
             keep_awake: self.prefs.keep_awake,
+            keep_awake_remote: self.prefs.keep_awake_remote,
             idle_snake: self.prefs.idle_snake,
             enter_ticket_page: self.prefs.enter_ticket_page,
             game_human: self.arcade.borrow().as_ref().is_some_and(|g| !g.cpu()),
@@ -11674,6 +11690,23 @@ impl App {
                 };
                 self.set_pref(&word, |p| p.keep_awake = on);
             }
+            // T-1527. Global pref read by each paired board's daemon from
+            // `~/.local/state/mesimon/prefs.json` so one toggle covers every
+            // paired daemon on this machine.
+            Verb::KeepAwakeRemote => {
+                let on = !self.prefs.keep_awake_remote;
+                let barred = self.caffeine.as_ref().is_some_and(|k| !k.possible());
+                let word = if !on {
+                    "the machine may sleep once agents are idle, taking Remote Control offline"
+                        .to_string()
+                } else if barred {
+                    "keep awake for Remote Control on ∙ nothing here can hold it ∙ mesimon doctor says what would"
+                        .to_string()
+                } else {
+                    "the machine stays awake on AC power for 15 min after remote use".to_string()
+                };
+                self.set_pref(&word, |p| p.keep_awake_remote = on);
+            }
             // T-870. No push: the board drives its own snake, and a
             // running one stops with the switch.
             Verb::IdleSnake => {
@@ -12749,8 +12782,13 @@ impl App {
         match scope {
             Scope::Board => self.board_enter(),
             Scope::Header => match self.header_chip {
-                HeaderChip::Awake if self.prefs.keep_awake => {
-                    self.return_to_settings(Verb::KeepAwake);
+                HeaderChip::Awake if self.awake_chip_present() => {
+                    let target = if self.prefs.keep_awake {
+                        Verb::KeepAwake
+                    } else {
+                        Verb::KeepAwakeRemote
+                    };
+                    self.return_to_settings(target);
                     Ok(())
                 }
                 HeaderChip::Remote if self.control.enabled => {
@@ -13674,6 +13712,9 @@ impl App {
                 if self.control.shelf.is_some() {
                     rows.push(SharingRow::ControlShelf);
                 }
+                if self.control.awake.is_some() {
+                    rows.push(SharingRow::ControlAwake);
+                }
                 rows.push(SharingRow::ControlDisable);
             } else {
                 rows.push(SharingRow::ControlEnable);
@@ -13796,6 +13837,28 @@ impl App {
                     }
                     .into(),
                     "switch",
+                )
+            }
+            SharingRow::ControlAwake => {
+                use mesimon_core::mesophon::RemoteAwake;
+                let on = self.prefs.keep_awake_remote;
+                let detail = match self.control.awake {
+                    Some(RemoteAwake::Holding) => {
+                        "holding awake on AC ∙ releases after 15 min idle ∙ display and closed lid still sleep"
+                    }
+                    Some(RemoteAwake::Battery) => "paused on battery ∙ resumes on AC power",
+                    Some(RemoteAwake::Unavailable) => {
+                        "nothing on this machine can hold it awake ∙ mesimon doctor says what would"
+                    }
+                    Some(RemoteAwake::Idle) if on => {
+                        "armed ∙ holds on AC for 15 min after remote use"
+                    }
+                    _ => "machine may sleep once agents are idle ∙ global setting",
+                };
+                (
+                    format!("Keep awake on AC power: {}", if on { "on" } else { "off" }),
+                    detail.into(),
+                    "settings",
                 )
             }
             SharingRow::ControlDisable => (
@@ -14127,6 +14190,10 @@ impl App {
             SharingRow::ControlShelf => {
                 let on = self.control.shelf != Some(true);
                 self.control_action(mesimon_core::mesophon::LocalAction::Shelf { on })
+            }
+            SharingRow::ControlAwake => {
+                self.return_to_settings(Verb::KeepAwakeRemote);
+                Ok(())
             }
             SharingRow::ControlDisable if armed => {
                 self.control_action(mesimon_core::mesophon::LocalAction::Disable)
@@ -32824,6 +32891,50 @@ mod tests {
         // No keeper was built here, so the row keeps its plain words rather
         // than claiming this machine cannot hold it.
         assert!(!app.ctx().keep_awake_barred);
+    }
+
+    /// Remote Control AC keep-awake (T-1527): Settings flips the global pref,
+    /// the header awake chip reflects daemon RemoteAwake::Holding without
+    /// requiring `keep_awake`, and the Remote Control dialog's status row jumps
+    /// straight to Settings.
+    #[test]
+    fn remote_control_keep_awake_pref_header_chip_and_dialog_row() {
+        use mesimon_core::mesophon::RemoteAwake;
+        let mut app = app_three_columns();
+        assert!(!app.prefs.keep_awake_remote);
+        assert!(!app.awake_chip_present());
+
+        let ctx = app.ctx();
+        app.dispatch(Verb::KeepAwakeRemote, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert!(app.prefs.keep_awake_remote);
+        // Without Remote Control enabled on this board, the awake chip stays hidden.
+        assert!(!app.awake_chip_present());
+
+        // Once Remote Control is enabled, the chip shows and lights when the daemon holds.
+        app.control.enabled = true;
+        app.control.awake = Some(RemoteAwake::Idle);
+        assert!(app.awake_chip_present());
+        assert!(!app.awake_chip_lit());
+        app.control.awake = Some(RemoteAwake::Holding);
+        assert!(app.awake_chip_lit());
+
+        // Remote Control dialog lists the status row and Enter opens Behaviour Settings.
+        app.mesophon_dialog = true;
+        app.team.device = Some(mesimon_core::team::TeamDevice {
+            relay: "https://relay.example".into(),
+            display_name: "Me".into(),
+            device: "dev1".into(),
+            registered: true,
+        });
+        let rows = app.sharing_rows();
+        let idx = rows.iter().position(|r| *r == SharingRow::ControlAwake).expect("ControlAwake");
+        let (label, detail, action) = app.sharing_words(&SharingRow::ControlAwake, false);
+        assert!(label.contains("on"), "{label}");
+        assert!(detail.contains("holding awake on AC"), "{detail}");
+        assert_eq!(action, "settings");
+        app.mode = Mode::Sharing { idx, editing: None, armed: false };
+        app.sharing_act().unwrap();
+        assert!(matches!(app.mode, Mode::Settings { .. }));
     }
 
     /// The menu row flips the preference and the next snooze carries it.

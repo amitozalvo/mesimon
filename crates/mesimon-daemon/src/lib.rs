@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod askqueue;
 pub mod attachments;
+pub mod caffeine;
 pub mod census;
 pub mod claudemd;
 #[cfg(all(test, target_os = "macos"))]
@@ -25,6 +26,7 @@ pub mod oneshot;
 pub mod panes;
 pub mod paths;
 pub mod plan_dialog;
+pub mod remote_awake;
 pub mod resources;
 pub mod server;
 pub mod shellenv;

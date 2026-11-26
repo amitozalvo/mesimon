@@ -799,6 +799,10 @@ pub enum Verb {
     /// mid-turn (T-288); remembered in `prefs.json`, held by the BOARD, so
     /// the daemon is never told and a closed board sleeps.
     KeepAwake,
+    /// The Settings row that holds this machine awake on AC power for 15
+    /// minutes after interactive Remote Control use (T-1527); global only,
+    /// held by each paired board's daemon.
+    KeepAwakeRemote,
     /// The Settings row for the idle snake (T-870).
     IdleSnake,
     /// The Settings row for where board Enter goes on a card whose agent is
@@ -1156,7 +1160,7 @@ impl HeaderChip {
     pub fn present(self, c: &Ctx) -> bool {
         match self {
             HeaderChip::Git => c.git_repo,
-            HeaderChip::Awake => c.keep_awake,
+            HeaderChip::Awake => c.keep_awake || (c.keep_awake_remote && c.remote_mark),
             HeaderChip::Remote => c.remote_mark,
             HeaderChip::Workflow => c.workflow_mark,
             HeaderChip::Links => c.links_mark,
@@ -1818,6 +1822,9 @@ pub struct Ctx {
     /// Hold this machine awake while an agent is mid-turn (T-288) — the
     /// preference; the Settings row flips it.
     pub keep_awake: bool,
+    /// Hold this machine awake on AC power for 15 minutes after interactive
+    /// Remote Control use (T-1527) — global preference.
+    pub keep_awake_remote: bool,
     /// The idle snake (T-870): the preference the Settings row flips, and
     /// whether a person holds the snake now (its steering keys are theirs)
     /// rather than the cpu.
@@ -5407,6 +5414,22 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
+    MenuItem {
+        verb: Verb::KeepAwakeRemote,
+        label: |_| "Awake on Remote Control".into(),
+        detail: |c| {
+            if c.keep_awake_barred {
+                "nothing on this machine can hold it awake ∙ mesimon doctor says what would".into()
+            } else if c.keep_awake_remote {
+                "no idle sleep on AC power for 15 min after remote use ∙ even if you close this board"
+                    .into()
+            } else {
+                "the machine may sleep once agents are idle, taking Remote Control offline".into()
+            }
+        },
+        avail: always,
+        key: "",
+    },
     // The idle snake (T-870): after an hour with no key or click, a snake
     // plays itself in the board's empty cells, and `^g` hands it to the
     // person. Off by default (T-884): the board starts no game by itself,
@@ -6605,6 +6628,7 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
             // does outside its own window while it is open, and dead with
             // the process the same way.
             Verb::KeepAwake,
+            Verb::KeepAwakeRemote,
             // What the board does with its empty cells while nobody is
             // at the keys.
             Verb::IdleSnake,
@@ -6752,6 +6776,7 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::NotifySoundNeedsYou => Value::Word(or(c.notify_sound_needs_you, "Chime").into()),
         Verb::NotifySoundDone => Value::Word(or(c.notify_sound_done, "Tick").into()),
         Verb::KeepAwake => Value::Switch(c.keep_awake),
+        Verb::KeepAwakeRemote => Value::Switch(c.keep_awake_remote),
         Verb::IdleSnake => Value::Switch(c.idle_snake),
         Verb::EnterTicketPage => pick(&["agent", "ticket page"], c.enter_ticket_page),
         Verb::Mouse => Value::Switch(c.mouse),
@@ -6869,6 +6894,7 @@ pub fn pref_key(verb: Verb) -> Option<PrefKey> {
         Verb::NotifyDockBounce => PrefKey::NotifyDockBounce,
         Verb::NotifyVia => PrefKey::NotifyVia,
         Verb::KeepAwake => PrefKey::KeepAwake,
+        Verb::KeepAwakeRemote => PrefKey::KeepAwakeRemote,
         Verb::IdleSnake => PrefKey::IdleSnake,
         Verb::EnterTicketPage => PrefKey::EnterTicketPage,
         Verb::NotifyToggle => PrefKey::Notify,
@@ -11802,6 +11828,7 @@ mod tests {
                 SettingsSection::Behaviour,
                 vec![
                     Verb::KeepAwake,
+                    Verb::KeepAwakeRemote,
                     Verb::IdleSnake,
                     Verb::EnterTicketPage,
                     Verb::Mouse,
@@ -12713,6 +12740,7 @@ mod tests {
             Verb::TabSubtitle,
             Verb::TabIcon,
             Verb::KeepAwake,
+            Verb::KeepAwakeRemote,
             Verb::IdleSnake,
             Verb::EnterTicketPage,
             Verb::SnoozeQuiet,

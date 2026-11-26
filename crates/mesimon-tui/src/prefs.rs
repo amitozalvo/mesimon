@@ -396,6 +396,10 @@ pub(crate) struct Prefs {
     /// thing an update starts doing. Held only while a board is open, and
     /// only where `caffeine::find` found a rung.
     pub keep_awake: bool,
+    /// Hold this machine awake on AC power for 15 minutes after interactive
+    /// Remote Control use (T-1527). Global only, off by default; held by each
+    /// paired board's daemon.
+    pub keep_awake_remote: bool,
     /// A snake plays itself in the board's empty cells after an hour with
     /// no key or click (T-870). OFF by default (T-884): a game is a thing
     /// the person asks for, never a thing the board starts by itself.
@@ -543,6 +547,7 @@ impl Default for Prefs {
             tab_subtitle: true,
             tab_icon: true,
             keep_awake: false,
+            keep_awake_remote: false,
             idle_snake: false,
             enter_ticket_page: false,
             notify: true,
@@ -600,6 +605,7 @@ const TAB_ICON_KEY: &str = PrefKey::TabIcon.name();
 const NOTIFY_DOCK_BOUNCE_KEY: &str = PrefKey::NotifyDockBounce.name();
 const NOTIFY_VIA_KEY: &str = PrefKey::NotifyVia.name();
 const KEEP_AWAKE_KEY: &str = PrefKey::KeepAwake.name();
+const KEEP_AWAKE_REMOTE_KEY: &str = PrefKey::KeepAwakeRemote.name();
 const IDLE_SNAKE_KEY: &str = PrefKey::IdleSnake.name();
 const ENTER_TICKET_PAGE_KEY: &str = PrefKey::EnterTicketPage.name();
 /// T-870's key for the snake switch. Every save from that build wrote its
@@ -851,6 +857,7 @@ impl Prefs {
             PrefKey::TabSubtitle => onoff(self.tab_subtitle),
             PrefKey::TabIcon => onoff(self.tab_icon),
             PrefKey::KeepAwake => onoff(self.keep_awake),
+            PrefKey::KeepAwakeRemote => onoff(self.keep_awake_remote),
             PrefKey::IdleSnake => onoff(self.idle_snake),
             PrefKey::EnterTicketPage => onoff(self.enter_ticket_page),
             PrefKey::Notify => onoff(self.notify),
@@ -936,6 +943,7 @@ impl Prefs {
         doc.insert(TAB_ICON_KEY.into(), Value::from(self.tab_icon));
         doc.insert(NOTIFY_DOCK_BOUNCE_KEY.into(), Value::from(self.notify_dock_bounce));
         doc.insert(KEEP_AWAKE_KEY.into(), Value::from(self.keep_awake));
+        doc.insert(KEEP_AWAKE_REMOTE_KEY.into(), Value::from(self.keep_awake_remote));
         doc.remove(IDLE_SNAKE_RETIRED_KEY);
         doc.insert(IDLE_SNAKE_KEY.into(), Value::from(self.idle_snake));
         doc.insert(ENTER_TICKET_PAGE_KEY.into(), Value::from(self.enter_ticket_page));
@@ -1176,6 +1184,7 @@ impl BoardPrefs {
             | PrefKey::CardCorner
             | PrefKey::Summary
             | PrefKey::CardPrs
+            | PrefKey::KeepAwakeRemote
             | PrefKey::ReleaseChannel => false,
             PrefKey::FetchEvery => self.word(key).and_then(FetchEvery::from_key).is_some(),
             PrefKey::BoardView => self.word(key).and_then(BoardView::from_key).is_some(),
@@ -1469,6 +1478,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
     let mouse = flag(MOUSE_KEY, true);
     let new_replies = flag(NEW_REPLIES_KEY, true);
     let keep_awake = doc.get(KEEP_AWAKE_KEY).and_then(Value::as_bool).unwrap_or(false);
+    let keep_awake_remote = flag(KEEP_AWAKE_REMOTE_KEY, false);
     let idle_snake = flag(IDLE_SNAKE_KEY, false);
     let enter_ticket_page = flag(ENTER_TICKET_PAGE_KEY, false);
     let notify = doc.get(NOTIFY_KEY).and_then(Value::as_bool).unwrap_or(true);
@@ -1556,6 +1566,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
         tab_subtitle,
         tab_icon,
         keep_awake,
+        keep_awake_remote,
         idle_snake,
         enter_ticket_page,
         notify,
@@ -2388,6 +2399,24 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["keep_awake"], true);
         assert_eq!(v["dark"], "amber");
+    }
+
+    /// Global Remote Control keep-awake (T-1527): off by default, round-trips
+    /// in machine prefs, and never overridden per board.
+    #[test]
+    fn keeping_awake_for_remote_control_defaults_off_and_is_machine_only() {
+        let p = scratch("keepawakeremote");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, r#"{"schema_version":1,"dark":"blue","light":"chalk"}"#).unwrap();
+        let mut l = load(&p);
+        assert!(!l.prefs.keep_awake_remote, "absent is off");
+        l.prefs.keep_awake_remote = true;
+        save(&p, &l.prefs).unwrap();
+        let l = load(&p);
+        assert!(l.prefs.keep_awake_remote);
+        assert!(!PrefKey::KeepAwakeRemote.board_overridable());
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["keep_awake_remote"], true);
     }
 
     /// The terminal integrations (T-492): absent is off — a file written

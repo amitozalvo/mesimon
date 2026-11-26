@@ -2,7 +2,7 @@
 
    TOD╭─ SETTINGS ∙ MACHINE ─────────────────────────────────────────────────────────────────────────────────────╮   0
       │                                                                                                          │
-   Dec│  Theme               Keep this machine awake   ○ off                                                     │
+   Dec│  Theme               Awake on Remote Control   ○ off                                                     │
       │                      Snake while idle          ○ off                                                     │
    Key│  Appearance          Enter on a working card   ● agent   ○ ticket page                                   │
       │                      Mouse                     ● on                                                      │

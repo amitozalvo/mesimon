@@ -947,22 +947,23 @@ OS would choose now.
 ## Keeping the machine awake
 
 **Settings › Behaviour › Keep this machine awake** prevents sleep while an agent works,
-including while you are attached to its pane. It is off by default. While enabled, a fixed-width
-indicator beside the board's ticket count shows emoji-style `☕️` when preventing sleep and a dimmed crescent `☾`
-when enabled but idle (`@` / `z` in ASCII mode).
-The indicator disappears when the setting is disabled; activity changes do not shift the title.
-From a column header, press Up / `k` to reach the board header, then Right / `l` to select
-the indicator beside the ticket count. Enter opens its setting, selected and ready to toggle.
-Left / `h` returns to repository status; Down / `j` returns to the column.
-A turn waiting for user action releases the hold, as does closing the board.
-On macOS the display and closed-lid behavior are unchanged. Linux requires `systemd-inhibit`;
-its sleep lock can also block explicit suspend requests, depending on desktop policy.
-`mesimon doctor` describes the available backend. WSL support remains opt-in and unverified.
+including while you are attached to its pane (off by default; waiting on user action or closing
+the board releases it). **Settings › Behaviour › Awake on Remote Control** is a separate, global
+switch (off by default) held by each paired board's daemon on **AC power** (or a battery-less
+desktop) for **15 minutes after interactive Remote Control use** — extended while work runs so
+you keep 15 minutes after it finishes, surviving a closed board until expiry, unplugging, or
+stopping the daemon. Passive tab refreshes do not extend the window.
 
-`MESIMON_CAFFEINATE=off` overrides the setting. `MESIMON_CAFFEINATE=caffeinate` (or its absolute
-path) uses a guarded macOS subprocess. Any other custom program named by this variable must
-release its hold and terminate its children on stdin EOF; that contract is necessary for
-cleanup after Mesimon is killed.
+While either switch applies to this board, a fixed-width indicator beside the ticket count shows
+`☕️` when preventing sleep and dimmed `☾` when enabled but idle (`@` / `z` in ASCII). Reach it
+from a column header with Up / `k` then Right / `l`; Enter opens its setting. On macOS the
+display and a closed lid without an external display still sleep. Linux uses `systemd-inhibit`
+(`idle:sleep`, which may also block explicit suspend depending on desktop policy).
+`mesimon doctor` names the available backend and current power source. WSL remains opt-in and
+unverified (4-hour cap, no AC check).
+
+`MESIMON_CAFFEINATE=off` disables both switches. `MESIMON_CAFFEINATE=caffeinate` uses a guarded
+macOS subprocess; any custom holder must release on stdin EOF (including children).
 
 ## Notifications
 

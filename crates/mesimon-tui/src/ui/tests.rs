@@ -10396,6 +10396,7 @@ fn test_no_drawn_structure() {
         error: None,
         devices: Vec::new(),
         shelf: Some(true),
+        awake: None,
     };
     pairing.mode = Mode::Sharing { idx: 0, editing: None, armed: false };
     let screens: Vec<Vec<String>> = vec![
@@ -12922,6 +12923,7 @@ fn golden_mesophon_pair_and_revoke() {
             name: "My phone".into(),
         }],
         shelf: Some(true),
+        awake: None,
     };
     let rows = app.sharing_rows();
     assert!(!rows.contains(&SharingRow::Publish));
