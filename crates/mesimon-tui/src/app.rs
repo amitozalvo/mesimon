@@ -17895,6 +17895,12 @@ impl App {
                 // `send plan back` so an older daemon can never mistake a
                 // blank rejection for an approval.
                 if let Some(r) = review {
+                    if !r.is_reject() {
+                        if let InputPurpose::Prompt { tier: Some(pick), .. } = &purpose {
+                            let pick = pick.clone();
+                            return self.apply_field_tier(ticket, &pick);
+                        }
+                    }
                     self.status =
                         if r.is_reject() { "feedback takes words" } else { "nothing to send" }
                             .into();
@@ -29028,6 +29034,18 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert_eq!(app.status, "nothing to send");
         assert!(!sent_contains(&sent, "DropQueuedAsk") && !sent_contains(&sent, "PromptSession"), "{:?}", sent.borrow());
+
+        // A `^r` tier-only pick on `now`/`queued` still applies the tier without dropping the queued ask.
+        if let Mode::Input { purpose: InputPurpose::Prompt { tier, .. }, .. } = &mut app.mode {
+            *tier = Some("codex".into());
+        }
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(
+            sent_contains(&sent, "SetTicketTier") && !sent_contains(&sent, "DropQueuedAsk"),
+            "{:?}",
+            sent.borrow()
+        );
     }
 
     #[test]

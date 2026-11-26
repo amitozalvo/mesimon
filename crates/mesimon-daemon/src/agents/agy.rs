@@ -1217,12 +1217,16 @@ mod tests {
             let _ = Agy.parse_hook(&idle_title, &mut rec);
             assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
 
-            // Oversized `.metadata.json` sidecar (> 64 KiB) is rejected instead of truncated.
+            // Oversized `.metadata.json` sidecar (> 64 KiB) is rejected even when
+            // its first 64 KiB is a valid complete JSON object (guards against prefix truncation).
             rec.argv = vec!["agy".into()];
             rec.agy_artifact = AgyArtifact::Unseen;
-            let mut oversized = r#"{"userFacing":true,"requestFeedback":true,"pad":""#.to_string();
-            oversized.push_str(&"x".repeat(64 * 1024));
-            oversized.push_str("\"}");
+            let prefix = r#"{"UserFacing":true,"RequestFeedback":true}"#;
+            let mut oversized = String::with_capacity(64 * 1024 + 1);
+            oversized.push_str(prefix);
+            oversized.push_str(&" ".repeat(64 * 1024 - prefix.len()));
+            oversized.push(' ');
+            assert_eq!(oversized.len(), 64 * 1024 + 1);
             std::fs::write(dir.join("proposal.md.metadata.json"), oversized).unwrap();
             let _ = Agy.parse_hook(&edit_no_meta, &mut rec);
             assert_eq!(rec.agy_artifact, AgyArtifact::Unseen);
