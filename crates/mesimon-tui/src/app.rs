@@ -155,11 +155,73 @@ pub(crate) struct AgyCardTurn {
     started_at: Option<u64>,
     leftover_reply: Option<u64>,
     pub(crate) thought: Option<mesimon_core::board::Said>,
+    /// The first reveal of each row in this working spell, including rows
+    /// that have since been hidden or replaced.
+    thought_reveals: std::collections::HashMap<String, u64>,
+    live_thoughts: Vec<AgyLiveThought>,
 }
 
 impl AgyCardTurn {
     fn matches(&self, seat: &mesimon_core::board::SessionRecord) -> bool {
         working_agy(seat) && self.session == seat.id && self.started_at == seat.state_changed_at
+    }
+
+    fn show_thought(&mut self, words: Option<(String, Option<String>)>, now: u64) -> bool {
+        let Some((text, alias)) = words else { return self.thought.take().is_some() };
+        let seen = self.thought_reveals.get(&text).copied();
+        let alias_seen = alias.as_ref().and_then(|words| self.thought_reveals.get(words)).copied();
+        let at_ms = seen.into_iter().chain(alias_seen).min().unwrap_or(now);
+        if let Some(alias) = alias.filter(|_| alias_seen != Some(at_ms)) {
+            self.thought_reveals.insert(alias, at_ms);
+        }
+        if seen != Some(at_ms) {
+            self.thought_reveals.insert(text.clone(), at_ms);
+        }
+        if self.thought.as_ref().is_some_and(|old| old.text == text) && seen == Some(at_ms) {
+            return false;
+        }
+        self.thought = Some(mesimon_core::board::Said { text, at_ms });
+        true
+    }
+}
+
+struct AgyLiveThought {
+    sample: String,
+    words: String,
+    /// The excerpt belongs to one flush. A later thought may share its prefix.
+    flushed: Option<String>,
+}
+
+impl AgyLiveThought {
+    fn new(sample: String) -> Self {
+        let clean = mesimon_core::text::scrub_cells(&sample, false);
+        let words = crate::text::one_line(&crate::peek::card_words(&clean));
+        Self { sample, words, flushed: None }
+    }
+
+    fn matches_flush(&self, file: &crate::peek::Peek, words: &str) -> bool {
+        if let Some(flushed) = &self.flushed {
+            return flushed == words;
+        }
+        if self.words == words {
+            return true;
+        }
+        // agy takes the last nonempty line, removes asterisks and flattens
+        // its whitespace. Its spinner can add dots or clip the line to fit.
+        let last_line =
+            file.text.as_deref().unwrap_or_default().lines().rfind(|l| !l.trim().is_empty());
+        let snippet = crate::text::one_line(&last_line.unwrap_or_default().replace('*', ""));
+        let sample = crate::text::one_line(&self.sample);
+        if snippet == sample {
+            return true;
+        }
+        let capped = self.sample.chars().count() == mesimon_daemon::agents::DETAIL_MAX;
+        let clipped = |live: &str, full: &str| {
+            let prefix = live.strip_suffix("...").or_else(|| live.strip_suffix('…'));
+            let prefix = prefix.or_else(|| capped.then_some(live)).unwrap_or("").trim_end();
+            !prefix.is_empty() && full.starts_with(prefix)
+        };
+        clipped(&sample, &snippet) || clipped(&self.words, words)
     }
 }
 
@@ -6684,6 +6746,10 @@ impl App {
     }
 
     pub(crate) fn poll_board_replies(&mut self) -> bool {
+        self.poll_board_replies_at(mesimon_core::clock::now_ms())
+    }
+
+    pub(crate) fn poll_board_replies_at(&mut self, now: u64) -> bool {
         // Capture the preceding turn's reply key before the spoke scan can
         // learn a new reply. A reply observed after the state edge can beat
         // the Running snapshot here. agy's step dates describe step start.
@@ -6713,6 +6779,8 @@ impl App {
                     started_at: seat.state_changed_at,
                     leftover_reply,
                     thought: None,
+                    thought_reveals: Default::default(),
+                    live_thoughts: Vec::new(),
                 }
             });
         }
@@ -6722,21 +6790,11 @@ impl App {
         for (ticket, turn) in &mut self.agy_card_turns {
             let Some(seat) = self.board.pane_target(*ticket) else { continue };
             let words = if display || turn.leftover_reply.is_some() {
-                Self::card_thought(&self.peek_cache, seat, &mut turn.leftover_reply)
+                Self::card_thought(&self.peek_cache, seat, turn)
             } else {
                 None
             };
-            match words.filter(|_| display) {
-                Some(text) if turn.thought.as_ref().is_none_or(|old| old.text != text) => {
-                    turn.thought = Some(mesimon_core::board::Said {
-                        text,
-                        at_ms: mesimon_core::clock::now_ms(),
-                    });
-                    changed = true;
-                }
-                None => changed |= turn.thought.take().is_some(),
-                _ => {}
-            }
+            changed |= turn.show_thought(words.filter(|_| display), now);
         }
         changed
     }
@@ -6744,27 +6802,59 @@ impl App {
     fn card_thought(
         cache: &crate::peek::PeekCache,
         seat: &mesimon_core::board::SessionRecord,
-        leftover_reply: &mut Option<u64>,
-    ) -> Option<String> {
+        turn: &mut AgyCardTurn,
+    ) -> Option<(String, Option<String>)> {
         let peek = crate::peek::preview_path(seat).and_then(|path| cache.peek_for(seat.kind, path));
         if let Some(peek) = &peek {
             match peek.reply_key {
-                Some(key) if Some(key) != *leftover_reply => return None,
-                None => *leftover_reply = None,
+                Some(key) if Some(key) != turn.leftover_reply => return None,
+                None => turn.leftover_reply = None,
                 _ => {}
             }
         }
         let file = peek.as_deref().filter(|p| p.thought);
-        let live = seat.agy_thought.as_ref().filter(|live| {
+        let file_words = file.and_then(|p| p.card.as_deref()).map(crate::text::one_line);
+        if let Some(sample) = seat
+            .agy_thought
+            .as_ref()
+            .filter(|sample| turn.live_thoughts.last().is_none_or(|old| old.sample != sample.text))
+        {
+            let thought = match turn.live_thoughts.iter().position(|old| old.sample == sample.text)
+            {
+                Some(i) => turn.live_thoughts.remove(i),
+                None => AgyLiveThought::new(sample.text.clone()),
+            };
+            turn.live_thoughts.push(thought);
+        }
+        let live_newer = seat.agy_thought.as_ref().is_some_and(|live| {
             file.and_then(|p| p.thought_arrived_ms).is_none_or(|at| at < live.at_ms)
         });
-        let words = if let Some(live) = live {
-            let clean = mesimon_core::text::scrub_cells(&live.text, false);
-            crate::text::one_line(&crate::peek::card_words(&clean))
-        } else {
-            crate::text::one_line(file?.card.as_deref()?)
-        };
-        (!words.is_empty()).then_some(words)
+        // Match before comparing arrival times. A delayed spinner snapshot
+        // can be newer than the flush of the same thought.
+        if let (Some(file), Some(words), Some((latest, earlier))) = (
+            file,
+            file_words.as_ref().filter(|w| !w.is_empty()),
+            turn.live_thoughts.split_last_mut(),
+        ) {
+            let matching = if latest.matches_flush(file, words) {
+                Some(latest)
+            } else if !live_newer && !turn.thought_reveals.contains_key(words) {
+                // A later sample can arrive before an earlier thought is read
+                // from the file. Only older samples the card revealed can match.
+                earlier.iter_mut().rev().find(|live| {
+                    turn.thought_reveals.contains_key(&live.words)
+                        && live.matches_flush(file, words)
+                })
+            } else {
+                None
+            };
+            if let Some(live) = matching {
+                live.flushed.get_or_insert_with(|| words.clone());
+                return Some((words.clone(), Some(live.words.clone())));
+            }
+        }
+        let words = if live_newer { turn.live_thoughts.last()?.words.clone() } else { file_words? };
+        (!words.is_empty()).then_some((words, None))
     }
 
     /// Is a new reply, or new crown words, fading in on some resting card?

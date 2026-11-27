@@ -17805,6 +17805,100 @@ fn an_unselected_working_agy_card_reveals_live_and_transcript_thoughts() {
 }
 
 #[test]
+fn an_agy_thought_keeps_its_first_reveal_when_the_spinner_text_flushes() {
+    use mesimon_core::board::Said;
+    use std::io::Write;
+
+    let capped = "x".repeat(200);
+    let long = format!("{capped} then check the preview");
+    for (live, flushed, words) in [
+        ("Checking   the panes", "**Checking** the panes", "Checking the panes"),
+        ("Checking the panes...", "Checking the panes.", "Checking the panes."),
+        ("Checking the pa…", "Checking the panes", "Checking the panes"),
+        ("Checking the panes...", "Next step\nChecking the panes", "Next step Checking the panes"),
+        (&capped, &long, &long),
+    ] {
+        let path = write_transcript("agy-thought-reveal-once", "");
+        let mut board = fixture(false);
+        attach_transcript(&mut board, &path);
+        let ticket = ulid_n(3);
+        let seat = board.sessions.iter_mut().find(|s| s.ticket == ticket).unwrap();
+        seat.kind = SessionKind::Agy;
+        let sample = Said { text: live.into(), at_ms: 10_000 };
+        seat.agy_thought = Some(sample.clone());
+        let mut app = app_graphite(board);
+        app.seed_pref(|p| p.new_replies = true);
+        (app.cursor_col, app.cursor_row) = (0, Some(0));
+        let assert_clock = |app: &App, at| {
+            let thought = app.agy_card_turns[&ticket].thought.as_ref().expect("card thought");
+            assert_eq!(thought.at_ms, at, "reveal for {:?}, from {live:?}", thought.text);
+        };
+        let set_sample = |app: &mut App, thought| {
+            let seat = app.board_mut().sessions.iter_mut().find(|s| s.ticket == ticket).unwrap();
+            seat.agy_thought = thought;
+        };
+        app.scan_spoke();
+        assert!(app.poll_board_replies_at(10_000));
+        assert_clock(&app, 10_000);
+
+        // A new snapshot of the same prose arrives a second later.
+        set_sample(&mut app, Some(Said { at_ms: 11_000, ..sample }));
+        assert!(!app.poll_board_replies_at(11_000));
+        assert_clock(&app, 10_000);
+
+        // The transcript read can also lag a distinct intervening spinner label.
+        if live.ends_with('…') {
+            set_sample(&mut app, Some(Said { text: "Tracing replies".into(), at_ms: 11_000 }));
+            assert!(app.poll_board_replies_at(11_000));
+            assert_clock(&app, 11_000);
+        }
+
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let planner = |step_index, field: &str, text: &str| {
+            serde_json::json!({
+                "step_index": step_index, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "status": "DONE", "created_at": "2024-11-27T17:08:31Z", field: text
+            })
+        };
+        writeln!(file, "{}", planner(1, "thinking", flushed)).unwrap();
+        app.scan_spoke();
+        app.poll_board_replies_at(11_001);
+        assert_eq!(app.card_news(ticket).unwrap().0, words);
+        assert_clock(&app, 10_000);
+        assert!(!app.spoke_unseen(ticket));
+
+        // A delayed spinner snapshot can win the arrival-time comparison again.
+        set_sample(&mut app, Some(Said { text: live.into(), at_ms: u64::MAX }));
+        app.poll_board_replies_at(12_000);
+        assert_clock(&app, 10_000);
+        set_sample(&mut app, None);
+
+        app.seed_pref(|p| p.new_replies = false);
+        assert!(app.poll_board_replies_at(12_001));
+        app.seed_pref(|p| p.new_replies = true);
+        assert!(app.poll_board_replies_at(12_002));
+        assert_clock(&app, 10_000);
+
+        let next = format!("{words} and verify the reply");
+        writeln!(file, "{}", planner(2, "thinking", &next)).unwrap();
+        app.scan_spoke();
+        assert!(app.poll_board_replies_at(13_000));
+        assert_eq!(app.card_news(ticket).unwrap().0, next);
+        assert_clock(&app, 13_000);
+
+        writeln!(file, "{}", planner(3, "content", "The panes agree.")).unwrap();
+        assert!(app.scan_spoke());
+        assert!(app.poll_board_replies());
+        assert!(app.agy_card_turns[&ticket].thought.is_none());
+        let (reply, age) = app.fresh_reply(ticket).unwrap();
+        assert_eq!(reply, "The panes agree.");
+        assert!(age < crate::theme::REPLY_REVEAL_MS);
+        assert!(app.spoke_unseen(ticket));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
 fn a_same_second_agy_reply_takes_the_resting_row_from_a_live_thought() {
     use mesimon_core::board::Said;
     use std::io::Write;

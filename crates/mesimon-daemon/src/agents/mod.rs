@@ -127,7 +127,7 @@ pub fn cli_bin(provider: mesimon_core::board::AgentProvider) -> String {
 }
 
 /// Cards get an excerpt, never a transcript (D11). Hard cap.
-const DETAIL_MAX: usize = 200;
+pub const DETAIL_MAX: usize = 200;
 
 /// A card's detail from words a pane an agent controls sent (07 §18 rule
 /// 5): control bytes stripped, trimmed, capped; `None` when nothing is left.

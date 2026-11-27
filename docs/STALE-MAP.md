@@ -52544,3 +52544,17 @@ Unit regressions cover Claude and agy across repeated handovers and recheck
 expiry, a real end on the same Git tip, and a merge found while monitoring.
 Claude rig case BG2 checks two completed restart looks for a live monitor.
 The live attempt stopped at Claude's weekly usage limit before either look.
+
+## Agy board-card thoughts reveal once per working spell (T-1553)
+
+Comparing the current row's rendered text alone replayed a thought when its
+spinner label became a transcript summary. A regression reproduced a fresh
+clock 1,001 ms after the first reveal. agy's spinner flattens the last line
+and can add `...` or clip it to fit. The pane sampler also caps its excerpt.
+
+The card keeps the first reveal time for each thought in the working spell
+and shares it between a spinner excerpt and its matching transcript text.
+An excerpt matches one flush, so a later full thought with the same prefix
+can reveal on its own. Regression coverage includes repeated snapshots, a
+late transcript read, and a real reply taking over with its own clock and
+unread mark.
