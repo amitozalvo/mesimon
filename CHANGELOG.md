@@ -10,6 +10,86 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.23.unstable.1 — 2026-11-28
+
+### Upgrade
+
+- **Existing state files remain readable.** Tickets with open or recently
+  closed hands use ticket schema 8. An existing raise for you becomes an
+  open hand. `sessions.json` uses schema 4 while it records an agy startup
+  in progress, and `queue.json` uses schemas up to 7 when it records a
+  staged launch, its recipient, or delivery in progress. Older builds leave
+  files with newer schema versions intact.
+- Ticket records add workspace-default tracking and a crown ask count.
+  Session records add launch-tier details and Codex turn tracking. Codex
+  runtime records, the cost ledger, and the crown's delivery ledger gain
+  fields for tracking work across restarts. Preferences add
+  `keep_awake_remote` and `crown_offer`.
+
+### Added
+
+- **A ticket keeps separate hands raised for you across turns.** The
+  ticket page's Needs You section shows each open hand and recent closures
+  alongside the conversation. Select a hand and press `X` to lower it, or
+  use Lower in paired Remote Control. Each hand stays open until you lower
+  it or the agent that raised it withdraws it. Archiving closes the ticket's
+  hands.
+- **Crowns can read a global and a board-specific `CROWN.md`.** Edit them
+  from the crowned ticket's Notes. When neither file exists, crowning
+  offers a starter playbook you can review, edit, or skip. Settings › Crown
+  › Playbook opens the starter again.
+- **A crown can approve or send back a single agy artifact plan** for a
+  worker it started when crown supervision allows it. Review stays in agy
+  when several artifacts need attention.
+- **`Ctrl+R` cycles the tier on an unstarted ticket or while creating one.**
+  The selected tier appears on the board and in the ticket composer
+  before launch.
+- **agy's live thought summaries appear on working cards and in the ticket
+  preview.** The ticket page also shows agy's current task checklist when
+  available. Ticket cost includes agy's subagents and their nested
+  subagents, and context usage follows the lead session.
+- **Remote Control can keep a plugged-in host awake for 15 minutes after
+  interactive use.** Enable Awake on Remote Control under Settings ›
+  Behaviour.
+- **The ticket page's mascot shows the current kind of work.** Its
+  animations distinguish steps such as reading, searching, running tests,
+  and delegating.
+
+### Changed
+
+- **Enter on a board card opens the ticket page by default.** Choose Agent
+  under Settings › Behaviour › Enter on a card to go straight to the agent.
+  Space always opens the ticket page.
+- **An unstarted ticket that inherited a worktree default uses the checkout
+  when crowned.** Explicit workspace choices are kept. Crowns can see
+  launch tiers and how many asks they've sent to each worker.
+- **Remote Control prioritizes cards in large board snapshots.** Ticket
+  details, including worktree information, load when you open the ticket
+  and are reused while current.
+- **Linked-board asks arrive in the order they were sent.** Mesimon shows
+  when delivery could not be confirmed.
+- **Cost estimates cover newer Claude, GPT, and Gemini models.** Codex
+  ticket cost and context continue across files for the same conversation.
+
+### Fixed
+
+- **A daemon handover keeps pending crown deliveries and background
+  monitoring intact.** A worker still monitoring tasks no longer produces
+  a false finish notice, and an unconfirmed agy wake stays visible.
+- **Fresh agy sessions wait for the composer and board tools before
+  accepting the first prompt.** agy quota stops appear as usage limits,
+  and a single artifact plan can stay available for review across a
+  daemon handover.
+- **Queued prompts stay tied to the agent session they were sent to.**
+  Background wakes and native command receipts keep pending agy prompts
+  attributable to their sender.
+- **A Codex worker can finish an asked-for `/compact` without reporting that
+  the ticket's work is finished.**
+- **Creating a ticket keeps the card under the cursor while it saves.**
+  A failed save restores the submitted draft.
+- **Relay sign-in is shared across open boards.** Signing in on one
+  board updates the others.
+
 ## v0.1.0-beta.23 — 2026-11-21
 
 Everything from the unstable build since beta.22: agy, Google's Antigravity

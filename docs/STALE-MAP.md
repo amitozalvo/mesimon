@@ -52720,3 +52720,15 @@ exercise the existing session-local hook and its teardown.
 All 20 staged-launch cases passed on each binary. The publication case also
 passed on the mod road and with server tracing. Disabling the hook on a
 disposable server still produced a timeout.
+## Prepare v0.1.0-beta.23.unstable.1 (T-1559, 2026-11-28)
+
+Bumped all seven workspace packages and documented the changes since beta.23,
+including ticket schema 8 for hands, session schema 4 for staged agy startup,
+and queue schemas 4, 5 and 7 for staged launches and dispatches. The offline
+lockfile update changed only workspace versions. All-target clippy fixes
+precede the bump in their own commit.
+
+The release handoff checks the path and digest of the bundled macOS tmux
+against the two-road stamp. The host preflight found the relay checkout,
+musl compilers and Rust targets, nextest, and bundled tmux artifacts missing.
+Docker answered the preflight probe.
