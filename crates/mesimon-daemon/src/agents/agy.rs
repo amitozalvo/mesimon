@@ -704,7 +704,7 @@ fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
         Some(
             "ERROR" | "MAX_INVOCATIONS" | "MAX_FORCED_INVOCATIONS" | "MAX_TOKEN_BUDGET_EXCEEDED",
         ) => Some(Signal::TurnEnded { outcome: TurnOutcome::Failed(FailReason::Unknown) }),
-        _ if record.agy_background_running => {
+        _ if record.agy_background_tasks > 0 => {
             record.agy_stop = AgyStop::WaitingForIdle;
             Some(PARKED_STOP)
         }
@@ -725,14 +725,14 @@ fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
 /// interrupt. A completed turn's `Stop` comes ~300 ms ahead of its `idle`
 /// (measured), inside the leave's settle, so the record still reads the turn
 /// running then: the flag, not the state, says the end was stated.
-fn title_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
+fn title_signal(
+    payload: &Value,
+    record: &mut SessionRecord,
+    previous_background: usize,
+) -> Option<Signal> {
     use mesimon_core::board::StopReason;
-    let previous_background = record.agy_background_running;
-    record.agy_background_running = payload["subagents"].as_array().is_some_and(|agents| {
-        agents.iter().any(|agent| agent["status"].as_str() == Some("running"))
-    }) || payload["task_count"].as_u64().unwrap_or(0) > 0;
-    let completed_now_parked =
-        record.agy_background_running && record.agy_stop == AgyStop::Completed;
+    let background_running = record.agy_background_tasks > 0;
+    let completed_now_parked = background_running && record.agy_stop == AgyStop::Completed;
     if completed_now_parked {
         record.agy_stop = AgyStop::WaitingForIdle;
     }
@@ -758,7 +758,7 @@ fn title_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
         SessionState::Idle { stop_reason: StopReason::Background | StopReason::Monitoring }
     );
     let agent_state = payload.get("agent_state").and_then(Value::as_str);
-    if record.agy_background_running {
+    if background_running {
         // Once the lead's turn has ended (`Reported` on `fullyIdle: false`, or
         // `WaitingForIdle` on `fullyIdle: true` with live children) and the
         // lead is idle, keep or enter `Idle{Background}` rather than `Running`.
@@ -791,7 +791,7 @@ fn title_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
             || asking_permission
             || resumed_question
             || matches!(state, SessionState::Idle { .. })
-            || (*state == SessionState::Running && !previous_background))
+            || (*state == SessionState::Running && previous_background == 0))
             .then_some(Signal::TurnStarted);
     }
     match agent_state? {
@@ -863,7 +863,7 @@ impl AgentAdapter for Agy {
                     artifacts::end_review(record);
                     record.transcript_path = None;
                     record.agy_stop = AgyStop::None;
-                    record.agy_background_running = false;
+                    record.agy_background_tasks = 0;
                 }
                 record.agy_conversation_id = Some(id.to_string());
                 result.metadata_changed = true;
@@ -933,7 +933,16 @@ impl AgentAdapter for Agy {
                 }
             }
             TITLE => {
-                result.signal = title_signal(payload, record);
+                let previous_background = record.agy_background_tasks;
+                // agy's task count excludes the separately reported subagents.
+                let tasks = payload["task_count"].as_u64().unwrap_or(0);
+                let subagents = payload["subagents"].as_array().map_or(0, |agents| {
+                    agents.iter().filter(|agent| agent["status"] == "running").count()
+                });
+                record.agy_background_tasks =
+                    usize::try_from(tasks).unwrap_or(usize::MAX).saturating_add(subagents);
+                result.metadata_changed |= record.agy_background_tasks != previous_background;
+                result.signal = title_signal(payload, record, previous_background);
                 let reviewing = payload["agent_state"] == "reviewing"
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
@@ -1597,6 +1606,43 @@ mod tests {
         assert_eq!(Agy.parse_hook(&switched, &mut rec).signal, Some(Signal::TurnStarted));
         assert_eq!(rec.agy_conversation_id.as_deref(), Some("fed456"));
         assert_eq!(rec.transcript_path, None);
+    }
+
+    #[test]
+    fn title_reports_replace_the_running_task_and_subagent_count() {
+        use mesimon_core::board::StopReason;
+
+        let mut rec = record(SessionState::Running);
+        let title = frame(
+            TITLE,
+            json!({"conversation_id": ID, "agent_state": "idle", "task_count": 2,
+                   "subagents": [{"status": "running"}, {"status": "completed"}]}),
+        );
+        assert!(Agy.parse_hook(&title, &mut rec).metadata_changed);
+        assert_eq!(rec.background_task_count(), 3);
+        let stop = frame(STOP, json!({"conversationId": ID, "fullyIdle": false}));
+        assert_eq!(Agy.parse_hook(&stop, &mut rec).signal, Some(PARKED_STOP));
+        rec.state = SessionState::Idle { stop_reason: StopReason::Background };
+        assert!(!Agy.parse_hook(&title, &mut rec).metadata_changed);
+
+        let child = frame(STOP, json!({"conversationId": "abc123", "fullyIdle": true}));
+        assert_eq!(Agy.parse_hook(&child, &mut rec).signal, None);
+        assert_eq!(rec.background_task_count(), 3);
+        let one =
+            frame(TITLE, json!({"conversation_id": ID, "agent_state": "idle", "task_count": 1}));
+        assert!(Agy.parse_hook(&one, &mut rec).metadata_changed);
+        assert_eq!(rec.background_task_count(), 1);
+
+        let quiet = frame(TITLE, json!({"conversation_id": ID, "agent_state": "idle"}));
+        let seen = Agy.parse_hook(&quiet, &mut rec);
+        assert!(seen.metadata_changed);
+        assert_eq!(rec.background_task_count(), 0);
+        assert_eq!(seen.signal, None, "an early quiet title still waits for the final Stop");
+        let stop = frame(STOP, json!({"conversationId": ID, "fullyIdle": true}));
+        assert_eq!(
+            Agy.parse_hook(&stop, &mut rec).signal,
+            Some(Signal::TurnEnded { outcome: TurnOutcome::Completed })
+        );
     }
 
     #[test]

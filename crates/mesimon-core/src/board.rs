@@ -478,7 +478,7 @@ pub struct SessionRecord {
     #[serde(skip)]
     pub agy_stop: AgyStop,
     #[serde(skip)]
-    pub agy_background_running: bool,
+    pub agy_background_tasks: usize,
     /// Identity of the owned Codex runtime process. A launch chooses a fresh
     /// generation, so an old supervisor cannot overwrite its replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -749,6 +749,15 @@ fn zero_reviews(count: &u64) -> bool {
 }
 
 impl SessionRecord {
+    /// The provider's observed count of running background work. agy's title
+    /// feed reports a count and a subagent roster without Claude task IDs.
+    pub fn background_task_count(&self) -> usize {
+        match self.kind {
+            SessionKind::Agy => self.agy_background_tasks,
+            _ => self.background_tasks.count(),
+        }
+    }
+
     /// Whether this record's pane reports through the mod (T-577): a mod
     /// launch from a build that passes no hook set, or a native one (T-658),
     /// whose `--settings` holds the permission hooks alone. A record launched
@@ -853,7 +862,7 @@ impl SessionRecord {
             agy_artifact: AgyArtifact::Unseen,
             agy_review_count: 0,
             agy_stop: AgyStop::None,
-            agy_background_running: false,
+            agy_background_tasks: 0,
             codex_generation: None,
             codex_observed_seq: 0,
             codex_pending_seq: None,

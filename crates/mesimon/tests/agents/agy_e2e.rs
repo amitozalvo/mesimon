@@ -2533,6 +2533,100 @@ fn agy_crown_keeps_an_unconfirmed_delivery_across_restart() {
 }
 
 #[test]
+fn agy_reports_live_background_counts_to_the_crown() {
+    let Some(bed) = Bed::boot("agy-background-count", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-background-count");
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownSamples { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    let crown_ticket = ticket(&mut c, "Coordinate");
+    let crown = h.crown_idle(&mut c, crown_ticket);
+    h.prompt_turn(&mut c, crown); // Keep the wake queued so its words can be read.
+    agy_board(&mut c);
+    let worker = ticket(&mut c, "Prepare the build");
+    let key = c.key_of(worker);
+    assert!(matches!(c.crown_start(crown, &key, "shared_checkout"), Response::AgentStarted { .. }));
+    let id = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(0, "turn", "Prepare the build");
+    bed.cue("stop");
+    let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+    c.await_state(id, "first turn ended", |s| *s == idle);
+
+    let words = "Run the build in the background";
+    assert!(matches!(
+        c.crown_ask(crown, &key, words, Deliver::Now, None),
+        Response::AgentAsked { held_for_person: false, .. }
+    ));
+    bed.await_prompt(1, "turn", words);
+    c.await_state(id, "ask started its turn", |s| *s == SessionState::Running);
+    let report = |event, payload: serde_json::Value| {
+        hook_send(&h.paths.hook_sock(), &id.to_string(), event, &payload.to_string());
+    };
+    let title = |tasks| {
+        serde_json::json!({
+            "conversation_id": MINTED,
+            "agent_state": "idle",
+            "task_count": tasks,
+        })
+    };
+    let stop = |fully_idle| serde_json::json!({"conversationId": MINTED, "fullyIdle": fully_idle});
+    report("AgyTitle", title(2));
+    report("AgyStop", stop(false));
+    c.await_state(id, "parked on two shell tasks", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::Background }
+    });
+    let check = |c: &mut TestClient, state, count| {
+        // A keyed crown read consumes the queued wake. Read the worker's
+        // own ticket while the crown still has the sentence pending.
+        let Response::AgentTicket { ticket } =
+            c.send(Principal::Agent { session: id }, Command::AgentGetTicket { full: false })
+        else {
+            panic!("get_ticket did not return a ticket");
+        };
+        assert_eq!(ticket.state.unwrap().state, state);
+        assert_eq!(ticket.background.map(|b| b.tasks), count);
+        let Response::AgentSample { sample } = c.send(
+            Principal::Agent { session: crown },
+            Command::AgentSampleTicket { key: key.clone() },
+        ) else {
+            panic!("sample_agent did not return a sample");
+        };
+        assert_eq!(sample.state, state);
+        assert_eq!(sample.background.map(|b| b.tasks), count);
+        assert_eq!(c.record(id).tasks_running, count);
+    };
+    check(&mut c, "background", Some(2));
+
+    report("AgyTitle", title(1));
+    wait_until(Duration::from_secs(5), "the count changes while parked", || {
+        c.record(id).tasks_running == Some(1)
+    });
+    check(&mut c, "background", Some(1));
+    wait_until_says(
+        Duration::from_secs(10),
+        "the wake keeps the count at the ask's end",
+        || pending_of(&mut c, Some(crown_ticket)),
+        |pending| {
+            pending.iter().any(|p| {
+                p.action == PendingAction::CrownWake
+                    && p.text.as_deref().is_some_and(|text| {
+                        text.contains(
+                            "ended its turn after your ask went in, with 2 background tasks still running",
+                        )
+                    })
+            })
+        },
+    );
+    assert_eq!(c.agent_read(crown, &key).unwrap().background.unwrap().tasks, 1);
+
+    report("AgyTitle", title(0));
+    report("AgyStop", stop(true));
+    c.await_state(id, "all tasks finished", |s| *s == idle);
+    check(&mut c, "idle", None);
+}
+
+#[test]
 fn a_background_task_wake_leaves_the_crown_ask_for_the_end_of_the_turn() {
     let Some(bed) = Bed::boot("agy-background-ask", true) else { return };
     let h = &bed.h;

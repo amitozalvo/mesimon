@@ -52291,3 +52291,23 @@ Enter gesture then tests both staying for focus and navigating away.
 
 Python compilation, all 20 `agy_e2e::staged_launch::` tests, and
 `git diff --check` passed. The fixture audit was clean.
+
+## agy reports the number of background tasks (T-1544, 2026-11-27)
+
+`AgyTitle` supplied the task count, but the adapter kept only a boolean.
+`get_ticket`, `sample_agent` and the crown wake read Claude's task registry,
+which agy's hooks never populate.
+The lead title now replaces an in-memory count with `task_count` plus
+running subagents. agy reports finished subagents and omits zero tasks.
+[Antigravity status-line payload](https://antigravity.google/docs/cli/statusline/)
+
+The tool replies and card use the latest count. The ask's turn-end wake
+keeps the count at that edge, and the existing 30-minute lingering rule
+also applies to agy. When the seat settles at `Idle{EndTurn}`, both tools
+omit the background field.
+
+The live `background-ask` rig on agy 1.5.18 with `gemini-4-neon-high`
+reported one shell task while parked and omitted the field after the task
+finished. The unit suite passed. The agy integration case passed on both
+test transports and checked the live count, the count held in the wake,
+and the cleared views after the final stop.

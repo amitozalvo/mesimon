@@ -13793,7 +13793,7 @@ impl Daemon {
             return None;
         }
         Some(AgentBackgroundView {
-            tasks: u32::try_from(rec.background_tasks.count()).unwrap_or(u32::MAX),
+            tasks: u32::try_from(rec.background_task_count()).unwrap_or(u32::MAX),
             kind: None,
             since_secs: self.stretch_since(rec).map(|at| now_ms().saturating_sub(at) / 1000),
         })
@@ -17701,7 +17701,7 @@ impl Daemon {
         rec.foreground = self.foregrounds.get(&rec.id).cloned();
         let on_tasks = rec.kind.is_agent() && rec.state.on_tasks();
         rec.tasks_running =
-            on_tasks.then(|| u32::try_from(rec.background_tasks.count()).unwrap_or(u32::MAX));
+            on_tasks.then(|| u32::try_from(rec.background_task_count()).unwrap_or(u32::MAX));
         rec.tasks_since = on_tasks.then(|| self.stretch_since(rec)).flatten();
         rec.hook_wait = self.async_hook_view(rec.id);
         if let Some(hooks) = rec.hook_wait {

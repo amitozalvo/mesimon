@@ -14,8 +14,8 @@ without asking the person.
 Case `ask-receipt` uses a fixture crown session to ask a live agy worker.
 It checks the same ask id at receipt, at turn end and in the crown wake.
 
-Case `background-ask` queues a prompt while a live agy task is parked, releases
-the task, and checks that the automatic invocation leaves the prompt queued.
+Case `background-ask` reads the live agy task count through get_ticket, queues
+a prompt, and checks that the task's automatic invocation leaves it queued.
 
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
@@ -345,6 +345,14 @@ class Case:
         self.wait("agy parked with a background task", lambda: state("background"), self.args.timeout)
         self.mark("agy parked with a background task", True)
 
+        def ticket_view():
+            return self.client.agent(self.sid, "agent_get_ticket", full=False)["ticket"]
+
+        view = ticket_view()
+        self.mark("get_ticket counts the running shell task",
+                  view.get("state", {}).get("state") == "background"
+                  and view.get("background", {}).get("tasks") == 1)
+
         words = f"Reply with {self.nonce} and nothing else."
 
         def events(name):
@@ -377,6 +385,7 @@ class Case:
         self.wait("queued ask submitted", lambda: any(p.get("lastUserInput") == words
                                                        for p in invocations()), 30)
         self.wait("queued turn ended", lambda: state("end_turn"), self.args.timeout)
+        self.mark("get_ticket clears the count after the task finishes", "background" not in ticket_view())
         rows = read_transcript(transcript_path(self.session()["agy_conversation_id"]))
         self.mark("agy replied to the queued ask", any(self.nonce in r.get("content", "") for r in rows
                                                       if r.get("type") == "PLANNER_RESPONSE"))

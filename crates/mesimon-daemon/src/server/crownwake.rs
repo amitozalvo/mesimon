@@ -858,21 +858,21 @@ pub(super) fn tasks_stretch(
     }
 }
 
-/// A Claude seat old enough for the lingering alert (T-599, T-944), idle on tasks (`SessionState::on_tasks`)
-/// for `after` since its stretch began (`since`, else the state's own
-/// stamp). How many tasks is the registry's; it is empty after a restart,
-/// and the clause then says no number.
+/// A Claude or agy seat old enough for the lingering alert (T-599, T-944),
+/// idle on tasks for `after` since its stretch began (`since`, else the
+/// state's own stamp). A seat awaiting fresh evidence after a restart has
+/// no count to include in the clause.
 pub(super) fn linger_due(
     s: &SessionRecord,
     since: Option<u64>,
     now: u64,
     after: u64,
 ) -> Option<Linger> {
-    if s.kind != SessionKind::Claude || !s.state.on_tasks() {
+    if !matches!(s.kind, SessionKind::Claude | SessionKind::Agy) || !s.state.on_tasks() {
         return None;
     }
     let age = now.saturating_sub(since.or(s.state_changed_at)?);
-    (age >= after).then(|| Linger { tasks: s.background_tasks.count(), minutes: age / 60_000 })
+    (age >= after).then(|| Linger { tasks: s.background_task_count(), minutes: age / 60_000 })
 }
 
 /// How long a worker sits idle with background tasks before the crown is
@@ -2083,7 +2083,7 @@ impl Daemon {
         let settles = ended || interrupted;
         // What the end left running, read at the edge as the end listed
         // them (T-1278): the line may go out minutes later.
-        let tasks = seat.filter(|s| s.state.on_tasks()).map(|s| s.background_tasks.count());
+        let tasks = seat.filter(|s| s.state.on_tasks()).map(SessionRecord::background_task_count);
         let hand_tip =
             settles.then(|| self.take_hand_tip(worker)).flatten().filter(|_| tasks.is_none());
         // Read before it is taken, so an edge that keeps the ask, or finds
@@ -4449,7 +4449,7 @@ pub(in crate::server) mod tests {
         assert_eq!(tasks_stretch(&mon, &SessionState::Sleeping, 9, Some(5)), None);
     }
 
-    /// Who is due the lingering wake (T-599, T-944): a crown-started Claude
+    /// Who is due the lingering wake (T-599, T-944): a Claude or agy
     /// seat idle on tasks under either park, aged from its stretch, not
     /// from the demote's restamp. Nobody else, and nobody early.
     #[test]
@@ -4489,8 +4489,11 @@ pub(in crate::server) mod tests {
             let mut early = r.clone();
             early.state_changed_at = Some(now - after + 1);
             assert_eq!(due(&early, None), None, "{park:?}: inside the grace");
+            let mut agy = rec(SessionKind::Agy, worker, park.clone());
+            agy.agy_background_tasks = 2;
+            assert_eq!(due(&agy, None), Some(Linger { tasks: 2, minutes: 30 }), "{park:?}");
             let codex = rec(SessionKind::Codex, worker, park.clone());
-            assert_eq!(due(&codex, None), None, "{park:?}: a Claude seat alone");
+            assert_eq!(due(&codex, None), None, "{park:?}: no Codex lingering wake");
         }
         for not_parked in [
             SessionState::Idle { stop_reason: StopReason::EndTurn },

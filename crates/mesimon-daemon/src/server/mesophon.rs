@@ -3874,7 +3874,7 @@ impl Daemon {
                     if matches!(agent_state, Some("working" | "thinking")) {
                         self.close_agy_dialog(id, DialogEdge::Answered);
                     } else if agent_state == Some("idle")
-                        && !self.board.session(id).is_some_and(|s| s.agy_background_running)
+                        && !self.board.session(id).is_some_and(|s| s.agy_background_tasks > 0)
                     {
                         self.control.agy_calls.remove(&id);
                         self.control_cancel_permission(id);
