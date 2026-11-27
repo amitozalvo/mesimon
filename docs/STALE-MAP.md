@@ -52567,7 +52567,8 @@ growing from `9s` to `10s` could also shorten the same live label enough to
 restart its reveal. Consecutive variants of a pending thought share a clock
 when a clipped prefix spans at least 12 characters and two words. The next
 working spell starts a fresh clock.
-### Post-merge audit
+
+## A monitoring worker keeps its pending delivery across handovers (T-1550 follow-up)
 
 A restart look could suppress a monitoring worker's delivery and still advance
 the Git baseline, so its eventual end read as a bare finish or stayed silent
@@ -52580,3 +52581,8 @@ the baseline as in T-1276.
 BG2 checks owed wakes in the activity feed from the first handover. Counting
 the crown's transcript could miss a wake already owed while the mod bridge
 reconnected. An offline regression checks that exact ordering.
+
+The shared-checkout look preserves a pending delivery when it has an earlier
+HEAD to compare. When the restart releases a delivery the train held, both
+baselines record the tip reported in that wake. The live end on that same tip
+can then say the turn finished without repeating the delivery.

@@ -2432,8 +2432,10 @@ impl Daemon {
         let pending_delivery =
             matches!(p.why, ProbeWhy::Restart { fresh: false, turn_open: true, .. })
                 && landed.is_none()
-                && unfiltered == Some(WakeCause::Delivered)
-                && cause.is_none();
+                && cause.is_none()
+                && (now.merge.is_some() || heard.judged.is_some())
+                && verdict(heard.judged.as_ref(), &now, answered, merge_step, true)
+                    == Some(WakeCause::Delivered);
         if !pending_delivery {
             heard.judged = Some(now.clone());
         }
@@ -2485,6 +2487,7 @@ impl Daemon {
             }
         };
         let heard = self.crown_heard.entry(p.worker).or_default();
+        heard.judged = Some(now.clone());
         heard.deferred = None;
         let from = heard.told.replace(now.clone());
         // Held, so the claim was judged when it was: the seat may have gone
@@ -7108,13 +7111,13 @@ pub(in crate::server) mod tests {
     }
 
     // Keep the probe's reason from the daemon and supply the Git reading.
-    fn branch_probe(rx: &std::sync::mpsc::Receiver<Msg>, look: BranchLook) -> TurnProbe {
+    fn git_probe(rx: &std::sync::mpsc::Receiver<Msg>, found: Found) -> TurnProbe {
         let Msg::TurnProbed(mut probe) =
             rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
         else {
             panic!("expected a Git probe");
         };
-        probe.found = Found::Branch(look, vec![]);
+        probe.found = found;
         probe
     }
 
@@ -7124,7 +7127,7 @@ pub(in crate::server) mod tests {
         look: BranchLook,
     ) -> ProbeWhy {
         d.hear_restored();
-        let probe = branch_probe(rx, look);
+        let probe = git_probe(rx, Found::Branch(look, vec![]));
         let why = probe.why;
         d.on_turn_probed(probe);
         why
@@ -7185,7 +7188,7 @@ pub(in crate::server) mod tests {
 
             let outstanding = if end_while_looking {
                 b.d.hear_restored();
-                Some(branch_probe(&rx, look.clone()))
+                Some(git_probe(&rx, Found::Branch(look.clone(), vec![])))
             } else {
                 land_restart_look(&mut b.d, &rx, look.clone());
                 None
@@ -7210,7 +7213,7 @@ pub(in crate::server) mod tests {
                 b.d.on_turn_probed(probe);
                 assert!(owed_for(&b.d, worker).is_none(), "{name}: the restart look is silent");
             }
-            b.d.on_turn_probed(branch_probe(&rx, look));
+            b.d.on_turn_probed(git_probe(&rx, Found::Branch(look, vec![])));
 
             let wake = owed_for(&b.d, worker).unwrap_or_else(|| panic!("{name}: delivery lost"));
             assert_eq!(wake.cause, WakeCause::Delivered, "{name}");
@@ -7218,6 +7221,73 @@ pub(in crate::server) mod tests {
             assert_eq!((delivered.tip.as_str(), delivered.ahead), ("bbb", 1), "{name}");
             assert!(wake.changed().contains(&"merge_state clean → ahead".into()), "{name}");
         }
+    }
+
+    #[test]
+    fn monitoring_preserves_a_shared_checkout_delivery_with_words_queued() {
+        use crate::server::{Asker, QueuedSeat};
+
+        let mut b = watched_bed("monitor-checkout", Some(checkout("aaa", "TODO")));
+        let (worker, seat) = (b.worker, b.seat);
+        assert!(b.d.shared_checkout(worker));
+        at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
+        b.d.turns_open.insert(worker);
+        restore_crown_ledger(&mut b);
+        let (tx, rx) = std::sync::mpsc::channel();
+        b.d.tx = tx;
+
+        let commit = Found::Checkout { head: "bbb".into() };
+        b.d.hear_restored();
+        b.d.on_turn_probed(git_probe(&rx, commit.clone()));
+        assert!(owed_for(&b.d, worker).is_none());
+
+        b.d.park_ask(
+            worker,
+            QueuedSeat::Pane(seat),
+            "follow-up".into(),
+            Asker::Person,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(b.d.pending_on(worker, None).words);
+        at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
+        b.d.turn_ended(worker, true);
+        b.d.on_turn_probed(git_probe(&rx, commit));
+
+        let wake = owed_for(&b.d, worker).expect("the queued words must not lose the delivery");
+        assert_eq!(wake.cause, WakeCause::Delivered);
+        assert_eq!(wake.to.as_ref().unwrap().tip, "bbb");
+    }
+
+    #[test]
+    fn monitoring_releases_a_held_delivery_and_the_live_end_says_finished() {
+        let mut b = watched_bed("monitor-deferred", Some(branch("base", "clean", 0, "TODO")));
+        let (worker, seat) = (b.worker, b.seat);
+        sampled_branch(&mut b, "bbb", false);
+        let heard = b.d.crown_heard.get_mut(&worker).unwrap();
+        heard.judged = Some(branch("aaa", "ahead", 1, "TODO"));
+        heard.deferred = Some(Held {
+            cause: WakeCause::Delivered,
+            look: BranchLook { tip: "aaa".into(), ahead: 1, ..Default::default() },
+        });
+        at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
+        b.d.turns_open.insert(worker);
+        restore_crown_ledger(&mut b);
+        let (tx, rx) = std::sync::mpsc::channel();
+        b.d.tx = tx;
+
+        let look = BranchLook { tip: "bbb".into(), ahead: 2, ..Default::default() };
+        land_restart_look(&mut b.d, &rx, look.clone());
+        let wake = owed_for(&b.d, worker).expect("the held delivery is due");
+        assert_eq!(wake.cause, WakeCause::Delivered);
+        assert_eq!(wake.to.as_ref().unwrap().tip, "bbb");
+        b.d.crown_wakes.clear();
+
+        at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
+        b.d.turn_ended(worker, true);
+        b.d.on_turn_probed(git_probe(&rx, Found::Branch(look, vec![])));
+        assert_eq!(owed_for(&b.d, worker).map(|w| w.cause), Some(WakeCause::Finished));
     }
 
     #[test]
