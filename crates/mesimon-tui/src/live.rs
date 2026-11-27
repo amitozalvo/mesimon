@@ -192,7 +192,7 @@ impl Shot {
     fn agy_spinner_above(&self, mut below: usize) -> Option<usize> {
         if below > 0 {
             let r = &self.rows[below - 1];
-            if r.blank() || is_tip_row(r.text.trim_start()) {
+            if r.blank() || is_agy_tip(r.text.trim_start()) {
                 below -= 1;
             }
         }
@@ -205,7 +205,7 @@ impl Shot {
             if is_agy_spinner(&row.text) {
                 return Some(i);
             }
-            if i == first || row.blank() || !self.fills_width(i - 1) {
+            if i == first || row.blank() || is_rule(&row.text) || row.text.starts_with('>') {
                 break;
             }
         }
@@ -326,6 +326,19 @@ impl Shot {
         };
         for row in rows.iter_mut().take(top) {
             *row = strip_hints(row);
+        }
+        // agy's `└ Tip: …` decoration sits directly under its live braille
+        // spinner above the composer or attached checklist (T-1536): strip it
+        // and any key hints on that spinner only on agy panes, so `└ Tip:`
+        // prose on Claude or Codex (or in scrollback) stays untouched.
+        if top != bottom && self.rows[top + 1].text.starts_with('>') {
+            let slot = self.agy_checklist_top(top).unwrap_or(top);
+            if let Some(s) = self.agy_spinner_above(slot) {
+                if slot > s + 1 && is_agy_tip(rows[slot - 1].text.trim_start()) {
+                    rows[slot - 1] = Row::default();
+                }
+                rows[s] = cut_hints(&rows[s], false);
+            }
         }
         // A named session's top rule carries the name (T-1187); the page
         // draws the box without it, open or closed.
@@ -587,9 +600,8 @@ fn is_agy_spinner(text: &str) -> bool {
     matches!(text.trim_start().chars().next(), Some('\u{2800}'..='\u{28ff}'))
 }
 
-fn is_tip_row(lead: &str) -> bool {
-    lead.starts_with(['⎿', '└'])
-        && lead.trim_start_matches(['⎿', '└', ' ', '\u{a0}']).starts_with("Tip:")
+fn is_agy_tip(lead: &str) -> bool {
+    lead.starts_with('└') && lead.trim_start_matches(['└', ' ', '\u{a0}']).starts_with("Tip:")
 }
 
 /// A dialog's selected option without its pointer: a space where the mark
@@ -688,19 +700,16 @@ const CHROME: &[char] = &['✻', '✶', '✳', '✢', '✽', '·', '⎿'];
 /// parenthesised group whose every `·` segment is a hint goes whole, with
 /// the space before it (`(ctrl+o to expand)`); a group that also says
 /// something keeps it (`(12s · esc to interrupt)` reads `(12s)`); a `⎿ Tip:`
-/// or agy's `└ Tip:` row goes (T-1536). Any other row is returned as it came.
+/// row goes. Any other row is returned as it came.
 pub(crate) fn strip_hints(row: &Row) -> Row {
     let lead = row.text.trim_start();
-    if is_tip_row(lead) {
-        return Row::default();
-    }
     // `·` is a spinner frame and a bullet both: only a spinner row's
     // `Verbing…` makes it chrome.
-    let chrome =
-        (lead.starts_with(CHROME) && (!lead.starts_with('·') || lead.contains('…')))
-            || is_agy_spinner(lead);
-    if !chrome {
+    if !lead.starts_with(CHROME) || (lead.starts_with('·') && !lead.contains('…')) {
         return row.clone();
+    }
+    if lead.trim_start_matches(['⎿', ' ', '\u{a0}']).starts_with("Tip:") {
+        return Row::default();
     }
     cut_hints(row, false)
 }
@@ -2386,28 +2395,76 @@ mod tests {
         assert_eq!(view[at], 1, "live window starts at the braille spinner");
         assert_eq!(view[at + 1], 3, "stripped tip row leaves no blank gap above the top rule");
 
-        // Wrapped spinner without a checklist keeps all wrapped rows live.
-        let mut wrapped = shot(&[
-            "Earlier output",
-            "⣿ Evaluating each numbered user response against the remaining open items in Sec",
-            "tion 4 4s",
-            RULE,
-            "> ",
-            RULE,
-        ]);
-        wrapped.cols = 80;
-        assert_eq!(wrapped.anchor(), 1);
+        // Wrapped spinner without a checklist keeps all wrapped rows live,
+        // including when the first row wrapped on a trailing space in cell 80
+        // (79 visible columns after terminal/tmux trailing-space trim).
+        let first_79_plus_space = format!(
+            "⣿ {} ",
+            "x".repeat(77) // 2 ("⣿ ") + 77 + 1 trailing space = 80 cells; trimmed width = 79
+        );
+        assert_eq!(first_79_plus_space.trim_end().width(), 79);
+        let raw_space_wrap = Shot {
+            rows: parse(
+                &[
+                    "Earlier output",
+                    first_79_plus_space.as_str(),
+                    "4s",
+                    "└ Tip: Press ctrl+r to review pending artifacts.",
+                    RULE,
+                    "> ",
+                    RULE,
+                ]
+                .join("\n"),
+            ),
+            cols: 80,
+            cursor: Some((2, 5)),
+        };
+        assert_eq!(raw_space_wrap.anchor(), 1);
+        let page_space_wrap = raw_space_wrap.for_page();
+        assert!(page_space_wrap.rows[3].blank(), "tip stripped under wrapped spinner");
+        assert_eq!(
+            page_space_wrap.anchor(),
+            1,
+            "wrapped spinner ending in space stays live instead of anchoring on stripped tip"
+        );
 
-        // Idle agy screen without a braille spinner keeps the single context row.
+        // Idle agy screen without a braille spinner keeps the single context row,
+        // and literal `└ Tip:` prose on Claude, Codex, or idle agy stays untouched.
         let idle = shot(&["Done.", "", RULE, "> ", RULE]);
         assert_eq!(idle.anchor(), 1);
+        let idle_agy_prose = Shot {
+            rows: parse(&["└ Tip: retain this receipt", RULE, "> ", RULE].join("\n")),
+            cols: 80,
+            cursor: Some((2, 2)),
+        };
+        assert_eq!(idle_agy_prose.for_page().rows[0].text, "└ Tip: retain this receipt");
 
-        // Tree prose with U+2514 stays untouched; braille spinner hints come out.
-        assert_eq!(strip_hints(&parse_row("  └ src/live.rs")).text, "  └ src/live.rs");
+        let claude_prose = Shot {
+            rows: parse(&["└ Tip: retain this receipt", RULE, "❯ ", RULE].join("\n")),
+            cols: 80,
+            cursor: Some((2, 2)),
+        };
         assert_eq!(
-            strip_hints(&parse_row("⠋ Thinking... (esc to cancel)")).text,
-            "⠋ Thinking..."
+            claude_prose.for_page().rows[0].text,
+            "└ Tip: retain this receipt",
+            "Claude prose starting with U+2514 Tip: is never blanked"
         );
+
+        let codex_prose = Shot {
+            rows: parse(&["└ Tip: retain this receipt", "", "› "].join("\n")),
+            cols: 80,
+            cursor: Some((2, 2)),
+        };
+        assert_eq!(codex_prose.for_page().rows[0].text, "└ Tip: retain this receipt");
+
+        // Tree prose with U+2514 stays untouched; agy live spinner hints come out on for_page.
+        assert_eq!(strip_hints(&parse_row("  └ src/live.rs")).text, "  └ src/live.rs");
+        let agy_hint = Shot {
+            rows: parse(&["⠋ Thinking... (esc to cancel)", RULE, "> ", RULE].join("\n")),
+            cols: 80,
+            cursor: Some((2, 2)),
+        };
+        assert_eq!(agy_hint.for_page().rows[0].text, "⠋ Thinking...");
     }
 
     /// A dialog's heading is live, never in the fade (T-1143, the author
@@ -2696,10 +2753,10 @@ mod tests {
             for (i, row) in page.rows.iter().enumerate() {
                 for hint in ["to interrupt", "to expand", "for shortcuts", "to cycle", "Tip:"] {
                     let lead = row.text.trim_start();
+                    let agy_box = page.rows.get(top + 1).is_some_and(|r| r.text.starts_with('>'));
                     let chrome = i > bottom
                         || lead.starts_with(CHROME)
-                        || lead.starts_with('└')
-                        || is_agy_spinner(lead);
+                        || (agy_box && i < top && is_agy_spinner(lead));
                     assert!(
                         !(chrome && row.text.contains(hint)),
                         "{name}: a hint survives: {:?}",

@@ -155,13 +155,28 @@ fn reply_of(v: &Value) -> Option<&str> {
 }
 
 /// An intermediate planner step's summarized thought when it carries no reply
-/// of its own (T-1536): the last non-empty `\n\n` paragraph, matching agy's
-/// `thinkingLiveSnippet`.
-fn thought_of(v: &Value) -> Option<&str> {
+/// of its own (T-1536): the last non-empty paragraph separated by blank lines
+/// (`\n\n` or `\r\n\r\n`), matching agy's `thinkingLiveSnippet`.
+fn thought_of(v: &Value) -> Option<String> {
     if !is_step(v, "MODEL", "PLANNER_RESPONSE") || reply_of(v).is_some() {
         return None;
     }
-    v["thinking"].as_str()?.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).last()
+    let mut last = None;
+    let mut cur: Vec<&str> = Vec::new();
+    for line in v["thinking"].as_str()?.lines() {
+        if line.trim().is_empty() {
+            if !cur.is_empty() {
+                last = Some(cur.join("\n"));
+                cur.clear();
+            }
+        } else {
+            cur.push(line.trim_end());
+        }
+    }
+    if !cur.is_empty() {
+        last = Some(cur.join("\n"));
+    }
+    last.map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
 }
 
 fn calls_of(v: &Value) -> &[Value] {
@@ -251,7 +266,7 @@ fn walk(text: &str) -> Tail {
             return tail;
         }
         if let Some(words) = thought_of(&v) {
-            tail.thought = Some(words.to_string());
+            tail.thought = Some(words);
             tail.said_ms = step_ms(&v);
             return tail;
         }
@@ -348,7 +363,7 @@ pub(super) fn rows(path: &Path, at: u64, v: &Value) -> Vec<TranscriptRow> {
     if let Some(words) = reply_of(v) {
         out.extend(TranscriptRow::new(at, RowKind::Reply, words, ms));
     } else if let Some(words) = thought_of(v) {
-        out.extend(TranscriptRow::new(at, RowKind::Thought, words, ms));
+        out.extend(TranscriptRow::new(at, RowKind::Thought, &words, ms));
     }
     for call in calls_of(v) {
         if let Some((tool, args)) = mcp_call(call) {
@@ -584,8 +599,21 @@ mod tests {
         assert_eq!(p.reply_key, None, "thoughts never fire notifications or spoke marks");
         assert_eq!(p.activity, Some(AgentActivity::Tool("read_file live.rs".into())));
 
-        let done = serde_json::json!({
+        // CRLF blank lines split paragraphs cleanly too.
+        let crlf = serde_json::json!({
             "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "created_at": "2026-11-27T11:05:15Z",
+            "thinking": "First\r\n\r\nSecond\r\n",
+            "tool_calls": [{"name": "call_mcp_tool", "args": {
+                "ServerName": "mesimon", "ToolName": "raise_hand",
+                "Arguments": {"reason": "Confirm?"}}}]
+        });
+        let crlf_preview = preview(&file(dir.path(), &format!("{prompt}\n{crlf}\n"))).unwrap();
+        assert_eq!(crlf_preview.text.as_deref(), Some("Second"));
+        assert!(crlf_preview.thought && crlf_preview.reply_key.is_none());
+
+        let done = serde_json::json!({
+            "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
             "created_at": "2026-11-27T11:05:25Z",
             "content": "Fixed in `live.rs`.",
             "thinking": "Final internal check before replying.\n\n"

@@ -52209,13 +52209,15 @@ Shipped:
   notifications or unread `✓` spoke marks.
 - On the ticket page, transcript dialog and `mesophon`, trailing `Thought`
   rows render in quiet ink (`agy · thinking`, `.chat-thought`) with the tool
-  steps each triggered, and collapse once a later `Reply` or `Prompt` lands
-  (rolling their steps onto the preceding message in the TUI, and letting
-  consecutive tool rows fold into one `chat-run` on the phone).
-- `live.rs` strips `└ Tip: …` rows and braille-spinner key hints, walks
-  `Shot::anchor` up to agy's braille spinner (up to 3 wrapped rows) even
-  without a checklist, and omits stripped blank tip rows between the spinner
-  and composer rule in `Shot::page_view`.
+  steps each triggered, survive a `raise_hand` on an unfinished turn, never
+  count toward unseen message badges or closed-card `fresh_reply` reveals, and
+  collapse once a later non-hand `Reply` or `Prompt` lands (preserving
+  scrolled-up `Jump to bottom` / `N new message` anchors across collapse).
+- `live.rs` strips `└ Tip: …` rows and braille-spinner key hints strictly on
+  `agy` composer panes under a live spinner (leaving Claude/Codex `└ Tip:`
+  prose untouched), walks `Shot::anchor` up to agy's braille spinner across up
+  to 3 wrapped rows (including wraps on a trailing space), and omits stripped
+  blank tip rows between the spinner and composer rule in `Shot::page_view`.
 
 Refuted: treating `thinking` as `RowKind::Reply` or setting `reply_key` on it
 (third-person internal summaries looked identical to real replies, bloated
@@ -52225,8 +52227,12 @@ reveals mid-turn). Claude and Codex transcript parsers were left untouched.
 Verification: `node --test state.test.js assets.test.js cold-read-hands.test.js person-hands.test.js second-read-hands.test.js third-read-hands.test.js`
 passed 94/94 (Playwright `ux.test.js` skipped: `playwright` absent in worktree);
 `cargo ut --no-fail-fast` passed across all crates (`mesimon` 74, `mesimon-backend-tmux` 19,
-`mesimon-team` 24, `mesimon-tui` 1629 including `ticket_live_agy_thoughts_120x30`,
-`mesimon-daemon` 1122 with `permission_connection_stays_duplex_until_process_cancellation`
-passing on isolated rerun), reproducing only the pre-existing T-1491
+`mesimon-team` 24, `mesimon-tui` 1631 including `ticket_live_agy_thoughts_120x30`,
+`mesimon-daemon` 1123), reproducing only the pre-existing T-1491
 `help::tests::questions_in_a_persons_words_find_their_passage` failure;
-`agy_e2e::` passed 56/56 and `mod_bridge_e2e::` passed 6/6 with clean fixture audits.
+`mod_bridge_e2e::` passed 6/6, and `agy_e2e::` passed 54/56 after rebasing onto
+`cc8f1bb8` (T-1539, `enter_ticket_page = true` by default): `tools_off_and_resuming_a_known_conversation_skip_initialization`
+passed on isolated rerun, and only the two `agy_startup.py::start_and_focus`
+cases (`navigating_away_cancels_focus_before_publication`,
+`staying_on_default_focus_attaches_to_the_editable_unsent_title`) failed on
+T-1539's new default Board Enter setting.

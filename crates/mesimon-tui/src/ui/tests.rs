@@ -17680,6 +17680,63 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     assert!(after_buf[(agy_x, agy_head as u16)].modifier.contains(Modifier::BOLD));
     assert!(after.iter().any(|l| l.contains("Fixed the spinner seam in live.rs.")), "{after:#?}");
 
+    // 4. Scrolling up on a long conversation while the newest message is a
+    // thought keeps "Jump to bottom" across further thoughts, and still counts
+    // "1 new message" once a real reply collapses those thoughts.
+    let mut long_steps = vec![serde_json::json!({
+        "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+        "created_at": "2024-11-27T11:00:00Z",
+        "content": format!("<USER_REQUEST>\n{}\n</USER_REQUEST>", (0..30).map(|i| format!("Line {i} of prompt.")).collect::<Vec<_>>().join("\n"))
+    })];
+    long_steps.push(serde_json::json!({
+        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2024-11-27T11:01:00Z",
+        "thinking": "First thought while scrolled up.",
+        "tool_calls": [{"name": "read_file", "args": {"Path": "/repo/a.rs"}}]
+    }));
+    let write_steps = |app: &mut App, list: &[serde_json::Value]| {
+        let raw = list.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(&path, raw).unwrap();
+        let rec = app.board.sessions.iter().find(|s| s.id == uuid_n(31)).unwrap();
+        app.page_transcripts
+            .insert(uuid_n(31), crate::transcript::Transcript::open(rec, None).expect("reopened"));
+        app.page_composed.borrow_mut().clear();
+    };
+    app.page_unseen.set(None);
+    write_steps(&mut app, &long_steps);
+    let _ = render(&app, 120, 30);
+    let key = app.page_doc.borrow().as_ref().map(|d| d.key).expect("conversation key");
+    // Scroll to the top while the newest message is a thought (also verify if mark was the thought key itself).
+    let thought_key = app.page_transcripts[&uuid_n(31)].messages().last().unwrap().key;
+    app.preview.request.set(Some((key, 0)));
+    let scrolled = render(&app, 120, 30);
+    assert!(scrolled.iter().any(|l| l.contains("Jump to bottom")), "{scrolled:#?}");
+
+    // Another thought arrives while scrolled up: still "Jump to bottom", never "1 new message".
+    long_steps.push(serde_json::json!({
+        "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2024-11-27T11:02:00Z",
+        "thinking": "Second thought while scrolled up.",
+        "tool_calls": [{"name": "read_file", "args": {"Path": "/repo/b.rs"}}]
+    }));
+    write_steps(&mut app, &long_steps);
+    let scrolled2 = render(&app, 120, 30);
+    assert!(scrolled2.iter().any(|l| l.contains("Jump to bottom")), "{scrolled2:#?}");
+
+    // Even if `page_unseen` held the collapsed thought's own key, a real reply counts as "1 new message".
+    app.page_unseen.set(Some((key, thought_key)));
+    long_steps.push(serde_json::json!({
+        "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2024-11-27T11:03:00Z",
+        "content": "Real reply after thoughts collapsed."
+    }));
+    write_steps(&mut app, &long_steps);
+    let after_scroll = render(&app, 120, 30);
+    assert!(
+        after_scroll.iter().any(|l| l.contains("1 new message")),
+        "collapsing the thought never loses the new-reply count: {after_scroll:#?}"
+    );
+
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 

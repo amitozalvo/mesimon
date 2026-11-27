@@ -96,12 +96,24 @@ export function foldWords(rows) {
   return said ? said[0].toUpperCase() + said.slice(1) : `${rows.length} steps`;
 }
 
-// Intermediate thought summaries stay visible while trailing, and collapse
-// once a later reply or prompt supersedes them (T-1536).
+// Whether a step names mesimon's `raise_hand`, as Claude Code
+// (`mcp__mesimon__raise_hand`) or Codex spells it (core's `is_raise_hand`).
+const isRaiseHand = (name) => name === "raise_hand" || name.endsWith("__raise_hand") || name.endsWith(".raise_hand");
+const isHandReason = (rows, i) => {
+  const row = rows[i], step = rows[i - 1];
+  return row?.kind === "reply" && step?.kind === "tool" && step.at === row.at && isRaiseHand(stepParts(step.text).name);
+};
+
+// Intermediate thought summaries stay visible while trailing (including across
+// a raised hand), and collapse once a later non-hand reply or prompt
+// supersedes them (T-1536).
 export function collapseThoughts(rows) {
   let cut = -1;
   for (let i = rows.length - 1; i >= 0; i--) {
-    if (rows[i].kind === "reply" || rows[i].kind === "prompt") { cut = i; break; }
+    if (rows[i].kind === "prompt" || (rows[i].kind === "reply" && !isHandReason(rows, i))) {
+      cut = i;
+      break;
+    }
   }
   if (cut < 0 || !rows.some((r, i) => i < cut && r.kind === "thought")) return rows;
   return rows.filter((r, i) => r.kind !== "thought" || i > cut);
@@ -151,9 +163,6 @@ export function withLines(chat, lines, rows = chat?.rows || []) {
   return out;
 }
 
-// Whether a step names mesimon's `raise_hand`, as Claude Code
-// (`mcp__mesimon__raise_hand`) or Codex spells it (core's `is_raise_hand`).
-const isRaiseHand = (name) => name === "raise_hand" || name.endsWith("__raise_hand") || name.endsWith(".raise_hand");
 const words = (s) => (s || "").split(/\s+/).filter(Boolean).join(" ");
 
 // The raised hands among the rows (T-1304), as the ticket page draws them

@@ -1508,6 +1508,17 @@ test("intermediate thoughts stay visible while trailing and collapse once a repl
   const interrupted = [...working, { at: 25, kind: "notice", text: "interrupted" }];
   assert.deepEqual(collapseThoughts(interrupted).map((r) => r.kind), ["prompt", "thought", "tool", "thought", "tool", "notice"]);
 
+  // Raising a hand on an unfinished turn keeps the turn's thoughts visible.
+  const handed = [...working, { at: 28, kind: "tool", text: "raise_hand" }, { at: 28, kind: "reply", text: "Which colour?" }];
+  const withHandRows = withHand(collapseThoughts(handed), { ms: 1000, reason: "Which colour?" });
+  assert.deepEqual(withHandRows.map((r) => r.kind), ["prompt", "thought", "tool", "thought", "tool", "tool", "hand"]);
+  // Once a real non-hand reply arrives after the hand, earlier thoughts collapse while the hand stays.
+  const afterHandReply = [...handed, { at: 35, kind: "reply", text: "Used blue." }];
+  assert.deepEqual(
+    withHand(collapseThoughts(afterHandReply), null).map((r) => r.kind),
+    ["prompt", "tool", "tool", "tool", "hand", "reply"]
+  );
+
   const replied = [...working, { at: 30, kind: "reply", text: "Fixed." }];
   const collapsed = collapseThoughts(replied);
   assert.deepEqual(collapsed.map((r) => r.kind), ["prompt", "tool", "tool", "reply"]);

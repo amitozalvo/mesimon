@@ -461,11 +461,14 @@ use mesimon_core::mesophon::step_tool as tool_name;
 
 /// The rows as messages, oldest first. Steps before the first message
 /// (a page that begins mid-run) belong to a message not held, and are
-/// dropped. Intermediate `Thought` rows stay while trailing, and collapse
-/// once a later `Reply` or `Prompt` supersedes them, rolling their steps
-/// onto the message before them (T-1536).
+/// dropped. Intermediate `Thought` rows stay while trailing (including across
+/// a raised hand), and collapse once a later non-hand `Reply` or `Prompt`
+/// supersedes them, rolling their steps onto the message before them (T-1536).
 pub(crate) fn messages(rows: &[TranscriptRow]) -> Vec<Message> {
-    let cut = rows.iter().rposition(|r| matches!(r.kind, RowKind::Reply | RowKind::Prompt));
+    let cut = (0..rows.len()).rfind(|&i| {
+        rows[i].kind == RowKind::Prompt
+            || (rows[i].kind == RowKind::Reply && !mesimon_core::mesophon::is_hand_reason(rows, i))
+    });
     let mut out: Vec<Message> = Vec::new();
     let mut nth = 0;
     let mut last_at = None;
@@ -1033,8 +1036,14 @@ impl Transcript {
     }
 
     /// Messages that came after the newest one the reader has been on.
+    /// Intermediate `Thought` rows do not count as new messages (T-1536).
     pub(crate) fn unseen(&self) -> usize {
-        self.messages.iter().rev().take_while(|m| Some(m.key) > self.seen).count()
+        self.messages
+            .iter()
+            .rev()
+            .take_while(|m| Some(m.key) > self.seen)
+            .filter(|m| m.kind != RowKind::Thought)
+            .count()
     }
 
     /// `{ }`: one message older or newer, landing where that one was left.
@@ -1342,6 +1351,32 @@ pub(crate) mod tests {
         let interrupted = messages(&rows);
         assert_eq!(interrupted.iter().filter(|m| m.kind == RowKind::Thought).count(), 2);
 
+        // Raising a hand emits `(Tool, "raise_hand")` + `(Reply, reason)` on
+        // an unfinished turn: the turn's thoughts stay visible above the hand.
+        let mut handed = rows[..6].to_vec();
+        handed.extend(TranscriptRow::hand(40, "raise_hand", "Which option?", None));
+        let with_hand = messages(&handed);
+        assert_eq!(
+            with_hand.iter().map(|m| (m.kind, m.hand, m.steps)).collect::<Vec<_>>(),
+            [
+                (RowKind::Prompt, None, 0),
+                (RowKind::Thought, None, 1),
+                (RowKind::Thought, None, 3),
+                (RowKind::Reply, Some(Raise::Down), 0),
+            ],
+            "raise_hand never erases the unfinished turn's thoughts"
+        );
+        handed.push(row(50, RowKind::Reply, "Going with option A."));
+        assert_eq!(
+            messages(&handed).iter().map(|m| (m.kind, m.hand, m.steps)).collect::<Vec<_>>(),
+            [
+                (RowKind::Prompt, None, 4),
+                (RowKind::Reply, Some(Raise::Down), 0),
+                (RowKind::Reply, None, 0),
+            ],
+            "a real non-hand reply collapses the earlier thoughts while keeping the hand"
+        );
+
         // A new prompt collapses the earlier turn's thoughts onto Prompt 1,
         // never onto the notice between them.
         let mut resumed = rows.clone();
@@ -1363,6 +1398,25 @@ pub(crate) mod tests {
             [(RowKind::Prompt, 3), (RowKind::Reply, 0)]
         );
         assert_eq!(done[0].tools, ["read_file", "run_command"]);
+
+        // Leaving the transcript dialog on a prompt and appending thoughts
+        // never counts them as unseen ("2 new") until a real reply lands.
+        let dir = scratch("thought-unseen");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, lines(&[("user", "fix it")])).unwrap();
+        let mut t = Transcript::open(&rec(&path), None).expect("opened on prompt");
+        t.rows = vec![
+            row(10, RowKind::Prompt, "fix it"),
+            row(20, RowKind::Thought, "first thought"),
+            row(30, RowKind::Thought, "second thought"),
+        ];
+        t.rebuild();
+        assert_eq!(t.idx, 0, "stays on the prompt");
+        assert_eq!(t.unseen(), 0, "thoughts are not counted as new messages");
+        t.rows.push(row(40, RowKind::Reply, "Fixed."));
+        t.rebuild();
+        assert_eq!(t.unseen(), 1, "the real reply counts as 1 new");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn timed(at: u64, kind: RowKind, text: &str, ms: u64) -> TranscriptRow {

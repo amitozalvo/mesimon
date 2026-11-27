@@ -3999,7 +3999,11 @@ fn foot_pill(app: &App, rec_id: uuid::Uuid, key: u64, width: usize) -> Option<Li
         }
         return None;
     }
-    let newest = messages.last()?.key;
+    let newest = messages
+        .iter()
+        .rfind(|m| m.kind != mesimon_core::mesophon::RowKind::Thought)
+        .or_else(|| messages.last())?
+        .key;
     let mark = match app.page_unseen.get() {
         Some((k, mark)) if k == key => mark,
         _ => {
@@ -4028,10 +4032,10 @@ fn foot_pill(app: &App, rec_id: uuid::Uuid, key: u64, width: usize) -> Option<Li
 /// (a reply with steps after it). The crown's rows are not the agent's.
 fn unseen(messages: &[crate::transcript::Message], mark: (u64, usize)) -> usize {
     use mesimon_core::mesophon::RowKind;
-    let Some(at) = messages.iter().position(|m| m.key == mark) else { return 0 };
+    let from = messages.partition_point(|m| m.key <= mark);
     let mut n = 0;
     let mut run = false;
-    for m in &messages[at + 1..] {
+    for m in &messages[from..] {
         let agent = m.kind == RowKind::Reply && m.crown.is_none();
         if agent && !run {
             n += 1;

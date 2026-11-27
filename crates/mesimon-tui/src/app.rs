@@ -6496,6 +6496,9 @@ impl App {
         }
         let e = self.spoke.get(&ticket)?;
         let peek = self.peek_cache.peek_for(e.kind, &e.path)?;
+        if peek.thought {
+            return None;
+        }
         let words = crate::text::one_line(peek.card.as_deref()?);
         // The draw's read can be ahead of the scan that starts the reveal's
         // clock (T-725): words the entry has not stamped yet are a reveal
@@ -24046,6 +24049,60 @@ mod tests {
         assert!(!app.poll_spoke());
         assert!(!app.scan_spoke());
         assert!(!app.spoke_unseen(t3));
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn closed_card_fresh_reply_never_leaks_a_thought_under_an_unread_reply_key() {
+        let path = spoke_transcript("agy-fresh-thought");
+        let seed = serde_json::json!({
+            "step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2026-11-27T11:00:00Z", "content": "Turn one complete."
+        });
+        std::fs::write(&path, format!("{seed}\n")).expect("seed");
+        let mut b = board_three_columns();
+        let mut s = mesimon_core::board::SessionRecord::new(
+            uuid::Uuid::from_u128(7),
+            SessionKind::Agy,
+            ulid::Ulid(3),
+            vec!["agy".into()],
+            "/repo".into(),
+            SessionState::Running,
+        );
+        s.transcript_path = Some(path.to_string_lossy().into_owned());
+        b.sessions.push(s);
+        let mut app = App::for_test(b, theme());
+        app.prefs.new_replies = true;
+        let t3 = ulid::Ulid(3);
+
+        assert!(app.poll_spoke(), "seed reply is unread on closed card");
+        assert_eq!(app.fresh_reply(t3).map(|(w, _)| w).as_deref(), Some("Turn one complete."));
+
+        // Next turn starts and appends an intermediate thought (`reply_key: None, thought: true`)
+        // while the earlier reply's unread key is still set on the closed card.
+        let next_prompt = serde_json::json!({
+            "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "created_at": "2026-11-27T11:01:00Z", "content": "<USER_REQUEST>\nContinue\n</USER_REQUEST>"
+        });
+        let thought = serde_json::json!({
+            "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2026-11-27T11:01:05Z",
+            "thinking": "Internal thought that must not appear on a closed card.",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test"}}]
+        });
+        append(&path, &format!("{next_prompt}\n{thought}\n"));
+        app.scan_spoke();
+        assert!(app.spoke_unseen(t3), "unread key from turn 1 still stands");
+        assert_eq!(app.fresh_reply(t3), None, "thought preview never reveals as an unread reply");
+
+        // Once a real reply lands, `fresh_reply` reveals the new reply.
+        let next_reply = serde_json::json!({
+            "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2026-11-27T11:02:00Z", "content": "Turn two complete."
+        });
+        append(&path, &format!("{next_reply}\n"));
+        app.scan_spoke();
+        assert_eq!(app.fresh_reply(t3).map(|(w, _)| w).as_deref(), Some("Turn two complete."));
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
