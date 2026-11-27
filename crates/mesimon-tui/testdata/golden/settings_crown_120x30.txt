@@ -10,9 +10,9 @@
       │                      Reads cost         ○ off                                                            │
       │  Behaviour           Samples agents     ● on                                                             │
       │                      Reaches boards     none ›                                                           │
-      │  Agents              Learn more…        guided tour ›                                                    │
-      │                                                                                                          │
-      │▎ Crown                                                                                                   │
+      │  Agents              Playbook           none ›                                                           │
+      │                      Starter offer      ● on                                                             │
+      │▎ Crown               Learn more…        guided tour ›                                                    │
       │                                                                                                          │
       │  Terminal                                                                                                │
       │                                                                                                          │

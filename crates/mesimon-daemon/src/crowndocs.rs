@@ -213,14 +213,16 @@ impl Sampler {
         (response, refresh)
     }
 
-    /// `Command::WriteCrownDoc`: check `expected_rev` and oversize guards, then
-    /// write non-empty content via a unique exclusive temp file or unlink when blank.
+    /// `Command::WriteCrownDoc`: check `create_only`, `expected_rev` and
+    /// oversize guards, then write non-empty content via a unique exclusive
+    /// temp file or unlink when blank.
     pub fn write(
         &mut self,
         paths: &Paths,
         scope: CrownScope,
         text: String,
         expected_rev: Option<u64>,
+        create_only: bool,
     ) -> (Response, Refresh) {
         let pre = self.refresh(paths);
         let Some(path) = paths.crown_file_for(scope) else {
@@ -229,6 +231,17 @@ impl Sampler {
                 pre,
             );
         };
+        if create_only && (path.symlink_metadata().is_ok() || self.meta(scope).is_some()) {
+            return (
+                Response::Err {
+                    message: format!(
+                        "{} already exists on disk; reopen before saving",
+                        scope.rail_label()
+                    ),
+                },
+                pre,
+            );
+        }
         if let Ok(md) = std::fs::symlink_metadata(&path) {
             if !md.file_type().is_file() {
                 return (
@@ -457,15 +470,21 @@ mod tests {
 
         // Write and delete through the sampler with `expected_rev` enforcement.
         let cur_rev = s.meta(CrownScope::Global).unwrap().rev;
+        let (exists_resp, _) =
+            s.write(&paths, CrownScope::Global, "Starter".into(), None, true);
+        assert!(
+            matches!(exists_resp, Response::Err { ref message } if message.contains("already exists")),
+            "{exists_resp:?}"
+        );
         let (stale_resp, _) =
-            s.write(&paths, CrownScope::Global, "Stale edit".into(), Some(cur_rev.wrapping_add(1)));
+            s.write(&paths, CrownScope::Global, "Stale edit".into(), Some(cur_rev.wrapping_add(1)), false);
         assert!(
             matches!(stale_resp, Response::Err { ref message } if message.contains("changed on disk")),
             "{stale_resp:?}"
         );
 
         let (resp, r3) =
-            s.write(&paths, CrownScope::Global, "Updated global".into(), Some(cur_rev));
+            s.write(&paths, CrownScope::Global, "Updated global".into(), Some(cur_rev), false);
         let new_rev = match resp {
             Response::CrownDocWritten { deleted: false, meta: Some(m), .. } => m.rev,
             other => panic!("expected CrownDocWritten, got {other:?}"),
@@ -475,11 +494,11 @@ mod tests {
         assert!(matches!(read, Response::CrownDoc { text, .. } if text == "Updated global"));
 
         // Stale delete is also refused.
-        let (stale_del, _) = s.write(&paths, CrownScope::Global, "  \n".into(), Some(cur_rev));
+        let (stale_del, _) = s.write(&paths, CrownScope::Global, "  \n".into(), Some(cur_rev), false);
         assert!(matches!(stale_del, Response::Err { .. }), "{stale_del:?}");
         assert!(global_path.exists());
 
-        let (del, r4) = s.write(&paths, CrownScope::Global, "  \n".into(), Some(new_rev));
+        let (del, r4) = s.write(&paths, CrownScope::Global, "  \n".into(), Some(new_rev), false);
         assert!(matches!(del, Response::CrownDocWritten { deleted: true, meta: None, .. }));
         assert!(r4.snapshot_changed && r4.rules_changed);
         assert!(!global_path.exists());
@@ -501,12 +520,12 @@ mod tests {
         assert!(!r.snapshot_changed && !r.rules_changed);
         assert!(s.metas().is_empty(), "symlink must not be loaded");
         assert!(matches!(s.read(&paths, CrownScope::Board).0, Response::Err { .. }));
-        let (w_sym, _) = s.write(&paths, CrownScope::Board, "attempt".into(), None);
+        let (w_sym, _) = s.write(&paths, CrownScope::Board, "attempt".into(), None, false);
         assert!(
             matches!(w_sym, Response::Err { ref message } if message.contains("not a regular file")),
             "{w_sym:?}"
         );
-        let (d_sym, _) = s.write(&paths, CrownScope::Board, String::new(), None);
+        let (d_sym, _) = s.write(&paths, CrownScope::Board, String::new(), None, false);
         assert!(matches!(d_sym, Response::Err { .. }), "{d_sym:?}");
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "do not read or clobber me\n");
         std::fs::remove_file(&board_path).unwrap();
@@ -516,7 +535,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
         let r_fifo = s.refresh(&paths);
         assert!(!r_fifo.snapshot_changed && s.metas().is_empty(), "FIFO must be ignored without blocking");
-        let (w_fifo, _) = s.write(&paths, CrownScope::Board, "attempt".into(), None);
+        let (w_fifo, _) = s.write(&paths, CrownScope::Board, "attempt".into(), None, false);
         assert!(matches!(w_fifo, Response::Err { .. }), "{w_fifo:?}");
         std::fs::remove_file(&board_path).unwrap();
 
@@ -527,7 +546,7 @@ mod tests {
         s.refresh(&paths);
         let rev = s.meta(CrownScope::Global).expect("loaded").rev;
         let (over_write, _) =
-            s.write(&paths, CrownScope::Global, "truncated".into(), Some(rev));
+            s.write(&paths, CrownScope::Global, "truncated".into(), Some(rev), false);
         assert!(
             matches!(over_write, Response::Err { ref message } if message.contains("exceeds 32 KiB")),
             "{over_write:?}"

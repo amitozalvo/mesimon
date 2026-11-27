@@ -541,6 +541,16 @@ finished ticket to DONE and you archive it. It watches a ticket you started only
 lights with what was done (`♛ moved`, `♛ tagged`, `♛ started`). One ticket wears the crown at a
 time. Only you can give it, and `ctrl-o` on the crowned card takes it back.
 
+Mesimon's built-in crown rules state only what the board does and what stays yours, never how the
+crown should coordinate. Your own coordination habits live in `~/.local/state/mesimon/CROWN.md`
+(every board on this machine) and `.mesimon/CROWN.md` (this board, layered after the global file).
+When you crown a ticket with neither file present yet, Mesimon offers a concise starter `CROWN.md`
+verbatim before writing anything (`enter` saves it, `e` edits it first, `b` switches between
+global and this board, `i` turns the offer off, `esc` skips for a vanilla crown). Present
+`CROWN.md` files appear as `♛` rows at the top of the crowned ticket's notes (`enter` or `n`
+edits; saving blank twice deletes), and **Settings › Crown › Playbook** opens or creates either
+file at any time.
+
 ![Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another](../assets/demo/crown.gif)
 
 <sub>A ticket filed with its brief is crowned with `ctrl-o` and started. Its agent files two
@@ -1053,7 +1063,8 @@ servers still load alongside. Through the mod, Claude Code asks no permission be
 runs, in any mode, plan mode included: the board checks the tier and the ticket at every call,
 and that check is the whole gate. When mesimon starts or resumes Codex, it preapproves the
 tools served by its own MCP server. The board checks the ticket's permissions on each call,
-including calls from the crown.
+including calls from the crown. A crowned ticket's agent also sees your global and board
+`CROWN.md` playbooks in its crown rules; worker agents never see them.
 
 One tool is about mesimon rather than the board: `help` searches this build's docs and its key,
 Settings, column settings and Esc menu tables, so an agent can answer "how do I make new tickets

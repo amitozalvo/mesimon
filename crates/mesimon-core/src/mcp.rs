@@ -4701,6 +4701,7 @@ mod tests {
                 scope: crate::command::CrownScope::Board,
                 text: "x".into(),
                 expected_rev: None,
+                create_only: false,
             },
         ];
         // The tier's other-ticket writers (T-411) are admitted here and

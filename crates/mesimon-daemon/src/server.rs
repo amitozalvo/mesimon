@@ -4359,8 +4359,8 @@ impl Daemon {
             Command::WriteNote { ticket, note, text, rev } => {
                 self.write_note(ticket, note, text, rev, &Principal::Local)
             }
-            Command::WriteCrownDoc { scope, text, expected_rev } => {
-                self.write_crown_doc(scope, text, expected_rev)
+            Command::WriteCrownDoc { scope, text, expected_rev, create_only } => {
+                self.write_crown_doc(scope, text, expected_rev, create_only)
             }
             Command::NoteToAgent { ticket, note } => self.note_to_agent(ticket, note),
             Command::RestoreTicket { id } => self.restore_ticket(id),
@@ -17889,11 +17889,10 @@ impl Daemon {
         scope: mesimon_core::command::CrownScope,
         text: String,
         expected_rev: Option<u64>,
+        create_only: bool,
     ) -> Response {
-        if self.board.crown.is_none() {
-            return Response::Err { message: "no ticket wears the crown".into() };
-        }
-        let (resp, r) = self.crown_docs.write(&self.paths, scope, text, expected_rev);
+        let (resp, r) =
+            self.crown_docs.write(&self.paths, scope, text, expected_rev, create_only);
         if r.rules_changed {
             self.crown_rules.forget(None);
         }

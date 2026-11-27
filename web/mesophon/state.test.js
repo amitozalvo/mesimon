@@ -1895,4 +1895,24 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
     "n1",
     "removed crown:* pane falls back to Description rather than clamping onto trailing note",
   );
+
+  // 5. T-1554: board.hasCrownDocs tracks tri-state `reply.has_crown_docs` (null when omitted by older host).
+  assert.equal(store.board.hasCrownDocs, null, "absent has_crown_docs stays null on older host");
+  assert.equal("has_crown_docs" in store.board.snapshot(), false);
+  store.board.update({
+    title: "B",
+    columns: ["TODO"],
+    has_crown_docs: false,
+    tickets: [{ id: "t1", key: "T-1", title: "Crown", column: "TODO", crown: false, notes: 2, noted: "s2" }],
+  });
+  assert.equal(store.board.hasCrownDocs, false);
+  assert.equal(store.board.snapshot().has_crown_docs, false);
+  store.board.update({
+    title: "B",
+    columns: ["TODO"],
+    has_crown_docs: true,
+    tickets: [{ id: "t1", key: "T-1", title: "Crown", column: "TODO", crown: false, notes: 2, noted: "s2" }],
+  });
+  assert.equal(store.board.hasCrownDocs, true);
+  assert.equal(store.board.snapshot().has_crown_docs, true);
 });

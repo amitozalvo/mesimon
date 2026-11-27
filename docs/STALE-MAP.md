@@ -52655,3 +52655,36 @@ passed), `crown_e2e::the_crown_accepts_a_plan`, and `git diff --check`.
    review key; moving all three dialog-key paths onto `panes::Query`
    (`Msg::PaneSampled`) is left for a dedicated `T-857` dialog-press pass rather
    than splitting Claude/Codex/Mesophon key-verification atomicity here.
+## Starter CROWN.md offer when crowning without one (T-1554, 2026-11-27)
+
+Crowning a ticket (`^o`) when neither `~/.local/state/mesimon/CROWN.md` nor
+`<repo>/.mesimon/CROWN.md` exists crowns the ticket immediately and opens
+`Mode::CrownOffer` (`♛ CROWN.MD`) on `CrownScope::Global`. The dialog states
+`no CROWN.md = vanilla crown with less coordination` and previews
+`crowndoc::STARTER_TEXT` (seven coordination traits, including a dedicated
+`raise_hand` per item left to the person) verbatim before writing anything:
+`Enter` writes with `create_only: true`, `b` switches between `Global` (`0600`)
+and `Board` (`0644`), `e` seeds `Scope::Editor` (`^s` saves at once; untouched
+`Esc` closes cleanly), `Esc` skips for the session, and `i` turns
+`PrefKey::CrownOffer` (`crown_offer`, machine + board-overridable) off.
+`Settings › Crown › Playbook` opens or creates either scope even before a
+ticket is crowned (`Daemon::write_crown_doc` no longer requires an active
+crown), and `mesimon doctor` reports `crown playbook`. Remote Control projects
+`has_crown_docs: Option<bool>` on `Reply::Board` to `Principal::Paired` and
+`Principal::Local` only, and `CrownChoice` shows a quiet `.field-note` when
+`hasCrownDocs === false`.
+
+Refuted:
+
+- Gating `Command::CrownTicket` behind the offer dialog: crowning immediately
+  on `^o` lets `Esc` and `i` leave an informed vanilla crown in one keystroke
+  instead of turning decline into cancellation.
+- Seeding `.mesimon/CROWN.md` with `STARTER_TEXT` when global `CROWN.md`
+  already exists: `crown_view_with` layers global then board, so repeating the
+  starter would double its token cost on initial delivery and post-compaction
+  refreshes; missing `Board` previews `BOARD_STUB_TEXT` instead.
+- Saving starter or newly seeded files with unguarded `expected_rev: None`:
+  `create_only: true` refuses if a file appeared on disk concurrently.
+- Encoding `Reply::Board.has_crown_docs` as a bare `bool`: omitting `false`
+  conflates an older host with a host lacking `CROWN.md`; `Option<bool>` keeps
+  older hosts and `Principal::Remote` `None`.

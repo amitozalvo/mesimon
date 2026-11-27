@@ -836,6 +836,7 @@ fn dialog_open(app: &App) -> bool {
                 | Mode::Archived { .. }
                 | Mode::External { .. }
                 | Mode::Brief { .. }
+                | Mode::CrownOffer { .. }
                 | Mode::ColumnSettings { .. }
                 | Mode::Search(_)
                 | Mode::Input { purpose: InputPurpose::SetMergeBranch, .. }

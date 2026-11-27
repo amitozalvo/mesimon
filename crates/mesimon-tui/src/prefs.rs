@@ -460,6 +460,10 @@ pub(crate) struct Prefs {
     /// write is conditional like the week's: a rung this build does not
     /// know survives until a press replaces it.
     pub peek: PeekLevel,
+    /// Offer the starter `CROWN.md` playbook when crowning a ticket with no
+    /// `CROWN.md` present yet (T-1554). ON by default; `i` in the offer or
+    /// Settings › Crown turns it off (machine-wide, or per board with `b`).
+    pub crown_offer: bool,
     /// The crown's actions strike their tickets with a bolt and land on
     /// their titles (T-544). ON by default: it is how a person follows the
     /// crowned agent without opening its pane. Per machine — motion on a
@@ -560,6 +564,7 @@ impl Default for Prefs {
             notify_dock_bounce: false,
             notify_via: NotifyVia::Mesimon,
             peek: PeekLevel::Cursor,
+            crown_offer: true,
             crown_lightning: true,
             card_moves: true,
             page_description: true,
@@ -620,6 +625,7 @@ const NOTIFY_WORDS_KEY: &str = PrefKey::NotifyWords.name();
 const NOTIFY_SOUND_NEEDS_YOU_KEY: &str = PrefKey::NotifySoundNeedsYou.name();
 const NOTIFY_SOUND_DONE_KEY: &str = PrefKey::NotifySoundDone.name();
 const PEEK_KEY: &str = PrefKey::Peek.name();
+const CROWN_OFFER_KEY: &str = PrefKey::CrownOffer.name();
 const CROWN_LIGHTNING_KEY: &str = PrefKey::CrownLightning.name();
 const CARD_MOVES_KEY: &str = PrefKey::CardMoves.name();
 const PAGE_DESCRIPTION_KEY: &str = PrefKey::PageDescription.name();
@@ -807,6 +813,7 @@ impl Prefs {
             (PrefKey::NotifyCrown, &mut p.notify_crown),
             (PrefKey::NotifyWords, &mut p.notify_words),
             (PrefKey::NotifyDockBounce, &mut p.notify_dock_bounce),
+            (PrefKey::CrownOffer, &mut p.crown_offer),
         ] {
             if let Some(v) = board.bool(key) {
                 *slot = v;
@@ -870,6 +877,7 @@ impl Prefs {
             PrefKey::NotifyDockBounce => onoff(self.notify_dock_bounce),
             PrefKey::NotifyVia => self.notify_via.key(),
             PrefKey::Peek => self.peek.key(),
+            PrefKey::CrownOffer => onoff(self.crown_offer),
             PrefKey::CrownLightning => onoff(self.crown_lightning),
             PrefKey::CardMoves => onoff(self.card_moves),
             PrefKey::PageDescription => onoff(self.page_description),
@@ -952,6 +960,7 @@ impl Prefs {
         doc.insert(NOTIFY_IN_PANE_KEY.into(), Value::from(self.notify_in_pane));
         doc.insert(NOTIFY_CROWN_KEY.into(), Value::from(self.notify_crown));
         doc.insert(NOTIFY_WORDS_KEY.into(), Value::from(self.notify_words));
+        doc.insert(CROWN_OFFER_KEY.into(), Value::from(self.crown_offer));
         doc.insert(CROWN_LIGHTNING_KEY.into(), Value::from(self.crown_lightning));
         doc.insert(CARD_MOVES_KEY.into(), Value::from(self.card_moves));
         doc.insert(PAGE_DESCRIPTION_KEY.into(), Value::from(self.page_description));
@@ -1482,6 +1491,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
     let tab_subtitle = flag(TAB_SUBTITLE_KEY, true);
     let tab_icon = flag(TAB_ICON_KEY, true);
     let notify_dock_bounce = flag(NOTIFY_DOCK_BOUNCE_KEY, false);
+    let crown_offer = flag(CROWN_OFFER_KEY, true);
     let crown_lightning = flag(CROWN_LIGHTNING_KEY, true);
     let card_moves = flag(CARD_MOVES_KEY, true);
     let page_description = flag(PAGE_DESCRIPTION_KEY, true);
@@ -1592,6 +1602,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
         notify_dock_bounce,
         notify_via,
         peek,
+        crown_offer,
         crown_lightning,
         card_moves,
         page_description,
@@ -2430,6 +2441,29 @@ mod tests {
         assert!(!PrefKey::KeepAwakeRemote.board_overridable());
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["keep_awake_remote"], true);
+    }
+
+    /// Starter `CROWN.md` offer (T-1554): absent is on, an off round-trips in
+    /// machine prefs, and a board override can silence or re-enable it locally.
+    #[test]
+    fn crown_starter_offer_defaults_on_and_is_board_overridable() {
+        let p = scratch("crownoffer");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, r#"{"schema_version":1,"dark":"blue","light":"chalk"}"#).unwrap();
+        let mut l = load(&p);
+        assert!(l.prefs.crown_offer, "absent is on");
+        assert_eq!(l.prefs.word(PrefKey::CrownOffer), "on");
+        l.prefs.crown_offer = false;
+        save(&p, &l.prefs).unwrap();
+        let l = load(&p);
+        assert!(!l.prefs.crown_offer);
+        assert_eq!(l.prefs.word(PrefKey::CrownOffer), "off");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["crown_offer"], false);
+        assert!(PrefKey::CrownOffer.board_overridable());
+        let mut board = BoardPrefs::default();
+        board.doc.insert("crown_offer".into(), Value::from(true));
+        assert!(l.prefs.overlay(&board).crown_offer, "board override re-enables offer");
     }
 
     /// The terminal integrations (T-492): absent is off — a file written

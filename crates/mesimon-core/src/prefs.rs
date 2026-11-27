@@ -80,6 +80,10 @@ pub enum PrefKey {
     NotifyVia,
     /// The board's reply row (T-365): which rung `p`/`P` left it on.
     Peek,
+    /// Offer the starter `CROWN.md` playbook when crowning a ticket with no
+    /// `CROWN.md` present yet (T-1554). On by default; `i` in the offer or
+    /// Settings › Crown turns it off for the machine (or per board with `b`).
+    CrownOffer,
     /// The crown's actions strike their tickets with a bolt (T-544). On by
     /// default; off keeps the board still and the card's word alone says
     /// what the crown did.
@@ -153,7 +157,7 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    pub const ALL: [PrefKey; 53] = [
+    pub const ALL: [PrefKey; 54] = [
         PrefKey::Dark,
         PrefKey::Light,
         PrefKey::Theme,
@@ -186,6 +190,7 @@ impl PrefKey {
         PrefKey::NotifyDockBounce,
         PrefKey::NotifyVia,
         PrefKey::Peek,
+        PrefKey::CrownOffer,
         PrefKey::CrownLightning,
         PrefKey::CardMoves,
         PrefKey::ColumnWidths,
@@ -244,6 +249,7 @@ impl PrefKey {
             PrefKey::NotifyDockBounce => "notify_dock_bounce",
             PrefKey::NotifyVia => "notify_via",
             PrefKey::Peek => "peek",
+            PrefKey::CrownOffer => "crown_offer",
             PrefKey::CrownLightning => "crown_lightning",
             PrefKey::CardMoves => "card_moves",
             PrefKey::ColumnWidths => "column_widths",
@@ -363,6 +369,7 @@ impl PrefKey {
             PrefKey::Peek => "replies",
             PrefKey::Summary => "summary on cards",
             PrefKey::NewReplies => "new replies on cards",
+            PrefKey::CrownOffer => "crown starter offer",
             PrefKey::CrownLightning => "crown lightning",
             PrefKey::CardMoves => "card moves",
             PrefKey::ColumnWidths => "column widths",

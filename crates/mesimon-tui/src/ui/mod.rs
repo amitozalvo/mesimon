@@ -8,6 +8,7 @@ mod board;
 mod brief;
 pub(crate) mod card;
 mod chrome;
+mod crown_offer;
 mod dialog;
 pub(crate) mod diff;
 mod editor;
@@ -320,6 +321,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     }
     if matches!(app.mode, Mode::Brief { .. }) {
         brief::draw(f, app);
+    }
+    if matches!(app.mode, Mode::CrownOffer { .. }) {
+        crown_offer::draw(f, app);
     }
     if matches!(app.mode, Mode::Sections | Mode::Settings { .. } | Mode::Theme { .. }) {
         settings::draw(f, app);

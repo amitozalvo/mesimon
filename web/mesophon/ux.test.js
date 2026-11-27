@@ -271,6 +271,7 @@ function fixture() {
         ...(this.archived?.length ? { archived: this.archived } : {}),
         ...(this.omitted ? { omitted: this.omitted } : {}),
         ...(this.closedColumns ? { closed_columns: this.closedColumns } : {}),
+        ...(typeof this.hasCrownDocs === "boolean" ? { has_crown_docs: this.hasCrownDocs } : {}),
         default_column: "TODO",
         column_descriptions: { TODO: "for work that can and should be done soon" },
         allowed_tags: [
@@ -2819,11 +2820,25 @@ async function crownFlow(browser, engineName, size, viewport) {
     await page.locator('button[data-mode="board"]').locator("visible=true").click();
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
 
-    // Nobody wears it: the press puts it on, the sheet closes, the page's
-    // title wears it at once.
+    // Nobody wears it: when the host reports no CROWN.md yet, the sheet notes
+    // the vanilla-crown trade-off; once CROWN.md exists (or on an older host),
+    // no note is shown, and the press puts the crown on at once.
+    await page.evaluate(() => {
+      fixture.hasCrownDocs = false;
+      fixture.update();
+    });
     await open("ticket-3");
     assert.equal(await page.locator("#card-line-hint").textContent(), "Move, tag or crown this ticket");
     assert.equal((await press.textContent()).trim(), "Wear the crown");
+    assert.equal(
+      await page.locator(".card-crown .field-note").textContent(),
+      "No CROWN.md yet — vanilla crown with less coordination until you add a playbook at the desk.",
+    );
+    await page.evaluate(() => {
+      fixture.hasCrownDocs = true;
+      fixture.update();
+    });
+    await until(page, () => document.querySelectorAll(".card-crown .field-note").length === 0);
     assert.equal(await page.locator(".card-crown .field-note").count(), 0, "nobody wears it to name");
     if (size === "phone") {
       const height = await press.evaluate((n) => n.getBoundingClientRect().height);

@@ -802,6 +802,7 @@ fn agents(repo: &Path, verbose: bool) -> Section {
         records.push(crown_context(cols.crown_context));
         records.push(crown_cost(cols.crown_cost));
         records.push(crown_samples(cols.crown_samples));
+        records.push(crown_playbook(&paths));
 
         // The columns and what each one DOES (T-117): every automation is a
         // column setting now, so this line is the whole answer to "why did
@@ -942,6 +943,33 @@ fn crown_samples(on: bool) -> Record {
     } else {
         rec(Level::Ok, "crown samples", "off - the crown reads no agent's pane or transcript")
             .advice("Settings > Crown > Samples agents lets the crown read an agent it started: its turn, its tools, its last text and its pane's last rows.")
+    }
+}
+
+/// User-authored global and board `CROWN.md` playbooks (T-1515, T-1554):
+/// read-only check through `crowndocs::Sampler`.
+fn crown_playbook(paths: &mesimon_daemon::Paths) -> Record {
+    let mut sampler = mesimon_daemon::crowndocs::Sampler::default();
+    sampler.refresh(paths);
+    let metas = sampler.metas();
+    if metas.is_empty() {
+        rec(
+            Level::Ok,
+            "crown playbook",
+            "none - a crowned agent receives built-in board mechanics only",
+        )
+        .advice(
+            "Settings > Crown > Playbook (or crowning a ticket while Starter offer is on) offers a starter ~/.local/state/mesimon/CROWN.md or .mesimon/CROWN.md.",
+        )
+    } else {
+        let parts: Vec<String> = metas
+            .iter()
+            .map(|m| {
+                let len = sampler.body(m.scope).map_or(0, |(_, t)| t.len());
+                format!("{} ({} bytes)", m.scope.display_path(), len)
+            })
+            .collect();
+        rec(Level::Ok, "crown playbook", parts.join(" ∙ "))
     }
 }
 

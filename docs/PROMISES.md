@@ -89,9 +89,10 @@ What the tools can and cannot do is in
 
 | Path | What |
 |---|---|
-| `<repo>/.mesimon/` | Your board: columns, tickets, and durable content-import receipts/staging under `board/imports/`. Excluded via `$GIT_DIR/info/exclude`, never `.gitignore`. |
+| `<repo>/.mesimon/` | Your board: columns, tickets, optional user-authored `CROWN.md` instructions (created only if you write or accept one), and durable content-import receipts/staging under `board/imports/`. Excluded via `$GIT_DIR/info/exclude`, never `.gitignore`. |
 | `$GIT_DIR/info/exclude` | One line, so `.mesimon/` does not show up in `git status`. |
 | `~/.local/state/mesimon/<project key>/` | Sessions, worktrees, hook settings, provider launch settings (including each agy session's `agy/<session>/` folder and `agy/<session>.json`), normalized previews, logs, the token counts behind each ticket's estimated cost, and the private tmux server's conf. (Its socket is in the runtime dir below.) |
+| `~/.local/state/mesimon/CROWN.md` | Optional machine-wide crown instructions, written (`0600`) only when you accept the starter template or save it yourself in Mesimon. |
 | `~/.local/state/mesimon/agy-models.tsv` | The model list `agy models` last printed, cached across boards when agy is enabled. |
 | `~/.local/state/mesimon/notifications/` | Notification mascot images and signed Mesimon copies of the installed macOS notification helper. |
 | `~/.local/state/mesimon/team/` | Board sharing: this machine's identity on the relay (`device.toml`), and the roots of team boards you joined without a checkout, under `boards/`. Only after you sign in. |

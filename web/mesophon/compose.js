@@ -364,10 +364,12 @@ export const parksAgent = (store, ticket) => store.canEdit("park") && PARKS.incl
 function CrownChoice({ store, ticket, pre = "card" }) {
   if (!store.canEdit("crown")) return null;
   const holder = !ticket.crown && store.board.tickets.find((t) => t.crown);
+  const vanilla = !ticket.crown && store.board.hasCrownDocs === false;
   return html`<div class="card-crown">
     <button id=${`${pre}-crown`} type="button" class="btn btn-quiet" disabled=${store.editWaiting(ticket, "crown")}
       onClick=${() => store.crownTicket(ticket.id, !ticket.crown)}><${Icon} name="crown" size=${16} width=${2.2} /><span>${ticket.crown ? "Take the crown off" : "Wear the crown"}</span></button>
     ${holder && html`<p class="field-note">${holder.key} wears it now. This moves it here.</p>`}
+    ${vanilla && html`<p class="field-note">No CROWN.md yet — vanilla crown with less coordination until you add a playbook at the desk.</p>`}
   </div>`;
 }
 

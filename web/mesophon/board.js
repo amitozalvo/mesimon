@@ -69,6 +69,9 @@ export class BoardState {
     // How many tickets the host left out of a board too big for one answer
     // (T-1008): the end of its board order. Absent from an older host.
     this.omitted = 0;
+    // Whether global or board CROWN.md exists on the host (T-1554); null when
+    // absent (older host or non-owner principal).
+    this.hasCrownDocs = null;
   }
   update(reply, { cached = false, at = Date.now(), shelved = false } = {}) {
     Object.assign(this, {
@@ -86,6 +89,7 @@ export class BoardState {
       omitted: Number.isInteger(reply.omitted) && reply.omitted > 0 ? reply.omitted : 0,
       // The theme the terminal wears (T-1208), for a page that follows it.
       terminalTheme: typeof reply.theme === "string" ? reply.theme : "",
+      hasCrownDocs: typeof reply.has_crown_docs === "boolean" ? reply.has_crown_docs : null,
       cached,
       shelved,
       receivedAt: at,
@@ -212,6 +216,7 @@ export class BoardState {
       ...(this.archived.length && { archived: this.archived.map(card) }),
       ...(this.omitted && { omitted: this.omitted }),
       ...(this.terminalTheme && { theme: this.terminalTheme }),
+      ...(typeof this.hasCrownDocs === "boolean" && { has_crown_docs: this.hasCrownDocs }),
       title: this.title,
       columns: this.columns,
       default_column: this.defaultColumn,

@@ -1169,6 +1169,12 @@ pub enum Reply {
         /// no board has said, and from an older host.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<String>,
+        /// Whether at least one non-empty `CROWN.md` file (global or board)
+        /// exists on the host (T-1554), projected to `Principal::Paired` only
+        /// so the phone's crown sheet can note a vanilla crown honestly while
+        /// staying `None` for older hosts and `Principal::Remote`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        has_crown_docs: Option<bool>,
     },
     TicketDetail {
         ticket: Box<Ticket>,
@@ -1642,6 +1648,7 @@ mod tests {
             archived: vec![],
             omitted: 0,
             theme: None,
+            has_crown_docs: None,
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(

@@ -1329,7 +1329,7 @@ impl Daemon {
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
                     Reply::Revoked
                 } else {
-                    let (reply, bytes) = self.control_board();
+                    let (reply, bytes) = self.control_board_for(&by);
                     measured = Some(bytes);
                     reply
                 }
@@ -5420,10 +5420,23 @@ impl Daemon {
     }
 
     pub(super) fn control_board(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot(true)
+        self.board_snapshot_for(true, true)
+    }
+
+    pub(super) fn control_board_for(&self, by: &Principal) -> (Reply, Option<usize>) {
+        let paired_or_local = matches!(by, Principal::Paired { .. } | Principal::Local);
+        self.board_snapshot_for(true, paired_or_local)
     }
 
     pub(super) fn board_snapshot(&self, live: bool) -> (Reply, Option<usize>) {
+        self.board_snapshot_for(live, true)
+    }
+
+    fn board_snapshot_for(
+        &self,
+        live: bool,
+        include_crown_docs: bool,
+    ) -> (Reply, Option<usize>) {
         let columns = self.board.sorted_columns();
         let mut allowed_tags: Vec<_> = self
             .board
@@ -5482,6 +5495,7 @@ impl Daemon {
             archived: sent_archived(&self.board).map(|t| self.control_card(t, &book)).collect(),
             omitted: 0,
             theme: self.worn_theme.clone(),
+            has_crown_docs: include_crown_docs.then(|| self.crown_docs.has_docs()),
         };
         // A transcript no live agent reads any more leaves the cache.
         let live: HashSet<&str> =
@@ -9821,6 +9835,7 @@ mod tests {
                 archived: vec![],
                 omitted: 0,
                 theme: None,
+                has_crown_docs: None,
             };
             let answer = measure(&reply).unwrap();
             assert!(answer <= 48 * 1024, "the board answer: {answer} bytes");
@@ -14430,7 +14445,19 @@ mod t1476_tests {
             other => panic!("expected Rejected, got {other:?}"),
         }
 
-        // Team member principal never receives CROWN.md rows or bodies.
+        // Team member principal never receives CROWN.md rows, bodies, or existence bit.
+        let (Reply::Board { has_crown_docs: paired_has_docs, .. }, _) =
+            d.control_board_for(&paired)
+        else {
+            panic!()
+        };
+        assert_eq!(paired_has_docs, Some(true), "paired owner learns CROWN.md exists");
+        let (Reply::Board { has_crown_docs: member_has_docs, .. }, _) =
+            d.control_board_for(&member)
+        else {
+            panic!()
+        };
+        assert_eq!(member_has_docs, None, "team member never learns whether CROWN.md exists");
         let Reply::Notes { notes: member_notes, crown_docs: member_crown, .. } =
             d.control_notes(&member, &tid)
         else {

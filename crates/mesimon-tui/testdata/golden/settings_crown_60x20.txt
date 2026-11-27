@@ -9,9 +9,9 @@
   │  Reads cost         ○ off                            │
   │  Samples agents     ● on                             │
   │  Reaches boards     none ›                           │
+  │  Playbook           none ›                           │
+  │  Starter offer      ● on                             │
   │  Learn more…        guided tour ›                    │
-  │                                                      │
-  │                                                      │
   │                                                      │
   │                                                      │
   │                                                      │

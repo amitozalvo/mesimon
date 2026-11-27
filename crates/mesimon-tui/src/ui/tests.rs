@@ -10442,6 +10442,20 @@ fn test_no_drawn_structure() {
             lines
         },
         sweep(&arch),
+        {
+            let mut offer = app_graphite(fixture(false));
+            offer.mode = Mode::CrownOffer {
+                scope: mesimon_core::command::CrownScope::Global,
+                scroll: 0,
+                from_settings: false,
+            };
+            let lines = sweep(&offer);
+            assert!(
+                lines.iter().any(|l| l.contains("CROWN.MD")),
+                "the CROWN.MD offer frame must be ON SCREEN, or L1 does not bite"
+            );
+            lines
+        },
         sweep(&picker),
         {
             // A dialog hung from its card wears a notch in its edge (T-817):
@@ -19114,4 +19128,235 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     g_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(g_app.mode, Mode::Normal);
     assert!(g_app.status.contains("no longer crowned"), "{:?}", g_app.status);
+}
+
+/// T-1554: crowning a ticket when neither global nor board `CROWN.md` exists
+/// crowns immediately and opens `♛ CROWN.MD` over it on `Global`, shows the
+/// plain-English vanilla-crown trade-off and verbatim starter text, toggles
+/// scope on `b`, seeds `Scope::Editor` on `e` (`^s` saves at once; untouched
+/// `Esc` closes cleanly), skips once per session on `Esc`, persists `never` on
+/// `i`, stays silent once any `CROWN.md` exists, and lets `Settings › Crown ›
+/// Playbook` create or edit playbooks even before crowning a ticket.
+#[test]
+fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
+    use mesimon_core::command::{CrownDocMeta, CrownScope};
+    use mesimon_core::crowndoc::{BOARD_STUB_TEXT, STARTER_TEXT};
+    use ratatui::style::Modifier;
+
+    let b = fixture_tagged();
+    let (mut app, sent) =
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+    app.rich_keys = true;
+    app.open_page(ulid_n(3));
+
+    // `^o` crowns immediately and opens `Mode::CrownOffer` on `Global`.
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.board.crown, Some(ulid_n(3)), "ticket is crowned immediately on ^o");
+    assert_eq!(
+        app.mode,
+        Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: false }
+    );
+
+    // 120x30 golden: full starter fits without scrolling; every line is verbatim.
+    let wide = render(&app, 120, 30);
+    assert!(
+        wide.iter().any(|l| l.contains("no CROWN.md = vanilla crown with less coordination")),
+        "plain-English decline line shown: {wide:#?}"
+    );
+    assert!(
+        wide.iter().any(|l| l.contains("writes ~/.local/state/mesimon/CROWN.md ∙ every board")),
+        "global target path shown: {wide:#?}"
+    );
+    for starter_line in STARTER_TEXT.lines().filter(|l| !l.is_empty()) {
+        assert!(
+            wide.iter().any(|l| l.contains(starter_line)),
+            "starter line missing from 120x30 preview ({starter_line:?}): {wide:#?}"
+        );
+    }
+    golden("crown_offer_120x30", &wide);
+
+    // 60x20 golden: plain-English line fits without clipping, scroll indicator + `jk` appear.
+    let narrow = render(&app, 60, 20);
+    assert!(
+        narrow.iter().any(|l| l.contains("no CROWN.md = vanilla crown with less coordination")),
+        "plain-English decline line fits 60x20: {narrow:#?}"
+    );
+    assert!(narrow.iter().any(|l| l.contains("CROWN.MD ∙ 1-")), "range header on 60x20: {narrow:#?}");
+    golden("crown_offer_60x20", &narrow);
+
+    app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        app.mode,
+        Mode::CrownOffer { scope: CrownScope::Global, scroll: 1, from_settings: false }
+    );
+    let scrolled = render(&app, 60, 20);
+    assert!(scrolled.iter().any(|l| l.contains("CROWN.MD ∙ 2-")), "{scrolled:#?}");
+
+    // L3 + SGR sweep across every flavor & profile on `Mode::CrownOffer`.
+    let pairs = Flavor::ALL
+        .map(|f| (f, Profile::TrueColor))
+        .into_iter()
+        .chain([(Flavor::Graphite, Profile::Ansi256), (Flavor::Graphite, Profile::Mono)]);
+    for (flavor, profile) in pairs {
+        let theme = Theme::new(flavor, profile);
+        let attn = theme.attn;
+        let pip5 = theme.pip(5);
+        let (mut a, _) = App::for_test_with(b.clone(), theme, |_| {});
+        a.mode = Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: false };
+        let c = cells(&a, 120, 30);
+        let mut saw_crown = false;
+        for y in 0..30 {
+            for x in 0..120 {
+                let cell = &c[(x, y)];
+                let banned = Modifier::DIM
+                    | Modifier::ITALIC
+                    | Modifier::SLOW_BLINK
+                    | Modifier::RAPID_BLINK
+                    | Modifier::CROSSED_OUT;
+                assert!(
+                    !cell.modifier.intersects(banned),
+                    "banned SGR at ({x},{y}) on {flavor:?}/{profile:?}"
+                );
+                if profile == Profile::TrueColor {
+                    assert_ne!(cell.fg, attn, "CrownOffer must never spend attn at ({x},{y})");
+                    if cell.symbol() == "♛" {
+                        assert_eq!(cell.fg, pip5, "♛ uses CrownInk on {flavor:?}");
+                        saw_crown = true;
+                    }
+                }
+            }
+        }
+        if profile == Profile::TrueColor {
+            assert!(saw_crown, "♛ rendered on TrueColor {flavor:?}");
+        }
+    }
+
+    // `b` toggles scope to Board (`.mesimon/CROWN.md ∙ this board only`) and back.
+    let _ = render(&app, 120, 30);
+    app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        app.mode,
+        Mode::CrownOffer { scope: CrownScope::Board, scroll: 0, from_settings: false }
+    );
+    let board_lines = render(&app, 120, 30);
+    assert!(
+        board_lines.iter().any(|l| l.contains("writes .mesimon/CROWN.md ∙ this board only")),
+        "{board_lines:#?}"
+    );
+    app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        app.mode,
+        Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: false }
+    );
+
+    // `Esc` skips once for the session: leaves ticket crowned with honest vanilla status,
+    // and re-crowning in the same session does not nag again.
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.mode, Mode::Normal);
+    assert_eq!(app.board.crown, Some(ulid_n(3)));
+    assert_eq!(
+        app.status,
+        "T-3 wears a vanilla crown (no CROWN.md) ∙ Settings › Crown adds a playbook"
+    );
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.board.crown, None);
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.board.crown, Some(ulid_n(3)));
+    assert_eq!(app.mode, Mode::Normal, "session skip prevents repeat modal nag");
+
+    // Fresh session: `e` opens seeded `Scope::Editor`; untouched `Esc` closes in one press,
+    // and immediate `^s` saves the starter with `create_only: true`.
+    let (mut ed_app, ed_sent) =
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+    ed_app.open_page(ulid_n(3));
+    ed_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    ed_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    assert!(matches!(ed_app.mode, Mode::Editor(_)));
+    ed_app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(ed_app.mode, Mode::Normal, "untouched seeded starter closes on first Esc");
+
+    // Reopen via Settings › Crown › Playbook while uncrowned, `e` then `^s` saves immediately.
+    ed_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(ed_app.board.crown, None);
+    ed_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
+    let playbook_row = ed_app.settings_row(mesimon_core::keymap::Verb::CrownPlaybook);
+    ed_app.mode = Mode::Settings { idx: playbook_row };
+    ed_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        ed_app.mode,
+        Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: true }
+    );
+    let from_settings_lines = render(&ed_app, 120, 30);
+    assert!(
+        !from_settings_lines.iter().any(|l| l.contains("i never"))
+            && from_settings_lines.iter().any(|l| l.contains("esc back")),
+        "Settings preview hides `i never` and shows `esc back`: {from_settings_lines:#?}"
+    );
+    ed_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    ed_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(ed_app.mode, Mode::Normal);
+    assert_eq!(ed_app.status, "saved");
+    assert!(
+        ed_sent.borrow().iter().any(|c| c.contains("WriteCrownDoc") && c.contains("create_only: true")),
+        "seeded editor sends create_only: true: {:?}",
+        ed_sent.borrow()
+    );
+
+    // Once Global exists, `^o` crowns silently, and Settings › Crown › Playbook › `b`
+    // previews the concise `BOARD_STUB_TEXT` instead of duplicating the global starter.
+    ed_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(ed_app.board.crown, Some(ulid_n(3)));
+    assert_eq!(ed_app.mode, Mode::Normal, "existing global CROWN.md suppresses automatic offer");
+    ed_app.mode = Mode::Settings { idx: playbook_row };
+    ed_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    ed_app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    let stub_lines = render(&ed_app, 120, 30);
+    assert!(
+        stub_lines.iter().any(|l| l.contains("global CROWN.md is active ∙ optional board layer")),
+        "{stub_lines:#?}"
+    );
+    assert!(
+        stub_lines.iter().any(|l| l.contains(BOARD_STUB_TEXT.lines().next().unwrap())),
+        "board stub shown when global already exists: {stub_lines:#?}"
+    );
+    ed_app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(ed_app.mode, Mode::Settings { idx: playbook_row }, "Esc returns to Settings › Crown");
+
+    // `Enter` in `Mode::CrownOffer` writes `STARTER_TEXT` directly; `i` turns `crown_offer` off.
+    let (mut accept_app, accept_sent) =
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+    accept_app.open_page(ulid_n(3));
+    accept_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    accept_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(accept_app.mode, Mode::Normal);
+    assert_eq!(
+        accept_app.status,
+        "T-3 wears the crown ∙ global CROWN.md saved ∙ edit on its ticket page"
+    );
+    assert_eq!(
+        accept_app.crown_docs,
+        vec![CrownDocMeta { scope: CrownScope::Global, rev: 1, modified_ms: Some(1_000_000) }]
+    );
+    assert!(
+        accept_sent
+            .borrow()
+            .iter()
+            .any(|c| c.contains("WriteCrownDoc") && c.contains("Global") && c.contains("create_only: true")),
+        "{:?}",
+        accept_sent.borrow()
+    );
+
+    let (mut never_app, _) =
+        App::for_test_with(b, Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+    never_app.open_page(ulid_n(3));
+    never_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    never_app.handle_key(KeyCode::Char('i'), KeyModifiers::NONE).unwrap();
+    assert_eq!(never_app.mode, Mode::Normal);
+    assert!(!never_app.prefs.crown_offer);
+    assert_eq!(never_app.board.crown, Some(ulid_n(3)));
+    assert_eq!(
+        never_app.status,
+        "T-3 wears a vanilla crown ∙ starter offer off ∙ Settings › Crown adds a playbook"
+    );
+    let _ = sent;
 }

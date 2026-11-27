@@ -301,13 +301,17 @@ pub enum Scope {
     /// for all three. Asked first while a pick is live; a key it does not
     /// bind is the surface's, so nothing else stops working.
     Link,
+    /// The starter `CROWN.md` offer and playbook preview dialog (T-1554):
+    /// reached on `^o` when neither `CROWN.md` exists yet (while the pref is
+    /// on) or from Settings › Crown › Playbook.
+    CrownOffer,
 }
 
 impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 40] = [
+    pub const ALL: [Scope; 41] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -348,6 +352,7 @@ impl Scope {
         Scope::Transcript,
         Scope::Reader,
         Scope::Link,
+        Scope::CrownOffer,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -364,6 +369,7 @@ impl Scope {
             | Scope::Sections
             | Scope::Prompts
             | Scope::Brief
+            | Scope::CrownOffer
             | Scope::Releases
             | Scope::Links
             | Scope::ColumnSettings
@@ -427,6 +433,7 @@ impl Scope {
             Scope::Boards => "BOARDS",
             Scope::Usage => "USAGE",
             Scope::Brief => "AGENT BRIEF",
+            Scope::CrownOffer => "CROWN.MD",
             Scope::Releases => "RELEASES",
             Scope::Links => "LINKS",
             Scope::Summary => "SUMMARY",
@@ -937,6 +944,18 @@ pub enum Verb {
     /// their own. Writes nothing and stamps nothing, so the dialog stays
     /// open behind it.
     BriefCopy,
+    /// Settings › Crown › Playbook door (T-1554): opens the `CROWN.md`
+    /// starter / scope preview dialog.
+    CrownPlaybook,
+    /// Settings › Crown › Starter offer switch (T-1554): `PrefKey::CrownOffer`.
+    CrownOfferPref,
+    /// `e` in `Scope::CrownOffer`: open the starter (or existing file) in
+    /// `Scope::Editor` before saving.
+    CrownOfferEdit,
+    /// `b` in `Scope::CrownOffer`: toggle target between Global and Board.
+    CrownOfferScope,
+    /// `i` in `Scope::CrownOffer`: turn `PrefKey::CrownOffer` off ("never").
+    CrownOfferNever,
     /// Re-read the user's shell startup files, so the environment new panes
     /// get is the one their terminal would give them.
     ReloadShellEnv,
@@ -1917,6 +1936,19 @@ pub struct Ctx {
     pub editor_crown_doc: bool,
     /// The ticket page's rail cursor is on a `♛ CROWN.md` row (T-1515).
     pub sel_crown_doc: bool,
+    /// `PrefKey::CrownOffer` resolved value (T-1554).
+    pub crown_offer: bool,
+    /// Summary word for present `CROWN.md` files in Settings › Crown › Playbook:
+    /// `""`/`"none"`, `"global"`, `"board"`, or `"global + board"` (T-1554).
+    pub crown_playbook_word: &'static str,
+    /// `Mode::CrownOffer` is currently targeting `CrownScope::Board` (T-1554).
+    pub crown_offer_board: bool,
+    /// `Mode::CrownOffer`'s selected scope already exists on disk (T-1554).
+    pub crown_offer_exists: bool,
+    /// `Mode::CrownOffer`'s preview overflows the terminal height (T-1554).
+    pub crown_offer_scrolls: bool,
+    /// `Mode::CrownOffer` was opened from Settings › Crown › Playbook (T-1554).
+    pub crown_offer_from_settings: bool,
     /// The editor is on a note that exists, of a ticket with more than one
     /// (T-440): `tab` walks to the next.
     pub editor_cycles: bool,
@@ -4864,6 +4896,75 @@ static BRIEF: &[Binding] = &[
     },
 ];
 
+static CROWN_OFFER: &[Binding] = &[
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| if c.crown_offer_exists { "edit" } else { "use" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Char('e')],
+        verb: Verb::CrownOfferEdit,
+        show: "e",
+        hint: |_| "edit",
+        avail: |c| !c.crown_offer_exists,
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: false,
+        prio: 15,
+    },
+    Binding {
+        keys: &[Key::Char('b')],
+        verb: Verb::CrownOfferScope,
+        show: "b",
+        hint: |c| if c.crown_offer_board { "global" } else { "board" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: false,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "jk",
+        hint: |_| "scroll",
+        avail: |c| c.crown_offer_scrolls,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 25,
+    },
+    Binding {
+        keys: &[Key::Char('i')],
+        verb: Verb::CrownOfferNever,
+        show: "i",
+        hint: |_| "never",
+        avail: |c| !c.crown_offer_from_settings && !c.crown_offer_exists,
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 30,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |c| if c.crown_offer_from_settings { "back" } else { "skip" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 12,
+    },
+];
+
 /// The sharing dialog's three shapes are the menu's (T-334), with Enter's
 /// hint read off the row under the cursor — the rows are the board's
 /// members and the relay's boards and the mode builds them, so the keymap
@@ -6234,6 +6335,31 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         key: "",
     },
     MenuItem {
+        verb: Verb::CrownPlaybook,
+        label: |_| "Playbook".into(),
+        detail: |c| match c.crown_playbook_word {
+            "global + board" => "~/.local/state/mesimon/CROWN.md, then .mesimon/CROWN.md".into(),
+            "global" => "~/.local/state/mesimon/CROWN.md ∙ .mesimon/CROWN.md not set".into(),
+            "board" => ".mesimon/CROWN.md ∙ ~/.local/state/mesimon/CROWN.md not set".into(),
+            _ => "no CROWN.md = vanilla crown with less coordination".into(),
+        },
+        avail: always,
+        key: "",
+    },
+    MenuItem {
+        verb: Verb::CrownOfferPref,
+        label: |_| "Starter offer".into(),
+        detail: |c| {
+            if c.crown_offer {
+                "offered when crowning with no CROWN.md".into()
+            } else {
+                "crowning without CROWN.md stays silent".into()
+            }
+        },
+        avail: always,
+        key: "",
+    },
+    MenuItem {
         verb: Verb::CrownTour,
         label: |_| "Learn more…".into(),
         detail: |_| "use ^o to crown any ticket ∙ take the guided tour".into(),
@@ -6731,6 +6857,8 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
             Verb::CrownCost,
             Verb::CrownSamples,
             Verb::CrownLinks,
+            Verb::CrownPlaybook,
+            Verb::CrownOfferPref,
             Verb::CrownTour,
         ],
         SettingsSection::Terminal => &[
@@ -6881,6 +7009,8 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::CrownCost => Value::Switch(c.crown_cost),
         Verb::CrownSamples => Value::Switch(c.crown_samples),
         Verb::CrownLinks => Value::Door(or(&c.crown_links, "none").into()),
+        Verb::CrownPlaybook => Value::Door(or(c.crown_playbook_word, "none").into()),
+        Verb::CrownOfferPref => Value::Switch(c.crown_offer),
         Verb::CrownTour => Value::Door("guided tour".into()),
         Verb::TabTitle => Value::Choice {
             options: &["off", "project", "mesimon ∙ project"],
@@ -6943,6 +7073,7 @@ pub fn pref_key(verb: Verb) -> Option<PrefKey> {
         Verb::MergeTrain => PrefKey::MergeTrain,
         Verb::MergeTrainNotice => PrefKey::MergeTrainNotice,
         Verb::StatusLine => PrefKey::StatusTop,
+        Verb::CrownOfferPref => PrefKey::CrownOffer,
         Verb::CrownLightning => PrefKey::CrownLightning,
         Verb::CardMoves => PrefKey::CardMoves,
         Verb::ColumnWidths => PrefKey::ColumnWidths,
@@ -9153,6 +9284,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Boards => BOARDS,
         Scope::Usage => USAGE,
         Scope::Brief => BRIEF,
+        Scope::CrownOffer => CROWN_OFFER,
         Scope::Releases => RELEASES,
         Scope::Links => LINKS,
         Scope::Summary => SUMMARY,
@@ -9668,6 +9800,7 @@ mod tests {
                 Scope::Transcript => 37,
                 Scope::Reader => 38,
                 Scope::Link => 39,
+                Scope::CrownOffer => 40,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -11989,6 +12122,8 @@ mod tests {
                     Verb::CrownCost,
                     Verb::CrownSamples,
                     Verb::CrownLinks,
+                    Verb::CrownPlaybook,
+                    Verb::CrownOfferPref,
                     Verb::CrownTour,
                 ],
             ),
@@ -12905,6 +13040,7 @@ mod tests {
             Verb::Mouse,
             Verb::EditorChoice,
             Verb::ReleaseChannel,
+            Verb::CrownOfferPref,
         ];
         for item in SETTINGS_ITEMS {
             let expect = prefs.contains(&item.verb);

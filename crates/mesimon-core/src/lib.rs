@@ -24,6 +24,7 @@ pub mod context;
 pub mod cost;
 pub mod crown;
 pub mod crownact;
+pub mod crowndoc;
 pub mod diff;
 pub mod exe;
 pub mod forge;
