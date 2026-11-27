@@ -182,6 +182,11 @@ impl CrownAsk {
         matches!(self.stage, Stage::Sent | Stage::Handed) && !self.released
     }
 
+    fn agy_queued_command(&self) -> bool {
+        self.agy_queued
+            && matches!(self.text.as_deref().map(str::trim), Some("/clear" | "/compact"))
+    }
+
     pub(super) fn view(&self, now: u64) -> mesimon_core::command::AgentAskedView {
         let (by, why) = match &self.stage {
             Stage::Dropped { by, why } => ((*by).to_string(), why.clone()),
@@ -633,8 +638,34 @@ impl Daemon {
         true
     }
 
-    /// The agy terminal completed the tagged /clear in the pane that took
-    /// the Enter. This answers the ask without opening or ending a work turn.
+    /// A new idle conversation from the pane that took /clear. A command
+    /// queued inside agy can report after its paste entry expired.
+    pub(super) fn observe_agy_clear(&mut self, session: uuid::Uuid, pane: &str) -> bool {
+        let Some(seat) = self
+            .board
+            .session(session)
+            .filter(|s| s.kind == SessionKind::Agy && s.pane_key.as_deref() == Some(pane))
+        else {
+            return false;
+        };
+        let target = seat.ticket;
+        if let Some(ask) = self.agy_queued_ask(target, session, pane, "/clear") {
+            return self.take_agy_clear(target, session, ask, pane);
+        }
+        let Some(owed) = self.owed.get_mut(&session).filter(|o| !o.agy_queued) else {
+            return false;
+        };
+        let Some(AgyCommand::Clear { pane: sent_to, switched }) = &mut owed.agy_command else {
+            return false;
+        };
+        if sent_to != pane {
+            return false;
+        }
+        *switched = true;
+        self.settle_agy_clear(session)
+    }
+
+    /// A staged Enter and the title report can arrive in either order.
     pub(super) fn settle_agy_clear(&mut self, session: uuid::Uuid) -> bool {
         let Some(owed) = self.owed.get(&session).filter(|o| o.sent_at.is_some()) else {
             return false;
@@ -644,27 +675,36 @@ impl Daemon {
         else {
             return false;
         };
-        let pane = self.pane_of(session);
-        if pane.as_deref() != Some(sent_to.as_str()) {
+        let Some(pane) = self.pane_of(session).filter(|p| p == sent_to) else {
             return false;
-        }
-        let (target, board_prompt) = (owed.ticket, owed.ack.board_authored);
+        };
+        self.take_agy_clear(owed.ticket, session, ask, &pane)
+    }
+
+    fn take_agy_clear(
+        &mut self,
+        target: ulid::Ulid,
+        session: uuid::Uuid,
+        ask: ulid::Ulid,
+        pane: &str,
+    ) -> bool {
         let Some(a) = self.crown_ask_mut(target, ask) else {
             return false;
         };
         if a.stage != Stage::Sent
             || a.session != Some(session)
             || a.text.as_deref().map(str::trim) != Some("/clear")
-            || !bind_pane(a, pane.as_deref())
+            || !bind_pane(a, Some(pane))
         {
             return false;
         }
         a.set(Stage::Taken, now_ms());
         let answered = TurnAsk::Asked { crown: a.crown, ask, said: Said::Taken };
-        if let Some(owed) = self.owed.get_mut(&session) {
+        if let Some(owed) = self.owed.get_mut(&session).filter(|o| o.ask == Some(ask)) {
             owed.screen_acked = true;
+            let board_prompt = owed.ack.board_authored;
+            self.settle_prompt(session, None, board_prompt);
         }
-        self.settle_prompt(session, None, board_prompt);
         if self.crown_expects.get(&target).is_some_and(|e| e.ask == Some(ask)) {
             self.crown_expects.remove(&target);
         }
@@ -755,10 +795,23 @@ impl Daemon {
                 self.board.session(session).and_then(|r| r.agy_conversation_id.as_deref())
                     == Some(c)
             });
+        // A preceding turn may have outlived the paste entry. A later
+        // delivery can already own that entry when the queued command runs.
+        if let Some(ask) = words
+            .filter(|w| original && w.trim() == "/compact")
+            .and_then(|w| self.agy_queued_ask(ticket, session, frame.pane.as_deref()?, w))
+        {
+            self.crown_ask_acked(ticket, session, ask, words);
+            if self.owed.get(&session).is_some_and(|o| o.ask == Some(ask)) {
+                self.ack_owed(session, words);
+            }
+            return true;
+        }
         if let Some(o) = self.owed.get(&session).filter(|o| o.awaits_agy_command()) {
             // The clear's title is its receipt. The compact's can only
             // be the first native invocation that names the command.
             if !matches!(o.agy_command, Some(AgyCommand::Compact))
+                || o.agy_queued
                 || !original
                 || words.map(str::trim) != Some("/compact")
             {
@@ -970,6 +1023,10 @@ impl Daemon {
                 }
                 continue;
             }
+            // A queued native command gets its own receipt after this turn.
+            if a.stage == Stage::Sent && a.agy_queued_command() {
+                continue;
+            }
             // An agy send into a running turn can be acked by the empty
             // composer alone. Its turn ending cannot confirm the words.
             if a.stage == Stage::Sent
@@ -1025,6 +1082,7 @@ impl Daemon {
         // A worker the restart has yet to look at (T-602) is left to that
         // look: its kept ask's owed entry was memory, and the turn's end
         // that settles it is the look's (T-974).
+        let now = now_ms();
         let gone: Vec<(ulid::Ulid, ulid::Ulid, &'static str)> = self
             .all_crown_asks()
             .filter(|(t, a)| a.blocks() && !self.crown_recheck.contains_key(t))
@@ -1033,7 +1091,7 @@ impl Daemon {
                 let owed =
                     a.session.and_then(|s| self.owed.get(&s)).is_some_and(|o| o.ask == Some(a.id));
                 let parked = self.pending_resumes.iter().any(|r| Some(r.session) == a.session);
-                settle_why(a, live, owed, parked).map(|why| (t, a.id, why))
+                settle_why(a, live, owed, parked, now).map(|why| (t, a.id, why))
             })
             .collect();
         let mut changed = false;
@@ -1273,6 +1331,7 @@ pub(super) fn settle_why(
     live: Option<&SessionRecord>,
     owed: bool,
     parked: bool,
+    now: u64,
 ) -> Option<&'static str> {
     if !a.blocks() {
         return None;
@@ -1291,6 +1350,19 @@ pub(super) fn settle_why(
     if a.submit {
         return moved
             .then_some("its session or pane changed before the mod reported the words entered");
+    }
+    if a.agy_queued_command() {
+        if moved {
+            return Some("the pane it went to was replaced before agy confirmed the command");
+        }
+        // The native queue can wait for the whole foreground turn. Give
+        // agy its paste window from the idle edge to report the next input.
+        if live.is_some_and(|s| {
+            crownexpect::turn_open(&s.state)
+                || now.saturating_sub(s.state_changed_at.unwrap_or(0).max(a.since_ms)) < INFLIGHT_MS
+        }) {
+            return None;
+        }
     }
     let working = live.is_some_and(mesimon_core::quiet::is_working);
     (!owed && !parked && !working)
@@ -1335,23 +1407,35 @@ mod tests {
     #[test]
     fn the_tick_settles_an_untracked_delivery_and_nothing_still_in_flight() {
         let idle = seat(SessionState::Idle { stop_reason: StopReason::EndTurn });
-        let why = settle_why(&out(false), Some(&idle), false, false);
+        let why = settle_why(&out(false), Some(&idle), false, false, 2_000);
         assert_eq!(
             why,
             Some("delivery is no longer tracked; the agent's receipt was not confirmed")
         );
-        assert_eq!(settle_why(&out(false), Some(&idle), true, false), None, "still owed");
-        assert_eq!(settle_why(&out(false), Some(&idle), false, true), None, "a parked resume");
+        assert_eq!(settle_why(&out(false), Some(&idle), true, false, 2_000), None, "still owed");
+        assert_eq!(
+            settle_why(&out(false), Some(&idle), false, true, 2_000),
+            None,
+            "a parked resume"
+        );
         let working = seat(SessionState::Running);
-        assert_eq!(settle_why(&out(false), Some(&working), false, false), None, "a turn runs");
+        assert_eq!(
+            settle_why(&out(false), Some(&working), false, false, 2_000),
+            None,
+            "a turn runs"
+        );
         // A submit is the mod's: only its seat or pane changing settles it.
-        assert_eq!(settle_why(&out(true), Some(&idle), false, false), None);
+        assert_eq!(settle_why(&out(true), Some(&idle), false, false, 2_000), None);
         let mut moved = idle.clone();
         moved.pane_key = Some("100:%2".into());
-        assert!(settle_why(&out(true), Some(&moved), false, false).is_some());
+        assert!(settle_why(&out(true), Some(&moved), false, false, 2_000).is_some());
         let mut released = out(false);
         released.released = true;
-        assert_eq!(settle_why(&released, Some(&idle), false, false), None, "no longer a block");
+        assert_eq!(
+            settle_why(&released, Some(&idle), false, false, 2_000),
+            None,
+            "no longer a block"
+        );
     }
 
     /// T-938, corrections 2 and 3: a prompt hook names no words, so it hands
@@ -1478,13 +1562,14 @@ mod tests {
         let mut a = out(true);
         a.stage = Stage::Handed;
         let idle = seat(SessionState::Idle { stop_reason: StopReason::EndTurn });
-        assert_eq!(settle_why(&a, Some(&idle), false, false), None, "its own pane");
+        assert_eq!(settle_why(&a, Some(&idle), false, false, 2_000), None, "its own pane");
         let mut moved = idle.clone();
         moved.pane_key = Some("100:%2".into());
-        assert!(settle_why(&a, Some(&moved), false, false).is_some_and(|w| w.contains("replaced")));
+        assert!(settle_why(&a, Some(&moved), false, false, 2_000)
+            .is_some_and(|w| w.contains("replaced")));
         // Round 3: an unbound handed ask whose seat is gone resolves too.
         a.pane = None;
-        assert!(settle_why(&a, None, false, false).is_some_and(|w| w.contains("replaced")));
+        assert!(settle_why(&a, None, false, false, 2_000).is_some_and(|w| w.contains("replaced")));
     }
 
     #[test]

@@ -3255,6 +3255,13 @@ impl Owed {
         self.ask.is_some() && self.agy_command.is_some()
     }
 
+    fn agy_entered_during_turn(&mut self, immediately: bool) {
+        // The crown tags the entry after paste. The command already names
+        // an Enter that agy can queue, even on the slash-command road.
+        self.agy_queued = !immediately && (!self.screen_acked || self.agy_command.is_some());
+        self.screen_acked = true;
+    }
+
     /// A launch entry: words parked for a pane on its way, an Enter owed.
     fn launch(ticket: ulid::Ulid, parked: Parked, ack: Ack) -> Self {
         Owed {
@@ -7150,15 +7157,8 @@ impl Daemon {
         if let Some(plan) = observation.plan {
             dirty |= self.record_plan(id, plan);
         }
-        if agy_new_idle {
-            if let Some(AgyCommand::Clear { pane, switched }) =
-                self.owed.get_mut(&id).and_then(|o| o.agy_command.as_mut())
-            {
-                if frame.pane.as_deref() == Some(pane.as_str()) {
-                    *switched = true;
-                    dirty |= self.settle_agy_clear(id);
-                }
-            }
+        if let Some(pane) = frame.pane.as_deref().filter(|_| agy_new_idle) {
+            dirty |= self.observe_agy_clear(id, pane);
         }
         self.control_offer_agy_permission(id);
         if dirty {
@@ -17218,8 +17218,7 @@ impl Daemon {
         // agy's receipt, as a command's is.
         if agy && !foreground_idle {
             if let Some(owed) = self.owed.get_mut(&id) {
-                owed.agy_queued = !immediately && !owed.screen_acked;
-                owed.screen_acked = true;
+                owed.agy_entered_during_turn(immediately);
             }
         }
         Ok(())
@@ -28110,6 +28109,162 @@ mod crown_checkout_tests {
         });
         assert!(!d.owed.contains_key(&id));
         assert_eq!(d.crown_asked_view(ticket).unwrap().status, "handed");
+    }
+
+    #[test]
+    fn queued_agy_maintenance_outlives_the_paste_and_the_preceding_turn() {
+        use crate::agents::agy;
+        use serde_json::json;
+
+        for command in ["/compact", "/clear"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+            d.queued.clear();
+            let seat = &mut d.board.sessions[0];
+            let (id, ticket) = (seat.id, seat.ticket);
+            let pane = "123:%1";
+            let lead = "11111111-2222-4333-8444-555555555555";
+            seat.kind = SessionKind::Agy;
+            seat.pane_key = Some(pane.into());
+            seat.agy_conversation_id = Some(lead.into());
+            seat.set_state(SessionState::Running);
+            d.machines.insert(id, Machine::new(SessionState::Running, now_ms()));
+            d.board.tickets.push(queued_person_push_tests::worker_ticket(
+                ticket,
+                "IN PROGRESS",
+                "worker",
+            ));
+            let hook = |event: &str, payload| HookFrame {
+                session: id.to_string(),
+                event: event.into(),
+                reason: None,
+                pane: Some(pane.into()),
+                road: Road::Hooks,
+                payload,
+            };
+            let stop = || {
+                hook(
+                    agy::STOP,
+                    json!({
+                        "conversationId": lead, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true,
+                    }),
+                )
+            };
+            let status = |d: &Daemon| d.crown_asked_view(ticket).unwrap().status;
+            let finish_turn = |d: &mut Daemon| {
+                d.on_hook(stop());
+                let change = d.machines.get_mut(&id).unwrap().flush(now_ms()).unwrap();
+                d.apply_change(id, &change, None, Some(agy::STOP));
+            };
+
+            d.crown_ask_queued(ticket, ulid::Ulid::new());
+            d.paste_entered(id, ticket, command, Ack::PROMPT, None, true);
+            d.owed.get_mut(&id).unwrap().agy_entered_during_turn(false);
+            d.crown_ask_sent(ticket, id, true, Some(command.into()));
+            let ask = d.crown_ask_sent_id(ticket).unwrap();
+            d.arm_expect(ticket, Some(ask), 1);
+            assert!(d.crown_asks[&ticket][0].agy_queued);
+
+            let expiry = d.owed[&id].expires.unwrap();
+            d.settle_owed(expiry + 1);
+            assert!(!d.owed.contains_key(&id));
+            finish_turn(&mut d);
+            d.settle_crown_asks();
+            assert_eq!(status(&d), "sent", "{command} still waits on agy's queue");
+            assert_eq!(d.crown_expects[&ticket].began_ms, None);
+            let seat = d.board.session(id).unwrap();
+            let idle_at = seat.state_changed_at.unwrap();
+            let receipt = &d.crown_asks[&ticket][0];
+            assert!(crownask::settle_why(
+                receipt,
+                Some(seat),
+                false,
+                false,
+                idle_at + INFLIGHT_MS - 1
+            )
+            .is_none());
+            assert!(crownask::settle_why(receipt, Some(seat), false, false, idle_at + INFLIGHT_MS)
+                .is_some());
+
+            if command == "/compact" {
+                d.on_hook(hook(
+                    agy::PRE_INVOCATION,
+                    json!({
+                        "conversationId": lead, "invocationNum": 0, "lastUserInput": command,
+                    }),
+                ));
+                assert_eq!(status(&d), "handed");
+                finish_turn(&mut d);
+            } else {
+                d.on_hook(hook(
+                    agy::TITLE,
+                    json!({
+                        "conversation_id": "22222222-3333-4444-8555-666666666666",
+                        "agent_state": "idle",
+                    }),
+                ));
+            }
+            assert_eq!(status(&d), "taken");
+            assert!(!d.crown_expects.contains_key(&ticket));
+            assert!(d.overrun_view(ticket).is_none());
+        }
+    }
+
+    #[test]
+    fn an_agy_clear_ask_releases_the_old_conversations_task_park() {
+        use crate::agents::agy;
+        use serde_json::json;
+
+        for reason in [StopReason::Background, StopReason::Monitoring] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+            d.queued.clear();
+            let seat = &mut d.board.sessions[0];
+            let (id, ticket) = (seat.id, seat.ticket);
+            let pane = "123:%1";
+            let lead = "11111111-2222-4333-8444-555555555555";
+            let cleared = "22222222-3333-4444-8555-666666666666";
+            let parked = SessionState::Idle { stop_reason: reason };
+            seat.kind = SessionKind::Agy;
+            seat.pane_key = Some(pane.into());
+            seat.agy_conversation_id = Some(lead.into());
+            seat.agy_stop = mesimon_core::board::AgyStop::Reported;
+            seat.agy_background_tasks = 1;
+            seat.set_state(parked.clone());
+            d.machines.insert(id, Machine::new(parked, now_ms()));
+            d.tasks_since.insert(id, now_ms());
+            d.board.tickets.push(queued_person_push_tests::worker_ticket(
+                ticket,
+                "IN PROGRESS",
+                "worker",
+            ));
+            let title = |conversation, tasks| HookFrame {
+                session: id.to_string(),
+                event: agy::TITLE.into(),
+                reason: None,
+                pane: Some(pane.into()),
+                road: Road::Hooks,
+                payload: json!({
+                    "conversation_id": conversation, "agent_state": "idle", "task_count": tasks,
+                }),
+            };
+            assert_eq!(d.board.sessions[0].state, SessionState::Idle { stop_reason: reason });
+            assert_eq!(d.agent_background(ticket).unwrap().tasks, 1);
+
+            d.crown_ask_queued(ticket, ulid::Ulid::new());
+            d.paste_entered(id, ticket, "/clear", Ack::PROMPT, None, true);
+            d.crown_ask_sent(ticket, id, false, Some("/clear".into()));
+            d.on_hook(title(cleared, 0));
+
+            let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
+            assert_eq!(d.board.sessions[0].state, idle);
+            assert_eq!(d.machines[&id].state(), &idle);
+            assert_eq!(d.board.sessions[0].background_task_count(), 0);
+            assert!(!mesimon_core::quiet::is_working(&d.board.sessions[0]));
+            assert!(!d.tasks_since.contains_key(&id));
+            assert!(d.agent_background(ticket).is_none());
+            assert_eq!(d.crown_asked_view(ticket).unwrap().status, "taken");
+        }
     }
 
     #[test]

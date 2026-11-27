@@ -19,6 +19,8 @@ queues a prompt, and checks that the task's automatic invocation leaves it queue
 
 Cases `crown-clear` and `crown-compact` ask an idle and a sleeping live agy
 worker to run the named command and check its receipt and crown wake.
+`crown-compact-running` keeps the preceding turn open past the paste window.
+`crown-clear-background` clears a conversation parked with a shell task.
 
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
@@ -48,7 +50,12 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN_CASES = ("plan", "plan-revision", "plan-park")
-COMMAND_CASES = {"crown-clear": "/clear", "crown-compact": "/compact"}
+COMMAND_CASES = {
+    "crown-clear": ("/clear", ("idle", "sleeping")),
+    "crown-compact": ("/compact", ("idle", "sleeping")),
+    "crown-compact-running": ("/compact", ("running",)),
+    "crown-clear-background": ("/clear", ("background",)),
+}
 CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, "ask-receipt",
          "background-ask", "crown-wake", "crown-quota", "crown-tools", *COMMAND_CASES)
 TITLE = "Answer the question on this ticket"
@@ -253,6 +260,7 @@ class Case:
             return
         crown_tools = self.result["case"] == "crown-tools"
         background = self.result["case"] == "background-ask"
+        command_ask = COMMAND_CASES.get(self.result["case"])
         title = ("Run the background task described on this ticket" if background else
                  CROWN_TOOLS_TITLE if crown_tools else TITLE if self.args.live else "/mcp")
         ticket = self.request("create_ticket", column="TODO", title=title,
@@ -264,7 +272,7 @@ class Case:
         note = (
             f"# Question\n\nReply with the word {first_word} and nothing else. "
             "Run no command and change no file.")
-        if background:
+        if background or self.result["case"] == "crown-clear-background":
             release = shlex.quote(str(self.repo / "release-task"))
             note = (
                 "Call get_ticket, then use run_command with WaitMsBeforeAsync: 500 and "
@@ -272,13 +280,21 @@ class Case:
                 "sleep 1; done`. Once it goes into the background, reply PARKED and "
                 "end the turn right away. Do not poll or wait for the task. When its "
                 "completion notification arrives, reply FINISHED and end that turn.")
+        if self.result["case"] == "crown-compact-running":
+            started = shlex.quote(str(self.repo / "task-started"))
+            release = shlex.quote(str(self.repo / "release-task"))
+            note = (
+                "Call get_ticket, then use run_command with WaitMsBeforeAsync: 30000 and "
+                f"CommandLine: `touch {started}; for i in $(seq 1 25); do "
+                f"test ! -f {release} || exit 0; sleep 1; done`. Wait for the command "
+                "to finish, then reply READY and end the turn.")
         self.request("write_note", ticket=ticket, note=None, text=note)
         if self.args.model:
             tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
             self.request("save_tier", scope="board", tier=tier)
             self.request("set_ticket_tier", id=ticket, tier=tier["id"])
         if self.result["case"] in ("ask-receipt", *COMMAND_CASES):
-            self.check_ask_receipt(ticket, COMMAND_CASES.get(self.result["case"]))
+            self.check_ask_receipt(ticket, command_ask)
             return
         self.sid = self.request("spawn_session", ticket=ticket, kind="agy", submit_prompt=False,
                                 plan=False)["id"]
@@ -410,7 +426,7 @@ class Case:
                                                       if r.get("type") == "PLANNER_RESPONSE"))
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
-    def check_ask_receipt(self, worker, command=None):
+    def check_ask_receipt(self, worker, command_ask=None):
         self.pane = None
         self.request("set_crown_mode", mode="autonomous")
         self.request("set_crown_budget", budget=2)
@@ -418,7 +434,7 @@ class Case:
                              workspace="shared_checkout", tier="claude")["id"]
         self.request("crown_ticket", id=crown)
         sid = self.request("spawn_session", ticket=crown, kind="claude", submit_prompt=False)["id"]
-        if command:
+        if command_ask:
             # The fixture crown stays idle so it does not hold the shared
             # checkout while the sleeping worker's ask waits for pane cleanup.
             self.lab.hook(self.repo, sid, "SessionStart", {"source": "startup"})
@@ -440,11 +456,12 @@ class Case:
         self.sid = self.wait("worker seat", lambda: next((s["id"] for s in self.client.board()["sessions"]
                              if s["ticket"] == worker), None), 30)
         self.pane = self.sid.replace("-", "")[:16]
+        if command_ask:
+            command, entries = command_ask
+            self.check_command_asks(command, entries, as_crown, view, worker)
+            return
         self.wait("worker's first turn to finish", lambda: self.session()["state"] ==
                   {"state": "idle", "stop_reason": "end_turn"}, self.args.timeout)
-        if command:
-            self.check_command_asks(command, as_crown, view, worker)
-            return
         words = f"Reply with {self.nonce} and nothing else."
         ask = as_crown("agent_ask_ticket", text=words, seen=view()["seen"], deliver="now")["asked"]["ask"]
 
@@ -464,7 +481,7 @@ class Case:
                                                if r.get("type") == "PLANNER_RESPONSE"))
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
-    def check_command_asks(self, command, as_crown, view, worker):
+    def check_command_asks(self, command, entries, as_crown, view, worker):
         def conversation():
             return self.session().get("agy_conversation_id")
 
@@ -480,7 +497,20 @@ class Case:
                 raise AssertionError(f"{command} receipt became unknown: {receipt}")
             return receipt.get("ask") == ask and receipt.get("status") == "taken"
 
-        for entry in ("idle", "sleeping"):
+        for entry in entries:
+            if entry == "idle":
+                self.wait("worker's first turn to finish", lambda: self.session()["state"] ==
+                          {"state": "idle", "stop_reason": "end_turn"}, self.args.timeout)
+            elif entry == "running":
+                self.wait("the preceding foreground command starts", lambda:
+                          (self.repo / "task-started").exists()
+                          and self.session()["state"]["state"] == "running", self.args.timeout)
+            elif entry == "background":
+                self.wait("worker parked with the shell task", lambda:
+                          view().get("background", {}).get("tasks") == 1
+                          and self.session()["state"] ==
+                          {"state": "idle", "stop_reason": "background"}, self.args.timeout)
+                self.mark("worker parked with the shell task", True)
             if entry == "sleeping":
                 # Give /clear a conversation to resume and clear again.
                 if command == "/clear":
@@ -499,7 +529,17 @@ class Case:
             response = as_crown("agent_ask_ticket", text=command, seen=view()["seen"],
                                 deliver="idle" if entry == "sleeping" else "now", expect_secs=1)
             ask = response["asked"]["ask"]
-            self.wait(f"{entry} worker's {command} taken", lambda: taken(ask), 30)
+            if entry == "running":
+                def still_sent():
+                    worker_view = view()
+                    receipt = worker_view.get("asked") or {}
+                    return (worker_view["state"]["state"] == "working"
+                            and receipt.get("status") == "sent"
+                            and receipt.get("since_secs", 0) >= 11)
+                self.wait("queued compact still sent past the paste window", still_sent, 20)
+                self.mark("queued compact still sent past the paste window", True, ask)
+                (self.repo / "release-task").touch()
+            self.wait(f"{entry} worker's {command} taken", lambda: taken(ask), 60)
             self.mark(f"{entry} worker's {command} taken", True, ask)
             self.wait("crown wake naming the taken ask", lambda: any(
                 row.get("kind") == "crown_wake" and row.get("worker") == worker
@@ -509,6 +549,9 @@ class Case:
             self.mark("expectation cleared", not view().get("overrun"), str(ask))
             if command == "/clear":
                 self.mark("agy switched conversation", bool(conversation() and conversation() != before))
+                if entry == "background":
+                    self.mark("the new conversation released the task park",
+                              view()["state"]["state"] == "idle" and "background" not in view())
             else:
                 self.mark("agy compacted the same conversation",
                           conversation() == before and checkpoints() > before_checkpoints)

@@ -52362,3 +52362,33 @@ exited before its first title in the batch, reached sleep before the turn
 settled on the first isolated rerun, and passed on the second. Both clear
 cases and both compact e2es also passed with the mod transport setting.
 The fixture audits and `git diff --check` passed.
+
+## Keep queued agy maintenance receipts and release a cleared task park (T-1546 review)
+
+A slash command's screen receipt flag had made Enter during a running agy
+turn look like a steer. The paste window or the preceding turn's end could
+discard the ask before agy started the command. Enter now marks the native
+queue for `/compact` and `/clear`. The crown ledger keeps the ask through
+the preceding turn and lets its own pane report a named compact invocation
+or a new idle conversation after the paste window. The idle edge starts a
+fresh receipt window for an unconfirmed command.
+
+An idle title with a new conversation and no tasks now leaves the old
+Background or Monitoring park as ready. The normal state transition
+clears the task age and checkout hold before the clear answer is sent.
+An idle redraw in the same conversation still follows the existing task
+stop and restart rules.
+
+The unit cases expire the paste before the first turn ends, then cover
+both native receipts and the task park transition from both park states.
+Live agy 1.5.18 on Gemini 4 Neon (High) confirmed that a queued compact
+survived the paste window and that a clear released a park with one
+live shell task. Both produced a taken answer wake. The compact rig
+passed on rerun with a longer completion deadline after the first run
+observed the native stop near its deadline.
+
+The rebased workspace built and all 193 selected agy, crown, and
+compaction e2es passed. `cargo ut` passed both new cases and reported only
+the documented `permission_connection_stays_duplex_until_process_cancellation`
+close-visibility race, which passed alone. Fixture audits and
+`git diff --check` passed.

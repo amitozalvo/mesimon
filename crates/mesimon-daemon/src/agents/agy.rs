@@ -730,6 +730,7 @@ fn title_signal(
     record: &mut SessionRecord,
     previous_background: usize,
     has_tasks: bool,
+    switched: bool,
 ) -> Option<Signal> {
     let background_running = record.agy_background_tasks > 0;
     let completed_now_parked = background_running && record.agy_stop == AgyStop::Completed;
@@ -798,6 +799,9 @@ fn title_signal(
             .then_some(Signal::TurnStarted);
     }
     match agent_state? {
+        // The old conversation's task park ends with the switch. A ready
+        // composer reopens the seat without a completed-work transition.
+        "idle" if parked && switched => Some(Signal::Ready),
         "idle" | "reviewing" if coming_up => {
             record.agy_stop = AgyStop::None;
             Some(Signal::Ready)
@@ -855,6 +859,7 @@ impl AgentAdapter for Agy {
         // empty before the first prompt): a wake learns it with no
         // `SessionStart`, and a `/clear` or an in-app `/resume` moves it.
         let named = frame_conversation(frame);
+        let mut switched = false;
         if let Some(id) = named {
             if record.agy_conversation_id.as_deref() != Some(id) {
                 // Children inherit the seat's hooks. Only the terminal's title
@@ -863,6 +868,7 @@ impl AgentAdapter for Agy {
                     if frame.event != TITLE {
                         return result;
                     }
+                    switched = true;
                     artifacts::end_review(record);
                     record.transcript_path = None;
                     record.agy_stop = AgyStop::None;
@@ -945,7 +951,8 @@ impl AgentAdapter for Agy {
                 record.agy_background_tasks =
                     usize::try_from(tasks).unwrap_or(usize::MAX).saturating_add(subagents);
                 result.metadata_changed |= record.agy_background_tasks != previous_background;
-                result.signal = title_signal(payload, record, previous_background, tasks > 0);
+                result.signal =
+                    title_signal(payload, record, previous_background, tasks > 0, switched);
                 let reviewing = payload["agent_state"] == "reviewing"
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
