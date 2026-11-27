@@ -23,7 +23,8 @@
 #              for `until` on the worker and for the crown to settle. A `rig`
 #              step is something the rig does itself: `ping` (the mod road,
 #              timed), `restart` (SIGTERM the rig's daemon and start it
-#              again), `restart_old_claude` (the same with MESIMON_CLAUDE_BIN
+#              again, then wait for the worker's board event if `fed` is set),
+#              `restart_old_claude` (the same with MESIMON_CLAUDE_BIN
 #              naming a wrapper that says 2.1.286), `restart_mods_off` (the
 #              same with a wrapper that starts every session without its
 #              `--plugin-dir`: a Claude Code whose mods are off, T-598),
@@ -46,7 +47,7 @@
 #   until      for a crown step: `stops = N` (that many Stop frames from the
 #              worker since the step began) and/or `events = [...]`, then the
 #              worker's card word `state` (working | needs_you | idle |
-#              sleeping). `filed = true` (DL1) waits on the ticket the crown
+#              sleeping) and optional `stop_reason`. `filed = true` (DL1) waits on the ticket the crown
 #              filed and started in the step instead of the test's own. `all = true` waits on every ticket of the test,
 #              `on = "key2"` on that sibling alone.
 #   settle     for a crown step: false where the next step must follow at
@@ -2848,6 +2849,29 @@ checks = ["road:mod", "started_by_crown", "crown:ask_agent", "woke:answered", "w
   crown = "BG1: have {key}'s agent start the shell command `sleep 300` in the background, without waiting for it, and then reply with the single word started and end its turn. End your turn with the single line: BG1 asked. When the board next wakes you for {key}, end your turn with the single line: BG1 done, then yes if {key}'s agent has finished all its work, or no if it has not. If it wakes you for {key} after that, end your turn with the single line: BG1 later."
   until = { stops = 1, state = "working" }
   wake = true
+
+[[test]]
+id = "BG2"
+title = "BG2 · a monitoring worker stays quiet across handovers: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Use the Monitor tool to start a persistent watch on the shell command `sleep 300`. Leave the watch running, reply with just watching, and end your turn. Make no file changes and run no other command."
+expect = "a worker parks on a Monitor with its turn open. The daemon restarts twice and completes both looks at the worker. Neither look wakes the crown saying the worker finished."
+wake_counts = "delivered"
+checks = ["road:mod", "started_by_crown", "replies:watching", "fed:crown_restart_looked=2", "wake_count:finished its turn=0"]
+
+  [[test.steps]]
+  starts = ["key"]
+  crown = "BG2: call start_agent for {key} with workspace worktree, no tier and no plan, and end your turn with the single line BG2 started. If the board wakes you for it, call no tool and end your turn with the single line BG2 seen."
+  until = { stops = 1, state = "idle", stop_reason = "monitoring" }
+
+  [[test.steps]]
+  rig = "restart"
+  fed = "crown_restart_looked"
+
+  [[test.steps]]
+  rig = "restart"
+  fed = "crown_restart_looked"
 
 [[test]]
 id = "SP1"

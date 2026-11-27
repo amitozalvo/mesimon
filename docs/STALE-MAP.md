@@ -52525,3 +52525,22 @@ in place.
 Rebased onto `e56817cf` with both assertions in the combined agy e2e. All
 3,778 workspace unit tests and 59 agy integration cases passed, along with
 the workspace build and `git diff --check`.
+
+## A worker monitoring tasks stays quiet across handovers (T-1550, 2026-11-27)
+
+The simbly crown heard `finished its turn` after a handover while an agy
+worker was still monitoring a cron job. The restart look took the persisted
+open turn as completion evidence even though the worker's Git state and
+attention state had stayed put.
+
+`hear_restored` counts an open turn as finished only on a committed
+`EndTurn`. A missing pane clears the marker silently. A monitoring seat
+keeps its open turn and pending crown ask while the restart look checks for
+a merge. The merge-step hold still uses its own end evidence and expiry.
+Skipping both task parks would delay merge news for a monitoring seat
+until the recheck window closes.
+
+Unit regressions cover Claude and agy across repeated handovers and recheck
+expiry, a real end on the same Git tip, and a merge found while monitoring.
+Claude rig case BG2 checks two completed restart looks for a live monitor.
+The live attempt stopped at Claude's weekly usage limit before either look.

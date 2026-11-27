@@ -172,7 +172,7 @@ def validate_case(case):
         if not isinstance(until, dict):
             fail("a crown wait needs an until table")
         unknown = until.keys() - {"crown_only", "crown_fed", "woke", "stops", "events",
-                                  "state", "filed", "all", "on", "fed"}
+                                  "state", "stop_reason", "filed", "all", "on", "fed"}
         if unknown:
             fail(f"unknown until selector {sorted(unknown)}")
         scripted = re.findall(r"\bcall start_agent for \{(key\d*)\}", words, re.I)
@@ -213,7 +213,8 @@ def validate_case(case):
         if background and until.get("state", "idle") != "working":
             fail("a worker with a background task at Stop reads working; an idle wait drains the task")
         if until.get("crown_only") or until.get("crown_fed"):
-            if any(k in until for k in ("stops", "events", "fed", "on", "all", "woke", "filed")):
+            if any(k in until for k in ("stops", "events", "stop_reason", "fed", "on", "all",
+                                        "woke", "filed")):
                 fail("a crown-only wait cannot also wait on a worker")
             if not step.get("wake"):
                 return

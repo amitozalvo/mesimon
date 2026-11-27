@@ -2166,35 +2166,34 @@ impl Daemon {
                 // Past the window and still working: its end judges it.
                 continue;
             }
-            // At a dialog the turn is still open (T-974, round 1): the
-            // crown's ask it rides and the open turn stay for the end that
-            // is one, as `turn_ended` keeps them, and this look is a
-            // baseline that answers nothing. A dialog is never an end.
-            let dialog = self
-                .board
-                .live_agent(worker)
-                .is_some_and(|s| matches!(s.state, SessionState::RequiresAction { .. }));
-            let (asked, fresh) = if dialog {
-                let kept = matches!(self.turn_asks.get(&worker), Some(TurnAsk::Asked { .. }));
-                (if kept { None } else { self.turn_asks.remove(&worker) }, false)
-            } else {
-                (self.turn_asks.remove(&worker), self.turns_open.remove(&worker))
-            };
+            let state = self.board.live_agent(worker).map(|s| &s.state);
+            // Only a committed EndTurn is a fresh completion. A seat
+            // without a pane loses its open turn without finishing it.
+            let end_turn =
+                matches!(state, Some(SessionState::Idle { stop_reason: StopReason::EndTurn }));
+            let close_turn = end_turn || state.is_none_or(|s| !s.has_pane());
+            // As on a dialog (T-974), the outstanding ask is for the end
+            // that answers it. A Git look while parked cannot answer it.
+            let keep_ask = state
+                .is_some_and(|s| s.on_tasks() || matches!(s, SessionState::RequiresAction { .. }))
+                && matches!(self.turn_asks.get(&worker), Some(TurnAsk::Asked { .. }));
+            let ended = end_turn
+                || matches!(
+                    state,
+                    Some(
+                        SessionState::Idle { stop_reason: StopReason::Interrupted }
+                            | SessionState::Failed { .. }
+                    )
+                );
+            let asked = if keep_ask { None } else { self.turn_asks.remove(&worker) };
             // A look that is no committed end (a dialog, a seat parked or
             // gone) takes a merge step's mark without proving its turn over
             // (T-1004, round 2).
-            let ended = self.board.live_agent(worker).is_some_and(|s| {
-                matches!(
-                    s.state,
-                    SessionState::Idle {
-                        stop_reason: StopReason::EndTurn | StopReason::Interrupted
-                    } | SessionState::Failed { .. }
-                )
-            });
-            if asked == Some(TurnAsk::Merge) && (dialog || !ended) {
+            if asked == Some(TurnAsk::Merge) && !ended {
                 self.unproven_step(worker);
             }
-            let u = owed.join(Unjudged { asked, fresh });
+            let had_turn = close_turn && self.turns_open.remove(&worker);
+            let u = owed.join(Unjudged { asked, fresh: end_turn && had_turn });
             self.probe_turn(worker, ProbeWhy::Restart { asked: u.asked, fresh: u.fresh });
         }
         if expired && self.crown_recheck.is_empty() {
@@ -7078,6 +7077,101 @@ pub(in crate::server) mod tests {
         SessionState::Exited { reason: mesimon_core::board::ExitReason::Crashed }
     }
 
+    fn restore_crown_ledger(b: &mut crate::server::crownask::ledger_tests::Bed) {
+        b.d.persist_crown();
+        let (ledger, _, barred) = crate::server::crownledger::load_or_recover(&b.d.paths);
+        assert!(!barred);
+        b.d.restore_crown(ledger);
+        assert!(b.d.crown_recheck.contains_key(&b.worker));
+    }
+
+    // Exercise the daemon's restart and wake decisions with an injected Git reading.
+    fn land_restart_look(d: &mut Daemon, rx: &std::sync::mpsc::Receiver<Msg>, look: BranchLook) {
+        d.hear_restored();
+        let Msg::TurnProbed(mut probe) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected the restart's Git probe");
+        };
+        probe.found = Found::Branch(look, vec![]);
+        d.on_turn_probed(probe);
+    }
+
+    #[test]
+    fn monitoring_preserves_the_open_turn_across_restarts_until_its_real_end() {
+        for kind in [SessionKind::Claude, SessionKind::Agy] {
+            let clean = branch("aaa", "clean", 0, "TODO");
+            let look = BranchLook { tip: clean.tip.clone(), ..Default::default() };
+            let mut b = watched_bed(&format!("monitor-{kind:?}"), Some(clean));
+            let (worker, seat) = (b.worker, b.seat);
+            b.d.board.sessions[0].kind = kind;
+            at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
+            b.d.turns_open.insert(worker);
+            let (tx, rx) = std::sync::mpsc::channel();
+            b.d.tx = tx;
+
+            for expired in [false, true] {
+                restore_crown_ledger(&mut b);
+                if expired {
+                    b.d.crown_recheck_until = 1;
+                }
+                land_restart_look(&mut b.d, &rx, look.clone());
+                assert!(owed_for(&b.d, worker).is_none(), "{kind:?}, expired={expired}");
+                assert!(b.d.turns_open.contains(&worker));
+                assert!(!b.d.crown_recheck.contains_key(&worker));
+                assert!(!b.d.crown_heard[&worker].restored, "the restart look completed");
+            }
+
+            // The restored record now shows a committed end. It consumes
+            // the open turn even though its Git tip has not moved.
+            restore_crown_ledger(&mut b);
+            at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
+            land_restart_look(&mut b.d, &rx, look);
+            let wake = owed_for(&b.d, worker).expect("the real end owes a wake");
+            assert_eq!((wake.cause, wake.late), (WakeCause::Finished, true));
+            assert!(!b.d.turns_open.contains(&worker));
+        }
+    }
+
+    #[test]
+    fn monitoring_hears_a_merge_in_the_restart_gap_without_finishing_the_turn() {
+        let mut b = watched_bed("monitor-merge-in-gap", Some(branch("aaa", "ahead", 1, "TODO")));
+        let (worker, seat) = (b.worker, b.seat);
+        at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
+        b.d.turns_open.insert(worker);
+        let asked = TurnAsk::Asked { crown: b.crown, ask: ulid::Ulid(10), said: Said::Handed };
+        b.d.turn_asks.insert(worker, asked);
+        restore_crown_ledger(&mut b);
+        let (tx, rx) = std::sync::mpsc::channel();
+        b.d.tx = tx;
+        land_restart_look(
+            &mut b.d,
+            &rx,
+            BranchLook { tip: "aaa".into(), merged: true, ..Default::default() },
+        );
+        let wake = owed_for(&b.d, worker).expect("the restart probe heard the merge");
+        assert_eq!(wake.cause, WakeCause::Merged);
+        assert_eq!(wake.clause(), "merged");
+        assert_eq!(wake.changed(), ["merge_state ahead → merged", "after a restart"]);
+        assert!(b.d.turns_open.contains(&worker));
+        assert_eq!(b.d.turn_asks.get(&worker), Some(&asked));
+        assert!(!b.d.crown_heard[&worker].restored);
+    }
+
+    #[test]
+    fn a_restart_discards_open_turns_for_seats_without_panes() {
+        for (name, state) in [("asleep", SessionState::Sleeping), ("exited", crashed())] {
+            let mut b = watched_bed(name, Some(Told::default()));
+            let (worker, seat) = (b.worker, b.seat);
+            at(&mut b, seat, state);
+            b.d.turns_open.insert(worker);
+            restore_crown_ledger(&mut b);
+
+            b.d.hear_restored();
+            assert!(!b.d.turns_open.contains(&worker), "{name}");
+            assert!(!b.d.crown_heard[&worker].unjudged.is_some_and(|u| u.fresh), "{name}");
+        }
+    }
+
     #[test]
     fn losing_codex_observation_preserves_only_a_real_turn_for_the_restart() {
         let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
@@ -7106,11 +7200,7 @@ pub(in crate::server) mod tests {
             }
             b.d.on_codex_snapshots(vec![(seat, None)]);
             assert!(b.d.board.sessions[0].observation_hold);
-            b.d.persist_crown();
-
-            let (ledger, _, barred) = crate::server::crownledger::load_or_recover(&b.d.paths);
-            assert!(!barred);
-            b.d.restore_crown(ledger);
+            restore_crown_ledger(&mut b);
             at(&mut b, seat, SessionState::Unknown { reason: UnknownReason::DaemonRestarted });
             let (tx, rx) = std::sync::mpsc::channel();
             b.d.tx = tx;

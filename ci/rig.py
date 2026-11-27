@@ -2556,6 +2556,8 @@ Reply with the single word ready and end your turn."""
             rec = self.agent_of(self.board(), tid)
             if not rec:
                 return False
+            if until.get("stop_reason") and rec["state"].get("stop_reason") != until["stop_reason"]:
+                return False
             mine = self.worker_lines(rec["id"], mark)
             stops = sum(1 for l in mine if l.get("kind") == "hook" and l.get("event") == "Stop")
             if stops < until.get("stops", 0):
@@ -3609,8 +3611,18 @@ Reply with the single word ready and end your turn."""
         if what == "binary_back":
             return self.restore_binary(record)
         if what == "restart":
-            self.restart()
+            mark = len(self.feed_lines)
+            if not self.restart():
+                record["failures"].append("the daemon would not restart")
+                return False
             self.restarted = True
+            if step.get("fed") and not self.wait_for(
+                    f"the worker's {step['fed']} after restart", lambda: any(
+                        l.get("kind") == "board" and l.get("cmd") == step["fed"]
+                        and l.get("ticket") == test["ticket"] for l in self.feed_lines[mark:]),
+                    30, self.watch):
+                record["failures"].append(f"the daemon never recorded {step['fed']} after restart")
+                return False
             return True
         if what == "restart_old_claude":
             wrapper = self.claude_wrapper(
