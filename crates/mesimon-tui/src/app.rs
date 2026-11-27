@@ -2834,6 +2834,7 @@ pub struct App {
     acknowledgements: background::Acknowledgements,
     submission: Option<background::Submission>,
     pending_create: Option<background::PendingCreate>,
+    composed_start: Option<(ulid::Ulid, bool)>,
     write_recovery: Option<Mode>,
     input_generation: u64,
     focus_ask: Option<background::FocusAsk>,
@@ -3149,6 +3150,7 @@ impl App {
             acknowledgements: Default::default(),
             submission: None,
             pending_create: None,
+            composed_start: None,
             write_recovery: None,
             input_generation: 0,
             focus_ask: None,
@@ -4202,6 +4204,10 @@ impl App {
     pub(crate) fn catch_up(&mut self) -> Result<bool> {
         let deadline = Instant::now() + self.catch_up_wait;
         while self.landing < self.need_seq {
+            if self.creation_awaits_id() {
+                self.status = "saving ticket ∙ the board is behind ∙ nothing sent".into();
+                return Ok(false);
+            }
             if self.snapshot_rx.is_none() {
                 self.snapshot_wanted = false;
                 self.send_snapshot();
@@ -4323,7 +4329,7 @@ impl App {
         // A push can bring back the new card before the creation reply
         // names it. Hold the snapshot lane here until we can replace the
         // submission card with the identified ticket in the same frame.
-        if self.pending_create.as_ref().is_some_and(|pending| pending.follow.is_none()) {
+        if self.creation_awaits_id() {
             return Ok(false);
         }
         let Some((seq, rx)) = self.snapshot_rx.as_ref() else { return Ok(false) };
@@ -4339,7 +4345,7 @@ impl App {
             self.snapshot_wanted = false;
             self.send_snapshot();
         }
-        self.poll_created()?;
+        self.poll_created();
         Ok(true)
     }
 
@@ -4399,6 +4405,7 @@ impl App {
             // a newer one landed): it would roll the board back.
             Ok(_) if seq < self.landing => false,
             Ok(snap) => {
+                let Some(snap) = self.defer_creation_snapshot(seq, snap) else { return false };
                 self.landing = seq;
                 self.absorb(snap);
                 // Back once the board's own connection is too: the lane can
@@ -4408,6 +4415,7 @@ impl App {
                     self.daemon_down = false;
                     self.status = "daemon back ∙ board refreshed".into();
                 }
+                self.settle_created();
                 true
             }
             Err(e) => {
@@ -4596,8 +4604,7 @@ impl App {
         if let Some(snap) = Snapshot::of(resp) {
             self.snapshot_wanted = false;
             self.snapshot_sent += 1;
-            self.landing = self.snapshot_sent;
-            self.absorb(snap);
+            self.absorb_landing(self.snapshot_sent, Ok(snap));
         }
     }
 
@@ -4659,6 +4666,7 @@ impl App {
         // The cursor holds its TICKET across the pass (T-335): a card that
         // a teammate moved or reordered keeps the selection on it, and one
         // that left the board lands the cursor where it was.
+        let pending_selected = self.pending_create_selected();
         let mut followed = self.selected_ticket().map(|t| t.id);
         // A card this board filed away (T-812 review): at the first landing
         // that shows the move the cursor stays put — the next card slides
@@ -4798,11 +4806,16 @@ impl App {
         self.settle_drawer();
         self.seed_team_drafts();
         self.follow_ticket(followed);
-        if let Some(pending) =
-            self.pending_create.as_ref().filter(|_| self.pending_create_selected())
-        {
-            if let Some(col) = self.columns().iter().position(|name| name == &pending.column) {
+        if pending_selected {
+            if let Some(col) = was
+                .as_ref()
+                .and_then(|name| self.columns().iter().position(|column| column == name))
+            {
                 self.cursor_col = col;
+                self.cursor_row =
+                    self.board.column_tickets(&self.columns()[col]).len().checked_sub(1);
+            } else {
+                self.input_generation = self.input_generation.wrapping_add(1);
             }
         }
         self.clamp_cursor();
@@ -5155,6 +5168,7 @@ impl App {
                 && matches!(self.screen, Screen::Board)
                 && matches!(self.mode, Mode::Normal)
                 && !self.header_focus
+                && self.columns().get(self.cursor_col) == Some(&pending.column)
         })
     }
 
@@ -5168,6 +5182,8 @@ impl App {
     fn leave_pending_create(&mut self) -> bool {
         let selected = self.pending_create_selected();
         if selected {
+            self.cursor_row =
+                self.board.column_tickets(&self.columns()[self.cursor_col]).len().checked_sub(1);
             self.input_generation = self.input_generation.wrapping_add(1);
         }
         selected
@@ -5219,6 +5235,10 @@ impl App {
     /// column keeps the row the cursor left it on, and `h`/`l` come back to
     /// it; on the board the row is the one the cursor had.
     fn step_column(&mut self, to: usize) {
+        let to = to.min(self.columns().len().saturating_sub(1));
+        if self.cursor_col != to {
+            self.leave_pending_create();
+        }
         let (was, row) = (self.cursor_col, self.cursor_row);
         self.cursor_col = to;
         self.clamp_cursor();
@@ -5567,7 +5587,7 @@ impl App {
         // The snapshot in flight (T-812): its answer lands here, on the
         // thread that never waited for it.
         dirty |= self.poll_snapshot()?;
-        dirty |= self.poll_created()?;
+        dirty |= self.poll_created();
         if matches!(self.mode, Mode::Normal) {
             if let Some(mode) = self.write_recovery.take() {
                 self.mode = mode;
@@ -6354,6 +6374,7 @@ impl App {
                 self.person(|app| {
                     app.header_focus = false;
                     if app.cursor_col != ci {
+                        app.leave_pending_create();
                         app.cursor_col = ci;
                         app.cursor_row = Some(0);
                         app.clamp_cursor();
@@ -10965,6 +10986,7 @@ impl App {
                     });
                     return Ok(());
                 };
+                self.leave_pending_create();
                 if here.as_deref() != Some(open.as_str()) {
                     if let Some(ci) = self.columns().iter().position(|c| *c == open) {
                         self.cursor_col = ci;
@@ -12730,13 +12752,6 @@ impl App {
     fn nav(&mut self, verb: Verb, scope: Scope) {
         let down = verb == Verb::CursorDown;
         let up = verb == Verb::CursorUp;
-        if scope == Scope::Board && self.leave_pending_create() && (up || down) {
-            let n = self.cursor_column().map_or(0, |c| self.board.column_tickets(&c.name).len());
-            self.cursor_row = n.checked_sub(1);
-            if up {
-                return;
-            }
-        }
         match scope {
             Scope::Board => match verb {
                 Verb::CursorLeft => self.step_column(self.cursor_col.saturating_sub(1)),
@@ -12748,6 +12763,10 @@ impl App {
                 // walks back down the same two steps.
                 Verb::CursorUp => {
                     let now = Instant::now();
+                    if self.leave_pending_create() {
+                        self.last_ticket_up = self.cursor_row.map(|_| now);
+                        return;
+                    }
                     if self.cursor_row == Some(0)
                         && !self.on_column_header()
                         && self.last_ticket_up.is_some_and(|last| {
@@ -12786,12 +12805,17 @@ impl App {
                     // In the table (T-1240) `j` off a column's last card, or
                     // off an empty column, is the next column's first row.
                     let cols = self.columns().len();
+                    let next_column = self.table_view() && self.cursor_col + 1 < cols;
+                    if self.pending_create_selected() && !next_column {
+                        return;
+                    }
+                    self.leave_pending_create();
                     let n = self
                         .columns()
                         .get(self.cursor_col)
                         .map_or(0, |c| self.board.column_tickets(c).len());
                     let last = n == 0 || self.cursor_row == Some(n - 1);
-                    if self.table_view() && last && self.cursor_col + 1 < cols {
+                    if next_column && last {
                         self.cursor_col += 1;
                         let n = self.board.column_tickets(&self.columns()[self.cursor_col]).len();
                         self.cursor_row = (n > 0).then_some(0);
@@ -13761,6 +13785,7 @@ impl App {
     /// not mean.
     fn switch_to(&mut self, root: std::path::PathBuf) {
         self.pending_create = None;
+        self.composed_start = None;
         self.pending_switch = Some(root);
         self.quit = true;
     }
@@ -17792,7 +17817,9 @@ impl App {
             resp => self.absorb_board(resp),
         }
         self.mode = Mode::External { idx: 0 };
-        self.settle_drawer();
+        if !self.creation_awaits_id() {
+            self.settle_drawer();
+        }
         Ok(())
     }
 
@@ -18221,6 +18248,7 @@ impl App {
             generation: self.input_generation,
             start: start.then_some(plan),
             follow: None,
+            snapshot: None,
         });
         let command = Command::CreateTicketWithNote {
             column,
@@ -21249,19 +21277,194 @@ mod tests {
 
     #[test]
     fn moving_off_a_saving_card_releases_the_cursor_without_hiding_the_card() {
+        for from in [Some(0), None] {
+            let mut app = app_three_columns();
+            app.cursor_row = from;
+            let hold = hold_background(&mut app);
+            app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+            app.on_paste("new ticket").unwrap();
+            app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            app.on_key(KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
+            assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(2));
+            assert!(app.pending_card("todo").is_some());
+
+            release(&hold);
+            app.poll_submission().unwrap();
+            assert!(app.pending_create.is_none());
+            assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(2));
+        }
+    }
+
+    #[test]
+    fn blocked_edges_keep_the_saving_card_selected() {
+        use crate::prefs::BoardView::{Columns, Table};
+
+        for (view, col, blocked) in
+            [(Columns, 0, &['j', 'h'][..]), (Columns, 1, &['j'][..]), (Table, 2, &['j', 'l'][..])]
+        {
+            let mut app = app_three_columns();
+            app.seed_pref(|p| p.board_view = view);
+            app.cursor_col = col;
+            let hold = hold_background(&mut app);
+            app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+            app.on_paste("new ticket").unwrap();
+            app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            let generation = app.input_generation;
+            for &key in blocked {
+                app.on_key(KeyCode::Char(key), KeyModifiers::NONE).unwrap();
+                assert!(app.pending_create_selected(), "{view:?} col {col}: {key}");
+            }
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+            let card = app.cursor_card.get().unwrap();
+            app.wheel((card.x + 2, card.y), 1).unwrap();
+            assert!(app.pending_create_selected());
+            assert_eq!(app.input_generation, generation);
+
+            release(&hold);
+            app.poll_submission().unwrap();
+            assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(999));
+        }
+    }
+
+    #[test]
+    fn leaving_a_saving_card_uses_the_tail_row_and_the_next_real_column() {
+        use crate::prefs::BoardView::{Columns, Table};
+
+        for (view, key, want) in
+            [(Columns, 'l', (1, Some(0))), (Columns, 'o', (0, Some(1))), (Table, 'j', (1, None))]
+        {
+            let mut app = app_three_columns();
+            app.seed_pref(|p| p.board_view = view);
+            let _hold = hold_background(&mut app);
+            app.cursor_row = None;
+            app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+            app.on_paste("new ticket").unwrap();
+            app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            app.on_key(KeyCode::Char(key), KeyModifiers::NONE).unwrap();
+            if key == 'o' {
+                app.on_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            }
+            assert!(!app.pending_create_selected());
+            assert_eq!((app.cursor_col, app.cursor_row), want);
+        }
+    }
+
+    #[test]
+    fn scrolling_up_from_a_saving_card_stops_on_the_only_ticket() {
         let mut app = app_three_columns();
-        let hold = hold_background(&mut app);
+        app.select_ticket(ulid::Ulid(3));
+        let _hold = hold_background(&mut app);
         app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
         app.on_paste("new ticket").unwrap();
         app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        app.on_key(KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
-        assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(2));
-        assert!(app.pending_card("todo").is_some());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let card = app.cursor_card.get().unwrap();
+        assert!(app.wheel((card.x + 2, card.y), -1).unwrap());
+        assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(3));
+    }
 
+    #[test]
+    fn a_renamed_column_releases_the_saving_card_cursor() {
+        let mut app = app_three_columns();
+        let hold = hold_background_replies(&mut app, true);
+        app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+        app.on_paste("new ticket").unwrap();
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         release(&hold);
         app.poll_submission().unwrap();
+        let (snapshot, _) = hold.borrow_mut().replies.pop_front().unwrap();
+        let mut snapshot = snapshot_of(snapshot.unwrap()).unwrap();
+        snapshot.board.rename_column("todo", "renamed").unwrap();
+        app.land_snapshot(app.need_seq, Ok(snapshot)).unwrap();
+
+        assert!(!app.pending_create_selected());
+        assert_eq!(app.cursor_column().unwrap().name, "renamed");
+        assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(1));
         assert!(app.pending_create.is_none());
-        assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(2));
+    }
+
+    #[test]
+    fn synchronous_snapshots_replace_a_saving_card_only_when_its_id_is_known() {
+        use crate::ui::tests::assert_creation_frame;
+
+        for acknowledged in [false, true] {
+            for road in ["catch_up", "refresh", "settle_snapshot", "absorb_board"] {
+                let mut board = board_three_columns();
+                board.tickets[1].title = "Card above".into();
+                let mut app = App::for_test(board, theme());
+                let hold = hold_background_replies(&mut app, true);
+                app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+                app.on_paste("New ticket title").unwrap();
+                app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+                if acknowledged {
+                    release(&hold);
+                    app.poll_submission().unwrap();
+                } else {
+                    app.refresh_soon().unwrap();
+                }
+                let (snapshot, tx) = hold.borrow_mut().replies.pop_back().unwrap();
+                tx.send(snapshot).unwrap();
+
+                match road {
+                    "catch_up" => assert_eq!(app.catch_up().unwrap(), acknowledged),
+                    "refresh" => app.refresh().unwrap(),
+                    "settle_snapshot" => app.settle_snapshot().unwrap(),
+                    "absorb_board" => {
+                        let resp = app.client.request(Command::Snapshot).unwrap();
+                        app.absorb_board(resp);
+                    }
+                    _ => unreachable!(),
+                }
+                assert_creation_frame(&app);
+                assert_eq!(app.board.ticket(ulid::Ulid(999)).is_some(), acknowledged, "{road}");
+                assert_eq!(app.pending_create_selected(), !acknowledged, "{road}");
+
+                if !acknowledged {
+                    release(&hold);
+                    app.poll_submission().unwrap();
+                }
+                assert_creation_frame(&app);
+                assert!(app.pending_create.is_none(), "{road}");
+                assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(999), "{road}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_synchronous_creation_handoff_leaves_shift_s_and_shift_enter_starts_for_the_pump() {
+        for expanded in [false, true] {
+            let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+            app.rich_keys = true;
+            let hold = hold_background_replies(&mut app, true);
+            app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+            app.on_paste("start this ticket").unwrap();
+            app.on_key(KeyCode::Char('p'), KeyModifiers::CONTROL).unwrap();
+            if expanded {
+                app.on_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+                app.on_key(KeyCode::Char('s'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+                    .unwrap();
+            } else {
+                app.on_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+            }
+            release(&hold);
+            app.poll_submission().unwrap();
+            release(&hold);
+            assert!(app.catch_up().unwrap());
+            assert!(app.pending_create.is_none());
+            assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(999));
+            assert!(!sent_contains(&sent, "SpawnSession"));
+
+            assert!(app.poll_created());
+            let log = sent.borrow();
+            let starts: Vec<_> = log.iter().filter(|s| s.starts_with("SpawnSession")).collect();
+            assert_eq!(starts.len(), 1, "{log:?}");
+            assert!(starts[0].contains("submit_prompt: true, plan: true"), "{starts:?}");
+            assert!(!app.poll_created());
+        }
     }
 
     #[test]
@@ -21302,7 +21505,7 @@ mod tests {
         assert_eq!(hold.borrow().asks, 1, "second submission keeps its draft");
         release(&hold);
         app.poll_submission().unwrap();
-        app.poll_created().unwrap();
+        app.poll_created();
         assert!(app.pending_create.is_none());
         assert!(matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "next draft"));
         assert!(app.board.tickets.iter().any(|t| t.title == "first ticket"));

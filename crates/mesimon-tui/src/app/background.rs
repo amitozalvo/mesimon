@@ -88,6 +88,7 @@ pub(super) struct PendingCreate {
     pub generation: u64,
     pub start: Option<bool>,
     pub follow: Option<CreatedFollow>,
+    pub snapshot: Option<(u64, Box<Snapshot>)>,
 }
 
 pub(super) struct CreatedFollow {
@@ -180,7 +181,10 @@ impl App {
     /// the draft a reply is holding back, keeps its draft instead
     /// (`SUBMISSION_PENDING`).
     pub(super) fn submission_pending(&self) -> bool {
-        self.submission.is_some() || self.pending_create.is_some() || self.write_recovery.is_some()
+        self.submission.is_some()
+            || self.pending_create.is_some()
+            || self.composed_start.is_some()
+            || self.write_recovery.is_some()
     }
 
     pub(super) fn recover_submission(&mut self, mode: Mode) {
@@ -192,13 +196,28 @@ impl App {
         }
     }
 
+    pub(super) fn creation_awaits_id(&self) -> bool {
+        self.pending_create.as_ref().is_some_and(|pending| pending.follow.is_none())
+    }
+
+    /// A synchronous read can finish before the write reply. Retain the
+    /// newest such board until the reply identifies the card to replace.
+    pub(super) fn defer_creation_snapshot(&mut self, seq: u64, snap: Snapshot) -> Option<Snapshot> {
+        let Some(pending) = self.pending_create.as_mut().filter(|p| p.follow.is_none()) else {
+            return Some(snap);
+        };
+        if pending.snapshot.as_ref().is_none_or(|(held, _)| *held <= seq) {
+            pending.snapshot = Some((seq, Box::new(snap)));
+        }
+        None
+    }
+
     pub(super) fn finish_creation(&mut self, response: Response, recovery: Mode) -> Result<()> {
         let Some(pending) = self.pending_create.as_mut() else { return Ok(()) };
+        let snapshot = pending.snapshot.take();
         match response {
             Response::Created { id } => {
                 pending.follow = Some(CreatedFollow { id, after: self.snapshot_sent + 1 });
-                self.refresh_soon()?;
-                self.poll_created()?;
             }
             response => {
                 self.pending_create = None;
@@ -207,20 +226,26 @@ impl App {
                     _ => "ticket save was not acknowledged".into(),
                 };
                 self.recover_submission(recovery);
-                self.refresh_soon()?;
             }
         }
+        if let Some((seq, snapshot)) = snapshot {
+            self.land_snapshot(seq, Ok(*snapshot))?;
+        }
+        self.refresh_soon()?;
+        self.poll_created();
         Ok(())
     }
 
-    pub(super) fn poll_created(&mut self) -> Result<bool> {
-        let Some(pending) = self.pending_create.as_ref() else { return Ok(false) };
-        let Some(follow) = pending.follow.as_ref() else { return Ok(false) };
+    /// Swap the cards during absorption itself. A freshness barrier can
+    /// land the board mid-key and leaves follow-up writes for the pump.
+    pub(super) fn settle_created(&mut self) {
+        let Some(pending) = self.pending_create.as_ref() else { return };
+        let Some(follow) = pending.follow.as_ref() else { return };
         let id = follow.id;
         let start = pending.start;
         let landed = self.locate(id);
         if landed.is_none() && self.landing < follow.after {
-            return Ok(false);
+            return;
         }
         let selected = self.pending_create_selected();
         self.pending_create = None;
@@ -232,13 +257,19 @@ impl App {
                     self.status = "ticket saved".into();
                 }
             }
-            if let Some(plan) = start {
-                self.start_composed(id, plan);
-            }
+            self.composed_start = start.map(|plan| (id, plan));
         } else {
             self.status = "saved ticket is no longer on the board".into();
         }
-        Ok(true)
+    }
+
+    pub(super) fn poll_created(&mut self) -> bool {
+        if self.submission.is_some() {
+            return false;
+        }
+        let Some((id, plan)) = self.composed_start.take() else { return false };
+        self.start_composed(id, plan);
+        true
     }
 
     pub(super) fn acknowledge(&mut self, key: Ack) -> Result<()> {

@@ -52261,3 +52261,22 @@ aimed at the pending card.
 All 13 composer, attachment and prompt e2es passed with a clean fixture
 audit. The unit run reproduced the known T-1491 help-search failure for
 `what can my agents see`. All TUI tests and goldens passed.
+
+## Keep the saving card through blocked steps and synchronous reads (T-1541 review)
+
+The background snapshot guard covered the pump. Synchronous refreshes,
+freshness barriers and drawer responses could still draw the saved ticket
+beside its placeholder. The shared landing now holds a snapshot until the
+create reply identifies its ticket, then swaps the cards during absorption.
+A freshness barrier that needs the held snapshot reports that the board
+is behind. Shift+Enter and Ctrl+Shift+S still start the agent once the
+ticket lands. The start runs outside the synchronous freshness barrier.
+
+Blocked directions at the column or board edge keep the saving card
+selected. Leaving for a real card or another composer starts from the
+column tail. Wheel-up onto a lone ticket uses the existing repeat guard,
+and a renamed or removed column releases its pending selection.
+
+All seven focused cases and 13 affected e2es passed. The workspace unit run
+reproduced only the known T-1491 help-search failure. Both fixture audits
+were clean, and `git diff --check` passed.
