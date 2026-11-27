@@ -2891,6 +2891,14 @@ select {
   font-size: 1rem;
   line-height: 1.55;
 }
+/* An intermediate thought summary while agy works (T-1536): quieter and
+   smaller than a reply, on the left measure with the steps it led to. */
+.chat-thought .markdown {
+  max-width: 62ch;
+  color: var(--ink3);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
 /* A step: the tool's name in the body face, what it took in mono. */
 .chat-tool,
 .chat-doing {

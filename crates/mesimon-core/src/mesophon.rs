@@ -960,6 +960,8 @@ pub enum RowKind {
     Prompt,
     /// The agent's words: a reply, or a progress note between tool calls.
     Reply,
+    /// An intermediate thought summary on a step with no reply yet (T-1536).
+    Thought,
     /// One tool call, on one line.
     Tool,
     /// What happened to the conversation: interrupted, compacted, cleared.

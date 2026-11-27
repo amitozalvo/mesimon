@@ -96,6 +96,17 @@ export function foldWords(rows) {
   return said ? said[0].toUpperCase() + said.slice(1) : `${rows.length} steps`;
 }
 
+// Intermediate thought summaries stay visible while trailing, and collapse
+// once a later reply or prompt supersedes them (T-1536).
+export function collapseThoughts(rows) {
+  let cut = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].kind === "reply" || rows[i].kind === "prompt") { cut = i; break; }
+  }
+  if (cut < 0 || !rows.some((r, i) => i < cut && r.kind === "thought")) return rows;
+  return rows.filter((r, i) => r.kind !== "thought" || i > cut);
+}
+
 // The rows grouped for drawing: a run of FOLD_FROM or more tool rows is
 // one item, the rest are themselves.
 export function groupRows(rows) {
@@ -403,6 +414,8 @@ function Row({ row }) {
     return html`<div class="chat-row chat-prompt"><p dir="auto"><${Linked} text=${row.text} /></p></div>`;
   if (row.kind === "reply")
     return html`<div class="chat-row chat-reply"><${Markdown} text=${row.text} /></div>`;
+  if (row.kind === "thought")
+    return html`<div class="chat-row chat-thought"><${Markdown} text=${row.text} /></div>`;
   if (row.kind === "tool")
     return html`<p class="chat-row chat-tool" dir="auto"><${Step} text=${row.text} /></p>`;
   return html`<p class="chat-row chat-notice" dir="auto"><span>${row.text}</span></p>`;
@@ -438,7 +451,7 @@ export function Chat({ store, entry, agent, tail }) {
     if (chat?.floor != null && node.scrollHeight <= node.clientHeight) store.olderSoon();
   });
   useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false));
-  const held = chat?.rows || [];
+  const held = collapseThoughts(chat?.rows || []);
   // Away, the hand the board last said is not known to be up.
   const rows = withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (hands?.length ? hands : hand) : null)));
   // Away (T-698), the conversation is what this page last held or the

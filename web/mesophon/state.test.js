@@ -7,7 +7,7 @@ import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { foldWords, groupRows, mergePage, stepParts, tailAsk, withActs, withHand, withLines, wordsKey } from "./transcript.js";
+import { collapseThoughts, foldWords, groupRows, mergePage, stepParts, tailAsk, withActs, withHand, withLines, wordsKey } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { enterSends, keyboardUp, viewportVars } from "./viewport.js";
@@ -1494,6 +1494,28 @@ test("a step splits into its tool's name and what it took; three or more in a ro
     "Searched 2 times, edited 1 file, 1 WebFetch, ran 2 commands");
   assert.equal(foldWords([tool(1, "Grep foo"), tool(2, "(no name)")]), "Searched once, 1 step");
   assert.deepEqual(groupRows([tool(1, "Read a.rs"), { at: 2, kind: "reply", text: "ok" }]).map((i) => !!i.run), [false, false], "one step is its own row");
+});
+test("intermediate thoughts stay visible while trailing and collapse once a reply or prompt lands (T-1536)", () => {
+  const working = [
+    { at: 0, kind: "prompt", text: "fix the seam" },
+    { at: 10, kind: "thought", text: "Inspecting live.rs anchor." },
+    { at: 10, kind: "tool", text: "read_file live.rs" },
+    { at: 20, kind: "thought", text: "Checking Tip prefix bytes." },
+    { at: 20, kind: "tool", text: "run_command cargo test" },
+  ];
+  assert.deepEqual(collapseThoughts(working).map((r) => r.kind), ["prompt", "thought", "tool", "thought", "tool"]);
+
+  const interrupted = [...working, { at: 25, kind: "notice", text: "interrupted" }];
+  assert.deepEqual(collapseThoughts(interrupted).map((r) => r.kind), ["prompt", "thought", "tool", "thought", "tool", "notice"]);
+
+  const replied = [...working, { at: 30, kind: "reply", text: "Fixed." }];
+  const collapsed = collapseThoughts(replied);
+  assert.deepEqual(collapsed.map((r) => r.kind), ["prompt", "tool", "tool", "reply"]);
+  const grouped = groupRows(collapsed);
+  assert.equal(grouped[1].run?.length, 2, "collapsed thoughts let consecutive tool steps fold together");
+
+  const nextTurn = [...replied, { at: 40, kind: "prompt", text: "now check tests" }, { at: 50, kind: "thought", text: "Running suite." }];
+  assert.deepEqual(collapseThoughts(nextTurn).map((r) => r.kind), ["prompt", "tool", "tool", "reply", "prompt", "thought"]);
 });
 test("the shin's animation follows the agent's state, a tool in flight apart from a turn with none (T-701)", () => {
   assert.equal(animOf(undefined), undefined);

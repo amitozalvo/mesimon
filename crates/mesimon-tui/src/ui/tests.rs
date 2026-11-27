@@ -17564,6 +17564,125 @@ fn agy_spinner_and_six_checklist_steps_stay_live_above_the_ask_field() {
     assert!(!short.iter().any(|line| line.contains("1/6 steps")), "{short:#?}");
 }
 
+#[test]
+fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on_reply() {
+    let steps = [
+        serde_json::json!({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "created_at": "2024-11-27T11:05:00Z",
+            "content": "<USER_REQUEST>\nagy show intermediate agent messages in ticket preview\n</USER_REQUEST>"
+        }),
+        serde_json::json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2024-11-27T11:06:00Z",
+            "thinking": "Earlier paragraph.\n\nChecking ticket attachment and transcript schema.\n\n",
+            "tool_calls": [
+                {"name": "call_mcp_tool", "args": {"ServerName": "mesimon", "ToolName": "get_ticket"}},
+                {"name": "read_file", "args": {"Path": "/repo/crates/mesimon-tui/src/live.rs"}}
+            ]
+        }),
+        serde_json::json!({
+            "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2024-11-27T11:08:00Z",
+            "thinking": "Binary inspection confirms Tip lines start with U+2514 rather than U+23BF.",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "cargo test"}}
+            ]
+        }),
+    ];
+    let body = steps.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n") + "\n";
+    let path = write_transcript("tagy-thoughts", &body);
+
+    let mut board = fixture(false);
+    attach_transcript(&mut board, &path);
+    let session = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+    session.kind = SessionKind::Agy;
+    let mut app = app_graphite(board);
+    app.rich_keys = true;
+
+    // 1. Board card preview while working: shows newest thought in quiet ink, no spoke mark.
+    app.scan_spoke();
+    assert!(!app.spoke_unseen(ulid_n(3)), "intermediate thoughts never light the spoke mark");
+    let peek = app
+        .peek_cache
+        .peek_for(SessionKind::Agy, &path.to_string_lossy())
+        .expect("agy preview");
+    assert!(peek.thought && peek.reply_key.is_none());
+    assert!(peek.card.as_deref().unwrap().contains("U+2514"));
+
+    // 2. Ticket page while working: quiet `agy · thinking` rows + live spinner with `└ Tip:` stripped.
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert!(app.poll_page_transcript(), "opens agy conversation");
+    let rule = "─".repeat(78);
+    let pane = format!(
+        "Earlier output\n\x1b[1m⣿ Tracing blank-row collapse in page_view to keep the spinner flush 4s\x1b[0m\n└ Tip: Press ctrl+r to review pending artifacts.\n{rule}\n>\n{rule}\nauto · Gemini 4 Carbon"
+    );
+    app.live = Some(crate::live::Live::fixed(
+        uuid_n(31),
+        crate::live::Shot { rows: crate::live::parse(&pane), cols: 78, cursor: Some((2, 4)) },
+    ));
+
+    let buf = cells(&app, 120, 30);
+    let lines = lines_of(&buf);
+    assert!(!lines.iter().any(|l| l.contains("Tip:")), "agy tip stripped: {lines:#?}");
+    let ask = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("-- shift+enter  ask agent --"))
+        .expect("closed ask field");
+    assert!(
+        lines[ask - 1].contains("⣿ Tracing blank-row collapse"),
+        "spinner sits flush above the ask rule with no blank gap: {lines:#?}"
+    );
+    assert!(
+        buf[(3, (ask - 1) as u16)].modifier.contains(Modifier::BOLD),
+        "spinner stays live, not faded"
+    );
+    let th_head = lines
+        .iter()
+        .rposition(|l| l.contains("agy · thinking"))
+        .expect("thought head on ticket page");
+    assert!(lines[th_head].contains("1 step ∙ run_command"), "{:?}", lines[th_head]);
+    let head_x = lines[th_head].find("agy · thinking").unwrap() as u16;
+    assert_eq!(buf[(head_x, th_head as u16)].fg, app.theme.rest.dim2);
+    assert!(!buf[(head_x, th_head as u16)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(head_x, (th_head + 1) as u16)].fg, app.theme.rest.dim2);
+    golden("ticket_live_agy_thoughts_120x30", &lines);
+
+    // 3. Real reply lands: thoughts collapse, steps roll onto `you`, and `agy` renders in base bold.
+    let reply = serde_json::json!({
+        "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2024-11-27T11:09:00Z",
+        "content": "Fixed the spinner seam in `live.rs`.",
+        "thinking": "Ready to answer."
+    });
+    std::fs::write(&path, format!("{body}{reply}\n")).unwrap();
+    let rec = app.board.sessions.iter().find(|s| s.id == uuid_n(31)).unwrap();
+    app.page_transcripts
+        .insert(uuid_n(31), crate::transcript::Transcript::open(rec, None).expect("reopened"));
+    app.page_composed.borrow_mut().clear();
+    let idle_pane = format!("{rule}\n>\n{rule}\nauto · Gemini 4 Carbon");
+    app.live = Some(crate::live::Live::fixed(
+        uuid_n(31),
+        crate::live::Shot { rows: crate::live::parse(&idle_pane), cols: 78, cursor: Some((2, 1)) },
+    ));
+    let after_buf = cells(&app, 120, 30);
+    let after = lines_of(&after_buf);
+    assert!(!after.iter().any(|l| l.contains("agy · thinking")), "thoughts collapsed: {after:#?}");
+    let you = after.iter().position(|l| l.contains("  you  ")).expect("prompt head");
+    assert!(
+        after[you].contains("3 steps ∙ get_ticket, read_file, run_command"),
+        "steps rolled onto prompt: {:?}",
+        after[you]
+    );
+    let agy_head = after.iter().position(|l| l.contains("  agy  ")).expect("reply head");
+    let agy_x = after[agy_head].find("agy").unwrap() as u16;
+    assert_eq!(after_buf[(agy_x, agy_head as u16)].fg, app.theme.rest.base);
+    assert!(after_buf[(agy_x, agy_head as u16)].modifier.contains(Modifier::BOLD));
+    assert!(after.iter().any(|l| l.contains("Fixed the spinner seam in live.rs.")), "{after:#?}");
+
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
 /// agy draws a ruled list of active subagents immediately under its input.
 /// On the page the whole list belongs above the ask control in every state.
 #[test]

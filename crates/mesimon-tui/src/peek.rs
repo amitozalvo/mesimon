@@ -43,6 +43,9 @@ pub(crate) struct Peek {
     /// The date of the record `text` is from (`AgentPreview::said_ms`), for
     /// the live words' overlay (T-1111).
     pub said_ms: Option<u64>,
+    /// Whether `text` is an intermediate thought summary rather than a reply
+    /// spoken to the person (T-1536).
+    pub thought: bool,
 }
 
 /// Read cache, one entry per transcript path. It was one slot — only the
@@ -164,9 +167,10 @@ impl PeekCache {
             reply_key: file.reply_key,
             said_ms: file.said_ms,
             step: None,
+            thought: file.thought,
         }
         .with_said(Some(&clean));
-        let peek = if laid.text == file.text {
+        let peek = if laid.text == file.text && laid.thought == file.thought {
             Rc::clone(&file)
         } else {
             let text = laid.text;
@@ -177,6 +181,7 @@ impl PeekCache {
                 step: file.step,
                 reply_key: file.reply_key,
                 said_ms: file.said_ms,
+                thought: laid.thought,
             })
         };
         self.overlays.borrow_mut().insert(
@@ -206,6 +211,7 @@ impl PeekCache {
             reply_key: None,
             card,
             said_ms: None,
+            thought: false,
         };
         self.staged.borrow_mut().insert(path.to_string(), Rc::new(peek));
     }
@@ -250,6 +256,7 @@ impl PeekCache {
             step: raw.step,
             reply_key: raw.reply_key,
             said_ms: raw.said_ms,
+            thought: raw.thought,
         });
         map.insert(
             path.to_string(),
@@ -421,6 +428,7 @@ mod tests {
             reply_key: Some(42),
             said_ms: None,
             step: Some(mesimon_core::step::StepKind::Search),
+            thought: false,
         };
         std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
         let cache = PeekCache::default();

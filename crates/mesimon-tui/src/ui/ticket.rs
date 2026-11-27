@@ -3623,6 +3623,7 @@ pub(super) fn who_word(
             format!("{mark} {} raised a hand", asker_words(asker.word(agent)))
         }
         (_, RowKind::Prompt) => "you".into(),
+        (_, RowKind::Thought) => format!("{agent} · thinking"),
         (_, RowKind::Notice) => String::new(),
         _ => agent.into(),
     }
@@ -3654,6 +3655,7 @@ pub(super) fn head_ink(theme: &crate::theme::Theme, m: &crate::transcript::Messa
         (None, None, RowKind::Reply | RowKind::Prompt) => {
             Style::default().fg(theme.rest.base).add_modifier(Modifier::BOLD)
         }
+        (None, None, RowKind::Thought) => theme.dim2(),
         (None, None, _) => theme.dim1(),
     }
 }
@@ -3695,7 +3697,7 @@ pub(super) fn ink_message(
     use mesimon_core::mesophon::RowKind;
     let ink = if let Some(raise) = m.hand {
         hand_ink(theme, raise)
-    } else if m.kind == RowKind::Notice {
+    } else if matches!(m.kind, RowKind::Notice | RowKind::Thought) {
         Style::default().fg(theme.rest.dim2)
     } else {
         return;

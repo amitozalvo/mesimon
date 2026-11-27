@@ -26,6 +26,10 @@ pub struct AgentPreview {
     /// `Thinking`, or a call no kind fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<mesimon_core::step::StepKind>,
+    /// Whether `text` is an intermediate thought summary rather than a reply
+    /// spoken to the person (T-1536).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thought: bool,
 }
 
 /// A record dated this close before the live words is the block they were
@@ -52,6 +56,7 @@ impl AgentPreview {
         };
         if !caught_up {
             self.text = Some(said.text.clone());
+            self.thought = false;
         }
         self
     }
@@ -471,6 +476,7 @@ mod tests {
             reply_key: Some(7),
             said_ms: ms,
             step: None,
+            thought: false,
         };
         // Nothing said yet, or an older reply, or the turn's own prompt:
         // the live words, over the file's step and key.

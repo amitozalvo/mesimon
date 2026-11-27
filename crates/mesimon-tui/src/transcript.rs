@@ -461,14 +461,20 @@ use mesimon_core::mesophon::step_tool as tool_name;
 
 /// The rows as messages, oldest first. Steps before the first message
 /// (a page that begins mid-run) belong to a message not held, and are
-/// dropped.
+/// dropped. Intermediate `Thought` rows stay while trailing, and collapse
+/// once a later `Reply` or `Prompt` supersedes them, rolling their steps
+/// onto the message before them (T-1536).
 pub(crate) fn messages(rows: &[TranscriptRow]) -> Vec<Message> {
+    let cut = rows.iter().rposition(|r| matches!(r.kind, RowKind::Reply | RowKind::Prompt));
     let mut out: Vec<Message> = Vec::new();
     let mut nth = 0;
     let mut last_at = None;
     for (i, row) in rows.iter().enumerate() {
         nth = if last_at == Some(row.at) { nth + 1 } else { 0 };
         last_at = Some(row.at);
+        if cut.is_some_and(|c| i < c) && row.kind == RowKind::Thought {
+            continue;
+        }
         if row.kind == RowKind::Tool {
             if let Some(m) = out.last_mut() {
                 m.steps += 1;
@@ -1311,6 +1317,52 @@ pub(crate) mod tests {
         assert_eq!(m[1].tools, ["Read", "Bash"], "each tool once, in order");
         assert_eq!(m[1].key, (20, 0));
         assert_eq!(m[2].key, (50, 0));
+    }
+
+    #[test]
+    fn trailing_thoughts_stay_with_their_steps_and_collapse_once_a_reply_or_prompt_lands() {
+        let mut rows = vec![
+            row(10, RowKind::Prompt, "fix it"),
+            row(20, RowKind::Thought, "checking main first"),
+            row(20, RowKind::Tool, "read_file main.rs"),
+            row(30, RowKind::Thought, "running the unit suite"),
+            row(30, RowKind::Tool, "run_command cargo test"),
+            row(35, RowKind::Tool, "read_file live.rs"),
+        ];
+        let working = messages(&rows);
+        assert_eq!(
+            working.iter().map(|m| (m.kind, m.steps)).collect::<Vec<_>>(),
+            [(RowKind::Prompt, 0), (RowKind::Thought, 1), (RowKind::Thought, 2)],
+            "trailing thoughts stay visible with the steps each led to"
+        );
+        assert_eq!(working[2].tools, ["run_command", "read_file"]);
+
+        // An interrupt notice leaves the unfinished turn's thoughts visible.
+        rows.push(row(40, RowKind::Notice, "interrupted"));
+        let interrupted = messages(&rows);
+        assert_eq!(interrupted.iter().filter(|m| m.kind == RowKind::Thought).count(), 2);
+
+        // A new prompt collapses the earlier turn's thoughts onto Prompt 1,
+        // never onto the notice between them.
+        let mut resumed = rows.clone();
+        resumed.push(row(50, RowKind::Prompt, "try again"));
+        let next = messages(&resumed);
+        assert_eq!(
+            next.iter().map(|m| (m.kind, m.steps)).collect::<Vec<_>>(),
+            [(RowKind::Prompt, 3), (RowKind::Notice, 0), (RowKind::Prompt, 0)]
+        );
+        assert_eq!(next[0].tools, ["read_file", "run_command"]);
+
+        // On a normal turn, a real reply collapses the intermediate thoughts
+        // and rolls their steps onto the prompt.
+        rows.pop();
+        rows.push(row(50, RowKind::Reply, "Fixed."));
+        let done = messages(&rows);
+        assert_eq!(
+            done.iter().map(|m| (m.kind, m.steps)).collect::<Vec<_>>(),
+            [(RowKind::Prompt, 3), (RowKind::Reply, 0)]
+        );
+        assert_eq!(done[0].tools, ["read_file", "run_command"]);
     }
 
     fn timed(at: u64, kind: RowKind, text: &str, ms: u64) -> TranscriptRow {

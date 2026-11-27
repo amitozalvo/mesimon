@@ -136,6 +136,9 @@ impl Shot {
                 if let Some(checklist) = self.agy_checklist_top(p - 1) {
                     return self.agy_checklist_context(checklist);
                 }
+                if let Some(spinner) = self.agy_spinner_above(p - 1) {
+                    return spinner;
+                }
             }
             return (p - 1).saturating_sub(CONTEXT_ROWS);
         }
@@ -177,21 +180,36 @@ impl Shot {
     }
 
     fn agy_checklist_context(&self, checklist: usize) -> usize {
-        let context = checklist.saturating_sub(CONTEXT_ROWS);
-        if checklist == 0 {
-            return context;
+        self.agy_spinner_above(checklist)
+            .unwrap_or_else(|| checklist.saturating_sub(CONTEXT_ROWS))
+    }
+
+    /// Walk up from `below` (the composer's top rule, or an attached
+    /// checklist's elbow) to agy's braille spinner, skipping at most one
+    /// tip row (`└ Tip: …`, or the blank row `strip_hints` left in its
+    /// place) and up to `AGY_SPINNER_ROWS` wrapped spinner rows (T-1530,
+    /// T-1536). `None` with no braille spinner above `below`.
+    fn agy_spinner_above(&self, mut below: usize) -> Option<usize> {
+        if below > 0 {
+            let r = &self.rows[below - 1];
+            if r.blank() || is_tip_row(r.text.trim_start()) {
+                below -= 1;
+            }
         }
-        let first = checklist.saturating_sub(AGY_SPINNER_ROWS);
-        for i in (first..=context).rev() {
+        if below == 0 {
+            return None;
+        }
+        let first = below.saturating_sub(AGY_SPINNER_ROWS);
+        for i in (first..below).rev() {
             let row = &self.rows[i];
-            if matches!(row.text.trim_start().chars().next(), Some('\u{2800}'..='\u{28ff}')) {
-                return i;
+            if is_agy_spinner(&row.text) {
+                return Some(i);
             }
             if i == first || row.blank() || !self.fills_width(i - 1) {
                 break;
             }
         }
-        context
+        None
     }
 
     fn fills_width(&self, row: usize) -> bool {
@@ -406,14 +424,24 @@ impl Shot {
     }
 
     /// Display order and the first live row in it. Move agy's active items
-    /// above the ask field and drop their trailing divider. The capture's
-    /// row indices still identify the prompt, its cursor and both rules.
+    /// above the ask field, drop their trailing divider, and omit any blank
+    /// tip row `strip_hints` left between agy's live spinner and its box.
+    /// The capture's row indices still identify the prompt, its cursor and
+    /// both rules.
     pub(crate) fn page_view(
         &self,
         anchor: usize,
         boxed: Option<(usize, usize, usize)>,
     ) -> (Vec<usize>, usize) {
         let mut view = self.view();
+        if let Some((top, p, bottom)) = boxed {
+            if top != bottom
+                && self.rows[p].text.starts_with('>')
+                && self.rows.get(anchor).is_some_and(|r| is_agy_spinner(&r.text))
+            {
+                view.retain(|&row| !(anchor < row && row < top && self.rows[row].blank()));
+            }
+        }
         let at = view.partition_point(|&row| row < anchor);
         let Some((top, _, bottom)) = boxed else { return (view, at) };
         let Some(end) = self.agy_roster_end(top, bottom) else { return (view, at) };
@@ -555,6 +583,15 @@ fn is_agy_step(text: &str) -> bool {
         && chars.as_str().strip_prefix(' ').is_some_and(|title| !title.trim().is_empty())
 }
 
+fn is_agy_spinner(text: &str) -> bool {
+    matches!(text.trim_start().chars().next(), Some('\u{2800}'..='\u{28ff}'))
+}
+
+fn is_tip_row(lead: &str) -> bool {
+    lead.starts_with(['⎿', '└'])
+        && lead.trim_start_matches(['⎿', '└', ' ', '\u{a0}']).starts_with("Tip:")
+}
+
 /// A dialog's selected option without its pointer: a space where the mark
 /// stood, the words in the plain ink the other options have.
 fn unpointed(row: &Row) -> Row {
@@ -651,16 +688,19 @@ const CHROME: &[char] = &['✻', '✶', '✳', '✢', '✽', '·', '⎿'];
 /// parenthesised group whose every `·` segment is a hint goes whole, with
 /// the space before it (`(ctrl+o to expand)`); a group that also says
 /// something keeps it (`(12s · esc to interrupt)` reads `(12s)`); a `⎿ Tip:`
-/// row goes. Any other row is returned as it came.
+/// or agy's `└ Tip:` row goes (T-1536). Any other row is returned as it came.
 pub(crate) fn strip_hints(row: &Row) -> Row {
     let lead = row.text.trim_start();
+    if is_tip_row(lead) {
+        return Row::default();
+    }
     // `·` is a spinner frame and a bullet both: only a spinner row's
     // `Verbing…` makes it chrome.
-    if !lead.starts_with(CHROME) || (lead.starts_with('·') && !lead.contains('…')) {
+    let chrome =
+        (lead.starts_with(CHROME) && (!lead.starts_with('·') || lead.contains('…')))
+            || is_agy_spinner(lead);
+    if !chrome {
         return row.clone();
-    }
-    if lead.trim_start_matches(['⎿', ' ', '\u{a0}']).starts_with("Tip:") {
-        return Row::default();
     }
     cut_hints(row, false)
 }
@@ -2324,6 +2364,52 @@ mod tests {
         assert_eq!(make(12, 13).anchor(), 25, "the elbow is beyond the row limit");
     }
 
+    #[test]
+    fn anchor_and_page_view_keep_agy_spinner_live_and_strip_its_tip_without_a_checklist() {
+        let lines = [
+            "4. READY, drop requires attention",
+            "⣿ Evaluating each numbered user response against the remaining open items... 4s",
+            "└ Tip: Press ctrl+r to review pending artifacts.",
+            RULE,
+            "> ",
+            RULE,
+            "~ | Gemini 4 Carbon (Medium) | 48%",
+        ];
+        let raw = Shot { rows: parse(&lines.join("\n")), cols: 80, cursor: Some((2, 4)) };
+        assert_eq!(raw.anchor(), 1, "raw anchor skips agy's tip row to reach the braille spinner");
+
+        let page = raw.for_page();
+        assert!(page.rows[2].blank(), "agy's U+2514 tip row is stripped: {:?}", page.rows[2]);
+        let anchor = page.anchor();
+        assert_eq!(anchor, 1, "page anchor skips the stripped blank tip row");
+        let (view, at) = page.page_view(anchor, page.page_box());
+        assert_eq!(view[at], 1, "live window starts at the braille spinner");
+        assert_eq!(view[at + 1], 3, "stripped tip row leaves no blank gap above the top rule");
+
+        // Wrapped spinner without a checklist keeps all wrapped rows live.
+        let mut wrapped = shot(&[
+            "Earlier output",
+            "⣿ Evaluating each numbered user response against the remaining open items in Sec",
+            "tion 4 4s",
+            RULE,
+            "> ",
+            RULE,
+        ]);
+        wrapped.cols = 80;
+        assert_eq!(wrapped.anchor(), 1);
+
+        // Idle agy screen without a braille spinner keeps the single context row.
+        let idle = shot(&["Done.", "", RULE, "> ", RULE]);
+        assert_eq!(idle.anchor(), 1);
+
+        // Tree prose with U+2514 stays untouched; braille spinner hints come out.
+        assert_eq!(strip_hints(&parse_row("  └ src/live.rs")).text, "  └ src/live.rs");
+        assert_eq!(
+            strip_hints(&parse_row("⠋ Thinking... (esc to cancel)")).text,
+            "⠋ Thinking..."
+        );
+    }
+
     /// A dialog's heading is live, never in the fade (T-1143, the author
     /// asked whether questions and prompts show whole): from the first
     /// words under the transcript's mark, or from its frame's corner.
@@ -2609,7 +2695,11 @@ mod tests {
             let (_, _, bottom) = page.page_box().expect("the box");
             for (i, row) in page.rows.iter().enumerate() {
                 for hint in ["to interrupt", "to expand", "for shortcuts", "to cycle", "Tip:"] {
-                    let chrome = i > bottom || row.text.trim_start().starts_with(CHROME);
+                    let lead = row.text.trim_start();
+                    let chrome = i > bottom
+                        || lead.starts_with(CHROME)
+                        || lead.starts_with('└')
+                        || is_agy_spinner(lead);
                     assert!(
                         !(chrome && row.text.contains(hint)),
                         "{name}: a hint survives: {:?}",

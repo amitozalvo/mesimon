@@ -202,6 +202,7 @@ impl Tail {
             reply_key: self.assistant_key,
             said_ms: self.said_ms,
             step: self.step,
+            thought: false,
         }
     }
 }

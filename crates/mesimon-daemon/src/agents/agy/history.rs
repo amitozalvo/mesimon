@@ -8,8 +8,9 @@
 //! `SYSTEM_MESSAGE`), `status`, `created_at`, `content`, and on a model's
 //! reply `model`, `tool_calls [{name, args}]`, `thinking` and its tokens. A
 //! person's step wraps their words in `<USER_REQUEST>`, with agy's own
-//! metadata after them. `GENERIC` is a tool's output; `thinking` is the
-//! model's own reasoning, and neither is shown.
+//! metadata after them. `GENERIC` is a tool's output and is not shown;
+//! `thinking` on a step with no `content` is agy's summarized progress note
+//! (T-1536: its last `\n\n` paragraph, matching agy's live spinner).
 
 use std::path::Path;
 
@@ -153,6 +154,16 @@ fn reply_of(v: &Value) -> Option<&str> {
     v["content"].as_str().map(str::trim).filter(|t| !t.is_empty())
 }
 
+/// An intermediate planner step's summarized thought when it carries no reply
+/// of its own (T-1536): the last non-empty `\n\n` paragraph, matching agy's
+/// `thinkingLiveSnippet`.
+fn thought_of(v: &Value) -> Option<&str> {
+    if !is_step(v, "MODEL", "PLANNER_RESPONSE") || reply_of(v).is_some() {
+        return None;
+    }
+    v["thinking"].as_str()?.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).last()
+}
+
 fn calls_of(v: &Value) -> &[Value] {
     if !is_step(v, "MODEL", "PLANNER_RESPONSE") {
         return &[];
@@ -211,6 +222,7 @@ fn step_key(v: &Value) -> u64 {
 #[derive(Default)]
 struct Tail {
     reply: Option<String>,
+    thought: Option<String>,
     prompt: Option<String>,
     key: Option<u64>,
     said_ms: Option<u64>,
@@ -220,8 +232,8 @@ struct Tail {
 }
 
 /// Walk `text`'s steps from the newest: the newest tool call is what the
-/// agent is doing, and the walk ends at its newest words or the person's
-/// prompt, whichever is later, as Claude's peek does.
+/// agent is doing, and the walk ends at its newest words, intermediate
+/// thought summary, or the person's prompt, whichever is later.
 fn walk(text: &str) -> Tail {
     let mut tail = Tail::default();
     for line in text.lines().rev() {
@@ -238,6 +250,11 @@ fn walk(text: &str) -> Tail {
             tail.said_ms = step_ms(&v);
             return tail;
         }
+        if let Some(words) = thought_of(&v) {
+            tail.thought = Some(words.to_string());
+            tail.said_ms = step_ms(&v);
+            return tail;
+        }
         if let Some(words) = prompt_of(&v) {
             tail.prompt = Some(words);
             tail.said_ms = step_ms(&v);
@@ -248,24 +265,33 @@ fn walk(text: &str) -> Tail {
     tail
 }
 
-/// The card's words: the newest reply, else the person's prompt marked as
-/// theirs. `None` when the file cannot be read.
+/// The card's words: the newest reply, else an intermediate thought summary,
+/// else the person's prompt marked as theirs. `None` when the file cannot be read.
 pub(super) fn preview(path: &Path) -> Option<AgentPreview> {
     let len = std::fs::metadata(path).ok()?.len();
     let mut tail = Tail::default();
     for window in [TAIL_BYTES, TAIL_BYTES_MAX] {
         let text = crate::agents::claude::tail::window_text(path, len, window)?;
         tail = walk(&text);
-        if tail.reply.is_some() || tail.prompt.is_some() || window >= len {
+        if tail.reply.is_some()
+            || tail.thought.is_some()
+            || tail.prompt.is_some()
+            || window >= len
+        {
             break;
         }
     }
+    let thought = tail.reply.is_none() && tail.thought.is_some();
     Some(AgentPreview {
-        text: tail.reply.or_else(|| tail.prompt.map(|p| format!("> {p}"))),
+        text: tail
+            .reply
+            .or(tail.thought)
+            .or_else(|| tail.prompt.map(|p| format!("> {p}"))),
         activity: tail.activity,
         reply_key: tail.key,
         said_ms: tail.said_ms,
         step: tail.step,
+        thought,
     })
 }
 
@@ -307,8 +333,9 @@ fn completed_write(path: &Path, at: u64, result: &Value) -> Option<TranscriptRow
 }
 
 /// What one step shows on a phone (T-626): the person's words, the
-/// agent's, and a line per tool call. Tool output, injected system
-/// messages and the model's reasoning are not rows.
+/// agent's (or its summarized thought on an intermediate tool-calling step,
+/// T-1536), and a line per tool call. Tool output and injected system
+/// messages are not rows.
 pub(super) fn rows(path: &Path, at: u64, v: &Value) -> Vec<TranscriptRow> {
     if is_step(v, "MODEL", "GENERIC") && v["status"] == "DONE" {
         return completed_write(path, at, v).into_iter().collect();
@@ -320,6 +347,8 @@ pub(super) fn rows(path: &Path, at: u64, v: &Value) -> Vec<TranscriptRow> {
     let mut out: Vec<TranscriptRow> = Vec::new();
     if let Some(words) = reply_of(v) {
         out.extend(TranscriptRow::new(at, RowKind::Reply, words, ms));
+    } else if let Some(words) = thought_of(v) {
+        out.extend(TranscriptRow::new(at, RowKind::Thought, words, ms));
     }
     for call in calls_of(v) {
         if let Some((tool, args)) = mcp_call(call) {
@@ -401,12 +430,20 @@ mod tests {
         assert_eq!(p.activity, None, "the reply is the newest step: nothing runs after it");
         assert_eq!(p.said_ms, mesimon_core::adopt::iso_ms("2026-11-14T13:56:21Z"));
         assert!(p.reply_key.is_some());
+        assert!(!p.thought);
 
-        // Cut after the board tool's call: the prompt is the newest words,
-        // and the call is what the agent is on.
+        // Cut after the board tool's call: step 2's intermediate thought
+        // summary is the newest words, `reply_key` stays empty, and step 4's
+        // call is what the agent is on.
         let cut: Vec<&str> = TOOLS.lines().take(5).collect();
         let p = preview(&file(dir.path(), &(cut.join("\n") + "\n"))).unwrap();
-        assert_eq!(p.text.as_deref(), Some("> Answer the question on this ticket"));
+        assert_eq!(
+            p.text.as_deref(),
+            Some(
+                "Initial assessment: need to retrieve the ticket details to understand the user's question fully. The system message indicates the ticket description and notes provide the essential context. First step: use the retrieval tool to access the ticket information."
+            )
+        );
+        assert!(p.thought, "intermediate thinking is marked as a thought, not a reply");
         assert_eq!(p.activity, Some(AgentActivity::Tool("get_ticket".into())));
         assert_eq!(p.step, None, "a board tool is no kind of step the shin acts out");
         assert_eq!(p.reply_key, None);
@@ -443,18 +480,22 @@ mod tests {
     }
 
     #[test]
-    fn the_phone_reads_prompts_replies_and_one_line_per_tool_call() {
+    fn the_phone_reads_prompts_replies_thoughts_and_one_line_per_tool_call() {
         let got: Vec<(RowKind, String)> =
             phone_rows(TOOLS).into_iter().map(|r| (r.kind, r.text)).collect();
         assert_eq!(
             got,
             vec![
                 (RowKind::Prompt, "Answer the question on this ticket".into()),
+                (
+                    RowKind::Thought,
+                    "Initial assessment: need to retrieve the ticket details to understand the user's question fully. The system message indicates the ticket description and notes provide the essential context. First step: use the retrieval tool to access the ticket information.".into(),
+                ),
                 (RowKind::Tool, "read_file get_ticket.json".into()),
                 (RowKind::Tool, "get_ticket".into()),
                 (RowKind::Reply, "PERIWINKLE-98E18D1C".into()),
             ],
-            "no brief, no tool output, no reasoning"
+            "intermediate thought before its tool; final step's thinking suppressed beside content"
         );
         let shell: Vec<RowKind> = phone_rows(SHELL).into_iter().map(|r| r.kind).collect();
         assert_eq!(shell, vec![RowKind::Prompt, RowKind::Tool, RowKind::Reply]);
@@ -521,5 +562,50 @@ mod tests {
         assert_eq!(request("plain").as_deref(), Some("plain"));
         assert_eq!(request("<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"), None);
         assert_eq!(request("<USER_REQUEST>\n  \n</USER_REQUEST>"), None);
+    }
+
+    #[test]
+    fn intermediate_thoughts_take_the_last_paragraph_keep_reply_key_empty_and_yield_to_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let prompt = serde_json::json!({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "created_at": "2026-11-27T11:05:00Z",
+            "content": "<USER_REQUEST>\nFix the seam\n</USER_REQUEST>"
+        });
+        let mid = serde_json::json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "created_at": "2026-11-27T11:05:10Z",
+            "thinking": "First hypothesis about the rule.\n\nSecond paragraph narrows it to U+2514.\n\n   \n\n",
+            "tool_calls": [{"name": "read_file", "args": {"Path": "/repo/src/live.rs"}}]
+        });
+        let p = preview(&file(dir.path(), &format!("{prompt}\n{mid}\n"))).unwrap();
+        assert_eq!(p.text.as_deref(), Some("Second paragraph narrows it to U+2514."));
+        assert!(p.thought);
+        assert_eq!(p.reply_key, None, "thoughts never fire notifications or spoke marks");
+        assert_eq!(p.activity, Some(AgentActivity::Tool("read_file live.rs".into())));
+
+        let done = serde_json::json!({
+            "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "created_at": "2026-11-27T11:05:25Z",
+            "content": "Fixed in `live.rs`.",
+            "thinking": "Final internal check before replying.\n\n"
+        });
+        let full = format!("{prompt}\n{mid}\n{done}\n");
+        let after = preview(&file(dir.path(), &full)).unwrap();
+        assert_eq!(after.text.as_deref(), Some("Fixed in `live.rs`."));
+        assert!(!after.thought);
+        assert!(after.reply_key.is_some());
+
+        let got: Vec<(RowKind, String)> =
+            phone_rows(&full).into_iter().map(|r| (r.kind, r.text)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (RowKind::Prompt, "Fix the seam".into()),
+                (RowKind::Thought, "Second paragraph narrows it to U+2514.".into()),
+                (RowKind::Tool, "read_file live.rs".into()),
+                (RowKind::Reply, "Fixed in `live.rs`.".into()),
+            ]
+        );
     }
 }

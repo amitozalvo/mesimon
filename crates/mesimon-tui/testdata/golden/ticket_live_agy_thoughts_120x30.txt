@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ Fix OSC-11 detection
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  SESSIONS                  2
+
+                                                                                          ⠋ ᐱ agy                  >1y
+                                                                                          ◦ $ bash                 >1y
+                                                                                           x sleep
+
+
+
+
+
+
+   you  >1y
+ ❯ agy show intermediate agent messages in ticket preview
+
+   agy · thinking  >1y                                  2 steps ∙ get_ticket, read_file
+   Checking ticket attachment and transcript schema.
+
+   agy · thinking  >1y                                             1 step ∙ run_command     ▀█ ▄▀▀   █▀
+   Binary inspection confirms Tip lines start with U+2514 rather than U+23BF.               ▄▀▀▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ Earlier output                                                                             ███▀▀████▀▀█ █▀▀▀▀█
+ ⣿ Tracing blank-row collapse in page_view to keep the spinner flush 4s                     █▀█▀▀▀▀██▀▀█ █▀▀▀▀█
+ -- shift+enter  ask agent ----------------------------------------------------             ▀▀▀▀▀▀▀▀▀▀▀█████████▄
+ auto · Gemini 4 Carbon
+ jk select session ∙ enter focus ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n describe                      ? keys

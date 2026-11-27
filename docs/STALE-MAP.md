@@ -52182,3 +52182,51 @@ known core help-search failure. The agy integration suite passed 54 of
 and `staying_on_default_focus_attaches_to_the_editable_unsent_title`, also
 timed out waiting for the board's `opens` hint with the original renderer.
 Both runs had clean fixture audits.
+## Show agy's intermediate thought summaries and live spinner on the ticket preview (T-1536, 2026-11-27)
+
+Disassembly of `agy` 1.5.18 (`chatconverters.StepToSummaryJSON`,
+`decorators.(*transcriptLogDecorator).{AppendStep,SetStep}`) and traces on
+`gemini-4-neon-high` confirmed two halves to agy's progress output:
+
+- `PLANNER_RESPONSE.thinking` in `transcript_full.jsonl` always holds
+  server-summarized thoughts (never `raw_thinking`), flushed as soon as each
+  planner step reaches terminal status and starts its tool calls, never while
+  streaming. High-effort steps can accumulate several `\n\n`-separated summary
+  paragraphs, and agy's own spinner (`render.LastThinkingSnippet`) displays
+  the last paragraph.
+- While a step is actively thinking, only the tmux pane carries the live
+  braille spinner (`⣿ … 4s`). Without an `update_steps` checklist, `agy`
+  1.5.18's `└ Tip: …` row (**U+2514**, not Claude Code's `⎿`) was missed by
+  `strip_hints` and `Shot::anchor`'s single-row fallback pushed the braille
+  spinner into the fade seam.
+
+Shipped:
+- `RowKind::Thought` (`"thought"`) and `AgentPreview::thought` (`Peek::thought`).
+  `agy/history.rs` emits the last non-empty `\n\n` paragraph of `thinking` on
+  content-less `PLANNER_RESPONSE` steps (ignoring `thinking` when `content` is
+  present) and surfaces it in `preview()` with `reply_key: None`, so thoughts
+  update open card previews (`dim2`) and phone cards without firing desktop
+  notifications or unread `✓` spoke marks.
+- On the ticket page, transcript dialog and `mesophon`, trailing `Thought`
+  rows render in quiet ink (`agy · thinking`, `.chat-thought`) with the tool
+  steps each triggered, and collapse once a later `Reply` or `Prompt` lands
+  (rolling their steps onto the preceding message in the TUI, and letting
+  consecutive tool rows fold into one `chat-run` on the phone).
+- `live.rs` strips `└ Tip: …` rows and braille-spinner key hints, walks
+  `Shot::anchor` up to agy's braille spinner (up to 3 wrapped rows) even
+  without a checklist, and omits stripped blank tip rows between the spinner
+  and composer rule in `Shot::page_view`.
+
+Refuted: treating `thinking` as `RowKind::Reply` or setting `reply_key` on it
+(third-person internal summaries looked identical to real replies, bloated
+completed multi-turn scrollback, and triggered spoke-mark / notification
+reveals mid-turn). Claude and Codex transcript parsers were left untouched.
+
+Verification: `node --test state.test.js assets.test.js cold-read-hands.test.js person-hands.test.js second-read-hands.test.js third-read-hands.test.js`
+passed 94/94 (Playwright `ux.test.js` skipped: `playwright` absent in worktree);
+`cargo ut --no-fail-fast` passed across all crates (`mesimon` 74, `mesimon-backend-tmux` 19,
+`mesimon-team` 24, `mesimon-tui` 1629 including `ticket_live_agy_thoughts_120x30`,
+`mesimon-daemon` 1122 with `permission_connection_stays_duplex_until_process_cancellation`
+passing on isolated rerun), reproducing only the pre-existing T-1491
+`help::tests::questions_in_a_persons_words_find_their_passage` failure;
+`agy_e2e::` passed 56/56 and `mod_bridge_e2e::` passed 6/6 with clean fixture audits.

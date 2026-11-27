@@ -1352,7 +1352,11 @@ pub(super) fn render(
     if ctx.row {
         if row_open && !held && notice.is_none() {
             let ramp = if cursorish { &theme.sel } else { &theme.rest };
-            let (dim, faint) = (Style::default().fg(ramp.dim1), Style::default().fg(ramp.dim3));
+            let (dim, quiet, faint) = (
+                Style::default().fg(ramp.dim1),
+                Style::default().fg(ramp.dim2),
+                Style::default().fg(ramp.dim3),
+            );
             let flat = |w: &str| w.split_whitespace().collect::<Vec<_>>().join(" ");
             let words = snooze
                 .filter(|_| selected)
@@ -1361,7 +1365,11 @@ pub(super) fn render(
                     trust_hint.as_deref().filter(|_| selected).map(|w| (w.to_owned(), faint))
                 })
                 .or_else(|| owed_row.filter(|_| selected).map(|w| (flat(w), faint)))
-                .or_else(|| peek.and_then(|pk| pk.card.as_deref()).map(|w| (flat(w), dim)))
+                .or_else(|| {
+                    peek.and_then(|pk| {
+                        pk.card.as_deref().map(|w| (flat(w), if pk.thought { quiet } else { dim }))
+                    })
+                })
                 .or_else(|| wt.and_then(|w| w.detail.as_deref()).map(|w| (flat(w), dim)));
             if let Some((words, style)) = words {
                 let words = truncate(&words, t_cells.saturating_sub(glyph_cells + brief_room));
@@ -1555,12 +1563,14 @@ pub(super) fn render(
             }
         }
 
-        // Peek rows: the latest assistant reply, wrapped inside the card's
+        // Peek rows: the latest assistant reply (or intermediate thought
+        // summary, in the quiet register, T-1536), wrapped inside the card's
         // interior. Two rows (T-829): the gist, with the transcript one
         // focus away.
-        if let Some(words) = peek.and_then(|pk| pk.card.as_deref()) {
+        if let Some((words, thought)) = peek.and_then(|pk| pk.card.as_deref().map(|w| (w, pk.thought))) {
+            let style = if thought { quiet } else { dim };
             for row in crate::peek::wrap(words, t_cells.saturating_sub(2), PEEK_ROWS) {
-                push(vec![Span::styled(format!("  {row}"), dim)]);
+                push(vec![Span::styled(format!("  {row}"), style)]);
             }
         }
         // The summary rows (T-696), under the reply: the open boxes in
