@@ -52311,3 +52311,21 @@ reported one shell task while parked and omitted the field after the task
 finished. The unit suite passed. The agy integration case passed on both
 test transports and checked the live count, the count held in the wake,
 and the cleared views after the final stop.
+
+## Reset agy task evidence on pane replacement and restore live parks (T-1544 review)
+
+Sleeping, exiting or spawning now clears agy's prior task count and stop
+classification. A fully idle Stop from the replacement pane can precede
+its first title and still end the turn normally.
+
+A daemon restart can keep the same pane and its background park. Its first
+idle title with active work restores the stop classification. Shell tasks
+wait for the final Stop, while a subagent-only park can finish when the
+title roster drains. The restored state stamp keeps aging when a fresh
+title moves Monitoring back to Background. A later demotion returns to
+Monitoring and carries that age forward.
+
+The live agy 1.5.18 rig on `gemini-4-neon-high` kept one shell task and
+its age across restart, then cleared the count and delivered the queued
+ask after completion. The clock tests cover both saved park states and
+the 30-minute linger threshold.

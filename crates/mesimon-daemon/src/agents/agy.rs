@@ -729,8 +729,8 @@ fn title_signal(
     payload: &Value,
     record: &mut SessionRecord,
     previous_background: usize,
+    has_tasks: bool,
 ) -> Option<Signal> {
-    use mesimon_core::board::StopReason;
     let background_running = record.agy_background_tasks > 0;
     let completed_now_parked = background_running && record.agy_stop == AgyStop::Completed;
     if completed_now_parked {
@@ -753,12 +753,15 @@ fn title_signal(
         matches!(state, SessionState::RequiresAction { reason: Reason::Question });
     let asked = asking_permission || asking_question || record.on_plan_dialog();
     let turning = *state == SessionState::Running || asked;
-    let parked = matches!(
-        state,
-        SessionState::Idle { stop_reason: StopReason::Background | StopReason::Monitoring }
-    );
+    let parked = state.on_tasks();
     let agent_state = payload.get("agent_state").and_then(Value::as_str);
     if background_running {
+        // The park survives a daemon restart. The idle title restores how
+        // it ends: tasks send a final Stop and a subagent roster can drain
+        // on the title feed alone.
+        if parked && agent_state == Some("idle") && record.agy_stop == AgyStop::None {
+            record.agy_stop = if has_tasks { AgyStop::Reported } else { AgyStop::WaitingForIdle };
+        }
         // Once the lead's turn has ended (`Reported` on `fullyIdle: false`, or
         // `WaitingForIdle` on `fullyIdle: true` with live children) and the
         // lead is idle, keep or enter `Idle{Background}` rather than `Running`.
@@ -942,7 +945,7 @@ impl AgentAdapter for Agy {
                 record.agy_background_tasks =
                     usize::try_from(tasks).unwrap_or(usize::MAX).saturating_add(subagents);
                 result.metadata_changed |= record.agy_background_tasks != previous_background;
-                result.signal = title_signal(payload, record, previous_background);
+                result.signal = title_signal(payload, record, previous_background, tasks > 0);
                 let reviewing = payload["agent_state"] == "reviewing"
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
@@ -1643,6 +1646,38 @@ mod tests {
             Agy.parse_hook(&stop, &mut rec).signal,
             Some(Signal::TurnEnded { outcome: TurnOutcome::Completed })
         );
+    }
+
+    #[test]
+    fn losing_or_replacing_the_pane_clears_the_old_tasks_before_a_new_stop() {
+        use mesimon_core::attention::{Machine, SETTLE_MS};
+        use mesimon_core::board::{ExitReason, StopReason};
+
+        let parked = SessionState::Idle { stop_reason: StopReason::Background };
+        let ended = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        for boundary in [
+            SessionState::Sleeping,
+            SessionState::Exited { reason: ExitReason::Crashed },
+            SessionState::Spawning,
+        ] {
+            let mut rec = record(parked.clone());
+            rec.agy_conversation_id = Some(ID.into());
+            rec.agy_stop = AgyStop::Reported;
+            rec.agy_background_tasks = 2;
+            rec.set_state(boundary.clone());
+            assert_eq!(rec.background_task_count(), 0, "{boundary:?}");
+            assert_eq!(rec.agy_stop, AgyStop::None, "{boundary:?}");
+
+            rec.set_state(SessionState::Spawning);
+            let stop = frame(STOP, json!({"conversationId": ID, "fullyIdle": true}));
+            let signal = Agy.parse_hook(&stop, &mut rec).signal.unwrap();
+            assert_eq!(signal, Signal::TurnEnded { outcome: TurnOutcome::Completed });
+            let mut machine = Machine::new(rec.state.clone(), 0);
+            machine.apply(&signal, 1);
+            machine.tick(1 + SETTLE_MS);
+            assert_eq!(machine.state(), &ended, "{boundary:?}");
+            assert_eq!(rec.background_task_count(), 0);
+        }
     }
 
     #[test]

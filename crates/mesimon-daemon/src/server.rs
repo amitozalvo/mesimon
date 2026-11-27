@@ -1432,6 +1432,21 @@ struct NestedFetch {
     error: Option<(u64, String)>,
 }
 
+fn restore_session_machine(rec: &SessionRecord, now: u64) -> Machine {
+    // A title can affirm a restored agy monitor as Background. Its next
+    // demotion is still a park on tasks, with the same fallback as an agy Stop.
+    let fallback = rec.park_fallback.or_else(|| {
+        (rec.kind == SessionKind::Agy && rec.state.on_tasks()).then_some(StopReason::Monitoring)
+    });
+    Machine::restore_with_teammates(
+        rec.state.clone(),
+        rec.confidence,
+        rec.idle_teammates.iter().cloned(),
+        now,
+    )
+    .with_park_fallback(fallback)
+}
+
 pub fn run(paths: Paths) -> Result<()> {
     let began = Instant::now();
     // First statement: the stamp must describe the binary that is executing,
@@ -1809,16 +1824,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let machines = board
         .sessions
         .iter()
-        .map(|s| {
-            let m = Machine::restore_with_teammates(
-                s.state.clone(),
-                s.confidence,
-                s.idle_teammates.iter().cloned(),
-                now,
-            )
-            .with_park_fallback(s.park_fallback);
-            (s.id, m)
-        })
+        .map(|s| (s.id, restore_session_machine(s, now)))
         .collect();
     let feed = FeedWriter::open(&paths.activity_log())?;
     let modroad = bridge::ModRoad::start(&paths);
@@ -9219,6 +9225,13 @@ impl Daemon {
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
+        // A restored agy park still has its persisted state stamp. Keep
+        // that age when a fresh title moves it from Monitoring to Background.
+        let restored_park_at = if rec.kind == SessionKind::Agy && change.from.on_tasks() {
+            rec.state_changed_at
+        } else {
+            None
+        };
         let now = now_ms();
         rec.park_fallback = park_fallback;
         if rec.kind == SessionKind::Codex {
@@ -9388,7 +9401,7 @@ impl Daemon {
             }
         }
         // And the stretch's start (T-944): kept across the park's demote.
-        let kept = self.tasks_since.get(&id).copied();
+        let kept = self.tasks_since.get(&id).copied().or(restored_park_at);
         match crownwake::tasks_stretch(&change.from, &change.to, now, kept) {
             Some(at) => _ = self.tasks_since.insert(id, at),
             None => _ = self.tasks_since.remove(&id),
@@ -27905,6 +27918,98 @@ mod crown_checkout_tests {
             matches!(exited_resp, Response::Err { .. }),
             "exited session must never receive CrownRules or CROWN.md: {exited_resp:?}"
         );
+    }
+
+    #[test]
+    fn an_agy_idle_title_restores_the_background_count_and_keeps_the_park_clock() {
+        use crate::agents::agy;
+        use mesimon_core::board::AgyStop;
+        use mesimon_core::reconcile::Link;
+        use serde_json::json;
+
+        let lead = "11111111-2222-4333-8444-555555555555";
+        let parked_at = 1_000;
+        let after = 30 * 60_000;
+        for reason in [StopReason::Background, StopReason::Monitoring] {
+            for (task_count, subagents, stop) in [
+                (2, json!([]), AgyStop::Reported),
+                (0, json!([{"status": "running"}, {"status": "running"}]), AgyStop::WaitingForIdle),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+                let seat = &mut d.board.sessions[0];
+                let (id, ticket) = (seat.id, seat.ticket);
+                seat.kind = SessionKind::Agy;
+                seat.agy_conversation_id = Some(lead.into());
+                seat.set_state(SessionState::Idle { stop_reason: reason });
+                seat.state_changed_at = Some(parked_at);
+                seat.agy_background_tasks = 2;
+                seat.agy_stop = stop;
+                let mut restored: SessionRecord =
+                    serde_json::from_value(serde_json::to_value(&*seat).unwrap()).unwrap();
+                let link = Link::Live { session_name: sid, pane_pid: 1 };
+                restored.set_state(restored_state(&link, &restored));
+                assert_eq!(restored.agy_stop, AgyStop::None);
+                assert_eq!(restored.background_task_count(), 0);
+                d.machines.insert(id, restore_session_machine(&restored, now_ms()));
+                *seat = restored;
+                let worker = queued_person_push_tests::worker_ticket(ticket, "IN PROGRESS", "a");
+                d.board.tickets.push(worker);
+                let hook = |event: &str, payload| HookFrame {
+                    session: id.to_string(),
+                    event: event.into(),
+                    reason: None,
+                    pane: None,
+                    road: Road::Hooks,
+                    payload,
+                };
+                let settle = |d: &mut Daemon| {
+                    let machine = d.machines.get_mut(&id).unwrap();
+                    if let Some(change) = machine.tick(now_ms() + attention::SETTLE_MS + 1) {
+                        d.apply_change(id, &change, None, None);
+                    }
+                };
+                d.on_hook(hook(
+                    agy::TITLE,
+                    json!({ "conversation_id": lead, "agent_state": "idle",
+                    "task_count": task_count, "subagents": subagents }),
+                ));
+                settle(&mut d);
+                let seat = &d.board.sessions[0];
+                assert_eq!(seat.state, SessionState::Idle { stop_reason: StopReason::Background });
+                assert_eq!(seat.agy_stop, stop);
+                assert_eq!(d.agent_background(ticket).unwrap().tasks, 2);
+                let since = d.stretch_since(seat);
+                assert_eq!(since, Some(parked_at));
+                assert!(crownwake::linger_due(seat, since, parked_at + after - 1, after).is_none());
+                let linger = crownwake::linger_due(seat, since, parked_at + after, after).unwrap();
+                assert_eq!((linger.tasks, linger.minutes), (2, 30));
+
+                let stale_at = now_ms() + attention::SETTLE_MS + attention::PARK_STALE_MS;
+                let demoted = d.machines.get_mut(&id).unwrap().tick(stale_at).unwrap();
+                assert_eq!(demoted.to, SessionState::Idle { stop_reason: StopReason::Monitoring });
+                d.apply_change(id, &demoted, None, None);
+                assert_eq!(d.stretch_since(&d.board.sessions[0]), since);
+
+                d.on_hook(hook(
+                    agy::TITLE,
+                    json!({ "conversation_id": lead, "agent_state": "idle",
+                    "subagents": [{"status": "completed"}, {"status": "completed"}] }),
+                ));
+                settle(&mut d);
+                if task_count > 0 {
+                    assert!(d.board.sessions[0].state.on_tasks(), "wait for the final Stop");
+                    d.on_hook(hook(agy::STOP, json!({"conversationId": lead, "fullyIdle": true})));
+                    settle(&mut d);
+                }
+                let seat = &d.board.sessions[0];
+                assert_eq!(seat.state, SessionState::Idle { stop_reason: StopReason::EndTurn });
+                assert_eq!(seat.agy_stop, AgyStop::Completed);
+                assert_eq!(seat.background_task_count(), 0);
+                assert!(!d.tasks_since.contains_key(&id));
+                assert!(d.agent_background(ticket).is_none());
+            }
+        }
     }
 
     #[test]

@@ -14,8 +14,8 @@ without asking the person.
 Case `ask-receipt` uses a fixture crown session to ask a live agy worker.
 It checks the same ask id at receipt, at turn end and in the crown wake.
 
-Case `background-ask` reads the live agy task count through get_ticket, queues
-a prompt, and checks that the task's automatic invocation leaves it queued.
+Case `background-ask` reads the live agy task count across a daemon restart,
+queues a prompt, and checks that the task's automatic invocation leaves it queued.
 
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
@@ -352,6 +352,18 @@ class Case:
         self.mark("get_ticket counts the running shell task",
                   view.get("state", {}).get("state") == "background"
                   and view.get("background", {}).get("tasks") == 1)
+
+        parked_at = self.session()["tasks_since"]
+        self.request("shutdown")
+        self.client.close()
+        self.wait("daemon shutdown", lambda: not (self.runtime / "orch.sock").exists(), 15)
+        self.start_daemon()
+        self.tm("resize-window", "-t", self.pane, "-x", "100", "-y", "36")
+        self.wait("the title restores the background task count",
+                  lambda: self.session().get("tasks_running") == 1, 15)
+        self.mark("the restored park keeps its task count and age",
+                  state("background") and self.session().get("tasks_since") == parked_at
+                  and ticket_view().get("background", {}).get("tasks") == 1)
 
         words = f"Reply with {self.nonce} and nothing else."
 

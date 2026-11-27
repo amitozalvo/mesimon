@@ -942,6 +942,8 @@ impl SessionRecord {
             self.agy_review_count = 0;
             self.agy_artifact = AgyArtifact::Unseen;
             self.agy_plan_request = None;
+            self.agy_stop = AgyStop::None;
+            self.agy_background_tasks = 0;
         }
         if !matches!(
             state,

@@ -480,6 +480,24 @@ fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
     c.await_state(id, "parked on timer", |s| {
         *s == SessionState::Idle { stop_reason: StopReason::Background }
     });
+    let parked = c.record(id);
+    assert_eq!(parked.tasks_running, Some(1));
+    bed.h.restart();
+    c = bed.h.client("agy-timers-menus-restarted");
+    hook_send(
+        &bed.h.paths.hook_sock(),
+        &id.to_string(),
+        "AgyTitle",
+        &serde_json::json!({"conversation_id": MINTED, "agent_state": "idle", "task_count": 1})
+            .to_string(),
+    );
+    wait_until_says(
+        Duration::from_secs(5),
+        "the title restores the timer count after restart",
+        || c.record(id),
+        |rec| rec.state == parked.state && rec.tasks_running == Some(1),
+    );
+    assert_eq!(c.record(id).tasks_since, parked.tasks_since);
     assert_eq!(c.board().ticket(t).unwrap().column, "IN PROGRESS");
     assert!(matches!(c.prompt(t, "direct prompt over timer"), Response::Ok));
     bed.await_prompt(2, "turn", "direct prompt over timer");
