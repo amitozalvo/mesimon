@@ -3200,6 +3200,218 @@ fn an_autonomous_crown_answers_agy_questions_and_never_approvals() {
     assert!(bed.printed().iter().all(|(ev, _)| ev != "PreToolUse"), "{:?}", bed.printed());
 }
 
+#[test]
+fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes() {
+    let Some(bed) = Bed::boot("agy-crown-rich-plan", true) else { return };
+    let mut c = bed.h.client("agy-crown-rich-plan");
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    let crown_t = ticket(&mut c, "Crown coordinator");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
+    let Response::Spawned { id: crown_session, .. } = c.request(Command::SpawnSession {
+        ticket: crown_t,
+        kind: SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    }) else {
+        panic!("spawn crown")
+    };
+    agy_board(&mut c);
+    let crown = Principal::Agent { session: crown_session };
+
+    let worker_t = ticket(&mut c, "Investigate T-1554 artifact plan");
+    let worker_key = c.board().ticket(worker_t).unwrap().short_key.clone();
+    let initial = c.agent_read(crown_session, &worker_key).unwrap();
+    let Response::AgentStarted { .. } = c.send(
+        crown.clone(),
+        Command::AgentStartTicket {
+            key: worker_key.clone(),
+            seen: initial.seen,
+            plan: false,
+            tier: None,
+            workspace: Some("worktree".into()),
+            expect_secs: None,
+        },
+    ) else {
+        panic!("crown start worker in worktree")
+    };
+    wait_until(Duration::from_secs(15), "worker worktree spawned", || {
+        c.board().live_agent(worker_t).is_some()
+    });
+    let worker_id = c.board().live_agent(worker_t).unwrap().id;
+    bed.await_prompt(0, "turn", "Investigate T-1554 artifact plan");
+    c.await_state(worker_id, "worker running", |s| *s == SessionState::Running);
+
+    // Worker writes a manual proposal note (`write_note`) alongside a rich Markdown
+    // artifact (`RequestFeedback: true`) containing box-drawing, tabs, and emoji.
+    let worker_principal = Principal::Agent { session: worker_id };
+    let Response::NoteWritten { note: Some(manual_note) } = c.send(
+        worker_principal.clone(),
+        Command::AgentWriteNote {
+            note: None,
+            text: "# Proposal Summary\n\nManual note written alongside the artifact.".into(),
+            key: None,
+        },
+    ) else {
+        panic!("worker manual write_note")
+    };
+
+    let v1 = "# T-1554 Proposal\n\n┌── Plan ──┐\n├──\tstep 1 ⚠️\n└──\tstep 2\n";
+    bed.cue_with("auto-proposal", v1);
+    c.await_state(worker_id, "worker stopped on rich proposal", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+
+    let Response::AgentTicket { ticket: view } = c.send(
+        crown.clone(),
+        Command::AgentReadTicket { key: worker_key.clone(), full: true, plan: true },
+    ) else {
+        panic!("crown get_ticket(full=true, plan=true)")
+    };
+    let needs = view.needs_you.expect("needs_you on crown-started agy plan");
+    assert_eq!(needs.reason, "plan");
+    assert_eq!(needs.detail, None, "must not fall back to review in agy's pane");
+    let req1 = needs.request.expect("needs_you.request present");
+    assert!(req1.ends_with("/proposal.md"), "{req1}");
+    let shown1 = needs.plan.expect("needs_you.plan present");
+    assert!(shown1.contains("┌── Plan ──┐") && shown1.contains("├──"), "{shown1:?}");
+    let plan_note = c.record(worker_id).plan_note.expect("saved plan_note");
+    assert_ne!(plan_note, manual_note, "manual note and plan_note coexist");
+    assert!(view.notes.iter().any(|n| n.id == manual_note));
+    assert!(view.notes.iter().any(|n| n.id == plan_note));
+
+    // `ask_agent` refuses naming `accept_plan`, never `"unreviewed artifact in its pane"`.
+    let ask_refused = c.send(
+        crown.clone(),
+        Command::AgentAskTicket {
+            key: worker_key.clone(),
+            text: "status?".into(),
+            seen: view.seen.clone(),
+            plan: false,
+            deliver: Deliver::Idle,
+            expect_secs: None,
+        },
+    );
+    err_containing(ask_refused, "accept_plan");
+
+    // Supervised mode refuses crown plan actions while preserving authorization boundaries.
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
+        Response::Ok
+    ));
+    let sup_err = c.send(
+        crown.clone(),
+        Command::AgentAcceptPlan {
+            key: worker_key.clone(),
+            seen: view.seen.clone(),
+            request: req1.clone(),
+        },
+    );
+    err_containing(sup_err, "Crown mode is supervised");
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+
+    // 1. Request changes (`accept_plan(change=...)` -> `AgentRevisePlan`).
+    let revise = c.send(
+        crown.clone(),
+        Command::AgentRevisePlan {
+            key: worker_key.clone(),
+            seen: view.seen,
+            request: req1,
+            text: "Add a rollback section to the proposal.".into(),
+        },
+    );
+    assert!(
+        matches!(revise, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "input_sent"),
+        "{revise:?}"
+    );
+    bed.await_prompt(1, "turn", "[Rejected] proposal.md");
+    bed.await_prompt(2, "steer", "Add a rollback section to the proposal.");
+    c.await_state(worker_id, "worker running after crown revise", |s| *s == SessionState::Running);
+
+    // 2. Worker updates its manual note and revises the rich artifact; daemon restarts (`U` handover);
+    //    crown reads `get_ticket(full=true, plan=true)` and approves (`accept_plan`).
+    assert!(matches!(
+        c.send(
+            worker_principal,
+            Command::AgentWriteNote {
+                note: Some(manual_note),
+                text: "# Proposal Summary\n\nUpdated with rollback section.".into(),
+                key: None,
+            },
+        ),
+        Response::NoteWritten { note: Some(_) }
+    ));
+    let v2 = "# T-1554 Proposal v2\n\n├──\tstep 1\n└──\trollback plan ⚠️\n";
+    bed.cue_with("auto-proposal", v2);
+    c.await_state(worker_id, "worker stopped on v2 proposal", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+
+    drop(c);
+    bed.h.restart();
+    let mut c = bed.h.client("agy-crown-rich-plan-after-restart");
+
+    let Response::AgentTicket { ticket: view2 } = c.send(
+        crown.clone(),
+        Command::AgentReadTicket { key: worker_key.clone(), full: true, plan: true },
+    ) else {
+        panic!("crown get_ticket after restart")
+    };
+    let needs2 = view2.needs_you.expect("needs_you preserved across daemon restart");
+    assert_eq!(needs2.detail, None);
+    let req2 = needs2.request.expect("request preserved across daemon restart");
+    assert!(req2.ends_with("/proposal.md"), "{req2}");
+    assert!(needs2.plan.as_deref().is_some_and(|p| p.contains("rollback plan")));
+
+    // Changing the underlying artifact behind the bound request refuses `accept_plan` until re-observed.
+    let artifact_file = bed.h.dir.join("agy-home/brain").join(MINTED).join("proposal.md");
+    std::fs::write(&artifact_file, "Tampered on disk").unwrap();
+    let tampered = c.send(
+        crown.clone(),
+        Command::AgentRevisePlan {
+            key: worker_key.clone(),
+            seen: view2.seen.clone(),
+            request: req2.clone(),
+            text: "Re-read this".into(),
+        },
+    );
+    err_containing(tampered, "artifact changed");
+
+    // Re-cue v2 cleanly and approve with `accept_plan`.
+    bed.cue_with("auto-proposal", v2);
+    wait_until(Duration::from_secs(5), "re-bound v2 request", || {
+        let Response::AgentTicket { ticket: v } = c.send(
+            crown.clone(),
+            Command::AgentReadTicket { key: worker_key.clone(), full: true, plan: true },
+        ) else {
+            return false;
+        };
+        v.needs_you.and_then(|n| n.request).is_some_and(|r| r != req2)
+    });
+    let Response::AgentTicket { ticket: view3 } = c.send(
+        crown.clone(),
+        Command::AgentReadTicket { key: worker_key.clone(), full: true, plan: true },
+    ) else {
+        panic!("crown get_ticket before approve")
+    };
+    let req3 = view3.needs_you.unwrap().request.unwrap();
+    let approved = c.send(
+        crown,
+        Command::AgentAcceptPlan { key: worker_key, seen: view3.seen, request: req3 },
+    );
+    assert!(
+        matches!(approved, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "accepted"),
+        "{approved:?}"
+    );
+    bed.await_prompt(3, "turn", "[Approved] proposal.md");
+    c.await_state(worker_id, "worker running after crown approval", |s| *s == SessionState::Running);
+}
+
 /// A fresh, private shared tmux server and the real board client for each case.
 /// The only provider on these boards is the stand-in installed by Bed.
 mod staged_launch {

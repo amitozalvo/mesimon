@@ -319,7 +319,7 @@ pub struct HookObservation {
     pub signal: Option<mesimon_core::attention::Signal>,
     pub detail: Option<String>,
     pub plan: Option<String>,
-    pub agy_candidate: Option<String>,
+    pub agy_candidate: Option<(String, String)>,
     pub metadata_changed: bool,
 }
 

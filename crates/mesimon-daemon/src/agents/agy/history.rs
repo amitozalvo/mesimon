@@ -99,6 +99,77 @@ impl crate::askqueue::TranscriptBoundary {
     }
 }
 
+/// Check that an offline conversation has not appended a new user prompt or
+/// written a second feedback-requesting Markdown artifact after `transcript_at`
+/// (when the persisted review request was minted). When no byte offset was
+/// recorded, check the latest turn for an unfollowed decision receipt or
+/// sibling feedback artifact; missing history leaves inode and note checks in
+/// charge.
+pub(super) fn review_still_open(path: &Path, name: &str, transcript_at: Option<u64>) -> bool {
+    let Ok(info) = std::fs::metadata(path) else {
+        return transcript_at.is_none();
+    };
+    if !info.is_file() {
+        return false;
+    }
+    let writes_feedback_md = |call: &Value| -> Option<String> {
+        let args = &call["args"];
+        let file = args["Path"].as_str().or_else(|| args["TargetFile"].as_str())?;
+        let base = Path::new(file).file_name().and_then(|f| f.to_str())?;
+        if !base.ends_with(".md") {
+            return None;
+        }
+        let meta = &args["ArtifactMetadata"];
+        let feedback = (meta["UserFacing"] == true || meta["userFacing"] == true)
+            && (meta["RequestFeedback"] == true || meta["requestFeedback"] == true);
+        feedback.then(|| base.to_owned())
+    };
+    if let Some(at) = transcript_at {
+        if info.len() < at {
+            return false;
+        }
+        if info.len() == at {
+            return true;
+        }
+        if info.len() - at > TAIL_BYTES_MAX {
+            return false;
+        }
+        let Some(buf) = read_bytes(path, at, info.len()) else { return false };
+        let Ok(appended) = std::str::from_utf8(&buf) else { return false };
+        for line in appended.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(step) = serde_json::from_str::<Value>(line) else { return false };
+            if is_step(&step, "USER_EXPLICIT", "USER_INPUT") {
+                return false;
+            }
+            for call in calls_of(&step) {
+                if writes_feedback_md(call).is_some_and(|other| other != name) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    if info.len() == 0 {
+        return true;
+    }
+    let Some(tail) = crate::agents::claude::tail::window_text(path, info.len(), TAIL_BYTES_MAX)
+    else {
+        return false;
+    };
+    for line in tail.lines().rev() {
+        let Ok(step) = serde_json::from_str::<Value>(line) else { continue };
+        for call in calls_of(&step) {
+            if let Some(written) = writes_feedback_md(call) {
+                return written == name;
+            }
+        }
+        if let Some(words) = prompt_of(&step) {
+            return super::artifacts::receipt(&words).is_none();
+        }
+    }
+    true
+}
+
 /// An old or duplicated hook with identical text cannot move a different
 /// dispatch: only the first native user occurrence after its own boundary
 /// can confirm the words. A replaced file is not evidence.

@@ -1981,6 +1981,10 @@ pub fn run(paths: Paths) -> Result<()> {
     // used before this existed, so the window is a regression to the old
     // behaviour rather than to no behaviour at all.
     d.queue_shell_env_capture();
+    // Rebuild any persisted Claude or agy plan/question dialogs before the
+    // first client or crown RPC can read `needs_you` (T-933, T-1556).
+    d.recover_persisted_agy_plans();
+    d.control_recover_dialogs();
     // Everything above ran before any client's Hello could be answered
     // (T-1149): a board waits `HELLO_WAIT` for it, and this line is how long
     // that was.
@@ -6856,7 +6860,12 @@ impl Daemon {
                     SessionKind::Bash => SessionKind::Claude,
                     kind => kind,
                 };
-                crate::agents::adapter(hook_kind).map(|adapter| adapter.parse_hook(&frame, record))
+                if hook_kind == SessionKind::Agy {
+                    Some(crate::agents::agy::Agy.parse_observed_hook(&frame, record, agy_automatic))
+                } else {
+                    crate::agents::adapter(hook_kind)
+                        .map(|adapter| adapter.parse_hook(&frame, record))
+                }
             })
             .unwrap_or_default();
         let agy_automatic = agy_automatic && observation.signal == Some(Signal::UserPromptSubmit);
@@ -17987,14 +17996,18 @@ impl Daemon {
             }
         };
         if matches!(response, Response::NoteWritten { .. }) {
-            if let Some(rec) = self
-                .board
-                .pane_target(ticket)
-                .filter(|s| s.agy_plan_request.is_some() && s.plan_note == note)
-            {
-                let id = rec.id;
-                if self.control_plan(id).is_some_and(|(_, markdown)| markdown != text) {
-                    self.agy_note_changed(id);
+            if note.is_some() {
+                if let Some(rec) = self
+                    .board
+                    .pane_target(ticket)
+                    .filter(|s| s.agy_plan_request.is_some() && s.plan_note == note)
+                {
+                    let id = rec.id;
+                    if self.control_plan(id).is_some_and(|(_, markdown)| {
+                        crate::agents::agy::artifacts::plan_note_body(markdown) != text
+                    }) {
+                        self.agy_note_changed(id);
+                    }
                 }
             }
             let summary_after = self.summary_prs_of(ticket);
@@ -19748,6 +19761,15 @@ impl Daemon {
         session: uuid::Uuid,
         request: Option<&str>,
     ) -> Result<ulid::Ulid, &'static str> {
+        self.press_plan_with(session, request, None)
+    }
+
+    fn press_plan_with(
+        &mut self,
+        session: uuid::Uuid,
+        request: Option<&str>,
+        agy_opened: Option<&mut bool>,
+    ) -> Result<ulid::Ulid, &'static str> {
         let Some(rec) = self.board.session(session) else {
             return Err("no such session");
         };
@@ -19776,8 +19798,14 @@ impl Daemon {
                 let request = request.ok_or("open the current plan to decide it")?;
                 let view =
                     artifact_view(&screen.lines.join("\n"), request).ok_or(NOT_RECOGNISED)?;
+                if view == ArtifactView::Closed && agy_opened.as_deref() == Some(&true) {
+                    return Err("opening artifact review");
+                }
                 self.press_artifact_key(session, request, view, true)?;
                 if view != ArtifactView::Selected {
+                    if let Some(opened) = agy_opened {
+                        *opened = true;
+                    }
                     return Err("opening artifact review");
                 }
                 Ok(())

@@ -2242,3 +2242,218 @@ fn a_stated_end_and_a_split_read_keep_the_held_call_s_end() {
         );
     }
 }
+
+/// T-1556: a crown-started `agy` worker stopping on a `RequestFeedback: true`
+/// artifact plan (including rich box-drawing/tab/emoji Markdown alongside an
+/// existing manual `write_note` note) exposes `needs_you.request` and
+/// `needs_you.plan` in `get_ticket(full=true, plan=true)` and supports crown
+/// `accept_plan(change=...)` and `accept_plan` while refusing person-started seats.
+#[test]
+fn crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note() {
+    use mesimon_core::board::{AgentProvider, CrownMode, SessionKind};
+    use mesimon_core::Principal;
+    use std::os::unix::fs::PermissionsExt;
+
+    const FAKE_AGY: &str = include_str!("../common/fake_agy.py");
+    let env = [
+        ("MESIMON_SLEEP_MIN_AGE_MS", "0"),
+        ("MESIMON_PANE_QUIET_MS", "600000"),
+        ("MESIMON_NOTIFY", "off"),
+        ("MESIMON_SOUND", "off"),
+    ];
+    let Some(h) = Harness::boot_staged("plan_agy_crown", None, &env, |owner, repo| {
+        init_repo(repo, "README.md", "agy plan accept fixture.\n");
+        let fake = owner.dir.join("fake_agy.py");
+        std::fs::write(&fake, FAKE_AGY).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = owner.dir.join("agy-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let trusted = serde_json::json!({ "trustedWorkspaces": [repo.display().to_string()] });
+        std::fs::write(home.join("settings.json"), trusted.to_string()).unwrap();
+        owner.set_env("MESIMON_AGY_BIN", &fake);
+        owner.set_env("MESIMON_AGY_HOME", &home);
+    }) else {
+        return;
+    };
+    let mut c = h.client("plan_agy_crown");
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    assert!(matches!(
+        c.request(Command::SetMcpTools { on: true }),
+        Response::Ok
+    ));
+
+    let crown_t = c.create_ticket("Crown");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
+    let crown_session = c.spawn_claude(crown_t);
+    let crown = Principal::Agent { session: crown_session };
+
+    assert!(matches!(
+        c.request(Command::SetAgentProvider { provider: AgentProvider::Agy }),
+        Response::Ok
+    ));
+
+    let cue_dir = h.dir.join("agy-cue");
+    std::fs::create_dir_all(&cue_dir).unwrap();
+    let prompts = || -> Vec<(String, String)> {
+        std::fs::read_to_string(h.dir.join("agy-prompts.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .map(|v| {
+                (
+                    v["how"].as_str().unwrap_or_default().to_string(),
+                    v["text"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    };
+
+    // 1. Person-started agy plan remains refused to the crown.
+    let person_t = c.create_ticket("Person agy plan");
+    let person_key = c.board().ticket(person_t).unwrap().short_key.clone();
+    let Response::Spawned { id: person_id, .. } = c.request(Command::SpawnSession {
+        ticket: person_t,
+        kind: SessionKind::Agy,
+        submit_prompt: true,
+        plan: false,
+    }) else {
+        panic!("spawn person agy")
+    };
+    wait_until(Duration::from_secs(10), "person agy prompt", || {
+        prompts().iter().any(|(_, p)| p == "Person agy plan")
+    });
+    std::fs::write(cue_dir.join("auto-proposal"), "# Person Plan\n\n├── keep person-owned\n")
+        .unwrap();
+    c.await_state(person_id, "person agy at plan", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let Response::AgentTicket { ticket: p_view } = c.send(
+        crown.clone(),
+        Command::AgentReadTicket { key: person_key.clone(), full: true, plan: true },
+    ) else {
+        panic!("read person ticket")
+    };
+    let p_req = p_view.needs_you.expect("person plan projected").request.expect("person request");
+    match c.send(
+        crown.clone(),
+        Command::AgentAcceptPlan { key: person_key, seen: p_view.seen, request: p_req },
+    ) {
+        Response::Err { message } => assert!(message.contains("a person started"), "{message}"),
+        other => panic!("expected person-started refusal, got {other:?}"),
+    }
+    assert!(matches!(c.request(Command::KillSession { id: person_id }), Response::Ok));
+    c.await_state(person_id, "person agy killed", |s| matches!(s, SessionState::Exited { .. }));
+
+    // 2. Crown-started agy worker with a manual `write_note` note + rich artifact plan.
+    let worker_t = c.create_ticket("Crown agy plan");
+    let worker_key = c.board().ticket(worker_t).unwrap().short_key.clone();
+    let Response::AgentTicket { ticket: w_init } = c.send(
+        crown.clone(),
+        Command::AgentReadTicket { key: worker_key.clone(), full: false, plan: false },
+    ) else {
+        panic!("read worker init")
+    };
+    assert!(matches!(
+        c.send(
+            crown.clone(),
+            Command::AgentStartTicket {
+                key: worker_key.clone(),
+                seen: w_init.seen,
+                plan: false,
+                tier: None,
+                workspace: Some("worktree".into()),
+                expect_secs: None,
+            },
+        ),
+        Response::AgentStarted { .. }
+    ));
+    wait_until(Duration::from_secs(15), "crown agy worktree spawned", || {
+        c.board().live_agent(worker_t).is_some()
+    });
+    let worker_id = c.board().live_agent(worker_t).unwrap().id;
+    wait_until(Duration::from_secs(10), "crown agy opening prompt", || {
+        prompts().iter().any(|(_, p)| p == "Crown agy plan")
+    });
+
+    assert!(matches!(
+        c.send(
+            Principal::Agent { session: worker_id },
+            Command::AgentWriteNote {
+                note: None,
+                text: "# Research Note\n\nManual note alongside artifact.".into(),
+                key: None,
+            },
+        ),
+        Response::NoteWritten { note: Some(_) }
+    ));
+
+    let draft_md = "# Proposal Draft\n\n┌── Layout ──┐\n├──\tbox A ⚠️\n└──\tbox B\n";
+    std::fs::write(cue_dir.join("auto-proposal"), draft_md).unwrap();
+    c.await_state(worker_id, "crown agy stopped on draft", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+
+    let Response::AgentTicket { ticket: w_view1 } = c.send(
+        crown.clone(),
+        Command::AgentReadTicket { key: worker_key.clone(), full: true, plan: true },
+    ) else {
+        panic!("read worker draft plan")
+    };
+    let needs1 = w_view1.needs_you.expect("needs_you on draft");
+    assert_eq!(needs1.detail, None);
+    let req1 = needs1.request.expect("draft request");
+    assert!(needs1.plan.as_deref().is_some_and(|p| p.contains("┌── Layout ──┐")));
+
+    let revise_res = c.send(
+        crown.clone(),
+        Command::AgentRevisePlan {
+            key: worker_key.clone(),
+            seen: w_view1.seen,
+            request: req1,
+            text: "Add error handling details.".into(),
+        },
+    );
+    assert!(
+        matches!(revise_res, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "input_sent"),
+        "{revise_res:?}"
+    );
+    wait_until(Duration::from_secs(10), "feedback delivered after rejection", || {
+        let ps = prompts();
+        ps.iter().any(|(h, p)| h == "turn" && p == "[Rejected] proposal.md")
+            && ps.iter().any(|(h, p)| h == "steer" && p == "Add error handling details.")
+    });
+    c.await_state(worker_id, "worker running after revise", |s| *s == SessionState::Running);
+
+    let final_md = "# Proposal Final\n\n├──\terror handling added\n└──\tverified\n";
+    std::fs::write(cue_dir.join("auto-proposal"), final_md).unwrap();
+    c.await_state(worker_id, "crown agy stopped on final plan", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+
+    let Response::AgentTicket { ticket: w_view2 } = c.send(
+        crown.clone(),
+        Command::AgentReadTicket { key: worker_key.clone(), full: true, plan: true },
+    ) else {
+        panic!("read worker final plan")
+    };
+    let needs2 = w_view2.needs_you.expect("needs_you on final");
+    assert_eq!(needs2.detail, None);
+    let req2 = needs2.request.expect("final request");
+    assert!(needs2.plan.as_deref().is_some_and(|p| p.contains("error handling added")));
+
+    let accept_res = c.send(
+        crown,
+        Command::AgentAcceptPlan { key: worker_key, seen: w_view2.seen, request: req2 },
+    );
+    assert!(
+        matches!(accept_res, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "accepted"),
+        "{accept_res:?}"
+    );
+    wait_until(Duration::from_secs(10), "approval delivered", || {
+        prompts().iter().any(|(h, p)| h == "turn" && p == "[Approved] proposal.md")
+    });
+    c.await_state(worker_id, "worker running after approval", |s| *s == SessionState::Running);
+}

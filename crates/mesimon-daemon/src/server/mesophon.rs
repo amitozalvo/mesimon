@@ -1808,7 +1808,59 @@ impl Daemon {
     /// none for a spell the hook stream already gave a dialog, so a plan
     /// removed after delivery is never resurrected. Closing edges also
     /// fence their request before its result reaches the file.
-    fn control_recover_dialogs(&mut self) {
+    /// Rebuild persisted single-artifact `agy` plan stops once at daemon
+    /// startup (`U` handover), without touching live sessions on `control_tick`
+    /// while a turn or read retry is still settling.
+    pub(super) fn recover_persisted_agy_plans(&mut self) {
+        let ids: Vec<_> = self
+            .board
+            .sessions
+            .iter()
+            .filter(|s| s.kind == SessionKind::Agy && s.on_plan_dialog())
+            .map(|s| s.id)
+            .collect();
+        let mut dirty = false;
+        for id in ids {
+            if self.control.dialogs.contains_key(&id) {
+                continue;
+            }
+            let recovered = self.board.session(id).and_then(|rec| {
+                let request = rec.agy_plan_request.clone()?;
+                if self.control_dialog_edge(id, &request).is_some() {
+                    return None;
+                }
+                let (name, markdown, note) = crate::agents::agy::artifacts::recover(
+                    rec,
+                    &crate::agents::agy::home().join("brain"),
+                )?;
+                (self.saved_plan(id).as_deref() == Some(note.as_str()))
+                    .then_some((request, name, markdown))
+            });
+            if let Some((request, name, markdown)) = recovered {
+                if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                    rec.agy_artifact = mesimon_core::board::AgyArtifact::Named(name);
+                    if rec.detail.take().is_some() {
+                        dirty = true;
+                    }
+                }
+                self.control.dialogs.insert(
+                    id,
+                    api::Dialog { request, content: api::DialogContent::Plan { markdown } },
+                );
+                self.control_changed();
+            } else if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                let detail = Some(crate::agents::agy::artifacts::IN_PANE.to_owned());
+                dirty |= rec.agy_plan_request.take().is_some() || rec.detail != detail;
+                rec.agy_artifact = mesimon_core::board::AgyArtifact::PaneOnly;
+                rec.detail = detail;
+            }
+        }
+        if dirty {
+            self.persist_sessions();
+        }
+    }
+
+    pub(super) fn control_recover_dialogs(&mut self) {
         const GIVEN: u64 = u64::MAX;
         use mesimon_core::board::Reason;
         let board = &self.board;
@@ -2044,7 +2096,9 @@ impl Daemon {
             return Err("artifact changed; read the current card");
         }
         if self.control_plan(id).is_none_or(|(r, markdown)| {
-            r != request || self.saved_plan(id).as_deref() != Some(markdown)
+            r != request
+                || self.saved_plan(id).as_deref()
+                    != Some(crate::agents::agy::artifacts::plan_note_body(markdown).as_str())
         }) {
             return Err("ticket plan note changed; review in agy's pane");
         }
@@ -3106,7 +3160,9 @@ impl Daemon {
                 return Err("artifact changed; read get_ticket again".into());
             }
             if self.control_plan(id).is_none_or(|(r, markdown)| {
-                r != request || self.saved_plan(id).as_deref() != Some(markdown)
+                r != request
+                    || self.saved_plan(id).as_deref()
+                        != Some(crate::agents::agy::artifacts::plan_note_body(markdown).as_str())
             }) {
                 return Err("ticket plan note changed; review in agy's pane".into());
             }
@@ -3770,18 +3826,19 @@ impl Daemon {
             && self.board.session(id).is_some_and(|s| s.agy_review_count > 0)
         {
             let candidate = observation.agy_candidate.take();
+            let candidate_req = candidate.as_ref().map(|(request, _)| request.as_str());
             let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
                 return;
             };
-            let new_stop = rec.agy_plan_request != candidate;
+            let new_stop = rec.agy_plan_request.as_deref() != candidate_req;
             if new_stop {
                 // Retire the old card before attempting to replace the note.
                 observation.metadata_changed |= rec.agy_plan_request.take().is_some();
             }
-            let plan = observation.plan.take().filter(|text| {
-                self.saved_plan(id).as_ref() == Some(text) || self.record_plan(id, text.clone())
+            let note_saved = observation.plan.take().is_some_and(|text| {
+                self.saved_plan(id).as_ref() == Some(&text) || self.record_plan(id, text)
             });
-            let projection = candidate.zip(plan);
+            let projection = candidate.filter(|_| note_saved);
             let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
                 return;
             };
@@ -14608,6 +14665,104 @@ mod t1518_tests {
                 crate::ingest::parse_frame(format!("{pre_hdr}\n{right_pre}").as_bytes()).unwrap(),
             );
             assert!(d.control.dialog_deliveries[&worker_id].walk.decision_seen);
+            d.control.dialog_deliveries.remove(&worker_id);
+
+            // T-1556: rich Markdown artifact (`├──`, `\t`, `⚠️`) alongside a manual `write_note`
+            // exposes `needs_you.request` and `needs_you.plan` (never `"review in agy's pane"`),
+            // survives daemon dialog recovery and sibling note edits, and withdraws only when
+            // `plan_note` itself is edited.
+            let Response::NoteWritten { note: Some(manual_note) } = d.write_note(
+                worker_ticket,
+                None,
+                "# Proposal summary\n\nManual note written alongside artifact.".into(),
+                None,
+                &Principal::Agent { session: worker_id },
+            ) else {
+                panic!("manual write_note")
+            };
+            let rich_body = "# T-1554 Proposal\n\n├── server.rs\n└──\tartifacts.rs ⚠️\n";
+            std::fs::write(&proposal_path, rich_body).unwrap();
+            std::fs::write(
+                conv_dir.join("proposal.md.metadata.json"),
+                r#"{"userFacing":true,"requestFeedback":true}"#,
+            )
+            .unwrap();
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{header}\n{post_payload}").as_bytes()).unwrap(),
+            );
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{title_hdr}\n{title_payload}").as_bytes())
+                    .unwrap(),
+            );
+
+            let needs = d.agent_needs_you(worker_ticket, true).expect("needs_you on rich artifact");
+            assert_eq!(needs.reason, "plan");
+            assert_eq!(needs.detail, None, "must not fall back to review in agy's pane");
+            let rich_req = needs.request.expect("bound request for rich artifact");
+            assert!(rich_req.ends_with("/proposal.md"), "{rich_req}");
+            let shown_plan = needs.plan.expect("needs_you.plan present");
+            assert!(
+                shown_plan.contains("├── server.rs") && !shown_plan.contains('\u{fe0f}'),
+                "{shown_plan:?}"
+            );
+            let plan_note_id = d.board.session(worker_id).and_then(|s| s.plan_note).unwrap();
+            assert_ne!(plan_note_id, manual_note, "manual note and plan_note are distinct");
+
+            // Editing the manual note or adding another note keeps the bound plan intact.
+            assert!(matches!(
+                d.write_note(
+                    worker_ticket,
+                    Some(manual_note),
+                    "# Proposal summary\n\nUpdated manual note.".into(),
+                    None,
+                    &Principal::Agent { session: worker_id },
+                ),
+                Response::NoteWritten { note: Some(_) }
+            ));
+            assert_eq!(
+                d.agent_needs_you(worker_ticket, true).and_then(|n| n.request),
+                Some(rich_req.clone())
+            );
+
+            // Simulate daemon handover: `dialogs` and `agy_artifact` start empty, `recover_persisted_agy_plans`
+            // rebuilds the projection from the verified request, file stamp, and saved `plan_note`.
+            d.control.dialogs.clear();
+            d.control.dialogs_read.clear();
+            d.board.sessions.iter_mut().find(|s| s.id == worker_id).unwrap().agy_artifact =
+                mesimon_core::board::AgyArtifact::Unseen;
+            d.recover_persisted_agy_plans();
+            let recovered =
+                d.agent_needs_you(worker_ticket, true).expect("recovered needs_you after restart");
+            assert_eq!(recovered.detail, None);
+            assert_eq!(recovered.request.as_deref(), Some(rich_req.as_str()));
+            assert!(recovered.plan.as_deref().is_some_and(|p| p.contains("├── server.rs")));
+
+            // Crown revise passes the `saved_plan == plan_note_body(markdown)` check on the rich artifact.
+            d.crown_plan_revise(
+                crown_ticket,
+                crown_session,
+                worker_ticket,
+                &worker_key,
+                &rich_req,
+                "Keep the tree diagram and split into two commits".into(),
+            )
+            .expect("crown revise accepted on rich artifact");
+            d.control.dialog_deliveries.remove(&worker_id);
+
+            // Editing `plan_note` itself withdraws the decision to pane-only review.
+            assert!(matches!(
+                d.write_note(
+                    worker_ticket,
+                    Some(plan_note_id),
+                    "Edited plan note".into(),
+                    None,
+                    &Principal::Local,
+                ),
+                Response::NoteWritten { note: Some(_) }
+            ));
+            let withdrawn = d.agent_needs_you(worker_ticket, true).unwrap();
+            assert_eq!(withdrawn.detail.as_deref(), Some(crate::agents::agy::artifacts::IN_PANE));
+            assert!(withdrawn.request.is_none());
         });
     }
 }

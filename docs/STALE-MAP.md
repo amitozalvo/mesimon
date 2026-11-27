@@ -52591,3 +52591,38 @@ can then say the turn finished without repeating the delivery.
 `raise_hand`'s always-in-context MCP tool description (`crates/mesimon-core/src/mcp.rs`, 873 B <= `MAX_TOOL_BYTES`) and `PERSONS_STEPS` now state the multi-hand model and off-board pane rule directly: a ticket holds up to nine open hands at once (one per item left to the person), a hand for the person stops no turn and stays across turns until lowered by the person or withdrawn by the session, and any step, edit, cleanup or choice left only in pane text (even non-blocking or in an active exchange) is not on the board and reads as done, while an ordinary finished turn already reads as done. Preserves `T-930`'s factual-only voice, `lint_tool_text`, and the Phase 1 ownership, replay, replacement, receipt and crown-claim semantics.
 
 Added the shared `followup` rig case (`ci/rig/person_hands.py`, blind Claude `PH3`, Codex `hand-followup` with server-qualified `mesimon · <tool>` approval matching, and `agy` `hand-keep`/`hand-withdraw`/`hand-followup`) testing a second-turn active exchange with one hand already open and a non-blocking person-only board cleanup (`CLEANUP` tag registration, requiring positive registration/creation wording and rejecting deletion/removal or completion claims). Live `agy` 1.5.18 run on `gemini-4-neon-high` passed on the first run with a clean fixture audit: the crowned seat kept its initial `'Review the label'` hand open, answered `25`, and added a second open hand (`"Register new tag 'CLEANUP' in the board's tag registry"`). Claude live tiers were left unrun per quota hold until Nov 28.
+## Crown `accept_plan` approves and revises `agy` artifact plans (T-1556, 2026-11-27)
+
+On `T-1554`, a crown-started `agy` worker stopped on a single `RequestFeedback:
+true` Artifact beside a manual `write_note` proposal note, yet `get_ticket`
+returned `detail: "review in agy's pane"` with no `request` or `plan`, and
+`ask_agent` refused as an unreviewed pane-only artifact.
+
+Refuted: requiring `sanitize_note` (`scrub_cells`) output to equal the raw
+artifact bytes (`size == bytes.len() && bytes == text.as_bytes()`) before
+naming a single-artifact stop. Any box-drawing diagram (`├──`, `───`), tab,
+variation-selector emoji (`⚠️`), `\r\n`, or >32 KiB file dropped
+`agy_candidate` while still saving `plan_note`. `store::load` also cleared
+`seat.agy_plan_request` unconditionally on daemon handovers (`U`), and
+automatic background/subagent wakes (`AgyPreInvocation` at `invocationNum == 0`
+with no new `USER_INPUT`) wiped `rec.agy_artifact` before the turn stopped.
+
+`agy::artifacts::observe` now projects the full UTF-8 Markdown (up to
+`HOOK_FRAME_MAX_BYTES`) into `DialogContent::Plan` for `needs_you.plan` and
+`phone_dialog`, while saving `plan_note_body` (cell-scrubbed and bounded to
+`NOTE_MAX_BYTES`) on the ticket; `press_artifact_key`, `crown_plan_revise`, and
+`write_note` (only when editing `Some(plan_note)`, never sibling notes) check
+`saved_plan` against `plan_note_body(markdown)`. `artifacts::written` ignores
+errored `PostToolUse` frames, accepts PascalCase and camelCase
+`ArtifactMetadata`, falls back to `<name>.metadata.json` when an edit omits
+inline metadata, and checks canonical folder identity. `Agy::parse_observed_hook`
+preserves `rec.agy_artifact` across automatic `PreInvocation` wakes.
+`Daemon::recover_persisted_agy_plans` restores verified single-artifact stops
+once at startup (rechecking inode revision, `saved_plan`, sibling sidecars, and
+transcript entries after the `@offset` recorded in `agy_plan_request`) without
+running on `control_tick`, and `CrownPlan` tracks `agy_opened` so `accept_plan`
+sends `C-r` once before confirming `y` while keeping supervised-crown and
+person-started refusals intact.
+
+Verification: `cargo ut`, `plan_accept_e2e::` (27 passed), `agy_e2e::` (60
+passed), `crown_e2e::the_crown_accepts_a_plan`, and `git diff --check`.

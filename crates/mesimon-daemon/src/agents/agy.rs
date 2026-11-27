@@ -844,15 +844,13 @@ fn title_signal(
     }
 }
 
-impl AgentAdapter for Agy {
-    fn capabilities(&self) -> AgentCapabilities {
-        AgentCapabilities {
-            observation: ObservationMode::Hooks,
-            resume: ResumePolicy::FreshWhenHistoryMissing,
-        }
-    }
-
-    fn parse_hook(&self, frame: &HookFrame, record: &mut SessionRecord) -> HookObservation {
+impl Agy {
+    pub(crate) fn parse_observed_hook(
+        &self,
+        frame: &HookFrame,
+        record: &mut SessionRecord,
+        automatic: bool,
+    ) -> HookObservation {
         let mut result = HookObservation::default();
         let payload = &frame.payload;
         // Every hook names the conversation (`conversationId`), and the
@@ -892,7 +890,8 @@ impl AgentAdapter for Agy {
             // A later model call continues this turn. The hook reader
             // checks whether a first call actually took a new prompt.
             PRE_INVOCATION => {
-                let first = payload.get("invocationNum").and_then(Value::as_u64).unwrap_or(0) == 0;
+                let first = !automatic
+                    && payload.get("invocationNum").and_then(Value::as_u64).unwrap_or(0) == 0;
                 if first || record.agy_review_count > 0 {
                     result.metadata_changed |= artifacts::end_review(record);
                 }
@@ -983,6 +982,19 @@ impl AgentAdapter for Agy {
             _ => {}
         }
         result
+    }
+}
+
+impl AgentAdapter for Agy {
+    fn capabilities(&self) -> AgentCapabilities {
+        AgentCapabilities {
+            observation: ObservationMode::Hooks,
+            resume: ResumePolicy::FreshWhenHistoryMissing,
+        }
+    }
+
+    fn parse_hook(&self, frame: &HookFrame, record: &mut SessionRecord) -> HookObservation {
+        self.parse_observed_hook(frame, record, false)
     }
 
     fn preview(&self, path: &Path) -> Option<AgentPreview> {
@@ -1154,7 +1166,8 @@ mod tests {
 
             let obs1 = Agy.parse_hook(&review("auto", 1), &mut rec);
             assert_eq!(obs1.plan.as_deref(), Some("# First proposal"));
-            let req1 = obs1.agy_candidate.expect("auto mode proposal bound");
+            let (req1, md1) = obs1.agy_candidate.expect("auto mode proposal bound");
+            assert_eq!(md1, "# First proposal");
             assert!(req1.ends_with("/proposal.md"), "{req1}");
             rec.agy_plan_request = Some(req1.clone());
             assert!(artifacts::current(&rec, &req1));
@@ -1164,7 +1177,8 @@ mod tests {
             let _ = Agy.parse_hook(&post(&proposal, true), &mut rec);
             assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
             let obs2 = Agy.parse_hook(&review("plan", 1), &mut rec);
-            let req2 = obs2.agy_candidate.expect("plan mode proposal bound");
+            let (req2, md2) = obs2.agy_candidate.expect("plan mode proposal bound");
+            assert_eq!(md2, "# Revised proposal");
             assert!(req2.ends_with("/proposal.md") && req2 != req1, "{req2}");
 
             // Non-feedback `.md` writes do not disturb the single witnessed feedback artifact.
@@ -1227,7 +1241,10 @@ mod tests {
                 }),
             );
             let obs = Agy.parse_hook(&no_mode_title, &mut rec);
-            assert!(obs.agy_candidate.as_deref().is_some_and(|r| r.ends_with("/proposal.md")));
+            assert!(obs
+                .agy_candidate
+                .as_ref()
+                .is_some_and(|(r, md)| r.ends_with("/proposal.md") && md == "# Revised proposal"));
             assert_eq!(obs.plan.as_deref(), Some("# Revised proposal"));
 
             // Explicit `AgyMode::Default` in session `--settings` still demotes to `PaneOnly`.
@@ -1306,6 +1323,105 @@ mod tests {
             );
             let _ = Agy.parse_hook(&replace_meta, &mut rec);
             assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+        });
+    }
+
+    #[test]
+    fn box_drawing_tabs_emoji_and_large_artifacts_bind_and_survive_automatic_wakes() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_home(root.path(), || {
+            let dir = root.path().join("brain").join(ID);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let mut rec = record(SessionState::Running);
+            rec.agy_conversation_id = Some(ID.into());
+
+            let proposal = dir.join("proposal.md");
+            let rich = "# Architecture\r\n\r\n┌── box ──┐\n│\tstep 1 ⚠️ │\n└── end ──┘\n";
+            std::fs::write(&proposal, rich).unwrap();
+            let post = frame(
+                POST_TOOL_USE,
+                json!({
+                    "conversationId": ID,
+                    "artifactDirectoryPath": dir,
+                    "toolCall": {
+                        "id": "w1",
+                        "name": "write_file",
+                        "args": {
+                            "Path": proposal,
+                            "ArtifactMetadata": {
+                                "UserFacing": true,
+                                "RequestFeedback": true,
+                            }
+                        }
+                    }
+                }),
+            );
+            let _ = Agy.parse_hook(&post, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+
+            // Failed PostToolUse on another `.md` file does not demote the witnessed artifact.
+            let failed_other = frame(
+                POST_TOOL_USE,
+                json!({
+                    "conversationId": ID,
+                    "artifactDirectoryPath": dir,
+                    "error": "file already exists",
+                    "toolCall": {
+                        "id": "w2",
+                        "name": "write_file",
+                        "args": {
+                            "Path": dir.join("other.md"),
+                            "ArtifactMetadata": {
+                                "UserFacing": true,
+                                "RequestFeedback": true,
+                            }
+                        }
+                    }
+                }),
+            );
+            let _ = Agy.parse_hook(&failed_other, &mut rec);
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+
+            // An automatic subagent/background wake at `invocationNum: 0` keeps the witnessed artifact.
+            let auto_wake = frame(
+                PRE_INVOCATION,
+                json!({
+                    "conversationId": ID,
+                    "invocationNum": 0,
+                    "lastUserInput": "Initial prompt"
+                }),
+            );
+            let wake_obs = Agy.parse_observed_hook(&auto_wake, &mut rec, true);
+            assert_eq!(wake_obs.signal, Some(Signal::TurnStarted));
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+
+            let review = frame(
+                TITLE,
+                json!({
+                    "conversation_id": ID,
+                    "cycle_mode": "auto",
+                    "agent_state": "reviewing",
+                    "artifact_count": 1,
+                }),
+            );
+            let obs = Agy.parse_hook(&review, &mut rec);
+            let (req, md) = obs.agy_candidate.expect("rich markdown artifact bound");
+            assert!(req.ends_with("/proposal.md"), "{req}");
+            assert_eq!(md, rich);
+            assert_eq!(obs.plan.as_deref(), Some(artifacts::plan_note_body(rich).as_str()));
+
+            // Artifacts exceeding `NOTE_MAX_BYTES` still bind for crown/phone review while saving a bounded note.
+            let large = "x".repeat(40_000);
+            std::fs::write(&proposal, &large).unwrap();
+            let _ = Agy.parse_hook(&post, &mut rec);
+            let obs_large = Agy.parse_hook(&review, &mut rec);
+            let (req_large, md_large) = obs_large.agy_candidate.expect("large artifact bound");
+            assert!(req_large.ends_with("/proposal.md") && req_large != req);
+            assert_eq!(md_large.len(), 40_000);
+            let saved = obs_large.plan.expect("bounded plan note");
+            assert!(saved.len() <= mesimon_core::board::NOTE_MAX_BYTES);
+            assert!(saved.contains("40000 bytes") && saved.contains("truncated"));
         });
     }
 

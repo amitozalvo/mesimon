@@ -45,6 +45,7 @@ pub(super) struct CrownPlan {
     asked_at: u64,
     /// The deadline for the hook edge, once the Enter went in.
     pressed: Option<u64>,
+    agy_opened: bool,
     agy_confirmed: bool,
     /// Passes that found no dialog to press, and the last reason.
     tries: u8,
@@ -80,6 +81,7 @@ impl Daemon {
                 reply: None,
                 asked_at: now_ms(),
                 pressed: None,
+                agy_opened: false,
                 agy_confirmed: false,
                 tries: 0,
                 miss: "",
@@ -226,6 +228,7 @@ impl Daemon {
         for (id, plan) in &self.crown_plans {
             if plan.pressed.is_some()
                 || plan.miss == PANE_IN_MODE
+                || plan.miss == A_PERSON_ATTACHED
                 || self.plan_accept.contains_key(id)
             {
                 continue;
@@ -245,9 +248,14 @@ impl Daemon {
         }
         let mut changed = false;
         for id in due {
-            let request = self.crown_plans[&id].request.clone();
-            let pressed = self.press_plan(id, Some(&request));
+            let (request, mut agy_opened) = {
+                let plan = &self.crown_plans[&id];
+                (plan.request.clone(), plan.agy_opened)
+            };
+            let was_opened = agy_opened;
+            let pressed = self.press_plan_with(id, Some(&request), Some(&mut agy_opened));
             let Some(plan) = self.crown_plans.get_mut(&id) else { continue };
+            plan.agy_opened = agy_opened;
             match pressed {
                 Ok(_) => {
                     plan.pressed = Some(now_ms() + PLAN_ACCEPT_CONFIRM_MS);
@@ -263,7 +271,9 @@ impl Daemon {
                     changed = true;
                 }
                 Err(why) => {
-                    plan.tries = plan.tries.saturating_add(1);
+                    if !(why == "opening artifact review" && !was_opened && agy_opened) {
+                        plan.tries = plan.tries.saturating_add(1);
+                    }
                     plan.miss = why;
                 }
             }
@@ -327,6 +337,8 @@ impl Daemon {
                 settled.push((*id, "unknown", Some("state_changed".into())));
             } else if plan.miss == PANE_IN_MODE {
                 settled.push((*id, "unknown", Some(PANE_IN_MODE.into())));
+            } else if plan.miss == A_PERSON_ATTACHED {
+                settled.push((*id, "unknown", Some(A_PERSON_ATTACHED.into())));
             } else if plan.tries >= PLAN_ACCEPT_TRIES {
                 settled.push((*id, "unknown", Some(miss_word(plan.miss).into())));
             } else if plan.reply.is_some() && now >= plan.asked_at + CROWN_PLAN_WAIT_MS {
@@ -442,10 +454,15 @@ pub(super) fn park_in(
 fn miss_word(miss: &str) -> &'static str {
     if miss == crate::plan_dialog::NOT_AT_DEFAULT {
         "not_at_default"
-    } else if miss == crate::plan_dialog::NOT_RECOGNISED || miss.is_empty() {
+    } else if miss == crate::plan_dialog::NOT_RECOGNISED
+        || miss == "opening artifact review"
+        || miss.is_empty()
+    {
         "shape_unrecognised"
     } else if miss == "could not press enter" {
         "pane_unreachable"
+    } else if miss == A_PERSON_ATTACHED {
+        A_PERSON_ATTACHED
     } else {
         "state_changed"
     }
@@ -460,8 +477,10 @@ mod tests {
     fn a_miss_is_named_in_a_word() {
         assert_eq!(miss_word(crate::plan_dialog::NOT_AT_DEFAULT), "not_at_default");
         assert_eq!(miss_word(crate::plan_dialog::NOT_RECOGNISED), "shape_unrecognised");
+        assert_eq!(miss_word("opening artifact review"), "shape_unrecognised");
         assert_eq!(miss_word(""), "shape_unrecognised");
         assert_eq!(miss_word("could not press enter"), "pane_unreachable");
+        assert_eq!(miss_word(A_PERSON_ATTACHED), A_PERSON_ATTACHED);
         assert_eq!(miss_word("no plan waiting"), "state_changed");
     }
 }
