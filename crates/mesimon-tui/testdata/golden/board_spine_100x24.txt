@@ -21,4 +21,4 @@
 
 
  T-1 Decay treatments ∙ created >1y ago
- enter ticket ∙ HJKL move card ∙ tab description                                  esc menu ∙ ? keys
+ enter agent ∙ space ticket ∙ HJKL move card ∙ tab description                    esc menu ∙ ? keys

@@ -21,4 +21,4 @@
 
 
  T-1 Decay treatments         claude 5h 91% resets 17:50 ∙ week 63% ∙ Fable 64%
- enter ticket ∙ HJKL move card ∙ tab description              esc menu ∙ ? keys
+ enter agent ∙ space ticket ∙ HJKL move card                  esc menu ∙ ? keys

@@ -397,10 +397,9 @@ pub(crate) static LESSONS: &[Lesson] = &[
     Lesson {
         group: "Agents",
         title: "Quick start",
-        about: "A ticket and its agent in one go: o, its title, then enter files it and \
-                enter again starts an agent on it, the title as the brief (shift+enter does \
-                both where your terminal sends it). On your own board you are then in the \
-                agent's session; the board is a key away.",
+        about: "Press o, type the title, then shift+enter to file the ticket and start its \
+                agent. To file first, press enter to save, then space to open the ticket page \
+                and enter on + agent session to start its agent.",
         seed: board,
         show: &[
             Say("o, then the title"),
@@ -409,25 +408,27 @@ pub(crate) static LESSONS: &[Lesson] = &[
             Say("enter files it"),
             K(Key::Enter),
             Wait(300),
-            Say("enter again starts its agent"),
+            Say("space opens the ticket page"),
+            K(Key::Space),
+            Say("enter on + agent session starts its agent"),
             K(Key::Enter),
             Wait(1_000),
             Say("it is working, and the card moved to IN PROGRESS"),
             Wait(1_500),
         ],
-        ask: Some("press o, type a title, then enter twice"),
+        ask: Some("press o, type a title, then enter, space and enter"),
         done: Some(|w, _| w.board.sessions.iter().any(|s| s.kind.is_agent())),
     },
     Lesson {
         group: "Agents",
         title: "Start an agent",
-        about: "On a card with no agent, enter opens the ticket's page: enter on + agent \
-                session starts one there, its title and description as the brief. On a card \
-                whose agent is working, enter goes straight to it.",
+        about: "Space opens the ticket's page. Enter on + agent session starts one there \
+                with the title and description as its brief. On the board, Settings › Behaviour \
+                › Enter on a card chooses whether enter opens the agent or the ticket page.",
         seed: board,
         show: &[
-            Say("enter opens the ticket's page"),
-            K(Key::Enter),
+            Say("space opens the ticket's page"),
+            K(Key::Space),
             Wait(600),
             Say("enter on + agent session starts one"),
             K(Key::Enter),
@@ -436,7 +437,7 @@ pub(crate) static LESSONS: &[Lesson] = &[
             K(Key::Char('q')),
             Wait(1_200),
         ],
-        ask: Some("press enter on a card, then enter on + agent session"),
+        ask: Some("press space on a card, then enter on + agent session"),
         done: Some(|w, _| w.board.sessions.iter().any(|s| s.kind.is_agent())),
     },
     Lesson {

@@ -4,7 +4,7 @@
       │                                                                                                          │
    Dec│  Theme               Awake on Remote Control   ○ off                                                     │
       │                      Snake while idle          ○ off                                                     │
-   Key│  Appearance          Enter on a working card   ● agent   ○ ticket page                                   │
+   Key│  Appearance          Enter on a card           ● agent   ○ ticket page                                   │
       │                      Mouse                     ● on                                                      │
       │  Notifications       Editor                    auto                                                      │
       │                                                                                                          │

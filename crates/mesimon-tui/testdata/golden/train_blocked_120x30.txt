@@ -27,4 +27,4 @@
 
 
  merge train held for T-5 — uncommitted changes in the main checkout — commit or stash them first
- enter ticket ∙ HJKL move card ∙ tab description                                                      esc menu ∙ ? keys
+ enter agent ∙ space ticket ∙ HJKL move card ∙ tab description                                        esc menu ∙ ? keys

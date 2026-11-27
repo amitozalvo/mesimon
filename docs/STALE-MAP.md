@@ -52096,3 +52096,26 @@ compact and crown cases passed across hooks and mod with two isolated
 reruns. The new hooks fixture passed after putting its simulated crown
 at idle. The existing mod plan-parking case passed alone after an
 artifact-note timeout in the batch.
+
+## Board Enter follows the card setting (T-1537, 2026-11-27)
+
+T-1173 applied `enter_opens_ticket_page` only to working cards and gave a
+newly filed ticket a one-press start shortcut. Board Enter now uses the same
+setting for every agent state. **Agent** focuses the current seat, resumes a
+parked seat, or starts an agent on an empty seat. **Ticket page** opens the
+page and selects the working or waiting agent when present. Space always
+opens the page. Column headings still open column settings, and joined
+boards without a checkout open the ticket page. The setting reads
+**Enter on a card** and keeps its existing machine preference key.
+
+A parked resume reuses the ticket rail's focus path. A reply that defers
+behind the old pane's reaper can arrive before a worktree status changes,
+so the TUI waits for the session snapshot. A refusal or an expired wait on
+the selected card opens the page where its status can be read.
+
+The unit run covered both keys in both modes across empty, sleeping,
+running and idle seats, plus recent filing, deferred wake, refusal and help.
+`cargo ut --no-fail-fast` reproduced the known T-1491 help-search failure
+for `what can my agents see`. The three `slow_tmux_e2e` cases passed with a
+clean fixture audit. Reviewed 50 golden changes for the footer and setting
+label. `git diff --check` passed.

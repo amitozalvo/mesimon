@@ -961,7 +961,7 @@ fn eased(at: Instant, over: Duration) -> Option<f32> {
     Some(1.0 - (1.0 - t) * (1.0 - t))
 }
 
-/// A claude mid-turn or waiting on the user: Enter goes straight to it.
+/// The agent to highlight when Board Enter opens the ticket page.
 fn is_hot(s: &mesimon_core::board::SessionRecord) -> bool {
     s.kind.is_agent()
         && matches!(s.state, SessionState::Running | SessionState::RequiresAction { .. })
@@ -1747,6 +1747,13 @@ enum FocusOrigin {
 enum FocusTarget {
     Session(uuid::Uuid, FocusOrigin),
     Terminal,
+}
+
+struct PendingSpawnFocus {
+    ticket: ulid::Ulid,
+    kind: SessionKind,
+    since: u64,
+    resume: Option<(uuid::Uuid, Instant)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2651,16 +2658,12 @@ pub struct App {
     /// (`Response::Provisioning`); this parks the focus half of that keypress.
     /// The first refresh that shows the replayed session finishes it; any
     /// other keypress abandons it (the user moved on — never yank focus).
-    pending_spawn_focus: Option<(ulid::Ulid, SessionKind, u64)>,
+    pending_spawn_focus: Option<PendingSpawnFocus>,
     /// The fresh agy pane to focus after its registry closes.
     pending_stage_focus: Option<uuid::Uuid>,
     /// The session a running handover holds focus on (and where the focus
     /// started) — released on return.
     focused_session_hint: Option<FocusTarget>,
-    /// The ticket the composer just minted: its next plain Enter spawns claude
-    /// straight away (the fresh-ticket fast path). Any other key closes the
-    /// window — browsing away means the moment passed.
-    just_created: Option<ulid::Ulid>,
     /// Every prompt sent from the board this run, oldest first, one copy of
     /// each (a repeat moves to the end), at most `PROMPT_HISTORY_MAX`. `↑`
     /// in a prompt field walks it — see `HistoryWalk`.
@@ -3091,7 +3094,6 @@ impl App {
             pending_stage_focus: None,
             pending_spawn_focus: None,
             focused_session_hint: None,
-            just_created: None,
             prompt_history: Vec::new(),
             recent_tickets: Vec::new(),
             rich_keys: false,
@@ -4434,8 +4436,16 @@ impl App {
             if rec.is_some_and(|r| r.state.has_pane()) {
                 return self.focus_session(id);
             }
+            if let Some(ticket) = rec.map(|r| r.ticket) {
+                if self.screen == Screen::Board && self.subject() == Some(ticket) {
+                    self.status = "agy could not start".into();
+                    self.page_on_session(ticket, id);
+                }
+            }
         }
-        let Some((ticket, kind, since)) = self.pending_spawn_focus else {
+        let Some(&PendingSpawnFocus { ticket, kind, since, resume }) =
+            self.pending_spawn_focus.as_ref()
+        else {
             return Ok(());
         };
         // An answer asked before the key (T-812 review) shows neither the
@@ -4454,29 +4464,44 @@ impl App {
         if let Some(sid) = self
             .rail_sessions(ticket)
             .iter()
-            .find(|s| s.kind == kind && s.state.has_pane())
+            .find(|s| {
+                s.kind == kind && resume.is_none_or(|(id, _)| s.id == id) && s.state.has_pane()
+            })
             .map(|s| s.id)
         {
             self.pending_spawn_focus = None;
             return self.focus_session(sid);
         }
-        match self.wt_item(ticket).map(|w| (w.status.clone(), w.detail.clone())) {
-            Some((s, _)) if s == "queued" || s == "provisioning" => {} // still in flight
+        let binding = self.wt_item(ticket);
+        let worktree_status = binding.map(|w| w.status.as_str());
+        // A wake can also wait for the old pane's reaper on an attached
+        // worktree or the shared checkout. Neither shows a queued worktree.
+        if matches!(worktree_status, Some("queued" | "provisioning"))
+            || (worktree_status != Some("error")
+                && resume.is_some_and(|(_, deadline)| Instant::now() < deadline))
+        {
+            return Ok(());
+        }
+        match (resume, worktree_status) {
+            (Some(_), None | Some("attached")) => self.status = "session could not wake".into(),
             // Binding landed in this snapshot with no session: the daemon's
             // replayed spawn errored (binding + session land in the same
             // writer turn, so "attached, no session" is never a race).
-            Some((s, _)) if s == "attached" => {
-                self.pending_spawn_focus = None;
+            (_, Some("attached")) => {
                 self.status = "worktree ready ∙ session spawn failed — c retries".into();
             }
-            Some((s, detail)) => {
-                self.pending_spawn_focus = None;
-                self.status = format!(
-                    "worktree {s} ∙ {}",
-                    detail.unwrap_or_else(|| "provisioning failed".into())
-                );
+            (_, Some(s)) => {
+                let detail =
+                    binding.and_then(|w| w.detail.as_deref()).unwrap_or("provisioning failed");
+                self.status = format!("worktree {s} ∙ {detail}");
             }
-            None => self.pending_spawn_focus = None, // binding vanished
+            (_, None) => {} // binding vanished
+        }
+        self.pending_spawn_focus = None;
+        if let Some((sid, _)) = resume {
+            if self.screen == Screen::Board && self.subject() == Some(ticket) {
+                self.page_on_session(ticket, sid);
+            }
         }
         Ok(())
     }
@@ -5505,6 +5530,15 @@ impl App {
         if self.reconcile_due {
             self.reconcile_after_landing()?;
             dirty = true;
+        }
+        if self
+            .pending_spawn_focus
+            .as_ref()
+            .and_then(|focus| focus.resume)
+            .is_some_and(|(_, deadline)| Instant::now() >= deadline)
+        {
+            self.settle_pending_spawn_focus()?;
+            dirty |= self.pending_spawn_focus.is_none();
         }
         let wire = !self.merge_in_flight();
         // Async board-changed events from the daemon: however many, one
@@ -9739,9 +9773,6 @@ impl App {
             page_desc_folds: matches!(self.screen, Screen::Ticket { .. })
                 && self.page_desc_folds.get(),
             page_desc_folded: !self.prefs.page_description,
-            // Enter goes to the agent only while the setting leaves it
-            // there (T-1173): on, Enter is the page and `space` falls silent.
-            ticket_hot: !self.prefs.enter_ticket_page && sessions.iter().any(|s| is_hot(s)),
             can_undo: undo.is_some(),
             undo_word: match undo {
                 Some(LastUndo::Archive(_)) => "undo archive",
@@ -10562,10 +10593,8 @@ impl App {
         // A chord tail keeps its own arming (the scope carries it) until the
         // dispatch below either consumes it or cancels it.
         let was = (self.delete_armed.take(), self.archive_armed.take(), self.snooze_armed.take());
-        // The fresh-ticket window lives exactly one Enter long — and so
-        // does the terminal's adoption (T-366).
+        // A terminal adoption is confirmed by the next Enter (T-366).
         if !matches!(key, Key::Enter) {
-            self.just_created = None;
             self.adopt_armed = None;
         }
         // The page's hands for the person (phase 1): `;` picks the next,
@@ -11869,9 +11898,9 @@ impl App {
             Verb::EnterTicketPage => {
                 let on = !self.prefs.enter_ticket_page;
                 let word = if on {
-                    "enter on a working card opens the ticket page"
+                    "enter on a card opens the ticket page"
                 } else {
-                    "enter on a working card goes to the agent"
+                    "enter on a card goes to the agent"
                 };
                 self.set_pref(word, |p| p.enter_ticket_page = on);
             }
@@ -14451,11 +14480,7 @@ impl App {
         }
     }
 
-    /// Board Enter is "get me working": a live agent focuses directly, a
-    /// just-composed ticket starts one, and only then does Enter mean the
-    /// ticket page. The hint says which BEFORE the press (`ticket_hot`).
-    /// Settings › Behaviour › Enter on a working card (T-1173) can send a
-    /// live agent's card to the page as well.
+    /// Board Enter follows Settings › Behaviour › Enter on a card.
     fn board_enter(&mut self) -> Result<()> {
         if self.on_column_header() {
             return self.open_column_settings();
@@ -14464,22 +14489,33 @@ impl App {
             return Ok(());
         };
         let ticket = t.id;
-        let fresh = self.just_created.take() == Some(ticket);
         let hot = self.rail_sessions(ticket).into_iter().find(|s| is_hot(s)).map(|s| s.id);
-        if let Some(sid) = hot.filter(|_| self.prefs.enter_ticket_page) {
-            // The page, its rail on the agent Enter would have gone to.
-            self.page_on_session(ticket, sid);
-        } else if let Some(sid) = hot {
-            self.focus_session(sid)?;
-            if self.pending_attach.is_none() && self.focus_ask.is_none() {
-                // Focus refused: fall open to the ticket page, where the
-                // status explains itself.
+        if self.prefs.enter_ticket_page || self.content_only() {
+            if let Some(sid) = hot {
                 self.page_on_session(ticket, sid);
+            } else {
+                self.open_page(ticket);
             }
-        } else if fresh {
-            self.spawn_and_focus(ticket, self.agent_kind_for(ticket))?;
+            return Ok(());
+        }
+
+        let sid = hot.or_else(|| self.board.live_agent(ticket).map(|s| s.id));
+        if let Some(sid) = sid {
+            self.focus_session(sid)?;
         } else {
-            self.open_page(ticket);
+            self.spawn_and_focus(ticket, self.agent_kind_for(ticket))?;
+        }
+        // A refused start, resume or attach leaves its status on the page.
+        if self.screen == Screen::Board
+            && self.pending_attach.is_none()
+            && self.focus_ask.is_none()
+            && self.pending_spawn_focus.is_none()
+            && self.pending_stage_focus.is_none()
+        {
+            match sid {
+                Some(sid) => self.page_on_session(ticket, sid),
+                None => self.open_page(ticket),
+            }
         }
         Ok(())
     }
@@ -18097,15 +18133,11 @@ impl App {
             Response::Created { id } => {
                 self.refresh()?;
                 self.select_ticket(id);
-                if start.is_some() {
+                if let Some(plan) = start {
                     self.start_composed(id, plan);
-                    return Ok(());
+                } else {
+                    self.status = "ticket saved".into();
                 }
-                // Enter-Enter: the next plain Enter starts claude on
-                // the fresh ticket (board_enter's fast path).
-                self.just_created = Some(id);
-                self.status =
-                    format!("enter starts {} ∙ space opens the ticket", keymap::AGENT_WORD);
             }
             Response::Err { message } => {
                 self.status = message;
@@ -18709,7 +18741,12 @@ impl App {
             // intent finishes this keypress then.
             Response::Provisioning => {
                 self.status = "provisioning worktree ∙ session starts when ready".into();
-                self.pending_spawn_focus = Some((ticket, kind, self.snapshot_sent));
+                self.pending_spawn_focus = Some(PendingSpawnFocus {
+                    ticket,
+                    kind,
+                    since: self.snapshot_sent,
+                    resume: None,
+                });
                 self.refresh_soon()?;
             }
             Response::Err { message } => self.refuse(ticket, message),
@@ -18780,8 +18817,13 @@ impl App {
                     // focus finishes this keypress when the pane lands.
                     Response::Provisioning => {
                         let word = if kind.is_agent() { keymap::AGENT_WORD } else { "shell" };
-                        self.status = format!("provisioning worktree ∙ {word} wakes when ready");
-                        self.pending_spawn_focus = Some((ticket, kind, self.snapshot_sent));
+                        self.status = format!("waking {word} ∙ waiting for its pane");
+                        self.pending_spawn_focus = Some(PendingSpawnFocus {
+                            ticket,
+                            kind,
+                            since: self.snapshot_sent,
+                            resume: Some((sid, Instant::now() + crate::client::RESPONSE_WAIT)),
+                        });
                         self.refresh_soon()?;
                         return Ok(());
                     }
@@ -19468,8 +19510,7 @@ pub(crate) mod test_support {
         pub crown_doc_bodies: std::collections::HashMap<mesimon_core::command::CrownScope, String>,
     }
 
-    /// The fake daemon's fresh ticket: always `T-999` at the bottom of the
-    /// column, which is what the "just created" tests select by.
+    /// The fake daemon's fresh ticket: always `T-999` at the bottom of the column.
     fn fake_ticket(column: String, title: String, workspace: Option<WorkspaceStrategy>) -> Ticket {
         Ticket {
             id: ulid::Ulid(999),
@@ -20011,6 +20052,14 @@ pub(crate) mod test_support {
                     let id = rec.id;
                     self.board.sessions.push(rec);
                     return Ok(Response::Spawned { id, fresh: false });
+                }
+                Command::ResumeSession { id, .. } => {
+                    if let Some(s) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                        if matches!(s.state, SessionState::Sleeping) {
+                            s.set_state(SessionState::Spawning);
+                            return Ok(Response::Spawned { id, fresh: false });
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -21026,7 +21075,6 @@ mod tests {
         app.poll_submission().unwrap();
         app.poll_created().unwrap();
         assert!(matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "next draft"));
-        assert!(app.just_created.is_none(), "late creation must not redirect Enter on a new draft");
         assert!(app.board.tickets.iter().any(|t| t.title == "first ticket"));
     }
 
@@ -22782,8 +22830,7 @@ mod tests {
         assert!(log[create..].contains("why\\nand how"), "the description rides the mint: {log}");
         assert!(!log.contains("WriteNote"), "no second trip for the note: {log}");
         assert!(!log.contains("SpawnSession"), "^s asks nothing: {log}");
-        assert!(app.just_created.is_some(), "the Enter window opens");
-        assert!(app.status.contains("enter starts agent"), "{}", app.status);
+        assert_eq!(app.status, "ticket saved");
     }
 
     /// Without the kitty tier ctrl+shift+s ARRIVES as ctrl+s, and the press
@@ -22845,7 +22892,6 @@ mod tests {
         assert!(log.contains("submit_prompt: true"), "the title is submitted: {log}");
         assert_eq!(app.screen, Screen::Board, "stays on the board");
         assert!(app.status.contains("agent started"), "{}", app.status);
-        assert_eq!(app.just_created, None, "no Enter window: the agent is already on it");
     }
 
     /// Shift+Enter in the editor is a newline, in the composer's description
@@ -26705,8 +26751,7 @@ mod tests {
                     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
                 }
                 "compose" => {
-                    app.just_created = Some(ulid::Ulid(1));
-                    app.board_enter().unwrap();
+                    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
                 }
                 "prompt" => app.start_composed(ulid::Ulid(1), false),
                 _ => unreachable!(),
@@ -27326,26 +27371,22 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_plain_ticket_opens_the_ticket_screen() {
-        let mut app = app_three_columns();
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
-    }
-
-    #[test]
-    fn enter_right_after_compose_spawns_claude() {
-        // o, title, Enter mints the ticket; the next Enter starts the work.
-        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
-        press(&mut app, 'o');
-        press(&mut app, 'n');
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.just_created, Some(ulid::Ulid(999)));
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent_contains(&sent, "SpawnSession"));
-        assert!(app.pending_attach.is_some(), "spawned session focuses");
-        assert_eq!(app.screen, Screen::Board, "focus starts from the board");
-        // Consumed: a third Enter (post-unfocus) must not spawn again — the
-        // awake-claude fast path owns it now.
+    fn enter_after_filing_follows_the_setting() {
+        for page in [false, true] {
+            let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+            app.seed_pref(|p| p.enter_ticket_page = page);
+            press(&mut app, 'o');
+            press(&mut app, 'n');
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            let ticket = ulid::Ulid(999);
+            assert_eq!(app.selected_ticket().map(|t| t.id), Some(ticket));
+            assert_eq!(app.status, "ticket saved");
+            assert!(!sent_contains(&sent, "SpawnSession"));
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            assert_eq!(sent_contains(&sent, "SpawnSession"), !page);
+            assert_eq!(app.pending_attach.is_some(), !page);
+            assert_eq!(app.ticket_page(), page.then_some(ticket));
+        }
     }
 
     /// The board's ask key on the ticket page (T-476): the same field, the
@@ -30279,14 +30320,11 @@ mod tests {
         assert_eq!(app.screen, Screen::Board, "the board never leaves");
         assert!(app.pending_attach.is_none(), "no handover — that is the point");
         assert_eq!(app.mode, Mode::Normal, "the composer closed");
-        // The agent is already running, so the fresh-ticket Enter window must
-        // NOT be armed — the next Enter means what it always means.
-        assert_eq!(app.just_created, None);
     }
 
     /// Same gesture on a terminal that cannot spell the key: crossterm reports
     /// a plain Enter, and a plain Enter is exactly what the user gets — the
-    /// ticket, the armed fast path, no surprise agent.
+    /// saved ticket with an empty agent seat.
     #[test]
     fn shift_enter_degrades_to_plain_save_without_rich_keys() {
         let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
@@ -30380,7 +30418,6 @@ mod tests {
             other => panic!("the draft is gone: {other:?}"),
         }
         assert_eq!(app.status, "could not create ticket");
-        assert_eq!(app.just_created, None);
         assert!(app.board.tickets.iter().all(|t| t.title != "n"), "no half-made ticket");
         assert!(!sent_contains(&sent, "WriteNote"), "{:?}", sent.borrow());
         assert!(!sent_contains(&sent, "SetTag"), "{:?}", sent.borrow());
@@ -30866,28 +30903,6 @@ mod tests {
     }
 
     #[test]
-    fn any_other_key_closes_the_compose_fast_path() {
-        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
-        press(&mut app, 'o');
-        press(&mut app, 'n');
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        press(&mut app, 'j'); // browsing away — the moment passed
-        assert_eq!(app.just_created, None);
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(!sent_contains(&sent, "SpawnSession"));
-        assert!(matches!(app.screen, Screen::Ticket { .. }));
-    }
-
-    #[test]
-    fn enter_with_running_claude_focuses_directly() {
-        let (mut app, sent, _sid) = app_with_claude(SessionState::Running, false);
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent_contains(&sent, "FocusStart"));
-        assert!(app.pending_attach.is_some());
-        assert_eq!(app.screen, Screen::Board, "no ticket-screen detour");
-    }
-
-    #[test]
     fn enter_with_needs_you_claude_focuses_directly() {
         // A waiting permission prompt is exactly where Enter should land.
         let state =
@@ -30898,30 +30913,87 @@ mod tests {
         assert_eq!(app.screen, Screen::Board);
     }
 
-    /// Settings › Behaviour › Enter on a working card (T-1173): on, Enter
-    /// on a running or needs-you agent opens the ticket page, its rail on
-    /// that agent, the footer says `ticket` before the press and `space`
-    /// falls silent; the row's Enter flips it back.
     #[test]
-    fn enter_on_a_working_card_can_open_the_ticket_page() {
-        let needs_you =
-            SessionState::RequiresAction { reason: mesimon_core::board::Reason::Permission };
-        for state in [SessionState::Running, needs_you] {
-            let (mut app, sent, _sid) = app_with_claude(state.clone(), false);
-            assert_eq!(
-                keymap::hint_for(Scope::Board, Verb::Act, &app.ctx()),
-                Some(("enter", "agent"))
-            );
-            app.seed_pref(|p| p.enter_ticket_page = true);
-            let ctx = app.ctx();
-            assert_eq!(keymap::hint_for(Scope::Board, Verb::Act, &ctx), Some(("enter", "ticket")));
-            assert_eq!(keymap::hint_for(Scope::Board, Verb::TicketScreen, &ctx), None);
-            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-            assert!(!sent_contains(&sent, "FocusStart"), "{state:?} must not focus");
-            assert!(app.pending_attach.is_none());
-            assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
+    fn board_enter_and_space_follow_the_setting_across_agent_states() {
+        for page in [false, true] {
+            for state in [
+                None,
+                Some(SessionState::Sleeping),
+                Some(SessionState::Running),
+                Some(SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn }),
+            ] {
+                for key in [KeyCode::Enter, KeyCode::Char(' ')] {
+                    let (mut app, sent, sid) = match state.clone() {
+                        Some(state) => {
+                            let (app, sent, sid) = app_with_claude(state, false);
+                            (app, sent, Some(sid))
+                        }
+                        None => {
+                            let (app, sent) =
+                                App::for_test_logged(board_three_columns(), theme(), false);
+                            (app, sent, None)
+                        }
+                    };
+                    app.seed_pref(|p| p.enter_ticket_page = page);
+                    let context = format!("{key:?}, ticket page={page}, state={state:?}");
+                    let ctx = app.ctx();
+                    assert_eq!(
+                        keymap::hint_for(Scope::Board, Verb::Act, &ctx),
+                        Some(("enter", if page { "ticket" } else { "agent" })),
+                        "{context}"
+                    );
+                    assert_eq!(
+                        keymap::hint_for(Scope::Board, Verb::TicketScreen, &ctx),
+                        Some(("space", "ticket")),
+                        "{context}"
+                    );
+
+                    app.handle_key(key, KeyModifiers::NONE).unwrap();
+                    let focus = !page && key == KeyCode::Enter;
+                    assert_eq!(app.pending_attach.is_some(), focus, "{context}");
+                    assert_eq!(app.ticket_page(), (!focus).then_some(ulid::Ulid(1)), "{context}");
+                    assert_eq!(
+                        sent_contains(&sent, "SpawnSession"),
+                        focus && sid.is_none(),
+                        "{context}"
+                    );
+                    let resumed = focus && state == Some(SessionState::Sleeping);
+                    assert_eq!(sent_contains(&sent, "ResumeSession"), resumed, "{context}");
+                    assert!(!sent_contains(&sent, "WakeSession"), "{context}");
+                    assert_eq!(sent_contains(&sent, "FocusStart"), focus, "{context}");
+                    if let Some(sid) = sid.filter(|_| focus) {
+                        assert!(
+                            sent_contains(&sent, &format!("FocusStart {{ session: {sid} }}")),
+                            "{context}"
+                        );
+                    }
+                }
+            }
         }
-        let (mut app, _sent, _sid) = app_with_claude(SessionState::Running, false);
+    }
+
+    #[test]
+    fn board_enter_in_page_mode_selects_the_hot_agent() {
+        let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
+        app.board_mut().sessions.insert(
+            0,
+            mesimon_core::board::SessionRecord::new(
+                uuid::Uuid::from_u128(8),
+                SessionKind::Bash,
+                ulid::Ulid(1),
+                vec!["zsh".into()],
+                "/repo".into(),
+                SessionState::Running,
+            ),
+        );
+        app.seed_pref(|p| p.enter_ticket_page = true);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.selected_session(), Some(sid));
+    }
+
+    #[test]
+    fn enter_ticket_page_setting_toggles() {
+        let mut app = app_three_columns();
         let ctx = app.ctx();
         app.dispatch(Verb::EnterTicketPage, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert!(app.prefs.enter_ticket_page);
@@ -30931,29 +31003,71 @@ mod tests {
     }
 
     #[test]
-    fn enter_fast_paths_only_a_hot_claude() {
-        // Neither running nor needs-you — idle, sleeping — opens the ticket
-        // page, where the state is visible before entering the pane.
-        for state in [
-            SessionState::Sleeping,
-            SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn },
-        ] {
-            let (mut app, sent, _sid) = app_with_claude(state.clone(), false);
-            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-            assert!(!sent_contains(&sent, "FocusStart"), "{state:?} must not focus");
-            assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
+    fn refused_wake_opens_the_ticket_page_on_the_parked_agent() {
+        struct RefuseResume(Box<dyn Transport>);
+        impl Transport for RefuseResume {
+            fn request(&mut self, command: Command) -> Result<Response> {
+                if matches!(command, Command::ResumeSession { .. }) {
+                    return Ok(Response::Err { message: "cannot wake the agent".into() });
+                }
+                self.0.request(command)
+            }
+
+            fn poll_event(&mut self) -> bool {
+                self.0.poll_event()
+            }
         }
+
+        let (mut app, sent, sid) = app_with_claude(SessionState::Sleeping, false);
+        let inner = std::mem::replace(&mut app.client, Box::new(Dead));
+        app.client = Box::new(RefuseResume(inner));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.selected_session(), Some(sid));
+        assert_eq!(app.status, "cannot wake the agent");
+        assert!(app.pending_attach.is_none());
+        assert!(!sent_contains(&sent, "FocusStart"));
+        assert!(!sent_contains(&sent, "SpawnSession"));
     }
 
-    /// Space always opens the ticket page, even when Enter would have gone
-    /// straight to a live agent. It is the only spelling — 04 §2.0 bans
-    /// shift+Enter as an atom, and Enter already means "get me working".
     #[test]
-    fn space_opens_the_ticket_page_past_a_live_agent() {
-        let (mut app, sent, _sid) = app_with_claude(SessionState::Running, false);
-        app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
-        assert!(!sent_contains(&sent, "FocusStart"));
-        assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
+    fn board_enter_waits_for_a_deferred_wake_on_a_shared_checkout() {
+        struct ParkedResume(Box<dyn Transport>);
+        impl Transport for ParkedResume {
+            fn request(&mut self, command: Command) -> Result<Response> {
+                if matches!(command, Command::ResumeSession { .. }) {
+                    return Ok(Response::Provisioning);
+                }
+                self.0.request(command)
+            }
+
+            fn poll_event(&mut self) -> bool {
+                self.0.poll_event()
+            }
+        }
+
+        for wakes in [true, false] {
+            let (mut app, sent, sid) = app_with_claude(SessionState::Sleeping, false);
+            let inner = std::mem::replace(&mut app.client, Box::new(Dead));
+            app.client = Box::new(ParkedResume(inner));
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.screen, Screen::Board);
+            assert!(app.pending_spawn_focus.is_some());
+            assert!(!sent_contains(&sent, "FocusStart"));
+
+            if wakes {
+                app.board_mut().sessions[0].set_state(SessionState::Spawning);
+                app.settle_pending_spawn_focus().unwrap();
+                assert!(app.pending_attach.is_some());
+                assert!(sent_contains(&sent, &format!("FocusStart {{ session: {sid} }}")));
+            } else {
+                app.pending_spawn_focus.as_mut().unwrap().resume = Some((sid, Instant::now()));
+                app.pump().unwrap();
+                assert_eq!(app.selected_session(), Some(sid));
+                assert_eq!(app.status, "session could not wake");
+                assert!(app.pending_attach.is_none());
+            }
+            assert!(app.pending_spawn_focus.is_none());
+        }
     }
 
     #[test]
@@ -33748,7 +33862,6 @@ mod tests {
         assert!(app.duplicate_armed.is_none());
         assert_eq!(app.board.tickets.len(), count + 1);
         assert_ne!(app.subject(), Some(original));
-        assert!(app.just_created.is_none(), "no composer Enter-to-start shortcut");
         assert_eq!(app.status, "ticket duplicated");
     }
 

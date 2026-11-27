@@ -32,7 +32,7 @@
  │    Adopt a session              │                                                                                                    │ │
  │                                 │                                                                                                    │ │
  │  THE BOARD                      │ T-1 Fix the login redirect ∙ created just now                                                      │ │
- │    Columns                      │ enter ticket ∙ HJKL move card ∙ tab description                                  esc menu ∙ ? keys │ │
+ │    Columns                      │ enter agent ∙ space ticket ∙ HJKL move card ∙ tab description                    esc menu ∙ ? keys │ │
  │                                 ╰────────────────────────────────────────────────────────────────────────────────────────────────────╯ │
  │                                                                                                                                        │
  │                                                                                                                                        │

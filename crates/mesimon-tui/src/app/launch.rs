@@ -153,7 +153,7 @@ impl App {
         // A parked start sends words unless it is the `enter` road, whose
         // press also asked for the pane (`pending_spawn_focus`).
         let sends = rec.map_or_else(
-            || !self.pending_spawn_focus.is_some_and(|(t, ..)| t == ticket),
+            || !self.pending_spawn_focus.as_ref().is_some_and(|focus| focus.ticket == ticket),
             |r| r.pending_submit,
         );
         Some(Launch { worktree, init, agent, sends, fresh: s.fresh })

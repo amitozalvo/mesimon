@@ -197,9 +197,7 @@ impl App {
         if self.input_generation == follow.generation {
             self.select_ticket(follow.id);
             if follow.start.is_none() {
-                self.just_created = Some(follow.id);
-                self.status =
-                    format!("enter starts {} ∙ space opens the ticket", keymap::AGENT_WORD);
+                self.status = "ticket saved".into();
             }
         }
         if let Some(plan) = follow.start {

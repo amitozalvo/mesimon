@@ -1343,9 +1343,6 @@ pub struct Ctx {
     pub page_desc_folds: bool,
     /// The ticket page folds its description to its first row (T-1302).
     pub page_desc_folded: bool,
-    /// A running or waiting claude — Enter would focus it rather than open
-    /// the ticket page.
-    pub ticket_hot: bool,
     // ---- board affordances ----
     pub can_undo: bool,
     /// What `u` would undo right now — "undo delete", "undo archive".
@@ -1835,8 +1832,7 @@ pub struct Ctx {
     /// whether a person holds the snake now (its steering keys are theirs)
     /// rather than the cpu.
     pub idle_snake: bool,
-    /// Board Enter opens the ticket page even where an agent is running
-    /// (T-1173): the preference, and already folded into `ticket_hot`.
+    /// Board Enter opens the ticket page on every card when set.
     pub enter_ticket_page: bool,
     pub game_human: bool,
     /// The header chip the cursor is on, while the header has it.
@@ -2518,18 +2514,14 @@ static BOARD: &[Binding] = &[
         keys: &[Key::Enter],
         verb: Verb::Act,
         show: "enter",
-        // Enter is "get me working": it focuses a live agent when there is
-        // one, and the hint says which it will be BEFORE the press. On a
-        // column header it opens the column's settings (T-117). The words
-        // are the destination alone (T-1132, author: "enter and space take
-        // too much space"): `enter agent ∙ space ticket`.
+        // The board setting chooses Enter's destination for every card.
         hint: |c| {
             if c.col_header {
                 "column settings"
-            } else if c.ticket_hot {
-                "agent"
-            } else {
+            } else if c.enter_ticket_page || c.content_only {
                 "ticket"
+            } else {
+                "agent"
             }
         },
         avail: |c| c.has_ticket || c.col_header,
@@ -2613,15 +2605,10 @@ static BOARD: &[Binding] = &[
         prio: 12,
     },
     Binding {
-        // Beside `enter` in the footer exactly when `enter` goes to the
-        // agent instead (author 2026-09-03): that is when the page needs
-        // its own key. On a cold ticket `enter` IS the page, so `space` is
-        // silent there — bound, one more spelling of the same move, the way
-        // `m` stays bound while unhinted.
         keys: &[Key::Space],
         verb: Verb::TicketScreen,
         show: "space",
-        hint: |c| if c.ticket_hot { "ticket" } else { "" },
+        hint: |_| "ticket",
         avail: |c| c.has_ticket,
         class: Class::Plain,
         group: Group::Navigate,
@@ -5635,20 +5622,10 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
     // closes it. Reading the mouse takes the terminal's own text selection,
     // so a drag selects on the board and copies on release — and off is for
     // whoever would rather have the terminal's own back outright.
-    // Where the board's Enter goes on a card whose agent is running
-    // (T-1173, user: "setting to go to ticket page instead (always)"). The
-    // agent by default, the way it has gone since T-117; the ticket page is
-    // for whoever would rather read before stepping into a pane.
     MenuItem {
         verb: Verb::EnterTicketPage,
-        label: |_| "Enter on a working card".into(),
-        detail: |c| {
-            if c.enter_ticket_page {
-                "its pane is a key away from the page".into()
-            } else {
-                "space opens the ticket page instead".into()
-            }
-        },
+        label: |_| "Enter on a card".into(),
+        detail: |_| "space always opens the ticket page".into(),
         avail: always,
         key: "",
     },
@@ -12567,7 +12544,6 @@ mod tests {
     fn the_board_footer_names_the_cards_own_dialogs_in_order() {
         let card = Ctx {
             has_ticket: true,
-            ticket_hot: true,
             ticket_transcript: true,
             ticket_note_links: true,
             ticket_linkable: true,
@@ -12637,7 +12613,6 @@ mod tests {
             multi_column: true,
             ticket_has_sessions: true,
             has_worktree: true,
-            ticket_hot: true,
             ..Default::default()
         };
         let rows: Vec<&str> =
@@ -12645,15 +12620,8 @@ mod tests {
         for present in ["space", "g", "G", "?", "^L", "esc"] {
             assert!(rows.contains(&present), "{present} missing from the overlay: {rows:?}");
         }
-        // `space` speaks only while `enter` goes to the agent; on a cold
-        // ticket it is silent (and still works — `resolve` says so).
-        let cold = Ctx { ticket_hot: false, ..ctx.clone() };
-        assert_eq!(hint_for(Scope::Board, Verb::TicketScreen, &ctx), Some(("space", "ticket")));
-        assert_eq!(hint_for(Scope::Board, Verb::TicketScreen, &cold), None);
-        assert_eq!(resolve(Scope::Board, Key::Space, &cold), Some(Verb::TicketScreen));
-        let hot_footer: Vec<&str> =
-            footer_items(Scope::Board, &ctx).iter().map(|b| b.show).collect();
-        assert_eq!(&hot_footer[..2], &["enter", "space"], "{hot_footer:?}");
+        let footer: Vec<&str> = footer_items(Scope::Board, &ctx).iter().map(|b| b.show).collect();
+        assert_eq!(&footer[..2], &["enter", "space"], "{footer:?}");
     }
 
     /// T-368, inverting T-225's `a_workspace_board_offers_no_worktree_choice`:

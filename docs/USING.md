@@ -179,6 +179,12 @@ anchor at the row's ends.
 
 <sub>Three letters narrow fifteen tickets to one, and `enter` scrolls the board to its card.</sub>
 
+**Settings › Behaviour › Enter on a card** sets where `enter` goes from the board. With
+**agent**, it focuses a live agent, wakes a parked one or starts one on an empty seat. With
+**ticket page**, it opens the card's page. `space` always opens the ticket page. On a column
+heading, `enter` opens the column's settings. On a joined board without a checkout, `enter`
+opens the ticket page.
+
 A new ticket works in its own worktree, unless Setup said otherwise or its column's *Workspace*
 row chose for it. To change the default for new tickets, put the cursor on a column's heading,
 press `enter` for its settings, and set *New tickets › Workspace* to `worktree` or `shared

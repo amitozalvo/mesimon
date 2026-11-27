@@ -404,9 +404,8 @@ pub(crate) struct Prefs {
     /// no key or click (T-870). OFF by default (T-884): a game is a thing
     /// the person asks for, never a thing the board starts by itself.
     pub idle_snake: bool,
-    /// Board Enter on a card whose agent is running opens the ticket page,
-    /// as on every other card, instead of the agent's pane (T-1173). Off by
-    /// default: Enter has gone to the agent since T-117.
+    /// Board Enter opens the ticket page on every card when set.
+    /// The default opens the agent's pane.
     pub enter_ticket_page: bool,
     /// The board says it out loud (T-282): an OS banner and a sound when an
     /// agent needs you. OFF by default and deliberately — the board is quiet
@@ -2334,7 +2333,7 @@ mod tests {
         assert!(!PrefKey::IdleSnake.board_overridable());
     }
 
-    /// Enter on a working card (T-1173): absent is the agent, the ticket
+    /// Enter on a card: absent is the agent, the ticket
     /// page round-trips, and a board cannot take it — how a person moves
     /// through their boards is theirs.
     #[test]

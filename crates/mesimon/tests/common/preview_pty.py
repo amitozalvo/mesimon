@@ -18,7 +18,7 @@ binary, repo, sock, tmux = sys.argv[1:]
 state = Path(os.environ['HOME']) / '.local/state/mesimon'
 state.mkdir(parents=True, exist_ok=True)
 (state / 'welcomed').write_text('skipped board test\n')
-(state / 'prefs.json').write_text('{"schema_version":1,"follow_os":false,"enter_ticket_page":false}')
+(state / 'prefs.json').write_text('{"schema_version":1,"follow_os":false,"enter_opens_ticket_page":false}')
 marker = state / 'hold-capture'
 reached = state / 'capture-held'
 wrapper = state / 'tmux-preview.sh'

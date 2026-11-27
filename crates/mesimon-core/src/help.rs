@@ -331,7 +331,7 @@ fn hint_contexts() -> Vec<(&'static str, Ctx)> {
     vec![
         ("", Ctx::default()),
         ("", Ctx { has_ticket: true, ..Default::default() }),
-        ("", Ctx { has_ticket: true, ticket_hot: true, ..Default::default() }),
+        ("", Ctx { has_ticket: true, enter_ticket_page: true, ..Default::default() }),
         ("on a column heading", Ctx { col_header: true, ..Default::default() }),
     ]
 }
@@ -526,8 +526,11 @@ mod tests {
         assert!(board.text.contains(",: settings"), "{}", board.text);
         let nav = corpus.iter().find(|p| p.from == "Keys › the board › move around").unwrap();
         assert!(nav.text.contains("column settings (on a column heading)"), "{}", nav.text);
+        assert!(nav.text.contains("enter: agent; ticket"), "{}", nav.text);
+        assert!(nav.text.contains("space: ticket"), "{}", nav.text);
         let behaviour = corpus.iter().find(|p| p.from == "Settings › Behaviour").unwrap();
         assert!(behaviour.text.contains("Keep this machine awake"), "{}", behaviour.text);
+        assert!(behaviour.text.contains("Enter on a card [agent | ticket page]"));
         // An undisclosed binding stays undisclosed.
         assert!(!corpus
             .iter()

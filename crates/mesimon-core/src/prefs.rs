@@ -349,7 +349,7 @@ impl PrefKey {
             PrefKey::KeepAwake => "keep awake",
             PrefKey::KeepAwakeRemote => "keep awake for remote control",
             PrefKey::IdleSnake => "snake while idle",
-            PrefKey::EnterTicketPage => "enter on a working card",
+            PrefKey::EnterTicketPage => "enter on a card",
             PrefKey::PageDescription => "description on the ticket page",
             PrefKey::Notify => "notifications",
             PrefKey::NotifyDone => "notify when a turn lands",
