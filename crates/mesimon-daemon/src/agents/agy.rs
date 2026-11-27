@@ -393,12 +393,12 @@ fn write_private(path: &Path, value: &Value) -> Result<(), String> {
 /// Compaction limit (measured on agy 1.5.18): `hooks.json` exposes only
 /// `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`,
 /// `PostInvocation` and `Stop` (`LIFECYCLE_HOOK_ON_COMPACTION` is internal to
-/// `.genai` SDK hooks, not `hooks_go_proto.HookArgs`), `TitleInput` omits
-/// `CompactionInfo`, and `transcript_full.jsonl` records no checkpoint or
-/// compaction step. The daemon therefore resets `crown_rules` on lead
-/// `AgySessionStart`s, `AgyTitle` conversation switches (`/clear`, `/resume`),
-/// crownings and daemon restarts, while keeping these core crown tools eager
-/// across in-conversation compactions.
+/// `.genai` SDK hooks, not `hooks_go_proto.HookArgs`), and `TitleInput`
+/// omits `CompactionInfo`. Manual `/compact` can produce a normal invocation
+/// and stop plus a checkpoint in the transcript. The daemon resets
+/// `crown_rules` on lead `AgySessionStart`s, `AgyTitle` conversation switches
+/// (`/clear`, `/resume`), crownings and daemon restarts, while keeping these
+/// core crown tools eager across in-conversation compactions.
 pub const CROWN_EAGER_TOOLS: [&str; 20] = [
     "get_ticket",
     "list_board",

@@ -52329,3 +52329,36 @@ The live agy 1.5.18 rig on `gemini-4-neon-high` kept one shell task and
 its age across restart, then cleared the count and delivered the queued
 ask after completion. The clock tests cover both saved park states and
 the 30-minute linger threshold.
+## Agy slash commands answer the crown that sent them (T-1546, 2026-11-27)
+
+On agy 1.5.18, `/clear` executes inside the terminal and reports a new
+conversation in an idle `AgyTitle`. There is no model invocation. On both
+the live and wake paste paths, the empty composer consumed the owed paste
+and marked the ask's turn without handing its words. No work turn closed
+that mark. The next ledger pass could report `unknown`, and an expectation
+started by the mark could read as an overrun while the idle seat could
+never trigger an overrun wake.
+
+The exact `/clear` ask now waits for Enter delivery and a new idle
+conversation from the original pane. It settles `taken`, retires its own
+expectation, and uses the normal crown answer wake while the seat stays
+idle. The old conversation can redraw idle with an empty composer before
+the reset.
+
+On the same version a manual `/compact` with history produced a named
+first invocation, a transcript checkpoint, and a normal stop. The agy
+compact ask keeps its receipt through an early empty composer and follows
+the native invocation and turn-end path.
+
+Both clear e2es held the reset after Enter and verified a single answer
+delivered to the crown after the switch. The native rig on Gemini 4 Neon
+(High) observed `taken`, the answer wake, and a cleared expectation for
+both commands on idle and sleeping workers.
+
+`cargo ut` passed. The hooks run passed 132 crown cases and 59 of 60 agy
+and compact cases. The previously intermittent
+`tools_off_and_resuming_a_known_conversation_skip_initialization` fixture
+exited before its first title in the batch, reached sleep before the turn
+settled on the first isolated rerun, and passed on the second. Both clear
+cases and both compact e2es also passed with the mod transport setting.
+The fixture audits and `git diff --check` passed.

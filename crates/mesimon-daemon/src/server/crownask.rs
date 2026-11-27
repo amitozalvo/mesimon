@@ -633,6 +633,48 @@ impl Daemon {
         true
     }
 
+    /// The agy terminal completed the tagged /clear in the pane that took
+    /// the Enter. This answers the ask without opening or ending a work turn.
+    pub(super) fn settle_agy_clear(&mut self, session: uuid::Uuid) -> bool {
+        let Some(owed) = self.owed.get(&session).filter(|o| o.sent_at.is_some()) else {
+            return false;
+        };
+        let (Some(ask), Some(AgyCommand::Clear { pane: sent_to, switched: true })) =
+            (owed.ask, owed.agy_command.as_ref())
+        else {
+            return false;
+        };
+        let pane = self.pane_of(session);
+        if pane.as_deref() != Some(sent_to.as_str()) {
+            return false;
+        }
+        let (target, board_prompt) = (owed.ticket, owed.ack.board_authored);
+        let Some(a) = self.crown_ask_mut(target, ask) else {
+            return false;
+        };
+        if a.stage != Stage::Sent
+            || a.session != Some(session)
+            || a.text.as_deref().map(str::trim) != Some("/clear")
+            || !bind_pane(a, pane.as_deref())
+        {
+            return false;
+        }
+        a.set(Stage::Taken, now_ms());
+        let answered = TurnAsk::Asked { crown: a.crown, ask, said: Said::Taken };
+        if let Some(owed) = self.owed.get_mut(&session) {
+            owed.screen_acked = true;
+        }
+        self.settle_prompt(session, None, board_prompt);
+        if self.crown_expects.get(&target).is_some_and(|e| e.ask == Some(ask)) {
+            self.crown_expects.remove(&target);
+        }
+        self.probe_turn(
+            target,
+            super::crownwake::ProbeWhy::Turn { asked: Some(answered), fresh: false, tasks: None },
+        );
+        true
+    }
+
     /// Mark the running turn with a crown ask, unless it already carries
     /// another of this ticket's asks still out (T-974): a steer went into
     /// the turn that ask rode, and that turn's end is the first's.
@@ -713,6 +755,16 @@ impl Daemon {
                 self.board.session(session).and_then(|r| r.agy_conversation_id.as_deref())
                     == Some(c)
             });
+        if let Some(o) = self.owed.get(&session).filter(|o| o.awaits_agy_command()) {
+            // The clear's title is its receipt. The compact's can only
+            // be the first native invocation that names the command.
+            if !matches!(o.agy_command, Some(AgyCommand::Compact))
+                || !original
+                || words.map(str::trim) != Some("/compact")
+            {
+                return false;
+            }
+        }
         if let Some(words) = words.filter(|_| original) {
             self.native_staged_receipt(session, words);
         }

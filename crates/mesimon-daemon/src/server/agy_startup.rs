@@ -538,6 +538,16 @@ impl Daemon {
         words: String,
         title: Option<String>,
     ) {
+        if title.is_none() {
+            let pane = self.pane_of(id);
+            if let Some(owed) = self.owed.get_mut(&id) {
+                owed.track_agy_command(&words, pane);
+                if matches!(owed.agy_command, Some(AgyCommand::Clear { .. })) {
+                    // The title may arrive before the worker reports Enter.
+                    owed.sent_at = None;
+                }
+            }
+        }
         let tm = self.backend.clone();
         let tx = self.tx.clone();
         let receipt = self.owed.get(&id).map(|o| o.receipt_id);
@@ -598,6 +608,7 @@ impl Daemon {
                 Some("launch interrupted ∙ check the original pane before resending".into());
             self.drop_owed(id);
         }
+        self.settle_agy_clear(id);
         self.persist_and_notify();
     }
 

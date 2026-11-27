@@ -39,6 +39,7 @@ import sys
 import termios
 import time
 import tty
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CUES = os.path.join(HERE, "agy-cue")
@@ -535,8 +536,9 @@ def main():
             names = [t["name"] for t in registry_tools()] if shim and shim.poll() is None else []
             log("agy-at-submit.jsonl", {"words": words, "tools": names, "pid": os.getpid()})
         fresh = st["conversation"] is None
-        st["conversation"] = st["conversation"] or MINTED
         if fresh:
+            distinct = os.path.isfile(os.path.join(HERE, "unique-conversations"))
+            st["conversation"] = str(uuid.uuid4()) if distinct else MINTED
             hook("SessionStart", {"lastUserInput": words})
         st["working"] = True
         st["footer"] = "esc to cancel"
@@ -571,6 +573,11 @@ def main():
             return
         if words == "/artifact":
             st["artifact_menu"] = True
+            return
+        if words.strip() == "/clear":
+            st["clearing"] = True
+            log("agy-commands.jsonl", "/clear")
+            report("idle")
             return
         if st["working"]:
             st["queued"].append(words)
@@ -861,6 +868,11 @@ def main():
                 if not key(data):
                     return
                 paint()
+            if st.get("clearing") and not os.path.isfile(os.path.join(HERE, "hold-clear")):
+                st.update(conversation=str(uuid.uuid4()), history=[], steps=0, words="",
+                          clearing=False)
+                paint()
+                report("idle")
             if panel and not shim and not os.path.exists(os.path.join(HERE, "hold-registry")):
                 dead = os.path.isfile(os.path.join(HERE, "dead-shim"))
                 if not os.path.isfile(os.path.join(HERE, "agy-shim-died.jsonl")):
@@ -872,6 +884,9 @@ def main():
                 paint()
             for cue in sorted(os.listdir(CUES)):
                 cue_path = os.path.join(CUES, cue)
+                pane_stop = "stop-" + os.environ.get("TMUX_PANE", "")
+                if cue.startswith("stop-") and cue != pane_stop:
+                    continue
                 if cue == "dialog.json":
                     spec = json.load(open(cue_path))
                     os.remove(cue_path)
@@ -999,7 +1014,7 @@ def main():
                     report("tool_use", pending=True)
                 elif cue == "answer":
                     report("working")
-                elif cue == "stop":
+                elif cue in ("stop", pane_stop):
                     stop()
                     paint()
                 elif cue.startswith("gate"):

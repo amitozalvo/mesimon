@@ -2706,6 +2706,101 @@ fn a_background_task_wake_leaves_the_crown_ask_for_the_end_of_the_turn() {
 }
 
 #[test]
+fn a_crown_clear_on_an_idle_agy_seat_answers_the_crown() {
+    clear_ask(false);
+}
+
+#[test]
+fn a_crown_clear_wakes_a_sleeping_agy_seat_and_answers_the_crown() {
+    clear_ask(true);
+}
+
+fn clear_ask(sleeping: bool) {
+    let name = if sleeping { "agy-clear-sleeping" } else { "agy-clear-idle" };
+    let Some(bed) = Bed::boot(name, true) else { return };
+    let h = &bed.h;
+    std::fs::write(h.dir.join("unique-conversations"), "").unwrap();
+    let mut c = h.client(name);
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id: crown_seat, .. } = start(&mut c, crown, true) else {
+        panic!("start agy crown")
+    };
+    let idle = |s: &SessionState| *s == SessionState::Idle { stop_reason: StopReason::EndTurn };
+    let stop = |c: &mut TestClient, sid| {
+        let pane = c.record(sid).pane_key.unwrap();
+        bed.cue(&format!("stop-{}", pane.split_once(':').unwrap().1));
+    };
+    bed.await_prompt(0, "turn", "Coordinate");
+    stop(&mut c, crown_seat);
+    c.await_state(crown_seat, "crown at rest", idle);
+
+    let worker = ticket(&mut c, "Start here");
+    let key = c.key_of(worker);
+    assert!(matches!(
+        c.crown_start(crown_seat, &key, "shared_checkout"),
+        Response::AgentStarted { .. }
+    ));
+    let sid = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(1, "turn", "Start here");
+    stop(&mut c, sid);
+    c.await_state(sid, "worker at rest", idle);
+    c.await_state(crown_seat, "crown takes the first finish wake", |s| *s == SessionState::Running);
+    stop(&mut c, crown_seat);
+    c.await_state(crown_seat, "crown ready for the clear wake", idle);
+    let original = c.record(sid);
+    if sleeping {
+        assert!(matches!(c.crown_sleep(crown_seat, &key), Response::AgentTicketUpdated { .. }));
+        c.await_state(sid, "worker parked", |s| *s == SessionState::Sleeping);
+    }
+
+    let hold = h.dir.join("hold-clear");
+    std::fs::write(&hold, "").unwrap();
+    let Response::AgentAsked { asked: Some(ask), .. } =
+        c.crown_ask(crown_seat, &key, "/clear", Deliver::Idle, Some(1))
+    else {
+        panic!("dispatch /clear")
+    };
+    wait_until(Duration::from_secs(20), "agy took Enter for /clear", || {
+        bed.jsonl::<String>("agy-commands.jsonl") == ["/clear"]
+    });
+    // The fake clears the box and reports the old conversation idle while
+    // the command is held. Neither event proves the conversation reset.
+    wait_until(Duration::from_secs(5), "ask still sent after the empty box", || {
+        let view = c.agent_read(crown_seat, &key).unwrap();
+        let receipt = view.asked.unwrap();
+        assert_eq!(receipt.ask, ask.ask);
+        assert_eq!(receipt.status, "sent");
+        assert!(view.overrun.is_none());
+        receipt.since_secs.unwrap_or_default() >= 2
+    });
+    assert_eq!(feed_count(h, "crown_wake_delivered", crown), 1);
+    std::fs::remove_file(hold).unwrap();
+
+    let answer = format!("ask {}: taken", ask.ask);
+    wait_until(Duration::from_secs(15), "crown receives the clear answer", || {
+        bed.prompts().get(3).is_some_and(|(_, text)| text.contains(&answer))
+            && feed_count(h, "crown_wake_delivered", crown) == 2
+    });
+    let view = c.agent_read(crown_seat, &key).unwrap();
+    let receipt = view.asked.unwrap();
+    assert_eq!((receipt.ask, receipt.status.as_str()), (ask.ask, "taken"));
+    assert!(view.overrun.is_none());
+    let cleared = c.record(sid);
+    assert_ne!(cleared.agy_conversation_id, original.agy_conversation_id);
+    assert_eq!(cleared.pane_key != original.pane_key, sleeping);
+    assert!(matches!(cleared.state, SessionState::Idle { .. }));
+    assert!(!cleared.pending_submit);
+}
+
+#[test]
 fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
     let Some(bed) = Bed::boot("agy-ask-receipt", true) else { return };
     let mut c = TestClient::connect(&bed.h.paths.orch_sock());

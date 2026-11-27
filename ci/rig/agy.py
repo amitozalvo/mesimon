@@ -17,6 +17,9 @@ It checks the same ask id at receipt, at turn end and in the crown wake.
 Case `background-ask` reads the live agy task count across a daemon restart,
 queues a prompt, and checks that the task's automatic invocation leaves it queued.
 
+Cases `crown-clear` and `crown-compact` ask an idle and a sleeping live agy
+worker to run the named command and check its receipt and crown wake.
+
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
 
@@ -45,8 +48,9 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN_CASES = ("plan", "plan-revision", "plan-park")
+COMMAND_CASES = {"crown-clear": "/clear", "crown-compact": "/compact"}
 CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, "ask-receipt",
-         "background-ask", "crown-wake", "crown-quota", "crown-tools")
+         "background-ask", "crown-wake", "crown-quota", "crown-tools", *COMMAND_CASES)
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
@@ -160,8 +164,11 @@ class Case:
         # settings are written here; agy keeps its own home and sign-in.
         trust = guard.root / "agy-trust"
         trust.mkdir(mode=0o700)
-        if result["case"] in PLAN_CASES:
+        if result["case"] in (*PLAN_CASES, *COMMAND_CASES):
             (trust / "brain").symlink_to(agy_home() / "brain", target_is_directory=True)
+        if result["case"] in COMMAND_CASES:
+            (trust / "conversations").symlink_to(
+                agy_home() / "conversations", target_is_directory=True)
         trusted = [] if result["case"] == "worktree-trust" else [str(self.repo.resolve())]
         (trust / "settings.json").write_text(json.dumps({"trustedWorkspaces": trusted}))
         binary = signed_out_cli(guard.root, args.agy) if result["case"] == "sign-in" else args.agy
@@ -170,13 +177,13 @@ class Case:
                    MESIMON_AGY_BIN=binary,
                    # A rig's board makes no sound and posts no banner.
                    MESIMON_NOTIFY="off", MESIMON_SOUND="off")
-        if result["case"] in ("ask-receipt", "crown-wake"):
+        if result["case"] in ("ask-receipt", "crown-wake", *COMMAND_CASES):
             # The receiving seat is live. The other seat supplies the wire event.
             fixture = guard.root / "fixture-claude"
             fixture.write_text("#!/bin/sh\nexec sleep 600\n")
             fixture.chmod(0o700)
             env["MESIMON_CLAUDE_BIN"] = str(fixture)
-        if result["case"] == "background-ask":
+        if result["case"] in ("background-ask", *COMMAND_CASES):
             env["MESIMON_RECORD_TRACE"] = str(out / "hooks.jsonl")
         self.daemon_env = env
         self.start_daemon()
@@ -270,8 +277,8 @@ class Case:
             tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
             self.request("save_tier", scope="board", tier=tier)
             self.request("set_ticket_tier", id=ticket, tier=tier["id"])
-        if self.result["case"] == "ask-receipt":
-            self.check_ask_receipt(ticket)
+        if self.result["case"] in ("ask-receipt", *COMMAND_CASES):
+            self.check_ask_receipt(ticket, COMMAND_CASES.get(self.result["case"]))
             return
         self.sid = self.request("spawn_session", ticket=ticket, kind="agy", submit_prompt=False,
                                 plan=False)["id"]
@@ -403,7 +410,7 @@ class Case:
                                                       if r.get("type") == "PLANNER_RESPONSE"))
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
-    def check_ask_receipt(self, worker):
+    def check_ask_receipt(self, worker, command=None):
         self.pane = None
         self.request("set_crown_mode", mode="autonomous")
         self.request("set_crown_budget", budget=2)
@@ -411,6 +418,13 @@ class Case:
                              workspace="shared_checkout", tier="claude")["id"]
         self.request("crown_ticket", id=crown)
         sid = self.request("spawn_session", ticket=crown, kind="claude", submit_prompt=False)["id"]
+        if command:
+            # The fixture crown stays idle so it does not hold the shared
+            # checkout while the sleeping worker's ask waits for pane cleanup.
+            self.lab.hook(self.repo, sid, "SessionStart", {"source": "startup"})
+            self.wait("fixture crown idle", lambda: any(
+                s["id"] == sid and s["state"]["state"] == "idle"
+                for s in self.client.board()["sessions"]), 10)
         key = next(t["short_key"] for t in self.client.board()["tickets"] if t["id"] == worker)
 
         def as_crown(command, **fields):
@@ -428,6 +442,9 @@ class Case:
         self.pane = self.sid.replace("-", "")[:16]
         self.wait("worker's first turn to finish", lambda: self.session()["state"] ==
                   {"state": "idle", "stop_reason": "end_turn"}, self.args.timeout)
+        if command:
+            self.check_command_asks(command, as_crown, view, worker)
+            return
         words = f"Reply with {self.nonce} and nothing else."
         ask = as_crown("agent_ask_ticket", text=words, seen=view()["seen"], deliver="now")["asked"]["ask"]
 
@@ -446,6 +463,55 @@ class Case:
         self.mark("agy replied to the ask", any(self.nonce in r.get("content", "") for r in rows
                                                if r.get("type") == "PLANNER_RESPONSE"))
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
+
+    def check_command_asks(self, command, as_crown, view, worker):
+        def conversation():
+            return self.session().get("agy_conversation_id")
+
+        def checkpoints():
+            return sum(row.get("type") == "CHECKPOINT"
+                       for row in read_transcript(transcript_path(conversation())))
+
+        def taken(ask):
+            ticket = view()
+            receipt = ticket.get("asked") or {}
+            if receipt.get("ask") == ask and receipt.get("status") == "unknown":
+                (self.out / "screen.txt").write_text(self.screen())
+                raise AssertionError(f"{command} receipt became unknown: {receipt}")
+            return receipt.get("ask") == ask and receipt.get("status") == "taken"
+
+        for entry in ("idle", "sleeping"):
+            if entry == "sleeping":
+                # Give /clear a conversation to resume and clear again.
+                if command == "/clear":
+                    words = "Reply READY and change no files."
+                    self.tm("send-keys", "-t", self.pane, "-l", words)
+                    self.tm("send-keys", "-t", self.pane, "Enter")
+                    self.wait("second conversation's turn", lambda: self.session()["state"] ==
+                              {"state": "running"}, 30)
+                    self.wait("second conversation idle", lambda: self.session()["state"] ==
+                              {"state": "idle", "stop_reason": "end_turn"}, self.args.timeout)
+                as_crown("agent_sleep_ticket", seen=view()["seen"])
+                self.wait("parked worker", lambda: self.session()["state"]["state"] == "sleeping",
+                          30)
+            before = conversation()
+            before_checkpoints = checkpoints() if command == "/compact" else None
+            response = as_crown("agent_ask_ticket", text=command, seen=view()["seen"],
+                                deliver="idle" if entry == "sleeping" else "now", expect_secs=1)
+            ask = response["asked"]["ask"]
+            self.wait(f"{entry} worker's {command} taken", lambda: taken(ask), 30)
+            self.mark(f"{entry} worker's {command} taken", True, ask)
+            self.wait("crown wake naming the taken ask", lambda: any(
+                row.get("kind") == "crown_wake" and row.get("worker") == worker
+                and row.get("ask") == f"{ask} taken"
+                for row in read_transcript(self.state / "activity.jsonl")), 30)
+            self.mark(f"{entry} worker's wake names the taken ask", True, ask)
+            self.mark("expectation cleared", not view().get("overrun"), str(ask))
+            if command == "/clear":
+                self.mark("agy switched conversation", bool(conversation() and conversation() != before))
+            else:
+                self.mark("agy compacted the same conversation",
+                          conversation() == before and checkpoints() > before_checkpoints)
 
     def check_crown_wake(self):
         self.pane = None
@@ -730,7 +796,7 @@ def run(repo, args, parser):
         return 0
     if "crown-tools" in cases and (not args.live or not args.model):
         parser.error("crown-tools requires --live and --model to verify the first turn")
-    live_cases = {"file", *PLAN_CASES, "ask-receipt", "background-ask",
+    live_cases = {"file", *PLAN_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
                   "crown-wake", "crown-quota"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")

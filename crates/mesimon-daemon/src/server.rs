@@ -3143,6 +3143,7 @@ struct Owed {
     /// one is never kept unsent: nothing says whether the box took it, and
     /// the person's own screen does.
     screen_acked: bool,
+    agy_command: Option<AgyCommand>,
     /// Enter into a working agy composer queues the prompt for its own turn.
     agy_queued: bool,
     /// What the board typed into the box ahead of these words: the composed
@@ -3158,6 +3159,15 @@ struct Owed {
     /// its one Ctrl+C clears whatever the box holds. A recovery's clears
     /// only the board's typed title (T-987).
     clears_draft: bool,
+}
+
+enum AgyCommand {
+    /// The original pane's idle title can arrive before the staged
+    /// Enter's worker reports back.
+    Clear { pane: String, switched: bool },
+    /// The first invocation names /compact even if the composer empties
+    /// before the model call begins.
+    Compact,
 }
 
 /// The key a mod's `filled` presses over the words in the box.
@@ -3233,6 +3243,18 @@ impl Owed {
         self.sent.as_ref().map(|s| s.text.as_str()).filter(|text| road::is_shell(text))
     }
 
+    fn track_agy_command(&mut self, text: &str, pane: Option<String>) {
+        self.agy_command = match text.trim() {
+            "/clear" => pane.map(|pane| AgyCommand::Clear { pane, switched: false }),
+            "/compact" => Some(AgyCommand::Compact),
+            _ => None,
+        };
+    }
+
+    fn awaits_agy_command(&self) -> bool {
+        self.ask.is_some() && self.agy_command.is_some()
+    }
+
     /// A launch entry: words parked for a pane on its way, an Enter owed.
     fn launch(ticket: ulid::Ulid, parked: Parked, ack: Ack) -> Self {
         Owed {
@@ -3271,6 +3293,7 @@ impl Owed {
             screen_after: now,
             sent_at: Some(now),
             screen_acked: false,
+            agy_command: None,
             agy_queued: false,
             typed: None,
             held: false,
@@ -6835,6 +6858,10 @@ impl Daemon {
         // starts leave `crown_rules.generation` untouched (T-1511).
         let agy_now = self.board.session(id).and_then(|s| s.agy_conversation_id.as_deref());
         let agy_switched = agy_lead.is_some() && agy_now != agy_lead.as_deref();
+        let agy_new_idle = frame.event == crate::agents::agy::TITLE
+            && agy_now.is_some()
+            && agy_now != agy_lead.as_deref()
+            && frame.payload["agent_state"].as_str() == Some("idle");
         let agy_started = frame.event == crate::agents::agy::SESSION_START
             && agy_now.is_some()
             && crate::agents::agy::frame_conversation(&frame) == agy_now;
@@ -6979,11 +7006,9 @@ impl Daemon {
                 // taken by the next model call or finished with the turn that
                 // ended; settle it here so a prompt or plan accept on the
                 // resulting review is not blocked behind its own stale `owed`.
-                if let Some(o) = self
-                    .owed
-                    .get(&id)
-                    .filter(|o| o.screen_acked && !o.agy_queued && o.parked.is_none())
-                {
+                if let Some(o) = self.owed.get(&id).filter(|o| {
+                    o.screen_acked && !o.agy_queued && o.parked.is_none() && !o.awaits_agy_command()
+                }) {
                     let ticket = o.ticket;
                     let person = !o.ack.board_authored;
                     dirty |= self.settle_prompt(id, None, o.ack.board_authored);
@@ -7124,6 +7149,16 @@ impl Daemon {
         // An approved plan is the agent's note on the ticket.
         if let Some(plan) = observation.plan {
             dirty |= self.record_plan(id, plan);
+        }
+        if agy_new_idle {
+            if let Some(AgyCommand::Clear { pane, switched }) =
+                self.owed.get_mut(&id).and_then(|o| o.agy_command.as_mut())
+            {
+                if frame.pane.as_deref() == Some(pane.as_str()) {
+                    *switched = true;
+                    dirty |= self.settle_agy_clear(id);
+                }
+            }
         }
         self.control_offer_agy_permission(id);
         if dirty {
@@ -8696,7 +8731,7 @@ impl Daemon {
         let shells: Vec<(uuid::Uuid, String, u64, SessionKind)> = self
             .owed
             .iter()
-            .filter(|(_, o)| o.screen_acked && o.parked.is_none())
+            .filter(|(_, o)| o.screen_acked && o.parked.is_none() && !o.awaits_agy_command())
             .filter_map(|(id, o)| {
                 let rec = self.board.session(*id)?;
                 Some((*id, rec.sid16(), o.screen_after + SHELL_RENDER_MS, rec.kind))
@@ -9015,15 +9050,29 @@ impl Daemon {
                         continue;
                     }
                     if !text.is_empty() {
-                        // A shell line or a slash command at a wake (T-876,
-                        // T-894): its receipt is the box reading empty after
-                        // these keys, never a hook.
+                        // A shell line or slash command at a wake usually
+                        // takes its receipt from the empty box (T-876, T-894).
+                        // agy crown maintenance waits for its native receipt.
                         if road::is_command(&text) {
+                            let pane =
+                                (kind == SessionKind::Agy).then(|| self.pane_of(id)).flatten();
                             if let Some(owed) = self.owed.get_mut(&id) {
                                 owed.screen_acked = true;
                                 owed.screen_after = now_ms();
+                                if pasted && kind == SessionKind::Agy {
+                                    owed.track_agy_command(&text, pane);
+                                    if owed.awaits_agy_command() {
+                                        owed.presses = 0;
+                                        owed.next_press = None;
+                                        owed.expires = Some(now + INFLIGHT_MS);
+                                    }
+                                }
                             }
                             self.feed.board("daemon", sent_word(&text), Some(ticket));
+                            if self.owed.get(&id).is_some_and(Owed::awaits_agy_command) {
+                                changed = true;
+                                continue;
+                            }
                         }
                         // The brief went in with the first prompt: this
                         // session has read its ticket, whatever it does with
@@ -17311,6 +17360,9 @@ impl Daemon {
             );
         }
         owed.screen_acked = command;
+        if command && self.session_kind(id) == SessionKind::Agy {
+            owed.track_agy_command(text, self.pane_of(id));
+        }
         owed.sent = sent;
         self.owed.insert(id, owed);
         if command {
@@ -28010,6 +28062,54 @@ mod crown_checkout_tests {
                 assert!(d.agent_background(ticket).is_none());
             }
         }
+    }
+
+    #[test]
+    fn an_agy_compact_ask_survives_an_empty_box_until_the_named_invocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        d.queued.clear();
+        let seat = &mut d.board.sessions[0];
+        let (id, ticket) = (seat.id, seat.ticket);
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let pane = "123:%1";
+        let lead = "11111111-2222-4333-8444-555555555555";
+        seat.kind = SessionKind::Agy;
+        seat.pane_key = Some(pane.into());
+        seat.agy_conversation_id = Some(lead.into());
+        seat.set_state(idle.clone());
+        d.machines.insert(id, Machine::new(idle, now_ms()));
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(ticket, "REVIEW", "worker"));
+
+        d.crown_ask_queued(ticket, ulid::Ulid::new());
+        d.paste_entered(id, ticket, "/compact", Ack::PROMPT, None, true);
+        d.crown_ask_sent(ticket, id, false, Some("/compact".into()));
+        let ask = d.crown_ask_sent_id(ticket).unwrap();
+        d.arm_expect(ticket, Some(ask), 1);
+        let sample_at = d.owed[&id].screen_after + SHELL_RENDER_MS;
+        let rule = "────────────────────────────────";
+        let s = mesimon_backend_tmux::InputScreen {
+            lines: vec![rule.into(), "> ".into(), rule.into()],
+            cursor: Some((2, 1)),
+        };
+        d.screens.insert(d.board.sessions[0].sid16(), (sample_at, s));
+        d.settle_owed(sample_at);
+        assert!(d.owed.contains_key(&id), "the empty box cannot acknowledge the compact");
+        assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
+        assert_eq!(d.crown_expects[&ticket].began_ms, None);
+
+        d.on_hook(HookFrame {
+            session: id.to_string(),
+            event: crate::agents::agy::PRE_INVOCATION.into(),
+            reason: None,
+            pane: Some(pane.into()),
+            road: Road::Hooks,
+            payload: serde_json::json!({
+                "conversationId": lead, "invocationNum": 0, "lastUserInput": "/compact",
+            }),
+        });
+        assert!(!d.owed.contains_key(&id));
+        assert_eq!(d.crown_asked_view(ticket).unwrap().status, "handed");
     }
 
     #[test]
