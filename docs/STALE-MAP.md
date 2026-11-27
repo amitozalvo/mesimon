@@ -52161,3 +52161,24 @@ board and help integration tests passed with a clean fixture audit. The 71
 goldens changed only the Enter hints and the Settings selection markers.
 The demo recorder passed `bash -n` and its agent preference parsed as
 `false`. `git diff --check` passed.
+
+## The ticket-page shin fits beside its helper (T-1542, 2026-11-27)
+
+The handoff and background-helper animations each use a 28-column stage
+with its own right padding. The ticket page places the stage one column
+into the 29-column rail. `rail_shin` required a spare column beyond that
+exact fit, so it dropped the whole mascot. The fit check now accepts a
+stage ending at the rail's edge.
+
+The live agy roster stays above the ask control in the regression. With
+those same pane rows, an `invoke_subagent` transcript step reproduced the
+missing mascot before the fix. The updated golden shows the handoff and
+the test checks that the helper animation uses the same position when
+the lead parks with background work.
+
+`cargo ut --no-fail-fast` passed all 1,627 TUI tests and reproduced the
+known core help-search failure. The agy integration suite passed 54 of
+56 tests. Both startup focus cases, `navigating_away_cancels_focus_before_publication`
+and `staying_on_default_focus_attaches_to_the_editable_unsent_title`, also
+timed out waiting for the board's `opens` hint with the original renderer.
+Both runs had clean fixture audits.

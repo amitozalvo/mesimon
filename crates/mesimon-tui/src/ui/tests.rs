@@ -17568,9 +17568,19 @@ fn agy_spinner_and_six_checklist_steps_stay_live_above_the_ask_field() {
 /// On the page the whole list belongs above the ask control in every state.
 #[test]
 fn agy_subagents_stay_outside_the_ask_field() {
+    use crate::creature::{stage_for, Anim, Crown, Size};
+
     let mut board = fixture(false);
     let session = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
     session.kind = SessionKind::Agy;
+    let path = write_transcript(
+        "agy-subagents",
+        concat!(
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent"}]}"#,
+            "\n",
+        ),
+    );
+    attach_transcript(&mut board, &path);
     let mut app = app_graphite(board);
     app.rich_keys = true;
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
@@ -17596,13 +17606,27 @@ fn agy_subagents_stay_outside_the_ask_field() {
         };
         assert!(lines[footer].contains("2 subagent(s)"), "{lines:#?}");
     };
+    let shin = |app: &App, anim| {
+        let drawn = app.mascot.borrow().clone().expect("the subagent animation fits on the rail");
+        let stage = stage_for(Size::Small, anim, 0, false, Crown::Off, &app.theme).unwrap();
+        assert_eq!(drawn, stage.drawn(drawn.rect.x, drawn.rect.y));
+        drawn.rect
+    };
     let closed = render(&app, 120, 30);
+    let delegating = shin(&app, Anim::Delegating);
     golden("ticket_live_agy_subagents_120x30", &closed);
     check(closed, "shift+enter", None);
+
+    let session = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+    session.state = SessionState::Idle { stop_reason: StopReason::Background };
+    check(render(&app, 120, 30), "shift+enter", None);
+    assert_eq!(shin(&app, Anim::Helpers), delegating, "the shin stays in place");
+
     app.pending = vec![queued_words(3, &["T-3"], "review the findings")];
     check(render(&app, 120, 30), "shift+enter", Some("review the findings"));
     ask_field_on(&mut app, ulid_n(3), "review the findings", true, false);
     check(render(&app, 120, 30), "────", Some("review the findings"));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]

@@ -2926,7 +2926,7 @@ fn rail_shin(
     let ms = app.creature_ms(crate::text::hash64((key, anim)));
     let stage = creature::stage_for(Size::Small, anim, ms, app.shin_blinking(), crown, &app.theme)?;
     let y = floor.checked_sub(stage.rows)?;
-    (y >= rail.y + 4 && rail.width > stage.cols + 1).then_some((stage, rail.x + 1, y))
+    (y >= rail.y + 4 && stage.cols + 1 <= rail.width).then_some((stage, rail.x + 1, y))
 }
 
 /// The whole conversation the zone reads (T-1143): every message the
