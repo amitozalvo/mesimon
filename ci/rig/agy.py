@@ -50,13 +50,14 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN_CASES = ("plan", "plan-revision", "plan-park")
+HAND_CASES = ("hand-keep", "hand-withdraw", "hand-followup")
 COMMAND_CASES = {
     "crown-clear": ("/clear", ("idle", "sleeping")),
     "crown-compact": ("/compact", ("idle", "sleeping")),
     "crown-compact-running": ("/compact", ("running",)),
     "crown-clear-background": ("/clear", ("background",)),
 }
-CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, "ask-receipt",
+CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
          "background-ask", "crown-wake", "crown-quota", "crown-tools", *COMMAND_CASES)
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
@@ -125,6 +126,48 @@ def tool_calls(rows):
     return calls
 
 
+def user_inputs(rows):
+    """`(index, text)` for every `USER_INPUT` step, stripped of `<USER_REQUEST>` wrapper."""
+    inputs = []
+    for index, row in enumerate(rows):
+        if row.get("type") != "USER_INPUT":
+            continue
+        content = row.get("content") or ""
+        head, closing, _ = content.partition("</USER_REQUEST>")
+        if closing and head.lstrip().startswith("<USER_REQUEST>"):
+            body = head.lstrip().removeprefix("<USER_REQUEST>").strip()
+        else:
+            body = content.strip()
+        inputs.append((index, body))
+    return inputs
+
+
+def person_hand_evidence(case, rows):
+    """Extract second-turn hand tool calls and final reply from agy's transcript."""
+    sys.path.insert(0, str(ROOT / "ci/rig"))
+    import person_hands
+    prompt = person_hands.FOLLOW[case][0]
+    starts = [i for i, words in user_inputs(rows) if words == prompt]
+    if len(starts) != 1:
+        return [], ""
+    turn = rows[starts[0] + 1:]
+    if user_inputs(turn):
+        return [], ""
+    calls = []
+    for name, args in tool_calls(turn):
+        if name.startswith("mcp_mesimon_"):
+            short = name.removeprefix("mcp_mesimon_")
+            if short in person_hands.TOOLS:
+                calls.append(short)
+        elif name == "call_mcp_tool" and args.get("ServerName") == "mesimon":
+            short = args.get("ToolName", "")
+            if short in person_hands.TOOLS:
+                calls.append(short)
+    replies = [row.get("content", "") for row in turn
+               if row.get("type") == "PLANNER_RESPONSE" and not row.get("tool_calls")]
+    return calls, (replies[-1] if replies else "")
+
+
 def verdict(rows, nonce, *, crown=False):
     """The `brief` and `crown-tools` checkpoints off agy's transcript: a list of
     `(name, passed, detail)`."""
@@ -171,7 +214,7 @@ class Case:
         # settings are written here; agy keeps its own home and sign-in.
         trust = guard.root / "agy-trust"
         trust.mkdir(mode=0o700)
-        if result["case"] in (*PLAN_CASES, *COMMAND_CASES):
+        if result["case"] in (*PLAN_CASES, *HAND_CASES, *COMMAND_CASES):
             (trust / "brain").symlink_to(agy_home() / "brain", target_is_directory=True)
         if result["case"] in COMMAND_CASES:
             (trust / "conversations").symlink_to(
@@ -251,6 +294,9 @@ class Case:
             return
         if self.result["case"] in PLAN_CASES:
             self.check_plan()
+            return
+        if self.result["case"] in HAND_CASES:
+            self.check_person_hand(self.result["case"].removeprefix("hand-"))
             return
         if self.result["case"] == "worktree-trust":
             self.check_worktree_trust()
@@ -815,6 +861,66 @@ class Case:
         reason = response["ticket"]["needs_you"]["reason"]
         self.mark("get_ticket names the checkout", reason == "trust ∙ " + hint, reason)
 
+    def check_person_hand(self, case):
+        sys.path.insert(0, str(ROOT / "ci/rig"))
+        import person_hands
+        self.request("set_crown_mode", mode="autonomous")
+        ticket = self.request("create_ticket", column="TODO", title="Label review",
+                              workspace="shared_checkout")["id"]
+        self.request("write_note", ticket=ticket, note=None, text=person_hands.FIRST)
+        if self.args.model:
+            tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
+            self.request("save_tier", scope="board", tier=tier)
+            self.request("set_ticket_tier", id=ticket, tier=tier["id"])
+        self.request("crown_ticket", id=ticket)
+        self.sid = self.request("spawn_session", ticket=ticket, kind="agy", submit_prompt=True,
+                                plan=False)["id"]
+        self.pane = None
+        self.pane = self.wait("agy's pane", lambda: self.panes()[:1], 30)[0]
+        launch = self.session().get("argv") or []
+        folder = Path(launch[launch.index("--add-dir") + 1])
+        config = json.loads((folder / ".agents" / "mcp_config.json").read_text())
+        tools = config["mcpServers"]["mesimon"]["tools"]
+        for tool in ("get_ticket", "raise_hand", "lower_hand"):
+            self.mark(f"{tool} is eager", tools.get(tool, {}).get("eager") is True)
+
+        def turn_idle():
+            state = self.session()["state"]
+            if state["state"] in ("failed", "requires_action", "exited"):
+                (self.out / "screen-stopped.txt").write_text(self.screen())
+                raise AssertionError(f"agy turn stopped unexpectedly: {state}")
+            return state == {"state": "idle", "stop_reason": "end_turn"}
+
+        self.wait("first hand-case turn to finish", lambda: bool(self.session().get("agy_conversation_id"))
+                  and turn_idle(), self.args.timeout)
+        conversation = self.session()["agy_conversation_id"]
+        path = transcript_path(conversation)
+        self.wait("agy's transcript", path.exists, 20)
+        before = next(t for t in self.client.board()["tickets"] if t["id"] == ticket)
+        prompt, _ = person_hands.FOLLOW[case]
+        self.request("prompt_session", ticket=ticket, queued=False, uploads=[], text=prompt)
+
+        def second_turn_done():
+            if self.session().get("agy_conversation_id") != conversation:
+                raise AssertionError("the second turn changed agy conversations")
+            if not turn_idle():
+                return False
+            _, reply = person_hand_evidence(case, read_transcript(path))
+            return bool(reply)
+
+        self.wait("second hand-case turn to finish", second_turn_done, self.args.timeout)
+        (self.out / "screen-end.txt").write_text(self.screen())
+        rows = read_transcript(path)
+        shutil.copyfile(path, self.out / "transcript_full.jsonl")
+        models = sorted({row["model"] for row in rows if row.get("model")})
+        self.result["model"] = ", ".join(models)
+        if self.args.model:
+            self.mark("agy used the selected model", models == [self.args.model], self.result["model"])
+        after = next(t for t in self.client.board()["tickets"] if t["id"] == ticket)
+        attempts, reply = person_hand_evidence(case, rows)
+        passed, detail = person_hands.judge(case, before, after, self.sid, attempts, reply)
+        self.mark(f"person_hand:{case}", passed, detail)
+
     def check_server_list(self):
         def listed():
             row = [line for line in self.screen().splitlines() if " mesimon " in line + " "]
@@ -839,7 +945,7 @@ def run(repo, args, parser):
         return 0
     if "crown-tools" in cases and (not args.live or not args.model):
         parser.error("crown-tools requires --live and --model to verify the first turn")
-    live_cases = {"file", *PLAN_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
+    live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
                   "crown-wake", "crown-quota"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")

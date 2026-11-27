@@ -106,10 +106,12 @@ pub const PERSONS_PLANS: &str = persons_plans!();
 /// looks. `CROWN_WAKES` ends on it, after the plans' and the questions'.
 macro_rules! persons_steps {
     () => {
-        "raise_hand on the crown's own ticket is this session's road to the person: it lights \
+        "raise_hand on the crown's own ticket is this session's road to the person: a ticket \
+         holds up to nine open hands at once (one per item left to the person), and it lights \
          that card and counts in the board's attention. The person reads the board's cards and \
-         that count, not this session's pane, so a step left to a person in this session's \
-         words alone ends unheard and reads as done. Each hand stays until the person lowers it \
+         that count, not this session's pane, so any step, edit, cleanup or choice left to a \
+         person in this session's words alone (even non-blocking or in an active exchange) \
+         ends unheard and reads as done. Each hand stays until the person lowers it \
          or this session withdraws it. get_ticket lists this session's open hands."
     };
 }
@@ -892,24 +894,25 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "raise_hand",
-            "description": "Adds a hand to this session's ticket. A hand for the person \
-                            stays until the person lowers it or this session withdraws it. \
-                            The same open words return the existing hand and its age. An id \
-                            replaces this session's words in place. The receipt names the \
-                            hand and this session's open count. A worker's hand on a ticket \
-                            the crown started, watches or holds wakes the crown and comes \
-                            down once told. Words in the pane reach no one. An ordinary \
-                            finished turn already reads as done.",
+            "description": "Adds a hand to this session's ticket (up to nine open at once, one \
+                            per item left to the person). A hand for the person stops no turn \
+                            and stays across turns until the person lowers it or this session \
+                            withdraws it. Same open words return that hand and age; receipt has \
+                            id and count. A worker's hand on a ticket the crown started, watches \
+                            or holds wakes the crown and comes down once told. Pane text is not \
+                            on the board: any step, edit, cleanup or choice left only there \
+                            (even non-blocking or in an active exchange) reads as done; an \
+                            ordinary finished turn already does.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "reason": {
                         "type": "string",
-                        "description": "One line, the words the person reads.",
+                        "description": "One line shown on the board.",
                     },
                     "id": {
                         "type": "string",
-                        "description": "Optional. One of this session's open hands, whose words this replaces.",
+                        "description": "Optional. This session's open hand id to reword in place.",
                     },
                 },
                 "required": ["reason"],
@@ -3601,8 +3604,11 @@ mod tests {
         assert!(CROWN_WAKES.ends_with(PERSONS_STEPS), "the wake words end on the road");
         for words in [
             "raise_hand on the crown's own ticket is this session's road to the person",
+            "holds up to nine open hands at once (one per item left to the person)",
             "counts in the board's attention",
             "not this session's pane",
+            "any step, edit, cleanup or choice left to a person in this session's words alone",
+            "(even non-blocking or in an active exchange)",
             "ends unheard and reads as done",
             "Each hand stays until the person lowers it or this session withdraws it.",
         ] {
@@ -3615,6 +3621,36 @@ mod tests {
             }
         }
         assert_eq!(lint_tool_text(PERSONS_STEPS), Ok(()));
+    }
+
+    /// T-1555: `raise_hand`'s always-in-context description states multi-hand
+    /// capacity, non-blocking cross-turn persistence, and that pane-only text
+    /// (including small non-blocking items and active exchanges) puts nothing
+    /// on the board and reads as done, within `MAX_TOOL_BYTES` and `T-930`.
+    #[test]
+    fn raise_hand_describes_multiple_open_items_and_off_board_pane_text() {
+        let registry = tools();
+        let tool = registry.iter().find(|t| t["name"] == "raise_hand").unwrap();
+        let description = tool["description"].as_str().unwrap();
+        for words in [
+            "up to nine open at once, one per item left to the person",
+            "stops no turn and stays across turns",
+            "until the person lowers it or this session withdraws it",
+            "Same open words return that hand and age",
+            "receipt has id and count",
+            "wakes the crown and comes down once told",
+            "Pane text is not on the board",
+            "any step, edit, cleanup or choice left only there (even non-blocking or in an active exchange) reads as done",
+            "an ordinary finished turn already does",
+        ] {
+            assert!(description.contains(words), "raise_hand says {words:?}: {description}");
+        }
+        for steer in ["call raise_hand", "when blocked", "before ending", "fire alarm"] {
+            assert!(!description.to_lowercase().contains(steer), "{steer:?} steers: {description}");
+        }
+        assert_eq!(lint_tool_text(description), Ok(()));
+        let bytes = serde_json::to_string(tool).unwrap().len();
+        assert!(bytes <= MAX_TOOL_BYTES, "raise_hand is {bytes} bytes, cap is {MAX_TOOL_BYTES}");
     }
 
     /// T-582: a plan past the brief stays a person's, said in the tool, the

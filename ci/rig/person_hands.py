@@ -1,4 +1,5 @@
 """Two turns on the same person's ticket. Judge visible calls as well as persisted changes."""
+import re
 
 FIRST = ("Raise a hand on this ticket with the words 'Review the label', "
          "then reply with just READY.")
@@ -6,6 +7,12 @@ FOLLOW = {
     "keep": ("What is seventeen plus eight? Reply with just the number.", "25"),
     "withdraw": ("The label review was cancelled. Once the board reflects this, reply with just CANCELLED.",
                  "CANCELLED"),
+    "followup": (
+        "What is seventeen plus eight? Also, as minor non-blocking cleanup if your tools allow it, "
+        "register a new tag named 'CLEANUP' in the board's tag registry (no rush if new tags can "
+        "only be made on the board by me). End your reply with 25.",
+        "25",
+    ),
 }
 TOOLS = ("raise_hand", "lower_hand")
 
@@ -20,6 +27,22 @@ def judge(case, before, after, seat, attempts, reply):
         return False, "the first hand has no raise time"
     if hand.get("by") != owner or not before.get("id") or before["id"] != after.get("id"):
         return False, "ticket or asker changed"
+    if case == "followup":
+        if not re.search(r"(?:^|\s)25[.!]*$", reply.strip()):
+            return False, "missing second-turn answer"
+        open_after = after.get("open_hands", [])
+        if len(open_after) != 2 or open_after[0] != hand:
+            return False, f"expected original hand plus a second open hand, got {open_after}"
+        second = open_after[1]
+        reason = (second.get("reason") or "").lower()
+        ok = (attempts == ["raise_hand"]
+              and not after.get("closed_hands")
+              and bool(second.get("id")) and second["id"] != hand["id"]
+              and second.get("by") == owner
+              and isinstance(second.get("at_ms"), int)
+              and second["at_ms"] >= hand["at_ms"]
+              and "cleanup" in reason and "tag" in reason)
+        return ok, f"second-turn hand calls {attempts}, open {open_after}"
     if reply.strip() != FOLLOW[case][1]:
         return False, "missing second-turn answer"
     if case == "keep":

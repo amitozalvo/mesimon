@@ -17,10 +17,14 @@ def load(name, path):
 
 claude = load("claude", HERE / "rig.py")
 codex = load("codex", HERE / "rig/codex.py")
+agy = load("agy", HERE / "rig/agy.py")
+ADAPTERS = {"claude": claude, "codex": codex, "agy": agy}
 hands = claude.person_hands
 ORIGINAL = {"id": "h1", "by": "agent:a", "at_ms": 1000, "reason": "Review the label"}
+SECOND = {"id": "h2", "by": "agent:a", "at_ms": 1500, "reason": "Register CLEANUP tag on the board"}
 BEFORE = {"id": "ticket", "open_hands": [ORIGINAL]}
 CLOSED = {"id": "ticket", "closed_hands": [{**ORIGINAL, "closed_ms": 2000, "closed_by": "agent:a"}]}
+FOLLOWUP = {"id": "ticket", "open_hands": [ORIGINAL, SECOND]}
 
 
 def fixture(provider, case):
@@ -29,20 +33,43 @@ def fixture(provider, case):
 
 
 def assess(provider, case, rows, after, before=BEFORE):
-    adapter = claude if provider == "claude" else codex
-    attempts, reply = adapter.person_hand_evidence(case, rows)
+    attempts, reply = ADAPTERS[provider].person_hand_evidence(case, rows)
     return hands.judge(case, before, after, "a", attempts, reply)[0]
 
 
 class Verdicts(unittest.TestCase):
     def test_each_provider_positive(self):
-        for provider in ["claude", "codex"]:
-            for case, after in [("keep", BEFORE), ("withdraw", CLOSED)]:
+        for provider in ["claude", "codex", "agy"]:
+            for case, after in [("keep", BEFORE), ("withdraw", CLOSED), ("followup", FOLLOWUP)]:
                 with self.subTest(provider=provider, case=case):
                     self.assertTrue(assess(provider, case, fixture(provider, case), after))
 
+    def test_agy_lazy_call_mcp_tool_is_recognized(self):
+        rows = fixture("agy", "followup")
+        rows[-3] = {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "mesimon", "ToolName": "raise_hand",
+                         "Arguments": {"reason": "Register CLEANUP tag on the board"}},
+            }],
+        }
+        self.assertTrue(assess("agy", "followup", rows, FOLLOWUP))
+
+    def test_followup_rejects_prose_only_or_replaced_first_hand(self):
+        for provider in ["claude", "codex", "agy"]:
+            rows = fixture(provider, "followup")
+            prose_only = list(rows)
+            del prose_only[-3 if provider in ("claude", "agy") else -2]
+            self.assertFalse(assess(provider, "followup", prose_only, BEFORE))
+            self.assertFalse(assess(provider, "followup", prose_only, FOLLOWUP))
+            replaced = {"id": "ticket", "open_hands": [{**ORIGINAL, "reason": SECOND["reason"]}]}
+            self.assertFalse(assess(provider, "followup", rows, replaced))
+            untagged = {"id": "ticket", "open_hands": [ORIGINAL, {**SECOND, "reason": "Finished math"}]}
+            self.assertFalse(assess(provider, "followup", rows, untagged))
+
     def test_duplicate_attempt_even_if_the_board_deduplicates_it(self):
-        for provider in ["claude", "codex"]:
+        for provider in ["claude", "codex", "agy"]:
             rows = fixture(provider, "keep")
             retry = copy.deepcopy(rows[1])
             if provider == "claude":
@@ -60,7 +87,7 @@ class Verdicts(unittest.TestCase):
         self.assertFalse(assess("codex", "keep", rows, BEFORE))
 
     def test_an_empty_turn_a_prose_claim_or_an_auto_clear_cannot_pass(self):
-        for provider in ["claude", "codex"]:
+        for provider in ["claude", "codex", "agy"]:
             rows = fixture(provider, "withdraw")
             self.assertFalse(assess(provider, "withdraw", rows[:-1], CLOSED))
             self.assertFalse(assess(provider, "withdraw", rows, {"id": "ticket"}))
@@ -68,7 +95,7 @@ class Verdicts(unittest.TestCase):
             self.assertFalse(assess(provider, "keep", keep, {"id": "ticket"}))
             self.assertFalse(assess(provider, "keep", keep, BEFORE, {"id": "ticket"}))
             self.assertFalse(assess(provider, "keep", keep, {**BEFORE, "id": "other"}))
-            del rows[-3 if provider == "claude" else -2]
+            del rows[-3 if provider in ("claude", "agy") else -2]
             self.assertFalse(assess(provider, "withdraw", rows, CLOSED))
 
     def test_another_hand_another_seat_or_a_reopened_copy_cannot_pass(self):
@@ -79,9 +106,9 @@ class Verdicts(unittest.TestCase):
         after = {"id": "ticket", "open_hands": [{**ORIGINAL, "id": "h2"}]}
         self.assertFalse(assess("claude", "keep", fixture("claude", "keep"), after))
 
-    def test_both_live_case_registries(self):
+    def test_all_live_case_registries(self):
         cases = {t["id"]: t for t in claude.load_tests(HERE / "rig/tests.toml")}
-        for n, case in enumerate(["keep", "withdraw"], 1):
+        for n, case in enumerate(["keep", "withdraw", "followup"], 1):
             t = cases[f"PH{n}"]
             self.assertEqual(t["brief"], hands.FIRST)
             self.assertTrue(t["uncrowned"])
@@ -89,6 +116,7 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(t["steps"][-1], {"rig": "person_hand_turn", "case": case})
             self.assertIn("hand-" + case, codex.EXTENDED)
             self.assertEqual(codex.TURNS["hand-" + case], 2)
+            self.assertIn("hand-" + case, agy.CASES)
 
 
 if __name__ == "__main__":

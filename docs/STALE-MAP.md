@@ -52586,3 +52586,8 @@ The shared-checkout look preserves a pending delivery when it has an earlier
 HEAD to compare. When the restart releases a delivery the train held, both
 baselines record the tip reported in that wake. The live end on that same tip
 can then say the turn finished without repeating the delivery.
+## Multi-item `raise_hand` and off-board pane prose in MCP tool text (T-1555, 2026-11-27)
+
+`raise_hand`'s always-in-context MCP tool description (`crates/mesimon-core/src/mcp.rs`, 873 B <= `MAX_TOOL_BYTES`) and `PERSONS_STEPS` now state the multi-hand model and off-board pane rule directly: a ticket holds up to nine open hands at once (one per item left to the person), a hand for the person stops no turn and stays across turns until lowered by the person or withdrawn by the session, and any step, edit, cleanup or choice left only in pane text (even non-blocking or in an active exchange) is not on the board and reads as done, while an ordinary finished turn already reads as done. Preserves `T-930`'s factual-only voice, `lint_tool_text`, and the Phase 1 ownership, replay, replacement, receipt and crown-claim semantics.
+
+Added the shared `followup` rig case (`ci/rig/person_hands.py`, Claude `PH3`, Codex `hand-followup`, and `agy` `hand-keep`/`hand-withdraw`/`hand-followup`) testing a second-turn active exchange with one hand already open and a non-blocking person-only board cleanup (`CLEANUP` tag registration). Live `agy` 1.5.18 run on `gemini-4-neon-high` passed on the first run with a clean fixture audit: the crowned seat kept its initial `'Review the label'` hand open, answered `25`, and added a second open hand (`"Register new tag 'CLEANUP' in the board's tag registry"`). Claude live tiers were left unrun per quota hold until Nov 28.

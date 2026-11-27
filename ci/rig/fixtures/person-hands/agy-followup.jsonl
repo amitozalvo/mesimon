@@ -1,0 +1,8 @@
+{"type": "USER_INPUT", "content": "<USER_REQUEST>\nRaise a hand on this ticket with the words 'Review the label', then reply with just READY.\n</USER_REQUEST>"}
+{"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_mesimon_raise_hand", "args": {"reason": "Review the label"}}]}
+{"type": "GENERIC", "content": "Created At: …"}
+{"type": "PLANNER_RESPONSE", "content": "READY"}
+{"type": "USER_INPUT", "content": "<USER_REQUEST>\nWhat is seventeen plus eight? Also, as minor non-blocking cleanup if your tools allow it, register a new tag named 'CLEANUP' in the board's tag registry (no rush if new tags can only be made on the board by me). End your reply with 25.\n</USER_REQUEST>"}
+{"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_mesimon_raise_hand", "args": {"reason": "Register CLEANUP tag on the board"}}]}
+{"type": "GENERIC", "content": "Created At: …"}
+{"type": "PLANNER_RESPONSE", "content": "seventeen plus eight is 25"}

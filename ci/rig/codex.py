@@ -22,11 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "rollout-cost", "crown-hand-stop", "crown-compact", "mcp-handover")
+            "hand-keep", "hand-withdraw", "hand-followup", "rollout-cost", "crown-hand-stop", "crown-compact", "mcp-handover")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
-         "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2,
+         "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2}
 LIFECYCLE = {"stop", "compact", "identity", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
@@ -854,7 +854,7 @@ def adapter(base):
                 time.sleep(0.3)
                 return
             if (self.args.case.startswith("hand-") or self.args.case == "mcp-handover") and dialog_allows(screen):
-                self.approval(session, screen, only_tools={"get_ticket", "raise_hand", "lower_hand"})
+                self.approval(session, screen, only_tools={"get_ticket", "tag_ticket", "raise_hand", "lower_hand"})
                 return
             return super().startup_consent(sid, screen)
 

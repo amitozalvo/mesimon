@@ -302,7 +302,21 @@ fn tool_words_describe_ownership_persistence_and_the_crown_exception() {
             .and_then(|t| t["description"].as_str())
             .unwrap_or("")
     };
-    assert_eq!(words("raise_hand"), "Adds a hand to this session's ticket. A hand for the person stays until the person lowers it or this session withdraws it. The same open words return the existing hand and its age. An id replaces this session's words in place. The receipt names the hand and this session's open count. A worker's hand on a ticket the crown started, watches or holds wakes the crown and comes down once told. Words in the pane reach no one. An ordinary finished turn already reads as done.");
+    assert_eq!(
+        words("raise_hand"),
+        "Adds a hand to this session's ticket (up to nine open at once, one per item left to the \
+         person). A hand for the person stops no turn and stays across turns until the person \
+         lowers it or this session withdraws it. Same open words return that hand and age; \
+         receipt has id and count. A worker's hand on a ticket the crown started, watches or \
+         holds wakes the crown and comes down once told. Pane text is not on the board: any \
+         step, edit, cleanup or choice left only there (even non-blocking or in an active \
+         exchange) reads as done; an ordinary finished turn already does."
+    );
+    let raise = catalog.iter().find(|t| t["name"] == "raise_hand").unwrap();
+    assert_eq!(
+        raise["inputSchema"]["properties"]["id"]["description"].as_str(),
+        Some("Optional. This session's open hand id to reword in place.")
+    );
     assert_eq!(
         words("lower_hand"),
         "Withdraws one of this session's open hands for the person by id."
