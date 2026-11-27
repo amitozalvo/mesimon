@@ -144,6 +144,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
     let theme = &app.theme;
     let tickets = app.board.column_tickets(name);
     let is_cursor_col = app.cursor_col == ci;
+    let pending_selected = is_cursor_col && app.pending_create_selected();
     let ghost = match &app.mode {
         Mode::Move { ticket, col, idx, .. } if *col == ci => Some((*ticket, *idx)),
         _ => None,
@@ -509,6 +510,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 // whole under its links, summary, pull requests or merge, so
                 // the board still says which card the dialog came from.
                 let selected = (is_cursor_col
+                    && !pending_selected
                     && app.cursor_row == Some(i)
                     && (matches!(app.mode, Mode::Normal) || prompt_of(t).is_some()))
                     || app.dialog_card() == Some(t.id);
@@ -516,6 +518,22 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 i += 1;
             }
         }
+    }
+    if let Some((title, tags)) = app.pending_card(name) {
+        let painted = crate::tags::painted(&app.board, tags);
+        let (line, hang) = card::render_pending(&ctx, title, &painted, pending_selected);
+        groups.push(Group {
+            next_frame: None,
+            lines: vec![line],
+            cursor: pending_selected,
+            waiting: false,
+            edit_cursor: None,
+            shake: 0,
+            id: None,
+            trail: false,
+            prs_at: None,
+            hang,
+        });
     }
     // New-ticket entry: a phantom card at the column tail, edited in place.
     // The second line is the M4 workspace selector (Shift+Tab cycles it).

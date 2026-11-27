@@ -52242,3 +52242,22 @@ T-1539's new default Board Enter setting.
 - **What changed.** `Scope::Board`, `Scope::Ticket`, and `EditorPurpose::Note` re-enable `^r` (`Verb::TierNext`) and `^R` (`Verb::TierPrev`, `rich_keys`) exclusively on unstarted, non-archived tickets (`!Ctx::ticket_archived && Ctx::empty_seat && !Ctx::ticket_launching`, mirrored by `App::unstarted`), cycling `Book::cycle(None)` and saving at once via `Command::SetTicketTier { only_if_empty: true }` with optimistic `Edit::Tier`, the 1 s card flash, and status readout. On the daemon (`server/tiers.rs`), `#[serde(default)] only_if_empty: bool` atomically refuses direct `^r` if the ticket is archived or already holds any live/sleeping/stopping/undismissed-exited agent seat or active worktree start (`Queued` or `Provisioning`, plus pending spawns/resumes), reverting any stale optimistic edit and refreshing the TUI snapshot on refusal while leaving ask-field switches (`only_if_empty: false`) unchanged. Pending creation (`o` phantom card and `Tab` compose modal) always renders the active tier and `^r` hint whenever tiers can cycle (`compose_tier_word`), even on the default tier: wide columns render `⎇ <workspace>  shift+tab ∙ <tier>  ^r` inline, narrow 29-cell columns wrap `plan mode` and `<tier>  ^r` onto dim selector row(s) under `⎇ <workspace>  shift+tab` (keeping `Tab`'s frame-zero grow unframed via `at_card`), and `editor::context_line` prioritizes `<tier>` before `shift+tab` within the dialog width. In the 1-line ask box (`InputPurpose::Prompt`), an unprompted plain-started seat (`"send the brief"`) still sends its brief with any staged `^r` pick, whereas other blank sends with a staged `^r` pick run `apply_field_tier` before `DropQueuedAsk` or empty-seat start (with `ask_placeholder` switching from `"enter drops"` / `"start on the title"` to `"enter sets tier"` while a pick is staged), and both `Esc` and ticket-page `^]` clear discarded tier preview status.
 - **Refuted.** Client-only empty-seat checks for direct `^r`: a concurrent client or crown spawn before snapshot arrival could let a stale TUI send an unconditional `SetTicketTier` that armed `tier_owed` on a newly-started live seat; `only_if_empty: true` closes the race on the daemon's writer thread. Also refuted cramming `⎇ worktree`, `plan mode`, and a 16-char tier name onto a single 29-cell phantom-card selector row, which clipped the tier name.
 - **Checks.** `cargo ut --no-fail-fast` (`mesimon` 74, `mesimon-backend-tmux` 19, `mesimon-core` 867, `mesimon-daemon` 1,123, `mesimon-team` 24, `mesimon-tui` 1,631 passed, 0 failed); `compose_e2e` (1 passed) and `tier_e2e` (1 passed, including `only_if_empty: true` refusal on a seated ticket) via `ci/test-run.py`; `git diff --check` clean; 12 composer and unstarted-ticket goldens updated and inspected. Post-merge full workspace suite is owed on the crown's batch ask (`command.rs` and `server/tiers.rs` changed); no rig run owed (no agent-facing text changed).
+## Keep the board cursor on a ticket while it saves (T-1541, 2026-11-27)
+
+Submitting the composer leaves its title and tag stripes at the column tail
+until the save reply and snapshot resolve the real ticket. Ticket actions
+wait for its ID. Navigation or another draft releases the cursor while
+the card stays visible. A failed save recovers the submitted draft, including
+its plan choice. Picture uploads stay on their owning connection through
+the create reply, then share the snapshot handoff.
+
+Keeping selection on the previous row for one frame was visible even on a
+successful create. The write reply alone is too early to remove the pending
+card. A snapshot can also answer first, so the background snapshot lane
+waits for the ID before applying that frame. The frame test covers both
+column and table views through the reply and snapshot, including presses
+aimed at the pending card.
+
+All 13 composer, attachment and prompt e2es passed with a clean fixture
+audit. The unit run reproduced the known T-1491 help-search failure for
+`what can my agents see`. All TUI tests and goldens passed.

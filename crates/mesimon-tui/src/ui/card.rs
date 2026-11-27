@@ -157,18 +157,54 @@ pub(super) fn render_edit(
     buffer: &EditBuffer,
     tags: &[crate::tags::Painted],
 ) -> (Line<'static>, u16) {
-    let theme = ctx.theme;
     let t_cells = (ctx.width as usize).saturating_sub(crate::tags::BAR + 2);
-    let (bar_ch, bar_style) = theme.bar(BarWeight::Cursor);
-    // The tags picked with `^t` colour the phantom card's bar exactly as they
-    // will colour the real one.
-    // The composer's phantom card is the cursor card by construction.
-    let mut spans =
-        crate::tags::bar_spans(theme, bar_ch, bar_style, tags, crate::theme::TagLevel::Selected);
     // Scroll only as far as keeps the hardware cursor visible.
     let budget = t_cells.saturating_sub(1);
     let (shown, cx) = edit_window(buffer.as_str(), buffer.width_before_cursor(), budget);
     let x_off = crate::tags::BAR as u16 + 1 + cx;
+    (draft_title(ctx, shown, tags, true), x_off)
+}
+
+pub(super) fn render_pending(
+    ctx: &CardCtx,
+    title: &str,
+    tags: &[crate::tags::Painted],
+    selected: bool,
+) -> (Line<'static>, Option<crate::tags::StripeEnd>) {
+    let budget = usize::from(ctx.width).saturating_sub(crate::tags::BAR + 2);
+    let mut line = draft_title(ctx, truncate(title, budget), tags, selected);
+    let surface = if selected { ctx.theme.selected_bg.or(ctx.theme.bg) } else { ctx.theme.bg };
+    let end = if ctx.row { None } else { crate::tags::StripeEnd::new(ctx.theme, tags, surface) };
+    if let Some(end) = &end {
+        end.foot(&mut line);
+    }
+    (line, end)
+}
+
+fn draft_title(
+    ctx: &CardCtx,
+    title: String,
+    tags: &[crate::tags::Painted],
+    selected: bool,
+) -> Line<'static> {
+    let theme = ctx.theme;
+    let (bar, ink, level, surface) = if selected {
+        (
+            BarWeight::Cursor,
+            Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD),
+            crate::theme::TagLevel::Selected,
+            theme.selected_row(),
+        )
+    } else {
+        (
+            BarWeight::Dormant,
+            Style::default().fg(theme.rest.base),
+            crate::theme::TagLevel::Rest,
+            Style::default(),
+        )
+    };
+    let (bar_ch, bar_style) = theme.bar(bar);
+    let mut spans = crate::tags::bar_spans(theme, bar_ch, bar_style, tags, level);
     // A table row (T-1240) wears its tags as the rows do: the main tag's
     // `▋`, the second's `▎` beside it, and an untagged bar in the same shape.
     let stripes = if ctx.row { crate::tags::row_stripes(theme, tags) } else { None };
@@ -178,15 +214,12 @@ pub(super) fn render_edit(
             None => spans.into_iter().map(crate::tags::thin_bar).collect(),
         };
     }
-    spans.extend([
-        Span::raw(" "),
-        Span::styled(shown, Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)),
-    ]);
-    let mut line = Line::from(spans).style(theme.selected_row());
+    spans.extend([Span::raw(" "), Span::styled(title, ink)]);
+    let mut line = Line::from(spans).style(surface);
     if let Some((_, Some(second))) = stripes {
         crate::tags::blank_cell(&mut line, crate::tags::BAR, second);
     }
-    (line, x_off)
+    line
 }
 
 /// The board's prompt row (Shift+Enter): a line hanging under the selected

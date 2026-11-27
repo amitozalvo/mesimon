@@ -79,11 +79,20 @@ pub(super) struct Submission {
     finish: FinishSubmission,
 }
 
-pub(super) struct CreatedFollow {
-    pub id: ulid::Ulid,
-    pub start: Option<bool>,
+/// The column tail holds this card from submission through the first
+/// snapshot that can show the minted ticket.
+pub(super) struct PendingCreate {
+    pub column: String,
+    pub title: String,
+    pub tags: Vec<TagRef>,
     pub generation: u64,
-    pub after: u64,
+    pub start: Option<bool>,
+    pub follow: Option<CreatedFollow>,
+}
+
+pub(super) struct CreatedFollow {
+    id: ulid::Ulid,
+    after: u64,
 }
 
 pub(super) struct FocusAsk {
@@ -171,7 +180,7 @@ impl App {
     /// the draft a reply is holding back, keeps its draft instead
     /// (`SUBMISSION_PENDING`).
     pub(super) fn submission_pending(&self) -> bool {
-        self.submission.is_some() || self.created_follow.is_some() || self.write_recovery.is_some()
+        self.submission.is_some() || self.pending_create.is_some() || self.write_recovery.is_some()
     }
 
     pub(super) fn recover_submission(&mut self, mode: Mode) {
@@ -183,25 +192,51 @@ impl App {
         }
     }
 
-    pub(super) fn poll_created(&mut self) -> Result<bool> {
-        let Some(follow) = self.created_follow.as_ref() else { return Ok(false) };
-        if self.board.ticket(follow.id).is_none() {
-            if self.landing >= follow.after {
-                self.created_follow = None;
-                self.status = "saved ticket is no longer on the board".into();
-                return Ok(true);
+    pub(super) fn finish_creation(&mut self, response: Response, recovery: Mode) -> Result<()> {
+        let Some(pending) = self.pending_create.as_mut() else { return Ok(()) };
+        match response {
+            Response::Created { id } => {
+                pending.follow = Some(CreatedFollow { id, after: self.snapshot_sent + 1 });
+                self.refresh_soon()?;
+                self.poll_created()?;
             }
+            response => {
+                self.pending_create = None;
+                self.status = match response {
+                    Response::Err { message } => message,
+                    _ => "ticket save was not acknowledged".into(),
+                };
+                self.recover_submission(recovery);
+                self.refresh_soon()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll_created(&mut self) -> Result<bool> {
+        let Some(pending) = self.pending_create.as_ref() else { return Ok(false) };
+        let Some(follow) = pending.follow.as_ref() else { return Ok(false) };
+        let id = follow.id;
+        let start = pending.start;
+        let landed = self.locate(id);
+        if landed.is_none() && self.landing < follow.after {
             return Ok(false);
         }
-        let follow = self.created_follow.take().expect("follow was checked above");
-        if self.input_generation == follow.generation {
-            self.select_ticket(follow.id);
-            if follow.start.is_none() {
-                self.status = "ticket saved".into();
+        let selected = self.pending_create_selected();
+        self.pending_create = None;
+        if let Some((col, row)) = landed {
+            if selected {
+                self.cursor_col = col;
+                self.cursor_row = Some(row);
+                if start.is_none() {
+                    self.status = "ticket saved".into();
+                }
             }
-        }
-        if let Some(plan) = follow.start {
-            self.start_composed(follow.id, plan);
+            if let Some(plan) = start {
+                self.start_composed(id, plan);
+            }
+        } else {
+            self.status = "saved ticket is no longer on the board".into();
         }
         Ok(true)
     }

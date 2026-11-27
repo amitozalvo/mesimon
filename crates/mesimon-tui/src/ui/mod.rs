@@ -21,7 +21,7 @@ mod settings;
 mod setup;
 mod tagpicker;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod themes;
 mod ticket;
 mod tour;

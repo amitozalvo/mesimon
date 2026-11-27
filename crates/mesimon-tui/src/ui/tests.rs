@@ -188,6 +188,34 @@ fn cells(app: &App, w: u16, h: u16) -> ratatui::buffer::Buffer {
     terminal.backend().buffer().clone()
 }
 
+/// Check the rendered selection at each creation boundary and return its
+/// position so the app test can compare successive frames.
+pub(crate) fn assert_creation_frame(app: &App) -> (u16, u16) {
+    let frame = cells(app, 120, 30);
+    let lines = lines_of(&frame);
+    // The last two rows are the footer, which also names a real selected ticket.
+    let body = &lines[..lines.len() - 2];
+    let title_cell = |title: &str| {
+        let mut found = body.iter().enumerate().filter_map(|(y, line)| {
+            let x = line.find(title)?;
+            Some((line[..x].width() as u16, y as u16))
+        });
+        let at = found.next().expect("visible title");
+        assert!(found.next().is_none(), "{title} appears twice:\n{}", lines.join("\n"));
+        at
+    };
+    let pending = title_cell("New ticket title");
+    let above = title_cell("Card above");
+    assert!(pending.1 > above.1, "the new card stands at the column tail");
+    assert_eq!(frame[pending].bg, app.theme.selected_bg.unwrap());
+    assert_ne!(frame[above].bg, frame[pending].bg);
+    pending
+}
+
+pub(crate) fn golden_pending_creation(app: &App) {
+    golden("board_saving_ticket_120x30", &render(app, 120, 30));
+}
+
 /// A dialog row without its frame's left edge and the pad after it — what
 /// the row itself begins with.
 fn unframed(line: &str) -> &str {

@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   3 tickets
+
+   TODO                               2    DOING                              0    DONE                              1
+
+   ticket 1                         >1y                                            ticket 3                        >1y
+
+   Card above                       >1y
+
+   New ticket title
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ saving ticket

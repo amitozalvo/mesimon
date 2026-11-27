@@ -2833,7 +2833,7 @@ pub struct App {
     background_reads: background::Reads,
     acknowledgements: background::Acknowledgements,
     submission: Option<background::Submission>,
-    created_follow: Option<background::CreatedFollow>,
+    pending_create: Option<background::PendingCreate>,
     write_recovery: Option<Mode>,
     input_generation: u64,
     focus_ask: Option<background::FocusAsk>,
@@ -3148,7 +3148,7 @@ impl App {
             background_reads: Default::default(),
             acknowledgements: Default::default(),
             submission: None,
-            created_follow: None,
+            pending_create: None,
             write_recovery: None,
             input_generation: 0,
             focus_ask: None,
@@ -4320,6 +4320,12 @@ impl App {
     /// landed. A follow-up goes out here when something wanted the board
     /// meanwhile — unless a merge is running, whose reply asks (T-431).
     pub(crate) fn poll_snapshot(&mut self) -> Result<bool> {
+        // A push can bring back the new card before the creation reply
+        // names it. Hold the snapshot lane here until we can replace the
+        // submission card with the identified ticket in the same frame.
+        if self.pending_create.as_ref().is_some_and(|pending| pending.follow.is_none()) {
+            return Ok(false);
+        }
         let Some((seq, rx)) = self.snapshot_rx.as_ref() else { return Ok(false) };
         let seq = *seq;
         let got = match rx.try_recv() {
@@ -4333,6 +4339,7 @@ impl App {
             self.snapshot_wanted = false;
             self.send_snapshot();
         }
+        self.poll_created()?;
         Ok(true)
     }
 
@@ -4791,6 +4798,13 @@ impl App {
         self.settle_drawer();
         self.seed_team_drafts();
         self.follow_ticket(followed);
+        if let Some(pending) =
+            self.pending_create.as_ref().filter(|_| self.pending_create_selected())
+        {
+            if let Some(col) = self.columns().iter().position(|name| name == &pending.column) {
+                self.cursor_col = col;
+            }
+        }
         self.clamp_cursor();
         self.settle_header();
         self.watch_join();
@@ -4803,7 +4817,9 @@ impl App {
             self.mode = Mode::Normal;
             self.status = "you left the board ∙ this copy stays here".into();
         }
-        self.leave_pinned_column(was.as_deref());
+        if !self.pending_create_selected() {
+            self.leave_pinned_column(was.as_deref());
+        }
         self.clamp_screen();
         // An open picker is a view of the board, so it re-ranks with it: a
         // card archived, moved or deleted by an agent while `/` is up must
@@ -5125,9 +5141,36 @@ impl App {
     }
 
     pub fn selected_ticket(&self) -> Option<&Ticket> {
+        if self.pending_create_selected() {
+            return None;
+        }
         let cols = self.columns();
         let col = cols.get(self.cursor_col)?;
         self.board.column_tickets(col).get(self.cursor_row?).copied()
+    }
+
+    pub(crate) fn pending_create_selected(&self) -> bool {
+        self.pending_create.as_ref().is_some_and(|pending| {
+            self.input_generation == pending.generation
+                && matches!(self.screen, Screen::Board)
+                && matches!(self.mode, Mode::Normal)
+                && !self.header_focus
+        })
+    }
+
+    pub(crate) fn pending_card(&self, column: &str) -> Option<(&str, &[TagRef])> {
+        self.pending_create
+            .as_ref()
+            .filter(|pending| pending.column == column)
+            .map(|pending| (pending.title.as_str(), pending.tags.as_slice()))
+    }
+
+    fn leave_pending_create(&mut self) -> bool {
+        let selected = self.pending_create_selected();
+        if selected {
+            self.input_generation = self.input_generation.wrapping_add(1);
+        }
+        selected
     }
 
     /// The column the cursor is in, whole.
@@ -5154,7 +5197,10 @@ impl App {
     /// down and its header gives the cursor bar back — the column keeps only
     /// its painted band, which is what says where `j` returns to.
     pub fn on_column_header(&self) -> bool {
-        if !matches!(self.screen, Screen::Board) || self.header_focus {
+        if !matches!(self.screen, Screen::Board)
+            || self.header_focus
+            || self.pending_create_selected()
+        {
             return false;
         }
         let Some(col) = self.cursor_column() else { return false };
@@ -5661,7 +5707,11 @@ impl App {
     /// What a person did — keys, or a click (T-716) — with what any act of
     /// a person's does around it. Returns whether anything was handled.
     fn person(&mut self, act: impl FnOnce(&mut Self) -> Result<()>) -> Result<bool> {
-        self.input_generation = self.input_generation.wrapping_add(1);
+        let pending = self.pending_create_selected();
+        if !pending {
+            self.input_generation = self.input_generation.wrapping_add(1);
+        }
+        let generation = self.input_generation;
         // A key is a person (T-282). It stands in for focus on a terminal
         // that reports none — after the swallow, because our own colour
         // query's late reply is the one thing on stdin that is not the user.
@@ -5676,7 +5726,17 @@ impl App {
         self.status.clear();
         self.merge_note.clear();
         // The page a raised hand may be standing on, before the key moves us.
-        act(self)?;
+        let result = act(self);
+        // Dispatch with the saving card still under the cursor. Opening a
+        // dialog or starting another draft gives up the follow, but a key
+        // aimed at the saving card must not fall through to the old row.
+        if pending && self.input_generation == generation && !self.pending_create_selected() {
+            self.input_generation = self.input_generation.wrapping_add(1);
+        }
+        result?;
+        if self.pending_create_selected() && self.status.is_empty() {
+            self.status = "saving ticket".into();
+        }
         self.ack_woke()?;
         Ok(true)
     }
@@ -6176,6 +6236,7 @@ impl App {
             return self.press(&[Key::Space]);
         }
         self.person(|app| {
+            app.leave_pending_create();
             app.header_focus = false;
             app.select_ticket(id);
             Ok(())
@@ -6192,6 +6253,7 @@ impl App {
             if !self.board_at_rest() {
                 return Ok(false);
             }
+            self.leave_pending_create();
             self.header_focus = false;
             self.select_ticket(id);
         }
@@ -6209,6 +6271,7 @@ impl App {
             return self.press(&[Key::Enter]);
         }
         self.person(|app| {
+            app.leave_pending_create();
             app.header_focus = false;
             app.cursor_col = ci;
             app.cursor_row = None;
@@ -6295,7 +6358,10 @@ impl App {
                         app.cursor_row = Some(0);
                         app.clamp_cursor();
                     }
-                    if dir < 0 && app.cursor_row.is_none_or(|r| r == 0) {
+                    if dir < 0
+                        && app.cursor_row.is_none_or(|r| r == 0)
+                        && !app.pending_create_selected()
+                    {
                         return Ok(());
                     }
                     for _ in 0..WHEEL_ROWS {
@@ -6351,6 +6417,9 @@ impl App {
     /// status line says when the field's limit cut it. Returns whether the
     /// screen changed.
     pub fn on_paste(&mut self, text: &str) -> Result<bool> {
+        if self.pending_create_selected() {
+            return Ok(false);
+        }
         self.input_generation = self.input_generation.wrapping_add(1);
         if let Some(t) = self.tour.as_mut().filter(|t| t.trying) {
             t.paste(text)?;
@@ -12661,6 +12730,13 @@ impl App {
     fn nav(&mut self, verb: Verb, scope: Scope) {
         let down = verb == Verb::CursorDown;
         let up = verb == Verb::CursorUp;
+        if scope == Scope::Board && self.leave_pending_create() && (up || down) {
+            let n = self.cursor_column().map_or(0, |c| self.board.column_tickets(&c.name).len());
+            self.cursor_row = n.checked_sub(1);
+            if up {
+                return;
+            }
+        }
         match scope {
             Scope::Board => match verb {
                 Verb::CursorLeft => self.step_column(self.cursor_col.saturating_sub(1)),
@@ -13684,6 +13760,7 @@ impl App {
     /// nothing until the next quit, which is what "enter opens it" must
     /// not mean.
     fn switch_to(&mut self, root: std::path::PathBuf) {
+        self.pending_create = None;
         self.pending_switch = Some(root);
         self.quit = true;
     }
@@ -16252,15 +16329,7 @@ impl App {
         }
         let body = Some(ed.body.as_str().to_string()).filter(|b| !b.trim().is_empty());
         self.mode = Mode::Normal;
-        self.mint_ticket_with_images(
-            title,
-            workspace,
-            tags,
-            body,
-            ed.images,
-            start.then_some(plan),
-            tier,
-        )
+        self.mint_ticket_with_images(title, workspace, tags, body, ed.images, start, plan, tier)
     }
 
     /// `^S` (ctrl+shift+s): save, leave, and put the words in front of
@@ -18067,7 +18136,8 @@ impl App {
                     tags,
                     description,
                     images,
-                    start.then_some(plan),
+                    start,
+                    plan,
                     tier,
                 )?;
             }
@@ -18096,8 +18166,7 @@ impl App {
     /// Mint the composed ticket in the cursor column and replay everything
     /// picked before it had an id: the workspace, the tags, and — from the
     /// editor — the description as its first note. `start` is Shift+Enter's
-    /// half: claude on the title, submitted — `Some(plan)`, in plan mode
-    /// when the composer's `^p` was on (T-434).
+    /// half: claude on the title, in plan mode when `^p` was on (T-434).
     #[allow(clippy::too_many_arguments)] // the draft's picks, from its two callers
     fn mint_ticket_with_images(
         &mut self,
@@ -18106,10 +18175,10 @@ impl App {
         tags: Vec<TagRef>,
         description: Option<String>,
         images: Vec<crate::image_paste::DraftImage>,
-        start: Option<bool>,
+        start: bool,
+        plan: bool,
         tier: Option<String>,
     ) -> Result<()> {
-        let plan = start.unwrap_or(false);
         let column = self.columns().get(self.cursor_col).cloned().unwrap_or_default();
         let recovery = Mode::Input {
             purpose: InputPurpose::Create {
@@ -18144,6 +18213,15 @@ impl App {
         } else {
             (description.unwrap_or_default(), Vec::new())
         };
+        self.header_focus = false;
+        self.pending_create = Some(background::PendingCreate {
+            column: column.clone(),
+            title: title.clone(),
+            tags: tags.clone(),
+            generation: self.input_generation,
+            start: start.then_some(plan),
+            follow: None,
+        });
         let command = Command::CreateTicketWithNote {
             column,
             title,
@@ -18153,58 +18231,14 @@ impl App {
             tags,
             tier,
         };
+        self.status = "saving ticket".into();
         if uploads.is_empty() {
-            let generation = self.input_generation;
-            self.status = "saving ticket".into();
-            return self.submit(command, move |app, response| {
-                match response {
-                    Response::Created { id } => {
-                        app.refresh_soon()?;
-                        app.created_follow = Some(background::CreatedFollow {
-                            id,
-                            start,
-                            generation,
-                            after: app.need_seq,
-                        });
-                        app.poll_created()?;
-                    }
-                    response => {
-                        app.status = match response {
-                            Response::Err { message } => message,
-                            _ => "ticket save was not acknowledged".into(),
-                        };
-                        app.recover_submission(recovery);
-                        app.refresh_soon()?;
-                    }
-                }
-                Ok(())
-            });
+            self.submit(command, move |app, response| app.finish_creation(response, recovery))
+        } else {
+            let response = self.req(command);
+            let _ = self.req(Command::DiscardAttachmentUploads { uploads });
+            self.finish_creation(response, recovery)
         }
-        let response = self.req(command);
-        let _ = self.req(Command::DiscardAttachmentUploads { uploads });
-        match response {
-            Response::Created { id } => {
-                self.refresh()?;
-                self.select_ticket(id);
-                if let Some(plan) = start {
-                    self.start_composed(id, plan);
-                } else {
-                    self.status = "ticket saved".into();
-                }
-            }
-            Response::Err { message } => {
-                self.status = message;
-                self.mode = recovery;
-                self.refresh_soon()?;
-            }
-            // Pre-Created daemon (rebuild trap): plain Ok, no id to select.
-            _ => {
-                self.mode = recovery;
-                self.status = "ticket save was not acknowledged".into();
-                self.refresh_soon()?;
-            }
-        }
-        Ok(())
     }
 
     /// The ask field's Enter: the user's words to this ticket's claude,
@@ -21082,6 +21116,7 @@ mod tests {
     struct HeldBackground {
         inner: Box<dyn Transport>,
         hold: std::rc::Rc<std::cell::RefCell<Hold>>,
+        hold_snapshots: bool,
     }
     impl Transport for HeldBackground {
         fn request(&mut self, command: Command) -> Result<Response> {
@@ -21121,15 +21156,133 @@ mod tests {
         fn request_async(&mut self, command: Command) -> Receiver<Result<Response>> {
             self.read_detached(command)
         }
+        fn snapshot_detached(&mut self) -> Receiver<Result<Response>> {
+            if self.hold_snapshots {
+                self.read_detached(Command::Snapshot)
+            } else {
+                self.inner.snapshot_detached()
+            }
+        }
         fn poll_event(&mut self) -> bool {
             false
         }
     }
     fn hold_background(app: &mut App) -> std::rc::Rc<std::cell::RefCell<Hold>> {
+        hold_background_replies(app, false)
+    }
+
+    fn hold_background_replies(
+        app: &mut App,
+        hold_snapshots: bool,
+    ) -> std::rc::Rc<std::cell::RefCell<Hold>> {
         let hold = std::rc::Rc::new(std::cell::RefCell::new(Hold::default()));
         let inner = std::mem::replace(&mut app.client, Box::new(Dead));
-        app.client = Box::new(HeldBackground { inner, hold: hold.clone() });
+        app.client = Box::new(HeldBackground { inner, hold: hold.clone(), hold_snapshots });
         hold
+    }
+
+    #[test]
+    fn creating_a_ticket_keeps_the_cursor_through_the_reply_and_snapshot() {
+        use crate::prefs::BoardView;
+        use crate::ui::tests::{assert_creation_frame, golden_pending_creation};
+
+        for view in [BoardView::Columns, BoardView::Table] {
+            let mut board = board_three_columns();
+            board.tickets[1].title = "Card above".into();
+            let mut app = App::for_test(board, theme());
+            app.seed_pref(|p| p.board_view = view);
+            app.select_ticket(ulid::Ulid(2));
+            let hold = hold_background_replies(&mut app, true);
+            app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+            app.on_paste("New ticket title").unwrap();
+            let before = assert_creation_frame(&app);
+
+            app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            assert_eq!(assert_creation_frame(&app), before);
+            assert!(app.selected_ticket().is_none());
+            if view == BoardView::Columns {
+                golden_pending_creation(&app);
+            }
+
+            // Ticket actions are inert while the card has no id.
+            for key in [KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('d')] {
+                app.on_key(key, KeyModifiers::NONE).unwrap();
+                assert!(matches!(app.mode, Mode::Normal));
+                assert_eq!(assert_creation_frame(&app), before);
+            }
+            assert!(matches!(app.screen, Screen::Board));
+            assert_eq!(hold.borrow().asks, 1);
+
+            release(&hold);
+            app.poll_submission().unwrap();
+            assert_eq!(assert_creation_frame(&app), before);
+            assert!(app.board.ticket(ulid::Ulid(999)).is_none());
+
+            release(&hold);
+            app.pump().unwrap();
+            assert_eq!(assert_creation_frame(&app), before);
+            assert!(app.pending_create.is_none());
+            assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(999));
+        }
+    }
+
+    #[test]
+    fn creating_a_ticket_waits_for_its_id_even_if_the_snapshot_answers_first() {
+        let mut app = app_three_columns();
+        let hold = hold_background_replies(&mut app, true);
+        app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+        app.on_paste("new ticket").unwrap();
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+
+        app.refresh_soon().unwrap();
+        let (snapshot, tx) = hold.borrow_mut().replies.pop_back().unwrap();
+        tx.send(snapshot).unwrap();
+        app.pump().unwrap();
+        assert!(app.board.ticket(ulid::Ulid(999)).is_none());
+        assert!(app.pending_create_selected());
+
+        release(&hold);
+        app.pump().unwrap();
+        assert!(app.pending_create.is_none());
+        assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(999));
+    }
+
+    #[test]
+    fn moving_off_a_saving_card_releases_the_cursor_without_hiding_the_card() {
+        let mut app = app_three_columns();
+        let hold = hold_background(&mut app);
+        app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+        app.on_paste("new ticket").unwrap();
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        app.on_key(KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
+        assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(2));
+        assert!(app.pending_card("todo").is_some());
+
+        release(&hold);
+        app.poll_submission().unwrap();
+        assert!(app.pending_create.is_none());
+        assert_eq!(app.selected_ticket().unwrap().id, ulid::Ulid(2));
+    }
+
+    #[test]
+    fn a_creation_refusal_replaces_the_pending_card_with_its_draft() {
+        let mut app = app_three_columns();
+        let hold = hold_background(&mut app);
+        app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+        app.on_paste("refused draft").unwrap();
+        app.on_key(KeyCode::Char('p'), KeyModifiers::CONTROL).unwrap();
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.pending_create_selected());
+
+        hold.borrow_mut().replies.front_mut().unwrap().0 =
+            Ok(Response::Err { message: "save refused".into() });
+        release(&hold);
+        app.poll_submission().unwrap();
+        assert!(app.pending_create.is_none());
+        assert!(
+            matches!(&app.mode, Mode::Input { purpose: InputPurpose::Create { plan: true, .. }, buffer } if buffer.as_str() == "refused draft")
+        );
+        assert_eq!(app.status, "save refused");
     }
 
     #[test]
@@ -21142,12 +21295,15 @@ mod tests {
         assert!(app.submission.is_some());
         app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
         app.on_paste("next draft").unwrap();
+        assert!(!app.pending_create_selected());
+        assert!(app.pending_card("todo").is_some());
         app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "next draft"));
         assert_eq!(hold.borrow().asks, 1, "second submission keeps its draft");
         release(&hold);
         app.poll_submission().unwrap();
         app.poll_created().unwrap();
+        assert!(app.pending_create.is_none());
         assert!(matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "next draft"));
         assert!(app.board.tickets.iter().any(|t| t.title == "first ticket"));
     }
@@ -35746,6 +35902,27 @@ mod tests {
         app.editor_cancel(editor(&app).clone()).unwrap();
         assert_eq!(app.mode, Mode::Normal);
         assert!(!sent.borrow().iter().any(|s| s.contains("UploadAttachment")));
+    }
+
+    #[test]
+    fn the_expanded_composer_with_a_picture_keeps_its_card_until_the_snapshot() {
+        let (mut app, sent) = app_with_note();
+        let hold = slow(&mut app);
+        app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+        app.on_paste("ticket with picture").unwrap();
+        app.on_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        queued_picture(&mut app, Ok(crate::image_paste::Pasted::Image(vec![1, 2])));
+        assert!(app.poll_image_paste());
+        app.on_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+        assert!(app.submission.is_none(), "the upload and mint use the owned connection");
+        assert!(app.pending_create_selected());
+        assert!(sent_contains(&sent, "DiscardAttachmentUploads"));
+        assert!(app.board.ticket(ulid::Ulid(999)).is_none());
+
+        release(&hold);
+        app.poll_snapshot().unwrap();
+        assert!(app.pending_create.is_none());
+        assert_eq!(app.selected_ticket().unwrap().title, "ticket with picture");
     }
 
     #[test]
