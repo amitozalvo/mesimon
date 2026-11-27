@@ -544,12 +544,12 @@ time. Only you can give it, and `ctrl-o` on the crowned card takes it back.
 Mesimon's built-in crown rules state only what the board does and what stays yours, never how the
 crown should coordinate. Your own coordination habits live in `~/.local/state/mesimon/CROWN.md`
 (every board on this machine) and `.mesimon/CROWN.md` (this board, layered after the global file).
-When you crown a ticket with neither file present yet, Mesimon offers a concise starter `CROWN.md`
-verbatim before writing anything (`enter` saves it, `e` edits it first, `b` switches between
-global and this board, `i` turns the offer off, `esc` skips for a vanilla crown). Present
-`CROWN.md` files appear as `♛` rows at the top of the crowned ticket's notes (`enter` or `n`
-edits; saving blank twice deletes), and **Settings › Crown › Playbook** opens or creates either
-file at any time.
+When you crown a ticket with neither file present yet, Mesimon opens a compact `♛ CROWN` choice
+dialog (`Add default CROWN.md (recommended)`, `View or edit playbook…` to inspect or edit in
+`♛ CROWN PLAYBOOK` first, `Skip for now`, or `Don't ask again`; `b` switches between all boards
+and this board). Present `CROWN.md` files appear as `♛` rows at the top of the crowned ticket's
+notes (`enter` or `n` edits; saving blank twice deletes), and **Settings › Crown › Playbook**
+opens or creates either file at any time.
 
 ![Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another](../assets/demo/crown.gif)
 

@@ -2821,8 +2821,8 @@ async function crownFlow(browser, engineName, size, viewport) {
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
 
     // Nobody wears it: when the host reports no CROWN.md yet, the sheet notes
-    // the vanilla-crown trade-off; once CROWN.md exists (or on an older host),
-    // no note is shown, and the press puts the crown on at once.
+    // that the crown gets basic board rules only; once CROWN.md exists (or on
+    // an older host), no note is shown, and the press puts the crown on at once.
     await page.evaluate(() => {
       fixture.hasCrownDocs = false;
       fixture.update();
@@ -2832,7 +2832,7 @@ async function crownFlow(browser, engineName, size, viewport) {
     assert.equal((await press.textContent()).trim(), "Wear the crown");
     assert.equal(
       await page.locator(".card-crown .field-note").textContent(),
-      "No CROWN.md yet — vanilla crown with less coordination until you add a playbook at the desk.",
+      "No CROWN.md yet — basic board rules only until you add a playbook at the desk.",
     );
     await page.evaluate(() => {
       fixture.hasCrownDocs = true;

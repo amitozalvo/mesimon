@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui
+                           ╭─ ♛ CROWN PLAYBOOK ─────────────────────────────────────────────╮
+ ♛ Fix OSC-11 detection    │                                                                │
+  BUG   STAGING  ∙ IN PROGR│   # Crown playbook                                             │
+                           │                                                                │
+                           │   - **Delegate vs. do here:** read, plan, and tend the         │
+  PREVIEW                  │     board here; file focused tickets for code or research.     │SSIONS                  2
+                           │   - **Self-contained briefs:** workers never see this          │
+    ● working              │     chat — state goal, constraints, files, and checks.         │ claude               >1y
+    nothing said yet ∙ the │   - **Isolate & staff:** use `worktree` for code edits,        │ bash                 >1y
+                           │     pick `tier` from `list_board`, set `expect_secs`, and      │sleep
+                           │     `sleep_agent` idle workers to free seats.                  │
+                           │   - **Track & wait:** keep multi-ticket state in a note        │
+                           │     here (`## Summary` `- [ ]` boxes show on your card),       │
+                           │     then end your turn — never poll or sleep-wait.             │
+                           │   - **Verify deliverables:** check diffs, tests, and notes     │
+                           │     against the brief (`hold_ticket` when review precedes      │
+                           │     the merge train) before moving tickets to DONE.            │
+                           │   - **Triage worker stops:** answer in-brief worker asks       │
+                           │     and plans directly; leave scope, product trade-offs,       │
+                           │     secrets, spend, or irreversible acts to the person.        │
+                           │   - **Raise a hand per item:** any action, edit, cleanup,      │
+                           │     or decision left to the person (even small, mid-chat,      │
+                           │     or non-blocking) gets its own `raise_hand`, not prose.     │▀▀ ▄▀▀   ▀▀
+                           │                                                                │▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                           │                                                                │██▀▀████▀▀█ █▀████
+                           │ Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards          │▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                           ╰───────────────────── enter save ∙ e edit ∙ b board ∙ esc back ─╯▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+
+ T-3 wears the crown ∙ its agent may edit every ticket ∙ ^o takes it back

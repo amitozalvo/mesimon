@@ -4359,8 +4359,9 @@ impl Daemon {
             Command::WriteNote { ticket, note, text, rev } => {
                 self.write_note(ticket, note, text, rev, &Principal::Local)
             }
-            Command::WriteCrownDoc { scope, text, expected_rev, create_only } => {
-                self.write_crown_doc(scope, text, expected_rev, create_only)
+            Command::CreateCrownDoc { scope, text } => self.create_crown_doc(scope, text),
+            Command::WriteCrownDoc { scope, text, expected_rev, ticket } => {
+                self.write_crown_doc(scope, text, expected_rev, ticket)
             }
             Command::NoteToAgent { ticket, note } => self.note_to_agent(ticket, note),
             Command::RestoreTicket { id } => self.restore_ticket(id),
@@ -17884,15 +17885,34 @@ impl Daemon {
         resp
     }
 
+    fn create_crown_doc(
+        &mut self,
+        scope: mesimon_core::command::CrownScope,
+        text: String,
+    ) -> Response {
+        let (resp, r) = self.crown_docs.create(&self.paths, scope, text);
+        if r.rules_changed {
+            self.crown_rules.forget(None);
+        }
+        if r.snapshot_changed || matches!(resp, Response::CrownDocWritten { .. }) {
+            self.broadcast();
+        }
+        resp
+    }
+
     fn write_crown_doc(
         &mut self,
         scope: mesimon_core::command::CrownScope,
         text: String,
         expected_rev: Option<u64>,
-        create_only: bool,
+        ticket: Option<ulid::Ulid>,
     ) -> Response {
-        let (resp, r) =
-            self.crown_docs.write(&self.paths, scope, text, expected_rev, create_only);
+        if let Some(id) = ticket {
+            if !self.board.is_crowned(id) {
+                return Response::Err { message: "ticket is no longer crowned".into() };
+            }
+        }
+        let (resp, r) = self.crown_docs.write(&self.paths, scope, text, expected_rev);
         if r.rules_changed {
             self.crown_rules.forget(None);
         }

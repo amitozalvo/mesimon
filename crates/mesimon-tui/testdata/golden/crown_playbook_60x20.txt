@@ -1,0 +1,20 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ ♛╭─ ♛ CROWN PLAYBOOK ───────────────────────────────────╮
+  │                                                      │
+  │   # Crown playbook                                   │
+  │                                                      │
+  │   - **Delegate vs. do here:** read, plan, and tend   │
+  │     the board here; file focused tickets for code or │
+ ⠋│     research.                                        │
+ ◦│   - **Self-contained briefs:** workers never see     │
+  │     this chat — state goal, constraints, files, and  │
+  │     checks.                                          │
+  │   - **Isolate & staff:** use `worktree` for code     │
+  │     edits, pick `tier` from `list_board`, set        │
+  │                                                      │
+  │ ↓ 18 more lines ∙ jk scroll                          │
+  │ Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards│
+  ╰─────────── enter save ∙ e edit ∙ b board ∙ esc back ─╯
+
+ T-3 wears the crown ∙ its agent may edit every ticket ∙ ^o

@@ -322,7 +322,7 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     if matches!(app.mode, Mode::Brief { .. }) {
         brief::draw(f, app);
     }
-    if matches!(app.mode, Mode::CrownOffer { .. }) {
+    if matches!(app.mode, Mode::CrownOffer { .. } | Mode::CrownPlaybook { .. }) {
         crown_offer::draw(f, app);
     }
     if matches!(app.mode, Mode::Sections | Mode::Settings { .. } | Mode::Theme { .. }) {

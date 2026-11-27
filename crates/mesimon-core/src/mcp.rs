@@ -2144,6 +2144,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::TicketSessions { .. }
         | Command::ArchivedTickets
         | Command::WriteNote { .. }
+        | Command::CreateCrownDoc { .. }
         | Command::WriteCrownDoc { .. }
         | Command::RestoreTicket { .. }
         | Command::ArchiveTicket { .. }
@@ -4697,11 +4698,15 @@ mod tests {
             Command::TicketSessions { ticket: t },
             Command::ArchivedTickets,
             Command::WriteNote { ticket: t, note: None, text: "x".into(), rev: None },
+            Command::CreateCrownDoc {
+                scope: crate::command::CrownScope::Global,
+                text: "x".into(),
+            },
             Command::WriteCrownDoc {
                 scope: crate::command::CrownScope::Board,
                 text: "x".into(),
                 expected_rev: None,
-                create_only: false,
+                ticket: None,
             },
         ];
         // The tier's other-ticket writers (T-411) are admitted here and

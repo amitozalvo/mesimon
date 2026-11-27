@@ -1171,7 +1171,7 @@ pub enum Reply {
         theme: Option<String>,
         /// Whether at least one non-empty `CROWN.md` file (global or board)
         /// exists on the host (T-1554), projected to `Principal::Paired` only
-        /// so the phone's crown sheet can note a vanilla crown honestly while
+        /// so the phone's crown sheet can note when no playbook exists yet while
         /// staying `None` for older hosts and `Principal::Remote`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         has_crown_docs: Option<bool>,

@@ -301,17 +301,19 @@ pub enum Scope {
     /// for all three. Asked first while a pick is live; a key it does not
     /// bind is the surface's, so nothing else stops working.
     Link,
-    /// The starter `CROWN.md` offer and playbook preview dialog (T-1554):
-    /// reached on `^o` when neither `CROWN.md` exists yet (while the pref is
-    /// on) or from Settings › Crown › Playbook.
+    /// Step 1 of the starter `CROWN.md` offer (`♛ CROWN`, T-1554): reached on
+    /// `^o` when neither `CROWN.md` exists yet (while `crown_offer` is on).
     CrownOffer,
+    /// Step 2 of the starter `CROWN.md` offer and Settings › Crown › Playbook
+    /// (`♛ CROWN PLAYBOOK`, T-1554): full wrapped playbook disclosure preview.
+    CrownPlaybook,
 }
 
 impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 41] = [
+    pub const ALL: [Scope; 42] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -353,6 +355,7 @@ impl Scope {
         Scope::Reader,
         Scope::Link,
         Scope::CrownOffer,
+        Scope::CrownPlaybook,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -370,6 +373,7 @@ impl Scope {
             | Scope::Prompts
             | Scope::Brief
             | Scope::CrownOffer
+            | Scope::CrownPlaybook
             | Scope::Releases
             | Scope::Links
             | Scope::ColumnSettings
@@ -433,7 +437,8 @@ impl Scope {
             Scope::Boards => "BOARDS",
             Scope::Usage => "USAGE",
             Scope::Brief => "AGENT BRIEF",
-            Scope::CrownOffer => "CROWN.MD",
+            Scope::CrownOffer => "CROWN",
+            Scope::CrownPlaybook => "CROWN PLAYBOOK",
             Scope::Releases => "RELEASES",
             Scope::Links => "LINKS",
             Scope::Summary => "SUMMARY",
@@ -944,18 +949,16 @@ pub enum Verb {
     /// their own. Writes nothing and stamps nothing, so the dialog stays
     /// open behind it.
     BriefCopy,
-    /// Settings › Crown › Playbook door (T-1554): opens the `CROWN.md`
-    /// starter / scope preview dialog.
+    /// Settings › Crown › Playbook door (T-1554): opens `♛ CROWN PLAYBOOK`.
     CrownPlaybook,
     /// Settings › Crown › Starter offer switch (T-1554): `PrefKey::CrownOffer`.
     CrownOfferPref,
-    /// `e` in `Scope::CrownOffer`: open the starter (or existing file) in
+    /// `e` in `Scope::CrownPlaybook`: open the starter (or existing file) in
     /// `Scope::Editor` before saving.
     CrownOfferEdit,
-    /// `b` in `Scope::CrownOffer`: toggle target between Global and Board.
+    /// `b` in `Scope::CrownOffer` / `Scope::CrownPlaybook`: toggle target
+    /// between Global and Board.
     CrownOfferScope,
-    /// `i` in `Scope::CrownOffer`: turn `PrefKey::CrownOffer` off ("never").
-    CrownOfferNever,
     /// Re-read the user's shell startup files, so the environment new panes
     /// get is the one their terminal would give them.
     ReloadShellEnv,
@@ -1941,14 +1944,16 @@ pub struct Ctx {
     /// Summary word for present `CROWN.md` files in Settings › Crown › Playbook:
     /// `""`/`"none"`, `"global"`, `"board"`, or `"global + board"` (T-1554).
     pub crown_playbook_word: &'static str,
-    /// `Mode::CrownOffer` is currently targeting `CrownScope::Board` (T-1554).
+    /// `Mode::CrownOffer` / `Mode::CrownPlaybook` is targeting `CrownScope::Board` (T-1554).
     pub crown_offer_board: bool,
-    /// `Mode::CrownOffer`'s selected scope already exists on disk (T-1554).
+    /// `Mode::CrownPlaybook`'s selected scope already exists on disk (T-1554).
     pub crown_offer_exists: bool,
-    /// `Mode::CrownOffer`'s preview overflows the terminal height (T-1554).
+    /// `Mode::CrownPlaybook`'s wrapped preview overflows the terminal height (T-1554).
     pub crown_offer_scrolls: bool,
-    /// `Mode::CrownOffer` was opened from Settings › Crown › Playbook (T-1554).
+    /// `Mode::CrownPlaybook` was opened from Settings › Crown › Playbook (T-1554).
     pub crown_offer_from_settings: bool,
+    /// `Mode::CrownPlaybook` is waiting for a refreshed active `CROWN.md` body (T-1554).
+    pub crown_playbook_loading: bool,
     /// The editor is on a note that exists, of a ticket with more than one
     /// (T-440): `tab` walks to the next.
     pub editor_cycles: bool,
@@ -4898,11 +4903,58 @@ static BRIEF: &[Binding] = &[
 
 static CROWN_OFFER: &[Binding] = &[
     Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "↑↓",
+        hint: |_| "choose",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
         keys: &[Key::Enter],
         verb: Verb::Act,
         show: "enter",
-        hint: |c| if c.crown_offer_exists { "edit" } else { "use" },
+        hint: |_| "select",
         avail: always,
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 15,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "skip",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('b')],
+        verb: Verb::CrownOfferScope,
+        show: "b",
+        hint: |c| if c.crown_offer_board { "all boards" } else { "this board" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: false,
+        prio: 0,
+    },
+];
+
+static CROWN_PLAYBOOK: &[Binding] = &[
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |_| "save",
+        avail: |c| !c.crown_offer_exists,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -4913,7 +4965,7 @@ static CROWN_OFFER: &[Binding] = &[
         verb: Verb::CrownOfferEdit,
         show: "e",
         hint: |_| "edit",
-        avail: |c| !c.crown_offer_exists,
+        avail: |c| !c.crown_playbook_loading,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: false,
@@ -4931,6 +4983,17 @@ static CROWN_OFFER: &[Binding] = &[
         prio: 20,
     },
     Binding {
+        keys: &[Key::Char('q'), Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "back",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 25,
+    },
+    Binding {
         keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
         verb: Verb::CursorDown,
         show: "jk",
@@ -4939,29 +5002,7 @@ static CROWN_OFFER: &[Binding] = &[
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
-        prio: 25,
-    },
-    Binding {
-        keys: &[Key::Char('i')],
-        verb: Verb::CrownOfferNever,
-        show: "i",
-        hint: |_| "never",
-        avail: |c| !c.crown_offer_from_settings && !c.crown_offer_exists,
-        class: Class::Plain,
-        group: Group::Sessions,
-        mutates: true,
-        prio: 30,
-    },
-    Binding {
-        keys: &[Key::Char('q'), Key::Esc],
-        verb: Verb::Back,
-        show: "esc",
-        hint: |c| if c.crown_offer_from_settings { "back" } else { "skip" },
-        avail: always,
-        class: Class::Plain,
-        group: Group::Navigate,
-        mutates: false,
-        prio: 12,
+        prio: 0,
     },
 ];
 
@@ -6341,9 +6382,9 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
             "global + board" => "~/.local/state/mesimon/CROWN.md, then .mesimon/CROWN.md".into(),
             "global" => "~/.local/state/mesimon/CROWN.md ∙ .mesimon/CROWN.md not set".into(),
             "board" => ".mesimon/CROWN.md ∙ ~/.local/state/mesimon/CROWN.md not set".into(),
-            _ => "no CROWN.md = vanilla crown with less coordination".into(),
+            _ => "no CROWN.md ∙ crown gets basic board rules only".into(),
         },
-        avail: always,
+        avail: |c| !c.practice,
         key: "",
     },
     MenuItem {
@@ -6356,7 +6397,7 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
                 "crowning without CROWN.md stays silent".into()
             }
         },
-        avail: always,
+        avail: |c| !c.practice,
         key: "",
     },
     MenuItem {
@@ -9285,6 +9326,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Usage => USAGE,
         Scope::Brief => BRIEF,
         Scope::CrownOffer => CROWN_OFFER,
+        Scope::CrownPlaybook => CROWN_PLAYBOOK,
         Scope::Releases => RELEASES,
         Scope::Links => LINKS,
         Scope::Summary => SUMMARY,
@@ -9801,6 +9843,7 @@ mod tests {
                 Scope::Reader => 38,
                 Scope::Link => 39,
                 Scope::CrownOffer => 40,
+                Scope::CrownPlaybook => 41,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {

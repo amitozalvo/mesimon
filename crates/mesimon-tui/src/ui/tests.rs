@@ -10445,14 +10445,27 @@ fn test_no_drawn_structure() {
         {
             let mut offer = app_graphite(fixture(false));
             offer.mode = Mode::CrownOffer {
+                idx: 0,
+                scope: mesimon_core::command::CrownScope::Global,
+            };
+            let lines = sweep(&offer);
+            assert!(
+                lines.iter().any(|l| l.contains("CROWN")),
+                "the CROWN offer frame must be ON SCREEN, or L1 does not bite"
+            );
+            lines
+        },
+        {
+            let mut playbook = app_graphite(fixture(false));
+            playbook.mode = Mode::CrownPlaybook {
                 scope: mesimon_core::command::CrownScope::Global,
                 scroll: 0,
                 from_settings: false,
             };
-            let lines = sweep(&offer);
+            let lines = sweep(&playbook);
             assert!(
-                lines.iter().any(|l| l.contains("CROWN.MD")),
-                "the CROWN.MD offer frame must be ON SCREEN, or L1 does not bite"
+                lines.iter().any(|l| l.contains("CROWN PLAYBOOK")),
+                "the CROWN PLAYBOOK frame must be ON SCREEN, or L1 does not bite"
             );
             lines
         },
@@ -19131,198 +19144,247 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
 }
 
 /// T-1554: crowning a ticket when neither global nor board `CROWN.md` exists
-/// crowns immediately and opens `♛ CROWN.MD` over it on `Global`, shows the
-/// plain-English vanilla-crown trade-off and verbatim starter text, toggles
-/// scope on `b`, seeds `Scope::Editor` on `e` (`^s` saves at once; untouched
-/// `Esc` closes cleanly), skips once per session on `Esc`, persists `never` on
-/// `i`, stays silent once any `CROWN.md` exists, and lets `Settings › Crown ›
-/// Playbook` create or edit playbooks even before crowning a ticket.
+/// crowns immediately and opens the 2-step `♛ CROWN` / `♛ CROWN PLAYBOOK`
+/// flow: Step 1 fits `60×20` with zero scroll, Step 2 wraps losslessly with
+/// top/bottom `code_bg` breathing rows and explicit scroll indicators, `Edit →
+/// Esc` returns to Step 2 preserving scope, `Don't ask again` clears board
+/// overrides and surfaces real save failures, external active edits trigger a
+/// fresh `ReadCrownDoc` instead of showing the starter, Settings `Playbook`
+/// stays ticket-independent, and guided-tour practice boards hide both rows.
 #[test]
 fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     use mesimon_core::command::{CrownDocMeta, CrownScope};
     use mesimon_core::crowndoc::{BOARD_STUB_TEXT, STARTER_TEXT};
+    use mesimon_core::prefs::PrefKey;
     use ratatui::style::Modifier;
 
     let b = fixture_tagged();
-    let (mut app, sent) =
+    let (mut app, _sent) =
         App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
     app.rich_keys = true;
     app.open_page(ulid_n(3));
 
-    // `^o` crowns immediately and opens `Mode::CrownOffer` on `Global`.
+    // `^o` crowns immediately and opens Step 1 (`♛ CROWN`) on row 0 (`Global`).
     app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(app.board.crown, Some(ulid_n(3)), "ticket is crowned immediately on ^o");
-    assert_eq!(
-        app.mode,
-        Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: false }
-    );
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
 
-    // 120x30 golden: full starter fits without scrolling; every line is verbatim.
-    let wide = render(&app, 120, 30);
+    // Step 1 goldens: `120×30` and `60×20` (zero scroll on `60×20`).
+    let step1_wide = render(&app, 120, 30);
+    assert!(step1_wide.iter().any(|l| l.contains("♛ CROWN ")), "{step1_wide:#?}");
     assert!(
-        wide.iter().any(|l| l.contains("no CROWN.md = vanilla crown with less coordination")),
-        "plain-English decline line shown: {wide:#?}"
+        step1_wide.iter().any(|l| l.contains("Add default CROWN.md (recommended)") && l.contains("all boards")),
+        "{step1_wide:#?}"
     );
     assert!(
-        wide.iter().any(|l| l.contains("writes ~/.local/state/mesimon/CROWN.md ∙ every board")),
-        "global target path shown: {wide:#?}"
+        step1_wide.iter().any(|l| l.contains("Saves to ~/.local/state/mesimon/CROWN.md ∙ b this board")),
+        "{step1_wide:#?}"
     );
-    for starter_line in STARTER_TEXT.lines().filter(|l| !l.is_empty()) {
+    assert!(
+        step1_wide.iter().any(|l| l.contains("↑↓ choose ∙ enter select ∙ esc skip")),
+        "{step1_wide:#?}"
+    );
+    assert!(
+        !step1_wide.iter().any(|l| l.to_lowercase().contains("vanilla")),
+        "dropped 'vanilla crown' copy: {step1_wide:#?}"
+    );
+    golden("crown_offer_120x30", &step1_wide);
+
+    let step1_narrow = render(&app, 60, 20);
+    for row_label in [
+        "Add default CROWN.md (recommended)",
+        "View or edit playbook…",
+        "Skip for now",
+        "Don't ask again",
+    ] {
         assert!(
-            wide.iter().any(|l| l.contains(starter_line)),
-            "starter line missing from 120x30 preview ({starter_line:?}): {wide:#?}"
+            step1_narrow.iter().any(|l| l.contains(row_label)),
+            "Step 1 fits 60x20 with zero scroll ({row_label}): {step1_narrow:#?}"
         );
     }
-    golden("crown_offer_120x30", &wide);
+    golden("crown_offer_60x20", &step1_narrow);
 
-    // 60x20 golden: plain-English line fits without clipping, scroll indicator + `jk` appear.
-    let narrow = render(&app, 60, 20);
+    // `b` in Step 1 toggles scope between Global (`all boards`) and Board (`this board`).
+    app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Board });
+    let step1_board = render(&app, 120, 30);
     assert!(
-        narrow.iter().any(|l| l.contains("no CROWN.md = vanilla crown with less coordination")),
-        "plain-English decline line fits 60x20: {narrow:#?}"
+        step1_board.iter().any(|l| l.contains("Saves to .mesimon/CROWN.md ∙ b all boards")),
+        "{step1_board:#?}"
     );
-    assert!(narrow.iter().any(|l| l.contains("CROWN.MD ∙ 1-")), "range header on 60x20: {narrow:#?}");
-    golden("crown_offer_60x20", &narrow);
+    app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
 
-    app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
+    // Contextual footer updates across rows 2, 3, and 4.
+    app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    assert!(render(&app, 120, 30)
+        .iter()
+        .any(|l| l.contains("Read the full starter playbook or edit it before saving")));
+    app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    assert!(render(&app, 120, 30)
+        .iter()
+        .any(|l| l.contains("Without a playbook, your crown only gets basic board rules")));
+    app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    assert!(render(&app, 120, 30)
+        .iter()
+        .any(|l| l.contains("Won't offer again ∙ Settings › Crown adds one anytime")));
+
+    // Navigate back to Row 2 (`View or edit playbook…`) and press `Enter` -> Step 2 (`♛ CROWN PLAYBOOK`).
+    app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 1, scope: CrownScope::Global });
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert_eq!(
         app.mode,
-        Mode::CrownOffer { scope: CrownScope::Global, scroll: 1, from_settings: false }
+        Mode::CrownPlaybook { scope: CrownScope::Global, scroll: 0, from_settings: false }
     );
-    let scrolled = render(&app, 60, 20);
-    assert!(scrolled.iter().any(|l| l.contains("CROWN.MD ∙ 2-")), "{scrolled:#?}");
 
-    // L3 + SGR sweep across every flavor & profile on `Mode::CrownOffer`.
+    // Step 2 `120×30` golden: full starter fits without scroll, with top & bottom `code_bg` breathing rows.
+    let step2_wide = render(&app, 120, 30);
+    assert!(step2_wide.iter().any(|l| l.contains("♛ CROWN PLAYBOOK")), "{step2_wide:#?}");
+    for starter_line in STARTER_TEXT.lines().filter(|l| !l.is_empty()) {
+        assert!(
+            step2_wide.iter().any(|l| l.contains(starter_line)),
+            "starter line missing from 120x30 preview ({starter_line:?}): {step2_wide:#?}"
+        );
+    }
+    assert!(
+        step2_wide.iter().any(|l| l.contains("Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards")),
+        "{step2_wide:#?}"
+    );
+    assert!(
+        step2_wide.iter().any(|l| l.contains("enter save ∙ e edit ∙ b board ∙ esc back")),
+        "{step2_wide:#?}"
+    );
+    golden("crown_playbook_120x30", &step2_wide);
+
+    // Step 2 `60×20` golden: wraps losslessly (zero `~` truncation on playbook lines!),
+    // shows `↓ N more lines ∙ jk scroll`, and scrolling reveals every word of `STARTER_TEXT`.
+    let step2_narrow = render(&app, 60, 20);
+    assert!(
+        step2_narrow.iter().any(|l| l.contains("more lines ∙ jk scroll")),
+        "explicit scroll indicator on 60x20: {step2_narrow:#?}"
+    );
+    golden("crown_playbook_60x20", &step2_narrow);
+
+    let mut seen_scrolled = step2_narrow.join("\n");
+    for _ in 0..30 {
+        app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
+        let frame = render(&app, 60, 20);
+        // No playbook line inside the `code_bg` box may end with `~` clipping.
+        for row in &frame {
+            if row.contains("**") || row.contains("raise_hand") || row.contains("worktree") {
+                assert!(!row.contains('~'), "playbook row horizontally clipped: {row:?}");
+            }
+        }
+        seen_scrolled.push('\n');
+        seen_scrolled.push_str(&frame.join("\n"));
+    }
+    assert!(
+        seen_scrolled.contains("lines above ∙ jk scroll"),
+        "bottom scroll indicator shown: {seen_scrolled}"
+    );
+    for word in STARTER_TEXT.split_whitespace() {
+        assert!(
+            seen_scrolled.contains(word),
+            "word {word:?} unreachable when scrolling 60x20 wrapped preview"
+        );
+    }
+
+    // L3 + SGR + ASCII-tier sweep across both Step 1 and Step 2.
     let pairs = Flavor::ALL
         .map(|f| (f, Profile::TrueColor))
         .into_iter()
         .chain([(Flavor::Graphite, Profile::Ansi256), (Flavor::Graphite, Profile::Mono)]);
     for (flavor, profile) in pairs {
-        let theme = Theme::new(flavor, profile);
-        let attn = theme.attn;
-        let pip5 = theme.pip(5);
-        let (mut a, _) = App::for_test_with(b.clone(), theme, |_| {});
-        a.mode = Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: false };
-        let c = cells(&a, 120, 30);
-        let mut saw_crown = false;
-        for y in 0..30 {
-            for x in 0..120 {
-                let cell = &c[(x, y)];
-                let banned = Modifier::DIM
-                    | Modifier::ITALIC
-                    | Modifier::SLOW_BLINK
-                    | Modifier::RAPID_BLINK
-                    | Modifier::CROSSED_OUT;
-                assert!(
-                    !cell.modifier.intersects(banned),
-                    "banned SGR at ({x},{y}) on {flavor:?}/{profile:?}"
-                );
-                if profile == Profile::TrueColor {
-                    assert_ne!(cell.fg, attn, "CrownOffer must never spend attn at ({x},{y})");
-                    if cell.symbol() == "♛" {
-                        assert_eq!(cell.fg, pip5, "♛ uses CrownInk on {flavor:?}");
-                        saw_crown = true;
+        for step2 in [false, true] {
+            let theme = Theme::new(flavor, profile);
+            let attn = theme.attn;
+            let pip5 = theme.pip(5);
+            let (mut a, _) = App::for_test_with(b.clone(), theme, |_| {});
+            a.mode = if step2 {
+                Mode::CrownPlaybook { scope: CrownScope::Global, scroll: 0, from_settings: false }
+            } else {
+                Mode::CrownOffer { idx: 0, scope: CrownScope::Global }
+            };
+            let c = cells(&a, 120, 30);
+            let mut saw_crown = false;
+            for y in 0..30 {
+                for x in 0..120 {
+                    let cell = &c[(x, y)];
+                    let banned = Modifier::DIM
+                        | Modifier::ITALIC
+                        | Modifier::SLOW_BLINK
+                        | Modifier::RAPID_BLINK
+                        | Modifier::CROSSED_OUT;
+                    assert!(
+                        !cell.modifier.intersects(banned),
+                        "banned SGR at ({x},{y}) on {flavor:?}/{profile:?}"
+                    );
+                    if profile == Profile::TrueColor {
+                        assert_ne!(cell.fg, attn, "calm dialog must never spend attn at ({x},{y})");
+                        if cell.symbol() == "♛" {
+                            assert_eq!(cell.fg, pip5, "♛ uses CrownInk on {flavor:?}");
+                            saw_crown = true;
+                        }
                     }
                 }
             }
-        }
-        if profile == Profile::TrueColor {
-            assert!(saw_crown, "♛ rendered on TrueColor {flavor:?}");
+            if profile == Profile::TrueColor {
+                assert!(saw_crown, "♛ rendered on TrueColor {flavor:?}");
+            }
         }
     }
 
-    // `b` toggles scope to Board (`.mesimon/CROWN.md ∙ this board only`) and back.
+    // `Edit → Esc` navigation fix: toggle `b` to Board in Step 2, press `e` -> opens
+    // `Scope::Editor`, then `Esc` (both clean and dirty-discard) returns to Step 2
+    // preserving `CrownScope::Board`, and `Esc` in Step 2 returns to Step 1!
     let _ = render(&app, 120, 30);
     app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
     assert_eq!(
         app.mode,
-        Mode::CrownOffer { scope: CrownScope::Board, scroll: 0, from_settings: false }
+        Mode::CrownPlaybook { scope: CrownScope::Board, scroll: 0, from_settings: false }
     );
-    let board_lines = render(&app, 120, 30);
-    assert!(
-        board_lines.iter().any(|l| l.contains("writes .mesimon/CROWN.md ∙ this board only")),
-        "{board_lines:#?}"
-    );
-    app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::Editor(_)));
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     assert_eq!(
         app.mode,
-        Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: false }
+        Mode::CrownPlaybook { scope: CrownScope::Board, scroll: 0, from_settings: false },
+        "clean Edit -> Esc returns to Step 2 preserving Board scope"
+    );
+    app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Char('!'), KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::Editor(_)), "first Esc on dirty draft warns");
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        app.mode,
+        Mode::CrownPlaybook { scope: CrownScope::Board, scroll: 0, from_settings: false },
+        "discarded Edit -> Esc also returns to Step 2 preserving Board scope"
+    );
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        app.mode,
+        Mode::CrownOffer { idx: 1, scope: CrownScope::Board },
+        "Esc in Step 2 returns to Step 1 preserving Board scope"
     );
 
-    // `Esc` skips once for the session: leaves ticket crowned with honest vanilla status,
-    // and re-crowning in the same session does not nag again.
-    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    // Row 3 (`Skip for now`) skips for this session with exact non-vanilla copy.
+    app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 2, scope: CrownScope::Board });
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(app.board.crown, Some(ulid_n(3)));
     assert_eq!(
         app.status,
-        "T-3 wears a vanilla crown (no CROWN.md) ∙ Settings › Crown adds a playbook"
+        "T-3 wears the crown without a playbook ∙ Settings › Crown adds one"
     );
     app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
-    assert_eq!(app.board.crown, None);
     app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
-    assert_eq!(app.board.crown, Some(ulid_n(3)));
     assert_eq!(app.mode, Mode::Normal, "session skip prevents repeat modal nag");
 
-    // Fresh session: `e` opens seeded `Scope::Editor`; untouched `Esc` closes in one press,
-    // and immediate `^s` saves the starter with `create_only: true`.
-    let (mut ed_app, ed_sent) =
-        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
-    ed_app.open_page(ulid_n(3));
-    ed_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
-    ed_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
-    assert!(matches!(ed_app.mode, Mode::Editor(_)));
-    ed_app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    assert_eq!(ed_app.mode, Mode::Normal, "untouched seeded starter closes on first Esc");
-
-    // Reopen via Settings › Crown › Playbook while uncrowned, `e` then `^s` saves immediately.
-    ed_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
-    assert_eq!(ed_app.board.crown, None);
-    ed_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
-    let playbook_row = ed_app.settings_row(mesimon_core::keymap::Verb::CrownPlaybook);
-    ed_app.mode = Mode::Settings { idx: playbook_row };
-    ed_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    assert_eq!(
-        ed_app.mode,
-        Mode::CrownOffer { scope: CrownScope::Global, scroll: 0, from_settings: true }
-    );
-    let from_settings_lines = render(&ed_app, 120, 30);
-    assert!(
-        !from_settings_lines.iter().any(|l| l.contains("i never"))
-            && from_settings_lines.iter().any(|l| l.contains("esc back")),
-        "Settings preview hides `i never` and shows `esc back`: {from_settings_lines:#?}"
-    );
-    ed_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
-    ed_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
-    assert_eq!(ed_app.mode, Mode::Normal);
-    assert_eq!(ed_app.status, "saved");
-    assert!(
-        ed_sent.borrow().iter().any(|c| c.contains("WriteCrownDoc") && c.contains("create_only: true")),
-        "seeded editor sends create_only: true: {:?}",
-        ed_sent.borrow()
-    );
-
-    // Once Global exists, `^o` crowns silently, and Settings › Crown › Playbook › `b`
-    // previews the concise `BOARD_STUB_TEXT` instead of duplicating the global starter.
-    ed_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
-    assert_eq!(ed_app.board.crown, Some(ulid_n(3)));
-    assert_eq!(ed_app.mode, Mode::Normal, "existing global CROWN.md suppresses automatic offer");
-    ed_app.mode = Mode::Settings { idx: playbook_row };
-    ed_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    ed_app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
-    let stub_lines = render(&ed_app, 120, 30);
-    assert!(
-        stub_lines.iter().any(|l| l.contains("global CROWN.md is active ∙ optional board layer")),
-        "{stub_lines:#?}"
-    );
-    assert!(
-        stub_lines.iter().any(|l| l.contains(BOARD_STUB_TEXT.lines().next().unwrap())),
-        "board stub shown when global already exists: {stub_lines:#?}"
-    );
-    ed_app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    assert_eq!(ed_app.mode, Mode::Settings { idx: playbook_row }, "Esc returns to Settings › Crown");
-
-    // `Enter` in `Mode::CrownOffer` writes `STARTER_TEXT` directly; `i` turns `crown_offer` off.
+    // Step 1 Row 1 (`Add default CROWN.md (recommended)`) sends `Command::CreateCrownDoc`.
     let (mut accept_app, accept_sent) =
         App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
     accept_app.open_page(ulid_n(3));
@@ -19338,25 +19400,147 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         vec![CrownDocMeta { scope: CrownScope::Global, rev: 1, modified_ms: Some(1_000_000) }]
     );
     assert!(
-        accept_sent
-            .borrow()
-            .iter()
-            .any(|c| c.contains("WriteCrownDoc") && c.contains("Global") && c.contains("create_only: true")),
+        accept_sent.borrow().iter().any(|c| c.contains("CreateCrownDoc") && c.contains("Global")),
         "{:?}",
         accept_sent.borrow()
     );
 
+    // Blocker 3: `Settings › Crown › Playbook` editor is ticket-independent (`ticket: None`),
+    // so uncrowning the crowned ticket does NOT close or discard a dirty Settings draft.
+    let playbook_row = accept_app.settings_row(mesimon_core::keymap::Verb::CrownPlaybook);
+    accept_app.mode = Mode::Settings { idx: playbook_row };
+    accept_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
+    accept_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        accept_app.mode,
+        Mode::CrownPlaybook { scope: CrownScope::Global, scroll: 0, from_settings: true }
+    );
+    let active_lines = render(&accept_app, 120, 30);
+    assert!(
+        active_lines.iter().any(|l| l.contains("e edit ∙ b board ∙ esc back"))
+            && !active_lines.iter().any(|l| l.contains("enter save")),
+        "existing active file hides `enter save`: {active_lines:#?}"
+    );
+    // Toggle `b` to missing Board -> shows `BOARD_STUB_TEXT` (not duplicating global starter).
+    accept_app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    let stub_lines = render(&accept_app, 120, 30);
+    assert!(
+        stub_lines.iter().any(|l| l.contains(BOARD_STUB_TEXT.lines().next().unwrap())),
+        "{stub_lines:#?}"
+    );
+    accept_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    accept_app.handle_key(KeyCode::Char('!'), KeyModifiers::NONE).unwrap();
+    // Simulate external uncrown arriving on snapshot while Settings editor is open & dirty.
+    accept_app.client.request(mesimon_core::command::Command::Uncrown).unwrap();
+    accept_app.refresh_soon().unwrap();
+    assert_eq!(accept_app.board.crown, None);
+    assert!(
+        matches!(accept_app.mode, Mode::Editor(_)),
+        "uncrowning ticket must not close Settings Playbook editor"
+    );
+    accept_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(accept_app.mode, Mode::Settings { idx: playbook_row });
+    assert_eq!(accept_app.status, "board CROWN.md saved");
+
+    // Blocker 4: external revision bump while Step 2 is open shows loading state (never
+    // `STARTER_TEXT`) until `poll_notes()` fetches the updated `ReadCrownDoc`.
+    let (mut stale_app, _) = App::for_test_with(
+        b.clone(),
+        Theme::new(Flavor::Graphite, Profile::TrueColor),
+        |fake| {
+            fake.crown_docs =
+                vec![CrownDocMeta { scope: CrownScope::Global, rev: 1, modified_ms: Some(1_000) }];
+            fake.crown_doc_bodies.insert(CrownScope::Global, "# Old v1".into());
+        },
+    );
+    stale_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
+    stale_app.mode = Mode::Settings { idx: playbook_row };
+    stale_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(render(&stale_app, 120, 30).iter().any(|l| l.contains("# Old v1")));
+    stale_app
+        .client
+        .request(mesimon_core::command::Command::WriteCrownDoc {
+            scope: CrownScope::Global,
+            text: "# Updated v2\nFresh rule.".into(),
+            expected_rev: Some(1),
+            ticket: None,
+        })
+        .unwrap();
+    stale_app.crown_docs =
+        vec![CrownDocMeta { scope: CrownScope::Global, rev: 2, modified_ms: Some(2_000) }];
+    let loading_lines = render(&stale_app, 120, 30);
+    assert!(
+        loading_lines.iter().any(|l| l.contains("loading CROWN.md")),
+        "stale cached rev renders loading state: {loading_lines:#?}"
+    );
+    assert!(
+        !loading_lines.iter().any(|l| l.contains("Delegate vs. do here")),
+        "stale active file must never render built-in starter: {loading_lines:#?}"
+    );
+    assert!(stale_app.poll_notes(), "poll_notes fetches updated active CROWN.md on Board screen");
+    let refreshed_lines = render(&stale_app, 120, 30);
+    assert!(refreshed_lines.iter().any(|l| l.contains("Fresh rule.")), "{refreshed_lines:#?}");
+
+    // Blocker 6: Row 4 (`Don't ask again`) clears any board-level `crown_offer = true`
+    // override, persists both files when writable, and surfaces real save failures.
+    let tmp = std::env::temp_dir().join(format!("msmn-never-offer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let machine_file = tmp.join("prefs.json");
+    let board_file = tmp.join("board-prefs.json");
     let (mut never_app, _) =
-        App::for_test_with(b, Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+    never_app.prefs_path = Some(machine_file.clone());
+    never_app.board_prefs_path = Some(board_file.clone());
+    never_app.board_prefs.set_bool(PrefKey::CrownOffer, true);
+    crate::prefs::save_board(&board_file, &never_app.board_prefs).unwrap();
+    never_app.resolve_prefs();
+    assert!(never_app.prefs.crown_offer);
     never_app.open_page(ulid_n(3));
     never_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
-    never_app.handle_key(KeyCode::Char('i'), KeyModifiers::NONE).unwrap();
+    for _ in 0..3 {
+        never_app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    assert_eq!(never_app.mode, Mode::CrownOffer { idx: 3, scope: CrownScope::Global });
+    never_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert_eq!(never_app.mode, Mode::Normal);
-    assert!(!never_app.prefs.crown_offer);
-    assert_eq!(never_app.board.crown, Some(ulid_n(3)));
+    assert!(!never_app.prefs.crown_offer, "effective crown_offer is false");
+    assert!(!never_app.board_prefs.is_set(PrefKey::CrownOffer), "board override cleared");
     assert_eq!(
         never_app.status,
-        "T-3 wears a vanilla crown ∙ starter offer off ∙ Settings › Crown adds a playbook"
+        "T-3 wears the crown without a playbook ∙ starter offer off ∙ saved"
     );
-    let _ = sent;
+    let reloaded_m = crate::prefs::load(&machine_file).prefs;
+    let reloaded_b = crate::prefs::load_board(&board_file).prefs;
+    assert!(!reloaded_m.overlay(&reloaded_b).crown_offer, "stays off across restart");
+
+    let (mut barred_app, _) =
+        App::for_test_with(b, Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+    barred_app.prefs_path = Some(machine_file);
+    barred_app.prefs_write_barred = true;
+    barred_app.open_page(ulid_n(3));
+    barred_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    for _ in 0..3 {
+        barred_app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    barred_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(
+        barred_app.status.contains("newer mesimon") && !barred_app.status.ends_with("∙ saved"),
+        "save failure must not claim saved: {:?}",
+        barred_app.status
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // Blocker 8: Guided-tour practice board hides `Playbook` and `Starter offer`.
+    let practice_ctx = mesimon_core::keymap::Ctx {
+        practice: true,
+        settings_section: mesimon_core::keymap::SettingsSection::Crown,
+        ..Default::default()
+    };
+    let practice_verbs: Vec<_> = mesimon_core::keymap::settings_items(&practice_ctx)
+        .into_iter()
+        .map(|m| m.verb)
+        .collect();
+    assert!(!practice_verbs.contains(&mesimon_core::keymap::Verb::CrownPlaybook));
+    assert!(!practice_verbs.contains(&mesimon_core::keymap::Verb::CrownOfferPref));
 }

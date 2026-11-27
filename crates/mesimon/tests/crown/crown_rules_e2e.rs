@@ -732,7 +732,7 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
             scope: CrownScope::Global,
             text: String::new(),
             expected_rev: Some(global_rev),
-            create_only: false,
+            ticket: Some(a),
         }),
         Response::CrownDocWritten { scope: CrownScope::Global, deleted: true, meta: None }
     ));
@@ -746,36 +746,44 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
     );
     assert_eq!(mcp.call_ok("list_board", json!({}))["crown_rules"], expected_v3);
 
-    // T-1554: starter acceptance (`create_only: true`) writes a missing file
-    // once (`0600` for Global), delivers `STARTER_TEXT` in `crown_rules`, and
-    // refuses to overwrite an existing file on disk.
+    // T-1554: `CreateCrownDoc` writes a missing file atomically once (`0600`
+    // for Global), delivers `STARTER_TEXT` in `crown_rules`, refuses to
+    // overwrite an existing non-empty file, and `WriteCrownDoc` with an
+    // uncrowned `ticket` is refused by the daemon while `ticket: None`
+    // (Settings › Crown › Playbook) remains ticket-independent.
     let starter = mesimon_core::crowndoc::STARTER_TEXT;
     assert!(matches!(
-        c.request(Command::WriteCrownDoc {
+        c.request(Command::CreateCrownDoc {
             scope: CrownScope::Global,
             text: starter.into(),
-            expected_rev: None,
-            create_only: true,
         }),
         Response::CrownDocWritten { scope: CrownScope::Global, deleted: false, meta: Some(_) }
     ));
-    assert!(global_file.exists(), "starter WriteCrownDoc creates global CROWN.md");
+    assert!(global_file.exists(), "CreateCrownDoc creates global CROWN.md");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&global_file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "global starter CROWN.md must stay 0600, got {mode:o}");
     }
-    match c.request(Command::WriteCrownDoc {
+    match c.request(Command::CreateCrownDoc {
         scope: CrownScope::Global,
         text: "clobber attempt".into(),
-        expected_rev: None,
-        create_only: true,
     }) {
         Response::Err { message } => assert!(message.contains("already exists"), "{message}"),
-        other => panic!("create_only must refuse existing file: {other:?}"),
+        other => panic!("CreateCrownDoc must refuse existing file: {other:?}"),
     }
     assert_eq!(std::fs::read_to_string(&global_file).unwrap().trim_end(), starter.trim_end());
+    let uncrowned_id = c.create_ticket("Uncrowned worker");
+    match c.request(Command::WriteCrownDoc {
+        scope: CrownScope::Global,
+        text: "wrong ticket".into(),
+        expected_rev: None,
+        ticket: Some(uncrowned_id),
+    }) {
+        Response::Err { message } => assert!(message.contains("no longer crowned"), "{message}"),
+        other => panic!("ticket-scoped WriteCrownDoc must reject uncrowned ticket: {other:?}"),
+    }
     let expected_starter = crown_view_with(
         Some(CrownDocInput {
             path: &global_file.display().to_string(),

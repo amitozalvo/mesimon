@@ -1,20 +1,20 @@
  TICKET (T-3)   mesimon › kanban-tui
 
- ♛╭─ ♛ CROWN.MD ∙ 1-11/21 ───────────────────────────────╮
-  │ no CROWN.md = vanilla crown with less coordination   │
-  │ writes ~/.local/state/mesimon/CROWN.md ∙ every board │
+ ♛╭─ ♛ CROWN ────────────────────────────────────────────╮
   │                                                      │
-  │   # Crown playbook                                   │
+  │ This ticket can now coordinate other tickets across  │
+  │ the board as you.                                    │
   │                                                      │
- ⠋│   - **Delegate vs. do here:** read, plan, and tend t~│
- ◦│     board here; file focused tickets for code or res~│
-  │   - **Self-contained briefs:** workers never see this│
-  │     chat — state goal, constraints, files, and check~│
-  │   - **Isolate & staff:** use `worktree` for code edi~│
-  │     pick `tier` from `list_board`, set `expect_secs`~│
-  │     `sleep_agent` idle workers to free seats.        │
-  │   - **Track & wait:** keep multi-ticket state in a n~│
-  │     here (`## Summary` `- [ ]` boxes show on your ca~│
-  ╰── enter use ∙ esc skip ∙ e edit ∙ b board ∙ i never ─╯
+  │ Add a starter playbook so it delegates, reviews,     │
+ ⠋│ and escalates well.                                  │
+ ◦│                                                      │
+  │ › Add default CROWN.md (recommended)     all boards  │
+  │   View or edit playbook…              inspect first  │
+  │   Skip for now                     basic rules only  │
+  │   Don't ask again                  basic rules only  │
+  │                                                      │
+  │Saves to ~/.local/state/mesimon/CROWN.md ∙ b this boa~│
+  ╰──────────────── ↑↓ choose ∙ enter select ∙ esc skip ─╯
+
 
  T-3 wears the crown ∙ its agent may edit every ticket ∙ ^o

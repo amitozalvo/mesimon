@@ -535,16 +535,23 @@ pub enum Command {
     ReadCrownDoc {
         scope: CrownScope,
     },
+    /// Create one user-authored `CROWN.md` file when no active rules exist yet
+    /// in `scope` (T-1554). Distinct from [`Command::WriteCrownDoc`] so an older
+    /// foreground daemon fails closed instead of ignoring a creation guard.
+    CreateCrownDoc {
+        scope: CrownScope,
+        text: String,
+    },
     /// Write or (when blank) unlink one user-authored `CROWN.md` file (T-1515).
-    /// `create_only` (T-1554) refuses when the file already exists on disk so
-    /// accepting a starter template never clobbers a concurrently created file.
+    /// `ticket` is set when saving from a crowned ticket's page and `None` from
+    /// Settings › Crown › Playbook (T-1554).
     WriteCrownDoc {
         scope: CrownScope,
         text: String,
         #[serde(default)]
         expected_rev: Option<u64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        create_only: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<ulid::Ulid>,
     },
     /// The sessions, cost and worktree for one ticket. The page and picker
     /// preview request these details when showing an archived ticket.
@@ -1902,6 +1909,7 @@ impl Command {
             | SetAgentPrompt { .. }
             | SetBackgroundTaskNotice { .. }
             | IgnoreBriefOffer
+            | CreateCrownDoc { .. }
             | WriteCrownDoc { .. }
             // The column lifecycle (T-117): a person's gesture, and the feed
             // is where "who renamed TODO" gets answered.

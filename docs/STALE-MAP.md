@@ -52658,33 +52658,41 @@ passed), `crown_e2e::the_crown_accepts_a_plan`, and `git diff --check`.
 ## Starter CROWN.md offer when crowning without one (T-1554, 2026-11-27)
 
 Crowning a ticket (`^o`) when neither `~/.local/state/mesimon/CROWN.md` nor
-`<repo>/.mesimon/CROWN.md` exists crowns the ticket immediately and opens
-`Mode::CrownOffer` (`♛ CROWN.MD`) on `CrownScope::Global`. The dialog states
-`no CROWN.md = vanilla crown with less coordination` and previews
-`crowndoc::STARTER_TEXT` (seven coordination traits, including a dedicated
-`raise_hand` per item left to the person) verbatim before writing anything:
-`Enter` writes with `create_only: true`, `b` switches between `Global` (`0600`)
-and `Board` (`0644`), `e` seeds `Scope::Editor` (`^s` saves at once; untouched
-`Esc` closes cleanly), `Esc` skips for the session, and `i` turns
-`PrefKey::CrownOffer` (`crown_offer`, machine + board-overridable) off.
-`Settings › Crown › Playbook` opens or creates either scope even before a
-ticket is crowned (`Daemon::write_crown_doc` no longer requires an active
-crown), and `mesimon doctor` reports `crown playbook`. Remote Control projects
-`has_crown_docs: Option<bool>` on `Reply::Board` to `Principal::Paired` and
-`Principal::Local` only, and `CrownChoice` shows a quiet `.field-note` when
-`hasCrownDocs === false`.
+`<repo>/.mesimon/CROWN.md` exists crowns the ticket immediately and opens a
+compact two-step offer: Step 1 (`Mode::CrownOffer`, `♛ CROWN`, fits `60×20` with
+zero scroll) presents four `setup.rs` rows (`Add default CROWN.md (recommended)`,
+`View or edit playbook…`, `Skip for now`, `Don't ask again`, with `b` toggling
+`all boards` vs. `this board`); Step 2 (`Mode::CrownPlaybook`, `♛ CROWN PLAYBOOK`,
+also reached from `Settings › Crown › Playbook`) wraps `crowndoc::STARTER_TEXT`
+losslessly inside a `code_bg` box with top and bottom breathing rows and an
+explicit scroll indicator (`↓ N more lines ∙ jk scroll`). Pressing `e` in Step 2
+opens `Scope::Editor` (`ticket: None`, `from_playbook: Some(from_settings)`),
+and `Esc` returns to Step 2 preserving the selected scope. `mesimon doctor`
+reports `crown playbook`, and Remote Control projects `has_crown_docs:
+Option<bool>` on `Reply::Board` to `Principal::Paired` and `Principal::Local`
+only.
 
 Refuted:
 
 - Gating `Command::CrownTicket` behind the offer dialog: crowning immediately
-  on `^o` lets `Esc` and `i` leave an informed vanilla crown in one keystroke
-  instead of turning decline into cancellation.
-- Seeding `.mesimon/CROWN.md` with `STARTER_TEXT` when global `CROWN.md`
-  already exists: `crown_view_with` layers global then board, so repeating the
-  starter would double its token cost on initial delivery and post-compaction
-  refreshes; missing `Board` previews `BOARD_STUB_TEXT` instead.
-- Saving starter or newly seeded files with unguarded `expected_rev: None`:
-  `create_only: true` refuses if a file appeared on disk concurrently.
-- Encoding `Reply::Board.has_crown_docs` as a bare `bool`: omitting `false`
-  conflates an older host with a host lacking `CROWN.md`; `Option<bool>` keeps
-  older hosts and `Principal::Remote` `None`.
+  on `^o` lets `Esc`, `Skip for now`, and `Don't ask again` leave the ticket
+  crowned with basic board rules in one step instead of cancelling the crown.
+- Overloading `Command::WriteCrownDoc` with `#[serde(default)] create_only`: an
+  older foreground daemon ignores unknown fields and would overwrite an existing
+  `CROWN.md`. `Command::CreateCrownDoc` is a distinct command so older daemons
+  fail closed, refuses blank input before any unlink path, publishes atomically
+  via `link(2)`, and adopts only pre-existing empty/whitespace regular files
+  under an advisory lock.
+- Borrowing `board.crown` for `Settings › Crown › Playbook` edits: Settings
+  edits stay `ticket: None` so uncrowning a ticket never discards a dirty
+  Settings draft, while ticket-page `WriteCrownDoc { ticket: Some(id), .. }`
+  preserves the server-side crown check.
+- Falling back to `STARTER_TEXT` when an active `CROWN.md` revision moves on
+  disk: `PlaybookPreview` distinguishes `Active`, `Loading`, `Error`, and
+  `Starter`, and `poll_notes` refreshes `Mode::CrownPlaybook` on any screen.
+- Duplicating `STARTER_TEXT` into `.mesimon/CROWN.md` when global `CROWN.md`
+  already exists (`BOARD_STUB_TEXT` previews instead), leaving a board-level
+  `crown_offer = true` override behind on `Don't ask again`, offering `Playbook`
+  or `Starter offer` on a guided-tour practice board, or encoding
+  `has_crown_docs` as a bare `bool` (which conflates older hosts with missing
+  files).

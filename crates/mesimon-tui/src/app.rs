@@ -670,8 +670,15 @@ pub enum Mode {
     Brief {
         from_settings: bool,
     },
-    /// The starter `CROWN.md` offer and playbook preview dialog (T-1554).
+    /// Step 1 of the starter `CROWN.md` offer (`♛ CROWN`, T-1554): four
+    /// selectable choice rows over the newly crowned ticket.
     CrownOffer {
+        idx: usize,
+        scope: mesimon_core::command::CrownScope,
+    },
+    /// Step 2 of the starter `CROWN.md` offer and Settings › Crown › Playbook
+    /// (`♛ CROWN PLAYBOOK`, T-1554): wrapped playbook disclosure preview.
+    CrownPlaybook {
         scope: mesimon_core::command::CrownScope,
         scroll: usize,
         from_settings: bool,
@@ -1426,10 +1433,12 @@ pub enum EditorPurpose {
     /// mints it.
     Note { ticket: ulid::Ulid, note: Option<ulid::Ulid> },
     /// A user-authored `CROWN.md` file opened from the crowned ticket's page
-    /// or from Settings › Crown › Playbook (T-1515, T-1554).
+    /// (`ticket: Some(_), from_playbook: None`) or from `♛ CROWN PLAYBOOK`
+    /// (`ticket: None, from_playbook: Some(from_settings)`, T-1515, T-1554).
     CrownDoc {
         ticket: Option<ulid::Ulid>,
         scope: mesimon_core::command::CrownScope,
+        from_playbook: Option<bool>,
     },
     /// The ask field's prompt in the bigger room (T-380): the one-line
     /// field's target and delivery ride along, the body IS the prompt, and
@@ -2213,12 +2222,13 @@ pub struct App {
     pub crown_docs: Vec<mesimon_core::command::CrownDocMeta>,
     /// Cached `CROWN.md` bodies fetched by `Command::ReadCrownDoc` (T-1515).
     pub crown_doc_bodies: std::collections::HashMap<mesimon_core::command::CrownScope, NoteText>,
-    /// `esc` in `Mode::CrownOffer` silenced the automatic offer for the rest
-    /// of this TUI session (T-1554).
+    /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
+    /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
-    /// Inner code-block rows measured on the last `Mode::CrownOffer` draw
-    /// (T-1554), so `jk scroll` appears iff the template overflows.
-    pub(crate) crown_offer_room: std::cell::Cell<usize>,
+    /// Whether the wrapped preview in `Mode::CrownPlaybook` overflowed on its
+    /// last draw, and its max scroll offset (T-1554).
+    pub(crate) crown_playbook_scrolls: std::cell::Cell<bool>,
+    pub(crate) crown_playbook_max_scroll: std::cell::Cell<usize>,
     /// Bolts between the crown's card and a linked board's name (T-733).
     pub(crate) link_strikes: Vec<crate::strike::LinkStrike>,
     /// The header's lit word for the last board touch (T-733).
@@ -3163,7 +3173,8 @@ impl App {
             crown_docs: snap.crown_docs,
             crown_doc_bodies: std::collections::HashMap::new(),
             crown_offer_skipped_session: false,
-            crown_offer_room: std::cell::Cell::new(24),
+            crown_playbook_scrolls: std::cell::Cell::new(false),
+            crown_playbook_max_scroll: std::cell::Cell::new(0),
             link_strikes: Vec::new(),
             link_lit: None,
             open_boards: None,
@@ -4937,6 +4948,9 @@ impl App {
         self.crown_docs = crown_docs;
         self.crown_doc_bodies
             .retain(|s, _| self.crown_docs.iter().any(|m| m.scope == *s));
+        if let Mode::CrownPlaybook { scope, .. } = self.mode {
+            self.ensure_crown_doc_loaded(scope);
+        }
         if let Mode::Editor(ed) = &self.mode {
             if let EditorPurpose::CrownDoc { ticket: Some(ticket), .. } = ed.purpose {
                 if !self.board.is_crowned(ticket) {
@@ -7221,8 +7235,20 @@ impl App {
     /// never a clock: the steady state sends nothing. A refusal is stamped
     /// so it is retried on `NOTE_RETRY`, not every 100 ms.
     pub(crate) fn poll_notes(&mut self) -> bool {
+        let mut changed = false;
+        if let Mode::CrownPlaybook { scope, .. } = self.mode {
+            if let Some(c) = self.crown_docs.iter().find(|m| m.scope == scope) {
+                let rev = c.rev;
+                let fresh = self.crown_doc_bodies.get(&scope).is_some_and(|n| {
+                    n.rev == rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
+                });
+                if !fresh {
+                    changed |= self.poll_crown_doc(scope, rev);
+                }
+            }
+        }
         let Screen::Ticket { ticket, .. } = self.screen else {
-            return false;
+            return changed;
         };
         let mut wanted: Vec<(ulid::Ulid, u64)> = Vec::new();
         if let Some(t) = self.board.ticket(ticket) {
@@ -7235,7 +7261,6 @@ impl App {
                 wanted.push((n.id, n.rev));
             }
         }
-        let mut changed = false;
         if let Some(RailRow::CrownDoc(c)) = self.rail_row() {
             let scope = c.scope;
             let rev = c.rev;
@@ -10044,6 +10069,7 @@ impl App {
             Mode::Boards { .. } => Scope::Boards,
             Mode::Brief { .. } => Scope::Brief,
             Mode::CrownOffer { .. } => Scope::CrownOffer,
+            Mode::CrownPlaybook { .. } => Scope::CrownPlaybook,
             Mode::Links { .. } => Scope::Links,
             Mode::Summary { .. } => Scope::Summary,
             Mode::Transcript { .. } => Scope::Transcript,
@@ -10112,6 +10138,7 @@ impl App {
                     | Scope::Boards
                     | Scope::Brief
                     | Scope::CrownOffer
+                    | Scope::CrownPlaybook
                     | Scope::Links
                     | Scope::Theme
                     | Scope::ColumnSettings
@@ -10590,21 +10617,24 @@ impl App {
             crown_offer_board: matches!(
                 self.mode,
                 Mode::CrownOffer { scope: mesimon_core::command::CrownScope::Board, .. }
+                    | Mode::CrownPlaybook { scope: mesimon_core::command::CrownScope::Board, .. }
             ),
             crown_offer_exists: match self.mode {
-                Mode::CrownOffer { scope, .. } => self.crown_doc_exists(scope),
+                Mode::CrownPlaybook { scope, .. } => self.crown_doc_exists(scope),
                 _ => false,
             },
-            crown_offer_scrolls: match self.mode {
-                Mode::CrownOffer { scope, .. } => {
-                    self.crown_offer_text(scope).lines().count() > self.crown_offer_room.get()
+            crown_offer_scrolls: matches!(self.mode, Mode::CrownPlaybook { .. })
+                && self.crown_playbook_scrolls.get(),
+            crown_offer_from_settings: matches!(
+                self.mode,
+                Mode::CrownPlaybook { from_settings: true, .. }
+            ),
+            crown_playbook_loading: match self.mode {
+                Mode::CrownPlaybook { scope, .. } => {
+                    matches!(self.playbook_preview(scope), PlaybookPreview::Loading)
                 }
                 _ => false,
             },
-            crown_offer_from_settings: matches!(
-                self.mode,
-                Mode::CrownOffer { from_settings: true, .. }
-            ),
             editor_cycles: editor.is_some_and(|e| self.reader_cycles(e)),
             reader_scrolls: reader.is_some_and(|r| r.pager.view.get().max > 0),
             reader_unwrapped: self.reader_unwrapped,
@@ -11728,9 +11758,8 @@ impl App {
                                 && !self.crown_offer_skipped_session
                             {
                                 self.mode = Mode::CrownOffer {
+                                    idx: 0,
                                     scope: mesimon_core::command::CrownScope::Global,
-                                    scroll: 0,
-                                    from_settings: false,
                                 };
                             }
                         }
@@ -11788,15 +11817,20 @@ impl App {
             }
             // The boards this one reaches (T-733).
             Verb::CrownLinks => self.open_boards_list(),
-            Verb::CrownPlaybook => self.open_crown_playbook(true),
+            Verb::CrownPlaybook => {
+                if !self.is_practice() {
+                    self.open_crown_playbook(true);
+                }
+            }
             Verb::CrownOfferPref => {
-                let on = !self.prefs.crown_offer;
-                let word = if on { "crown starter offer on" } else { "crown starter offer off" };
-                self.set_pref(word, |p| p.crown_offer = on);
+                if !self.is_practice() {
+                    let on = !self.prefs.crown_offer;
+                    let word = if on { "crown starter offer on" } else { "crown starter offer off" };
+                    self.set_pref(word, |p| p.crown_offer = on);
+                }
             }
             Verb::CrownOfferScope => self.flip_crown_offer_scope(),
-            Verb::CrownOfferEdit => self.edit_from_crown_offer()?,
-            Verb::CrownOfferNever => self.never_crown_offer(),
+            Verb::CrownOfferEdit => self.edit_from_crown_playbook()?,
             Verb::CrownTour => self.open_tour(),
             // `^r` / `^R` on an unstarted ticket (T-1535): cycles and saves
             // at once; seated tickets remain gated off by the keymap and
@@ -13230,14 +13264,18 @@ impl App {
                 }
             }
             Scope::CrownOffer => {
-                let Mode::CrownOffer { scope, scroll, from_settings } = self.mode else {
+                if let Mode::CrownOffer { idx, scope } = self.mode {
+                    self.mode = Mode::CrownOffer { idx: step(idx, 4, down), scope };
+                }
+            }
+            Scope::CrownPlaybook => {
+                let Mode::CrownPlaybook { scope, scroll, from_settings } = self.mode else {
                     return;
                 };
-                let total = self.crown_offer_text(scope).lines().count().max(1);
-                let max = total.saturating_sub(self.crown_offer_room.get());
+                let max = self.crown_playbook_max_scroll.get();
                 let cur = scroll.min(max);
                 let next = if down { (cur + 1).min(max) } else { cur.saturating_sub(1) };
-                self.mode = Mode::CrownOffer { scope, scroll: next, from_settings };
+                self.mode = Mode::CrownPlaybook { scope, scroll: next, from_settings };
             }
             Scope::Setup => {
                 if let Some(s) = self.setup.as_mut() {
@@ -13569,7 +13607,8 @@ impl App {
                 self.leave_brief();
                 self.set_system_prompt(true)
             }
-            Scope::CrownOffer => self.accept_crown_offer(),
+            Scope::CrownOffer => self.act_crown_offer(),
+            Scope::CrownPlaybook => self.accept_crown_playbook(),
             Scope::Drawer => self.adopt_external(true),
             // A costly ticket's row opens its page (T-327).
             Scope::Usage => {
@@ -13748,6 +13787,7 @@ impl App {
             Scope::Header => self.header_focus = false,
             Scope::Brief => self.leave_brief(),
             Scope::CrownOffer => self.skip_crown_offer(),
+            Scope::CrownPlaybook => self.back_from_crown_playbook(),
             // Out of the tour, practice board and all.
             Scope::Tour => {
                 self.tour = None;
@@ -16021,7 +16061,7 @@ impl App {
             // The editor grows out of the card, on the note the reader
             // was on, cursor at its top.
             Verb::NoteEdit => {
-                if let EditorPurpose::CrownDoc { ticket, scope } = ed.purpose {
+                if let EditorPurpose::CrownDoc { ticket, scope, .. } = ed.purpose {
                     if ticket.is_some_and(|t| !self.board.is_crowned(t)) {
                         self.status = "ticket is no longer crowned".into();
                         return Ok(());
@@ -16299,7 +16339,7 @@ impl App {
                             self.write_note(&mut ed, ticket, note, body)?;
                         }
                     }
-                    EditorPurpose::CrownDoc { ticket, scope } if ed.dirty() => {
+                    EditorPurpose::CrownDoc { ticket, scope, .. } if ed.dirty() => {
                         if ticket.is_some_and(|t| !self.board.is_crowned(t)) {
                             self.status = "ticket is no longer crowned".into();
                             return Ok(());
@@ -16308,7 +16348,7 @@ impl App {
                         if body.trim().is_empty() {
                             self.status = format!("emptied ∙ ^s deletes {}", scope.rail_label());
                         } else {
-                            self.write_crown_doc(&mut ed, scope, body)?;
+                            self.write_crown_doc(&mut ed, scope, ticket, body)?;
                         }
                     }
                     EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {
@@ -16350,8 +16390,8 @@ impl App {
                 self.status.clear();
                 let fresh = match ed.purpose {
                     EditorPurpose::Note { ticket, note } => self.note_editor(ticket, note),
-                    EditorPurpose::CrownDoc { ticket, scope } => {
-                        self.crown_doc_editor(ticket, scope, true, None)
+                    EditorPurpose::CrownDoc { ticket, scope, from_playbook } => {
+                        self.crown_doc_editor(ticket, scope, true, None, from_playbook)
                     }
                     _ => return Ok(()),
                 };
@@ -16380,6 +16420,16 @@ impl App {
                 }
                 EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {}
             }
+        }
+        if let EditorPurpose::CrownDoc { scope, from_playbook: Some(from_settings), .. } =
+            ed.purpose
+        {
+            if ed.dirty() {
+                self.status.clear();
+            }
+            self.ensure_crown_doc_loaded(scope);
+            self.mode = Mode::CrownPlaybook { scope, scroll: 0, from_settings };
+            return Ok(());
         }
         if matches!(
             &ed.purpose,
@@ -16871,7 +16921,7 @@ impl App {
         match ed.purpose.clone() {
             EditorPurpose::Ask { .. } => self.editor_send(ed),
             EditorPurpose::Compose { .. } => self.mint_composed(ed, false),
-            EditorPurpose::CrownDoc { ticket, scope } => {
+            EditorPurpose::CrownDoc { ticket, scope, from_playbook } => {
                 if ticket.is_some_and(|t| !self.board.is_crowned(t)) {
                     self.status = "ticket is no longer crowned".into();
                     self.mode = Mode::Normal;
@@ -16880,14 +16930,27 @@ impl App {
                 let body = ed.body.as_str().to_string();
                 let blank = body.trim().is_empty();
                 if !ed.dirty() && (ed.opened_rev.is_some() || blank) {
-                    self.mode =
-                        if self.back_to_reader(&mut ed) { Mode::Editor(ed) } else { Mode::Normal };
+                    if self.back_to_reader(&mut ed) {
+                        self.mode = Mode::Editor(ed);
+                    } else if let Some(from_settings) = from_playbook {
+                        if blank && ed.opened_rev.is_none() {
+                            self.status = "nothing to save".into();
+                        }
+                        self.mode = Mode::CrownPlaybook { scope, scroll: 0, from_settings };
+                    } else {
+                        self.mode = Mode::Normal;
+                    }
                     return Ok(());
                 }
                 if blank {
                     if ed.opened_rev.is_none() {
                         self.status = "nothing to save".into();
-                        self.mode = Mode::Normal;
+                        self.mode = match from_playbook {
+                            Some(from_settings) => {
+                                Mode::CrownPlaybook { scope, scroll: 0, from_settings }
+                            }
+                            None => Mode::Normal,
+                        };
                         return Ok(());
                     }
                     if !ed.delete_armed {
@@ -16901,13 +16964,17 @@ impl App {
                         scope,
                         text: String::new(),
                         expected_rev: ed.opened_rev,
-                        create_only: false,
+                        ticket,
                     }) {
                         Response::CrownDocWritten { .. } => {
                             self.crown_doc_bodies.remove(&scope);
                             self.crown_docs.retain(|m| m.scope != scope);
                             self.status = format!("{} deleted", scope.rail_label());
-                            self.mode = Mode::Normal;
+                            if from_playbook == Some(true) {
+                                self.return_to_settings(Verb::CrownPlaybook);
+                            } else {
+                                self.mode = Mode::Normal;
+                            }
                         }
                         Response::Err { message } => {
                             self.status = message;
@@ -16917,11 +16984,17 @@ impl App {
                     }
                     return self.refresh_soon();
                 }
-                self.mode = match self.write_crown_doc(&mut ed, scope, body)? {
-                    true if self.back_to_reader(&mut ed) => Mode::Editor(ed),
-                    true => Mode::Normal,
-                    false => Mode::Editor(ed),
-                };
+                match self.write_crown_doc(&mut ed, scope, ticket, body)? {
+                    true if self.back_to_reader(&mut ed) => self.mode = Mode::Editor(ed),
+                    true => {
+                        if let Some(from_settings) = from_playbook {
+                            self.finish_crown_playbook_save(scope, from_settings);
+                        } else {
+                            self.mode = Mode::Normal;
+                        }
+                    }
+                    false => self.mode = Mode::Editor(ed),
+                }
                 Ok(())
             }
             EditorPurpose::Note { ticket, note } => {
@@ -17033,6 +17106,18 @@ impl App {
         Some(ed)
     }
 
+}
+
+/// What `Mode::CrownPlaybook` renders for the selected scope (T-1554).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybookPreview<'a> {
+    Active(&'a str),
+    Loading,
+    Error(&'a str),
+    Starter(&'static str),
+}
+
+impl App {
     pub fn crown_doc_exists(&self, scope: mesimon_core::command::CrownScope) -> bool {
         self.crown_docs.iter().any(|m| m.scope == scope)
     }
@@ -17048,24 +17133,41 @@ impl App {
         }
     }
 
-    pub fn crown_offer_text(&self, scope: mesimon_core::command::CrownScope) -> String {
-        if let Some(meta) = self.crown_docs.iter().find(|m| m.scope == scope) {
-            if let Some(body) = self.crown_doc_text(meta) {
-                return body.to_string();
-            }
-        }
+    pub fn starter_text_for(&self, scope: mesimon_core::command::CrownScope) -> &'static str {
         if scope == mesimon_core::command::CrownScope::Board
             && self.crown_doc_exists(mesimon_core::command::CrownScope::Global)
         {
-            mesimon_core::crowndoc::BOARD_STUB_TEXT.to_string()
+            mesimon_core::crowndoc::BOARD_STUB_TEXT
         } else {
-            mesimon_core::crowndoc::STARTER_TEXT.to_string()
+            mesimon_core::crowndoc::STARTER_TEXT
         }
+    }
+
+    /// What `Mode::CrownPlaybook` displays for `scope` (T-1554): never falls
+    /// back to built-in starter text while an active `CROWN.md` exists on disk
+    /// whose revision has not been fetched yet or failed to read.
+    pub fn playbook_preview(
+        &self,
+        scope: mesimon_core::command::CrownScope,
+    ) -> PlaybookPreview<'_> {
+        if let Some(meta) = self.crown_docs.iter().find(|m| m.scope == scope) {
+            return match self.crown_doc_bodies.get(&scope) {
+                Some(n) if n.rev == meta.rev => match n.text.as_deref() {
+                    Some(text) => PlaybookPreview::Active(text),
+                    None => PlaybookPreview::Error("could not read CROWN.md ∙ press e to retry"),
+                },
+                _ => PlaybookPreview::Loading,
+            };
+        }
+        PlaybookPreview::Starter(self.starter_text_for(scope))
     }
 
     fn ensure_crown_doc_loaded(&mut self, scope: mesimon_core::command::CrownScope) {
         if let Some(meta) = self.crown_docs.iter().find(|m| m.scope == scope).cloned() {
-            if self.crown_doc_text(&meta).is_none() {
+            let fresh = self.crown_doc_bodies.get(&scope).is_some_and(|n| {
+                n.rev == meta.rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
+            });
+            if !fresh {
                 self.poll_crown_doc(scope, meta.rev);
             }
         }
@@ -17079,95 +17181,175 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn leave_crown_offer(&mut self, from_settings: bool) {
+    fn finish_crown_playbook_save(
+        &mut self,
+        scope: mesimon_core::command::CrownScope,
+        from_settings: bool,
+    ) {
+        let key = self.crowned_key();
         if from_settings {
             self.return_to_settings(Verb::CrownPlaybook);
+            self.status = format!("{} saved", scope.rail_label());
         } else {
             self.mode = Mode::Normal;
+            self.status = if key.is_empty() {
+                format!("{} saved", scope.rail_label())
+            } else {
+                format!(
+                    "{key} wears the crown ∙ {} saved ∙ edit on its ticket page",
+                    scope.rail_label()
+                )
+            };
         }
     }
 
     fn open_crown_playbook(&mut self, from_settings: bool) {
+        if self.is_practice() {
+            return;
+        }
         let scope = self
             .crown_docs
             .first()
             .map_or(mesimon_core::command::CrownScope::Global, |m| m.scope);
         self.ensure_crown_doc_loaded(scope);
-        self.mode = Mode::CrownOffer { scope, scroll: 0, from_settings };
+        self.mode = Mode::CrownPlaybook { scope, scroll: 0, from_settings };
     }
 
     fn flip_crown_offer_scope(&mut self) {
-        let Mode::CrownOffer { scope, from_settings, .. } = self.mode else {
-            return;
-        };
-        let next = match scope {
-            mesimon_core::command::CrownScope::Global => mesimon_core::command::CrownScope::Board,
-            mesimon_core::command::CrownScope::Board => mesimon_core::command::CrownScope::Global,
-        };
-        self.ensure_crown_doc_loaded(next);
-        self.mode = Mode::CrownOffer { scope: next, scroll: 0, from_settings };
+        match self.mode {
+            Mode::CrownOffer { idx, scope } => {
+                let next = match scope {
+                    mesimon_core::command::CrownScope::Global => {
+                        mesimon_core::command::CrownScope::Board
+                    }
+                    mesimon_core::command::CrownScope::Board => {
+                        mesimon_core::command::CrownScope::Global
+                    }
+                };
+                self.mode = Mode::CrownOffer { idx, scope: next };
+            }
+            Mode::CrownPlaybook { scope, from_settings, .. } => {
+                let next = match scope {
+                    mesimon_core::command::CrownScope::Global => {
+                        mesimon_core::command::CrownScope::Board
+                    }
+                    mesimon_core::command::CrownScope::Board => {
+                        mesimon_core::command::CrownScope::Global
+                    }
+                };
+                self.ensure_crown_doc_loaded(next);
+                self.mode = Mode::CrownPlaybook { scope: next, scroll: 0, from_settings };
+            }
+            _ => {}
+        }
     }
 
-    fn skip_crown_offer(&mut self) {
-        let Mode::CrownOffer { from_settings, .. } = self.mode else {
+    fn act_crown_offer(&mut self) -> Result<()> {
+        let Mode::CrownOffer { idx, scope } = self.mode else {
+            return Ok(());
+        };
+        match idx.min(3) {
+            0 => self.create_starter_crown_doc(scope, false)?,
+            1 => {
+                self.ensure_crown_doc_loaded(scope);
+                self.mode = Mode::CrownPlaybook { scope, scroll: 0, from_settings: false };
+            }
+            2 => self.skip_crown_offer(),
+            _ => self.never_crown_offer(),
+        }
+        Ok(())
+    }
+
+    fn back_from_crown_playbook(&mut self) {
+        let Mode::CrownPlaybook { scope, from_settings, .. } = self.mode else {
             self.mode = Mode::Normal;
             return;
         };
         if from_settings {
             self.return_to_settings(Verb::CrownPlaybook);
-            return;
+        } else {
+            self.mode = Mode::CrownOffer { idx: 1, scope };
         }
+    }
+
+    fn skip_crown_offer(&mut self) {
         self.crown_offer_skipped_session = true;
         self.mode = Mode::Normal;
         let key = self.crowned_key();
         self.status = if key.is_empty() {
-            "vanilla crown (no CROWN.md) ∙ Settings › Crown adds a playbook".into()
+            "crowned without a playbook ∙ Settings › Crown adds one".into()
         } else {
-            format!("{key} wears a vanilla crown (no CROWN.md) ∙ Settings › Crown adds a playbook")
+            format!("{key} wears the crown without a playbook ∙ Settings › Crown adds one")
         };
     }
 
     fn never_crown_offer(&mut self) {
-        let Mode::CrownOffer { from_settings, .. } = self.mode else {
-            return;
-        };
         self.crown_offer_skipped_session = true;
         let key = self.crowned_key();
-        self.set_pref("crown starter offer off", |p| p.crown_offer = false);
-        self.leave_crown_offer(from_settings);
-        if !from_settings && !key.is_empty() {
-            self.status = format!(
-                "{key} wears a vanilla crown ∙ starter offer off ∙ Settings › Crown adds a playbook"
-            );
+        let what = if key.is_empty() {
+            "crown starter offer off".to_string()
+        } else {
+            format!("{key} wears the crown without a playbook ∙ starter offer off")
+        };
+        self.reconcile_release_channel();
+        self.reconcile_keep_awake_remote();
+        let had_board_override = self.board_prefs.is_set(PrefKey::CrownOffer);
+        if had_board_override {
+            self.board_prefs.clear(PrefKey::CrownOffer);
         }
+        self.machine_prefs.crown_offer = false;
+        self.resolve_prefs();
+        self.after_pref_change();
+        let machine_res = self.save_prefs(&what);
+        let board_res = if had_board_override
+            && (self.board_prefs_path.is_some() || self.board_prefs_write_barred)
+        {
+            self.save_board_prefs(&what)
+        } else {
+            Ok(())
+        };
+        self.mode = Mode::Normal;
+        self.status = match (machine_res, board_res) {
+            (Ok(()), Ok(())) => format!("{what} ∙ saved"),
+            (Err(why), _) | (_, Err(why)) => why,
+        };
     }
 
-    fn edit_from_crown_offer(&mut self) -> Result<()> {
-        let Mode::CrownOffer { scope, .. } = self.mode else {
+    fn edit_from_crown_playbook(&mut self) -> Result<()> {
+        let Mode::CrownPlaybook { scope, from_settings, .. } = self.mode else {
             return Ok(());
         };
-        let seed = (!self.crown_doc_exists(scope)).then(|| self.crown_offer_text(scope));
-        let ticket = self.board.crown;
+        if matches!(self.playbook_preview(scope), PlaybookPreview::Loading) {
+            return Ok(());
+        }
+        let seed =
+            (!self.crown_doc_exists(scope)).then(|| self.starter_text_for(scope).to_string());
+        let prev = self.mode.clone();
         self.mode = Mode::Normal;
-        self.open_crown_doc_editor_with(ticket, scope, false, seed)
+        self.open_crown_doc_editor_full(None, scope, false, seed, Some(from_settings))?;
+        if matches!(self.mode, Mode::Normal) {
+            self.mode = prev;
+        }
+        Ok(())
     }
 
-    fn accept_crown_offer(&mut self) -> Result<()> {
-        let Mode::CrownOffer { scope, from_settings, .. } = self.mode else {
+    fn accept_crown_playbook(&mut self) -> Result<()> {
+        let Mode::CrownPlaybook { scope, from_settings, .. } = self.mode else {
             return Ok(());
         };
         if self.crown_doc_exists(scope) {
-            let ticket = self.board.crown;
-            self.mode = Mode::Normal;
-            return self.open_crown_doc_editor_with(ticket, scope, false, None);
+            return Ok(());
         }
-        let text = self.crown_offer_text(scope);
-        match self.client.request(Command::WriteCrownDoc {
-            scope,
-            text: text.clone(),
-            expected_rev: None,
-            create_only: true,
-        })? {
+        self.create_starter_crown_doc(scope, from_settings)
+    }
+
+    fn create_starter_crown_doc(
+        &mut self,
+        scope: mesimon_core::command::CrownScope,
+        from_settings: bool,
+    ) -> Result<()> {
+        let text = self.starter_text_for(scope).to_string();
+        match self.client.request(Command::CreateCrownDoc { scope, text: text.clone() })? {
             Response::CrownDocWritten { meta, .. } => {
                 if let Some(meta) = meta {
                     self.crown_doc_bodies.insert(
@@ -17180,16 +17362,7 @@ impl App {
                     );
                 }
                 self.refresh_soon()?;
-                let key = self.crowned_key();
-                self.leave_crown_offer(from_settings);
-                self.status = if from_settings || key.is_empty() {
-                    format!("{} saved", scope.rail_label())
-                } else {
-                    format!(
-                        "{key} wears the crown ∙ {} saved ∙ edit on its ticket page",
-                        scope.rail_label()
-                    )
-                };
+                self.finish_crown_playbook_save(scope, from_settings);
             }
             Response::Err { message } => {
                 let _ = self.refresh_soon();
@@ -17204,14 +17377,20 @@ impl App {
         &mut self,
         ed: &mut Editor,
         scope: mesimon_core::command::CrownScope,
+        ticket: Option<ulid::Ulid>,
         body: String,
     ) -> Result<bool> {
-        match self.req(Command::WriteCrownDoc {
-            scope,
-            text: body.clone(),
-            expected_rev: ed.opened_rev,
-            create_only: ed.opened_rev.is_none(),
-        }) {
+        let cmd = if ed.opened_rev.is_none() {
+            Command::CreateCrownDoc { scope, text: body.clone() }
+        } else {
+            Command::WriteCrownDoc {
+                scope,
+                text: body.clone(),
+                expected_rev: ed.opened_rev,
+                ticket,
+            }
+        };
+        match self.req(cmd) {
             Response::CrownDocWritten { meta: Some(meta), .. } => {
                 ed.saved();
                 ed.opened_rev = Some(meta.rev);
@@ -17241,17 +17420,19 @@ impl App {
         scope: mesimon_core::command::CrownScope,
         read_only: bool,
     ) -> Result<()> {
-        self.open_crown_doc_editor_with(Some(ticket), scope, read_only, None)
+        self.open_crown_doc_editor_full(Some(ticket), scope, read_only, None, None)
     }
 
-    pub(crate) fn open_crown_doc_editor_with(
+    pub(crate) fn open_crown_doc_editor_full(
         &mut self,
         ticket: Option<ulid::Ulid>,
         scope: mesimon_core::command::CrownScope,
         read_only: bool,
         seed: Option<String>,
+        from_playbook: Option<bool>,
     ) -> Result<()> {
-        let Some(mut ed) = self.crown_doc_editor(ticket, scope, read_only, seed) else {
+        let Some(mut ed) = self.crown_doc_editor(ticket, scope, read_only, seed, from_playbook)
+        else {
             return Ok(());
         };
         if read_only {
@@ -17271,6 +17452,7 @@ impl App {
         scope: mesimon_core::command::CrownScope,
         read_only: bool,
         seed: Option<String>,
+        from_playbook: Option<bool>,
     ) -> Option<Editor> {
         let title_str = match ticket {
             Some(id) => {
@@ -17316,8 +17498,12 @@ impl App {
                 _ => return None,
             }
         };
-        let mut ed =
-            Editor::new(EditorPurpose::CrownDoc { ticket, scope }, title, body, Field::Body);
+        let mut ed = Editor::new(
+            EditorPurpose::CrownDoc { ticket, scope, from_playbook },
+            title,
+            body,
+            Field::Body,
+        );
         ed.opened_rev = opened_rev;
         Some(ed)
     }
@@ -17345,7 +17531,9 @@ impl App {
             Note(ulid::Ulid),
         }
         let (ticket, here) = match ed.purpose {
-            EditorPurpose::CrownDoc { ticket: Some(ticket), scope } => (ticket, Stop::Crown(scope)),
+            EditorPurpose::CrownDoc { ticket: Some(ticket), scope, .. } => {
+                (ticket, Stop::Crown(scope))
+            }
             EditorPurpose::Note { ticket, note: Some(id) } => (ticket, Stop::Note(id)),
             _ => return false,
         };
@@ -17369,7 +17557,7 @@ impl App {
             Note(ulid::Ulid),
         }
         let next = match ed.purpose {
-            EditorPurpose::CrownDoc { ticket: Some(ticket), scope } => {
+            EditorPurpose::CrownDoc { ticket: Some(ticket), scope, .. } => {
                 Some((ticket, Stop::Crown(scope)))
             }
             EditorPurpose::Note { ticket, note: Some(id) } => Some((ticket, Stop::Note(id))),
@@ -17392,7 +17580,7 @@ impl App {
         });
         let walked = match next {
             Some((ticket, Stop::Crown(scope))) => {
-                self.crown_doc_editor(Some(ticket), scope, true, None)
+                self.crown_doc_editor(Some(ticket), scope, true, None, None)
             }
             Some((ticket, Stop::Note(id))) => self.note_editor(ticket, Some(id)),
             None => None,
@@ -20502,14 +20690,40 @@ pub(crate) mod test_support {
                         _ => Response::Err { message: format!("{} is absent", scope.rail_label()) },
                     });
                 }
-                Command::WriteCrownDoc { scope, text, expected_rev, create_only } => {
-                    if create_only && self.crown_docs.iter().any(|m| m.scope == scope) {
+                Command::CreateCrownDoc { scope, text } => {
+                    let text = mesimon_core::board::sanitize_note(&text);
+                    if text.trim().is_empty() {
+                        return Ok(Response::Err { message: "nothing to save".into() });
+                    }
+                    if self.crown_docs.iter().any(|m| m.scope == scope) {
                         return Ok(Response::Err {
                             message: format!(
                                 "{} already exists on disk; reopen before saving",
                                 scope.rail_label()
                             ),
                         });
+                    }
+                    let meta = mesimon_core::command::CrownDocMeta {
+                        scope,
+                        rev: 1,
+                        modified_ms: Some(1_000_000),
+                    };
+                    self.crown_docs.push(meta.clone());
+                    self.crown_docs.sort_by_key(|d| d.scope);
+                    self.crown_doc_bodies.insert(scope, text);
+                    return Ok(Response::CrownDocWritten {
+                        scope,
+                        deleted: false,
+                        meta: Some(meta),
+                    });
+                }
+                Command::WriteCrownDoc { scope, text, expected_rev, ticket } => {
+                    if let Some(id) = ticket {
+                        if !self.board.is_crowned(id) {
+                            return Ok(Response::Err {
+                                message: "ticket is no longer crowned".into(),
+                            });
+                        }
                     }
                     if self
                         .crown_doc_bodies
