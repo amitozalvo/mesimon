@@ -168,7 +168,7 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
         _ => "Won't offer again ∙ Settings › Crown adds one anytime",
     };
     let detail_clean = ascii_safe(tier, detail_raw);
-    let detail_line = if 1 + detail_clean.width() <= inner_w {
+    let detail_line = if detail_clean.width() < inner_w {
         format!(" {detail_clean}")
     } else {
         truncate(&detail_clean, inner_w)
@@ -184,11 +184,7 @@ fn split_preserving_spaces(s: &str) -> Vec<(&str, &str)> {
     let len = s.len();
     while idx < len {
         let ws_start = idx;
-        while idx < len {
-            let ch = s[idx..].chars().next().unwrap();
-            if !ch.is_whitespace() {
-                break;
-            }
+        for ch in s[idx..].chars().take_while(|ch| ch.is_whitespace()) {
             idx += ch.len_utf8();
         }
         let ws = &s[ws_start..idx];
@@ -196,11 +192,7 @@ fn split_preserving_spaces(s: &str) -> Vec<(&str, &str)> {
             break;
         }
         let word_start = idx;
-        while idx < len {
-            let ch = s[idx..].chars().next().unwrap();
-            if ch.is_whitespace() {
-                break;
-            }
+        for ch in s[idx..].chars().take_while(|ch| !ch.is_whitespace()) {
             idx += ch.len_utf8();
         }
         pairs.push((ws, &s[word_start..idx]));

@@ -71,7 +71,7 @@ impl Bed {
                 std::fs::write(home.join("settings.json"), list.to_string()).unwrap();
             }
             if name.starts_with("agy-stage-receipt-") {
-                owner.set_env("MESIMON_RECORD_TRACE", &owner.dir.join("agy-trace.jsonl"));
+                owner.set_env("MESIMON_RECORD_TRACE", owner.dir.join("agy-trace.jsonl"));
             }
             owner.set_env("MESIMON_AGY_BIN", &fake);
             owner.set_env("MESIMON_AGY_HOME", &home);

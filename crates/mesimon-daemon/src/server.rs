@@ -4597,7 +4597,7 @@ impl Daemon {
             // Control's card asks for, from the terminal.
             Command::AcceptTrust { ticket } => self.accept_trust(ticket),
             Command::ReviewPlan { ticket, session, request, feedback, accept } => {
-                let accept = accept.unwrap_or_else(|| feedback.is_empty());
+                let accept = accept.unwrap_or(feedback.is_empty());
                 self.review_agy_plan(ticket, session, &request, accept, feedback)
             }
             Command::ShareShell { session, shared } => self.share_shell(session, shared),
@@ -8858,7 +8858,7 @@ impl Daemon {
                     .screen_since(&sid16, entry.screen_after)
                     .is_some_and(crate::agents::claude::composer::empty_agy_input)
                 {
-                    let owed = self.owed.get_mut(&id).unwrap();
+                    let owed = self.owed.get_mut(&id).expect("parked launch has an owed entry");
                     let parked = owed.parked.take().expect("parked launch");
                     owed.sent = Some(parked.clone());
                     owed.sent_at = Some(now);
@@ -18781,15 +18781,15 @@ impl Daemon {
         // whatever became of its last.
         match by {
             Some(crown) => self.crown_ask_queued(ticket, crown),
-            None if peer.is_none() => {
-                if self.queued.iter().any(|q| q.ticket == ticket && q.by.is_some()) {
-                    self.crown_ask_dropped(
-                        ticket,
-                        None,
-                        "person",
-                        "a person's words replaced them on the board",
-                    );
-                }
+            None if peer.is_none()
+                && self.queued.iter().any(|q| q.ticket == ticket && q.by.is_some()) =>
+            {
+                self.crown_ask_dropped(
+                    ticket,
+                    None,
+                    "person",
+                    "a person's words replaced them on the board",
+                );
             }
             None => {}
         }
@@ -19693,16 +19693,16 @@ impl Daemon {
         sent
     }
 
-    fn authorize_queued_delivery(&mut self, id: uuid::Uuid) -> Result<(), Response> {
+    fn authorize_queued_delivery(&mut self, id: uuid::Uuid) -> Result<(), &'static str> {
         if !self.control_delivery_allowed(id) {
-            return Err(Response::Err { message: "prompt authorization expired".into() });
+            return Err("prompt authorization expired");
         }
         let paired = self.control_delivery_principal(id);
         let action = if paired.is_some() { Action::PromptExisting } else { Action::Mutate };
         let principal = paired.unwrap_or(Principal::Automation { rule: "queued_ask".into() });
         if authorize(&principal, &action, &Resource::Session { id }).denied() {
             self.control_cancel(id);
-            return Err(Response::Err { message: "prompt not authorized".into() });
+            return Err("prompt not authorized");
         }
         Ok(())
     }
@@ -19723,8 +19723,8 @@ impl Daemon {
             _ => None,
         };
         if let Some(id) = id {
-            if let Err(response) = self.authorize_queued_delivery(id) {
-                return response;
+            if let Err(message) = self.authorize_queued_delivery(id) {
+                return Response::Err { message: message.into() };
             }
         }
         let response = self.deliver(ticket, seat, text, ack, plan, immediately);
@@ -20054,8 +20054,8 @@ impl Daemon {
         }
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
             if self.queued[i].staged_at.is_some() {
-                if let Err(response) = self.authorize_queued_delivery(id) {
-                    return response;
+                if let Err(message) = self.authorize_queued_delivery(id) {
+                    return Response::Err { message: message.into() };
                 }
                 return self.dispatch_staged_queue(i, id);
             }

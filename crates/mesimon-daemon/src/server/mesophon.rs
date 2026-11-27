@@ -8931,7 +8931,7 @@ fn compact_workspace(ticket: &mut api::Ticket) {
     let Some(workspace) = &ticket.workspace else { return };
     if !workspace.branch.is_empty() || workspace.detail.is_some() || workspace.ahead != 0 {
         mark_detail_omitted(ticket);
-        let workspace = ticket.workspace.as_mut().unwrap();
+        let workspace = ticket.workspace.as_mut().expect("workspace checked before stamping");
         workspace.branch.clear();
         workspace.detail = None;
         workspace.ahead = 0;
@@ -8970,7 +8970,7 @@ fn trim_permissions(ticket: &mut api::Ticket, bytes: &mut usize) -> Option<()> {
         let mut compacted = ticket.clone();
         mark_detail_omitted(&mut compacted);
         let seat = if stopped { &mut compacted.stopped } else { &mut compacted.agent };
-        omit_permission(seat.as_mut().unwrap());
+        omit_permission(seat.as_mut().expect("cloned seat with a permission"));
         let after = measure(&compacted)?;
         if after < before {
             *ticket = compacted;

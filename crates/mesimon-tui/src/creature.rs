@@ -703,7 +703,7 @@ const fn watching(ms: u32, step: u8) -> Frame {
     f(ms)
         .look(1, 0)
         .mouth(Mouth::Flat)
-        .scene(Scene::Screen(Screen::Output { step, cursor: step % 2 == 0 }))
+        .scene(Scene::Screen(Screen::Output { step, cursor: step.is_multiple_of(2) }))
 }
 /// A command running: hands off the keys, it watches the output scroll.
 const COMMAND: &[Frame] = &[

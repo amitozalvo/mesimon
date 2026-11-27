@@ -783,12 +783,11 @@ fn title_signal(
         // `ask_question` fires `agent_state: "tool_use"` ~280 ms after its
         // `PreToolUse` while the dialog stands (measured on 1.5.13, T-1235),
         // so only `"working" | "thinking"` resumes a question stop.
-        if matches!(agent_state, Some("working" | "thinking"))
-            || (agent_state == Some("tool_use") && !asking_question)
+        if (matches!(agent_state, Some("working" | "thinking"))
+            || (agent_state == Some("tool_use") && !asking_question))
+            && matches!(record.agy_stop, AgyStop::Reported | AgyStop::WaitingForIdle)
         {
-            if matches!(record.agy_stop, AgyStop::Reported | AgyStop::WaitingForIdle) {
-                record.agy_stop = AgyStop::None;
-            }
+            record.agy_stop = AgyStop::None;
         }
         let resumed_question =
             asking_question && matches!(agent_state, Some("working" | "thinking"));

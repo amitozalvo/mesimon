@@ -615,19 +615,15 @@ impl Daemon {
             return false;
         };
         let pane = self.pane_of(session);
-        let matching = self.crown_asks.get(&target).is_some_and(|list| {
-            list.iter().any(|a| {
-                a.id == ask
-                    && a.stage == Stage::Handed
-                    && a.session == Some(session)
-                    && a.pane == pane
-                    && a.compact_turn.as_deref() == Some(turn)
-            })
-        });
-        if !matching {
+        let Some(matching) = self.crown_ask_mut(target, ask).filter(|a| {
+            a.stage == Stage::Handed
+                && a.session == Some(session)
+                && a.pane == pane
+                && a.compact_turn.as_deref() == Some(turn)
+        }) else {
             return false;
-        }
-        self.crown_ask_mut(target, ask).unwrap().set(Stage::Taken, now_ms());
+        };
+        matching.set(Stage::Taken, now_ms());
         self.turn_asks.remove(&target);
         self.turns_open.remove(&target);
         let answered = TurnAsk::Asked { crown, ask, said: Said::Taken };

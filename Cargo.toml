@@ -42,7 +42,6 @@ serde_json = "1"
 toml = "0.9"
 ulid = { version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-tracing = "0.1"
 # D22/05: exactly one unicode-width major across the workspace; CI enforces via `cargo tree -d`
 unicode-width = "0.2"
 # 07 §4.1: card truncation is by grapheme cluster, never by char

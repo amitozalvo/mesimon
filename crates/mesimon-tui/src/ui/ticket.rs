@@ -2932,7 +2932,7 @@ fn rail_shin(
     let ms = app.creature_ms(crate::text::hash64((key, anim)));
     let stage = creature::stage_for(Size::Small, anim, ms, app.shin_blinking(), crown, &app.theme)?;
     let y = floor.checked_sub(stage.rows)?;
-    (y >= rail.y + 4 && stage.cols + 1 <= rail.width).then_some((stage, rail.x + 1, y))
+    (y >= rail.y + 4 && stage.cols < rail.width).then_some((stage, rail.x + 1, y))
 }
 
 /// The whole conversation the zone reads (T-1143): every message the
@@ -4538,7 +4538,6 @@ fn draw_rail(
 /// the window's last row is the `below` cue and holds no note; the `above`
 /// cue costs nothing, it takes the blank under the heading. A list that
 /// fits is home.
-
 pub(crate) fn notes_window(top: usize, cursor: Option<usize>, rows: usize, total: usize) -> usize {
     if rows == 0 || total <= rows {
         return 0;

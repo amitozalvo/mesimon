@@ -867,11 +867,11 @@ mod tests {
         rec.unsent = None; // A real UserPromptSubmit consumed the checkpoint before publication.
         let pane = "357:%2";
         d.agy_published(id, token, Ok((pane.into(), Publication::Ready)));
-        assert!(d.owed.get(&id).is_none());
+        assert!(!d.owed.contains_key(&id));
         assert!(d.board.session(id).unwrap().agy_startup.is_none());
 
         d.agy_published(id, token, Ok((pane.into(), Publication::Ready)));
-        assert!(d.owed.get(&id).is_none());
+        assert!(!d.owed.contains_key(&id));
         assert_eq!(d.board.session(id).unwrap().pane_key.as_deref(), Some(pane));
     }
 

@@ -26,18 +26,9 @@ fn id(receipt: &Value) -> String {
 // Bind server-minted ids across calls, independently validate time/version
 // fields, then compare every key and every remaining value to literal receipts.
 fn receipt(mut body: Value, reason: &str, status: &str, count: u64, hand: &str) -> u64 {
-    let version = body
-        .as_object_mut()
-        .unwrap()
-        .remove("board_version")
-        .and_then(|v| v.as_u64())
-        .expect("board version");
-    let age = body
-        .as_object_mut()
-        .unwrap()
-        .remove("age_secs")
-        .and_then(|v| v.as_u64())
-        .expect("elapsed seconds");
+    let fields = body.as_object_mut().expect("receipt is a JSON object");
+    let version = fields.remove("board_version").and_then(|v| v.as_u64()).expect("board version");
+    let age = fields.remove("age_secs").and_then(|v| v.as_u64()).expect("elapsed seconds");
     assert!(age < 30, "fixture hand age {age}");
     assert_eq!(
         body,

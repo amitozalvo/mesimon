@@ -120,10 +120,7 @@ impl Train {
         let hits = self.hits.entry(ticket).or_default();
         hits.push(now);
         hits.retain(|t| now.duration_since(*t) < FUSE_WINDOW);
-        if hits.len() >= FUSE_LIMIT && self.fused.insert(ticket) {
-            return true;
-        }
-        false
+        hits.len() >= FUSE_LIMIT && self.fused.insert(ticket)
     }
 
     /// A person did something to the ticket — a hand `m`, a hand move: the

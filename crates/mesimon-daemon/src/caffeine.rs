@@ -181,10 +181,9 @@ pub fn power_source_from_linux_dir(dir: &Path) -> PowerSource {
         } else if matches!(
             kind,
             "Mains" | "USB" | "USB_PD" | "USB_C" | "USB_DCP" | "USB_CDP" | "USB_ACA"
-        ) {
-            if std::fs::read_to_string(path.join("online")).is_ok_and(|v| v.trim() == "1") {
-                any_external_online = true;
-            }
+        ) && std::fs::read_to_string(path.join("online")).is_ok_and(|v| v.trim() == "1")
+        {
+            any_external_online = true;
         }
     }
 

@@ -131,7 +131,8 @@ const OPENAI_PRICES: &[(&str, f64, f64, f64)] = &[
 /// hourly totals. agy names a model with its effort after it
 /// (`gemini-3.8-flash-high`), which the prefix match reads through.
 type Rates = (f64, f64, f64);
-const GEMINI_PRICES: &[(&str, Rates, Option<(u64, Rates)>)] = &[
+type GeminiPrice = (&'static str, Rates, Option<(u64, Rates)>);
+const GEMINI_PRICES: &[GeminiPrice] = &[
     ("gemini-4-carbon", (2.00, 0.10, 10.00), Some((GEMINI_4_RISE_MS, (4.00, 0.20, 20.00)))),
     ("gemini-4-argon", (2.00, 0.10, 10.00), Some((GEMINI_4_RISE_MS, (4.00, 0.20, 20.00)))),
     ("gemini-4-neon", (3.00, 0.15, 15.00), None),
@@ -153,7 +154,7 @@ pub const GEMINI_RISE_MS: u64 = 1_798_761_600_000;
 pub const GEMINI_4_RISE_MS: u64 = 1_796_083_200_000;
 
 /// The Gemini row `model` reads as, if any.
-fn gemini_row(model: &str) -> Option<&'static (&'static str, Rates, Option<(u64, Rates)>)> {
+fn gemini_row(model: &str) -> Option<&'static GeminiPrice> {
     GEMINI_PRICES.iter().find(|(id, ..)| matches_id(model, id))
 }
 

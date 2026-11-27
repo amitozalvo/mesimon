@@ -24,7 +24,7 @@ pub enum StepKind {
 /// passed over, as are `time`, `timeout N`, `env` and `sudo` in front of it.
 pub fn of_command(line: &str) -> StepKind {
     let parts: Vec<Vec<&str>> = line
-        .split(|c| matches!(c, ';' | '|' | '&' | '\n'))
+        .split([';', '|', '&', '\n'])
         .map(|part| program(part.split_whitespace().collect()))
         .filter(|words| !words.is_empty())
         .collect();
@@ -40,7 +40,7 @@ pub fn of_command(line: &str) -> StepKind {
             StepKind::Search
         }
         "cat" | "head" | "tail" | "less" | "more" | "bat" | "nl" | "wc" => StepKind::Read,
-        "sed" if first.iter().any(|w| *w == "-n") && !first.iter().any(|w| w.starts_with("-i")) => {
+        "sed" if first.contains(&"-n") && !first.iter().any(|w| w.starts_with("-i")) => {
             StepKind::Read
         }
         "ls" | "tree" => StepKind::Search,
