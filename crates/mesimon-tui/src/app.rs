@@ -925,6 +925,10 @@ pub struct Editor {
     pub shell_capture: bool,
     /// An unadopted preview is adopted only by the send gesture, for this pane generation.
     pub capture_terminal: Option<(ulid::Ulid, String)>,
+    /// Pre-seeded with built-in starter/stub text from `Mode::CrownPlaybook`
+    /// (`T-1554`): `Esc` leaves cleanly without a discard prompt when untouched,
+    /// while `^s` still writes the seeded starter to disk.
+    pub seeded: bool,
     pub images: Vec<crate::image_paste::DraftImage>,
     pub purpose: EditorPurpose,
     /// Composing: the new ticket's title, editable. On a note: the ticket's
@@ -1514,6 +1518,7 @@ impl Editor {
             reading: false,
             shell_capture: false,
             capture_terminal: None,
+            seeded: false,
         }
     }
 
@@ -1551,6 +1556,7 @@ impl Editor {
 
     fn saved(&mut self) {
         self.baseline = (self.title.as_str().to_string(), self.body.as_str().to_string());
+        self.seeded = false;
     }
 }
 
@@ -16936,7 +16942,7 @@ impl App {
                 }
                 let body = ed.body.as_str().to_string();
                 let blank = body.trim().is_empty();
-                if !ed.dirty() && !blank {
+                if !ed.dirty() && !ed.seeded && !blank {
                     if self.back_to_reader(&mut ed) {
                         self.mode = Mode::Editor(ed);
                     } else if let Some(from_settings) = from_playbook {
@@ -17369,8 +17375,9 @@ impl App {
         if matches!(self.playbook_preview(scope), PlaybookPreview::Loading) {
             return Ok(());
         }
-        let seed =
-            (!self.crown_doc_on_disk(scope)).then(|| self.starter_text_for(scope).to_string());
+        let seed = (!self.crown_doc_exists(scope)
+            && !matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Blocked(_))))
+        .then(|| self.starter_text_for(scope).to_string());
         let prev = self.mode.clone();
         self.mode = Mode::Normal;
         self.open_crown_doc_editor_full(None, scope, false, seed, Some(from_settings))?;
@@ -17438,18 +17445,7 @@ impl App {
                 ed.saved();
                 ed.opened_rev = Some(meta.rev);
                 self.crown_doc_disk_probe.remove(&scope);
-                if was_create {
-                    self.crown_doc_bodies.remove(&scope);
-                } else {
-                    self.crown_doc_bodies.insert(
-                        scope,
-                        NoteText {
-                            rev: meta.rev,
-                            text: Some(crate::peek::sanitize(&body)),
-                            tried: Instant::now(),
-                        },
-                    );
-                }
+                self.crown_doc_bodies.remove(&scope);
                 self.refresh()?;
                 self.status = "saved".into();
                 Ok(true)
@@ -17513,8 +17509,62 @@ impl App {
             None => scope.rail_label().to_string(),
         };
         let title = EditBuffer::from_text(title_str, mesimon_core::board::TITLE_MAX_BYTES);
-        let (opened_rev, body) = if let Some(seed_text) = seed {
-            (None, TextArea::from_text(&seed_text, mesimon_core::board::NOTE_MAX_BYTES))
+        let (opened_rev, body, seeded) = if let Some(seed_text) = seed {
+            if matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Empty)) {
+                match self.req(Command::ReadCrownDoc { scope }) {
+                    Response::CrownDoc { meta, text } => {
+                        if !read_only && text.len() > mesimon_core::board::NOTE_MAX_BYTES {
+                            self.status = format!(
+                                "{} exceeds 32 KiB ∙ edit it directly on disk",
+                                scope.rail_label()
+                            );
+                            return None;
+                        }
+                        if text.trim().is_empty() {
+                            (
+                                Some(meta.rev),
+                                TextArea::from_text(&seed_text, mesimon_core::board::NOTE_MAX_BYTES),
+                                true,
+                            )
+                        } else {
+                            let clean = crate::peek::sanitize(&text);
+                            self.crown_doc_disk_probe.remove(&scope);
+                            self.crown_doc_bodies.insert(
+                                scope,
+                                NoteText {
+                                    rev: meta.rev,
+                                    text: Some(clean),
+                                    tried: Instant::now(),
+                                },
+                            );
+                            (
+                                Some(meta.rev),
+                                TextArea::from_text(&text, mesimon_core::board::NOTE_MAX_BYTES),
+                                false,
+                            )
+                        }
+                    }
+                    Response::Err { message } if message.ends_with("is absent") => {
+                        self.crown_doc_disk_probe.remove(&scope);
+                        (
+                            None,
+                            TextArea::from_text(&seed_text, mesimon_core::board::NOTE_MAX_BYTES),
+                            true,
+                        )
+                    }
+                    Response::Err { message } => {
+                        self.status = message;
+                        return None;
+                    }
+                    _ => return None,
+                }
+            } else {
+                (
+                    None,
+                    TextArea::from_text(&seed_text, mesimon_core::board::NOTE_MAX_BYTES),
+                    true,
+                )
+            }
         } else {
             match self.req(Command::ReadCrownDoc { scope }) {
                 Response::CrownDoc { meta, text } => {
@@ -17537,6 +17587,7 @@ impl App {
                     (
                         Some(meta.rev),
                         TextArea::from_text(&text, mesimon_core::board::NOTE_MAX_BYTES),
+                        false,
                     )
                 }
                 Response::Err { message } => {
@@ -17553,6 +17604,7 @@ impl App {
             Field::Body,
         );
         ed.opened_rev = opened_rev;
+        ed.seeded = seeded;
         Some(ed)
     }
 

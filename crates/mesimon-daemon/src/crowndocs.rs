@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use mesimon_core::board::{note_size_error, sanitize_note, NOTE_MAX_BYTES};
 use mesimon_core::command::{CrownDocMeta, CrownScope, Response};
 use mesimon_core::mcp::{self, CrownDocInput};
-use mesimon_core::text::{fnv1a, scrub_lines};
+use mesimon_core::text::fnv1a;
 
 use crate::paths::{own_private_dir, FileStamp, Paths};
 use crate::store;
@@ -91,8 +91,8 @@ fn digest_view(view: &str, docs: &[Option<LoadedDoc>; 2]) -> String {
     format!("{:016x}", fnv1a(view.bytes().chain(tail)))
 }
 
-fn is_effectively_empty(raw: &str) -> bool {
-    scrub_lines(raw).trim().is_empty() || sanitize_note(raw).trim().is_empty()
+fn disk_rev(bytes: &[u8], disk_bytes: u64) -> u64 {
+    fnv1a(bytes.iter().copied().chain(disk_bytes.to_le_bytes())).max(1)
 }
 
 fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Option<LoadedDoc>) {
@@ -124,12 +124,14 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
     if file.take(DISK_READ_MAX_BYTES).read_to_end(&mut bytes).is_err() {
         return (stamp, None);
     }
+    let empty = disk_bytes == 0
+        || (disk_bytes <= DISK_READ_MAX_BYTES
+            && std::str::from_utf8(&bytes).is_ok_and(|s| s.trim().is_empty()));
     let raw = String::from_utf8_lossy(&bytes);
     let sanitized = sanitize_note(&raw);
     let stripped = sanitized.strip_suffix('\n').unwrap_or(&sanitized);
-    let empty = is_effectively_empty(&raw) || stripped.trim().is_empty();
     let text = if empty { String::new() } else { stripped.to_string() };
-    let rev = fnv1a(raw.bytes().chain(disk_bytes.to_le_bytes())).max(1);
+    let rev = disk_rev(raw.as_bytes(), disk_bytes);
     let modified_ms = fd_md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
     let meta = CrownDocMeta { scope, rev, modified_ms };
     (stamp, Some(LoadedDoc { meta, path: path.display().to_string(), text, disk_bytes, empty }))
@@ -277,9 +279,10 @@ impl Sampler {
             );
         }
         match create_file_no_replace(scope, &path, &sanitized) {
-            Ok(()) => {
+            Ok(written_rev) => {
                 let post = self.refresh_inner(paths, Some(scope));
-                let meta = self.meta(scope).cloned();
+                let modified_ms = self.docs[idx(scope)].as_ref().and_then(|d| d.meta.modified_ms);
+                let meta = Some(CrownDocMeta { scope, rev: written_rev, modified_ms });
                 (
                     Response::CrownDocWritten { scope, deleted: false, meta },
                     merge_refresh(pre, post),
@@ -395,14 +398,18 @@ impl Sampler {
                 merge_refresh(pre, post),
             );
         }
-        if let Err(e) = write_file(scope, &path, &sanitized) {
-            return (
-                Response::Err { message: format!("could not write {}: {e}", scope.rail_label()) },
-                pre,
-            );
-        }
+        let written_rev = match write_file(scope, &path, &sanitized) {
+            Ok(rev) => rev,
+            Err(e) => {
+                return (
+                    Response::Err { message: format!("could not write {}: {e}", scope.rail_label()) },
+                    pre,
+                );
+            }
+        };
         let post = self.refresh_inner(paths, Some(scope));
-        let meta = self.meta(scope).cloned();
+        let modified_ms = self.docs[idx(scope)].as_ref().and_then(|d| d.meta.modified_ms);
+        let meta = Some(CrownDocMeta { scope, rev: written_rev, modified_ms });
         (Response::CrownDocWritten { scope, deleted: false, meta }, merge_refresh(pre, post))
     }
 }
@@ -447,7 +454,7 @@ impl From<anyhow::Error> for CreateErr {
     }
 }
 
-fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<(), CreateErr> {
+fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<u64, CreateErr> {
     let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
     match scope {
         CrownScope::Global => own_private_dir(parent)?,
@@ -462,12 +469,13 @@ fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<
     if !disk.ends_with('\n') {
         disk.push('\n');
     }
+    let written_rev = disk_rev(disk.as_bytes(), disk.len() as u64);
     let mode = match scope {
         CrownScope::Global => store::PRIVATE,
         CrownScope::Board => store::SHARED,
     };
     let temporary = parent.join(format!(".CROWN.{}.{}.tmp", std::process::id(), ulid::Ulid::new()));
-    let result = (|| -> Result<(), CreateErr> {
+    let result = (|| -> Result<u64, CreateErr> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -482,7 +490,7 @@ fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<
         // Publish ONLY to an absent path: `link(2)` never follows a symlink at
         // `path` and never replaces an existing entry (empty or non-empty).
         match std::fs::hard_link(&temporary, path) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(written_rev),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(CreateErr::AlreadyExists),
             Err(e) => Err(e.into()),
         }
@@ -491,7 +499,7 @@ fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<
     result
 }
 
-fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<()> {
+fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<u64> {
     let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
     match scope {
         CrownScope::Global => own_private_dir(parent)?,
@@ -506,12 +514,13 @@ fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<()> 
     if !disk.ends_with('\n') {
         disk.push('\n');
     }
+    let written_rev = disk_rev(disk.as_bytes(), disk.len() as u64);
     let mode = match scope {
         CrownScope::Global => store::PRIVATE,
         CrownScope::Board => store::SHARED,
     };
     let temporary = parent.join(format!(".CROWN.{}.{}.tmp", std::process::id(), ulid::Ulid::new()));
-    let result = (|| -> anyhow::Result<()> {
+    let result = (|| -> anyhow::Result<u64> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -527,7 +536,7 @@ fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<()> 
             }
         }
         std::fs::rename(&temporary, path)?;
-        Ok(())
+        Ok(written_rev)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -848,6 +857,25 @@ mod tests {
             "{w_big_ws:?}"
         );
         assert_eq!(std::fs::read_to_string(&global_path).unwrap(), big_ws);
+
+        // 5. Files containing non-whitespace bytes (ANSI/control escapes or
+        // invalid UTF-8) are NEVER classified as `empty: true`.
+        let board_path = paths.board_crown_file();
+        std::fs::write(&board_path, b"\x1b[31m\x1b[0m").unwrap();
+        let mut s_ansi = Sampler::default();
+        s_ansi.refresh(&paths);
+        assert_eq!(
+            s_ansi.metas().iter().map(|m| m.scope).collect::<Vec<_>>(),
+            vec![CrownScope::Board],
+            "ANSI escape bytes must not be classified as empty"
+        );
+        std::fs::write(&board_path, [0xff, 0xfe]).unwrap();
+        s_ansi.refresh(&paths);
+        assert_eq!(
+            s_ansi.metas().iter().map(|m| m.scope).collect::<Vec<_>>(),
+            vec![CrownScope::Board],
+            "invalid UTF-8 bytes must not be classified as empty"
+        );
 
         let _ = std::fs::remove_dir_all(base);
     }

@@ -163,8 +163,8 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
     let detail_raw = match (idx, scope) {
         (0, CrownScope::Global) => "~/.local/state/mesimon/CROWN.md ∙ b this board",
         (0, CrownScope::Board) => ".mesimon/CROWN.md ∙ b all boards",
-        (1, _) => "Read the full starter playbook or edit it before saving",
-        (2, _) => "Without a playbook, your crown only gets basic board rules",
+        (1, _) => "Read the starter playbook or edit it before saving",
+        (2, _) => "Without a playbook, crown only gets basic board rules",
         _ => "Won't offer again ∙ Settings › Crown adds one anytime",
     };
     let detail_clean = ascii_safe(tier, detail_raw);

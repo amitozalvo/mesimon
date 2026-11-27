@@ -19216,19 +19216,26 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
     assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
 
-    // Contextual footer updates across rows 2, 3, and 4.
+    // Contextual footer updates across rows 2, 3, and 4 — and all 4 fit `60×20`
+    // (`inner_w = 54`) with zero `~` truncation.
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    assert!(render(&app, 120, 30)
-        .iter()
-        .any(|l| l.contains("Read the full starter playbook or edit it before saving")));
+    let row1_narrow = render(&app, 60, 20);
+    assert!(
+        row1_narrow.iter().any(|l| l.contains("Read the starter playbook or edit it before saving")),
+        "{row1_narrow:#?}"
+    );
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    assert!(render(&app, 120, 30)
-        .iter()
-        .any(|l| l.contains("Without a playbook, your crown only gets basic board rules")));
+    let row2_narrow = render(&app, 60, 20);
+    assert!(
+        row2_narrow.iter().any(|l| l.contains("Without a playbook, crown only gets basic board rules")),
+        "{row2_narrow:#?}"
+    );
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    assert!(render(&app, 120, 30)
-        .iter()
-        .any(|l| l.contains("Won't offer again ∙ Settings › Crown adds one anytime")));
+    let row3_narrow = render(&app, 60, 20);
+    assert!(
+        row3_narrow.iter().any(|l| l.contains("Won't offer again ∙ Settings › Crown adds one anytime")),
+        "{row3_narrow:#?}"
+    );
 
     // Navigate back to Row 2 (`View or edit playbook…`) and press `Enter` -> Step 2 (`♛ CROWN PLAYBOOK`).
     app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
@@ -19533,11 +19540,11 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         matches!(empty_app.mode, Mode::CrownPlaybook { scope: CrownScope::Board, .. }),
         "oversize whitespace file must not open in truncating editor"
     );
-    // Toggle `b` back to empty Global file -> `e` edits and saves via `WriteCrownDoc` + real `rev`.
+    // Toggle `b` back to empty Global file -> `e` seeds starter with real `rev`,
+    // and pressing `^s` WITHOUT editing saves via `WriteCrownDoc` + real `rev`.
     empty_app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
     empty_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
     assert!(matches!(empty_app.mode, Mode::Editor(_)));
-    empty_app.handle_key(KeyCode::Char('#'), KeyModifiers::NONE).unwrap();
     empty_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(empty_app.mode, Mode::Settings { idx: playbook_row });
     assert_eq!(empty_app.status, "global CROWN.md saved");
@@ -19546,8 +19553,56 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
             .borrow()
             .iter()
             .any(|c| c.contains("WriteCrownDoc") && c.contains("expected_rev: Some(")),
-        "editing empty regular file saves via WriteCrownDoc with real rev: {:?}",
+        "untouched starter on empty regular file saves via WriteCrownDoc with real rev: {:?}",
         empty_sent.borrow()
+    );
+
+    // Absent scope -> open Step 2 -> `e` -> `^s` WITHOUT editing creates the file
+    // (both Global starter and Board stub).
+    let (mut untouched_app, untouched_sent) =
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |_| {});
+    untouched_app.open_page(ulid_n(3));
+    untouched_app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    untouched_app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    untouched_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        untouched_app.mode,
+        Mode::CrownPlaybook { scope: CrownScope::Global, scroll: 0, from_settings: false }
+    );
+    untouched_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    assert!(matches!(untouched_app.mode, Mode::Editor(_)));
+    untouched_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(untouched_app.mode, Mode::Normal);
+    assert_eq!(
+        untouched_app.status,
+        "T-3 wears the crown ∙ global CROWN.md saved ∙ edit on its ticket page"
+    );
+    assert!(
+        untouched_sent.borrow().iter().any(|c| c.contains("CreateCrownDoc") && c.contains("Global")),
+        "untouched Global starter must create file on ^s: {:?}",
+        untouched_sent.borrow()
+    );
+    // Now open Settings › Crown › Playbook -> toggle `b` to absent Board -> `e` -> `^s` untouched -> creates Board stub.
+    untouched_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
+    untouched_app.mode = Mode::Settings { idx: playbook_row };
+    untouched_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    untouched_app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        untouched_app.mode,
+        Mode::CrownPlaybook { scope: CrownScope::Board, scroll: 0, from_settings: true }
+    );
+    untouched_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    assert!(matches!(untouched_app.mode, Mode::Editor(_)));
+    untouched_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(untouched_app.mode, Mode::Settings { idx: playbook_row });
+    assert_eq!(untouched_app.status, "board CROWN.md saved");
+    assert!(
+        untouched_sent
+            .borrow()
+            .iter()
+            .any(|c| c.contains("CreateCrownDoc") && c.contains("Board") && c.contains("Workflow & conventions")),
+        "untouched Board stub must create file on ^s: {:?}",
+        untouched_sent.borrow()
     );
 
     // Blocker 6: Row 4 (`Don't ask again`) clears any board-level `crown_offer = true`
