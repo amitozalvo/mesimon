@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, land, landed, receiptTick, reasonText } from "./sessions.js";
 import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queue.js";
-import { BoardState, RECENT_MS, digestOf, digestWords, omittedWords, refusedBoardWords, stoppedUnasked } from "./board.js";
+import { BoardState, RECENT_MS, digestOf, digestWords, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
@@ -100,6 +100,66 @@ test("empty, single, many projections preserve selected identity under filters a
   assert.equal(board.visible().length, 3);
   board.update({ title: "Board", columns: ["TODO"], tickets: [rows[0]] });
   assert.equal(board.current.id, "one");
+});
+test("sparse cards and older null-valued cards read the same", () => {
+  const done = { id: "done", key: "T-1", title: "A finished worktree", column: "DONE",
+    workspace: { kind: "worktree", state: "merged" }, tags: [{ group: 1, name: "BUG", tint: 2 }] };
+  const working = ticket("working", "seat");
+  const stopped = { ...ticket("stopped", "gone"), agent: undefined,
+    stopped: { session: "gone", provider: "codex", state: "exited" } };
+  const wire = { title: "Work", columns: ["TODO", "DONE"], tickets: [done, working, stopped] };
+  const older = { ...wire, tickets: [
+    { ...done, agent: null, queued: null },
+    { ...working, queued: null, agent: { ...working.agent, permission: null, dialog: null } },
+    { ...stopped, agent: null, queued: null },
+  ] };
+  const view = (reply) => {
+    const board = new BoardState("done");
+    board.update(reply);
+    board.mode = "find";
+    board.search = "bug";
+    assert.equal(board.current.workspace.state, "merged");
+    assert.equal(board.visible()[0].tags[0].tint, 2);
+    assert.equal(board.tickets[2].agent.session, "gone");
+    assert.equal(sendRefused(board.tickets[1]), false);
+    assert.equal(cardAnswers({}, board.tickets[1].agent), false);
+    return board.snapshot();
+  };
+  assert.deepEqual(view(wire), view(older));
+});
+test("opening a compact card restores only matching live ticket details", () => {
+  const card = { ...ticket("open", "seat"), detail_omitted: true,
+    queue: {}, workspace: { kind: "worktree", state: "merged" } };
+  card.agent = { ...card.agent, state: "needs attention", since: 123, dialog_omitted: true, card_answers: false };
+  const dialog = { request: "question-1", kind: "questions",
+    questions: [{ question: "What name?", options: [{ label: "A", description: "First choice" }] }] };
+  const detail = { ...card,
+    queued: "Please read the long note", workspace: { ...card.workspace, branch: "msmn/branch" },
+    agent: { ...card.agent, dialog, card_answers: true },
+  };
+  const opened = withTicketDetail(card, detail);
+  assert.equal(opened.queued, detail.queued);
+  assert.equal(withTicketDetail({ ...card, queue: undefined }, detail).queued, undefined);
+  assert.equal(opened.workspace.branch, "msmn/branch");
+  assert.equal(opened.agent.dialog, dialog);
+  assert.equal(cardAnswers({}, opened.agent), true);
+  assert.equal(cardAnswers({}, card.agent), false);
+  assert.equal(card.agent.dialog, undefined);
+  assert.equal(withTicketDetail(card, { ...detail, id: "other" }), card);
+  const replaced = withTicketDetail(card, { ...detail, agent: { ...detail.agent, session: "new" } });
+  assert.equal(replaced.agent.dialog, undefined);
+  assert.equal(replaced.queued, undefined);
+  const settled = { ...card, detail_omitted: false, agent: { ...card.agent, dialog_omitted: false } };
+  assert.equal(withTicketDetail(settled, detail), settled);
+  const permission = { request: "check", tool: "Bash", input: { command: "pwd", cwd: "/tmp" },
+    expires_at: Number.MAX_SAFE_INTEGER };
+  const review = { ...card, agent: { ...card.agent, dialog_omitted: false, permission_omitted: true,
+    permission_refusal: "Use the ticket’s Terminal tab to answer." } };
+  const fullReview = withTicketDetail(review, { ...detail, agent: { ...review.agent, permission, permission_refusal: undefined } });
+  assert.equal(fullReview.agent.permission_refusal, undefined);
+  assert.deepEqual(requestFields(fullReview.agent.permission),
+    { command: "pwd", fields: [{ name: "cwd", kind: "", value: "/tmp" }] });
+  assert.equal(cardAnswers({}, review.agent), false);
 });
 test("queued receipts survive reconnect and never clear newer drafts", () => {
   const sessions = new Sessions();

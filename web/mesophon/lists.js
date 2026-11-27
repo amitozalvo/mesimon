@@ -304,9 +304,11 @@ function NeedCard({ store, ticket, board, live }) {
         optionButton(entry, dialog, option, index, "need", off,
           () => send({ op: "dialog", request: dialog.request, response: { answer: "choice", index } })))}</div>
     </div>`}
-    ${ticket.agent.permission_refusal && html`<p class="need-note">${ticket.agent.permission_refusal}</p>`}
+    ${ticket.agent.permission_refusal && html`<p class="need-note">${store.canLoadTicketDetail && ticket.agent.permission_omitted
+      ? "Open the ticket to review this request." : ticket.agent.permission_refusal}</p>`}
     ${ticket.agent.pane_review && html`<p class="need-note">Review in agy's pane.</p>`}
-    ${ticket.agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${DIALOG_OMITTED}</p></div>`}
+    ${ticket.agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
+      ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
     ${!live
       ? html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
       : permission
@@ -320,8 +322,8 @@ function NeedCard({ store, ticket, board, live }) {
           </div>`
         : trust
           ? html`<div class="need-actions"><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>`
-        : dialog?.kind === "plan" || (dialog && !question) || ticket.agent.dialog_omitted
-          ? html`<div class="need-actions"><button type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : ticket.agent.dialog_omitted ? "Open ticket" : "Answer in the ticket"}</button></div>`
+        : dialog?.kind === "plan" || (dialog && !question) || ticket.agent.dialog_omitted || ticket.agent.permission_omitted
+          ? html`<div class="need-actions"><button type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
           : null}
     ${entry?.delivery && html`<p class="need-delivery" role="status">${tick && html`<${Tick} state=${tick} />`}<span>${entry.delivery}</span></p>`}
   </article>`;

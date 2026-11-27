@@ -620,7 +620,7 @@ function PaneBar({ store, ticket, panes, at }) {
 }
 
 export function Detail({ store, bp }) {
-  const ticket = store.board?.current;
+  const ticket = store.currentTicket;
   const entry = store.entry;
   const live = store.live;
   const agent = ticket?.agent;

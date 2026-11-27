@@ -423,6 +423,8 @@ function fixture() {
           if (request.op === "dialog") answer(state.dialogReply || { result: "delivery", status: "input_sent" });
           if (request.op === "snapshot")
             answer(state.refuseBoard ? { result: "rejected", message: state.refuseBoard } : state.snapshot());
+          if (request.op === "ticket_detail")
+            answer({ result: "ticket_detail", ticket: state.ticketDetails?.[request.ticket] });
           if (request.op === "preview")
             answer({ result: "preview", lines: state.lines, cols: 132 });
           if (request.op === "transcript") {
@@ -4194,6 +4196,7 @@ async function bigBoardFlow(browser, engineName) {
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
     window.fixture.refuseBoard = "response exceeds the browser preview limit";
+    window.fixture.features.push("ticket_detail");
   });
   const page = await context.newPage();
   const errors = [];
@@ -4206,14 +4209,32 @@ async function bigBoardFlow(browser, engineName) {
     await until(page, () => /too big to send to this page/.test(document.querySelector("#connection")?.textContent || ""));
     assert.equal(await page.getByText("Reaching your board…").count(), 0, "no endless wait");
     await page.evaluate(() => {
-      window.fixture.refuseBoard = undefined;
-      window.fixture.omitted = 12;
-      window.fixture.update();
+      const state = window.fixture;
+      state.refuseBoard = undefined;
+      state.omitted = 12;
+      const card = state.tickets[0];
+      card.detail_omitted = true;
+      card.queue = {};
+      card.agent.state = "needs attention";
+      card.agent.dialog_omitted = true;
+      card.agent.card_answers = false;
+      state.ticketDetails = { [card.id]: { ...card, queued: "Read the full queued text", agent: { ...card.agent,
+        dialog: { kind: "questions", request: "big-question",
+          questions: [{ question: "Which details should we keep?", options: [{ label: "All ticket cards" }] }] },
+        card_answers: true, dialog_omitted: false,
+      } } };
+      state.update();
     });
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await until(page, () => !/too big/.test(document.querySelector("#connection")?.textContent || ""));
     await page.locator('button[data-mode="board"]').locator("visible=true").click();
     assert.match(await page.locator("#omitted").textContent(), /^12 more tickets are on your terminal/);
+    assert.equal(await page.evaluate(() => fixture.requests.filter((r) => r.op === "ticket_detail").length), 0);
+    await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
+    await page.locator('.ticket[data-id="ticket-0"]').click();
+    await page.locator("#attention").getByRole("button", { name: "All ticket cards" }).click();
+    assert.equal(await page.evaluate(() => fixture.requests.find((r) => r.op === "dialog")?.request), "big-question");
+    assert.equal(await page.locator("#queued-text").textContent(), "Read the full queued text");
     assert.deepEqual(errors, []);
     console.log(`${engineName}: a board too big for one answer is said, never waited on passed`);
   } catch (error) {

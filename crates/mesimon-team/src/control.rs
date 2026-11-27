@@ -174,8 +174,7 @@ pub enum Wire {
 pub const MAIL_BYTES: usize = 128 * 1024;
 
 /// The longest shelf item the relay keeps, serialized (T-698): a board
-/// answer or a transcript page (each under 48 KiB) or a ticket's notes
-/// (under `SHELF_PLAIN_BYTES`), sealed and in hex.
+/// answer, a transcript page or a ticket's notes, sealed and in hex.
 pub const SHELF_BYTES: usize = 160 * 1024;
 /// The most plain bytes the host seals into one shelf item: hex doubles
 /// it, and the letter's own fields fit in what is left of `SHELF_BYTES`.

@@ -52391,4 +52391,47 @@ The rebased workspace built and all 193 selected agy, crown, and
 compaction e2es passed. `cargo ut` passed both new cases and reported only
 the documented `permission_connection_stays_duplex_until_process_cancellation`
 close-visibility race, which passed alone. Fixture audits and
+## Remote Control fits ticket cards before ticket details (T-1545, 2026-11-27)
+
+The 60 KiB soft budget sheds `doing`, `said` and `live`, then Sent's archived
+cards. Above the hard cap the board sheds closed-hand history and duplicate agent
+hands, branch details in closed columns, long queued text, and whole permission
+inputs. Queue metadata stays. The browser's retry needs the complete prompt,
+so a card sends the whole queued text or leaves it for the open ticket.
+Plans can still ride as marked 2 KiB heads. Questions
+are kept whole or left for the ticket page, and plans can lose even their heads.
+After those trims, only the tail of the board order goes, counted in `omitted`.
+Open hands, card hand summaries, worktree badges, and request and session binding
+still work. A permission card offers approval only with its complete input.
+
+Live cards in finished columns carry the workspace kind and state. The open
+ticket can read the branch and other compacted detail through the advertised
+`ticket_detail` operation. Plans there use the usual bounded plan view. The
+Terminal tab stays available for older browsers and for interactions that
+exceed even the detail reply limit. Per-ticket tags
+retain their group, name and tint for older browsers to render and edit them.
+The shelf strips live interactions before fitting and keeps full worktrees while
+they fit. Note bodies still use `notes` and `note`.
+
+A fixture with 84 cards, 60 finished worktrees, 12 working agents, tags and note
+stamps measured 59,495 B with the previous fields and 53,579 B with the compact
+projection. That saves 70 B per card on average. At 240 cards the fixture fit 68
+under the old wire shape and cap and 113 under the current budget.
+
+Board and ticket-detail replies get 68 KiB of JSON, 4 KiB below the 72 KiB shelf
+plaintext limit. Other replies keep their 48 KiB cap. A near-cap board sealed to
+a 140,002 B live frame under the 256 KiB frame limit. Its shelf counterpart
+measured 69,609 B in the shelf wrapper, 140,464 B sealed under the 160 KiB item
+limit, and 142,782 B in a frame with all 64 slots. Both seals round-tripped
+within the crypto record limit. Compression before sealing would require a
+format and reader rollout. The measured envelope room buys this increase with
+the existing format.
+
+Verification covered 3,757 workspace unit tests, 99 Node tests, the 102-case
+Chromium and WebKit matrix and four affected phone cases after the queue trim.
+The 62 affected agents and board e2es passed on the bounded runner. The paired
+agy detail read passed again on the final code. Later suite runs saw failures in
+`working_relay_survives_descendant_eperm` and
+`reload_keeps_the_unsubmitted_title_and_queued_words`; both passed in isolation.
+Browser checks used cached Playwright 1.65.1 binaries. Fixture audits and
 `git diff --check` passed.

@@ -43,6 +43,7 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
         // Automatic / background polling traffic and prefetches from an open tab
         // (`Store.tick` + `NoteBook` automatically prefetch `Note` bodies).
         Request::Snapshot
+        | Request::TicketDetail { .. }
         | Request::Status { .. }
         | Request::Preview { .. }
         | Request::Notes { .. }

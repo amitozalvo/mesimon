@@ -104,6 +104,10 @@ pub enum LocalAction {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Snapshot,
+    /// Read the details of an open ticket whose board card was compacted.
+    TicketDetail {
+        ticket: String,
+    },
     /// The owner lowers one open hand for the person by id (phase 1). An
     /// empty or missing id is refused by name, not by the parser.
     LowerHandById {
@@ -581,7 +585,7 @@ pub struct Ticket {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub file_tools_off: bool,
     /// The words queued for the ticket's agent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<String>,
     /// Whose those words are and what they wait on (T-568). Beside `queued`,
     /// never in its place: an older page reads `queued` as the words.
@@ -592,6 +596,7 @@ pub struct Ticket {
     pub title: String,
     pub column: String,
     /// The agent holding the ticket's seat, awake or parked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Agent>,
     /// The ticket's stopped agent (T-1218): the corpse the rail keeps, where
     /// no agent holds the seat, so a phone can resume it. Its own field: a
@@ -642,6 +647,9 @@ pub struct Ticket {
     /// open one's words and how many more are open. Absent with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<CardHand>,
+    /// This card has more detail available from `TicketDetail`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detail_omitted: bool,
 }
 
 /// A card's hands (phase 1): the oldest open reason and the rest's count.
@@ -822,15 +830,18 @@ pub struct Picked {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Agent {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<Permission>,
+    /// Ask for the full input in the ticket detail before offering approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission_omitted: bool,
     /// Why the person must review the current command in the terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_refusal: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<Dialog>,
-    /// This reply could not fit the dialog. The question still stands;
-    /// the phone can answer through its Terminal tab instead.
+    /// The dialog still stands and is available in the ticket detail.
+    /// Older pages point the person to the Terminal tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dialog_omitted: bool,
     /// agy reported a review that can only be decided in its pane.
@@ -1155,6 +1166,9 @@ pub enum Reply {
         /// no board has said, and from an older host.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<String>,
+    },
+    TicketDetail {
+        ticket: Box<Ticket>,
     },
     Preview {
         lines: Vec<String>,
@@ -1706,6 +1720,7 @@ mod tests {
     #[test]
     fn a_ticket_carries_tags_pickup_and_the_agent_s_step_only_when_known() {
         let bare = Ticket {
+            detail_omitted: false,
             file_tools_off: false,
             queued: None,
             queue: None,
@@ -1716,6 +1731,7 @@ mod tests {
             stopped: None,
             agent: Some(Agent {
                 permission: None,
+                permission_omitted: false,
                 dialog: None,
                 trust: None,
                 startup_notice: None,
@@ -1751,10 +1767,17 @@ mod tests {
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"queued":null,"id":"01J","key":"T-1","title":"t","column":"TODO",
-                "agent":{"permission":null,"dialog":null,"session":"s","provider":"claude",
+            serde_json::json!({"id":"01J","key":"T-1","title":"t","column":"TODO",
+                "agent":{"session":"s","provider":"claude",
                 "state":"working","promptable":true}})
         );
+        let older: Ticket = serde_json::from_value(serde_json::json!({
+            "queued": null, "id": "01J", "key": "T-1", "title": "t", "column": "TODO",
+            "agent": {"permission": null, "dialog": null, "session": "s", "provider": "claude",
+                "state": "working", "promptable": true}
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(older).unwrap(), json);
         let full = Ticket {
             tags: vec![TagOption { group: 1, name: "BUG".into(), tint: 3 }],
             picked: Some(Picked { by: "desk".into(), at: 1_790_000_000_000 }),
@@ -2032,6 +2055,7 @@ mod tests {
     #[test]
     fn the_queue_s_facts_ride_beside_its_words() {
         let ticket = |queue| Ticket {
+            detail_omitted: false,
             file_tools_off: false,
             queued: Some("next".into()),
             queue,

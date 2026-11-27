@@ -2,7 +2,7 @@
 // re-renders on `emit`; nothing here touches the DOM except history, focus
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
-import { BoardState, digestOf, refusedBoardWords } from "./board.js";
+import { BoardState, digestOf, refusedBoardWords, withTicketDetail } from "./board.js";
 import { Sessions, answerBusy, answerWords, dropPictures, ghostly, land, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
@@ -400,13 +400,19 @@ export class Store {
   detail(open) {
     if (open && !this.detailOpen) this.outputKey = undefined;
     this.detailOpen = open;
-    if (!open) this.focus = "row";
+    if (!open) {
+      this.focus = "row";
+      this.ticketDetail = this.detailAsked = undefined;
+    }
     if (open && narrow() && !history.state?.detail) history.pushState({ detail: true }, "");
     if (!open && history.state?.detail) history.replaceState({ detail: false }, "");
   }
   select(id) {
     if (!this.board) return;
-    if (this.board.selected !== id) this.renaming = undefined;
+    if (this.board.selected !== id) {
+      this.renaming = undefined;
+      this.ticketDetail = this.detailAsked = undefined;
+    }
     this.reading = undefined;
     this.pane = undefined;
     this.view = undefined;
@@ -556,9 +562,27 @@ export class Store {
   }
 
   // ---- host requests -----------------------------------------------------
+  get currentTicket() {
+    const card = this.board?.current;
+    return this.live && this.ticketDetail && this.ticketDetail.board === this.board
+      ? withTicketDetail(card, this.ticketDetail.ticket) : card;
+  }
+  get canLoadTicketDetail() {
+    return this.live && !!this.connection?.features?.includes("ticket_detail");
+  }
+  loadTicketDetail() {
+    const board = this.board;
+    const card = board?.current;
+    const c = this.connection;
+    if (!this.canLoadTicketDetail || !card?.detail_omitted || document.hidden ||
+        (narrow() && !this.detailOpen) || this.detailAsked === card || c.has("ticket_detail")) return;
+    const id = c.request({ op: "ticket_detail", ticket: card.id }, board);
+    if (id !== undefined) this.detailAsked = card;
+  }
   // The output's next ask: what the conversation gained since the last one,
   // or the pane's screen in the raw view and from a host with no transcript.
   preview() {
+    this.loadTicketDetail();
     const current = this.board?.current;
     if (document.hidden || !current?.agent || !this.entry) return;
     if (this.chatShown) {
@@ -686,7 +710,8 @@ export class Store {
     this.sessions.sent(target, id, c.incarnation, body.op, "");
     // What was answered (T-1219): the line says it, and the card marks the
     // option picked.
-    const agent = this.board?.tickets.find((t) => t.id === body.ticket)?.agent;
+    const current = this.currentTicket;
+    const agent = (current?.id === body.ticket ? current : this.board?.tickets.find((t) => t.id === body.ticket))?.agent;
     target.answer.said = answerWords(agent, body);
     if (body.response?.answer === "choice") target.answer.pick = { request: body.request, index: body.response.index };
     this.sync();
@@ -2598,6 +2623,7 @@ export class Store {
   }
   onLost() {
     this.live = false;
+    this.ticketDetail = this.detailAsked = undefined;
     this.asking?.(new Error("the connection dropped"));
     this.asking = undefined;
     this.sessions.lost();
@@ -2608,6 +2634,16 @@ export class Store {
   }
   onReply(reply, original, id) {
     if (original?.body.op === "foreground") return;
+    if (original?.body.op === "ticket_detail") {
+      const board = this.board;
+      const card = board?.current;
+      if (this.live && this.detailAsked === card && original.context === board && original.body.ticket === card?.id) {
+        this.ticketDetail = reply.result === "ticket_detail" ? { board, ticket: reply.ticket } : undefined;
+        this.emit();
+      }
+      this.loadTicketDetail();
+      return;
+    }
     if (typeof original?.context === "function") return original.context(reply);
     if (typeof original?.context === "string" && original.context.startsWith("sent:")) {
       this.onSentReply(original.context.slice("sent:".length), reply);
@@ -2660,6 +2696,7 @@ export class Store {
           ? { board: here, at: this.board.receivedAt, tickets: this.board.tickets }
           : undefined;
       this.board.update({ ...reply, tickets: this.edits.wear(this.active.pin.board, reply.tickets) });
+      if (!this.board.current?.detail_omitted) this.ticketDetail = undefined;
       if (left && !document.hidden) {
         this.left = undefined;
         const digest = Date.now() - left.at > DIGEST_AFTER_MS ? digestOf(left.tickets, this.board.tickets) : undefined;
@@ -2824,7 +2861,7 @@ export class Store {
   }
   queueAction(op) {
     const entry = this.entry;
-    const current = this.board?.current;
+    const current = this.currentTicket;
     if (!this.live || !current?.agent?.promptable || current.queued == null ||
       (entry.receipt?.waiting && entry.receipt.status !== "queued") ||
       (op === "send_now" && sendRefused(current)))

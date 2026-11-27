@@ -241,7 +241,7 @@ export class BoardState {
             ...(workspace.ahead && { ahead: workspace.ahead }),
           },
         }),
-        agent: agent && {
+        ...(agent && { agent: {
           session: agent.session,
           provider: agent.provider,
           state: agent.state,
@@ -249,10 +249,34 @@ export class BoardState {
           // Why it stopped (T-1208), so a cold start still offers the resume.
           ...(agent.exit?.reason && { exit: { reason: agent.exit.reason, ...(Number.isFinite(agent.exit.at) && { at: agent.exit.at }) } }),
           promptable: false,
-        },
+        } }),
       })),
     };
   }
+}
+
+// The live ticket page can fill in details its board card left out. Keep
+// the current card's state and edits, and never borrow another seat's dialog.
+export function withTicketDetail(card, detail) {
+  if (!card?.detail_omitted || card.id !== detail?.id || card.column !== detail.column) return card;
+  const ws = card.workspace;
+  const full = detail.workspace;
+  const workspace = ws && full && ws.kind === full.kind && ws.state === full.state &&
+    ws.open === full.open && !ws.branch ? full : ws;
+  const base = card.agent;
+  const seat = detail.agent || detail.stopped;
+  const sameSeat = base?.session === seat?.session;
+  const queued = card.queued ?? (card.queue && sameSeat ? detail.queued : undefined);
+  if (!base || !seat || !sameSeat || base.state !== seat.state || base.since !== seat.since)
+    return { ...card, workspace, queued };
+  const dialog = seat.dialog && (base.dialog_omitted || seat.dialog.request === base.dialog?.request);
+  const permission = seat.permission && base.permission_omitted;
+  return { ...card, workspace, queued, agent: {
+    ...base,
+    ...(dialog && { dialog: seat.dialog, dialog_omitted: false, card_answers: seat.card_answers }),
+    ...(permission && { permission: seat.permission, permission_omitted: false, permission_refusal: seat.permission_refusal }),
+    ...(seat.hands?.length && { hands: seat.hands, hand: seat.hand }),
+  } };
 }
 
 // What happened while this page was not looked at (T-1208): turns that

@@ -425,15 +425,7 @@ impl Daemon {
     /// The board as the shelf holds it: the snapshot a phone draws, with
     /// nothing on it to answer.
     fn shelf_board(&self) -> Shelved {
-        let (mut board, _) = self.control_board();
-        if let Reply::Board { tickets, .. } = &mut board {
-            let agents = tickets.iter_mut().flat_map(|t| t.agent.iter_mut().chain(&mut t.stopped));
-            for agent in agents {
-                agent.dialog = None;
-                agent.permission = None;
-                agent.promptable = false;
-            }
-        }
+        let (board, _) = self.board_snapshot(false);
         Shelved::Board { board }
     }
 
