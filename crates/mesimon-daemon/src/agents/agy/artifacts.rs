@@ -124,19 +124,57 @@ pub(crate) fn plan_note_body(raw: &str) -> String {
     text
 }
 
-fn read_markdown(file: &File) -> Option<(String, String)> {
+fn lossy_preview(bytes: &[u8], total_size: u64) -> String {
+    use mesimon_core::{
+        board::{sanitize_note, NOTE_MAX_BYTES},
+        text::cap_bytes,
+    };
+    let mut slice = &bytes[..bytes.len().min(NOTE_MAX_BYTES)];
+    if total_size > slice.len() as u64 {
+        if let Err(err) = std::str::from_utf8(slice) {
+            if err.error_len().is_none() {
+                slice = &slice[..err.valid_up_to()];
+            }
+        }
+    }
+    let mut text = sanitize_note(&String::from_utf8_lossy(slice));
+    if total_size > NOTE_MAX_BYTES as u64 {
+        let marker = format!("\n\n[Preview truncated · full artifact: {total_size} bytes]");
+        text.truncate(cap_bytes(&text, NOTE_MAX_BYTES - marker.len()).len());
+        text.push_str(&marker);
+    }
+    text
+}
+
+/// Read the bounded ticket note preview (`Some(note)`) alongside full UTF-8
+/// Markdown when eligible for board/crown decision (`Some(markdown)`). Oversized
+/// (`> ARTIFACT_MAX_BYTES`) or invalid-UTF-8 revisions still update the bounded
+/// preview so a stale v1 `plan_note` never remains on the ticket, while
+/// withholding decision eligibility (`None` markdown).
+fn read_artifact(file: &File) -> Option<(String, Option<String>)> {
+    use mesimon_core::board::NOTE_MAX_BYTES;
     let size = file.metadata().ok()?.len();
     if size > ARTIFACT_MAX_BYTES {
-        return None;
+        let mut head = Vec::new();
+        file.take(NOTE_MAX_BYTES as u64 + 4).read_to_end(&mut head).ok()?;
+        let note = lossy_preview(&head, size);
+        return (!note.trim().is_empty()).then_some((note, None));
     }
     let mut bytes = Vec::new();
     file.take(ARTIFACT_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 != size {
         return None;
     }
-    let markdown = std::str::from_utf8(&bytes).ok()?.to_owned();
-    let note = plan_note_body(&markdown);
-    (!note.trim().is_empty()).then_some((markdown, note))
+    match std::str::from_utf8(&bytes) {
+        Ok(markdown) => {
+            let note = plan_note_body(markdown);
+            (!note.trim().is_empty()).then(|| (note, Some(markdown.to_owned())))
+        }
+        Err(_) => {
+            let note = lossy_preview(&bytes, size);
+            (!note.trim().is_empty()).then_some((note, None))
+        }
+    }
 }
 
 pub(crate) fn parts(request: &str) -> Option<(&str, &str, &str)> {
@@ -147,13 +185,13 @@ pub(crate) fn parts(request: &str) -> Option<(&str, &str, &str)> {
     mesimon_core::attachment::valid_basename(name).then_some((lead, stamp, name))
 }
 
-fn transcript_offset(request: &str) -> Option<u64> {
+fn transcript_anchor(request: &str) -> Option<super::history::TranscriptAnchor> {
     let rest = request.strip_prefix("agy-plan/")?;
     let (_, rest) = rest.split_once('/')?;
     let (version, _) = rest.split_once('/')?;
     let (head, _) = version.split_once(':')?;
-    let (_, offset) = head.split_once('@')?;
-    offset.parse().ok()
+    let (_, encoded) = head.split_once('@')?;
+    super::history::TranscriptAnchor::parse(encoded)
 }
 
 /// Recheck the actual file even when its next hook or title has not arrived.
@@ -195,25 +233,24 @@ pub(super) fn observe(
         let AgyArtifact::Named(name) = &rec.agy_artifact else { return None };
         let file = regular(&conversation(brain, lead)?, name)?;
         let stamp = revision(&file)?;
-        let (markdown, note) = read_markdown(&file)?;
+        let (note, markdown) = read_artifact(&file)?;
         if revision(&file)? != stamp {
             return None;
         }
         result.plan = Some(note);
+        let markdown = markdown?;
         let old = rec
             .agy_plan_request
             .as_ref()
             .filter(|r| parts(r) == Some((lead, stamp.as_str(), name.as_str())));
         let request = old.cloned().unwrap_or_else(|| {
             let nonce = uuid::Uuid::new_v4();
-            let transcript_at = rec
+            let anchor = rec
                 .transcript_path
                 .as_deref()
-                .and_then(|p| std::fs::metadata(p).ok())
-                .filter(|m| m.is_file())
-                .map(|m| m.len());
-            match transcript_at {
-                Some(at) => format!("agy-plan/{lead}/{nonce}@{at}:{stamp}/{name}"),
+                .and_then(|p| super::history::TranscriptAnchor::capture(Path::new(p)));
+            match anchor {
+                Some(a) => format!("agy-plan/{lead}/{nonce}@{}:{stamp}/{name}", a.encode()),
                 None => format!("agy-plan/{lead}/{nonce}:{stamp}/{name}"),
             }
         });
@@ -224,14 +261,14 @@ pub(super) fn observe(
 
 /// Rebuild a persisted single-artifact review across daemon restart when the
 /// bound file's inode revision is unchanged, no sibling feedback sidecar
-/// exists, and the conversation transcript shows no intervening decision.
+/// exists, and the conversation transcript proves no intervening decision.
 pub(crate) fn recover(rec: &SessionRecord, brain: &Path) -> Option<(String, String, String)> {
     if !rec.on_plan_dialog() || rec.agy_review_count != 1 {
         return None;
     }
     let request = rec.agy_plan_request.as_deref()?;
     let (lead, stamp, name) = parts(request)?;
-    let transcript_at = transcript_offset(request);
+    let tp = Path::new(rec.transcript_path.as_deref()?);
     if rec.agy_conversation_id.as_deref() != Some(lead) {
         return None;
     }
@@ -240,7 +277,9 @@ pub(crate) fn recover(rec: &SessionRecord, brain: &Path) -> Option<(String, Stri
     if revision(&file).as_deref() != Some(stamp) {
         return None;
     }
-    let (markdown, note) = read_markdown(&file)?;
+    let (note, Some(markdown)) = read_artifact(&file)? else {
+        return None;
+    };
     if revision(&file).as_deref() != Some(stamp) {
         return None;
     }
@@ -259,11 +298,7 @@ pub(crate) fn recover(rec: &SessionRecord, brain: &Path) -> Option<(String, Stri
             return None;
         }
     }
-    if let Some(tp) = rec.transcript_path.as_deref() {
-        if !super::history::review_still_open(Path::new(tp), name, transcript_at) {
-            return None;
-        }
-    } else if transcript_at.is_some() {
+    if !super::history::review_still_open(tp, name, transcript_anchor(request)) {
         return None;
     }
     Some((name.into(), markdown, note))

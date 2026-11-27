@@ -6868,7 +6868,12 @@ impl Daemon {
                 }
             })
             .unwrap_or_default();
-        let agy_automatic = agy_automatic && observation.signal == Some(Signal::UserPromptSubmit);
+        let invocation_zero = frame.event == crate::agents::agy::PRE_INVOCATION
+            && frame.payload.get("invocationNum").and_then(serde_json::Value::as_u64).unwrap_or(0)
+                == 0;
+        let agy_automatic = agy_automatic
+            && invocation_zero
+            && matches!(observation.signal, Some(Signal::UserPromptSubmit | Signal::TurnStarted));
         if agy_automatic {
             observation.signal = Some(Signal::TurnStarted);
         }

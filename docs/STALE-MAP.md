@@ -52626,3 +52626,32 @@ person-started refusals intact.
 
 Verification: `cargo ut`, `plan_accept_e2e::` (27 passed), `agy_e2e::` (60
 passed), `crown_e2e::the_crown_accepts_a_plan`, and `git diff --check`.
+
+### Cold review
+
+1. `server.rs::hook_frame` cleared `agy_automatic` when `Agy::parse_observed_hook`
+   already emitted `Signal::TurnStarted` on a verified automatic invocation-0
+   wake, letting `Running` lower an unanswered hand at `server.rs:9424`.
+   `agy_automatic` now stays set across `Signal::TurnStarted` on invocation-0
+   `PreInvocation` wakes.
+2. `artifacts::observe` seals the transcript's `(dev, ino, len, sha256_prefix_seal)`
+   into `agy_plan_request`, and `artifacts::recover` + `history::review_still_open`
+   fail closed when `transcript_path` is missing, empty, non-regular, replaced
+   or rewritten at the same byte length, or followed by any `USER_INPUT` step
+   (including `[Approved]`/`[Rejected]` followed by a plain user prompt, on both
+   anchored and unanchored requests).
+3. `artifacts::read_artifact` separates bounded preview capture (`result.plan`)
+   from full-Markdown decision eligibility (`result.agy_candidate`), so `> 1 MiB`
+   or partially invalid-UTF-8 revisions update `plan_note` to the new bounded
+   preview instead of leaving stale `v1` text on the ticket while withholding
+   `accept_plan`.
+4. `store::read_note` walks `board/tickets/<key>/notes/<id>.md` with
+   `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, verifies `is_file()`, and bounds size
+   to `HOOK_FRAME_MAX_BYTES`, so a FIFO or symlink under `notes/` cannot block
+   pre-`Hello` startup recovery (`recover_persisted_agy_plans`).
+5. Scoped follow-up (`T-857`): `service_plan_accepts`, `service_crown_plans`,
+   and `mesophon::control_drive_dialogs` still run synchronous tmux screen
+   captures (`capture_input_screen` / `artifact_screen`) right before sending a
+   review key; moving all three dialog-key paths onto `panes::Query`
+   (`Msg::PaneSampled`) is left for a dedicated `T-857` dialog-press pass rather
+   than splitting Claude/Codex/Mesophon key-verification atomicity here.

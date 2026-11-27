@@ -2339,4 +2339,159 @@ mod tests {
             Some(Signal::TurnEnded { outcome: TurnOutcome::Interrupted })
         );
     }
+
+    #[test]
+    fn oversized_and_invalid_utf8_revisions_update_preview_and_transcript_recovery_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_home(root.path(), || {
+            let dir = root.path().join("brain").join(ID);
+            let logs = dir.join(".system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let transcript = logs.canonicalize().unwrap().join("transcript_full.jsonl");
+            let step0 = json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nDraft proposal\n</USER_REQUEST>"
+            });
+            let step1 = json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "write_file",
+                    "args": {
+                        "Path": dir.join("proposal.md"),
+                        "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}
+                    }
+                }]
+            });
+            std::fs::write(&transcript, format!("{step0}\n{step1}\n")).unwrap();
+
+            let mut rec = record(SessionState::Running);
+            rec.agy_conversation_id = Some(ID.into());
+            rec.transcript_path = Some(transcript.to_string_lossy().into_owned());
+            let proposal = dir.join("proposal.md");
+            std::fs::write(
+                dir.join("proposal.md.metadata.json"),
+                r#"{"userFacing":true,"requestFeedback":true}"#,
+            )
+            .unwrap();
+            let post = frame(
+                POST_TOOL_USE,
+                json!({
+                    "conversationId": ID,
+                    "artifactDirectoryPath": dir,
+                    "toolCall": {
+                        "id": "w1",
+                        "name": "write_file",
+                        "args": {
+                            "Path": proposal,
+                            "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}
+                        }
+                    }
+                }),
+            );
+            let review = frame(
+                TITLE,
+                json!({
+                    "conversation_id": ID,
+                    "cycle_mode": "auto",
+                    "agent_state": "reviewing",
+                    "artifact_count": 1,
+                }),
+            );
+
+            // 1. Valid v1 binds and recovers cleanly when transcript seal matches.
+            std::fs::write(&proposal, "# Small v1 proposal\n").unwrap();
+            let _ = Agy.parse_hook(&post, &mut rec);
+            let obs1 = Agy.parse_hook(&review, &mut rec);
+            let (req1, _) = obs1.agy_candidate.expect("v1 eligible");
+            assert_eq!(obs1.plan.as_deref(), Some("# Small v1 proposal\n"));
+            rec.state = SessionState::RequiresAction { reason: Reason::Plan };
+            rec.agy_plan_request = Some(req1.clone());
+            assert!(artifacts::recover(&rec, &root.path().join("brain")).is_some());
+
+            // Same-length in-place transcript rewrite fails closed by seal mismatch.
+            let orig_transcript = std::fs::read_to_string(&transcript).unwrap();
+            let mut same_len = orig_transcript.clone().into_bytes();
+            let pos = same_len.windows(5).position(|w| w == b"Draft").unwrap();
+            same_len[pos..pos + 5].copy_from_slice(b"Alter");
+            assert_eq!(same_len.len(), orig_transcript.len());
+            std::fs::write(&transcript, &same_len).unwrap();
+            assert!(
+                artifacts::recover(&rec, &root.path().join("brain")).is_none(),
+                "same-length rewrite must fail closed"
+            );
+
+            // Restore transcript, then append `[Approved] proposal.md` followed by a plain user prompt:
+            // both anchored (`req1`) and legacy unanchored requests must fail closed.
+            std::fs::write(&transcript, &orig_transcript).unwrap();
+            assert!(artifacts::recover(&rec, &root.path().join("brain")).is_some());
+            let (_, stamp1, _) = artifacts::parts(&req1).unwrap();
+            let legacy_req = format!("agy-plan/{ID}/legacy:{stamp1}/proposal.md");
+            rec.agy_plan_request = Some(legacy_req.clone());
+            assert!(
+                artifacts::recover(&rec, &root.path().join("brain")).is_some(),
+                "unanchored request recovers only while last step is the artifact write"
+            );
+            let approved_step = json!({
+                "step_index": 2,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\n[Approved] proposal.md\n</USER_REQUEST>"
+            });
+            let followup_step = json!({
+                "step_index": 3,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nRun the test suite next\n</USER_REQUEST>"
+            });
+            std::fs::write(
+                &transcript,
+                format!("{orig_transcript}{approved_step}\n{followup_step}\n"),
+            )
+            .unwrap();
+            rec.agy_plan_request = Some(req1.clone());
+            assert!(
+                artifacts::recover(&rec, &root.path().join("brain")).is_none(),
+                "anchored request must fail closed after approval + user prompt"
+            );
+            rec.agy_plan_request = Some(legacy_req);
+            assert!(
+                artifacts::recover(&rec, &root.path().join("brain")).is_none(),
+                "unanchored request must fail closed after approval + user prompt"
+            );
+
+            // Missing transcript fails closed.
+            std::fs::remove_file(&transcript).unwrap();
+            rec.agy_plan_request = Some(req1);
+            assert!(artifacts::recover(&rec, &root.path().join("brain")).is_none());
+            rec.transcript_path = None;
+            assert!(artifacts::recover(&rec, &root.path().join("brain")).is_none());
+
+            // 2. Revising v1 into a 1,048,577-byte (> 1 MiB) v2 updates `obs.plan` while withholding `agy_candidate`.
+            let v2_prefix = "# Huge v2 proposal\n\n";
+            let v2 = format!("{v2_prefix}{}", "x".repeat(1_048_577 - v2_prefix.len()));
+            assert_eq!(v2.len(), 1_048_577);
+            std::fs::write(&proposal, &v2).unwrap();
+            let _ = Agy.parse_hook(&post, &mut rec);
+            let obs2 = Agy.parse_hook(&review, &mut rec);
+            assert!(obs2.agy_candidate.is_none(), ">1 MiB revision must withhold decision");
+            let preview2 = obs2.plan.expect(">1 MiB revision must still update bounded preview");
+            assert!(preview2.starts_with("# Huge v2 proposal"));
+            assert!(preview2.contains("[Preview truncated · full artifact: 1048577 bytes]"));
+
+            // 3. Partially invalid UTF-8 v3 updates `obs.plan` while withholding `agy_candidate`.
+            let mut v3 = b"# Binary tail v3\n\n".to_vec();
+            v3.extend_from_slice(&[0xff, 0xfe, 0xfd]);
+            std::fs::write(&proposal, &v3).unwrap();
+            let _ = Agy.parse_hook(&post, &mut rec);
+            let obs3 = Agy.parse_hook(&review, &mut rec);
+            assert!(obs3.agy_candidate.is_none(), "invalid UTF-8 must withhold decision");
+            let preview3 = obs3.plan.expect("invalid UTF-8 after valid prefix updates preview");
+            assert!(preview3.starts_with("# Binary tail v3"));
+        });
+    }
 }

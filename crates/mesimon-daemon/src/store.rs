@@ -1282,7 +1282,36 @@ pub fn save_note(paths: &Paths, short_key: &str, id: ulid::Ulid, text: &str) -> 
 }
 
 pub fn read_note(paths: &Paths, short_key: &str, id: ulid::Ulid) -> std::io::Result<String> {
-    std::fs::read_to_string(note_path(paths, short_key, id))
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::io::{Error, ErrorKind, Read};
+    const READ_NOTE_MAX_BYTES: u64 = crate::ingest::HOOK_FRAME_MAX_BYTES;
+    if !mesimon_core::attachment::valid_basename(short_key) {
+        return Err(Error::new(ErrorKind::InvalidInput, "invalid ticket key"));
+    }
+    let flags =
+        OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+    let dir_flags = flags | OFlags::DIRECTORY;
+    let root = paths.board_dir.canonicalize()?;
+    let mut dir = open(root, dir_flags, Mode::empty()).map_err(Error::from)?;
+    for segment in ["board", "tickets", short_key, "notes"] {
+        dir = openat(&dir, segment, dir_flags, Mode::empty()).map_err(Error::from)?;
+    }
+    let name = format!("{id}.md");
+    let fd = openat(&dir, &name, flags, Mode::empty()).map_err(Error::from)?;
+    let file = std::fs::File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "note is not a regular file"));
+    }
+    if meta.len() > READ_NOTE_MAX_BYTES {
+        return Err(Error::new(ErrorKind::InvalidData, "note exceeds size limit"));
+    }
+    let mut bytes = Vec::new();
+    file.take(READ_NOTE_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > READ_NOTE_MAX_BYTES {
+        return Err(Error::new(ErrorKind::InvalidData, "note exceeds size limit"));
+    }
+    String::from_utf8(bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))
 }
 
 /// The tickets archived on disk, snoozes left out (a snooze is a return),
@@ -3362,6 +3391,36 @@ by = "local"
             save_sessions_if_changed(&paths, &board, &mut written).unwrap();
         }
         println!("one changed   {:>8.2} ms", t0.elapsed().as_secs_f64() * 1e3 / 20.0);
+        cleanup(&dir, &paths);
+    }
+
+    #[test]
+    fn read_note_refuses_fifo_and_symlinks_without_blocking() {
+        let (dir, paths) = scratch("read-note-fifo");
+        let note_id = ulid::Ulid::new();
+        save_note(&paths, "T-1", note_id, "Regular note body").unwrap();
+        assert_eq!(read_note(&paths, "T-1", note_id).unwrap(), "Regular note body");
+
+        let path = note_path(&paths, "T-1", note_id);
+        let outside = dir.join("outside.md");
+        std::fs::write(&outside, "Outside").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(read_note(&paths, "T-1", note_id).is_err(), "symlink note must be refused");
+
+        std::fs::remove_file(&path).unwrap();
+        let c_fifo = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        assert!(read_note(&paths, "T-1", note_id).is_err(), "FIFO note must fail without blocking");
+
+        let notes_dir = path.parent().unwrap().to_path_buf();
+        std::fs::remove_dir_all(&notes_dir).unwrap();
+        let fake_notes = dir.join("fake-notes");
+        std::fs::create_dir_all(&fake_notes).unwrap();
+        std::fs::write(fake_notes.join(format!("{note_id}.md")), "Via symlinked dir").unwrap();
+        std::os::unix::fs::symlink(&fake_notes, &notes_dir).unwrap();
+        assert!(read_note(&paths, "T-1", note_id).is_err(), "symlinked notes dir must be refused");
+
         cleanup(&dir, &paths);
     }
 }

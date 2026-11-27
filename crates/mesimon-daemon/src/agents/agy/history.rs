@@ -99,17 +99,91 @@ impl crate::askqueue::TranscriptBoundary {
     }
 }
 
-/// Check that an offline conversation has not appended a new user prompt or
-/// written a second feedback-requesting Markdown artifact after `transcript_at`
-/// (when the persisted review request was minted). When no byte offset was
-/// recorded, check the latest turn for an unfollowed decision receipt or
-/// sibling feedback artifact; missing history leaves inode and note checks in
-/// charge.
-pub(super) fn review_still_open(path: &Path, name: &str, transcript_at: Option<u64>) -> bool {
-    let Ok(info) = std::fs::metadata(path) else {
-        return transcript_at.is_none();
-    };
-    if !info.is_file() {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TranscriptAnchor {
+    pub dev: u64,
+    pub ino: u64,
+    pub len: u64,
+    pub seal: u64,
+}
+
+impl TranscriptAnchor {
+    pub(crate) fn capture(path: &Path) -> Option<Self> {
+        use rustix::fs::{open, Mode, OFlags};
+        use std::os::unix::fs::MetadataExt;
+        let flags =
+            OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+        let mut file = std::fs::File::from(open(path, flags, Mode::empty()).ok()?);
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let len = meta.len();
+        let seal = prefix_seal(&mut file, len)?;
+        Some(Self { dev: meta.dev(), ino: meta.ino(), len, seal })
+    }
+
+    pub(crate) fn encode(&self) -> String {
+        format!("{}-{}-{}-{:016x}", self.dev, self.ino, self.len, self.seal)
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        let mut parts = s.splitn(4, '-');
+        let dev = parts.next()?.parse().ok()?;
+        let ino = parts.next()?.parse().ok()?;
+        let len = parts.next()?.parse().ok()?;
+        let seal_hex = parts.next()?;
+        if seal_hex.len() != 16 {
+            return None;
+        }
+        let seal = u64::from_str_radix(seal_hex, 16).ok()?;
+        Some(Self { dev, ino, len, seal })
+    }
+}
+
+fn prefix_seal(file: &mut std::fs::File, len: u64) -> Option<u64> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    if len == 0 {
+        return None;
+    }
+    let head_len = len.min(SEAL_BYTES) as usize;
+    let mut head = vec![0u8; head_len];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut head).ok()?;
+
+    let tail_start = len.saturating_sub(SEAL_BYTES);
+    let tail_len = (len - tail_start) as usize;
+    let mut tail = vec![0u8; tail_len];
+    file.seek(SeekFrom::Start(tail_start)).ok()?;
+    file.read_exact(&mut tail).ok()?;
+
+    let mut hash = Sha256::new();
+    hash.update(len.to_le_bytes());
+    hash.update(&head);
+    hash.update(&tail);
+    Some(u64::from_be_bytes(hash.finalize()[..8].try_into().expect("hash length")))
+}
+
+/// Check that an offline conversation's transcript still proves the persisted
+/// single-artifact review is undecided. Fails closed when the transcript is
+/// missing, empty, non-regular, replaced or rewritten at the same length, or
+/// followed by any user prompt (`[Approved]`, `[Rejected]`, or plain input) or
+/// sibling feedback-requesting Markdown write.
+pub(crate) fn review_still_open(
+    path: &Path,
+    name: &str,
+    anchor: Option<TranscriptAnchor>,
+) -> bool {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::MetadataExt;
+    let flags =
+        OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+    let Ok(fd) = open(path, flags, Mode::empty()) else { return false };
+    let mut file = std::fs::File::from(fd);
+    let Ok(info) = file.metadata() else { return false };
+    if !info.is_file() || info.len() == 0 {
         return false;
     }
     let writes_feedback_md = |call: &Value| -> Option<String> {
@@ -124,18 +198,30 @@ pub(super) fn review_still_open(path: &Path, name: &str, transcript_at: Option<u
             && (meta["RequestFeedback"] == true || meta["requestFeedback"] == true);
         feedback.then(|| base.to_owned())
     };
-    if let Some(at) = transcript_at {
-        if info.len() < at {
+    if let Some(anchor) = anchor {
+        if anchor.len == 0
+            || info.dev() != anchor.dev
+            || info.ino() != anchor.ino
+            || info.len() < anchor.len
+            || prefix_seal(&mut file, anchor.len) != Some(anchor.seal)
+        {
             return false;
         }
-        if info.len() == at {
+        if info.len() == anchor.len {
             return true;
         }
-        if info.len() - at > TAIL_BYTES_MAX {
+        let added = info.len() - anchor.len;
+        if added > TAIL_BYTES_MAX || file.seek(SeekFrom::Start(anchor.len)).is_err() {
             return false;
         }
-        let Some(buf) = read_bytes(path, at, info.len()) else { return false };
+        let mut buf = Vec::new();
+        if (&mut file).take(added + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 != added {
+            return false;
+        }
         let Ok(appended) = std::str::from_utf8(&buf) else { return false };
+        if !appended.ends_with('\n') {
+            return false;
+        }
         for line in appended.lines().filter(|l| !l.trim().is_empty()) {
             let Ok(step) = serde_json::from_str::<Value>(line) else { return false };
             if is_step(&step, "USER_EXPLICIT", "USER_INPUT") {
@@ -149,25 +235,28 @@ pub(super) fn review_still_open(path: &Path, name: &str, transcript_at: Option<u
         }
         return true;
     }
-    if info.len() == 0 {
-        return true;
-    }
-    let Some(tail) = crate::agents::claude::tail::window_text(path, info.len(), TAIL_BYTES_MAX)
-    else {
+    let start = info.len().saturating_sub(TAIL_BYTES_MAX);
+    if file.seek(SeekFrom::Start(start)).is_err() {
         return false;
-    };
-    for line in tail.lines().rev() {
-        let Ok(step) = serde_json::from_str::<Value>(line) else { continue };
-        for call in calls_of(&step) {
+    }
+    let want = info.len() - start;
+    let mut buf = Vec::new();
+    if (&mut file).take(want + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 != want {
+        return false;
+    }
+    let (tail, _) = whole_lines(&buf, start > 0);
+    for line in tail.lines().rev().filter(|l| !l.trim().is_empty()) {
+        let Ok(step) = serde_json::from_str::<Value>(line) else { return false };
+        if is_step(&step, "USER_EXPLICIT", "USER_INPUT") {
+            return false;
+        }
+        for call in calls_of(&step).iter().rev() {
             if let Some(written) = writes_feedback_md(call) {
                 return written == name;
             }
         }
-        if let Some(words) = prompt_of(&step) {
-            return super::artifacts::receipt(&words).is_none();
-        }
     }
-    true
+    false
 }
 
 /// An old or duplicated hook with identical text cannot move a different

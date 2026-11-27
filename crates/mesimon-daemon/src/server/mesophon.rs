@@ -14687,6 +14687,24 @@ mod t1518_tests {
                 r#"{"userFacing":true,"requestFeedback":true}"#,
             )
             .unwrap();
+            let transcript_dir = conv_dir.join(".system_generated/logs");
+            std::fs::create_dir_all(&transcript_dir).unwrap();
+            let transcript_file = transcript_dir.canonicalize().unwrap().join("transcript_full.jsonl");
+            std::fs::write(
+                &transcript_file,
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "step_index": 0,
+                        "source": "USER_EXPLICIT",
+                        "type": "USER_INPUT",
+                        "content": "<USER_REQUEST>\nDraft T-1554 proposal\n</USER_REQUEST>"
+                    })
+                ),
+            )
+            .unwrap();
+            d.board.sessions.iter_mut().find(|s| s.id == worker_id).unwrap().transcript_path =
+                Some(transcript_file.to_string_lossy().into_owned());
             d.on_hook(
                 crate::ingest::parse_frame(format!("{header}\n{post_payload}").as_bytes()).unwrap(),
             );
@@ -14725,7 +14743,7 @@ mod t1518_tests {
             );
 
             // Simulate daemon handover: `dialogs` and `agy_artifact` start empty, `recover_persisted_agy_plans`
-            // rebuilds the projection from the verified request, file stamp, and saved `plan_note`.
+            // rebuilds the projection from the verified request, transcript seal, file stamp, and saved `plan_note`.
             d.control.dialogs.clear();
             d.control.dialogs_read.clear();
             d.board.sessions.iter_mut().find(|s| s.id == worker_id).unwrap().agy_artifact =
@@ -14737,7 +14755,38 @@ mod t1518_tests {
             assert_eq!(recovered.request.as_deref(), Some(rich_req.as_str()));
             assert!(recovered.plan.as_deref().is_some_and(|p| p.contains("├── server.rs")));
 
-            // Crown revise passes the `saved_plan == plan_note_body(markdown)` check on the rich artifact.
+            // FIFO at the saved note path fails closed without blocking startup recovery.
+            let saved_note_path =
+                crate::store::note_path(&d.paths, &worker_key, plan_note_id);
+            let saved_note_bytes = std::fs::read(&saved_note_path).unwrap();
+            std::fs::remove_file(&saved_note_path).unwrap();
+            let c_fifo = std::ffi::CString::new(saved_note_path.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+            d.control.dialogs.clear();
+            d.recover_persisted_agy_plans();
+            let fifo_needs = d.agent_needs_you(worker_ticket, true).unwrap();
+            assert_eq!(fifo_needs.detail.as_deref(), Some(crate::agents::agy::artifacts::IN_PANE));
+            assert!(fifo_needs.request.is_none());
+            std::fs::remove_file(&saved_note_path).unwrap();
+            std::fs::write(&saved_note_path, &saved_note_bytes).unwrap();
+
+            // Start a fresh turn, re-project `rich_req`, and verify crown revise passes `saved_plan == plan_note_body`.
+            let next_turn = serde_json::json!({
+                "conversationId": lead,
+                "invocationNum": 0,
+                "lastUserInput": "Revise proposal"
+            });
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{pre_hdr}\n{next_turn}").as_bytes()).unwrap(),
+            );
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{header}\n{post_payload}").as_bytes()).unwrap(),
+            );
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{title_hdr}\n{title_payload}").as_bytes())
+                    .unwrap(),
+            );
+            let rich_req = d.agent_needs_you(worker_ticket, true).unwrap().request.unwrap();
             d.crown_plan_revise(
                 crown_ticket,
                 crown_session,
@@ -14763,6 +14812,80 @@ mod t1518_tests {
             let withdrawn = d.agent_needs_you(worker_ticket, true).unwrap();
             assert_eq!(withdrawn.detail.as_deref(), Some(crate::agents::agy::artifacts::IN_PANE));
             assert!(withdrawn.request.is_none());
+
+            // Oversized (> 1 MiB) v2 revision on the next turn replaces the ticket's `plan_note`
+            // with v2's bounded preview while withholding decision eligibility (`request == None`).
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{pre_hdr}\n{next_turn}").as_bytes()).unwrap(),
+            );
+            let huge_v2 = format!("# Oversized v2\n\n{}", "z".repeat(1_048_577 - 16));
+            std::fs::write(&proposal_path, &huge_v2).unwrap();
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{header}\n{post_payload}").as_bytes()).unwrap(),
+            );
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{title_hdr}\n{title_payload}").as_bytes())
+                    .unwrap(),
+            );
+            let huge_needs = d.agent_needs_you(worker_ticket, true).unwrap();
+            assert!(huge_needs.request.is_none());
+            assert_eq!(huge_needs.detail.as_deref(), Some(crate::agents::agy::artifacts::IN_PANE));
+            let saved_v2 = crate::store::read_note(&d.paths, &worker_key, plan_note_id).unwrap();
+            assert!(
+                saved_v2.starts_with("# Oversized v2")
+                    && saved_v2.contains("[Preview truncated · full artifact: 1048577 bytes]"),
+                "ticket plan_note must show v2 preview, not stale v1"
+            );
+
+            // Verified automatic background wake (`invocationNum == 0`, `agy_automatic == true`) on a
+            // crown-started worker stopped at a plan with an open hand preserves the unanswered hand
+            // when `Running` settles.
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{pre_hdr}\n{next_turn}").as_bytes()).unwrap(),
+            );
+            std::fs::write(&proposal_path, rich_body).unwrap();
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{header}\n{post_payload}").as_bytes()).unwrap(),
+            );
+            d.on_hook(
+                crate::ingest::parse_frame(format!("{title_hdr}\n{title_payload}").as_bytes())
+                    .unwrap(),
+            );
+            assert_eq!(
+                d.board.session(worker_id).unwrap().state,
+                SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan }
+            );
+            assert!(matches!(
+                d.agent_raise_hand(
+                    &Principal::Agent { session: worker_id },
+                    worker_ticket,
+                    "Confirm migration rollback order",
+                ),
+                Response::AgentRaised { .. }
+            ));
+            assert!(d.board.ticket(worker_ticket).unwrap().raised.is_some());
+            let auto_pre = serde_json::json!({
+                "conversationId": lead,
+                "invocationNum": 0,
+                "initialNumSteps": 1,
+                "lastUserInput": "Draft T-1554 proposal"
+            });
+            d.on_observed_hook(
+                crate::ingest::parse_frame(format!("{pre_hdr}\n{auto_pre}").as_bytes()).unwrap(),
+                true,
+            );
+            let change = d
+                .machines
+                .get_mut(&worker_id)
+                .and_then(|m| m.tick_parked(now_ms() + 5_000, 60_000))
+                .expect("pending Running transition settles");
+            assert!(change.automatic_prompt, "automatic wake must preserve automatic_prompt");
+            d.apply_change(worker_id, &change, None, None);
+            assert_eq!(d.board.session(worker_id).unwrap().state, SessionState::Running);
+            assert!(
+                d.board.ticket(worker_ticket).unwrap().raised.is_some(),
+                "verified automatic wake must not lower worker's unanswered hand"
+            );
         });
     }
 }
