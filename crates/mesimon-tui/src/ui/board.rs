@@ -533,7 +533,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 &app.frame_ctx(),
             )
             .map(|b| b.show);
-            let mut selector = card::render_workspace_selector(
+            let mut selectors = card::render_workspace_selector(
                 &ctx,
                 app.compose_workspace(*workspace),
                 *plan,
@@ -545,11 +545,15 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 crate::tags::StripeEnd::new(theme, &painted, theme.selected_bg).filter(|_| !row)
             {
                 end.foot(&mut line);
-                end.hang(&mut selector);
+                if let Some(first) = selectors.first_mut() {
+                    end.hang(first);
+                }
             }
+            let mut lines = vec![line];
+            lines.extend(selectors);
             groups.push(Group {
                 next_frame: None,
-                lines: vec![line, selector],
+                lines,
                 cursor: true,
                 waiting: false,
                 edit_cursor: Some((0, x_off)),

@@ -362,18 +362,18 @@ pub(super) fn render_ask_field(
     (rows, x_off, y_off)
 }
 
-/// The composer's workspace and tier selector row (M4, T-1535): git glyph +
+/// The composer's workspace and tier selector rows (M4, T-1535): git glyph +
 /// workspace (`shift+tab`), plus plan mode and the selected tier (`^r`) when
-/// tiers can cycle — keeping the phantom card two rows high so `Tab` grows
-/// cleanly out of it. Both values and `^r` take priority over `shift+tab` on
-/// narrow columns so the selected tier is never clipped off-screen.
+/// tiers can cycle — side by side on wide columns, or wrapped onto dim
+/// selector line(s) underneath on narrow 29-cell columns so neither
+/// `shift+tab`, `plan mode`, nor a 16-char tier name ever clips off-screen.
 pub(super) fn render_workspace_selector(
     ctx: &CardCtx,
     workspace: Option<mesimon_core::board::WorkspaceStrategy>,
     plan: bool,
     tier_word: Option<&str>,
     tier_key: Option<&str>,
-) -> Line<'static> {
+) -> Vec<Line<'static>> {
     let theme = ctx.theme;
     let dim1 = Style::default().fg(theme.sel.dim1);
     let dim2 = Style::default().fg(theme.sel.dim2);
@@ -383,34 +383,88 @@ pub(super) fn render_workspace_selector(
         Some(mesimon_core::board::WorkspaceStrategy::SharedCheckout) | None => "shared",
     };
     let lead = crate::tags::BAR + 1;
+    let w = ctx.width as usize;
+    let budget = w.saturating_sub(lead);
     // No `(default)` tail when the pick is the column's own (T-766): the
     // word is the workspace the ticket gets, wherever it came from.
-    let mut spans = vec![Span::raw(" ".repeat(lead)), Span::styled(format!("⎇ {word}"), dim1)];
-    let mut tail: Vec<Span<'static>> = Vec::new();
-    // `^p` armed (T-434): the claude Shift+Enter starts runs in plan mode.
-    // A setting like the workspace pick, on the same row, in the same ink.
-    if plan {
-        tail.push(Span::styled(" ∙ plan mode", dim1));
+    let mut row1 = vec![Span::raw(" ".repeat(lead)), Span::styled(format!("⎇ {word}"), dim1)];
+    let hint = "  shift+tab";
+    if super::spans_width(&row1) + hint.width() < w {
+        row1.push(Span::styled(hint, dim2));
     }
-    // `^r` (T-443, T-1535): the tier the new ticket starts on — always shown
-    // with its key hint whenever tiers can cycle, even on the default tier.
-    if let Some(word) = tier_word {
-        tail.push(Span::styled(format!(" ∙ {word}"), dim1));
+
+    let tier_spans = tier_word.map(|tier| {
+        let shown = crate::text::truncate(tier, budget.max(1));
+        let mut s = vec![Span::styled(shown, dim1)];
         if let Some(key) = tier_key {
-            let tier_hint = format!("  {key}");
-            if super::spans_width(&spans) + super::spans_width(&tail) + tier_hint.width()
-                < ctx.width as usize
-            {
-                tail.push(Span::styled(tier_hint, dim2));
+            let kh = format!("  {key}");
+            if lead + super::spans_width(&s) + kh.width() <= w {
+                s.push(Span::styled(kh, dim2));
+            }
+        }
+        s
+    });
+
+    match (plan, tier_spans) {
+        (false, None) => vec![Line::from(row1).style(theme.selected_row())],
+        (true, None) => {
+            let clause = " ∙ plan mode";
+            if super::spans_width(&row1) + clause.width() < w {
+                row1.push(Span::styled(clause, dim1));
+                vec![Line::from(row1).style(theme.selected_row())]
+            } else {
+                vec![
+                    Line::from(row1).style(theme.selected_row()),
+                    Line::from(vec![Span::raw(" ".repeat(lead)), Span::styled("plan mode", dim1)])
+                        .style(theme.selected_row()),
+                ]
+            }
+        }
+        (false, Some(ts)) => {
+            if super::spans_width(&row1) + " ∙ ".width() + super::spans_width(&ts) < w {
+                row1.push(Span::styled(" ∙ ", dim2));
+                row1.extend(ts);
+                vec![Line::from(row1).style(theme.selected_row())]
+            } else {
+                let mut row2 = vec![Span::raw(" ".repeat(lead))];
+                row2.extend(ts);
+                vec![
+                    Line::from(row1).style(theme.selected_row()),
+                    Line::from(row2).style(theme.selected_row()),
+                ]
+            }
+        }
+        (true, Some(ts)) => {
+            let both_w = "plan mode".width() + " ∙ ".width() + super::spans_width(&ts);
+            if super::spans_width(&row1) + " ∙ ".width() + both_w < w {
+                row1.push(Span::styled(" ∙ plan mode", dim1));
+                row1.push(Span::styled(" ∙ ", dim2));
+                row1.extend(ts);
+                vec![Line::from(row1).style(theme.selected_row())]
+            } else if lead + both_w <= w {
+                let mut row2 = vec![
+                    Span::raw(" ".repeat(lead)),
+                    Span::styled("plan mode", dim1),
+                    Span::styled(" ∙ ", dim2),
+                ];
+                row2.extend(ts);
+                vec![
+                    Line::from(row1).style(theme.selected_row()),
+                    Line::from(row2).style(theme.selected_row()),
+                ]
+            } else {
+                let row2 =
+                    vec![Span::raw(" ".repeat(lead)), Span::styled("plan mode", dim1)];
+                let mut row3 = vec![Span::raw(" ".repeat(lead))];
+                row3.extend(ts);
+                vec![
+                    Line::from(row1).style(theme.selected_row()),
+                    Line::from(row2).style(theme.selected_row()),
+                    Line::from(row3).style(theme.selected_row()),
+                ]
             }
         }
     }
-    let hint = "  shift+tab";
-    if super::spans_width(&spans) + hint.width() + super::spans_width(&tail) < ctx.width as usize {
-        spans.push(Span::styled(hint, dim2));
-    }
-    spans.extend(tail);
-    Line::from(spans).style(theme.selected_row())
 }
 
 /// The ask field's delivery row (2026-09-04): `now` or `queued`, Shift+Tab

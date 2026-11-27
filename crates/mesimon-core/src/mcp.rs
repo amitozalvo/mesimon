@@ -4524,7 +4524,7 @@ mod tests {
             Command::SetCrownContext { on: true },
             Command::SetCrownCost { on: true },
             Command::SetCrownSamples { on: true },
-            Command::SetTicketTier { id: t, tier: Some("claude".into()) },
+            Command::SetTicketTier { id: t, tier: Some("claude".into()), only_if_empty: false },
             Command::SaveTier {
                 scope: crate::tier::TierScope::Machine,
                 tier: crate::tier::Tier::builtin(crate::board::AgentProvider::Codex),

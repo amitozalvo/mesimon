@@ -3355,7 +3355,11 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
     control(sa, json!({"stop_delay": 2}));
     settle_for(250);
     assert!(matches!(
-        c.request(Command::SetTicketTier { id: a, tier: Some("01REVIEW".into()) }),
+        c.request(Command::SetTicketTier {
+            id: a,
+            tier: Some("01REVIEW".into()),
+            only_if_empty: false,
+        }),
         Response::Ok
     ));
     wait_until(std::time::Duration::from_secs(15), "the crown parked for the switch", || {

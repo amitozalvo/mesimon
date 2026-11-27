@@ -903,7 +903,11 @@ fn a_relaunched_agent_at_its_composer_does_not_hold_the_train() {
     let record = |c: &mut TestClient| c.board().sessions.into_iter().find(|s| s.id == sa).unwrap();
     let pane = record(&mut c).pane_key;
     assert!(matches!(
-        c.request(Command::SetTicketTier { id: a, tier: Some("01QUICK".into()) }),
+        c.request(Command::SetTicketTier {
+            id: a,
+            tier: Some("01QUICK".into()),
+            only_if_empty: false,
+        }),
         Response::Ok
     ));
     wait_until(Duration::from_secs(15), "the tier relaunch", || {

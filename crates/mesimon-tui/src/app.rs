@@ -15021,9 +15021,16 @@ impl App {
             // nothing. Esc still closes the field and drops them.
             Some(Verb::Back) => {
                 if let InputPurpose::Prompt {
-                    target: AskTarget::Ticket(id), images, review, ..
+                    target: AskTarget::Ticket(id),
+                    images,
+                    review,
+                    tier,
+                    ..
                 } = &purpose
                 {
+                    if tier.is_some() {
+                        self.status.clear();
+                    }
                     let text = buffer.into_text();
                     if text.trim().is_empty() && images.is_empty() {
                         self.page_drafts.remove(id);
@@ -17983,6 +17990,15 @@ impl App {
                 // the ticket's own title and brief, which is what the press
                 // does with no field at all on a quiet checkout (T-294).
                 let starts = self.empty_seat(ticket);
+                // When a `^r` pick is staged in a blank ask box, Enter saves
+                // the tier alone (`apply_field_tier`, matching the expanded
+                // ask room's `^s`) before `DropQueuedAsk` or empty-seat start,
+                // so a reopened queued start/ask is preserved while updating
+                // the ticket's tier (T-1535).
+                if let InputPurpose::Prompt { tier: Some(pick), .. } = &purpose {
+                    let pick = pick.clone();
+                    return self.apply_field_tier(ticket, &pick);
+                }
                 // Over a WAITING entry a blank Enter is how it comes off the
                 // board (T-241), and on the one seat that could commit
                 // instead, the toggle tells the two apart: left at `queued`
@@ -18004,13 +18020,6 @@ impl App {
                 // rest. Any other seat has nothing to send, and says so —
                 // a blank Enter there was silent, and read as a dead key.
                 if starts {
-                    // On an unstarted ticket, a blank Enter carrying a `^r`
-                    // pick saves the tier alone without starting an agent
-                    // (T-1535, matching the expanded ask room's `^s`).
-                    if let InputPurpose::Prompt { tier: Some(pick), .. } = &purpose {
-                        let pick = pick.clone();
-                        return self.apply_field_tier(ticket, &pick);
-                    }
                     return self.commit_prompt(purpose, title, Vec::new());
                 }
                 // The brief goes now, whatever the toggle: the seat has no
@@ -18021,12 +18030,6 @@ impl App {
                         *queued = false;
                     }
                     return self.commit_prompt(purpose, title, Vec::new());
-                }
-                // A `^r` pick with no words is the switch alone (T-1269): the
-                // one place left to change a seated ticket's tier.
-                if let InputPurpose::Prompt { tier: Some(pick), .. } = &purpose {
-                    let pick = pick.clone();
-                    return self.apply_field_tier(ticket, &pick);
                 }
                 self.status = "nothing to send".into();
                 self.shake(ticket);
@@ -20450,7 +20453,25 @@ pub(crate) mod test_support {
                         None => Response::Err { message: "not this scope's to order".into() },
                     })
                 }
-                Command::SetTicketTier { id, tier } => {
+                Command::SetTicketTier { id, tier, only_if_empty } => {
+                    if only_if_empty {
+                        let Some(t) = self.board.ticket(id) else {
+                            return Ok(Response::Err { message: "no such ticket".into() });
+                        };
+                        if t.is_archived() {
+                            return Ok(Response::Err {
+                                message: format!("{} is archived", t.short_key),
+                            });
+                        }
+                        if self.board.agent_or_corpse(id).is_some() {
+                            return Ok(Response::Err {
+                                message: format!(
+                                    "{} already has an agent — switch its tier from shift+enter",
+                                    t.short_key
+                                ),
+                            });
+                        }
+                    }
                     let book = mesimon_core::tier::Book::new(&self.machine_tiers, &self.board);
                     let want = match tier.as_deref() {
                         None => book.default_tier(),
@@ -26381,6 +26402,30 @@ mod tests {
             assert!(!sent_contains(&sent, "SetTicketTier"), "seated note ({state:?}): {:?}", sent.borrow());
             app.mode = Mode::Normal;
         }
+        // Archived unstarted ticket: Note editor also blocks `^r` and `^R`.
+        app.board_mut().sessions.clear();
+        app.board_mut().ticket_mut(ulid::Ulid(1)).unwrap().archived =
+            Some(mesimon_core::board::Archived {
+                at: "@1".into(),
+                by: "local".into(),
+                until: None,
+                needs_you: false,
+            });
+        sent.borrow_mut().clear();
+        app.mode = Mode::Editor(Editor::new(
+            EditorPurpose::Note { ticket: ulid::Ulid(1), note: None },
+            EditBuffer::from_text("T".into(), 80),
+            TextArea::from_text("body", 200),
+            Field::Body,
+        ));
+        assert!(!app.ctx().tier_cycle, "archived note editor must not offer ^r");
+        ctrl_r(&mut app);
+        app.rich_keys = true;
+        app.handle_key(KeyCode::Char('R'), KeyModifiers::CONTROL | KeyModifiers::SHIFT).unwrap();
+        assert!(!sent_contains(&sent, "SetTicketTier"), "archived note: {:?}", sent.borrow());
+        app.board_mut().ticket_mut(ulid::Ulid(1)).unwrap().archived = None;
+        app.mode = Mode::Normal;
+
         sent.borrow_mut().clear();
         app.screen = Screen::Board;
         app.mode = Mode::Input {
@@ -26420,6 +26465,48 @@ mod tests {
             "{:?}",
             sent.borrow()
         );
+
+        // Stale-snapshot race: if `app.board` still looks empty (with a laid Edit::Tier
+        // from an earlier press) while the daemon already seated an agent, direct `^r`
+        // sends `only_if_empty: true`, gets refused, clears the stale optimistic edit
+        // and flash, and refreshes `app.board` to show the live agent.
+        app.refresh().unwrap();
+        app.board_mut().sessions.clear();
+        app.board_mut().ticket_mut(ulid::Ulid(1)).unwrap().tier = None;
+        app.client
+            .request(Command::SetTicketTier {
+                id: ulid::Ulid(1),
+                tier: Some("claude".into()),
+                only_if_empty: false,
+            })
+            .unwrap();
+        app.screen = Screen::Board;
+        app.cursor_col = 0;
+        app.cursor_row = Some(0);
+        ctrl_r(&mut app); // first press lays 01QUICK
+        assert_eq!(app.card_tier_word(ulid::Ulid(1)).as_deref(), Some("quick"));
+        assert!(app.tier_flashing(ulid::Ulid(1)));
+        app.client
+            .request(Command::SetTicketTier {
+                id: ulid::Ulid(1),
+                tier: Some("claude".into()),
+                only_if_empty: false,
+            })
+            .unwrap();
+        app.client
+            .request(Command::SpawnSession {
+                ticket: ulid::Ulid(1),
+                kind: SessionKind::Claude,
+                submit_prompt: false,
+                plan: false,
+            })
+            .unwrap();
+        assert!(app.empty_seat(ulid::Ulid(1)), "local snapshot is still stale");
+        ctrl_r(&mut app);
+        assert!(app.status.contains("already has an agent"), "{}", app.status);
+        assert!(!app.tier_flashing(ulid::Ulid(1)), "refusal clears tier_flash");
+        assert!(!app.empty_seat(ulid::Ulid(1)), "refresh pulled the seated session");
+        assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None, "optimistic tier reverted");
     }
 
     /// `^R` (T-1242, T-1535): `^r` the other way round the same ring on an
@@ -29036,6 +29123,42 @@ mod tests {
             assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None);
             assert!(app.status.is_empty());
         }
+
+        // 4. Queued empty-seat start + Shift+Enter + `^r` + blank Enter saves tier
+        //    WITHOUT dropping the queued start; blank Enter with no `^r` still drops it.
+        let (mut app, sent) = make();
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ctx().ask_queued);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.ctx().ticket_queued, "empty-seat start is now queued");
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
+        assert!(!sent_contains(&sent, "DropQueuedAsk"), "must preserve queued start: {:?}", sent.borrow());
+        assert!(app.ctx().ticket_queued, "queued start stays waiting");
+        assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier.as_deref(), Some("01QUICK"));
+        // Reopening again and pressing blank Enter with NO `^r` pick drops the queued start.
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent_contains(&sent, "DropQueuedAsk"), "{:?}", sent.borrow());
+        assert!(!app.ctx().ticket_queued);
+
+        // 5. Ticket page `^]` after `^r` discards staged tier and clears status.
+        let (mut app, sent) = make();
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+        assert!(!app.status.is_empty());
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Char(']'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(app.screen, Screen::Board);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(!sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
+        assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None);
+        assert!(app.status.is_empty(), "^] clears discarded tier preview status");
     }
 
     /// T-434: `^p` in the composer — one-line and grown — starts the new

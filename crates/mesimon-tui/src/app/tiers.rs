@@ -126,10 +126,12 @@ impl App {
 
     // ------------------------------------------------------------ the cycle
 
-    /// Truly unstarted: empty seat and not already mid-launch behind a
-    /// worktree/init script (`launch_parked`).
+    /// Truly unstarted: live (non-archived) ticket with an empty seat and not
+    /// already mid-launch behind a worktree/init script (`launch_parked`).
     pub(crate) fn unstarted(&self, ticket: ulid::Ulid) -> bool {
-        self.empty_seat(ticket) && !self.launch_parked(ticket)
+        self.board.ticket(ticket).is_some_and(|t| !t.is_archived())
+            && self.empty_seat(ticket)
+            && !self.launch_parked(ticket)
     }
 
     /// Whether `^r` has somewhere to go right now: the open field's ring, or
@@ -177,8 +179,20 @@ impl App {
         let Some(next) = book.step_from(id, &current, back) else { return Ok(()) };
         let stored = book.stored_pick(&next.id);
         let words = self.tier_press_words(id, &next);
-        match self.req(Command::SetTicketTier { id, tier: Some(next.id.clone()) }) {
-            Response::Err { message } => self.status = message,
+        match self.req(Command::SetTicketTier {
+            id,
+            tier: Some(next.id.clone()),
+            only_if_empty: true,
+        }) {
+            Response::Err { message } => {
+                self.laid
+                    .retain(|l| !matches!(&l.edit, Edit::Tier { ticket, .. } if *ticket == id));
+                if self.tier_flash.is_some_and(|(t, _)| t == id) {
+                    self.tier_flash = None;
+                }
+                let _ = self.refresh();
+                self.refuse(id, message);
+            }
             _ => {
                 self.lay(Edit::Tier { ticket: id, tier: stored });
                 self.refresh_soon()?;
@@ -202,7 +216,11 @@ impl App {
         let Some(to) = book.get(pick) else { return Ok(()) };
         let stored = book.stored_pick(&to.id);
         let words = self.tier_press_words(id, &to);
-        match self.req(Command::SetTicketTier { id, tier: Some(to.id.clone()) }) {
+        match self.req(Command::SetTicketTier {
+            id,
+            tier: Some(to.id.clone()),
+            only_if_empty: false,
+        }) {
             Response::Err { message } => self.status = message,
             _ => {
                 self.lay(Edit::Tier { ticket: id, tier: stored });

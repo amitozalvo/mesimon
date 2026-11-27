@@ -858,6 +858,12 @@ pub enum Command {
         id: ulid::Ulid,
         #[serde(default)]
         tier: Option<String>,
+        /// Direct `^r` on Board, Ticket page or Note editor (T-1535): refuse
+        /// atomically on the daemon if the ticket is archived or already holds
+        /// an agent seat or active worktree start (`T-1269` guard against
+        /// stale-snapshot races). Ask-field switches leave this `false`.
+        #[serde(default)]
+        only_if_empty: bool,
     },
     /// Create or edit a tier on one layer (T-443), keyed by `tier.id`. A
     /// board-scope save of a machine tier's id is that board's override.

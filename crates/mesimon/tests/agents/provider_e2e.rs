@@ -1806,7 +1806,11 @@ fn a_codex_tier_switch_parks_waits_for_the_stop_and_wakes_on_the_new_tier() {
     h.control(id, json!({"stop_delay":2}));
     std::thread::sleep(Duration::from_millis(250));
     assert!(matches!(
-        c.request(Command::SetTicketTier { id: t, tier: Some("01REVIEW".into()) }),
+        c.request(Command::SetTicketTier {
+            id: t,
+            tier: Some("01REVIEW".into()),
+            only_if_empty: false,
+        }),
         Response::Ok
     ));
     wait_until(Duration::from_secs(15), "the park for the switch", || {

@@ -7,8 +7,8 @@
    Keymap validator       >1y    ⠋ Adopt drawer import  >1y    x Flaky e2e on runner  >1y
 
 
-   ⎇ worktree ∙ claude  ^r
-
+   ⎇ worktree  shift+tab
+   claude  ^r
 
 
 

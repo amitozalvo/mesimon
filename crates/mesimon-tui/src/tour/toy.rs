@@ -461,7 +461,7 @@ impl World {
             }
             Command::SetWorkspace { id, workspace } => self.edit(id, |t| t.workspace = workspace),
             Command::SetManualMerge { id, on } => self.edit(id, |t| t.manual_merge = on),
-            Command::SetTicketTier { id, tier } => self.edit(id, |t| t.tier = tier),
+            Command::SetTicketTier { id, tier, .. } => self.edit(id, |t| t.tier = tier),
             Command::CrownTicket { id } => {
                 if self.board.ticket(id).is_none() {
                     return refuse("no such ticket");

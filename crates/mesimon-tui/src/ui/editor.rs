@@ -24,6 +24,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, AskTarget, Editor, EditorPurpose, Field};
 use crate::layout::{self, Slot};
@@ -84,7 +85,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ed: &Editor) {
         app,
         leaf.as_deref(),
     );
-    let mut ctx = context_line(app, ed, &theme.rest, false);
+    let mut ctx = context_line(
+        app,
+        ed,
+        &theme.rest,
+        false,
+        (area.width as usize).saturating_sub(2 * PAGE_PAD as usize),
+    );
     ctx.spans.insert(0, Span::raw(" ".repeat(PAGE_PAD as usize)));
     let mut cursor = None;
     let top = match &ed.purpose {
@@ -166,26 +173,43 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &App, ed: &Editor, cards: Rect) {
         return;
     }
     let (surface, ink) = surface(theme);
+    // Frame zero of the grow IS the card itself (no frame, no body yet), even
+    // when narrow selector wrapping gave the phantom card 3+ rows (T-1535).
+    let at_card = ed.grow_progress() == Some(0.0);
     // Whether `dialog::frame` will draw one (its floor): the context row
     // says NEW TICKET itself when there is no edge to say it.
-    let framed = area.width >= 4 && area.height >= 3;
+    let framed = !at_card && area.width >= 4 && area.height >= 3;
     // Framed (T-158): the frame stands one cell outside the column run on
     // every side — in the gutters and the breathing rows the inset kept
-    // clear — so the cards beside it stay whole. Below three rows `dialog::frame` draws no
-    // frame and hands the area back, which is what keeps frame zero of the
-    // grow the card itself.
+    // clear — so the cards beside it stay whole.
     let outer = area;
-    let area = dialog::frame(
-        f,
-        app,
-        area,
-        surface,
-        ink,
-        dialog::Edges {
-            title: edge_heading(app, ed, ink),
-            tail: dialog::keys(app, Scope::Editor, ink, (area.width as usize).saturating_sub(6)),
-        },
-    );
+    let area = if at_card {
+        f.render_widget(ratatui::widgets::Clear, area);
+        if let Some(bg) = surface.or(theme.bg) {
+            f.render_widget(
+                ratatui::widgets::Block::default().style(Style::default().bg(bg)),
+                area,
+            );
+        }
+        area
+    } else {
+        dialog::frame(
+            f,
+            app,
+            area,
+            surface,
+            ink,
+            dialog::Edges {
+                title: edge_heading(app, ed, ink),
+                tail: dialog::keys(
+                    app,
+                    Scope::Editor,
+                    ink,
+                    (area.width as usize).saturating_sub(6),
+                ),
+            },
+        )
+    };
     // Stood above or below its card (`clear_of`), the edge points at it.
     if framed {
         dialog::notch(f, app, outer);
@@ -200,7 +224,11 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &App, ed: &Editor, cards: Rect) {
         Rect { x: area.x + lead, y: area.y, width: area.width - chrome, height: area.height };
     let (spans, cx) = title_spans(ed, inner.width as usize, ink);
     title_spot(app, ed, inner, cx);
-    let head = vec![Line::default(), context_line(app, ed, ink, framed), Line::default()];
+    let head = vec![
+        Line::default(),
+        context_line(app, ed, ink, framed, inner.width as usize),
+        Line::default(),
+    ];
     f.render_widget(
         Paragraph::new(head),
         Rect { height: DIALOG_HEAD_ROWS.min(inner.height), ..inner },
@@ -220,7 +248,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &App, ed: &Editor, cards: Rect) {
         x: inner.x,
         y: inner.y + head_h,
         width: inner.width,
-        height: inner.height.saturating_sub(DIALOG_HEAD_ROWS + 1),
+        height: if at_card { 0 } else { inner.height.saturating_sub(DIALOG_HEAD_ROWS + 1) },
     };
     if let Some(c) = draw_body(f, ed, body, 0, ink, body_hint(app, ed)) {
         cursor = Some(c);
@@ -407,7 +435,7 @@ fn title_spans(ed: &Editor, budget: usize, ink: &Ramp) -> (Vec<Span<'static>>, O
 /// The quiet line under the title: what this is, and what rides along.
 /// Composing, it names the COLUMN the ticket lands in — the panel covers
 /// the cards, so the cursor column's band alone no longer says it.
-fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool) -> Line<'static> {
+fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) -> Line<'static> {
     let theme = &app.theme;
     let dim1 = Style::default().fg(ink.dim1);
     let dim2 = Style::default().fg(ink.dim2);
@@ -432,27 +460,37 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool) -> Line<'stati
                 ctx_spans.push(Span::styled(col.to_uppercase(), dim1));
             }
             ctx_spans.push(Span::styled(format!(" ∙ ⎇ {word}"), dim1));
-            // The key beside the pick it cycles, the way the one-line
-            // composer's card spells it (`card::render_workspace_selector`)
-            // — the dialog's bottom edge does not repeat it.
-            ctx_spans.push(Span::styled("  shift+tab".to_string(), dim2));
-            // `^p` armed (T-434): the launch runs in plan mode, said where
-            // the one-line composer's card says it.
+            // Prioritize showing `<tier>` before key hints (`^r`, then
+            // `shift+tab`) so `<tier>` does not clip off at normal dialog widths.
+            let mut after_ws: Vec<Span<'static>> = Vec::new();
             if *plan {
-                ctx_spans.push(Span::styled(" ∙ plan mode".to_string(), dim1));
+                after_ws.push(Span::styled(" ∙ plan mode".to_string(), dim1));
             }
-            // `^r` (T-443, T-1535): the tier the new ticket starts on, shown
-            // with its key hint whenever tiers can cycle (even on the default).
-            if let Some(word) = app.compose_tier_word(tier.as_deref()) {
-                ctx_spans.push(Span::styled(format!(" ∙ {word}"), dim1));
-                if let Some(b) = mesimon_core::keymap::binding_for(
-                    mesimon_core::keymap::Scope::Editor,
-                    mesimon_core::keymap::Verb::TierNext,
-                    &app.frame_ctx(),
-                ) {
-                    ctx_spans.push(Span::styled(format!("  {}", b.show), dim2));
+            let tier_word = app.compose_tier_word(tier.as_deref());
+            let tier_key = mesimon_core::keymap::binding_for(
+                mesimon_core::keymap::Scope::Editor,
+                mesimon_core::keymap::Verb::TierNext,
+                &app.frame_ctx(),
+            )
+            .map(|b| format!("  {}", b.show));
+            if let Some(tw) = &tier_word {
+                after_ws.push(Span::styled(format!(" ∙ {tw}"), dim1));
+            }
+            let core_w = super::spans_width(&ctx_spans) + super::spans_width(&after_ws);
+            let mut used = core_w;
+            if tier_word.is_some() {
+                if let Some(tk) = tier_key {
+                    if used + tk.width() <= width {
+                        used += tk.width();
+                        after_ws.push(Span::styled(tk, dim2));
+                    }
                 }
             }
+            let ws_hint = "  shift+tab";
+            if used + ws_hint.width() <= width {
+                ctx_spans.push(Span::styled(ws_hint.to_string(), dim2));
+            }
+            ctx_spans.extend(after_ws);
             if !tags.is_empty() {
                 ctx_spans.push(Span::styled(" ∙".to_string(), dim2));
                 for t in tags {
@@ -492,8 +530,9 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool) -> Line<'stati
                 }
                 parts.push(ws);
                 // Unstarted ticket tier (T-1535), mirroring workspace: shown
-                // on an empty seat so `^r` is visible while editing its brief.
-                if cx.empty_seat
+                // on a non-archived empty seat so `^r` is visible while editing its brief.
+                if !cx.ticket_archived
+                    && cx.empty_seat
                     && !cx.ticket_launching
                     && (cx.tier_cycle
                         || app.tiers().of_ticket(*ticket).id != app.tiers().default_tier().id)
@@ -795,7 +834,10 @@ fn draw_reader_dialog(f: &mut Frame, app: &App, ed: &Editor) {
     dialog::frame(f, app, area, surface, ink, dialog::Edges { title, tail });
     dialog::notch(f, app, area);
     let Some(lines) = lines else { return };
-    f.render_widget(Paragraph::new(context_line(app, ed, ink, true)), Rect { height: 1, ..body });
+    f.render_widget(
+        Paragraph::new(context_line(app, ed, ink, true, body.width as usize)),
+        Rect { height: 1, ..body },
+    );
     f.render_widget(Paragraph::new(lines), words);
 }
 

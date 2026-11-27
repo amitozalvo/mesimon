@@ -179,8 +179,21 @@ fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
 
     // ---- an idle seat switches after the settle, on the same conversation ----
     let pane = rec.pane_key.clone();
+    // Direct empty-seat `^r` (`only_if_empty: true`) is refused once seated.
+    err_containing(
+        c.request(Command::SetTicketTier {
+            id: t1,
+            tier: Some("01QUICK".into()),
+            only_if_empty: true,
+        }),
+        "already has an agent",
+    );
     assert!(matches!(
-        c.request(Command::SetTicketTier { id: t1, tier: Some("01QUICK".into()) }),
+        c.request(Command::SetTicketTier {
+            id: t1,
+            tier: Some("01QUICK".into()),
+            only_if_empty: false,
+        }),
         Response::Ok
     ));
     assert!(c.record(s1).tier_owed, "owed the moment it is picked");
@@ -201,7 +214,11 @@ fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
     let pane = c.record(s1).pane_key;
     // Back to the default, which stores as inherit.
     assert!(matches!(
-        c.request(Command::SetTicketTier { id: t1, tier: Some("claude".into()) }),
+        c.request(Command::SetTicketTier {
+            id: t1,
+            tier: Some("claude".into()),
+            only_if_empty: false,
+        }),
         Response::Ok
     ));
     assert_eq!(c.board().ticket(t1).unwrap().tier, None, "the default is stored as inherit");
@@ -269,17 +286,29 @@ fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
         Response::Ok
     ));
     err_containing(
-        c.request(Command::SetTicketTier { id: t1, tier: Some("01REVIEW".into()) }),
+        c.request(Command::SetTicketTier {
+            id: t1,
+            tier: Some("01REVIEW".into()),
+            only_if_empty: false,
+        }),
         "fresh",
     );
     let t2 = create(&mut c, "empty seat", None);
     assert!(matches!(
-        c.request(Command::SetTicketTier { id: t2, tier: Some("01REVIEW".into()) }),
+        c.request(Command::SetTicketTier {
+            id: t2,
+            tier: Some("01REVIEW".into()),
+            only_if_empty: true,
+        }),
         Response::Ok
     ));
     assert_eq!(c.board().ticket(t2).unwrap().tier.as_deref(), Some("01REVIEW"));
     err_containing(
-        c.request(Command::SetTicketTier { id: t2, tier: Some("nope".into()) }),
+        c.request(Command::SetTicketTier {
+            id: t2,
+            tier: Some("nope".into()),
+            only_if_empty: true,
+        }),
         "no tier",
     );
 
@@ -291,7 +320,11 @@ fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
     let focused = holder.request(Command::FocusStart { session: s3 });
     assert!(!matches!(focused, Response::Err { .. }), "{focused:?}");
     assert!(matches!(
-        c.request(Command::SetTicketTier { id: t3, tier: Some("01QUICK".into()) }),
+        c.request(Command::SetTicketTier {
+            id: t3,
+            tier: Some("01QUICK".into()),
+            only_if_empty: false,
+        }),
         Response::Ok
     ));
     std::thread::sleep(Duration::from_millis(3500));

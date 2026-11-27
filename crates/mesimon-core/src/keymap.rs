@@ -8910,7 +8910,7 @@ static EDITOR: &[Binding] = &[
                 && !c.editor_crown_doc
                 && (c.editor_composing
                     || c.editor_asking
-                    || (c.empty_seat && !c.ticket_launching))
+                    || (!c.ticket_archived && c.empty_seat && !c.ticket_launching))
                 && c.tier_cycle
         },
         class: Class::Plain,
@@ -8929,7 +8929,7 @@ static EDITOR: &[Binding] = &[
                 && !c.editor_crown_doc
                 && (c.editor_composing
                     || c.editor_asking
-                    || (c.empty_seat && !c.ticket_launching))
+                    || (!c.ticket_archived && c.empty_seat && !c.ticket_launching))
                 && c.tier_cycle
                 && c.rich_keys
         },
@@ -9892,6 +9892,9 @@ mod tests {
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('R'), &note_empty), Some(Verb::TierPrev));
         let note_launching = Ctx { ticket_launching: true, ..note_empty.clone() };
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('r'), &note_launching), None);
+        let note_archived = Ctx { ticket_archived: true, ..note_empty.clone() };
+        assert_eq!(resolve(Scope::Editor, Key::Ctrl('r'), &note_archived), None);
+        assert_eq!(resolve(Scope::Editor, Key::Ctrl('R'), &note_archived), None);
         let note_seated = Ctx { empty_seat: false, ..note_empty.clone() };
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('r'), &note_seated), None);
         let crown_doc = Ctx { editor_crown_doc: true, ..note_empty };

@@ -192,7 +192,46 @@ impl Daemon {
     }
 
     /// `Command::SetTicketTier`.
-    pub(super) fn set_ticket_tier(&mut self, id: ulid::Ulid, pick: Option<String>) -> Response {
+    pub(super) fn set_ticket_tier(
+        &mut self,
+        id: ulid::Ulid,
+        pick: Option<String>,
+        only_if_empty: bool,
+    ) -> Response {
+        if only_if_empty {
+            let Some(t) = self.board.ticket(id) else {
+                return Response::Err { message: "no such ticket".into() };
+            };
+            if t.is_archived() {
+                return Response::Err {
+                    message: format!("{} is archived", t.short_key),
+                };
+            }
+            let has_seat = self.board.agent_or_corpse(id).is_some()
+                || self
+                    .board
+                    .sessions
+                    .iter()
+                    .any(|s| s.ticket == id && s.kind.is_agent() && (s.state.is_live() || s.codex_stopping));
+            let active_start = self
+                .pending_spawns
+                .iter()
+                .any(|p| p.ticket == id && p.kind.is_agent())
+                || self.pending_resumes.iter().any(|p| p.ticket == id)
+                || self
+                    .worktrees
+                    .get(&id)
+                    .is_some_and(|w| w.status == crate::worktree::BindingStatus::Provisioning);
+            if has_seat || active_start {
+                return Response::Err {
+                    message: format!(
+                        "{} already has an {} — switch its tier from shift+enter",
+                        t.short_key,
+                        mesimon_core::keymap::AGENT_WORD
+                    ),
+                };
+            }
+        }
         match self.apply_ticket_tier(id, pick) {
             Ok(()) => {
                 self.persist_sessions();

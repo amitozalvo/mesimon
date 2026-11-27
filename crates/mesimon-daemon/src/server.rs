@@ -4348,7 +4348,9 @@ impl Daemon {
                 mesimon_core::tier::TierScope::Board,
                 Some(mesimon_core::tier::builtin_id(provider).to_string()),
             ),
-            Command::SetTicketTier { id, tier } => self.set_ticket_tier(id, tier),
+            Command::SetTicketTier { id, tier, only_if_empty } => {
+                self.set_ticket_tier(id, tier, only_if_empty)
+            }
             Command::SaveTier { scope, tier } => self.save_tier(scope, tier),
             Command::DeleteTier { scope, id } => self.delete_tier(scope, id),
             Command::MoveTier { scope, id, to_index } => self.move_tier(scope, id, to_index),
@@ -28056,5 +28058,136 @@ mod crown_checkout_tests {
             }),
         });
         assert!(d.owed.contains_key(&session), "agy_queued entry must not settle on Stop");
+    }
+
+    #[test]
+    fn set_ticket_tier_only_if_empty_guards_archived_seated_and_provisioning_tickets() {
+        use mesimon_core::board::{AgentProvider, Archived, ExitReason};
+        use mesimon_core::tier::{Effort, Tier};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let empty = ulid::Ulid::from_parts(900, 1);
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(empty, "TODO", "empty"));
+        d.board.tiers.push(Tier {
+            id: "01TEST1535".into(),
+            name: "test-tier-1535".into(),
+            provider: AgentProvider::ClaudeCode,
+            model: "sonnet".into(),
+            effort: Effort::High,
+            description: String::new(),
+        });
+
+        // 1. Empty non-archived ticket (even with a Bash shell or a dismissed exited record) succeeds.
+        let mut shell = SessionRecord::new(
+            uuid::Uuid::from_u128(501),
+            SessionKind::Bash,
+            empty,
+            vec!["bash".into()],
+            "/repo".into(),
+            SessionState::Running,
+        );
+        shell.pane_key = Some("%99".into());
+        let mut dismissed = SessionRecord::new(
+            uuid::Uuid::from_u128(502),
+            SessionKind::Claude,
+            empty,
+            vec!["claude".into()],
+            "/repo".into(),
+            SessionState::Exited { reason: ExitReason::Dismissed },
+        );
+        dismissed.claude_session_id = Some(uuid::Uuid::from_u128(503));
+        d.board.sessions.push(shell);
+        d.board.sessions.push(dismissed);
+        assert!(matches!(
+            d.set_ticket_tier(empty, Some("01TEST1535".into()), true),
+            Response::Ok
+        ));
+        assert_eq!(d.board.ticket(empty).unwrap().tier.as_deref(), Some("01TEST1535"));
+
+        // 2. Archived ticket is refused by `only_if_empty: true`.
+        d.board.ticket_mut(empty).unwrap().archived = Some(Archived {
+            at: "@1".into(),
+            by: "local".into(),
+            until: None,
+            needs_you: false,
+        });
+        assert!(matches!(
+            d.set_ticket_tier(empty, Some("claude".into()), true),
+            Response::Err { .. }
+        ));
+        assert_eq!(d.board.ticket(empty).unwrap().tier.as_deref(), Some("01TEST1535"));
+        d.board.ticket_mut(empty).unwrap().archived = None;
+
+        // 3. Active worktree provisioning / pending spawn is refused by `only_if_empty: true`.
+        d.worktrees.insert(
+            empty,
+            crate::worktree::Binding {
+                path: dir.path().join("wt"),
+                branch: "msmn/T-9-empty".into(),
+                base_oid: "abc".into(),
+                branch_oid: "abc".into(),
+                status: crate::worktree::BindingStatus::Provisioning,
+                locked: false,
+                repos: Vec::new(),
+                init: None,
+            },
+        );
+        assert!(matches!(
+            d.set_ticket_tier(empty, Some("claude".into()), true),
+            Response::Err { .. }
+        ));
+        d.worktrees.remove(&empty);
+
+        // 4. Live, sleeping, codex_stopping, and undismissed exited agent seats are all refused
+        //    under `only_if_empty: true`, while `only_if_empty: false` still switches a seat.
+        for (state, stopping) in [
+            (SessionState::Running, false),
+            (SessionState::Sleeping, false),
+            (SessionState::Sleeping, true),
+            (SessionState::Exited { reason: ExitReason::Crashed }, false),
+        ] {
+            d.board.ticket_mut(empty).unwrap().tier = None;
+            let mut rec = SessionRecord::new(
+                uuid::Uuid::from_u128(600),
+                SessionKind::Claude,
+                empty,
+                vec!["claude".into()],
+                "/repo".into(),
+                state.clone(),
+            );
+            rec.pane_key = state.has_pane().then(|| "%77".into());
+            rec.codex_stopping = stopping;
+            rec.claude_session_id = Some(uuid::Uuid::from_u128(601));
+            d.board.sessions.retain(|s| s.id != uuid::Uuid::from_u128(600));
+            d.board.sessions.push(rec);
+            assert!(
+                matches!(d.set_ticket_tier(empty, Some("01TEST1535".into()), true), Response::Err { .. }),
+                "state={state:?} stopping={stopping}"
+            );
+            assert_eq!(d.board.ticket(empty).unwrap().tier, None);
+            assert!(
+                !d.board.sessions.iter().any(|s| s.id == uuid::Uuid::from_u128(600) && s.tier_owed),
+                "refusal must never set tier_owed"
+            );
+        }
+
+        // `only_if_empty: false` (ask field / explicit switch) still succeeds on a seated ticket.
+        d.board.sessions.retain(|s| s.id != uuid::Uuid::from_u128(600));
+        let mut live = SessionRecord::new(
+            uuid::Uuid::from_u128(602),
+            SessionKind::Claude,
+            empty,
+            vec!["claude".into()],
+            "/repo".into(),
+            SessionState::Running,
+        );
+        live.pane_key = Some("%88".into());
+        d.board.sessions.push(live);
+        assert!(matches!(
+            d.set_ticket_tier(empty, Some("01TEST1535".into()), false),
+            Response::Ok
+        ));
+        assert_eq!(d.board.ticket(empty).unwrap().tier.as_deref(), Some("01TEST1535"));
+        assert!(d.board.sessions.iter().any(|s| s.id == uuid::Uuid::from_u128(602) && s.tier_owed));
     }
 }

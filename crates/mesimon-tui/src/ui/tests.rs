@@ -8491,7 +8491,7 @@ fn the_composer_dialog_grows_out_of_its_card() {
     let card = app.cursor_card.get().expect("the draw records the phantom card");
     assert_eq!(card.y as usize, card_row);
     assert_eq!(card.x, crate::layout::LPAD, "the first column's bar cell");
-    assert_eq!(card.height, 2, "title row + workspace selector");
+    assert_eq!(card.height, 3, "title row + workspace selector + tier selector");
     assert!(card.width < 60, "one column, not the board: {card:?}");
 
     // Tab grows it: the editor carries the card's rectangle as its origin.
@@ -13835,12 +13835,58 @@ fn compose_and_unstarted_note_context_rows_show_tier_and_ctrl_r() {
         wide.iter().any(|r| r.contains("⎇ shared  shift+tab ∙ quick  ^r")),
         "inline on wide column: {wide:#?}"
     );
-    // Narrow 4-column board at 120 cols (width 29): keeps the 2-row card and shows both values + ^r unclipped.
+    // Narrow 4-column board at 120 cols (width 29): wraps tier onto a second dim selector line under workspace.
     let narrow = render(&app, 120, 30);
     assert!(
-        narrow.iter().any(|r| r.contains("⎇ shared ∙ quick  ^r")),
-        "default tier + ^r shown unclipped: {narrow:#?}"
+        narrow.iter().any(|r| r.contains("⎇ shared  shift+tab")),
+        "workspace + shift+tab preserved: {narrow:#?}"
     );
+    assert!(
+        narrow.iter().any(|r| r.contains("quick  ^r")),
+        "default tier + ^r shown unclipped on second selector line: {narrow:#?}"
+    );
+
+    // 29-cell column with worktree + plan mode + 16-char tier name displays all three unclipped.
+    app.machine_tiers.tiers.push(tier(
+        "01SIXTEEN",
+        "sixteen-chr-tier",
+        mesimon_core::board::AgentProvider::ClaudeCode,
+        "opus",
+        mesimon_core::tier::Effort::High,
+    ));
+    app.cursor_col = 1; // IN PROGRESS (tests compose dialog width budget too)
+    app.mode = Mode::Input {
+        purpose: InputPurpose::Create {
+            workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
+            tags: Vec::new(),
+            description: None,
+            images: Vec::new(),
+            plan: true,
+            tier: Some("01SIXTEEN".into()),
+        },
+        buffer: crate::text::EditBuffer::from_text("Ship it".into(), 80),
+    };
+    let loaded = render(&app, 120, 30);
+    assert!(loaded.iter().any(|r| r.contains("⎇ worktree  shift+tab")), "{loaded:#?}");
+    assert!(loaded.iter().any(|r| r.contains("plan mode")), "{loaded:#?}");
+    assert!(
+        loaded.iter().any(|r| r.contains("sixteen-chr-tier  ^r")),
+        "16-char tier + ^r unclipped on 29-cell phantom card: {loaded:#?}"
+    );
+    // Expanded compose modal (`Tab`) on IN PROGRESS at 120x30 (55-cell inner width):
+    // drops `shift+tab` before clipping `sixteen-chr-tier`.
+    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    if let Mode::Editor(ed) = &mut app.mode {
+        ed.grow = None;
+    }
+    let loaded_modal = render(&app, 120, 30);
+    assert!(
+        loaded_modal.iter().any(|r| r.contains("IN PROGRESS ∙ ⎇ worktree ∙ plan mode ∙ sixteen-chr-tier")),
+        "16-char tier unclipped in compose modal: {loaded_modal:#?}"
+    );
+    app.mode = Mode::Normal;
+    app.cursor_col = 0;
+    press(&mut app, 'o');
 
     // Expanded compose modal (`Tab`): shows default tier + `^r`, then updates on `^r`.
     app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
@@ -13855,7 +13901,7 @@ fn compose_and_unstarted_note_context_rows_show_tier_and_ctrl_r() {
     app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
 
-    // Unstarted ticket's note editor shows workspace + shift+tab and tier + ^r.
+    // Unstarted ticket's note editor shows workspace + shift+tab and tier + ^r; archived hides ^r.
     app.cursor_col = 0;
     app.cursor_row = Some(0);
     press(&mut app, 'n');
@@ -13866,6 +13912,18 @@ fn compose_and_unstarted_note_context_rows_show_tier_and_ctrl_r() {
     assert!(
         note_rows.iter().any(|r| r.contains("⎇ shared  shift+tab ∙ coder  ^r")),
         "{note_rows:#?}"
+    );
+    std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(1)).unwrap().archived =
+        Some(mesimon_core::board::Archived {
+            at: "@1".into(),
+            by: "local".into(),
+            until: None,
+            needs_you: false,
+        });
+    let archived_note = render(&app, 120, 30);
+    assert!(
+        !archived_note.iter().any(|r| r.contains("^r")),
+        "archived note hides ^r: {archived_note:#?}"
     );
 }
 

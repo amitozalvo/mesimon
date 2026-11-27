@@ -1130,7 +1130,11 @@ fn a_missing_agy_starts_and_exits_like_a_missing_codex() {
         let t = ticket(&mut c, "Missing CLI");
         let tier = mesimon_core::tier::builtin_id(provider);
         assert!(matches!(
-            c.request(Command::SetTicketTier { id: t, tier: Some(tier.into()) }),
+            c.request(Command::SetTicketTier {
+                id: t,
+                tier: Some(tier.into()),
+                only_if_empty: false,
+            }),
             Response::Ok
         ));
         let response = c.request(Command::SpawnSession {
