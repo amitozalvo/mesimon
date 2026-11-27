@@ -423,8 +423,8 @@ pub(crate) static LESSONS: &[Lesson] = &[
         group: "Agents",
         title: "Start an agent",
         about: "Space opens the ticket's page. Enter on + agent session starts one there \
-                with the title and description as its brief. On the board, Settings › Behaviour \
-                › Enter on a card chooses whether enter opens the agent or the ticket page.",
+                with the title and description as its brief. On the board, Enter opens the page \
+                by default. Settings › Behaviour › Enter on a card can send it to the agent.",
         seed: board,
         show: &[
             Say("space opens the ticket's page"),

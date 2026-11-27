@@ -4,7 +4,7 @@
   │  Keep this machine awake   ○ off                     │
   │  Awake on Remote Control   ○ off                     │
   │  Snake while idle          ○ off                     │
-  │  Enter on a card           ● agent   ○ ticket page   │
+  │  Enter on a card           ○ agent   ● ticket page   │
   │  Mouse                     ● on                      │
   │  Editor                    auto                      │
   │                                                      │

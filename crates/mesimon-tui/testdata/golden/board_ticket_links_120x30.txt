@@ -27,4 +27,4 @@
 
 
  T-3 Fix OSC-11 detection ∙ created >1y ago
- enter agent ∙ space ticket ∙ ^k ↗ links ∙ HJKL move card ∙ tab description                           esc menu ∙ ? keys
+ enter ticket ∙ space ticket ∙ ^k ↗ links ∙ HJKL move card ∙ tab description                          esc menu ∙ ? keys

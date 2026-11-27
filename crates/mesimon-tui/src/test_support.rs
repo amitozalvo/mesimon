@@ -49,6 +49,7 @@ pub fn preview_then_enter(
         std::thread::sleep(Duration::from_millis(10));
     }
     if from_board {
+        app.seed_pref(|p| p.enter_ticket_page = false);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE)?;
     }
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE)?;

@@ -530,7 +530,9 @@ mod tests {
         assert!(nav.text.contains("space: ticket"), "{}", nav.text);
         let behaviour = corpus.iter().find(|p| p.from == "Settings › Behaviour").unwrap();
         assert!(behaviour.text.contains("Keep this machine awake"), "{}", behaviour.text);
-        assert!(behaviour.text.contains("Enter on a card [agent | ticket page]"));
+        assert!(behaviour
+            .text
+            .contains("Enter on a card [agent | ticket page]: ticket page is the default"));
         // An undisclosed binding stays undisclosed.
         assert!(!corpus
             .iter()

@@ -27,4 +27,4 @@
 
 
  T-4 Adopt drawer import ∙ created >1y ago
- enter agent ∙ space ticket ∙ HJKL move card ∙ tab description                                        esc menu ∙ ? keys
+ enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys

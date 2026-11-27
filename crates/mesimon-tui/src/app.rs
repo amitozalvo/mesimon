@@ -8023,7 +8023,7 @@ impl App {
 
     /// A test's way to hold a preference: the machine copy, then the
     /// resolve — assigning `prefs` directly is undone by the next resolve.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn seed_pref(&mut self, set: impl FnOnce(&mut crate::prefs::Prefs)) {
         set(&mut self.machine_prefs);
         self.resolve_prefs();
@@ -21298,6 +21298,7 @@ mod tests {
     #[test]
     fn board_enter_waits_for_the_attachment_instead_of_cancelling_it() {
         let (mut app, _, _) = app_with_claude(SessionState::Running, false);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         let hold = hold_background(&mut app);
         app.board_enter().unwrap();
         assert!(matches!(app.screen, Screen::Board), "pending is not a refusal");
@@ -21376,6 +21377,7 @@ mod tests {
     #[test]
     fn an_asynchronous_focus_refusal_opens_the_ticket_page() {
         let (mut app, _, _) = app_with_claude(SessionState::Running, true);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         let hold = hold_background(&mut app);
         app.board_enter().unwrap();
         release(&hold);
@@ -26746,7 +26748,7 @@ mod tests {
     #[test]
     fn codex_project_uses_codex_for_all_new_session_gestures() {
         use mesimon_core::board::AgentProvider;
-        for gesture in ["rail", "compose", "prompt"] {
+        for gesture in ["rail", "board", "prompt"] {
             let mut board = board_three_columns();
             board.agent_provider = AgentProvider::Codex;
             let (mut app, sent) = App::for_test_logged(board, theme(), false);
@@ -26755,7 +26757,8 @@ mod tests {
                     app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
                     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
                 }
-                "compose" => {
+                "board" => {
+                    app.seed_pref(|p| p.enter_ticket_page = false);
                     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
                 }
                 "prompt" => app.start_composed(ulid::Ulid(1), false),
@@ -30909,10 +30912,10 @@ mod tests {
 
     #[test]
     fn enter_with_needs_you_claude_focuses_directly() {
-        // A waiting permission prompt is exactly where Enter should land.
         let state =
             SessionState::RequiresAction { reason: mesimon_core::board::Reason::Permission };
         let (mut app, sent, _sid) = app_with_claude(state, false);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "FocusStart"));
         assert_eq!(app.screen, Screen::Board);
@@ -30978,7 +30981,7 @@ mod tests {
     }
 
     #[test]
-    fn board_enter_in_page_mode_selects_the_hot_agent() {
+    fn board_enter_by_default_opens_the_page_and_selects_the_hot_agent() {
         let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
         app.board_mut().sessions.insert(
             0,
@@ -30991,8 +30994,8 @@ mod tests {
                 SessionState::Running,
             ),
         );
-        app.seed_pref(|p| p.enter_ticket_page = true);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.ticket_page(), Some(ulid::Ulid(1)));
         assert_eq!(app.selected_session(), Some(sid));
     }
 
@@ -31001,6 +31004,7 @@ mod tests {
         let ticket = ulid::Ulid(1);
         for reason in [ExitReason::Crashed, ExitReason::Killed, ExitReason::Dismissed] {
             let (mut app, sent, sid) = app_with_claude(SessionState::Exited { reason }, false);
+            app.seed_pref(|p| p.enter_ticket_page = false);
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
 
             let resumes = reason != ExitReason::Dismissed;
@@ -31046,6 +31050,7 @@ mod tests {
                 ));
             }
             let (mut app, sent) = App::for_test_logged(board, theme(), false);
+            app.seed_pref(|p| p.enter_ticket_page = false);
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
 
             assert!(!sent_contains(&sent, "WakeSession"));
@@ -31063,12 +31068,13 @@ mod tests {
     #[test]
     fn enter_ticket_page_setting_toggles() {
         let mut app = app_three_columns();
-        let ctx = app.ctx();
-        app.dispatch(Verb::EnterTicketPage, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert!(app.prefs.enter_ticket_page);
         let ctx = app.ctx();
         app.dispatch(Verb::EnterTicketPage, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert!(!app.prefs.enter_ticket_page);
+        let ctx = app.ctx();
+        app.dispatch(Verb::EnterTicketPage, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert!(app.prefs.enter_ticket_page);
     }
 
     #[test]
@@ -31088,6 +31094,7 @@ mod tests {
         }
 
         let (mut app, sent, sid) = app_with_claude(SessionState::Sleeping, false);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         let inner = std::mem::replace(&mut app.client, Box::new(Dead));
         app.client = Box::new(RefuseResume(inner));
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -31116,6 +31123,7 @@ mod tests {
 
         for wakes in [true, false] {
             let (mut app, sent, sid) = app_with_claude(SessionState::Sleeping, false);
+            app.seed_pref(|p| p.enter_ticket_page = false);
             let inner = std::mem::replace(&mut app.client, Box::new(Dead));
             app.client = Box::new(ParkedResume(inner));
             let hold = slow(&mut app);
@@ -31147,6 +31155,7 @@ mod tests {
     #[test]
     fn refused_focus_falls_open_to_the_ticket_screen() {
         let (mut app, _sent, _sid) = app_with_claude(SessionState::Running, true);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(app.pending_attach.is_none());
         assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
@@ -31174,6 +31183,7 @@ mod tests {
     #[test]
     fn a_failed_handover_gives_the_focus_back() {
         let (mut app, sent, sid) = app_with_claude(SessionState::Running, false);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(app.pending_attach.take().is_some());
         app.handover_failed(&anyhow::anyhow!("exited with exit status: 1"));
@@ -31198,6 +31208,7 @@ mod tests {
     #[test]
     fn a_failed_give_back_keeps_the_board_up_and_says_both() {
         let (mut app, _sent, _sid) = app_with_claude(SessionState::Running, false);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(app.pending_attach.take().is_some());
         app.client = Box::new(Dead);
@@ -31220,6 +31231,7 @@ mod tests {
     #[test]
     fn an_attach_tells_tmux_the_terminal_draws_hyperlinks() {
         let (mut app, _sent, _sid) = app_with_claude(SessionState::Running, false);
+        app.seed_pref(|p| p.enter_ticket_page = false);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert_eq!(app.pending_attach.take(), Some(vec!["tmux".to_string()]));
         app.after_handover().unwrap();

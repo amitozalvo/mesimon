@@ -5,7 +5,7 @@
    Dec│  Theme               Keep this machine awake   ○ off                                                     │
       │                      Awake on Remote Control   ○ off                                                     │
    Key│  Appearance          Snake while idle          ○ off                                                     │
-      │                      Enter on a card           ● agent   ○ ticket page                                   │
+      │                      Enter on a card           ○ agent   ● ticket page                                   │
       │  Notifications       Mouse                     ● on                                                      │
       │                      Editor                    auto                                                      │
       │▎ Behaviour                                                                                               │

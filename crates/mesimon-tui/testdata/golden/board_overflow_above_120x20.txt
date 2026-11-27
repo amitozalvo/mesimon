@@ -17,4 +17,4 @@
 
 
  T-11 Load 11 ∙ created >1y ago
- enter agent ∙ space ticket ∙ HJKL move card ∙ tab description                                        esc menu ∙ ? keys
+ enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys

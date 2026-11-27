@@ -53,9 +53,8 @@ pub enum PrefKey {
     /// click (T-870), only once the person turns it on (T-884). About the
     /// person, so the machine's alone.
     IdleSnake,
-    /// Enter on a card whose agent is running opens the ticket page, as it
-    /// does on every other card, instead of the agent's pane (T-1173). Off
-    /// by default; about how the person moves, so the machine's alone.
+    /// Board Enter opens the ticket page by default. The agent option goes
+    /// directly to the agent. This preference belongs to the machine.
     EnterTicketPage,
     /// The ticket page shows its description whole, or folded to its first
     /// row (T-1302): `tab` on the page flips it, for every ticket at once.

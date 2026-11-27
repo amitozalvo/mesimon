@@ -9,7 +9,7 @@
    │   hjkl      move around           o         new ticket                              x         sleep sessions   │
    │   g         top of column         c         copy id                                                            │
    │   G         bottom of column      > <       move card, stay on original column    VIEW                         │
-   │   enter     agent                 HJKL      move card                               !         terminal         │
+   │   enter     ticket                HJKL      move card                               !         terminal         │
    │   space     ticket                O         new column                              P         show every reply │
    │   /         search                r         rename                                  $         show costs       │
    │                                   ^o        crown                                   b         table            │
@@ -27,4 +27,4 @@
 
 
  T-3 Fix OSC-11 detection ∙ created >1y ago
- enter agent ∙ space ticket ∙ HJKL move card ∙ tab description                                        esc menu ∙ ? keys
+ enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys

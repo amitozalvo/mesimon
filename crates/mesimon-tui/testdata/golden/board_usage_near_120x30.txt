@@ -27,4 +27,4 @@
 
 
  T-1 Decay treatments ∙ created >1y ago                                                      claude 5h 86% resets 17:50
- enter agent ∙ space ticket ∙ HJKL move card ∙ tab description                                        esc menu ∙ ? keys
+ enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys

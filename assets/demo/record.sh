@@ -118,10 +118,12 @@ mkdir -p "$HOME/.local/state/mesimon" \
 # show every card's latest reply (the `P` peek), so a feed viewer can read
 # what each agent is doing. The demo, agent and crown takes never open a
 # ticket page (T-1134): the cursor card's reply (the `p` peek) says on the
-# board what its agent asked or did.
+# board what its agent asked or did. The agent take uses agent mode to
+# step directly from a card into the agent's terminal.
 case $TAPE in
     reddit | prs) echo '{"schema_version":1,"peek":"all"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    demo | agent | crown) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    agent) echo '{"schema_version":1,"merge_train":false,"peek":"cursor","enter_opens_ticket_page":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    demo | crown) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
     *) echo '{"schema_version":1,"merge_train":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
 esac
 # The reddit clip's workers raise their hands one at a time (stub-claude.py,

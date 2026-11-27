@@ -27,4 +27,4 @@
 
 
  T-3 Fix OSC-11 ∙ created >1y ago
- enter agent ∙ space ticket ∙ ^j summary ∙ HJKL move card ∙ tab description                           esc menu ∙ ? keys
+ enter ticket ∙ space ticket ∙ ^j summary ∙ HJKL move card ∙ tab description                          esc menu ∙ ? keys

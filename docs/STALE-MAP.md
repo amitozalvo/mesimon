@@ -52140,3 +52140,24 @@ while the snapshot lane still holds its reply.
 `cargo ut --no-fail-fast` reproduced only the known T-1491 help-search
 failure for `what can my agents see`. All three affected board e2es passed
 with a clean fixture audit. `git diff --check` passed.
+
+## The ticket page is the Board Enter default (T-1539, 2026-11-27)
+
+**Settings › Behaviour › Enter on a card** now selects **ticket page** for
+a fresh installation and for a preferences file with the key absent.
+An explicit `"enter_opens_ticket_page": false` still selects **agent**.
+Space always opens the ticket page. The guide, Settings detail and tour
+describe the default.
+
+Changing only `Prefs::default()` would leave the agent fallback in a
+partial preferences file. The loader has its own fallback, and the
+preference test exercises both paths and a saved `false`. Tests that
+attach directly and the agent demo recorder select agent mode explicitly.
+The PTY fixture already did so.
+
+The unit run passed all tour and TUI cases and reproduced only the known
+T-1491 help-search failure for `what can my agents see`. All eight affected
+board and help integration tests passed with a clean fixture audit. The 71
+goldens changed only the Enter hints and the Settings selection markers.
+The demo recorder passed `bash -n` and its agent preference parsed as
+`false`. `git diff --check` passed.

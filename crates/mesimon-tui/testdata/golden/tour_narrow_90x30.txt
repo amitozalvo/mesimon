@@ -22,7 +22,7 @@
  │ │                                                                                  │ │
  │ │                                                                                  │ │
  │ │ T-1 Fix the login redirect ∙ created just now                                    │ │
- │ │ enter agent ∙ space ticket ∙ HJKL move card                    esc menu ∙ ? keys │ │
+ │ │ enter ticket ∙ space ticket ∙ HJKL move card                   esc menu ∙ ? keys │ │
  │ ╰──────────────────────────────────────────────────────────────────────────────────╯ │
  │                                                                                      │
  │                                                                                      │

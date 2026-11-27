@@ -82,8 +82,8 @@ Code, Codex or agy, signed in. mesimon brings its own tmux on every platform. [R
    said, then `m` twice to merge its branch.
 
 If a card lights before then, its agent is asking you something. Press `shift+enter` on the
-card to answer it, or `enter` to go into the agent's own terminal with the default Enter setting.
-`ctrl-]` brings you back.
+card to answer it, or press `enter` to open the ticket page, then `enter` again on the agent
+to step into its terminal. `ctrl-]` brings you back.
 
 `shift+enter` needs a terminal that reports it, such as iTerm2, Ghostty, kitty or WezTerm. If
 `?` does not list it, press `enter` in step 4 to save the ticket. Press `space` to open its
@@ -94,14 +94,14 @@ page, then `enter` on `+ agent session` to start the agent and type the task int
 
 ## Tour
 
-**Your agent, your way.** By default `enter` on a board card takes you into Claude Code, Codex
-or agy. It starts an agent when the seat is empty and wakes a parked agent. **Settings › Behaviour
-› Enter on a card** can route `enter` to the ticket page on every card. `space` always opens it.
+**Your agent, your way.** By default `enter` on a board card opens its ticket page. Choose
+**agent** in **Settings › Behaviour › Enter on a card** to go directly to Claude Code, Codex or
+agy, waking a parked agent or starting one when the seat is empty. `space` always opens the page.
 
 ![From the board into the agent's own terminal, a message typed to it, and back to the board](assets/demo/agent.gif)
 
-<sub>`enter` steps into the agent's own terminal, where you type to it as you always do, and
-`ctrl-]` steps back out while it keeps working.</sub>
+<sub>With Enter on a card set to agent, `enter` steps into the agent's terminal and `ctrl-]`
+returns to the board while it keeps working.</sub>
 
 **Search.** `/` finds any ticket by a word of its title, key, column or tag, or a line in one of its notes.
 

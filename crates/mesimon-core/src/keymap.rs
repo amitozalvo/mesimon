@@ -5625,7 +5625,7 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
     MenuItem {
         verb: Verb::EnterTicketPage,
         label: |_| "Enter on a card".into(),
-        detail: |_| "space always opens the ticket page".into(),
+        detail: |_| "ticket page is the default ∙ space always opens it".into(),
         avail: always,
         key: "",
     },

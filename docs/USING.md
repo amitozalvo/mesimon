@@ -162,10 +162,9 @@ opens the folder; `ctrl-c` quits. Each of these is a setting afterwards: each co
 column's *Tools* and *Agents › Agent brief* change that. *Settings › About* opens mesimon's
 project page.
 
-On the board, `o` adds a ticket, `space` always opens its page, and `enter` follows
-**Settings › Behaviour › Enter on a card**. `HJKL` or shift+arrows move the card (`>` or `<`
-twice does too). `p` shows each agent's latest reply under its card, `,` opens Settings, and `q`
-quits.
+On the board, `o` adds a ticket, `enter` opens its page by default, and `space` always opens
+it. `HJKL` or shift+arrows move the card (`>` or `<` twice does too). `p` shows each agent's
+latest reply under its card, `,` opens Settings, and `q` quits.
 
 `/` searches. Type any part of a ticket's title, its key, its column or a tag it wears and the
 list narrows as you go; `ctrl-n` / `ctrl-p` walk it, `enter` puts the cursor on that card, `esc`
@@ -180,11 +179,10 @@ anchor at the row's ends.
 
 <sub>Three letters narrow fifteen tickets to one, and `enter` scrolls the board to its card.</sub>
 
-**Settings › Behaviour › Enter on a card** sets where `enter` goes from the board. With
-**agent**, it focuses a live agent, wakes a parked one, resumes an exited agent whose session
-has yet to be dismissed, or starts an agent on an empty seat. With **ticket page**, it opens the
-card's page. On a column heading, `enter` opens the column's settings. On a joined board without
-a checkout, `enter` opens the ticket page.
+**Settings › Behaviour › Enter on a card** defaults to **ticket page**. Switch to **agent** to
+focus a live agent, wake a parked one, resume an exited agent whose session has yet to be
+dismissed, or start an agent on an empty seat. On a column heading, `enter` opens the column's
+settings. On a joined board without a checkout, `enter` opens the ticket page.
 
 A new ticket works in its own worktree, unless Setup said otherwise or its column's *Workspace*
 row chose for it. To change the default for new tickets, put the cursor on a column's heading,
@@ -295,8 +293,8 @@ it, answer its questions, interrupt it: mesimon never sits between you and it.
 
 ![From the board into the agent's own terminal, a message typed to it, and back to the board](../assets/demo/agent.gif)
 
-<sub>`enter` steps into the agent's own terminal, where you type to it as you always do, and
-`ctrl-]` steps back out while it keeps working.</sub>
+<sub>With Enter on a card set to agent, `enter` steps into the agent's terminal and `ctrl-]`
+returns to the board while it keeps working.</sub>
 
 The board is deliberately quiet — exactly one saturated colour exists, and it means *this
 session is waiting on you*.

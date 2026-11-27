@@ -404,8 +404,8 @@ pub(crate) struct Prefs {
     /// no key or click (T-870). OFF by default (T-884): a game is a thing
     /// the person asks for, never a thing the board starts by itself.
     pub idle_snake: bool,
-    /// Board Enter opens the ticket page on every card when set.
-    /// The default opens the agent's pane.
+    /// Board Enter opens the ticket page by default. Turning this off
+    /// makes Enter go to the agent.
     pub enter_ticket_page: bool,
     /// The board says it out loud (T-282): an OS banner and a sound when an
     /// agent needs you. OFF by default and deliberately — the board is quiet
@@ -548,7 +548,7 @@ impl Default for Prefs {
             keep_awake: false,
             keep_awake_remote: false,
             idle_snake: false,
-            enter_ticket_page: false,
+            enter_ticket_page: true,
             notify: true,
             notify_done: true,
             notify_focused: false,
@@ -1492,7 +1492,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
     let keep_awake = doc.get(KEEP_AWAKE_KEY).and_then(Value::as_bool).unwrap_or(false);
     let keep_awake_remote = flag(KEEP_AWAKE_REMOTE_KEY, false);
     let idle_snake = flag(IDLE_SNAKE_KEY, false);
-    let enter_ticket_page = flag(ENTER_TICKET_PAGE_KEY, false);
+    let enter_ticket_page = flag(ENTER_TICKET_PAGE_KEY, true);
     let notify = doc.get(NOTIFY_KEY).and_then(Value::as_bool).unwrap_or(true);
     let notify_done = doc.get(NOTIFY_DONE_KEY).and_then(Value::as_bool).unwrap_or(true);
     let notify_focused = doc.get(NOTIFY_FOCUSED_KEY).and_then(Value::as_bool).unwrap_or(false);
@@ -2333,23 +2333,24 @@ mod tests {
         assert!(!PrefKey::IdleSnake.board_overridable());
     }
 
-    /// Enter on a card: absent is the agent, the ticket
-    /// page round-trips, and a board cannot take it — how a person moves
-    /// through their boards is theirs.
+    /// The ticket page is the default, and an explicit agent choice round-trips.
     #[test]
-    fn enter_ticket_page_defaults_off_and_round_trips() {
+    fn enter_ticket_page_defaults_on_and_round_trips() {
         let p = scratch("enterticketpage");
+        assert!(Prefs::default().enter_ticket_page);
+        assert!(load(&p).prefs.enter_ticket_page, "a missing file uses the default");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, r#"{"schema_version":1,"dark":"blue"}"#).unwrap();
         let mut l = load(&p);
-        assert!(!l.prefs.enter_ticket_page, "absent is the default: the agent");
-        assert_eq!(l.prefs.word(PrefKey::EnterTicketPage), "off");
-        l.prefs.enter_ticket_page = true;
+        assert!(l.prefs.enter_ticket_page, "a missing key uses the default");
+        assert_eq!(l.prefs.word(PrefKey::EnterTicketPage), "on");
+        l.prefs.enter_ticket_page = false;
         save(&p, &l.prefs).unwrap();
         let l = load(&p);
-        assert!(l.prefs.enter_ticket_page);
+        assert!(!l.prefs.enter_ticket_page);
+        assert_eq!(l.prefs.word(PrefKey::EnterTicketPage), "off");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(v["enter_opens_ticket_page"], true);
+        assert_eq!(v["enter_opens_ticket_page"], false);
         assert!(!PrefKey::EnterTicketPage.board_overridable());
     }
 

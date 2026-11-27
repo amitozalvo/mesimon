@@ -15695,7 +15695,7 @@ fn golden_board_ticket_links_120() {
     // styling"): `^k` and its word wear what `enter` and its word do.
     let at = |words: &str| footer[..footer.find(words).expect(words)].width() as u16;
     let (k, enter) = (at("^k"), at("enter"));
-    for (a, b) in [(k, enter), (at("↗ links") + 2, at("agent"))] {
+    for (a, b) in [(k, enter), (at("↗ links") + 2, at("ticket"))] {
         assert_eq!(
             (buf[(a, y)].fg, buf[(a, y)].modifier),
             (buf[(b, y)].fg, buf[(b, y)].modifier),
@@ -15721,8 +15721,12 @@ fn the_board_footer_keeps_the_cards_keys_and_u_moves_up() {
     for gone in ["o new ticket", "r rename", "merge by hand", "describe ∙"] {
         assert!(!footer.contains(gone), "{gone}: {footer}");
     }
-    assert!(footer.starts_with(" enter agent ∙ space ticket ∙"), "{footer}");
+    assert!(footer.starts_with(" enter ticket ∙ space ticket ∙"), "{footer}");
     assert!(footer.contains("tab description"), "{footer}");
+    app.seed_pref(|p| p.enter_ticket_page = false);
+    let rows = render(&app, 120, 30);
+    assert!(rows[29].starts_with(" enter agent ∙ space ticket ∙"), "{}", rows[29]);
+    app.seed_pref(|p| p.enter_ticket_page = true);
     app.seed_archive_undo(ulid_n(99));
     assert!(app.ctx().can_undo);
     let rows = render(&app, 120, 30);
