@@ -1,6 +1,7 @@
 """Operator-side assertions for agy_e2e::staged_launch. All paths belong to Bed."""
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -191,7 +192,26 @@ def publication(w, ticket):
     for target in (["-t", "=" + stage], []):
         with terminal([*attach, *target]) as (proc, fd):
             os.write(fd, b"ATTACH_BYTES\r")
-            proc.wait(timeout=0.8)
+            # Even after the server detaches, the client can block printing
+            # its notice if nobody reads the PTY. Drain it within the same deadline.
+            deadline = time.monotonic() + 0.8
+            notice = f"[detached (from session {stage})]".encode()
+            output = bytearray()
+            while notice not in output:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                    break
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break  # Linux PTY hangup.
+                if not chunk:
+                    break
+                output.extend(chunk)
+            assert proc.wait(timeout=max(0, deadline - time.monotonic())) == 0
+            assert notice in output, (target, output)
     tm("send-keys", "-t", pane, "-l", "PANEL_BYTES")
     tm("send-keys", "-t", pane, "Enter")
     assert not public(name)

@@ -52699,3 +52699,24 @@ Refuted:
   or `Starter offer` on a guided-tour practice board, or encoding
   `has_crown_docs` as a bare `bool` (which conflates older hosts with missing
   files).
+
+## Staged agy attach tests drain the client PTY (T-1560, 2026-11-28)
+
+The bundled tmux 3.6a timed out waiting for the staged attach process to
+exit. Server traces on 3.6a and 3.8 show the session-local `client-attached`
+hook selecting the attaching client and completing the detach handshake in
+milliseconds. At timeout, `list-clients` was empty and the 3.6a client was
+blocked in `printf` writing its detach notice to the unread PTY. Draining the
+PTY let the same client exit zero. Tracing also reproduced the stall on 3.8.
+The 3.6a client restores blocking stdio before printing the notice, while
+3.8 restores it afterward. Both servers also restore blocking mode on the
+shared PTY during detach, so either client can stall on an unread master.
+
+The fixture now reads PTY output within the original 0.8 s deadline and
+requires the staged session's detach notice and a zero exit for both explicit
+and default attaches. The birth, panel and publication input checks still
+exercise the existing session-local hook and its teardown.
+
+All 20 staged-launch cases passed on each binary. The publication case also
+passed on the mod road and with server tracing. Disabling the hook on a
+disposable server still produced a timeout.
