@@ -242,12 +242,12 @@ PC
   d=$(unpack "tmux-$TMUX_V.tar.gz")
   # --enable-static is Linux-only: it passes -static to the link, which musl
   # honours and macOS refuses (libSystem has no static form).
-  local static=()
-  [ "$OS" = darwin ] || static=(--enable-static)
+  local cfg=(--prefix="$STAGE" --enable-utf8proc)
+  [ "$OS" = darwin ] || cfg+=(--enable-static)
   ( cd "$d" && PKG_CONFIG_PATH="$STAGE/lib/pkgconfig" \
       CPPFLAGS="-I$STAGE/include -I$STAGE/include/ncursesw" \
       LDFLAGS="-L$STAGE/lib" \
-      ./configure --prefix="$STAGE" --enable-utf8proc "${static[@]}" >/dev/null && \
+      ./configure "${cfg[@]}" >/dev/null && \
     make -j"$JOBS" >/dev/null )
   cp "$d/tmux" "$OUT/tmux"
 

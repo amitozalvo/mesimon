@@ -52732,3 +52732,11 @@ The release handoff checks the path and digest of the bundled macOS tmux
 against the two-road stamp. The host preflight found the relay checkout,
 musl compilers and Rust targets, nextest, and bundled tmux artifacts missing.
 Docker answered the preflight probe.
+
+## Bundled tmux builds with Bash 3.2 nounset (T-1559, 2026-11-28)
+
+The macOS tmux build reached configure and failed on `static[@]` under
+Bash 3.2 with `set -u`. Its Darwin branch left that array empty. The
+configure argument array now starts with the prefix and utf8proc flags,
+and Linux appends its static-link flag. The ncurses terminfo array already
+has two arguments on Darwin and three on Linux before expansion.
