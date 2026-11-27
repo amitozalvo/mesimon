@@ -1432,7 +1432,8 @@ pub(super) fn merge_verdict(started: bool, heard: &Heard, now: &Told) -> Option<
 /// board, `delivered (merge_state merged, after a restart)`. So a branch
 /// the crown was told merged is no news while it reads merged, and a tip
 /// moved while unmerged is no delivery (`verdict` still says one where a
-/// turn ran). The baseline moves either way.
+/// turn ran). The caller keeps the old baseline for a delivery suppressed
+/// while its turn is open.
 pub(super) fn unturned(
     cause: Option<WakeCause>,
     told: Option<&Told>,
@@ -1781,8 +1782,9 @@ pub(super) enum ProbeWhy {
     /// The first look at a worker after a daemon restart (T-602), for the
     /// turn the last daemon did not judge, if any: what changed while no
     /// daemon was looking — a merge among it — is said once, `after a
-    /// restart`.
-    Restart { asked: Option<TurnAsk>, fresh: bool },
+    /// restart`. `turn_open` records whether the worker still owed an end
+    /// when this look was sent, even if the end arrives while Git is read.
+    Restart { asked: Option<TurnAsk>, fresh: bool, turn_open: bool },
     /// The crown just started a checkout worker: its HEAD now is the line
     /// the first turn's commits are judged against.
     Baseline,
@@ -2116,7 +2118,11 @@ impl Daemon {
             let fresh = end_turn && self.turns_open.remove(&worker);
             let u = owed.join(Unjudged { asked, fresh });
             // Recovery can combine an older unjudged end with this one.
-            self.probe_turn(worker, ProbeWhy::Restart { asked: u.asked, fresh: u.fresh });
+            let turn_open = self.turns_open.contains(&worker);
+            self.probe_turn(
+                worker,
+                ProbeWhy::Restart { asked: u.asked, fresh: u.fresh, turn_open },
+            );
             return;
         }
         if end_turn {
@@ -2194,7 +2200,11 @@ impl Daemon {
             }
             let had_turn = close_turn && self.turns_open.remove(&worker);
             let u = owed.join(Unjudged { asked, fresh: end_turn && had_turn });
-            self.probe_turn(worker, ProbeWhy::Restart { asked: u.asked, fresh: u.fresh });
+            let turn_open = self.turns_open.contains(&worker);
+            self.probe_turn(
+                worker,
+                ProbeWhy::Restart { asked: u.asked, fresh: u.fresh, turn_open },
+            );
         }
         if expired && self.crown_recheck.is_empty() {
             for h in self.crown_heard.values_mut().filter(|h| h.looks == 0) {
@@ -2295,7 +2305,7 @@ impl Daemon {
         };
         let heard = self.crown_heard.entry(worker).or_default();
         heard.looks += 1;
-        if let ProbeWhy::Turn { asked, fresh, .. } | ProbeWhy::Restart { asked, fresh } = why {
+        if let ProbeWhy::Turn { asked, fresh, .. } | ProbeWhy::Restart { asked, fresh, .. } = why {
             let u = Unjudged { asked, fresh };
             heard.unjudged = Some(heard.unjudged.map_or(u, |o| o.join(u)));
         }
@@ -2356,7 +2366,7 @@ impl Daemon {
         };
         let (asked, fresh, restart, tasks) = match p.why {
             ProbeWhy::Turn { asked, fresh, tasks } => (asked, fresh, false, tasks),
-            ProbeWhy::Restart { asked, fresh } => (asked, fresh, true, None),
+            ProbeWhy::Restart { asked, fresh, .. } => (asked, fresh, true, None),
             ProbeWhy::Baseline => (None, false, false, None),
         };
         let answered = asked.and_then(TurnAsk::crown) == Some(p.crown);
@@ -2409,11 +2419,23 @@ impl Daemon {
         } else {
             None
         };
-        let before = heard.judged.replace(now.clone());
         let held = heard.deferred.as_ref().map(|h| h.cause);
-        let mut cause = verdict(before.as_ref(), &now, answered, merge_step, fresh).max(landed);
-        if restart && !fresh {
-            cause = unturned(cause, heard.told.as_ref(), &now);
+        let unfiltered =
+            verdict(heard.judged.as_ref(), &now, answered, merge_step, fresh).max(landed);
+        let mut cause = if restart && !fresh {
+            unturned(unfiltered, heard.told.as_ref(), &now)
+        } else {
+            unfiltered
+        };
+        // A silent restart look at an open turn leaves its unreported
+        // delivery for the real end to judge against the old tip.
+        let pending_delivery =
+            matches!(p.why, ProbeWhy::Restart { fresh: false, turn_open: true, .. })
+                && landed.is_none()
+                && unfiltered == Some(WakeCause::Delivered)
+                && cause.is_none();
+        if !pending_delivery {
+            heard.judged = Some(now.clone());
         }
         cause = unparked(cause, parked);
         // Work the merged notice's turn left on the branch (T-1203): a fix
@@ -6883,7 +6905,7 @@ pub(in crate::server) mod tests {
                 hand_tip: None,
                 worker: b.worker,
                 crown: b.crown,
-                why: ProbeWhy::Restart { asked: None, fresh },
+                why: ProbeWhy::Restart { asked: None, fresh, turn_open: false },
                 gen,
                 found: Found::Branch(found.clone(), Vec::new()),
             });
@@ -7085,15 +7107,27 @@ pub(in crate::server) mod tests {
         assert!(b.d.crown_recheck.contains_key(&b.worker));
     }
 
-    // Exercise the daemon's restart and wake decisions with an injected Git reading.
-    fn land_restart_look(d: &mut Daemon, rx: &std::sync::mpsc::Receiver<Msg>, look: BranchLook) {
-        d.hear_restored();
-        let Msg::TurnProbed(mut probe) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+    // Keep the probe's reason from the daemon and supply the Git reading.
+    fn branch_probe(rx: &std::sync::mpsc::Receiver<Msg>, look: BranchLook) -> TurnProbe {
+        let Msg::TurnProbed(mut probe) =
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
         else {
-            panic!("expected the restart's Git probe");
+            panic!("expected a Git probe");
         };
         probe.found = Found::Branch(look, vec![]);
+        probe
+    }
+
+    fn land_restart_look(
+        d: &mut Daemon,
+        rx: &std::sync::mpsc::Receiver<Msg>,
+        look: BranchLook,
+    ) -> ProbeWhy {
+        d.hear_restored();
+        let probe = branch_probe(rx, look);
+        let why = probe.why;
         d.on_turn_probed(probe);
+        why
     }
 
     #[test]
@@ -7133,6 +7167,60 @@ pub(in crate::server) mod tests {
     }
 
     #[test]
+    fn monitoring_preserves_an_unheard_delivery_for_the_live_end() {
+        use crate::server::{Asker, QueuedSeat};
+
+        for (name, queued, end_while_looking) in
+            [("deliver", false, false), ("queued", true, false), ("end-in-flight", true, true)]
+        {
+            let mut b = watched_bed(name, Some(branch("aaa", "clean", 0, "TODO")));
+            let (worker, seat) = (b.worker, b.seat);
+            sampled_branch(&mut b, "bbb", false);
+            let look = BranchLook { tip: "bbb".into(), ahead: 1, ..Default::default() };
+            at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
+            b.d.turns_open.insert(worker);
+            restore_crown_ledger(&mut b);
+            let (tx, rx) = std::sync::mpsc::channel();
+            b.d.tx = tx;
+
+            let outstanding = if end_while_looking {
+                b.d.hear_restored();
+                Some(branch_probe(&rx, look.clone()))
+            } else {
+                land_restart_look(&mut b.d, &rx, look.clone());
+                None
+            };
+            assert!(owed_for(&b.d, worker).is_none(), "{name}: silent while monitoring");
+            if queued {
+                b.d.park_ask(
+                    worker,
+                    QueuedSeat::Pane(seat),
+                    "follow-up".into(),
+                    Asker::Person,
+                    false,
+                    false,
+                )
+                .unwrap();
+                assert!(b.d.pending_on(worker, Some(&look)).busy());
+            }
+            at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
+            b.d.turn_ended(worker, true);
+            assert!(!b.d.turns_open.contains(&worker));
+            if let Some(probe) = outstanding {
+                b.d.on_turn_probed(probe);
+                assert!(owed_for(&b.d, worker).is_none(), "{name}: the restart look is silent");
+            }
+            b.d.on_turn_probed(branch_probe(&rx, look));
+
+            let wake = owed_for(&b.d, worker).unwrap_or_else(|| panic!("{name}: delivery lost"));
+            assert_eq!(wake.cause, WakeCause::Delivered, "{name}");
+            let delivered = wake.to.as_ref().unwrap();
+            assert_eq!((delivered.tip.as_str(), delivered.ahead), ("bbb", 1), "{name}");
+            assert!(wake.changed().contains(&"merge_state clean → ahead".into()), "{name}");
+        }
+    }
+
+    #[test]
     fn monitoring_hears_a_merge_in_the_restart_gap_without_finishing_the_turn() {
         let mut b = watched_bed("monitor-merge-in-gap", Some(branch("aaa", "ahead", 1, "TODO")));
         let (worker, seat) = (b.worker, b.seat);
@@ -7160,15 +7248,23 @@ pub(in crate::server) mod tests {
     #[test]
     fn a_restart_discards_open_turns_for_seats_without_panes() {
         for (name, state) in [("asleep", SessionState::Sleeping), ("exited", crashed())] {
-            let mut b = watched_bed(name, Some(Told::default()));
+            let mut b = watched_bed(name, Some(branch("aaa", "clean", 0, "TODO")));
             let (worker, seat) = (b.worker, b.seat);
+            sampled_branch(&mut b, "aaa", false);
             at(&mut b, seat, state);
             b.d.turns_open.insert(worker);
             restore_crown_ledger(&mut b);
 
-            b.d.hear_restored();
+            let (tx, rx) = std::sync::mpsc::channel();
+            b.d.tx = tx;
+            let why = land_restart_look(
+                &mut b.d,
+                &rx,
+                BranchLook { tip: "aaa".into(), ..Default::default() },
+            );
+            assert!(matches!(why, ProbeWhy::Restart { fresh: false, .. }), "{name}: {why:?}");
             assert!(!b.d.turns_open.contains(&worker), "{name}");
-            assert!(!b.d.crown_heard[&worker].unjudged.is_some_and(|u| u.fresh), "{name}");
+            assert!(owed_for(&b.d, worker).is_none(), "{name}");
         }
     }
 

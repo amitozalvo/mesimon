@@ -3042,7 +3042,7 @@ Reply with the single word ready and end your turn."""
             # `screen` is words the pane must show first, `keys` what tmux
             # sends (`literal` typed as text), `hold` seconds the rig then
             # watches before the step ends, `until` the card word it then
-            # waits for, `fed` a board line for the ticket it waits for
+            # waits for, `before_fed` a board line for the ticket it waits for
             # first. The press's time is kept for the checks (`keys`).
             rec = self.agent_of(self.board(), test["ticket"])
             pane = sid16(rec["id"])
@@ -3051,10 +3051,11 @@ Reply with the single word ready and end your turn."""
                     self.tmux("capture-pane", "-p", "-t", pane).stdout, 60, self.watch):
                 record["failures"].append(f"the pane never showed {step['screen']!r}")
                 return False
-            if step.get("fed") and not self.wait_for(f"the board's {step['fed']}", lambda: any(
-                    l.get("kind") == "board" and l.get("cmd") == step["fed"]
+            if step.get("before_fed") and not self.wait_for(
+                    f"the board's {step['before_fed']}", lambda: any(
+                    l.get("kind") == "board" and l.get("cmd") == step["before_fed"]
                     and l.get("ticket") == test["ticket"] for l in self.feed_lines), 60, self.watch):
-                record["failures"].append(f"the board never said {step['fed']}")
+                record["failures"].append(f"the board never said {step['before_fed']}")
                 return False
             time.sleep(step.get("before", 1))
             self.watch()
@@ -3611,6 +3612,8 @@ Reply with the single word ready and end your turn."""
         if what == "binary_back":
             return self.restore_binary(record)
         if what == "restart":
+            # A case may restart twice. Count wakes from the first handover.
+            record.setdefault("step_ms", {}).setdefault(what, int(time.time() * 1000))
             mark = len(self.feed_lines)
             if not self.restart():
                 record["failures"].append("the daemon would not restart")

@@ -52567,3 +52567,16 @@ growing from `9s` to `10s` could also shorten the same live label enough to
 restart its reveal. Consecutive variants of a pending thought share a clock
 when a clipped prefix spans at least 12 characters and two words. The next
 working spell starts a fresh clock.
+### Post-merge audit
+
+A restart look could suppress a monitoring worker's delivery and still advance
+the Git baseline, so its eventual end read as a bare finish or stayed silent
+with follow-up words queued. The probe records whether the turn was open when
+it started and preserves the prior baseline when the restart suppresses an
+unmerged delivery. The live end can then report the commit, even if it arrived
+while the restart look was in flight. A closed turn's restart look still updates
+the baseline as in T-1276.
+
+BG2 checks owed wakes in the activity feed from the first handover. Counting
+the crown's transcript could miss a wake already owed while the mod bridge
+reconnected. An offline regression checks that exact ordering.

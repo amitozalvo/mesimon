@@ -110,6 +110,13 @@ def validate_case(case):
         action = step["rig"]
         if action not in WORKER_STEPS | CROWN_STEPS | BOARD_STEPS:
             fail(f"unknown rig step {action!r}")
+        if "fed" in step:
+            if action != "restart":
+                fail("fed is only valid on a restart step")
+            if "key" not in owners:
+                fail("restart with fed needs a worker on key")
+            if not isinstance(step["fed"], str) or not step["fed"].strip():
+                fail("restart with fed needs a board event name")
         if action in CROWN_STEPS and uncrowned:
             fail(f"{action} needs a crown")
         if action in ("peer_reply", "peer_ask", "peer_stop") and "peer_board" not in seen_steps:
@@ -175,6 +182,13 @@ def validate_case(case):
                                   "state", "stop_reason", "filed", "all", "on", "fed"}
         if unknown:
             fail(f"unknown until selector {sorted(unknown)}")
+        if "stop_reason" in until:
+            reason = until["stop_reason"]
+            if reason not in ("end_turn", "interrupted", "background", "monitoring", "unknown"):
+                fail(f"unknown stop reason {reason!r}")
+            state = "working" if reason == "background" else "idle"
+            if until.get("state", "idle") != state:
+                fail(f"stop reason {reason!r} needs state {state!r}")
         scripted = re.findall(r"\bcall start_agent for \{(key\d*)\}", words, re.I)
         starts = step.get("starts", scripted)
         if not isinstance(starts, list):

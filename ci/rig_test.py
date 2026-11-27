@@ -135,6 +135,61 @@ class PreflightTests(unittest.TestCase):
         del case["steps"][1]["background_at_stop"]
         self.refused(case, "BG1 step 2: a worker with a background task at Stop reads working")
 
+    def test_restart_feed_wait_requires_a_started_worker(self):
+        case = self.case("BG2")
+        case["steps"].insert(0, case["steps"].pop(1))
+        self.refused(case, "BG2 step 1: restart with fed needs a worker on key")
+        case = self.case("BG2")
+        case["steps"][1]["rig"] = "restart_plain"
+        self.refused(case, "BG2 step 2: fed is only valid on a restart step")
+
+    def test_stop_reason_must_match_the_card_state(self):
+        for reason, state, message in (
+                ("monitor", "idle", "unknown stop reason 'monitor'"),
+                ("monitoring", "working", "stop reason 'monitoring' needs state 'idle'"),
+                ("background", "idle", "stop reason 'background' needs state 'working'")):
+            with self.subTest(reason=reason, state=state):
+                case = self.case("BG2")
+                case["steps"][0]["until"].update(stop_reason=reason, state=state)
+                self.refused(case, f"BG2 step 1: {message}")
+        case = self.case("BG2")
+        case["steps"][0]["until"].update(stop_reason="background", state="working")
+        rig.validate_case(case)
+
+    def test_bg2_catches_a_wake_owed_on_the_first_of_two_restarts(self):
+        for woke in (False, True):
+            with self.subTest(woke=woke):
+                case = self.case("BG2")
+                case["ticket"] = "worker"
+                case["checks"] = [c for c in case["checks"]
+                                  if c.startswith(("no_wake_after:", "wake_count:"))]
+                subject = object.__new__(rig.Rig)
+                subject.feed_lines = []
+                subject.board = lambda: {}
+                subject.agent_of = lambda *_: None
+                subject.ticket = lambda *_: {"short_key": "T-1"}
+                subject.card_words = lambda _: []
+                subject.wait_for = lambda _label, ready, _timeout, _watch: ready()
+
+                def restart():
+                    if woke and not subject.feed_lines:
+                        subject.feed_lines.append({"kind": "crown_wake", "worker": "worker",
+                                                   "cause": "finished", "at_ms": 1100})
+                    subject.feed_lines.append({"kind": "board", "ticket": "worker",
+                                               "cmd": "crown_restart_looked"})
+                    return True
+
+                subject.restart = restart
+                record = {"failures": []}
+                with (patch.object(rig.time, "time", side_effect=[1.0, 2.0]),
+                      redirect_stdout(io.StringIO())):
+                    for step in case["steps"][1:]:
+                        self.assertTrue(subject.rig_step(case, step["rig"], record, step))
+                # Mod delivery has yet to reconnect, so the crown transcript is empty.
+                [(_check, passed, observed)] = subject.check_ticket(
+                    case, "worker", case["title"], subject.feed_lines, record, None, [])
+                self.assertEqual(passed, not woke, observed)
+
     def test_provider_denied_foreground_sleep(self):
         case = self.case("SP1")
         step = case["steps"][2]

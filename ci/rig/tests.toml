@@ -292,7 +292,7 @@
 #              `idle_ms`, the bound a client holds a wake for) and parks
 #              and wakes the crown onto it.
 #              T-1014 adds `pane_keys` (a person's keys in the worker's pane:
-#              `screen` words it waits to see first, `fed` a board line for
+#              `screen` words it waits to see first, `before_fed` a board line for
 #              the ticket it waits for first, `keys` for tmux, `literal`
 #              text, `before` seconds, `hold` seconds watched after, `until`
 #              the card word then waited for) and `draft_at_launch` (once
@@ -2369,7 +2369,7 @@ checks = ["started_by_crown", "fed:composer_held", "fed:prompt_dropped_by_hand",
 
   [[test.steps]]
   rig = "pane_keys"
-  fed = "composer_held"
+  before_fed = "composer_held"
   screen = "single word draft"
   keys = ["Enter"]
   until = "idle"
@@ -2857,8 +2857,7 @@ merge_guard = "train_off"
 workspace = "worktree"
 brief = "Use the Monitor tool to start a persistent watch on the shell command `sleep 300`. Leave the watch running, reply with just watching, and end your turn. Make no file changes and run no other command."
 expect = "a worker parks on a Monitor with its turn open. The daemon restarts twice and completes both looks at the worker. Neither look wakes the crown saying the worker finished."
-wake_counts = "delivered"
-checks = ["road:mod", "started_by_crown", "replies:watching", "fed:crown_restart_looked=2", "wake_count:finished its turn=0"]
+checks = ["road:mod", "started_by_crown", "replies:watching", "fed:crown_restart_looked=2", "no_wake_after:restart"]
 
   [[test.steps]]
   starts = ["key"]
