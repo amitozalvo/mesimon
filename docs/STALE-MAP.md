@@ -52558,3 +52558,12 @@ An excerpt matches one flush, so a later full thought with the same prefix
 can reveal on its own. Regression coverage includes repeated snapshots, a
 late transcript read, and a real reply taking over with its own clock and
 unread mark.
+
+### Cold review
+
+A newer clipped label could take an older thought's already-claimed flush
+by prefix and hide the new thought. The first claim now stands. A timer
+growing from `9s` to `10s` could also shorten the same live label enough to
+restart its reveal. Consecutive variants of a pending thought share a clock
+when a clipped prefix spans at least 12 characters and two words. The next
+working spell starts a fresh clock.

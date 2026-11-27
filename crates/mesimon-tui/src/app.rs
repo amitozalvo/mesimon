@@ -166,8 +166,33 @@ impl AgyCardTurn {
         working_agy(seat) && self.session == seat.id && self.started_at == seat.state_changed_at
     }
 
+    fn observe_live(&mut self, text: &str) {
+        if self.live_thoughts.last().is_some_and(|thought| thought.sample == text) {
+            return;
+        }
+        if let Some(i) = self
+            .live_thoughts
+            .iter()
+            .position(|thought| thought.sample == text || thought.previous_samples.contains(text))
+        {
+            let mut thought = self.live_thoughts.remove(i);
+            if thought.sample != text {
+                thought.replace_sample(AgyLiveThought::new(text.to_owned()));
+            }
+            self.live_thoughts.push(thought);
+            return;
+        }
+        let sample = AgyLiveThought::new(text.to_owned());
+        if let Some(latest) = self.live_thoughts.last_mut().filter(|t| t.reclips(&sample)) {
+            latest.replace_sample(sample);
+        } else {
+            self.live_thoughts.push(sample);
+        }
+    }
+
     fn show_thought(&mut self, words: Option<(String, Option<String>)>, now: u64) -> bool {
         let Some((text, alias)) = words else { return self.thought.take().is_some() };
+        let alias = alias.filter(|alias| alias != &text);
         let seen = self.thought_reveals.get(&text).copied();
         let alias_seen = alias.as_ref().and_then(|words| self.thought_reveals.get(words)).copied();
         let at_ms = seen.into_iter().chain(alias_seen).min().unwrap_or(now);
@@ -187,7 +212,12 @@ impl AgyCardTurn {
 
 struct AgyLiveThought {
     sample: String,
+    previous_samples: std::collections::HashSet<String>,
+    snippet: String,
+    capped: bool,
     words: String,
+    /// The first label's clock also applies to its re-clipped variants.
+    first_words: String,
     /// The excerpt belongs to one flush. A later thought may share its prefix.
     flushed: Option<String>,
 }
@@ -196,7 +226,42 @@ impl AgyLiveThought {
     fn new(sample: String) -> Self {
         let clean = mesimon_core::text::scrub_cells(&sample, false);
         let words = crate::text::one_line(&crate::peek::card_words(&clean));
-        Self { sample, words, flushed: None }
+        Self {
+            sample,
+            previous_samples: Default::default(),
+            snippet: crate::text::one_line(&clean),
+            capped: clean.chars().count() == mesimon_daemon::agents::DETAIL_MAX,
+            first_words: words.clone(),
+            words,
+            flushed: None,
+        }
+    }
+
+    fn replace_sample(&mut self, next: Self) {
+        self.previous_samples.remove(&next.sample);
+        self.previous_samples.insert(std::mem::replace(&mut self.sample, next.sample));
+        self.snippet = next.snippet;
+        self.capped = next.capped;
+        self.words = next.words;
+    }
+
+    fn clip_prefix(words: &str) -> Option<&str> {
+        words.strip_suffix("...").or_else(|| words.strip_suffix('…')).map(str::trim_end)
+    }
+
+    fn reclips(&self, next: &Self) -> bool {
+        // The timer can widen while the same line is live. Require enough
+        // shared prose to distinguish a clipped line from a generic opening.
+        let is_clip_of = |shorter, longer| {
+            Self::clip_prefix(shorter).is_some_and(|prefix| {
+                prefix.chars().count() >= 12
+                    && prefix.split_whitespace().nth(1).is_some()
+                    && Self::clip_prefix(longer).unwrap_or(longer).starts_with(prefix)
+            })
+        };
+        self.flushed.is_none()
+            && (is_clip_of(&self.snippet, &next.snippet)
+                || is_clip_of(&next.snippet, &self.snippet))
     }
 
     fn matches_flush(&self, file: &crate::peek::Peek, words: &str) -> bool {
@@ -211,17 +276,15 @@ impl AgyLiveThought {
         let last_line =
             file.text.as_deref().unwrap_or_default().lines().rfind(|l| !l.trim().is_empty());
         let snippet = crate::text::one_line(&last_line.unwrap_or_default().replace('*', ""));
-        let sample = crate::text::one_line(&self.sample);
-        if snippet == sample {
+        if snippet == self.snippet {
             return true;
         }
-        let capped = self.sample.chars().count() == mesimon_daemon::agents::DETAIL_MAX;
         let clipped = |live: &str, full: &str| {
-            let prefix = live.strip_suffix("...").or_else(|| live.strip_suffix('…'));
-            let prefix = prefix.or_else(|| capped.then_some(live)).unwrap_or("").trim_end();
+            let prefix = Self::clip_prefix(live).or_else(|| self.capped.then_some(live));
+            let prefix = prefix.unwrap_or("");
             !prefix.is_empty() && full.starts_with(prefix)
         };
-        clipped(&sample, &snippet) || clipped(&self.words, words)
+        clipped(&self.snippet, &snippet) || clipped(&self.words, words)
     }
 }
 
@@ -6814,17 +6877,8 @@ impl App {
         }
         let file = peek.as_deref().filter(|p| p.thought);
         let file_words = file.and_then(|p| p.card.as_deref()).map(crate::text::one_line);
-        if let Some(sample) = seat
-            .agy_thought
-            .as_ref()
-            .filter(|sample| turn.live_thoughts.last().is_none_or(|old| old.sample != sample.text))
-        {
-            let thought = match turn.live_thoughts.iter().position(|old| old.sample == sample.text)
-            {
-                Some(i) => turn.live_thoughts.remove(i),
-                None => AgyLiveThought::new(sample.text.clone()),
-            };
-            turn.live_thoughts.push(thought);
+        if let Some(sample) = &seat.agy_thought {
+            turn.observe_live(&sample.text);
         }
         let live_newer = seat.agy_thought.as_ref().is_some_and(|live| {
             file.and_then(|p| p.thought_arrived_ms).is_none_or(|at| at < live.at_ms)
@@ -6836,13 +6890,17 @@ impl App {
             file_words.as_ref().filter(|w| !w.is_empty()),
             turn.live_thoughts.split_last_mut(),
         ) {
-            let matching = if latest.matches_flush(file, words) {
+            let claimed_earlier = latest.flushed.is_none()
+                && earlier.iter().any(|live| live.flushed.as_deref() == Some(words));
+            let matching = if claimed_earlier {
+                None
+            } else if latest.matches_flush(file, words) {
                 Some(latest)
             } else if !live_newer && !turn.thought_reveals.contains_key(words) {
                 // A later sample can arrive before an earlier thought is read
                 // from the file. Only older samples the card revealed can match.
                 earlier.iter_mut().rev().find(|live| {
-                    turn.thought_reveals.contains_key(&live.words)
+                    turn.thought_reveals.contains_key(&live.first_words)
                         && live.matches_flush(file, words)
                 })
             } else {
@@ -6850,11 +6908,15 @@ impl App {
             };
             if let Some(live) = matching {
                 live.flushed.get_or_insert_with(|| words.clone());
-                return Some((words.clone(), Some(live.words.clone())));
+                return Some((words.clone(), Some(live.first_words.clone())));
             }
         }
-        let words = if live_newer { turn.live_thoughts.last()?.words.clone() } else { file_words? };
-        (!words.is_empty()).then_some((words, None))
+        if live_newer {
+            let live = turn.live_thoughts.last()?;
+            return (!live.words.is_empty())
+                .then(|| (live.words.clone(), Some(live.first_words.clone())));
+        }
+        file_words.filter(|words| !words.is_empty()).map(|words| (words, None))
     }
 
     /// Is a new reply, or new crown words, fading in on some resting card?

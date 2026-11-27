@@ -17815,7 +17815,11 @@ fn an_agy_thought_keeps_its_first_reveal_when_the_spinner_text_flushes() {
         ("Checking   the panes", "**Checking** the panes", "Checking the panes"),
         ("Checking the panes...", "Checking the panes.", "Checking the panes."),
         ("Checking the pa…", "Checking the panes", "Checking the panes"),
-        ("Checking the panes...", "Next step\nChecking the panes", "Next step Checking the panes"),
+        (
+            "Checking the \u{200b}pa…",
+            "Next step\nChecking the panes",
+            "Next step Checking the panes",
+        ),
         (&capped, &long, &long),
     ] {
         let path = write_transcript("agy-thought-reveal-once", "");
@@ -17870,6 +17874,7 @@ fn an_agy_thought_keeps_its_first_reveal_when_the_spinner_text_flushes() {
         // A delayed spinner snapshot can win the arrival-time comparison again.
         set_sample(&mut app, Some(Said { text: live.into(), at_ms: u64::MAX }));
         app.poll_board_replies_at(12_000);
+        assert_eq!(app.card_news(ticket).unwrap().0, words);
         assert_clock(&app, 10_000);
         set_sample(&mut app, None);
 
@@ -17896,6 +17901,127 @@ fn an_agy_thought_keeps_its_first_reveal_when_the_spinner_text_flushes() {
         assert!(app.spoke_unseen(ticket));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+}
+
+#[test]
+fn an_agy_spinner_cannot_claim_the_previous_thoughts_flush() {
+    use std::io::Write;
+
+    let ticket = ulid_n(3);
+    let planner = |step_index, thinking| {
+        serde_json::json!({
+            "step_index": step_index, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "DONE", "created_at": "2024-11-27T17:08:31Z", "thinking": thinking
+        })
+    };
+    for flush_first in [false, true] {
+        let path = write_transcript("agy-claimed-thought", "");
+        let mut app = app_with_agy_thought_card(&path);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        if !flush_first {
+            set_agy_thought_sample(&mut app, "Tracing replies", 10_000);
+            assert!(app.poll_board_replies_at(10_000));
+        }
+        writeln!(file, "{}", planner(1, "Tracing replies")).unwrap();
+        app.scan_spoke();
+        app.poll_board_replies_at(11_000);
+        if flush_first {
+            // The first delayed sample can still match an unclaimed flush.
+            set_agy_thought_sample(&mut app, "Tracing repl…", u64::MAX);
+            assert!(!app.poll_board_replies_at(12_000));
+            assert_agy_thought(&app, "Tracing replies", 11_000);
+        } else {
+            assert_agy_thought(&app, "Tracing replies", 10_000);
+        }
+
+        // The spinner for the next step is newer than the claimed transcript.
+        set_agy_thought_sample(&mut app, "Tracing…", u64::MAX);
+        assert!(app.poll_board_replies_at(15_000));
+        assert_agy_thought(&app, "Tracing…", 15_000);
+
+        writeln!(file, "{}", planner(2, "Tracing card renders")).unwrap();
+        app.scan_spoke();
+        assert!(app.poll_board_replies_at(16_000));
+        assert_agy_thought(&app, "Tracing card renders", 15_000);
+        assert!(!app.spoke_unseen(ticket));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn an_agy_spinner_uses_the_same_reveal_when_a_wider_timer_shortens_its_text() {
+    use std::io::Write;
+
+    let path = write_transcript("agy-reclipped-thought", "");
+    let mut app = app_with_agy_thought_card(&path);
+    set_agy_thought_sample(&mut app, "Checking the panes…", 10_000);
+    assert!(app.poll_board_replies_at(10_000));
+    assert_agy_thought(&app, "Checking the panes…", 10_000);
+
+    set_agy_thought_sample(&mut app, "Checking the pane…", 11_000);
+    assert!(app.poll_board_replies_at(11_000));
+    assert_agy_thought(&app, "Checking the pane…", 10_000);
+
+    let thought = serde_json::json!({
+        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2024-11-27T17:08:31Z", "thinking": "Checking the panes and the reply."
+    });
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(file, "{thought}").unwrap();
+    app.scan_spoke();
+    assert!(app.poll_board_replies_at(11_500));
+    assert_agy_thought(&app, "Checking the panes and the reply.", 10_000);
+    set_agy_thought_sample(&mut app, "Checking the panes…", u64::MAX);
+    assert!(!app.poll_board_replies_at(11_750));
+    assert_agy_thought(&app, "Checking the panes and the reply.", 10_000);
+
+    // A one-word prefix alone does not identify a re-clipped thought.
+    set_agy_thought_sample(&mut app, "Investigating replies…", u64::MAX);
+    assert!(app.poll_board_replies_at(12_000));
+    assert_agy_thought(&app, "Investigating replies…", 12_000);
+    set_agy_thought_sample(&mut app, "Investigating…", u64::MAX);
+    assert!(app.poll_board_replies_at(13_000));
+    assert_agy_thought(&app, "Investigating…", 13_000);
+
+    let ticket = ulid_n(3);
+
+    // A new working spell starts a fresh clock even with the exact same label.
+    app.board_mut()
+        .sessions
+        .iter_mut()
+        .find(|s| s.ticket == ticket)
+        .unwrap()
+        .set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+    assert!(app.poll_board_replies_at(14_000));
+    assert!(app.card_news(ticket).is_none());
+    let seat = app.board_mut().sessions.iter_mut().find(|s| s.ticket == ticket).unwrap();
+    seat.set_state(SessionState::Running);
+    seat.state_changed_at = Some(15_000);
+    set_agy_thought_sample(&mut app, "Investigating…", u64::MAX);
+    assert!(app.poll_board_replies_at(15_000));
+    assert_agy_thought(&app, "Investigating…", 15_000);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+fn app_with_agy_thought_card(path: &std::path::Path) -> App {
+    let mut board = fixture(false);
+    attach_transcript(&mut board, path);
+    board.sessions.iter_mut().find(|s| s.ticket == ulid_n(3)).unwrap().kind = SessionKind::Agy;
+    let mut app = app_graphite(board);
+    app.seed_pref(|p| p.new_replies = true);
+    (app.cursor_col, app.cursor_row) = (0, Some(0));
+    app
+}
+
+fn set_agy_thought_sample(app: &mut App, text: &str, at_ms: u64) {
+    let seat = app.board_mut().sessions.iter_mut().find(|s| s.ticket == ulid_n(3)).unwrap();
+    seat.agy_thought = Some(mesimon_core::board::Said { text: text.into(), at_ms });
+}
+
+fn assert_agy_thought(app: &App, words: &str, at_ms: u64) {
+    let ticket = ulid_n(3);
+    assert_eq!(app.card_news(ticket).unwrap().0, words);
+    assert_eq!(app.agy_card_turns[&ticket].thought.as_ref().unwrap().at_ms, at_ms, "{words}");
 }
 
 #[test]
