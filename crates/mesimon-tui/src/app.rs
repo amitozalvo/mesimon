@@ -4448,10 +4448,11 @@ impl App {
         else {
             return Ok(());
         };
-        // An answer asked before the key (T-812 review) shows neither the
-        // session nor the binding, and read as "binding vanished" it stood
-        // the focus down. The first board asked after the key can say.
-        if self.landing <= since {
+        let fresh = self.landing > since;
+        let resume_expired = resume.is_some_and(|(_, deadline)| Instant::now() >= deadline);
+        // An older board cannot settle a parked focus. An expired wake
+        // still falls back to the ticket page if the snapshot lane stalled.
+        if !fresh && !resume_expired {
             return Ok(());
         }
         if self.board.ticket(ticket).is_none() {
@@ -4461,24 +4462,25 @@ impl App {
         // `has_pane`, not `is_live`: a wake parked behind a rebuilt worktree
         // (T-278) leaves a Sleeping record on the ticket, and focusing that
         // would park the same wake again every snapshot.
-        if let Some(sid) = self
-            .rail_sessions(ticket)
-            .iter()
-            .find(|s| {
-                s.kind == kind && resume.is_none_or(|(id, _)| s.id == id) && s.state.has_pane()
-            })
-            .map(|s| s.id)
-        {
-            self.pending_spawn_focus = None;
-            return self.focus_session(sid);
+        if fresh {
+            if let Some(sid) = self
+                .rail_sessions(ticket)
+                .into_iter()
+                .find(|s| {
+                    s.kind == kind && resume.is_none_or(|(id, _)| s.id == id) && s.state.has_pane()
+                })
+                .map(|s| s.id)
+            {
+                self.pending_spawn_focus = None;
+                return self.focus_session(sid);
+            }
         }
-        let binding = self.wt_item(ticket);
+        let binding = if fresh { self.wt_item(ticket) } else { None };
         let worktree_status = binding.map(|w| w.status.as_str());
         // A wake can also wait for the old pane's reaper on an attached
         // worktree or the shared checkout. Neither shows a queued worktree.
         if matches!(worktree_status, Some("queued" | "provisioning"))
-            || (worktree_status != Some("error")
-                && resume.is_some_and(|(_, deadline)| Instant::now() < deadline))
+            || (worktree_status != Some("error") && resume.is_some() && !resume_expired)
         {
             return Ok(());
         }
@@ -14499,7 +14501,7 @@ impl App {
             return Ok(());
         }
 
-        let sid = hot.or_else(|| self.board.live_agent(ticket).map(|s| s.id));
+        let sid = hot.or_else(|| self.board.agent_or_corpse(ticket).map(|s| s.id));
         if let Some(sid) = sid {
             self.focus_session(sid)?;
         } else {
@@ -19467,6 +19469,7 @@ fn column_index(board: &Board) -> (Vec<String>, Vec<bool>, Vec<ColumnWidth>) {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use mesimon_core::board::ExitReason;
 
     pub struct FakeTransport {
         pub board: Board,
@@ -20055,7 +20058,9 @@ pub(crate) mod test_support {
                 }
                 Command::ResumeSession { id, .. } => {
                     if let Some(s) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-                        if matches!(s.state, SessionState::Sleeping) {
+                        if matches!(s.state, SessionState::Sleeping)
+                            || matches!(s.state, SessionState::Exited { reason } if reason != ExitReason::Dismissed)
+                        {
                             s.set_state(SessionState::Spawning);
                             return Ok(Response::Spawned { id, fresh: false });
                         }
@@ -30992,6 +30997,70 @@ mod tests {
     }
 
     #[test]
+    fn board_enter_resumes_an_exited_agent_until_it_is_dismissed() {
+        let ticket = ulid::Ulid(1);
+        for reason in [ExitReason::Crashed, ExitReason::Killed, ExitReason::Dismissed] {
+            let (mut app, sent, sid) = app_with_claude(SessionState::Exited { reason }, false);
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+
+            let resumes = reason != ExitReason::Dismissed;
+            assert_eq!(sent_contains(&sent, "ResumeSession"), resumes, "{reason:?}");
+            assert_eq!(sent_contains(&sent, "SpawnSession"), !resumes, "{reason:?}");
+            let focused = app.board.live_agent(ticket).unwrap().id;
+            assert_eq!(focused == sid, resumes, "{reason:?}");
+            assert!(sent_contains(&sent, &format!("FocusStart {{ session: {focused} }}")));
+            assert!(app.pending_attach.is_some());
+            assert_eq!(app.screen, Screen::Board);
+        }
+    }
+
+    #[test]
+    fn board_enter_uses_the_agent_seat_when_the_ticket_has_a_shell() {
+        use mesimon_core::board::SessionRecord;
+
+        let ticket = ulid::Ulid(1);
+        let shell = uuid::Uuid::from_u128(7);
+        let agent = uuid::Uuid::from_u128(8);
+        for (shell_state, parked_agent) in [
+            (SessionState::Running, false),
+            (SessionState::Sleeping, false),
+            (SessionState::Running, true),
+        ] {
+            let mut board = board_three_columns();
+            board.sessions.push(SessionRecord::new(
+                shell,
+                SessionKind::Bash,
+                ticket,
+                vec!["zsh".into()],
+                "/repo".into(),
+                shell_state,
+            ));
+            if parked_agent {
+                board.sessions.push(SessionRecord::new(
+                    agent,
+                    SessionKind::Claude,
+                    ticket,
+                    vec!["claude".into()],
+                    "/repo".into(),
+                    SessionState::Sleeping,
+                ));
+            }
+            let (mut app, sent) = App::for_test_logged(board, theme(), false);
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+
+            assert!(!sent_contains(&sent, "WakeSession"));
+            assert!(!sent_contains(&sent, &format!("FocusStart {{ session: {shell} }}")));
+            assert_eq!(sent_contains(&sent, "SpawnSession"), !parked_agent);
+            assert_eq!(sent_contains(&sent, "ResumeSession"), parked_agent);
+            let focused = app.board.live_agent(ticket).unwrap().id;
+            assert_eq!(focused == agent, parked_agent);
+            assert!(sent_contains(&sent, &format!("FocusStart {{ session: {focused} }}")));
+            assert!(app.pending_attach.is_some());
+            assert_eq!(app.screen, Screen::Board);
+        }
+    }
+
+    #[test]
     fn enter_ticket_page_setting_toggles() {
         let mut app = app_three_columns();
         let ctx = app.ctx();
@@ -31049,12 +31118,16 @@ mod tests {
             let (mut app, sent, sid) = app_with_claude(SessionState::Sleeping, false);
             let inner = std::mem::replace(&mut app.client, Box::new(Dead));
             app.client = Box::new(ParkedResume(inner));
+            let hold = slow(&mut app);
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
             assert_eq!(app.screen, Screen::Board);
             assert!(app.pending_spawn_focus.is_some());
+            assert!(app.snapshot_in_flight());
             assert!(!sent_contains(&sent, "FocusStart"));
 
             if wakes {
+                release(&hold);
+                app.poll_snapshot().unwrap();
                 app.board_mut().sessions[0].set_state(SessionState::Spawning);
                 app.settle_pending_spawn_focus().unwrap();
                 assert!(app.pending_attach.is_some());
@@ -31062,6 +31135,7 @@ mod tests {
             } else {
                 app.pending_spawn_focus.as_mut().unwrap().resume = Some((sid, Instant::now()));
                 app.pump().unwrap();
+                assert!(app.snapshot_in_flight(), "fallback must work before the snapshot lands");
                 assert_eq!(app.selected_session(), Some(sid));
                 assert_eq!(app.status, "session could not wake");
                 assert!(app.pending_attach.is_none());

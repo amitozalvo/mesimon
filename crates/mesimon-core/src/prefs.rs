@@ -282,8 +282,8 @@ impl PrefKey {
     /// (T-327) are about the person's subscription,
     /// which is one sign-in whichever board shows it. Who posts the banner
     /// (T-676) is a question about the terminal, so it is the machine's,
-    /// and the editor (T-864) is the person's, as is where Enter on a
-    /// working card goes (T-1173) and whether the ticket page folds its
+    /// and the editor (T-864) is the person's, as is where Board Enter
+    /// goes on a card and whether the ticket page folds its
     /// description (T-1302). The release channel (T-946)
     /// is about the binary installed, which every board on the machine runs.
     pub fn board_overridable(self) -> bool {

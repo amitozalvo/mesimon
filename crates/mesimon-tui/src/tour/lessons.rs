@@ -341,7 +341,7 @@ pub(crate) static LESSONS: &[Lesson] = &[
         seed: board,
         show: &[
             Say("start an agent on the card"),
-            K(Key::Enter),
+            K(Key::Space),
             K(Key::Enter),
             K(Key::Char('q')),
             Say("it is working: the card moved to IN PROGRESS"),
@@ -476,7 +476,7 @@ pub(crate) static LESSONS: &[Lesson] = &[
             K(Key::BackTab),
             Wait(500),
             Say("its agent starts on a branch of its own"),
-            K(Key::Enter),
+            K(Key::Space),
             K(Key::Enter),
             K(Key::Char('q')),
             Do(|w| {

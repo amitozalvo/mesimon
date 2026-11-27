@@ -52119,3 +52119,24 @@ running and idle seats, plus recent filing, deferred wake, refusal and help.
 for `what can my agents see`. The three `slow_tmux_e2e` cases passed with a
 clean fixture audit. Reviewed 50 golden changes for the footer and setting
 label. `git diff --check` passed.
+
+## Board Enter preserves an exited agent's seat (T-1537 follow-up, 2026-11-27)
+
+The first Enter change looked up only live seats, so a crash or kill could
+make Enter start a new agent beside the existing conversation. Agent mode
+now uses `Board::agent_or_corpse`. Enter resumes an undismissed exit by its
+session ID. A dismissed exit or a ticket with only a shell can start a fresh
+agent. A parked agent still takes precedence over the shell.
+
+A deferred wake now falls back to the ticket page when its deadline expires
+with the snapshot still outstanding. Only a fresh snapshot can complete the
+attach or keep the wait alive with an active worktree provision. The guide
+now describes the setting, and the Automatic moves and Worktrees lessons
+use Space to open the page before starting the agent from its rail.
+
+Focused tests cover crashed and killed agents, dismissed records, live
+and sleeping shells, a shell beside a parked agent, and an expired wake
+while the snapshot lane still holds its reply.
+`cargo ut --no-fail-fast` reproduced only the known T-1491 help-search
+failure for `what can my agents see`. All three affected board e2es passed
+with a clean fixture audit. `git diff --check` passed.
