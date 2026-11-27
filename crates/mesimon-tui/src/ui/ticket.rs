@@ -1148,7 +1148,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         app.live_rect.set(Some(Rect { height: r.height + grow, ..r }));
                     }
                 }
-                let placeholder = super::card::ask_placeholder(app, ticket_id, accept_plan, queued);
+                let placeholder =
+                    super::card::ask_placeholder(app, ticket_id, accept_plan, queued, tier);
                 let (rows, cx, cy) = composer_row(theme, c, buf, placeholder);
                 // The pane's own mark stays as the pane drew it: the row
                 // begins at its words' column; over a dialog, or with a

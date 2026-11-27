@@ -28118,24 +28118,29 @@ mod crown_checkout_tests {
         assert_eq!(d.board.ticket(empty).unwrap().tier.as_deref(), Some("01TEST1535"));
         d.board.ticket_mut(empty).unwrap().archived = None;
 
-        // 3. Active worktree provisioning / pending spawn is refused by `only_if_empty: true`.
-        d.worktrees.insert(
-            empty,
-            crate::worktree::Binding {
-                path: dir.path().join("wt"),
-                branch: "msmn/T-9-empty".into(),
-                base_oid: "abc".into(),
-                branch_oid: "abc".into(),
-                status: crate::worktree::BindingStatus::Provisioning,
-                locked: false,
-                repos: Vec::new(),
-                init: None,
-            },
-        );
-        assert!(matches!(
-            d.set_ticket_tier(empty, Some("claude".into()), true),
-            Response::Err { .. }
-        ));
+        // 3. Active worktree start (`Queued` or `Provisioning`) is refused by `only_if_empty: true`.
+        for status in [
+            crate::worktree::BindingStatus::Queued,
+            crate::worktree::BindingStatus::Provisioning,
+        ] {
+            d.worktrees.insert(
+                empty,
+                crate::worktree::Binding {
+                    path: dir.path().join("wt"),
+                    branch: "msmn/T-9-empty".into(),
+                    base_oid: "abc".into(),
+                    branch_oid: "abc".into(),
+                    status: status.clone(),
+                    locked: false,
+                    repos: Vec::new(),
+                    init: None,
+                },
+            );
+            assert!(
+                matches!(d.set_ticket_tier(empty, Some("claude".into()), true), Response::Err { .. }),
+                "worktree status {status:?} must refuse only_if_empty"
+            );
+        }
         d.worktrees.remove(&empty);
 
         // 4. Live, sleeping, codex_stopping, and undismissed exited agent seats are all refused

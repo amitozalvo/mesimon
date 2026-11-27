@@ -6,7 +6,7 @@
 
 mod board;
 mod brief;
-mod card;
+pub(crate) mod card;
 mod chrome;
 mod dialog;
 pub(crate) mod diff;

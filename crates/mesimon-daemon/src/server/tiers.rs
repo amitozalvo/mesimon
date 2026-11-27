@@ -218,10 +218,13 @@ impl Daemon {
                 .iter()
                 .any(|p| p.ticket == id && p.kind.is_agent())
                 || self.pending_resumes.iter().any(|p| p.ticket == id)
-                || self
-                    .worktrees
-                    .get(&id)
-                    .is_some_and(|w| w.status == crate::worktree::BindingStatus::Provisioning);
+                || self.worktrees.get(&id).is_some_and(|w| {
+                    matches!(
+                        w.status,
+                        crate::worktree::BindingStatus::Queued
+                            | crate::worktree::BindingStatus::Provisioning
+                    )
+                });
             if has_seat || active_start {
                 return Response::Err {
                     message: format!(

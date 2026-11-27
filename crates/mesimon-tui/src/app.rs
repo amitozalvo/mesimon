@@ -17990,6 +17990,17 @@ impl App {
                 // the ticket's own title and brief, which is what the press
                 // does with no field at all on a quiet checkout (T-294).
                 let starts = self.empty_seat(ticket);
+                // A plain-started unprompted seat (`"send the brief"`, T-603)
+                // sends its brief even when `^r` also picked a tier, so the
+                // seat relaunches/runs the brief on that tier rather than only
+                // setting `SetTicketTier` with no words.
+                if !self.ticket_queued(ticket) && self.ticket_unprompted(ticket) {
+                    let mut purpose = purpose;
+                    if let InputPurpose::Prompt { queued, .. } = &mut purpose {
+                        *queued = false;
+                    }
+                    return self.commit_prompt(purpose, title, Vec::new());
+                }
                 // When a `^r` pick is staged in a blank ask box, Enter saves
                 // the tier alone (`apply_field_tier`, matching the expanded
                 // ask room's `^s`) before `DropQueuedAsk` or empty-seat start,
@@ -29131,9 +29142,20 @@ mod tests {
         assert!(app.ctx().ask_queued);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(app.ctx().ticket_queued, "empty-seat start is now queued");
+        // Reopening with no tier pick says "enter drops"; walking `^r` flips
+        // the placeholder to "enter sets tier" and saves the tier without
+        // dropping the queued start.
         sent.borrow_mut().clear();
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert_eq!(
+            crate::ui::card::ask_placeholder(&app, ulid::Ulid(1), false, true, None),
+            "enter drops"
+        );
         app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(
+            crate::ui::card::ask_placeholder(&app, ulid::Ulid(1), false, true, Some("01QUICK")),
+            "enter sets tier"
+        );
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
         assert!(!sent_contains(&sent, "DropQueuedAsk"), "must preserve queued start: {:?}", sent.borrow());
@@ -30495,6 +30517,41 @@ mod tests {
         assert!(sent_contains(&sent, "PromptSession"), "{:?}", sent.borrow());
         assert!(sent_contains(&sent, r#"text: """#), "blank, for the daemon: {:?}", sent.borrow());
         assert_eq!(app.status, "brief sent");
+
+        // Even with a staged `^r` tier pick, a blank Enter on an unprompted seat
+        // still sends the brief (`PromptSession` carrying the tier) rather than
+        // stopping at a tier-only `SetTicketTier`.
+        let mut b = board_three_columns();
+        b.tiers.push(mesimon_core::tier::Tier {
+            id: "01QUICK".into(),
+            name: "quick".into(),
+            provider: mesimon_core::board::AgentProvider::ClaudeCode,
+            model: "sonnet".into(),
+            effort: mesimon_core::tier::Effort::High,
+            description: String::new(),
+        });
+        let mut rec = mesimon_core::board::SessionRecord::new(
+            uuid::Uuid::from_u128(8),
+            SessionKind::Claude,
+            ulid::Ulid(1),
+            vec!["claude".into()],
+            "/repo".into(),
+            SessionState::Idle { stop_reason: mesimon_core::board::StopReason::Unknown },
+        );
+        rec.unprompted = true;
+        b.sessions.push(rec);
+        let (mut app, sent) = App::for_test_logged(b, theme(), false);
+        app.rich_keys = true;
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(
+            crate::ui::card::ask_placeholder(&app, ulid::Ulid(1), false, false, Some("01QUICK")),
+            "send the brief"
+        );
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent_contains(&sent, "PromptSession"), "sends brief: {:?}", sent.borrow());
+        assert!(sent_contains(&sent, "01QUICK"), "carries tier: {:?}", sent.borrow());
+        assert!(!sent_contains(&sent, "SetTicketTier"), "not tier-only: {:?}", sent.borrow());
     }
 
     /// T-390: live-pane follow-ups use the per-board Queue/Steer default,

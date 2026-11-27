@@ -290,21 +290,31 @@ const SHELL_SHORT: &str = " ∙ shell";
 /// What a blank Enter would do in the seat's own words (see
 /// `render_ask_field`), for the empty field's placeholder: the board card's
 /// and the ticket page's, over a pane (`ticket::composer_row`, T-1143).
-pub(super) fn ask_placeholder(
+pub(crate) fn ask_placeholder(
     app: &crate::app::App,
     ticket: ulid::Ulid,
     accept_plan: bool,
     queued: bool,
+    tier: Option<&str>,
 ) -> &'static str {
     let starts = app.board.live_agent(ticket).is_none();
+    let tier_picked = app.field_tier_word(Some(ticket), tier).is_some();
     if app.sending_plan_back() {
         "tell agy what to change"
     } else if accept_plan {
         "enter accepts the plan"
     } else if app.ticket_queued(ticket) && !app.field_agy_plan() && !(starts && !queued) {
-        "enter drops"
+        if tier_picked {
+            "enter sets tier"
+        } else {
+            "enter drops"
+        }
     } else if starts {
-        "start on the title"
+        if tier_picked {
+            "enter sets tier"
+        } else {
+            "start on the title"
+        }
     } else if app.ticket_unprompted(ticket) {
         "send the brief"
     } else {
@@ -337,7 +347,7 @@ pub(super) fn render_ask_field(
     plan: bool,
     tier: Option<&str>,
 ) -> (Vec<Line<'static>>, u16, u16) {
-    let placeholder = ask_placeholder(app, ticket, accept_plan, queued);
+    let placeholder = ask_placeholder(app, ticket, accept_plan, queued, tier);
     let (mut rows, x_off, y_off) = render_prompt_rows(ctx, buffer, placeholder, ASK_LINES);
     // The delivery row, where the ask can wait (2026-09-04): after the
     // field, so the cursor row is unchanged. Plan mode (T-434) shows on the
