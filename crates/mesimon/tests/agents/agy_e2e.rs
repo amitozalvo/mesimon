@@ -967,6 +967,29 @@ fn an_agy_seat_s_transcript_cost_context_and_quota_reach_the_board() {
     assert_eq!(mid.text, Some(format!("> {title}")));
     assert_eq!(mid.activity, Some(mesimon_daemon::agents::AgentActivity::Thinking));
 
+    // The stand-in's hook names the resolved brain path, as a CLI outside
+    // the daemon's configured view would. Record a child in that same brain.
+    let brain = bed.h.dir.join("agy-brain");
+    std::os::unix::fs::symlink(&brain, bed.h.dir.join("agy-home/brain")).unwrap();
+    let child = "22222222-2222-4333-8444-555555555555";
+    let roster = brain.join(MINTED).join(".system_generated/subagents");
+    std::fs::create_dir_all(&roster).unwrap();
+    std::fs::write(
+        roster.join(format!("{child}.json")),
+        serde_json::json!({"conversationId": child, "spawnStepIndex": 2}).to_string(),
+    )
+    .unwrap();
+    let child_log = brain.join(child).join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(child_log.parent().unwrap()).unwrap();
+    std::fs::write(
+        &child_log,
+        concat!(
+            r#"{"type":"PLANNER_RESPONSE","step_index":0,"model":"gemini-3.8-flash-high","input_tokens":27000,"output_tokens":100}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
     bed.cue("stop");
     c.await_state(id, "agy's turn ended", |s| matches!(s, SessionState::Idle { .. }));
     let path = c.record(id).transcript_path.expect("the path stands");
@@ -991,13 +1014,14 @@ fn an_agy_seat_s_transcript_cost_context_and_quota_reach_the_board() {
     wait_until(Duration::from_secs(20), "the ticket's agy count", || {
         let (usage, costs) = read(&mut c);
         let cost = costs.into_iter().find(|x| x.ticket == t);
-        let ready = cost.as_ref().is_some_and(|x| x.tokens > 0) && usage.agy.reading.is_some();
+        let ready =
+            cost.as_ref().is_some_and(|x| x.tokens >= 41_130) && usage.agy.reading.is_some();
         seen = Some((usage, cost));
         ready
     });
     let (usage, cost) = seen.unwrap();
     let cost = cost.unwrap();
-    assert_eq!(cost.tokens, 14_030, "one model step: 2000 in, 12000 cached, 30 out");
+    assert_eq!(cost.tokens, 41_130, "14,030 lead tokens plus 27,100 child tokens");
     assert_eq!(cost.unpriced, 0, "Gemini is priced");
     assert!(cost.usd > 0.0);
     assert_eq!(cost.context_pct, Some(1), "14,000 of the feed's 1,048,576");

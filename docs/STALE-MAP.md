@@ -52467,3 +52467,24 @@ stopped its WebKit desktop cell at Start on a ResizeObserver warning. Start
 and the 11 remaining desktop cases passed on the targeted rerun, completing
 coverage of all 102 cases. Browser checks used cached Playwright 1.65.1
 binaries. Fixture audits and `git diff --check` passed.
+
+## Count agy subagents in ticket cost (T-1548, 2026-11-27)
+
+All 10 local spawn results checked had matching
+`.system_generated/subagents/<uuid>.json` records in the parent's brain
+directory. Those records survive the tool result and also work for ledgers
+that already passed it. The title roster is used for activity tracking.
+
+The cost worker follows verified sibling UUIDs through those records,
+including nested children. It opens each directory and log beneath the
+configured brain without following descendant symlinks. A per-ticket
+visited set cuts cycles and duplicate references. Missing logs can be
+picked up on a later pass, and persisted child cursors add only new usage
+after restart. Context fill comes from the lead transcript.
+
+All 19 cost unit tests and 63 targeted integration tests passed, including
+the agy board snapshot's combined cost and lead context. The workspace unit
+run saw `working_relay_survives_descendant_eperm` and
+`without_terminal_notifier_the_banner_comes_from_the_mesimon_applet` fail.
+Both passed in isolation. The bounded fixture audits and `git diff --check`
+passed.

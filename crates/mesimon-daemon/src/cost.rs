@@ -24,7 +24,8 @@
 //!
 //! An agy transcript (T-1237) is one line per step, and a model step
 //! carries its own request's counts: each is counted once, by its place and
-//! time.
+//! time. The brain's subagent records link to sibling conversations, whose
+//! model steps add to the ticket's cost.
 //!
 //! The reading runs on a worker (`scan`): a transcript is megabytes, and the
 //! writer only folds the counts back in. The file follows the other state
@@ -32,7 +33,9 @@
 //! untouched with writes barred, an unparseable file quarantined.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
 use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -42,6 +45,7 @@ use mesimon_core::context::Fill;
 use mesimon_core::cost::{
     agy_step, claude_compacted, claude_turn, codex_line, delta, CodexLine, TicketCost, Tokens, FAST,
 };
+use rustix::fs::{open, openat, Dir, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::paths::Paths;
@@ -63,6 +67,9 @@ pub struct Cursor {
     /// Claude's and finds nothing in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agy: bool,
+    /// An agy sibling discovered through its parent's subagent metadata.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agy_subagent: bool,
     #[serde(default)]
     pub offset: u64,
     /// The last Claude message ids counted, or agy steps.
@@ -538,7 +545,13 @@ impl Ledger {
         let mut out: Vec<(String, Arc<Cursor>)> = self
             .tickets
             .get(&ticket)
-            .map(|t| t.conversations.iter().map(|(p, c)| (p.clone(), c.clone())).collect())
+            .map(|t| {
+                t.conversations
+                    .iter()
+                    .filter(|(_, c)| !c.agy_subagent)
+                    .map(|(p, c)| (p.clone(), c.clone()))
+                    .collect()
+            })
             .unwrap_or_default();
         for path in live {
             if !out.iter().any(|(p, _)| p == path) {
@@ -655,14 +668,18 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
         .collect();
     all.extend(found);
     let mut codex = BTreeMap::new();
+    let mut agy = Vec::new();
     let mut done = Vec::new();
     for job in all {
-        if job.cursor.reader() == Reader::Codex {
-            codex.insert((job.ticket, job.path), job.cursor);
-        } else if let Some(read) = read(job, now_ms) {
-            done.push(read);
+        match job.cursor.reader() {
+            Reader::Codex => {
+                codex.insert((job.ticket, job.path), job.cursor);
+            }
+            Reader::Agy => agy.push(job),
+            Reader::Claude => done.extend(read(job, now_ms)),
         }
     }
+    scan_agy(agy, now_ms, &mut done);
     let mut scanned = HashMap::new();
     while let Some(((ticket, path), cursor)) = codex.pop_first() {
         let jobs = crate::agents::codex::discovery::rollout_chain(Path::new(&path))
@@ -682,6 +699,107 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
         scan_codex(jobs, now_ms, scanned.entry(ticket).or_default(), &mut done);
     }
     done
+}
+
+const AGY_GENERATED: &str = ".system_generated";
+const AGY_TRANSCRIPT: &str = "transcript_full.jsonl";
+const AGY_LOG: &str = ".system_generated/logs/transcript_full.jsonl";
+const AGY_OPEN: OFlags =
+    OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+
+fn agy_id(name: &str) -> Option<uuid::Uuid> {
+    // Use agy's canonical spelling so aliases cannot count twice on a
+    // case-insensitive filesystem. The same check makes this a basename.
+    let id = uuid::Uuid::parse_str(name).ok()?;
+    (id.hyphenated().to_string() == name).then_some(id)
+}
+
+fn agy_owner(path: &Path, root: &Path, resolved: &Path) -> Option<uuid::Uuid> {
+    let mut parts = path.strip_prefix(root).or_else(|_| path.strip_prefix(resolved)).ok()?.iter();
+    let id = agy_id(parts.next()?.to_str()?)?;
+    (parts.as_path() == Path::new(AGY_LOG)).then_some(id)
+}
+
+fn agy_dir(dir: impl AsFd, name: &str) -> Option<OwnedFd> {
+    openat(dir, name, AGY_OPEN | OFlags::DIRECTORY, Mode::empty()).ok()
+}
+
+fn agy_file(dir: impl AsFd, name: &str) -> Option<(File, u64)> {
+    let file = File::from(openat(dir, name, AGY_OPEN, Mode::empty()).ok()?);
+    let meta = file.metadata().ok()?;
+    meta.is_file().then_some((file, meta.len()))
+}
+
+#[derive(Deserialize)]
+struct AgySubagent {
+    #[serde(rename = "conversationId")]
+    conversation_id: String,
+}
+
+fn agy_subagent_record(dir: &OwnedFd, name: &str, id: &str) -> Option<()> {
+    let mut bytes = Vec::new();
+    const CAP: u64 = 64 * 1024;
+    let (file, _) = agy_file(dir, name)?;
+    file.take(CAP + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > CAP {
+        return None;
+    }
+    let record: AgySubagent = serde_json::from_slice(&bytes).ok()?;
+    (record.conversation_id == id).then_some(())
+}
+
+/// agy records each spawn in the parent's `subagents/<uuid>.json`, including
+/// when the cost cursor has already passed the tool result. List only those
+/// directories, and give every discovered sibling its own transcript cursor.
+fn scan_agy(mut jobs: Vec<Job>, now_ms: u64, done: &mut Vec<Done>) {
+    if jobs.is_empty() {
+        return;
+    }
+    let root = crate::agents::agy::home().join("brain");
+    let brain = root.canonicalize().ok().and_then(|resolved| {
+        let dir = open(&resolved, AGY_OPEN | OFlags::DIRECTORY, Mode::empty()).ok()?;
+        Some((resolved, dir))
+    });
+    let owner = |job: &Job| {
+        let (resolved, _) = brain.as_ref()?;
+        agy_owner(Path::new(&job.path), &root, resolved)
+    };
+    let mut seen: HashSet<_> = jobs.iter().filter_map(|j| Some((j.ticket, owner(j)?))).collect();
+    while let Some(job) = jobs.pop() {
+        let generated = owner(&job).and_then(|id| {
+            let (_, dir) = brain.as_ref()?;
+            agy_dir(agy_dir(dir, &id.hyphenated().to_string())?, AGY_GENERATED)
+        });
+        let ticket = job.ticket;
+        if !job.cursor.agy_subagent {
+            done.extend(read(job, now_ms));
+        } else if let Some(dir) = &generated {
+            done.extend(read_agy_subagent(&job, dir, now_ms));
+        }
+        let Some(roster) = generated.and_then(|dir| agy_dir(dir, "subagents")) else { continue };
+        let Ok(entries) = Dir::read_from(&roster) else { continue };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().to_str() else { continue };
+            let Some(id) = name.strip_suffix(".json") else { continue };
+            let Some(uuid) = agy_id(id) else { continue };
+            if seen.contains(&(ticket, uuid)) || agy_subagent_record(&roster, name, id).is_none() {
+                continue;
+            }
+            seen.insert((ticket, uuid));
+            let path = root.join(id).join(AGY_LOG);
+            let cursor = Cursor { agy_subagent: true, ..Cursor::fresh(Reader::Agy) };
+            jobs.push(Job {
+                ticket,
+                path: path.to_string_lossy().into_owned(),
+                cursor: Arc::new(cursor),
+            });
+        }
+    }
+}
+
+fn read_agy_subagent(job: &Job, generated: &OwnedFd, now_ms: u64) -> Option<Done> {
+    let (file, len) = agy_file(agy_dir(generated, "logs")?, AGY_TRANSCRIPT)?;
+    read_at_with(job, now_ms, len, None, || Ok(file)).ok()?.0
 }
 
 fn scan_codex(
@@ -792,10 +910,20 @@ fn read_at(
     len: u64,
     prior: Option<&Cursor>,
 ) -> std::io::Result<(Option<Done>, bool)> {
+    read_at_with(job, now_ms, len, prior, || File::open(&job.path))
+}
+
+fn read_at_with(
+    job: &Job,
+    now_ms: u64,
+    len: u64,
+    prior: Option<&Cursor>,
+    open_file: impl FnOnce() -> std::io::Result<File>,
+) -> std::io::Result<(Option<Done>, bool)> {
     let cursor = &job.cursor;
     let new = cursor.offset == 0 && cursor.recent.is_empty() && cursor.totals.is_none();
     // A subagent's transcript is no reading of its session's context.
-    let own = !job.path.contains("/subagents/");
+    let own = !cursor.agy_subagent && !job.path.contains("/subagents/");
     // A cursor that passed its lines before the reading was kept (T-969,
     // round 1) has them searched once, here, before what grew is read: an
     // idle session's transcript at its end gets its reading too.
@@ -812,7 +940,7 @@ fn read_at(
         }
     }
     if len < cursor.offset {
-        cursor = Cursor::fresh(cursor.reader());
+        cursor = Cursor { agy_subagent: cursor.agy_subagent, ..Cursor::fresh(cursor.reader()) };
     }
     if let Some(prior) = prior.filter(|_| cursor.offset == 0) {
         cursor.totals = prior.totals;
@@ -826,7 +954,7 @@ fn read_at(
         cursor.model = cursor.model.or_else(|| prior.model.clone());
         cursor.fill = cursor.fill.or_else(|| prior.fill.clone());
     }
-    let mut file = std::fs::File::open(&job.path)?;
+    let mut file = open_file()?;
     file.seek(SeekFrom::Start(cursor.offset))?;
     let mut buf = Vec::new();
     let remaining = len - cursor.offset;
@@ -842,9 +970,11 @@ fn read_at(
     let mut pr_urls = Vec::new();
     let mut pr_acted = Vec::new();
     for line in text.lines() {
-        let named = named_on(line, &mut cursor.pending_create, &mut cursor.pending_act);
-        pr_urls.extend(named.opened);
-        pr_acted.extend(named.acted);
+        if !cursor.agy_subagent {
+            let named = named_on(line, &mut cursor.pending_create, &mut cursor.pending_act);
+            pr_urls.extend(named.opened);
+            pr_acted.extend(named.acted);
+        }
         match cursor.reader() {
             Reader::Codex => match codex_line(line) {
                 Some(CodexLine::Model(m)) => cursor.model = Some(m),
@@ -1382,7 +1512,7 @@ mod tests {
 
     /// T-1237: an agy transcript, recorded on 1.5.9, is counted a model step
     /// at a time, a step written again is the same step, and its last step
-    /// is the context reading. Nothing is looked for beside it.
+    /// is the context reading.
     #[test]
     fn an_agy_transcript_is_counted_by_its_model_steps() {
         let dir = tempfile::tempdir().unwrap();
@@ -1412,6 +1542,145 @@ mod tests {
             Some(1),
             "the title feed's window"
         );
+    }
+
+    const AGY_LEAD: &str = "11111111-2222-4333-8444-555555555555";
+    const AGY_CHILD: &str = "22222222-2222-4333-8444-555555555555";
+    const AGY_GRANDCHILD: &str = "33333333-2222-4333-8444-555555555555";
+
+    fn agy_model_step(index: u32, input: u64) -> String {
+        serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-3.8-flash-high",
+            "step_index": index,
+            "created_at": "2026-10-01T16:04:00Z",
+            "input_tokens": input,
+            "cache_read_tokens": 10,
+            "output_tokens": 1,
+        })
+        .to_string()
+            + "\n"
+    }
+
+    fn agy_log(brain: &Path, id: &str, input: u64) -> PathBuf {
+        let path = brain.join(id).join(AGY_LOG);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, agy_model_step(0, input)).unwrap();
+        path
+    }
+
+    fn agy_link(brain: &Path, parent: &str, filename_id: &str, child: &str) {
+        let dir = brain.join(parent).join(AGY_GENERATED).join("subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{filename_id}.json")),
+            serde_json::json!({"conversationId": child, "spawnStepIndex": 5}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn agy_subagents_add_to_cost_once_across_ticks_and_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let brain = home.path().join("brain");
+        let scan =
+            |l: &Ledger| crate::agents::agy::with_test_home(home.path(), || scan(l.jobs(), NOW));
+        let t = ulid::Ulid::new();
+        let lead = agy_log(&brain, AGY_LEAD, 100);
+        let child = agy_log(&brain, AGY_CHILD, 200);
+        agy_log(&brain, AGY_GRANDCHILD, 300);
+        let mut ledger = Ledger::default();
+        ledger.learn(t, lead.to_str().unwrap(), Reader::Agy, false);
+        ledger.apply(scan(&ledger));
+        assert_eq!(ledger.account(t, NOW).unwrap().0.tokens, 111);
+
+        // Discover children even when a prior build already read the lead.
+        agy_link(&brain, AGY_LEAD, AGY_CHILD, AGY_CHILD);
+        agy_link(&brain, AGY_CHILD, AGY_GRANDCHILD, AGY_GRANDCHILD);
+        ledger.apply(scan(&ledger));
+        assert_eq!(ledger.account(t, NOW).unwrap().0.tokens, 633);
+        assert_eq!(ledger.tickets[&t].conversations.len(), 3);
+
+        // A second reference to a known sibling never resets its cursor.
+        agy_link(&brain, AGY_LEAD, AGY_GRANDCHILD, AGY_GRANDCHILD);
+        assert!(scan(&ledger).is_empty());
+        let mut ledger: Ledger =
+            serde_json::from_str(&serde_json::to_string(&ledger).unwrap()).unwrap();
+        assert!(scan(&ledger).is_empty());
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(child).unwrap();
+        write!(file, "{}{}", agy_model_step(0, 200), agy_model_step(1, 250)).unwrap();
+        ledger.apply(scan(&ledger));
+        assert_eq!(ledger.account(t, NOW).unwrap().0.tokens, 894);
+        assert!(scan(&ledger).is_empty());
+    }
+
+    #[test]
+    fn only_the_agy_lead_transcript_records_context_fill() {
+        let home = tempfile::tempdir().unwrap();
+        let brain = home.path().join("brain");
+        let scan =
+            |l: &Ledger| crate::agents::agy::with_test_home(home.path(), || scan(l.jobs(), NOW));
+        let t = ulid::Ulid::new();
+        let lead = agy_log(&brain, AGY_LEAD, 100);
+        let child = agy_log(&brain, AGY_CHILD, 900_000);
+        agy_link(&brain, AGY_LEAD, AGY_CHILD, AGY_CHILD);
+        let (lead, child) = (lead.to_str().unwrap(), child.to_str().unwrap());
+        let mut ledger = Ledger::default();
+        ledger.learn(t, lead, Reader::Agy, false);
+        ledger.apply(scan(&ledger));
+        assert_eq!(ledger.fill(t, lead).unwrap().tokens, 110);
+        assert!(ledger.fill(t, child).is_none());
+        assert_eq!(ledger.tails(t, &[]).len(), 1, "forge reads only the lead");
+
+        // A reset after truncation still treats the cursor as a subagent.
+        std::fs::write(child, agy_model_step(0, 200)).unwrap();
+        ledger.apply(scan(&ledger));
+        assert_eq!(ledger.fill(t, lead).unwrap().tokens, 110);
+        assert!(ledger.fill(t, child).is_none());
+        assert!(ledger.tickets[&t].conversations[child].agy_subagent);
+    }
+
+    #[test]
+    fn agy_subagent_discovery_stays_in_the_brain_and_retries_missing_logs() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let brain = home.path().join("brain");
+        let outside = home.path().join("outside");
+        let scan =
+            |l: &Ledger| crate::agents::agy::with_test_home(home.path(), || scan(l.jobs(), NOW));
+        let t = ulid::Ulid::new();
+        let lead = agy_log(&brain, AGY_LEAD, 100);
+        let external = agy_log(&outside, AGY_GRANDCHILD, 900_000);
+        agy_link(&brain, AGY_LEAD, "malformed", AGY_GRANDCHILD);
+        agy_link(&brain, AGY_LEAD, AGY_GRANDCHILD, "../outside");
+        let mut ledger = Ledger::default();
+        ledger.learn(t, lead.to_str().unwrap(), Reader::Agy, false);
+        agy_link(&brain, AGY_LEAD, AGY_CHILD, AGY_CHILD);
+        agy_link(&brain, AGY_CHILD, AGY_LEAD, AGY_LEAD);
+        agy_link(&brain, AGY_CHILD, AGY_CHILD, AGY_CHILD);
+        ledger.apply(scan(&ledger));
+        assert_eq!(ledger.account(t, NOW).unwrap().0.tokens, 111);
+        assert_eq!(ledger.tickets[&t].conversations.len(), 1);
+        assert!(scan(&ledger).is_empty(), "the missing child keeps no empty cursor");
+
+        // Even valid metadata cannot redirect the sibling or its log outside.
+        agy_link(&brain, AGY_LEAD, AGY_GRANDCHILD, AGY_GRANDCHILD);
+        let sibling = brain.join(AGY_GRANDCHILD);
+        symlink(outside.join(AGY_GRANDCHILD), &sibling).unwrap();
+        let child = agy_log(&brain, AGY_CHILD, 200);
+        ledger.apply(scan(&ledger));
+        assert_eq!(ledger.account(t, NOW).unwrap().0.tokens, 322);
+        assert_eq!(ledger.tickets[&t].conversations.len(), 2);
+        std::fs::remove_file(&sibling).unwrap();
+        std::fs::create_dir_all(sibling.join(AGY_LOG).parent().unwrap()).unwrap();
+        symlink(&external, sibling.join(AGY_LOG)).unwrap();
+        assert!(scan(&ledger).is_empty());
+
+        // The same checks hold for a previously counted child on later ticks.
+        std::fs::remove_file(&child).unwrap();
+        symlink(&external, &child).unwrap();
+        assert!(scan(&ledger).is_empty());
     }
 
     /// The `opened here` fact (T-739): a `pr create` and its result, read
