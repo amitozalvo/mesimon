@@ -52680,9 +52680,12 @@ Refuted:
 - Overloading `Command::WriteCrownDoc` with `#[serde(default)] create_only`: an
   older foreground daemon ignores unknown fields and would overwrite an existing
   `CROWN.md`. `Command::CreateCrownDoc` is a distinct command so older daemons
-  fail closed, refuses blank input before any unlink path, publishes atomically
-  via `link(2)`, and adopts only pre-existing empty/whitespace regular files
-  under an advisory lock.
+  fail closed, refuses blank input before any unlink path, and publishes ONLY to
+  an absent path via `link(2)` + unlink temp (no sidecar lock file or placeholder
+  rename). Pre-existing empty/whitespace regular files (`<= 32 KiB`) keep
+  `crown_view()` empty while `ReadCrownDoc` / `Playbook` read and edit them
+  normally via `WriteCrownDoc` with their real `rev`, and `> 32 KiB` files stay
+  protected.
 - Borrowing `board.crown` for `Settings › Crown › Playbook` edits: Settings
   edits stay `ticket: None` so uncrowning a ticket never discards a dirty
   Settings draft, while ticket-page `WriteCrownDoc { ticket: Some(id), .. }`

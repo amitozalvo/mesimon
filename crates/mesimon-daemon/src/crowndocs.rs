@@ -7,7 +7,6 @@
 //! tool calls read nothing when untouched while ignoring symlinks and FIFOs.
 
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -30,6 +29,7 @@ struct LoadedDoc {
     path: String,
     text: String,
     disk_bytes: u64,
+    empty: bool,
 }
 
 impl LoadedDoc {
@@ -72,15 +72,16 @@ fn idx(scope: CrownScope) -> usize {
 }
 
 /// Stable FNV-1a digest of the composed [`mcp::crown_view_with`] PLUS each
-/// loaded doc's full-content `rev` and `disk_bytes` so edits past the 4 KiB
-/// inline cap still invalidate `crown_rules` and survive `crown.json` restore.
-/// Identical to `fnv1a(crown_view().bytes())` when no user docs are present.
+/// non-empty loaded doc's full-content `rev` and `disk_bytes` so edits past the
+/// 4 KiB inline cap still invalidate `crown_rules` and survive `crown.json`
+/// restore. Identical to `fnv1a(crown_view().bytes())` when no non-empty user
+/// docs are present.
 fn digest_view(view: &str, docs: &[Option<LoadedDoc>; 2]) -> String {
-    if docs.iter().all(Option::is_none) {
+    if docs.iter().flatten().all(|d| d.empty) {
         return format!("{:016x}", fnv1a(view.bytes()));
     }
     let tail = docs.iter().enumerate().flat_map(|(slot, doc)| {
-        doc.as_ref().into_iter().flat_map(move |d| {
+        doc.as_ref().filter(|d| !d.empty).into_iter().flat_map(move |d| {
             [0xffu8, slot as u8]
                 .into_iter()
                 .chain(d.meta.rev.to_le_bytes())
@@ -124,18 +125,14 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
         return (stamp, None);
     }
     let raw = String::from_utf8_lossy(&bytes);
-    if is_effectively_empty(&raw) {
-        return (stamp, None);
-    }
-    let text = sanitize_note(&raw);
-    let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
-    if text.trim().is_empty() {
-        return (stamp, None);
-    }
+    let sanitized = sanitize_note(&raw);
+    let stripped = sanitized.strip_suffix('\n').unwrap_or(&sanitized);
+    let empty = is_effectively_empty(&raw) || stripped.trim().is_empty();
+    let text = if empty { String::new() } else { stripped.to_string() };
     let rev = fnv1a(raw.bytes().chain(disk_bytes.to_le_bytes())).max(1);
     let modified_ms = fd_md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
     let meta = CrownDocMeta { scope, rev, modified_ms };
-    (stamp, Some(LoadedDoc { meta, path: path.display().to_string(), text, disk_bytes }))
+    (stamp, Some(LoadedDoc { meta, path: path.display().to_string(), text, disk_bytes, empty }))
 }
 
 impl Sampler {
@@ -177,27 +174,30 @@ impl Sampler {
     }
 
     pub fn has_docs(&self) -> bool {
-        self.docs.iter().any(Option::is_some)
+        self.docs.iter().flatten().any(|d| !d.empty)
     }
 
     /// Present, non-empty `CROWN.md` files in `[Global, Board]` order.
     pub fn metas(&self) -> Vec<CrownDocMeta> {
-        self.docs.iter().filter_map(|d| d.as_ref().map(|d| d.meta.clone())).collect()
+        self.docs.iter().flatten().filter(|d| !d.empty).map(|d| d.meta.clone()).collect()
     }
 
     pub fn meta(&self, scope: CrownScope) -> Option<&CrownDocMeta> {
-        self.docs[idx(scope)].as_ref().map(|d| &d.meta)
+        self.docs[idx(scope)].as_ref().filter(|d| !d.empty).map(|d| &d.meta)
     }
 
     pub fn body(&self, scope: CrownScope) -> Option<(&CrownDocMeta, &str)> {
-        self.docs[idx(scope)].as_ref().map(|d| (&d.meta, d.text.as_str()))
+        self.docs[idx(scope)].as_ref().filter(|d| !d.empty).map(|d| (&d.meta, d.text.as_str()))
     }
 
     /// Composed `crown_view()` including any non-empty global and board
     /// `CROWN.md` content.
     pub fn crown_view(&self) -> String {
         let input = |slot: usize| {
-            self.docs[slot].as_ref().map(|d| CrownDocInput { path: &d.path, text: &d.text })
+            self.docs[slot]
+                .as_ref()
+                .filter(|d| !d.empty)
+                .map(|d| CrownDocInput { path: &d.path, text: &d.text })
         };
         mcp::crown_view_with(input(0), input(1))
     }
@@ -208,20 +208,43 @@ impl Sampler {
         &self.view_digest
     }
 
-    /// `Command::ReadCrownDoc` after refreshing against disk.
+    /// `Command::ReadCrownDoc` after refreshing against disk. Pre-existing
+    /// empty/whitespace regular files (`<= NOTE_MAX_BYTES`) return their real
+    /// `rev` and an empty body so `Playbook` can read and edit them normally
+    /// via `WriteCrownDoc` while oversize (`> 32 KiB`) and non-regular files
+    /// are refused with a clear message.
     pub fn read(&mut self, paths: &Paths, scope: CrownScope) -> (Response, Refresh) {
         let refresh = self.refresh(paths);
         let response = match &self.docs[idx(scope)] {
+            Some(doc) if doc.empty && doc.exceeds_editor_limit() => Response::Err {
+                message: format!(
+                    "{} exceeds 32 KiB; edit {} directly on disk",
+                    scope.rail_label(),
+                    doc.path
+                ),
+            },
             Some(doc) => Response::CrownDoc { meta: doc.meta.clone(), text: doc.text.clone() },
-            None => Response::Err { message: format!("{} is absent", scope.rail_label()) },
+            None => match paths
+                .crown_file_for(scope)
+                .and_then(|p| std::fs::symlink_metadata(&p).ok().map(|md| (p, md)))
+            {
+                Some((p, md)) if !md.file_type().is_file() => Response::Err {
+                    message: format!(
+                        "{} is not a regular file; edit or remove {} directly on disk",
+                        scope.rail_label(),
+                        p.display()
+                    ),
+                },
+                _ => Response::Err { message: format!("{} is absent", scope.rail_label()) },
+            },
         };
         (response, refresh)
     }
 
     /// `Command::CreateCrownDoc` (T-1554): atomically publish non-empty starter
-    /// or initial playbook text without replacing an existing non-empty file,
-    /// refusing blank input before any unlink path while cleanly populating a
-    /// pre-existing empty/whitespace regular placeholder on disk.
+    /// or initial playbook text ONLY to an absent path via `link(2)` + unlink
+    /// temp, never replacing any existing file (empty or non-empty) and
+    /// refusing blank input before any unlink path.
     pub fn create(
         &mut self,
         paths: &Paths,
@@ -242,7 +265,7 @@ impl Sampler {
         if sanitized.trim().is_empty() {
             return (Response::Err { message: "nothing to save".into() }, pre);
         }
-        if self.meta(scope).is_some() {
+        if self.docs[idx(scope)].is_some() {
             return (
                 Response::Err {
                     message: format!(
@@ -293,7 +316,8 @@ impl Sampler {
         }
     }
 
-    /// `Command::WriteCrownDoc`: check `expected_rev` and oversize guards, then
+    /// `Command::WriteCrownDoc`: check `expected_rev` (against any loaded
+    /// regular file, including an empty placeholder) and oversize guards, then
     /// write non-empty content via a unique exclusive temp file or unlink when
     /// blank.
     pub fn write(
@@ -339,7 +363,7 @@ impl Sampler {
             }
         }
         if let Some(want) = expected_rev {
-            let current = self.meta(scope).map(|m| m.rev);
+            let current = self.docs[idx(scope)].as_ref().map(|d| d.meta.rev);
             if current != Some(want) {
                 return (
                     Response::Err {
@@ -423,67 +447,6 @@ impl From<anyhow::Error> for CreateErr {
     }
 }
 
-struct FlockGuard(std::fs::File);
-
-impl FlockGuard {
-    fn acquire(lock_path: &Path) -> std::io::Result<Self> {
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(store::PRIVATE)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(lock_path)?;
-        let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(Self(f))
-    }
-}
-
-impl Drop for FlockGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
-        }
-    }
-}
-
-fn existing_is_empty_regular(path: &Path) -> Result<bool, CreateErr> {
-    let md = match std::fs::symlink_metadata(path) {
-        Ok(md) => md,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.into()),
-    };
-    if !md.file_type().is_file() {
-        return Err(CreateErr::NotRegular);
-    }
-    if md.len() > NOTE_MAX_BYTES as u64 {
-        return Ok(false);
-    }
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err(CreateErr::NotRegular),
-    };
-    let fd_md = file.metadata()?;
-    if !fd_md.file_type().is_file() {
-        return Err(CreateErr::NotRegular);
-    }
-    if fd_md.len() > NOTE_MAX_BYTES as u64 {
-        return Ok(false);
-    }
-    let mut bytes = Vec::new();
-    file.take(NOTE_MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-    let raw = String::from_utf8_lossy(&bytes);
-    Ok(is_effectively_empty(&raw))
-}
-
 fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<(), CreateErr> {
     let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
     match scope {
@@ -516,35 +479,13 @@ fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<
         file.sync_all()?;
         drop(file);
 
-        // Fast atomic no-replace path: `link(2)` never follows a symlink at
-        // `path` and never overwrites an existing entry (`EEXIST`).
+        // Publish ONLY to an absent path: `link(2)` never follows a symlink at
+        // `path` and never replaces an existing entry (empty or non-empty).
         match std::fs::hard_link(&temporary, path) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(&temporary);
-                return Ok(());
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(CreateErr::AlreadyExists),
+            Err(e) => Err(e.into()),
         }
-
-        // Target exists on disk: serialize under an advisory lock so only a
-        // pre-existing empty/whitespace regular placeholder is replaced, and
-        // concurrent creators still elect exactly one winner.
-        let lock_path = parent.join(".CROWN.create.lock");
-        let _guard = FlockGuard::acquire(&lock_path)?;
-        match std::fs::hard_link(&temporary, path) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(&temporary);
-                return Ok(());
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
-        }
-        if existing_is_empty_regular(path)? {
-            std::fs::rename(&temporary, path)?;
-            return Ok(());
-        }
-        Err(CreateErr::AlreadyExists)
     })();
     let _ = std::fs::remove_file(&temporary);
     result
@@ -780,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn create_is_atomic_no_replace_refuses_blank_and_adopts_empty_placeholder() {
+    fn create_is_atomic_no_replace_and_empty_regular_file_edits_via_rev() {
         let (base, paths) = temp_paths("atomic-create");
         let global_path = paths.global_crown_file().unwrap();
 
@@ -796,7 +737,8 @@ mod tests {
         std::fs::remove_file(&global_path).unwrap();
 
         // 2. Concurrent `Sampler::create` race on an absent file: exactly one
-        // thread wins via `link(2)` and every loser gets `already exists`.
+        // thread wins via `link(2)`, every loser gets `already exists`, and no
+        // `.CROWN.create.lock` sidecar file is created.
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let mut handles = Vec::new();
         for i in 0..8 {
@@ -824,40 +766,88 @@ mod tests {
             std::fs::read_to_string(&global_path).unwrap(),
             format!("winner-{}\n", winners[0])
         );
+        assert!(
+            !global_path.parent().unwrap().join(".CROWN.create.lock").exists(),
+            "no sidecar lock file may be created"
+        );
         let mode = std::fs::metadata(&global_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
-        // 3. Pre-existing empty/whitespace regular file on disk never deadlocks
-        // `Sampler::create` — and concurrent creators over an empty placeholder
-        // still elect a single winner.
+        // 3. Pre-existing empty/whitespace regular file (`<= NOTE_MAX_BYTES`):
+        // - `Sampler::create` NEVER overwrites it (`already exists`),
+        // - `crown_view()`, `has_docs()`, and `metas()` stay empty,
+        // - `Sampler::read` returns its real `rev` + `""`, and `Sampler::write`
+        //   edits it cleanly while rejecting concurrent edits on disk.
         std::fs::write(&global_path, "   \n\t\n").unwrap();
-        let barrier2 = std::sync::Arc::new(std::sync::Barrier::new(4));
-        let mut handles2 = Vec::new();
-        for i in 0..4 {
-            let p = paths.clone();
-            let b = std::sync::Arc::clone(&barrier2);
-            handles2.push(std::thread::spawn(move || {
-                let mut local = Sampler::default();
-                local.refresh(&p);
-                b.wait();
-                local.create(&p, CrownScope::Global, format!("adopted-{i}")).0
-            }));
-        }
-        let mut winners2 = Vec::new();
-        let mut refused2 = 0usize;
-        for (i, h) in handles2.into_iter().enumerate() {
-            match h.join().unwrap() {
-                Response::CrownDocWritten { deleted: false, meta: Some(_), .. } => winners2.push(i),
-                Response::Err { message } if message.contains("already exists") => refused2 += 1,
-                other => panic!("unexpected placeholder race result: {other:?}"),
-            }
-        }
-        assert_eq!(winners2.len(), 1, "expected 1 winner over empty placeholder: {winners2:?}");
-        assert_eq!(refused2, 3);
-        assert_eq!(
-            std::fs::read_to_string(&global_path).unwrap(),
-            format!("adopted-{}\n", winners2[0])
+        let mut s_empty = Sampler::default();
+        let r_empty = s_empty.refresh(&paths);
+        assert!(!r_empty.snapshot_changed && !r_empty.rules_changed);
+        assert!(!s_empty.has_docs());
+        assert!(s_empty.metas().is_empty());
+        assert_eq!(s_empty.crown_view(), mcp::crown_view());
+
+        let (c_empty, _) = s_empty.create(&paths, CrownScope::Global, "clobber".into());
+        assert!(
+            matches!(c_empty, Response::Err { ref message } if message.contains("already exists")),
+            "CreateCrownDoc must never overwrite an existing empty file: {c_empty:?}"
         );
+        assert_eq!(std::fs::read_to_string(&global_path).unwrap(), "   \n\t\n");
+
+        let empty_rev = match s_empty.read(&paths, CrownScope::Global).0 {
+            Response::CrownDoc { meta, text } => {
+                assert!(text.is_empty(), "empty regular file reads as empty text, got {text:?}");
+                meta.rev
+            }
+            other => panic!("expected CrownDoc for empty regular file, got {other:?}"),
+        };
+
+        // Competing external edit to the empty file bumps `rev`, so stale write fails closed.
+        std::fs::write(&global_path, "\n").unwrap();
+        let (stale_empty, _) = s_empty.write(
+            &paths,
+            CrownScope::Global,
+            "raced edit".into(),
+            Some(empty_rev),
+        );
+        assert!(
+            matches!(stale_empty, Response::Err { ref message } if message.contains("changed on disk")),
+            "{stale_empty:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&global_path).unwrap(), "\n");
+
+        let fresh_empty_rev = match s_empty.read(&paths, CrownScope::Global).0 {
+            Response::CrownDoc { meta, text } if text.is_empty() => meta.rev,
+            other => panic!("expected fresh empty CrownDoc, got {other:?}"),
+        };
+        let (ok_write, r_populated) = s_empty.write(
+            &paths,
+            CrownScope::Global,
+            "Populated rule".into(),
+            Some(fresh_empty_rev),
+        );
+        assert!(
+            matches!(ok_write, Response::CrownDocWritten { deleted: false, meta: Some(_), .. }),
+            "{ok_write:?}"
+        );
+        assert!(r_populated.snapshot_changed && r_populated.rules_changed);
+        assert!(s_empty.has_docs());
+        assert_eq!(std::fs::read_to_string(&global_path).unwrap(), "Populated rule\n");
+
+        // 4. Oversize (`> 32 KiB`) whitespace-only file stays protected from
+        // `ReadCrownDoc` editing, `CreateCrownDoc`, and `WriteCrownDoc`.
+        let big_ws = format!("{}\n", " ".repeat(NOTE_MAX_BYTES + 128));
+        std::fs::write(&global_path, &big_ws).unwrap();
+        let (r_big_ws, _) = s_empty.read(&paths, CrownScope::Global);
+        assert!(
+            matches!(r_big_ws, Response::Err { ref message } if message.contains("exceeds 32 KiB")),
+            "{r_big_ws:?}"
+        );
+        let (w_big_ws, _) = s_empty.write(&paths, CrownScope::Global, "truncate".into(), None);
+        assert!(
+            matches!(w_big_ws, Response::Err { ref message } if message.contains("exceeds 32 KiB")),
+            "{w_big_ws:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&global_path).unwrap(), big_ws);
 
         let _ = std::fs::remove_dir_all(base);
     }

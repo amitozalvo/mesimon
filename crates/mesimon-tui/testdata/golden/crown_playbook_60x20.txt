@@ -4,16 +4,16 @@
   │                                                      │
   │   # Crown playbook                                   │
   │                                                      │
-  │   - **Delegate vs. do here:** read, plan, and tend   │
-  │     the board here; file focused tickets for code or │
- ⠋│     research.                                        │
- ◦│   - **Self-contained briefs:** workers never see     │
-  │     this chat — state goal, constraints, files, and  │
-  │     checks.                                          │
-  │   - **Isolate & staff:** use `worktree` for code     │
-  │     edits, pick `tier` from `list_board`, set        │
+  │   - **Own the outcome:** you are in charge of        │
+  │     project quality so the person can stay           │
+ ⠋│     hands-off. Plan and coordinate here; delegate    │
+ ◦│     focused work to its own ticket so sessions stay  │
+  │     clean and parallel.                              │
+  │   - **Write self-contained briefs:** workers don't   │
+  │     see this chat — put the goal, context,           │
+  │     constraints, and what "done" looks like in each  │
   │                                                      │
-  │ ↓ 18 more lines ∙ jk scroll                          │
+  │ ↓ 21 more lines ∙ jk scroll                          │
   │ Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards│
   ╰─────────── enter save ∙ e edit ∙ b board ∙ esc back ─╯
 

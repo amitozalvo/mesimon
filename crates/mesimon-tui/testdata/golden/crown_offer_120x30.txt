@@ -18,7 +18,7 @@
                            │   Skip for now                               basic rules only  │
                            │   Don't ask again                            basic rules only  │
                            │                                                                │
-                           │ Saves to ~/.local/state/mesimon/CROWN.md ∙ b this board        │
+                           │ ~/.local/state/mesimon/CROWN.md ∙ b this board                 │
                            ╰────────────────────────── ↑↓ choose ∙ enter select ∙ esc skip ─╯
 
                                                                                              ▀▀ ▄▀▀   ▀▀

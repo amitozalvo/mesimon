@@ -161,8 +161,8 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
     lines.push(Line::default());
 
     let detail_raw = match (idx, scope) {
-        (0, CrownScope::Global) => "Saves to ~/.local/state/mesimon/CROWN.md ∙ b this board",
-        (0, CrownScope::Board) => "Saves to .mesimon/CROWN.md ∙ b all boards",
+        (0, CrownScope::Global) => "~/.local/state/mesimon/CROWN.md ∙ b this board",
+        (0, CrownScope::Board) => ".mesimon/CROWN.md ∙ b all boards",
         (1, _) => "Read the full starter playbook or edit it before saving",
         (2, _) => "Without a playbook, your crown only gets basic board rules",
         _ => "Won't offer again ∙ Settings › Crown adds one anytime",
@@ -178,8 +178,51 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+fn split_preserving_spaces(s: &str) -> Vec<(&str, &str)> {
+    let mut pairs = Vec::new();
+    let mut idx = 0usize;
+    let len = s.len();
+    while idx < len {
+        let ws_start = idx;
+        while idx < len {
+            let ch = s[idx..].chars().next().unwrap();
+            if !ch.is_whitespace() {
+                break;
+            }
+            idx += ch.len_utf8();
+        }
+        let ws = &s[ws_start..idx];
+        if idx >= len {
+            break;
+        }
+        let word_start = idx;
+        while idx < len {
+            let ch = s[idx..].chars().next().unwrap();
+            if ch.is_whitespace() {
+                break;
+            }
+            idx += ch.len_utf8();
+        }
+        pairs.push((ws, &s[word_start..idx]));
+    }
+    pairs
+}
+
+fn normalize_ws(ws: &str) -> String {
+    let mut out = String::with_capacity(ws.len());
+    for ch in ws.chars() {
+        if ch == '\t' {
+            out.push_str("    ");
+        } else {
+            out.push(' ');
+        }
+    }
+    out
+}
+
 /// Lossless display-cell word wrap: preserves `text` verbatim when every source
-/// line already fits `width`, and on narrower viewports joins hard-wrapped
+/// line already fits `width`, preserves literal multi-space runs (such as inside
+/// fenced blocks or inline code), and on narrower viewports joins hard-wrapped
 /// continuation lines of markdown bullets/paragraphs before wrapping so narrow
 /// screens never leave single-word orphan lines or horizontal `~` clipping.
 pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
@@ -189,17 +232,17 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
         return if verbatim.is_empty() { vec![String::new()] } else { verbatim };
     }
 
-    let mut logical: Vec<String> = Vec::new();
+    let mut logical: Vec<(String, bool)> = Vec::new();
     let mut in_fence = false;
     for raw in text.lines() {
         let trimmed = raw.trim();
         if trimmed.starts_with("```") {
+            logical.push((raw.to_string(), true));
             in_fence = !in_fence;
-            logical.push(raw.to_string());
             continue;
         }
         if in_fence || trimmed.is_empty() {
-            logical.push(raw.to_string());
+            logical.push((raw.to_string(), in_fence));
             continue;
         }
         let is_new_block = trimmed.starts_with('#')
@@ -207,23 +250,25 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
             || trimmed.starts_with("* ")
             || trimmed.starts_with("> ");
         if !is_new_block {
-            if let Some(prev) = logical.last_mut() {
+            if let Some((prev, prev_fenced)) = logical.last_mut() {
                 let prev_trim = prev.trim();
-                if !prev_trim.is_empty()
+                if !*prev_fenced
+                    && !prev_trim.is_empty()
                     && !prev_trim.starts_with('#')
                     && !prev_trim.starts_with("```")
+                    && !prev.ends_with("  ")
                 {
                     prev.push(' ');
-                    prev.push_str(trimmed);
+                    prev.push_str(raw.trim_start_matches(' ').trim_end_matches(' '));
                     continue;
                 }
             }
         }
-        logical.push(raw.to_string());
+        logical.push((raw.to_string(), false));
     }
 
     let mut out = Vec::new();
-    for raw in &logical {
+    for (raw, is_fenced) in &logical {
         if raw.trim().is_empty() {
             out.push(String::new());
             continue;
@@ -232,8 +277,9 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
             out.push(raw.clone());
             continue;
         }
-        let lead_spaces = raw.chars().take_while(|c| *c == ' ').count();
-        let bullet_hang = if raw[lead_spaces..].starts_with("- ") { 2 } else { 0 };
+        let lead_spaces = raw.bytes().take_while(|b| *b == b' ').count();
+        let bullet_hang =
+            if !*is_fenced && raw[lead_spaces..].starts_with("- ") { 2 } else { 0 };
         let cont_indent = (lead_spaces + bullet_hang).min(width.saturating_sub(4));
         let cont_prefix = " ".repeat(cont_indent);
 
@@ -242,17 +288,22 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
         let mut cur_w = cur.width();
         let mut first_word_on_line = true;
 
-        for word in raw[lead_spaces..].split_whitespace() {
+        for (ws_raw, word) in split_preserving_spaces(&raw[lead_spaces..]) {
+            let sep_owned = if first_word_on_line || ws_raw.is_empty() {
+                String::new()
+            } else {
+                normalize_ws(ws_raw)
+            };
+            let mut pending_sep = sep_owned.as_str();
             let mut rem = word;
             while !rem.is_empty() {
                 let ww = rem.width();
-                let sep = if first_word_on_line { 0 } else { 1 };
-                if cur_w + sep + ww <= width {
-                    if sep == 1 {
-                        cur.push(' ');
-                    }
+                let sep_str = if first_word_on_line { "" } else { pending_sep };
+                let sep_w = sep_str.len();
+                if cur_w + sep_w + ww <= width {
+                    cur.push_str(sep_str);
                     cur.push_str(rem);
-                    cur_w += sep + ww;
+                    cur_w += sep_w + ww;
                     first_word_on_line = false;
                     break;
                 }
@@ -261,6 +312,7 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
                     cur = cont_prefix.clone();
                     cur_w = cur.width();
                     first_word_on_line = true;
+                    pending_sep = "";
                     continue;
                 }
                 // Single token wider than remaining line width: split cleanly by grapheme.
@@ -284,6 +336,7 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
                 cur = cont_prefix.clone();
                 cur_w = cur.width();
                 first_word_on_line = true;
+                pending_sep = "";
             }
         }
         if !first_word_on_line || !cur.trim().is_empty() {
@@ -299,7 +352,7 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
 fn draw_playbook(f: &mut Frame, app: &App, scope: CrownScope, scroll: usize) {
     let theme = &app.theme;
     let tier = theme.glyph_tier();
-    let exists = app.crown_doc_exists(scope);
+    let exists = app.crown_doc_on_disk(scope);
     let preview = app.playbook_preview(scope);
 
     // Measure width first so line wrapping matches the exact inner code width.

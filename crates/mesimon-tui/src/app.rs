@@ -2222,6 +2222,10 @@ pub struct App {
     pub crown_docs: Vec<mesimon_core::command::CrownDocMeta>,
     /// Cached `CROWN.md` bodies fetched by `Command::ReadCrownDoc` (T-1515).
     pub crown_doc_bodies: std::collections::HashMap<mesimon_core::command::CrownScope, NoteText>,
+    /// Unlisted `CROWN.md` state discovered on disk by `ReadCrownDoc` (e.g. a
+    /// pre-existing empty regular file or oversize/non-regular path, T-1554).
+    pub(crate) crown_doc_disk_probe:
+        std::collections::HashMap<mesimon_core::command::CrownScope, CrownDiskProbe>,
     /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
     /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
@@ -3172,6 +3176,7 @@ impl App {
             board_touches: Vec::new(),
             crown_docs: snap.crown_docs,
             crown_doc_bodies: std::collections::HashMap::new(),
+            crown_doc_disk_probe: std::collections::HashMap::new(),
             crown_offer_skipped_session: false,
             crown_playbook_scrolls: std::cell::Cell::new(false),
             crown_playbook_max_scroll: std::cell::Cell::new(0),
@@ -4948,6 +4953,8 @@ impl App {
         self.crown_docs = crown_docs;
         self.crown_doc_bodies
             .retain(|s, _| self.crown_docs.iter().any(|m| m.scope == *s));
+        self.crown_doc_disk_probe
+            .retain(|s, _| !self.crown_docs.iter().any(|m| m.scope == *s));
         if let Mode::CrownPlaybook { scope, .. } = self.mode {
             self.ensure_crown_doc_loaded(scope);
         }
@@ -10620,7 +10627,7 @@ impl App {
                     | Mode::CrownPlaybook { scope: mesimon_core::command::CrownScope::Board, .. }
             ),
             crown_offer_exists: match self.mode {
-                Mode::CrownPlaybook { scope, .. } => self.crown_doc_exists(scope),
+                Mode::CrownPlaybook { scope, .. } => self.crown_doc_on_disk(scope),
                 _ => false,
             },
             crown_offer_scrolls: matches!(self.mode, Mode::CrownPlaybook { .. })
@@ -16929,13 +16936,10 @@ impl App {
                 }
                 let body = ed.body.as_str().to_string();
                 let blank = body.trim().is_empty();
-                if !ed.dirty() && (ed.opened_rev.is_some() || blank) {
+                if !ed.dirty() && !blank {
                     if self.back_to_reader(&mut ed) {
                         self.mode = Mode::Editor(ed);
                     } else if let Some(from_settings) = from_playbook {
-                        if blank && ed.opened_rev.is_none() {
-                            self.status = "nothing to save".into();
-                        }
                         self.mode = Mode::CrownPlaybook { scope, scroll: 0, from_settings };
                     } else {
                         self.mode = Mode::Normal;
@@ -16968,6 +16972,7 @@ impl App {
                     }) {
                         Response::CrownDocWritten { .. } => {
                             self.crown_doc_bodies.remove(&scope);
+                            self.crown_doc_disk_probe.remove(&scope);
                             self.crown_docs.retain(|m| m.scope != scope);
                             self.status = format!("{} deleted", scope.rail_label());
                             if from_playbook == Some(true) {
@@ -17108,6 +17113,12 @@ impl App {
 
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CrownDiskProbe {
+    Empty,
+    Blocked(String),
+}
+
 /// What `Mode::CrownPlaybook` renders for the selected scope (T-1554).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybookPreview<'a> {
@@ -17120,6 +17131,12 @@ pub enum PlaybookPreview<'a> {
 impl App {
     pub fn crown_doc_exists(&self, scope: mesimon_core::command::CrownScope) -> bool {
         self.crown_docs.iter().any(|m| m.scope == scope)
+    }
+
+    /// Whether a `CROWN.md` entry is present at `scope` on disk (active
+    /// non-empty doc, empty regular file, or oversize/non-regular path).
+    pub fn crown_doc_on_disk(&self, scope: mesimon_core::command::CrownScope) -> bool {
+        self.crown_doc_exists(scope) || self.crown_doc_disk_probe.contains_key(&scope)
     }
 
     pub fn crown_playbook_word(&self) -> &'static str {
@@ -17144,8 +17161,8 @@ impl App {
     }
 
     /// What `Mode::CrownPlaybook` displays for `scope` (T-1554): never falls
-    /// back to built-in starter text while an active `CROWN.md` exists on disk
-    /// whose revision has not been fetched yet or failed to read.
+    /// back to built-in starter text while an active or empty `CROWN.md`
+    /// exists on disk whose revision has not been fetched yet or failed to read.
     pub fn playbook_preview(
         &self,
         scope: mesimon_core::command::CrownScope,
@@ -17159,17 +17176,47 @@ impl App {
                 _ => PlaybookPreview::Loading,
             };
         }
-        PlaybookPreview::Starter(self.starter_text_for(scope))
+        match self.crown_doc_disk_probe.get(&scope) {
+            Some(CrownDiskProbe::Empty) => {
+                PlaybookPreview::Active("(empty CROWN.md ∙ press e to edit)")
+            }
+            Some(CrownDiskProbe::Blocked(err)) => PlaybookPreview::Error(err.as_str()),
+            None => PlaybookPreview::Starter(self.starter_text_for(scope)),
+        }
     }
 
     fn ensure_crown_doc_loaded(&mut self, scope: mesimon_core::command::CrownScope) {
         if let Some(meta) = self.crown_docs.iter().find(|m| m.scope == scope).cloned() {
+            self.crown_doc_disk_probe.remove(&scope);
             let fresh = self.crown_doc_bodies.get(&scope).is_some_and(|n| {
                 n.rev == meta.rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
             });
             if !fresh {
                 self.poll_crown_doc(scope, meta.rev);
             }
+            return;
+        }
+        match self.client.request(Command::ReadCrownDoc { scope }) {
+            Ok(Response::CrownDoc { meta, text }) => {
+                let clean = crate::peek::sanitize(&text);
+                if clean.trim().is_empty() {
+                    self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Empty);
+                } else {
+                    self.crown_doc_disk_probe.remove(&scope);
+                    self.crown_doc_bodies.insert(
+                        scope,
+                        NoteText { rev: meta.rev, text: Some(clean), tried: Instant::now() },
+                    );
+                    let _ = self.refresh_soon();
+                }
+            }
+            Ok(Response::Err { message }) if message.ends_with("is absent") => {
+                self.crown_doc_disk_probe.remove(&scope);
+            }
+            Ok(Response::Err { message }) => {
+                self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Blocked(message));
+            }
+            _ => {}
         }
     }
 
@@ -17323,7 +17370,7 @@ impl App {
             return Ok(());
         }
         let seed =
-            (!self.crown_doc_exists(scope)).then(|| self.starter_text_for(scope).to_string());
+            (!self.crown_doc_on_disk(scope)).then(|| self.starter_text_for(scope).to_string());
         let prev = self.mode.clone();
         self.mode = Mode::Normal;
         self.open_crown_doc_editor_full(None, scope, false, seed, Some(from_settings))?;
@@ -17337,7 +17384,7 @@ impl App {
         let Mode::CrownPlaybook { scope, from_settings, .. } = self.mode else {
             return Ok(());
         };
-        if self.crown_doc_exists(scope) {
+        if self.crown_doc_on_disk(scope) {
             return Ok(());
         }
         self.create_starter_crown_doc(scope, from_settings)
@@ -17349,23 +17396,18 @@ impl App {
         from_settings: bool,
     ) -> Result<()> {
         let text = self.starter_text_for(scope).to_string();
-        match self.client.request(Command::CreateCrownDoc { scope, text: text.clone() })? {
-            Response::CrownDocWritten { meta, .. } => {
-                if let Some(meta) = meta {
-                    self.crown_doc_bodies.insert(
-                        scope,
-                        NoteText {
-                            rev: meta.rev,
-                            text: Some(crate::peek::sanitize(&text)),
-                            tried: Instant::now(),
-                        },
-                    );
-                }
+        match self.client.request(Command::CreateCrownDoc { scope, text })? {
+            Response::CrownDocWritten { .. } => {
+                // Drop any cached body so Step 2 / ticket preview always reads
+                // actual disk contents for the resulting `rev`.
+                self.crown_doc_bodies.remove(&scope);
+                self.crown_doc_disk_probe.remove(&scope);
                 self.refresh_soon()?;
                 self.finish_crown_playbook_save(scope, from_settings);
             }
             Response::Err { message } => {
                 let _ = self.refresh_soon();
+                self.ensure_crown_doc_loaded(scope);
                 self.status = message;
             }
             _ => {}
@@ -17380,7 +17422,8 @@ impl App {
         ticket: Option<ulid::Ulid>,
         body: String,
     ) -> Result<bool> {
-        let cmd = if ed.opened_rev.is_none() {
+        let was_create = ed.opened_rev.is_none();
+        let cmd = if was_create {
             Command::CreateCrownDoc { scope, text: body.clone() }
         } else {
             Command::WriteCrownDoc {
@@ -17394,14 +17437,19 @@ impl App {
             Response::CrownDocWritten { meta: Some(meta), .. } => {
                 ed.saved();
                 ed.opened_rev = Some(meta.rev);
-                self.crown_doc_bodies.insert(
-                    scope,
-                    NoteText {
-                        rev: meta.rev,
-                        text: Some(crate::peek::sanitize(&body)),
-                        tried: Instant::now(),
-                    },
-                );
+                self.crown_doc_disk_probe.remove(&scope);
+                if was_create {
+                    self.crown_doc_bodies.remove(&scope);
+                } else {
+                    self.crown_doc_bodies.insert(
+                        scope,
+                        NoteText {
+                            rev: meta.rev,
+                            text: Some(crate::peek::sanitize(&body)),
+                            tried: Instant::now(),
+                        },
+                    );
+                }
                 self.refresh()?;
                 self.status = "saved".into();
                 Ok(true)
@@ -20687,6 +20735,22 @@ pub(crate) mod test_support {
                     let meta = self.crown_docs.iter().find(|m| m.scope == scope).cloned();
                     return Ok(match (meta, self.crown_doc_bodies.get(&scope)) {
                         (Some(meta), Some(text)) => Response::CrownDoc { meta, text: text.clone() },
+                        (None, Some(raw)) if raw.len() > mesimon_core::board::NOTE_MAX_BYTES => {
+                            Response::Err {
+                                message: format!(
+                                    "{} exceeds 32 KiB; edit directly on disk",
+                                    scope.rail_label()
+                                ),
+                            }
+                        }
+                        (None, Some(raw)) if raw.trim().is_empty() => Response::CrownDoc {
+                            meta: mesimon_core::command::CrownDocMeta {
+                                scope,
+                                rev: mesimon_core::text::fnv1a(raw.bytes()).max(1),
+                                modified_ms: Some(1_000_000),
+                            },
+                            text: String::new(),
+                        },
                         _ => Response::Err { message: format!("{} is absent", scope.rail_label()) },
                     });
                 }
@@ -20695,7 +20759,9 @@ pub(crate) mod test_support {
                     if text.trim().is_empty() {
                         return Ok(Response::Err { message: "nothing to save".into() });
                     }
-                    if self.crown_docs.iter().any(|m| m.scope == scope) {
+                    if self.crown_docs.iter().any(|m| m.scope == scope)
+                        || self.crown_doc_bodies.contains_key(&scope)
+                    {
                         return Ok(Response::Err {
                             message: format!(
                                 "{} already exists on disk; reopen before saving",
@@ -20738,7 +20804,16 @@ pub(crate) mod test_support {
                         });
                     }
                     if let Some(want) = expected_rev {
-                        let cur = self.crown_docs.iter().find(|m| m.scope == scope).map(|m| m.rev);
+                        let cur = self
+                            .crown_docs
+                            .iter()
+                            .find(|m| m.scope == scope)
+                            .map(|m| m.rev)
+                            .or_else(|| {
+                                self.crown_doc_bodies.get(&scope).map(|raw| {
+                                    mesimon_core::text::fnv1a(raw.bytes()).max(1)
+                                })
+                            });
                         if cur != Some(want) {
                             return Ok(Response::Err {
                                 message: format!(

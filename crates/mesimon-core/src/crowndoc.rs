@@ -24,25 +24,29 @@ pub struct CrownTemplate {
 pub const STARTER_TEXT: &str = "\
 # Crown playbook
 
-- **Delegate vs. do here:** read, plan, and tend the
-  board here; file focused tickets for code or research.
-- **Self-contained briefs:** workers never see this
-  chat — state goal, constraints, files, and checks.
-- **Isolate & staff:** use `worktree` for code edits,
-  pick `tier` from `list_board`, set `expect_secs`, and
-  `sleep_agent` idle workers to free seats.
-- **Track & wait:** keep multi-ticket state in a note
-  here (`## Summary` `- [ ]` boxes show on your card),
-  then end your turn — never poll or sleep-wait.
-- **Verify deliverables:** check diffs, tests, and notes
-  against the brief (`hold_ticket` when review precedes
-  the merge train) before moving tickets to DONE.
-- **Triage worker stops:** answer in-brief worker asks
-  and plans directly; leave scope, product trade-offs,
-  secrets, spend, or irreversible acts to the person.
-- **Raise a hand per item:** any action, edit, cleanup,
-  or decision left to the person (even small, mid-chat,
-  or non-blocking) gets its own `raise_hand`, not prose.";
+- **Own the outcome:** you are in charge of project
+  quality so the person can stay hands-off. Plan and
+  coordinate here; delegate focused work to its own
+  ticket so sessions stay clean and parallel.
+- **Write self-contained briefs:** workers don't see
+  this chat — put the goal, context, constraints, and
+  what \"done\" looks like in each ticket description.
+- **Keep the board clean:** use clear titles, keep cards
+  in the right columns, park finished workers, and
+  avoid ticket clutter so the board stays tidy.
+- **Staff smartly:** pick workspace and tier from
+  `list_board` to match the task (`sleep_agent` frees
+  seats when idle).
+- **Track state & let wakes work:** keep multi-ticket
+  plans in a note here (`## Summary` checkboxes show on
+  your card), then end your turn — never poll or wait.
+- **Verify quality:** confirm results match the brief
+  and hold up before closing a ticket (`hold_ticket` if
+  you want to review before the merge train runs).
+- **Keep the person hands-off:** handle routine
+  coordination yourself; use `raise_hand` (one per item)
+  for anything needing the person's decision, input, or
+  action rather than leaving it only in pane text.";
 
 /// Short per-board stub pre-seeded when global `CROWN.md` already exists and
 /// the person creates `.mesimon/CROWN.md` from Settings, avoiding duplicate
@@ -50,8 +54,8 @@ pub const STARTER_TEXT: &str = "\
 pub const BOARD_STUB_TEXT: &str = "\
 # Board crown instructions
 
-- **Checks & gates:**
-- **Conventions:**";
+- **Workflow & conventions:**
+- **Review & merge preferences:**";
 
 pub const DEFAULT: CrownTemplate = CrownTemplate {
     id: "default",
@@ -89,16 +93,19 @@ mod tests {
         }
         assert_eq!(TEMPLATES, &[DEFAULT]);
         for required in [
-            "Delegate vs. do here",
-            "Self-contained briefs",
-            "Isolate & staff",
-            "Track & wait",
-            "Verify deliverables",
-            "Triage worker stops",
-            "Raise a hand per item",
+            "Own the outcome",
+            "Write self-contained briefs",
+            "Keep the board clean",
+            "Staff smartly",
+            "Track state & let wakes work",
+            "Verify quality",
+            "Keep the person hands-off",
             "raise_hand",
         ] {
             assert!(STARTER_TEXT.contains(required), "starter lost `{required}`");
+        }
+        for required in ["Workflow & conventions", "Review & merge preferences"] {
+            assert!(BOARD_STUB_TEXT.contains(required), "board stub lost `{required}`");
         }
     }
 }

@@ -19169,7 +19169,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     assert_eq!(app.board.crown, Some(ulid_n(3)), "ticket is crowned immediately on ^o");
     assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
 
-    // Step 1 goldens: `120×30` and `60×20` (zero scroll on `60×20`).
+    // Step 1 goldens: `120×30` and `60×20` (zero scroll and zero `~` clip on `60×20`).
     let step1_wide = render(&app, 120, 30);
     assert!(step1_wide.iter().any(|l| l.contains("♛ CROWN ")), "{step1_wide:#?}");
     assert!(
@@ -19177,7 +19177,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         "{step1_wide:#?}"
     );
     assert!(
-        step1_wide.iter().any(|l| l.contains("Saves to ~/.local/state/mesimon/CROWN.md ∙ b this board")),
+        step1_wide.iter().any(|l| l.contains("~/.local/state/mesimon/CROWN.md ∙ b this board")),
         "{step1_wide:#?}"
     );
     assert!(
@@ -19196,10 +19196,11 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         "View or edit playbook…",
         "Skip for now",
         "Don't ask again",
+        "~/.local/state/mesimon/CROWN.md ∙ b this board",
     ] {
         assert!(
             step1_narrow.iter().any(|l| l.contains(row_label)),
-            "Step 1 fits 60x20 with zero scroll ({row_label}): {step1_narrow:#?}"
+            "Step 1 fits 60x20 with zero scroll and zero hint clip ({row_label}): {step1_narrow:#?}"
         );
     }
     golden("crown_offer_60x20", &step1_narrow);
@@ -19209,7 +19210,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Board });
     let step1_board = render(&app, 120, 30);
     assert!(
-        step1_board.iter().any(|l| l.contains("Saves to .mesimon/CROWN.md ∙ b all boards")),
+        step1_board.iter().any(|l| l.contains(".mesimon/CROWN.md ∙ b all boards")),
         "{step1_board:#?}"
     );
     app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
@@ -19239,15 +19240,10 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         Mode::CrownPlaybook { scope: CrownScope::Global, scroll: 0, from_settings: false }
     );
 
-    // Step 2 `120×30` golden: full starter fits without scroll, with top & bottom `code_bg` breathing rows.
+    // Step 2 `120×30` golden: top & bottom `code_bg` breathing rows, explicit scroll
+    // indicator for the remaining 4 lines, and scrolling reveals every verbatim line.
     let step2_wide = render(&app, 120, 30);
     assert!(step2_wide.iter().any(|l| l.contains("♛ CROWN PLAYBOOK")), "{step2_wide:#?}");
-    for starter_line in STARTER_TEXT.lines().filter(|l| !l.is_empty()) {
-        assert!(
-            step2_wide.iter().any(|l| l.contains(starter_line)),
-            "starter line missing from 120x30 preview ({starter_line:?}): {step2_wide:#?}"
-        );
-    }
     assert!(
         step2_wide.iter().any(|l| l.contains("Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards")),
         "{step2_wide:#?}"
@@ -19257,6 +19253,19 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         "{step2_wide:#?}"
     );
     golden("crown_playbook_120x30", &step2_wide);
+    let mut wide_scrolled = step2_wide.join("\n");
+    for _ in 0..8 {
+        app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
+        wide_scrolled.push('\n');
+        wide_scrolled.push_str(&render(&app, 120, 30).join("\n"));
+    }
+    for starter_line in STARTER_TEXT.lines().filter(|l| !l.is_empty()) {
+        assert!(
+            wide_scrolled.contains(starter_line),
+            "starter line missing from 120x30 preview ({starter_line:?}): {wide_scrolled}"
+        );
+    }
+    app.mode = Mode::CrownPlaybook { scope: CrownScope::Global, scroll: 0, from_settings: false };
 
     // Step 2 `60×20` golden: wraps losslessly (zero `~` truncation on playbook lines!),
     // shows `↓ N more lines ∙ jk scroll`, and scrolling reveals every word of `STARTER_TEXT`.
@@ -19268,12 +19277,12 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     golden("crown_playbook_60x20", &step2_narrow);
 
     let mut seen_scrolled = step2_narrow.join("\n");
-    for _ in 0..30 {
+    for _ in 0..34 {
         app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
         let frame = render(&app, 60, 20);
         // No playbook line inside the `code_bg` box may end with `~` clipping.
         for row in &frame {
-            if row.contains("**") || row.contains("raise_hand") || row.contains("worktree") {
+            if row.contains("**") || row.contains("raise_hand") || row.contains("list_board") {
                 assert!(!row.contains('~'), "playbook row horizontally clipped: {row:?}");
             }
         }
@@ -19290,6 +19299,17 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
             "word {word:?} unreachable when scrolling 60x20 wrapped preview"
         );
     }
+
+    // Over-width wrapping preserves literal multiple spaces (`"release  candidate"`)
+    // inside both fenced code blocks and prose bullets.
+    let spaced_doc = "```sh\necho release  candidate --verify-tag-format-with-long-flag-to-force-wrap\n```\n\n- Check `release  candidate` notes before closing a long ticket card on narrow viewports.";
+    let wrapped_spaced = super::crown_offer::wrap_playbook_lines(spaced_doc, 40);
+    let joined_spaced = wrapped_spaced.join("\n");
+    assert_eq!(
+        joined_spaced.matches("release  candidate").count(),
+        2,
+        "wrap_playbook_lines must preserve literal multi-space runs: {wrapped_spaced:#?}"
+    );
 
     // L3 + SGR + ASCII-tier sweep across both Step 1 and Step 2.
     let pairs = Flavor::ALL
@@ -19474,12 +19494,61 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         "stale cached rev renders loading state: {loading_lines:#?}"
     );
     assert!(
-        !loading_lines.iter().any(|l| l.contains("Delegate vs. do here")),
+        !loading_lines.iter().any(|l| l.contains("Own the outcome")),
         "stale active file must never render built-in starter: {loading_lines:#?}"
     );
     assert!(stale_app.poll_notes(), "poll_notes fetches updated active CROWN.md on Board screen");
     let refreshed_lines = render(&stale_app, 120, 30);
     assert!(refreshed_lines.iter().any(|l| l.contains("Fresh rule.")), "{refreshed_lines:#?}");
+
+    // Round 2 cleanup: pre-existing empty regular `CROWN.md` on disk is never
+    // overwritten by `CreateCrownDoc`, while `Playbook` reads and edits it via
+    // `WriteCrownDoc` with its real `rev` (and refuses oversize >32 KiB empty files).
+    let (mut empty_app, empty_sent) = App::for_test_with(
+        b.clone(),
+        Theme::new(Flavor::Graphite, Profile::TrueColor),
+        |fake| {
+            fake.crown_doc_bodies.insert(CrownScope::Global, "   \n".into());
+            fake.crown_doc_bodies
+                .insert(CrownScope::Board, " ".repeat(mesimon_core::board::NOTE_MAX_BYTES + 64));
+        },
+    );
+    empty_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
+    empty_app.mode = Mode::Settings { idx: playbook_row };
+    empty_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    let empty_preview = render(&empty_app, 120, 30);
+    assert!(
+        empty_preview.iter().any(|l| l.contains("(empty CROWN.md"))
+            && !empty_preview.iter().any(|l| l.contains("enter save")),
+        "empty regular CROWN.md shows empty state and `e edit`: {empty_preview:#?}"
+    );
+    // Toggle `b` to >32 KiB whitespace Board file -> protected with clear message.
+    empty_app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    assert!(
+        render(&empty_app, 120, 30).iter().any(|l| l.contains("exceeds 32 KiB")),
+        "oversize whitespace file is protected"
+    );
+    empty_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    assert!(
+        matches!(empty_app.mode, Mode::CrownPlaybook { scope: CrownScope::Board, .. }),
+        "oversize whitespace file must not open in truncating editor"
+    );
+    // Toggle `b` back to empty Global file -> `e` edits and saves via `WriteCrownDoc` + real `rev`.
+    empty_app.handle_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+    empty_app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE).unwrap();
+    assert!(matches!(empty_app.mode, Mode::Editor(_)));
+    empty_app.handle_key(KeyCode::Char('#'), KeyModifiers::NONE).unwrap();
+    empty_app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(empty_app.mode, Mode::Settings { idx: playbook_row });
+    assert_eq!(empty_app.status, "global CROWN.md saved");
+    assert!(
+        empty_sent
+            .borrow()
+            .iter()
+            .any(|c| c.contains("WriteCrownDoc") && c.contains("expected_rev: Some(")),
+        "editing empty regular file saves via WriteCrownDoc with real rev: {:?}",
+        empty_sent.borrow()
+    );
 
     // Blocker 6: Row 4 (`Don't ask again`) clears any board-level `crown_offer = true`
     // override, persists both files when writable, and surfaces real save failures.
