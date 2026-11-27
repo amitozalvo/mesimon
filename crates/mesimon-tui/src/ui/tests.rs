@@ -17711,8 +17711,10 @@ fn an_unselected_working_agy_card_reveals_live_and_transcript_thoughts() {
     attach_transcript(&mut board, &path);
     let seat = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
     seat.kind = SessionKind::Agy;
-    seat.state_changed_at = Some(1);
-    seat.agy_thought = Some(Said { text: "Checking the panes".into(), at_ms: 2 });
+    let step_start = "2024-11-27T17:08:31Z";
+    let step_ms = mesimon_core::adopt::iso_ms(step_start).unwrap();
+    seat.state_changed_at = Some(step_ms + 480);
+    seat.agy_thought = Some(Said { text: "Checking the panes".into(), at_ms: step_ms + 3_250 });
     let mut app = app_graphite(board);
     app.seed_pref(|p| p.new_replies = true);
     (app.cursor_col, app.cursor_row) = (0, Some(0));
@@ -17724,26 +17726,32 @@ fn an_unselected_working_agy_card_reveals_live_and_transcript_thoughts() {
         let title = lines.iter().position(|l| l.contains("Fix OSC-11")).expect("agy card");
         lines[title + 1].clone()
     };
-    assert!(app.poll_card_thoughts(), "new live prose owes a redraw");
+    assert!(app.poll_board_replies(), "new live prose owes a redraw");
     assert!(app.animating(), "the working thought uses the existing reply reveal");
-    app.card_thoughts.get_mut(&ticket).unwrap().at_ms = 0;
-    assert!(!app.poll_card_thoughts(), "unchanged prose keeps its reveal clock");
+    app.agy_card_turns.get_mut(&ticket).unwrap().thought.as_mut().unwrap().at_ms = 0;
+    assert!(!app.poll_board_replies(), "unchanged prose keeps its reveal clock");
     let lines = render(&app, 120, 30);
     assert!(under(&app).contains("Checking the panes"));
     golden("board_agy_thought_120x30", &lines);
+    let thought_cells = text_cells(&cells(&app, 120, 30), "Checking the panes");
+    assert_eq!(thought_cells.first().map(|cell| cell.fg), Some(app.theme.rest.dim2));
+    assert!(thought_cells.iter().all(|cell| cell.fg == app.theme.rest.dim2));
     assert!(!app.scan_spoke());
     assert!(!app.spoke_unseen(ticket));
 
     let thought = serde_json::json!({
-        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
-        "created_at": "2026-11-27T11:00:00Z", "thinking": "Checking the transcript"
+        "step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": step_start, "thinking": "Checking the panes\n\nChecking the transcript"
     });
     let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     writeln!(file, "{thought}").unwrap();
     app.scan_spoke();
-    assert!(app.poll_card_thoughts(), "a newer transcript thought replaces the live sample");
+    assert!(
+        app.poll_board_replies(),
+        "the flushed thought replaces the live sample even though the step began earlier"
+    );
     assert!(app.animating());
-    app.card_thoughts.get_mut(&ticket).unwrap().at_ms = 0;
+    app.agy_card_turns.get_mut(&ticket).unwrap().thought.as_mut().unwrap().at_ms = 0;
     assert!(under(&app).contains("Checking the transcript"));
     assert!(!app.spoke_unseen(ticket));
 
@@ -17758,24 +17766,24 @@ fn an_unselected_working_agy_card_reveals_live_and_transcript_thoughts() {
     let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
     set_state(&mut app, idle.clone());
     app.scan_spoke();
-    assert!(app.poll_card_thoughts());
+    assert!(app.poll_board_replies());
     assert!(!under(&app).contains("Checking the"));
     assert!(!app.spoke_unseen(ticket), "no false unread mark when the turn ends");
 
     set_state(&mut app, SessionState::Running);
     app.seed_pref(|p| p.new_replies = false);
-    assert!(!app.poll_card_thoughts());
+    assert!(!app.poll_board_replies());
     assert!(!under(&app).contains("Checking the"));
     app.seed_pref(|p| p.new_replies = true);
-    assert!(app.poll_card_thoughts());
+    assert!(app.poll_board_replies());
 
     let reply = serde_json::json!({
-        "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
-        "created_at": "2026-11-27T11:01:00Z", "content": "Verification complete."
+        "step_index": 7, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2024-11-27T17:08:48Z", "content": "Verification complete."
     });
     writeln!(file, "{reply}").unwrap();
     assert!(app.scan_spoke());
-    assert!(app.poll_card_thoughts());
+    assert!(app.poll_board_replies());
     app.spoke.get_mut(&ticket).unwrap().since_ms = 0;
     assert!(
         under(&app).contains("Verification complete."),
@@ -17785,15 +17793,91 @@ fn an_unselected_working_agy_card_reveals_live_and_transcript_thoughts() {
     assert!(under(&app).contains("Verification complete."));
     assert!(app.spoke_unseen(ticket), "the real reply owns the unread mark");
     let mut later_thought = thought;
-    later_thought["step_index"] = 3.into();
-    later_thought["created_at"] = "2026-11-27T11:02:00Z".into();
+    later_thought["step_index"] = 8.into();
+    later_thought["created_at"] = "2024-11-27T17:09:00Z".into();
     writeln!(file, "{later_thought}").unwrap();
     app.scan_spoke();
-    assert!(!app.poll_card_thoughts());
+    assert!(!app.poll_board_replies());
     assert!(under(&app).contains("Verification complete."));
     assert!(!under(&app).contains("Checking the"));
     assert!(app.spoke_unseen(ticket), "an idle thought leaves the unread reply intact");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_same_second_agy_reply_takes_the_resting_row_from_a_live_thought() {
+    use mesimon_core::board::Said;
+    use std::io::Write;
+
+    let prior = serde_json::json!({
+        "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2024-11-27T17:07:30Z", "content": "Prior turn done."
+    });
+    let started = "2024-11-27T17:08:31Z";
+    let turn_ms = mesimon_core::adopt::iso_ms(started).unwrap();
+    let prompt = serde_json::json!({
+        "step_index": 3, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+        "created_at": started, "content": "Check the panes"
+    });
+    let reply = serde_json::json!({
+        "step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": started, "content": "The panes agree.",
+        "tool_calls": [{"name": "read_file", "args": {"Path": "checks.txt"}}]
+    });
+    let ticket = ulid_n(3);
+    for (prompt_seen, snapshot_late) in [(false, false), (true, false), (false, true)] {
+        let path = write_transcript("agy-same-second-reply", &format!("{prior}\n"));
+        let mut board = fixture(false);
+        attach_transcript(&mut board, &path);
+        let seat = board.sessions.iter_mut().find(|s| s.ticket == ticket).unwrap();
+        seat.kind = SessionKind::Agy;
+        seat.set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+        let mut app = app_graphite(board);
+        app.seed_pref(|p| p.new_replies = true);
+        (app.cursor_col, app.cursor_row) = (0, Some(0));
+        assert!(app.scan_spoke(), "learn the previous turn's reply while idle");
+        app.spoke.get_mut(&ticket).unwrap().since_ms = turn_ms - 1_000;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        if snapshot_late {
+            writeln!(file, "{prompt}\n{reply}").unwrap();
+            app.scan_spoke();
+            app.spoke.get_mut(&ticket).unwrap().since_ms = turn_ms + 950;
+        }
+
+        let seat = app.board_mut().sessions.iter_mut().find(|s| s.ticket == ticket).unwrap();
+        seat.set_state(SessionState::Running);
+        seat.state_changed_at = Some(turn_ms + 480);
+        seat.agy_thought = Some(Said { text: "Checking the panes".into(), at_ms: turn_ms + 800 });
+        let changed = app.poll_board_replies();
+        let under = |app: &App| {
+            let lines = render(app, 120, 30);
+            let title = lines.iter().position(|l| l.contains("Fix OSC-11")).unwrap();
+            lines[title + 1].clone()
+        };
+        if !snapshot_late {
+            assert!(changed);
+            let turn = app.agy_card_turns.get_mut(&ticket).unwrap();
+            turn.thought.as_mut().expect("the inherited reply yields while working").at_ms = 0;
+            assert!(under(&app).contains("Checking the panes"));
+
+            writeln!(file, "{prompt}").unwrap();
+            if prompt_seen {
+                app.scan_spoke();
+                app.poll_board_replies();
+                assert!(under(&app).contains("Checking the panes"));
+            }
+            writeln!(file, "{reply}").unwrap();
+            app.scan_spoke();
+            assert!(app.poll_board_replies());
+        }
+        app.spoke.get_mut(&ticket).unwrap().since_ms = 0;
+        assert!(
+            under(&app).contains("The panes agree."),
+            "prompt seen: {prompt_seen}, snapshot late: {snapshot_late}"
+        );
+        assert!(app.spoke_unseen(ticket));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
 
 #[test]

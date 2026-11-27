@@ -46,6 +46,9 @@ pub(crate) struct Peek {
     /// Whether `text` is an intermediate thought summary rather than a reply
     /// spoken to the person (T-1536).
     pub thought: bool,
+    /// First observation of these thought words, or the file's mtime on a
+    /// cold read. agy's record date is when its planner step began.
+    pub thought_arrived_ms: Option<u64>,
 }
 
 /// Read cache, one entry per transcript path. It was one slot — only the
@@ -182,6 +185,7 @@ impl PeekCache {
                 reply_key: file.reply_key,
                 said_ms: file.said_ms,
                 thought: laid.thought,
+                thought_arrived_ms: file.thought_arrived_ms.filter(|_| laid.thought),
             })
         };
         self.overlays.borrow_mut().insert(
@@ -212,6 +216,7 @@ impl PeekCache {
             card,
             said_ms: None,
             thought: false,
+            thought_arrived_ms: None,
         };
         self.staged.borrow_mut().insert(path.to_string(), Rc::new(peek));
     }
@@ -241,9 +246,20 @@ impl PeekCache {
                 return Some(Rc::clone(&e.peek));
             }
         }
-        let prior = map.get(path).filter(|e| e.kind == kind).map(|e| &e.read);
-        let read = mesimon_daemon::agents::read_preview_after(kind, Path::new(path), prior)?;
+        let prior = map.get(path).filter(|e| e.kind == kind);
+        let read = mesimon_daemon::agents::read_preview_after(
+            kind,
+            Path::new(path),
+            prior.map(|e| &e.read),
+        )?;
         let raw = &read.preview;
+        let thought_arrived_ms = raw.thought.then(|| match prior {
+            Some(e) if e.read.preview.thought && e.read.preview.text == raw.text => {
+                e.peek.thought_arrived_ms.unwrap_or(mtime_ms)
+            }
+            Some(_) => mesimon_core::clock::now_ms(),
+            None => mtime_ms,
+        });
         let text = raw.text.as_deref().map(sanitize);
         let peek = Rc::new(Peek {
             card: text.as_deref().map(card_words),
@@ -257,6 +273,7 @@ impl PeekCache {
             reply_key: raw.reply_key,
             said_ms: raw.said_ms,
             thought: raw.thought,
+            thought_arrived_ms,
         });
         map.insert(
             path.to_string(),
@@ -444,6 +461,41 @@ mod tests {
         assert_eq!(cache.peek_for(SessionKind::Codex, name).unwrap().reply_key, Some(42));
         assert!(cache.peek_for(SessionKind::Bash, name).is_none());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn agy_thought_arrival_uses_the_first_read_and_survives_generic_appends() {
+        use std::time::UNIX_EPOCH;
+
+        let path = tmp("agy-thought-clock");
+        let name = path.to_str().unwrap();
+        let thought = |text| {
+            serde_json::json!({
+                "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "created_at": "2024-11-27T17:08:31Z", "status": "DONE", "thinking": text
+            })
+        };
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, "{}", thought("Paragraph one")).unwrap();
+        let file_ms = mesimon_core::adopt::iso_ms("2024-11-27T17:08:34Z").unwrap() + 250;
+        f.set_modified(UNIX_EPOCH + Duration::from_millis(file_ms)).unwrap();
+        let cache = PeekCache::default();
+        let peek = || cache.peek_fresh(SessionKind::Agy, name).unwrap();
+        let cold = peek();
+        assert_eq!(cold.thought_arrived_ms, Some(file_ms));
+
+        writeln!(f, "{}", thought("Paragraph one\n\nParagraph two")).unwrap();
+        let before = mesimon_core::clock::now_ms();
+        let warm = peek();
+        assert_eq!(warm.text.as_deref(), Some("Paragraph two"));
+        assert_eq!(warm.said_ms, cold.said_ms, "both observations belong to the same step");
+        let arrived = warm.thought_arrived_ms.unwrap();
+        assert!((before..=mesimon_core::clock::now_ms()).contains(&arrived));
+
+        writeln!(f, r#"{{"type":"GENERIC","source":"MODEL","content":"tool output"}}"#).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_millis(arrived + 2_000)).unwrap();
+        assert_eq!(peek().thought_arrived_ms, Some(arrived));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     fn tmp(name: &str) -> PathBuf {

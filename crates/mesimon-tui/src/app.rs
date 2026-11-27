@@ -149,6 +149,20 @@ fn working_agy(s: &mesimon_core::board::SessionRecord) -> bool {
     s.kind == SessionKind::Agy && s.state == SessionState::Running
 }
 
+/// The card's running agy spell and the reply it inherited from idle.
+pub(crate) struct AgyCardTurn {
+    session: uuid::Uuid,
+    started_at: Option<u64>,
+    leftover_reply: Option<u64>,
+    pub(crate) thought: Option<mesimon_core::board::Said>,
+}
+
+impl AgyCardTurn {
+    fn matches(&self, seat: &mesimon_core::board::SessionRecord) -> bool {
+        working_agy(seat) && self.session == seat.id && self.started_at == seat.state_changed_at
+    }
+}
+
 /// What the last draw of a reading zone measured: which document it
 /// showed, where it was scrolled to, and how far it could go. Draw-side
 /// state, written by the zone's draw and read by the `{ }` press and the
@@ -2426,8 +2440,8 @@ pub struct App {
     /// restart finds every reply unread, which is how the board always
     /// looked, and greys each as the cursor reaches it.
     pub spoke: std::collections::HashMap<ulid::Ulid, Spoke>,
-    /// Working agy cards' display text and reveal clock, separate from spoke marks.
-    pub(crate) card_thoughts: std::collections::HashMap<ulid::Ulid, mesimon_core::board::Said>,
+    /// Working agy cards' inherited replies and thought reveal clocks.
+    pub(crate) agy_card_turns: std::collections::HashMap<ulid::Ulid, AgyCardTurn>,
     /// The last words between the crown and each card's agent (T-783),
     /// off the snapshot, and the stamp of the ones the cursor has rested
     /// on: a card shows the words under its title until they are seen or
@@ -3038,7 +3052,7 @@ impl App {
             view_shift: std::cell::RefCell::new(None),
             table_rows: std::collections::HashMap::new(),
             spoke: std::collections::HashMap::new(),
-            card_thoughts: std::collections::HashMap::new(),
+            agy_card_turns: std::collections::HashMap::new(),
             crown_said: std::collections::HashMap::new(),
             crown_said_seen: std::collections::HashMap::new(),
             spoke_polled: None,
@@ -5662,10 +5676,7 @@ impl App {
             dirty |= self.poll_held();
             self.poll_pickup();
         }
-        // The spoke marks: a redraw, never a snapshot — nothing on the wire
-        // knows what an agent said, only its transcript does.
-        dirty |= self.poll_spoke();
-        dirty |= self.poll_card_thoughts();
+        dirty |= self.poll_board_replies();
         dirty |= self.peek_cache.display_changed();
         // The picker's notes, prepared on their thread (T-1293).
         dirty |= self.poll_corpus();
@@ -6660,43 +6671,71 @@ impl App {
         if let Some((words, ago)) = self.crown_words(ticket) {
             return Some((words, ago, true));
         }
-        if let Some(thought) = self.card_thoughts.get(&ticket) {
-            if self.board.pane_target(ticket).is_some_and(working_agy) {
-                let ago = mesimon_core::clock::now_ms().saturating_sub(thought.at_ms);
-                return Some((thought.text.clone(), ago, false));
-            }
+        if let Some(thought) = self
+            .agy_card_turns
+            .get(&ticket)
+            .filter(|turn| self.board.pane_target(ticket).is_some_and(|seat| turn.matches(seat)))
+            .and_then(|turn| turn.thought.as_ref())
+        {
+            let ago = mesimon_core::clock::now_ms().saturating_sub(thought.at_ms);
+            return Some((thought.text.clone(), ago, false));
         }
         self.fresh_reply(ticket).map(|(words, ago)| (words, ago, false))
     }
 
-    pub(crate) fn poll_card_thoughts(&mut self) -> bool {
-        if !self.prefs.new_replies || !matches!(self.screen, Screen::Board) {
-            let changed = !self.card_thoughts.is_empty();
-            self.card_thoughts.clear();
-            return changed;
-        }
-
-        let before = self.card_thoughts.len();
-        self.card_thoughts
-            .retain(|ticket, _| self.board.pane_target(*ticket).is_some_and(working_agy));
-        let mut changed = self.card_thoughts.len() != before;
+    pub(crate) fn poll_board_replies(&mut self) -> bool {
+        // Capture the preceding turn's reply key before the spoke scan can
+        // learn a new reply. A reply observed after the state edge can beat
+        // the Running snapshot here. agy's step dates describe step start.
+        let mut changed = false;
+        self.agy_card_turns.retain(|ticket, turn| {
+            let keep = self.board.pane_target(*ticket).is_some_and(|seat| turn.matches(seat));
+            changed |= !keep && turn.thought.is_some();
+            keep
+        });
         for seat in self.board.sessions.iter().filter(|s| working_agy(s)) {
             if self.board.pane_target(seat.ticket).is_none_or(|target| target.id != seat.id) {
                 continue;
             }
-            if let Some(words) = Self::card_thought(&self.peek_cache, seat) {
-                if self.card_thoughts.get(&seat.ticket).is_none_or(|old| old.text != words) {
-                    self.card_thoughts.insert(
-                        seat.ticket,
-                        mesimon_core::board::Said {
-                            text: words,
-                            at_ms: mesimon_core::clock::now_ms(),
-                        },
-                    );
+            self.agy_card_turns.entry(seat.ticket).or_insert_with(|| {
+                let leftover_reply = self
+                    .spoke
+                    .get(&seat.ticket)
+                    .filter(|e| {
+                        e.session == seat.id
+                            && crate::peek::preview_path(seat) == Some(&e.path)
+                            && seat.state_changed_at.is_none_or(|start| e.since_ms < start)
+                    })
+                    .map(|e| e.key)
+                    .filter(|&key| key != 0);
+                AgyCardTurn {
+                    session: seat.id,
+                    started_at: seat.state_changed_at,
+                    leftover_reply,
+                    thought: None,
+                }
+            });
+        }
+        changed |= self.poll_spoke();
+
+        let display = self.prefs.new_replies && matches!(self.screen, Screen::Board);
+        for (ticket, turn) in &mut self.agy_card_turns {
+            let Some(seat) = self.board.pane_target(*ticket) else { continue };
+            let words = if display || turn.leftover_reply.is_some() {
+                Self::card_thought(&self.peek_cache, seat, &mut turn.leftover_reply)
+            } else {
+                None
+            };
+            match words.filter(|_| display) {
+                Some(text) if turn.thought.as_ref().is_none_or(|old| old.text != text) => {
+                    turn.thought = Some(mesimon_core::board::Said {
+                        text,
+                        at_ms: mesimon_core::clock::now_ms(),
+                    });
                     changed = true;
                 }
-            } else {
-                changed |= self.card_thoughts.remove(&seat.ticket).is_some();
+                None => changed |= turn.thought.take().is_some(),
+                _ => {}
             }
         }
         changed
@@ -6705,21 +6744,20 @@ impl App {
     fn card_thought(
         cache: &crate::peek::PeekCache,
         seat: &mesimon_core::board::SessionRecord,
+        leftover_reply: &mut Option<u64>,
     ) -> Option<String> {
         let peek = crate::peek::preview_path(seat).and_then(|path| cache.peek_for(seat.kind, path));
-        // The preceding turn's reply can still be on disk before the prompt
-        // for this turn arrives. A reply from this turn takes the row back.
-        if peek.as_deref().is_some_and(|p| {
-            p.reply_key.is_some()
-                && p.said_ms.zip(seat.state_changed_at).is_none_or(|(said, start)| said >= start)
-        }) {
-            return None;
+        if let Some(peek) = &peek {
+            match peek.reply_key {
+                Some(key) if Some(key) != *leftover_reply => return None,
+                None => *leftover_reply = None,
+                _ => {}
+            }
         }
         let file = peek.as_deref().filter(|p| p.thought);
-        let live = seat
-            .agy_thought
-            .as_ref()
-            .filter(|live| file.and_then(|p| p.said_ms).is_none_or(|at| at <= live.at_ms));
+        let live = seat.agy_thought.as_ref().filter(|live| {
+            file.and_then(|p| p.thought_arrived_ms).is_none_or(|at| at < live.at_ms)
+        });
         let words = if let Some(live) = live {
             let clean = mesimon_core::text::scrub_cells(&live.text, false);
             crate::text::one_line(&crate::peek::card_words(&clean))
@@ -6737,7 +6775,10 @@ impl App {
         self.prefs.new_replies
             && matches!(self.screen, Screen::Board)
             && (self.spoke.values().any(|e| e.key != e.seen && fading(e.since_ms))
-                || self.card_thoughts.values().any(|s| fading(s.at_ms))
+                || self
+                    .agy_card_turns
+                    .values()
+                    .any(|turn| turn.thought.as_ref().is_some_and(|thought| fading(thought.at_ms)))
                 || self.crown_said.values().any(|s| {
                     self.crown_said_seen.get(&s.ticket) != Some(&s.at_ms) && fading(s.at_ms)
                 }))

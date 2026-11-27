@@ -52510,3 +52510,18 @@ The ticket page strips the tip and omits both blank rows from the live seam.
 Verification: 3,773 workspace unit tests passed with fixture process and
 socket access. The supervised integration checks passed 59 agy cases, four
 board preview and slow-tmux cases, and the Codex preview handover case.
+
+### Cold review
+
+Refuted: agy's whole-second planner dates can order a reply or thought
+against the daemon's millisecond clock. They date the start of a step, and
+the text can land much later. Each working spell records the previous reply's
+key before scanning for new replies. A prompt or thought retires that key.
+A reply observed after the working edge wins even if the Running snapshot
+arrives later. A flushed thought is ordered by when the cache first saw its
+words, or by the file's mtime on a cold read. Tool output leaves that clock
+in place.
+
+Rebased onto `e56817cf` with both assertions in the combined agy e2e. All
+3,778 workspace unit tests and 59 agy integration cases passed, along with
+the workspace build and `git diff --check`.
