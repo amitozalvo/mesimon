@@ -423,8 +423,11 @@ function fixture() {
           if (request.op === "dialog") answer(state.dialogReply || { result: "delivery", status: "input_sent" });
           if (request.op === "snapshot")
             answer(state.refuseBoard ? { result: "rejected", message: state.refuseBoard } : state.snapshot());
-          if (request.op === "ticket_detail")
-            answer({ result: "ticket_detail", ticket: state.ticketDetails?.[request.ticket] });
+          if (request.op === "ticket_detail") {
+            const reply = () => answer({ result: "ticket_detail", ticket: state.ticketDetails?.[request.ticket] });
+            if (state.holdTicketDetail) state.releaseTicketDetail = reply;
+            else reply();
+          }
           if (request.op === "preview")
             answer({ result: "preview", lines: state.lines, cols: 132 });
           if (request.op === "transcript") {
@@ -4196,7 +4199,7 @@ async function bigBoardFlow(browser, engineName) {
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
     window.fixture.refuseBoard = "response exceeds the browser preview limit";
-    window.fixture.features.push("ticket_detail");
+    window.fixture.features.push("ticket_detail", "workspace", "move");
   });
   const page = await context.newPage();
   const errors = [];
@@ -4214,6 +4217,7 @@ async function bigBoardFlow(browser, engineName) {
       state.omitted = 12;
       const card = state.tickets[0];
       card.detail_omitted = true;
+      card.detail_stamp = "question-details";
       card.queue = {};
       card.agent.state = "needs attention";
       card.agent.dialog_omitted = true;
@@ -4223,6 +4227,11 @@ async function bigBoardFlow(browser, engineName) {
           questions: [{ question: "Which details should we keep?", options: [{ label: "All ticket cards" }] }] },
         card_answers: true, dialog_omitted: false,
       } } };
+      const done = state.tickets[3];
+      Object.assign(done, { column: "DONE", detail_omitted: true, detail_stamp: "finished-worktree",
+        workspace: { kind: "worktree", state: "merged" } });
+      state.ticketDetails[done.id] = { ...done, workspace: { ...done.workspace, branch: "msmn/finished-worktree" } };
+      state.holdTicketDetail = true;
       state.update();
     });
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
@@ -4230,6 +4239,28 @@ async function bigBoardFlow(browser, engineName) {
     await page.locator('button[data-mode="board"]').locator("visible=true").click();
     assert.match(await page.locator("#omitted").textContent(), /^12 more tickets are on your terminal/);
     assert.equal(await page.evaluate(() => fixture.requests.filter((r) => r.op === "ticket_detail").length), 0);
+    await page.locator('.column-tab[data-column="DONE"]').click();
+    await page.locator('.ticket[data-id="ticket-3"]').click();
+    await until(page, () => !!fixture.releaseTicketDetail);
+    await page.evaluate(() => {
+      fixture.tickets[3].title = "Finished worktree, renamed";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#selection")?.textContent.includes("Finished worktree, renamed"));
+    await page.locator("#ticket-more").click();
+    await page.locator("#card-sheet[open]").waitFor();
+    assert.equal(await page.locator("#workspace-line").count(), 0);
+    assert.doesNotMatch(await page.locator("#card-workspace").textContent(), /Its agent is running there/);
+    await page.evaluate(() => {
+      fixture.holdTicketDetail = false;
+      fixture.releaseTicketDetail();
+    });
+    await page.locator("#workspace-line").waitFor();
+    assert.equal(await page.locator("#workspace-line .workspace-branch").textContent(), "msmn/finished-worktree");
+    assert.doesNotMatch(await page.locator("#card-workspace").textContent(), /Its agent is running there/);
+    assert.equal(await page.evaluate(() => fixture.requests.filter((r) => r.op === "ticket_detail").length), 1);
+    await page.locator("#card-done").click();
+    await page.locator("#back").click();
     await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await page.locator("#attention").getByRole("button", { name: "All ticket cards" }).click();

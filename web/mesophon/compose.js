@@ -337,7 +337,9 @@ function WorkspaceChoice({ store, ticket, pre = "card" }) {
       : "Its agent works in your main checkout."
     : ws.branch
       ? "Its worktree is cut, so this stays."
-      : "Its agent is running there, so this stays.";
+      : worktree && ticket.detail_omitted
+        ? "This ticket’s workspace is locked."
+        : "Its agent is running there, so this stays.";
   const pick = (to) => store.setWorkspace(ticket.id, to);
   return html`<fieldset id=${`${pre}-workspace`} class="choices" disabled=${!ws.open}>
     <legend>Workspace</legend>
@@ -465,7 +467,9 @@ export function DetailsPane({ store, ticket, facts }) {
 export function CardSheet({ store }) {
   const ref = useRef();
   const board = store.board;
-  const ticket = store.cardSheet && board?.tickets.find((t) => t.id === store.cardSheet);
+  const current = store.currentTicket;
+  const ticket = store.cardSheet && (current?.id === store.cardSheet
+    ? current : board?.tickets.find((t) => t.id === store.cardSheet));
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;

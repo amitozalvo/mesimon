@@ -19,6 +19,16 @@ import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
 const narrow = () => matchMedia("(max-width: 700px)").matches;
+// Older hosts that offer detail without a stamp can still use the facts
+// carried by the card. Live preview updates never invalidate a detail read.
+function ticketDetailKey(ticket) {
+  const agent = ticket.agent;
+  return JSON.stringify([ticket.id, ticket.detail_stamp ?? [
+    ticket.column, ticket.workspace, ticket.queued, ticket.queue,
+    agent?.session, agent?.state, agent?.since, agent?.dialog?.request,
+    agent?.dialog_omitted, agent?.permission?.request, agent?.permission_omitted, agent?.hands,
+  ]]);
+}
 // How long away before the Inbox says what changed meanwhile (T-1208).
 const DIGEST_AFTER_MS = 5 * 60000;
 const receiptOps = ["prompt", "send_now", "take_back", "permission", "dialog", "status"];
@@ -422,6 +432,7 @@ export class Store {
     this.detail(true);
     this.focus = "selection";
     this.sync();
+    this.loadTicketDetail();
     this.preview();
     this.foreground();
     this.loadNotes();
@@ -438,6 +449,7 @@ export class Store {
   popstate(state) {
     this.detail(!!state?.detail);
     this.sync();
+    this.loadTicketDetail();
   }
   setMode(mode) {
     if (!this.board) return;
@@ -564,25 +576,29 @@ export class Store {
   // ---- host requests -----------------------------------------------------
   get currentTicket() {
     const card = this.board?.current;
-    return this.live && this.ticketDetail && this.ticketDetail.board === this.board
-      ? withTicketDetail(card, this.ticketDetail.ticket) : card;
+    const detail = this.ticketDetail;
+    return this.live && card?.detail_omitted && detail && detail.board === this.active?.pin.board &&
+      detail.key === ticketDetailKey(card) ? withTicketDetail(card, detail.ticket) : card;
   }
   get canLoadTicketDetail() {
     return this.live && !!this.connection?.features?.includes("ticket_detail");
   }
   loadTicketDetail() {
-    const board = this.board;
-    const card = board?.current;
+    const board = this.active?.pin.board;
+    const card = this.board?.current;
     const c = this.connection;
-    if (!this.canLoadTicketDetail || !card?.detail_omitted || document.hidden ||
-        (narrow() && !this.detailOpen) || this.detailAsked === card || c.has("ticket_detail")) return;
-    const id = c.request({ op: "ticket_detail", ticket: card.id }, board);
-    if (id !== undefined) this.detailAsked = card;
+    if (!board || !this.canLoadTicketDetail || !card?.detail_omitted || document.hidden ||
+        (narrow() && !this.detailOpen) || c.has("ticket_detail")) return;
+    const key = ticketDetailKey(card);
+    if (this.detailAsked?.board === board && this.detailAsked.key === key) return;
+    if (this.ticketDetail?.board === board && this.ticketDetail.key === key) return;
+    const context = { board, key };
+    if (c.request({ op: "ticket_detail", ticket: card.id }, context) !== undefined)
+      this.detailAsked = context;
   }
   // The output's next ask: what the conversation gained since the last one,
   // or the pane's screen in the raw view and from a host with no transcript.
   preview() {
-    this.loadTicketDetail();
     const current = this.board?.current;
     if (document.hidden || !current?.agent || !this.entry) return;
     if (this.chatShown) {
@@ -2635,10 +2651,14 @@ export class Store {
   onReply(reply, original, id) {
     if (original?.body.op === "foreground") return;
     if (original?.body.op === "ticket_detail") {
-      const board = this.board;
-      const card = board?.current;
-      if (this.live && this.detailAsked === card && original.context === board && original.body.ticket === card?.id) {
-        this.ticketDetail = reply.result === "ticket_detail" ? { board, ticket: reply.ticket } : undefined;
+      const board = this.active?.pin.board;
+      const card = this.board?.current;
+      const ticket = reply.ticket;
+      if (card && board && original.context?.board === board &&
+          reply.result === "ticket_detail" && ticket?.id === card.id) {
+        const key = card.detail_stamp && ticket.detail_stamp
+          ? ticketDetailKey(ticket) : original.context.key;
+        this.ticketDetail = { board, key, ticket };
         this.emit();
       }
       this.loadTicketDetail();
@@ -2696,7 +2716,6 @@ export class Store {
           ? { board: here, at: this.board.receivedAt, tickets: this.board.tickets }
           : undefined;
       this.board.update({ ...reply, tickets: this.edits.wear(this.active.pin.board, reply.tickets) });
-      if (!this.board.current?.detail_omitted) this.ticketDetail = undefined;
       if (left && !document.hidden) {
         this.left = undefined;
         const digest = Date.now() - left.at > DIGEST_AFTER_MS ? digestOf(left.tickets, this.board.tickets) : undefined;
@@ -2716,6 +2735,7 @@ export class Store {
       this.status = "Connected";
       this.rememberBoard();
       this.sync();
+      this.loadTicketDetail();
       this.preview();
       this.foreground();
       this.loadNotes();

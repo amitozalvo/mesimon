@@ -52391,6 +52391,8 @@ The rebased workspace built and all 193 selected agy, crown, and
 compaction e2es passed. `cargo ut` passed both new cases and reported only
 the documented `permission_connection_stays_duplex_until_process_cancellation`
 close-visibility race, which passed alone. Fixture audits and
+`git diff --check` passed.
+
 ## Remote Control fits ticket cards before ticket details (T-1545, 2026-11-27)
 
 The 60 KiB soft budget sheds `doing`, `said` and `live`, then Sent's archived
@@ -52435,3 +52437,33 @@ agy detail read passed again on the final code. Later suite runs saw failures in
 `reload_keeps_the_unsubmitted_title_and_queued_words`; both passed in isolation.
 Browser checks used cached Playwright 1.65.1 binaries. Fixture audits and
 `git diff --check` passed.
+
+## Preserve worktree details and reuse Remote Control detail reads (T-1545 review)
+
+Finished worktrees keep their branches until the board exceeds the hard cap.
+Find can match those branches on normal boards. On crowded ones the Actions
+sheet reads the hydrated ticket and describes a compacted workspace as locked
+while the branch is loading.
+
+Compacted cards and detail replies carry the same fingerprint of the projected
+workspace, queued prompt, hand history and interactions. Live previews stay
+outside it. A snapshot can replace the card while a request is in flight and
+the browser can still apply the matching reply. An unchanged fingerprint keeps
+the detail across polls, while a changed one asks for the new projection.
+
+The fitter shortens plans before removing permission inputs. Removing a
+permission must reduce the full serialized card, including the omission markers.
+A permission too large for its own detail reply leaves the workspace and hand
+history available and keeps approval on the Terminal tab.
+
+The 84-card fixture kept its branches at 56,999 B versus 59,495 B with the old
+wire shape. The 240-card fixture fit 107 cards versus 68. The near-cap live
+frame was 139,138 B. The shelf item was 69,609 B before sealing and 140,464 B
+sealed. The 68 KiB board and detail cap stays within both transport limits.
+
+After rebasing onto `991c60d4`, 3,763 workspace unit tests, 100 Node tests,
+63 affected e2es and both phone `big-board` cases passed. The full UX matrix
+stopped its WebKit desktop cell at Start on a ResizeObserver warning. Start
+and the 11 remaining desktop cases passed on the targeted rerun, completing
+coverage of all 102 cases. Browser checks used cached Playwright 1.65.1
+binaries. Fixture audits and `git diff --check` passed.

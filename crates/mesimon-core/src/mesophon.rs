@@ -650,6 +650,9 @@ pub struct Ticket {
     /// This card has more detail available from `TicketDetail`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detail_omitted: bool,
+    /// Fingerprint of the ticket's full details, independent of live previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_stamp: Option<String>,
 }
 
 /// A card's hands (phase 1): the oldest open reason and the rest's count.
@@ -1721,6 +1724,7 @@ mod tests {
     fn a_ticket_carries_tags_pickup_and_the_agent_s_step_only_when_known() {
         let bare = Ticket {
             detail_omitted: false,
+            detail_stamp: None,
             file_tools_off: false,
             queued: None,
             queue: None,
@@ -2056,6 +2060,7 @@ mod tests {
     fn the_queue_s_facts_ride_beside_its_words() {
         let ticket = |queue| Ticket {
             detail_omitted: false,
+            detail_stamp: None,
             file_tools_off: false,
             queued: Some("next".into()),
             queue,

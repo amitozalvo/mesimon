@@ -5378,14 +5378,9 @@ impl Daemon {
         let book = self.tier_book();
         let tiers = projected_tiers(&book);
         let order = self.queue_order();
-        let finished: HashSet<_> = columns
-            .iter()
-            .filter(|c| c.settings.requires_merge || c.settings.reclaim)
-            .map(|c| c.name.as_str())
-            .collect();
         let compact_workspaces: HashSet<_> = columns
             .iter()
-            .filter(|c| c.settings.refuses_new || finished.contains(c.name.as_str()))
+            .filter(|c| c.settings.refuses_new || c.settings.requires_merge || c.settings.reclaim)
             .map(|c| c.name.as_str())
             .collect();
         let mut reply = Reply::Board {
@@ -5415,9 +5410,7 @@ impl Daemon {
                 .flat_map(|c| self.board.column_tickets(&c.name))
                 .map(|t| {
                     let mut row = self.control_ticket_row(t, &book, &order);
-                    if live && finished.contains(t.column.as_str()) {
-                        compact_workspace(&mut row);
-                    } else if !live {
+                    if !live {
                         for agent in card_agents(&mut row) {
                             agent.dialog = None;
                             agent.permission = None;
@@ -5473,41 +5466,28 @@ impl Daemon {
         if bytes > BOARD_MAX_BYTES {
             bytes = trim_cards(reply, compact_queue)?;
         }
-        let Reply::Board { tickets, .. } = reply else { unreachable!() };
-        // A permission must carry exactly the input it covers. When it is
-        // too large, withdraw the card action until the full input is read.
+        if bytes > BOARD_MAX_BYTES {
+            bytes = trim_cards(reply, |t| {
+                let plan = t.agent.as_ref().and_then(|a| self.short_board_plan(a));
+                let stopped_plan = t.stopped.as_ref().and_then(|a| self.short_board_plan(a));
+                if plan.is_some() || stopped_plan.is_some() {
+                    mark_detail_omitted(t);
+                    if let (Some(a), Some(dialog)) = (&mut t.agent, plan) {
+                        a.dialog = Some(dialog);
+                    }
+                    if let (Some(a), Some(dialog)) = (&mut t.stopped, stopped_plan) {
+                        a.dialog = Some(dialog);
+                    }
+                }
+            })?;
+        }
+        let Reply::Board { tickets, omitted, .. } = reply else { unreachable!() };
         for t in tickets.iter_mut().rev() {
             if bytes <= BOARD_MAX_BYTES {
                 break;
             }
-            if !card_agents(t).any(|a| a.permission.is_some()) {
-                continue;
-            }
-            let before = measure(t)?;
-            for a in card_agents(t) {
-                if a.permission.take().is_some() {
-                    if a.dialog.is_none() {
-                        a.permission_refusal.get_or_insert_with(|| PERMISSION_ON_DEMAND.into());
-                    }
-                    a.permission_omitted = true;
-                }
-            }
-            t.detail_omitted = true;
-            bytes = bytes - before + measure(t)?;
+            trim_permissions(t, &mut bytes)?;
         }
-        if bytes > BOARD_MAX_BYTES {
-            bytes = trim_cards(reply, |t| {
-                let mut shortened = false;
-                for a in card_agents(t) {
-                    if let Some(dialog) = self.short_board_plan(a) {
-                        a.dialog = Some(dialog);
-                        shortened = true;
-                    }
-                }
-                t.detail_omitted |= shortened;
-            })?;
-        }
-        let Reply::Board { tickets, omitted, .. } = reply else { unreachable!() };
         for t in tickets.iter_mut().rev() {
             if bytes <= BOARD_MAX_BYTES {
                 break;
@@ -5516,13 +5496,13 @@ impl Daemon {
                 continue;
             }
             let before = measure(t)?;
+            mark_detail_omitted(t);
             for a in card_agents(t) {
                 if a.dialog.take().is_some() {
                     a.dialog_omitted = true;
                     a.card_answers = Some(false);
                 }
             }
-            t.detail_omitted = true;
             bytes = bytes - before + measure(t)?;
         }
         if bytes <= BOARD_MAX_BYTES {
@@ -5558,9 +5538,18 @@ impl Daemon {
         if authorize(by, &Action::Read, &Resource::Ticket { id: t.id }).denied() {
             return (Reply::Revoked, None);
         }
-        let mut reply = Reply::TicketDetail {
-            ticket: Box::new(self.control_ticket_row(t, &self.tier_book(), &self.queue_order())),
-        };
+        let mut row = self.control_ticket_row(t, &self.tier_book(), &self.queue_order());
+        row.detail_stamp = ticket_detail_stamp(&row);
+        for agent in card_agents(&mut row) {
+            if agent
+                .permission
+                .as_ref()
+                .is_some_and(|p| measure(p).is_some_and(|bytes| bytes > BOARD_MAX_BYTES))
+            {
+                omit_permission(agent);
+            }
+        }
+        let mut reply = Reply::TicketDetail { ticket: Box::new(row) };
         let mut bytes = measure(&reply);
         if bytes.is_some_and(|n| n > BOARD_MAX_BYTES) {
             // Prioritize the full interaction over history and queued words.
@@ -5568,6 +5557,12 @@ impl Daemon {
             compact_hands(ticket);
             compact_queue(ticket);
             bytes = measure(&reply);
+        }
+        if let Some(mut size) = bytes {
+            if size > BOARD_MAX_BYTES {
+                let Reply::TicketDetail { ticket } = &mut reply else { unreachable!() };
+                bytes = trim_permissions(ticket, &mut size).map(|()| size);
+            }
         }
         (reply, bytes)
     }
@@ -5597,6 +5592,7 @@ impl Daemon {
         let crown_docs = if crowned { self.crown_docs.metas() } else { Vec::new() };
         api::Ticket {
             detail_omitted: false,
+            detail_stamp: None,
             file_tools_off: self.agent_tools_for(t.id) == mesimon_core::board::AgentTools::Off,
             id: t.id.to_string(),
             queued: None,
@@ -8813,12 +8809,44 @@ fn trim_cards(reply: &mut Reply, trim: impl FnMut(&mut api::Ticket)) -> Option<u
     measure(reply)
 }
 
+/// Hash the details that can be loaded separately, without live words or
+/// metadata that stays on the card. The detail reply carries the same stamp.
+fn ticket_detail_stamp(ticket: &api::Ticket) -> Option<String> {
+    let agents: Vec<_> = ticket
+        .agent
+        .iter()
+        .chain(&ticket.stopped)
+        .map(|a| {
+            (
+                &a.session,
+                &a.state,
+                a.since,
+                &a.dialog,
+                a.card_answers,
+                &a.permission,
+                &a.permission_refusal,
+                &a.hands,
+            )
+        })
+        .collect();
+    let bytes =
+        serde_json::to_vec(&(&ticket.column, &ticket.workspace, &ticket.queued, agents)).ok()?;
+    Some(format!("{:016x}", mesimon_core::text::fnv1a(bytes)))
+}
+
+fn mark_detail_omitted(ticket: &mut api::Ticket) {
+    if ticket.detail_stamp.is_none() {
+        ticket.detail_stamp = ticket_detail_stamp(ticket);
+    }
+    ticket.detail_omitted = true;
+}
+
 fn compact_hands(ticket: &mut api::Ticket) {
-    let mut removed = false;
+    if card_agents(ticket).any(|a| a.hands.iter().any(|h| h.closed_by.is_some())) {
+        mark_detail_omitted(ticket);
+    }
     for agent in card_agents(ticket) {
-        let before = agent.hands.len();
         agent.hands.retain(|h| h.closed_by.is_none());
-        removed |= agent.hands.len() != before;
         // Keep a legacy-only hand and the card's own oldest-hand summary.
         if agent.hand.as_ref().is_some_and(|legacy| {
             agent.hands.iter().any(|h| h.ms == legacy.ms && h.reason == legacy.reason)
@@ -8826,17 +8854,16 @@ fn compact_hands(ticket: &mut api::Ticket) {
             agent.hand = None;
         }
     }
-    ticket.detail_omitted |= removed;
 }
 
 fn compact_workspace(ticket: &mut api::Ticket) {
-    if let Some(workspace) = &mut ticket.workspace {
-        if !workspace.branch.is_empty() || workspace.detail.is_some() || workspace.ahead != 0 {
-            workspace.branch.clear();
-            workspace.detail = None;
-            workspace.ahead = 0;
-            ticket.detail_omitted = true;
-        }
+    let Some(workspace) = &ticket.workspace else { return };
+    if !workspace.branch.is_empty() || workspace.detail.is_some() || workspace.ahead != 0 {
+        mark_detail_omitted(ticket);
+        let workspace = ticket.workspace.as_mut().unwrap();
+        workspace.branch.clear();
+        workspace.detail = None;
+        workspace.ahead = 0;
     }
 }
 
@@ -8844,9 +8871,42 @@ fn compact_queue(ticket: &mut api::Ticket) {
     if ticket.queued.as_ref().is_some_and(|text| text.len() > BOARD_QUEUED_BYTES) {
         // An older page uses these words to recover an uncertain send.
         // An incomplete copy would become a different prompt on retry.
+        mark_detail_omitted(ticket);
         ticket.queued = None;
-        ticket.detail_omitted = true;
     }
+}
+
+fn omit_permission(agent: &mut api::Agent) {
+    agent.permission = None;
+    agent.permission_omitted = true;
+    if agent.dialog.is_none() {
+        agent.permission_refusal.get_or_insert_with(|| PERMISSION_ON_DEMAND.into());
+    }
+}
+
+/// Approval requires the whole input. Drop it only when the replacement
+/// markers cost less than the original on the wire.
+fn trim_permissions(ticket: &mut api::Ticket, bytes: &mut usize) -> Option<()> {
+    for stopped in [false, true] {
+        if *bytes <= BOARD_MAX_BYTES {
+            break;
+        }
+        let seat = if stopped { &ticket.stopped } else { &ticket.agent };
+        if seat.as_ref().is_none_or(|a| a.permission.is_none()) {
+            continue;
+        }
+        let before = measure(ticket)?;
+        let mut compacted = ticket.clone();
+        mark_detail_omitted(&mut compacted);
+        let seat = if stopped { &mut compacted.stopped } else { &mut compacted.agent };
+        omit_permission(seat.as_mut().unwrap());
+        let after = measure(&compacted)?;
+        if after < before {
+            *ticket = compacted;
+            *bytes -= before - after;
+        }
+    }
+    Some(())
 }
 
 /// A dialog as a phone's board carries it: scrubbed (`phone_dialog_scrubbed`),
@@ -9648,6 +9708,7 @@ mod tests {
             // The board answer it rides, two agents on such plans at once.
             let ticket = |n: u32| api::Ticket {
                 detail_omitted: false,
+                detail_stamp: None,
                 file_tools_off: false,
                 queued: None,
                 queue: None,
@@ -12497,6 +12558,25 @@ mod board_fit_tests {
         Some((dialog.request.as_str(), markdown.as_str()))
     }
 
+    fn offer_permission(d: &mut Daemon, input: serde_json::Value) {
+        let now = Instant::now();
+        d.control.permissions.insert(
+            d.board.sessions[0].id,
+            PermissionWait {
+                projection: api::Permission {
+                    request: "permit".into(),
+                    tool: "Bash".into(),
+                    input,
+                    expires_at: u64::MAX,
+                },
+                road: PermissionRoad::Codex,
+                offered: now,
+                deadline: now + Duration::from_secs(60),
+                grants: Vec::new(),
+            },
+        );
+    }
+
     #[test]
     fn live_words_go_before_archived_cards_or_hand_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -12581,7 +12661,12 @@ mod board_fit_tests {
         else {
             panic!("the open ticket's details")
         };
+        assert!(t.detail_stamp.is_some());
+        assert_eq!(ticket.detail_stamp, t.detail_stamp);
         assert_eq!(ticket.agent.unwrap().hands.len(), MAX_CLOSED + 1);
+        d.board.tickets[1].closed_hands[0].hand.reason.push('!');
+        let (changed, _) = d.control_board();
+        assert_ne!(board_of(&changed).0[1].detail_stamp, t.detail_stamp);
     }
 
     #[test]
@@ -12590,7 +12675,7 @@ mod board_fit_tests {
         let (d, _rx) = crowded(dir.path(), 80);
         let (mut reply, _) = d.control_board();
         let Reply::Board { tickets, .. } = &mut reply else { panic!("board") };
-        let input = serde_json::json!({"command": "a".repeat(24 * 1024), "reason": "test"});
+        let input = serde_json::json!({"command": "a".repeat(32 * 1024), "reason": "test"});
         tickets[0].agent.as_mut().unwrap().permission = Some(api::Permission {
             request: "permission-1".into(),
             tool: "Bash".into(),
@@ -12616,12 +12701,96 @@ mod board_fit_tests {
         let agent = tickets[0].agent.as_ref().unwrap();
         assert!(agent.permission.is_none() && agent.permission_omitted);
         assert!(agent.permission_refusal.is_none(), "the visible plan still answers");
-        assert!(plan_of(&tickets[0]).unwrap().1.len() > 12 * 1024);
+        assert!(plan_of(&tickets[0]).unwrap().1.contains("the plan is cut here"));
         let workspace = tickets[1].workspace.as_ref().unwrap();
         assert_eq!(workspace.state, "ahead");
         assert!(workspace.branch.is_empty() && workspace.detail.is_none() && workspace.ahead == 0);
         assert!(tickets[1].queue.is_some());
         assert!(tickets[1].queued.is_none(), "the receipt needs the complete words");
+    }
+
+    #[test]
+    fn a_plan_head_can_make_room_for_a_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _rx) = crowded(dir.path(), 80);
+        let (_, bytes_without_permission) = d.control_board();
+        let added = BOARD_MAX_BYTES - bytes_without_permission.unwrap() + 512;
+        offer_permission(&mut d, serde_json::json!({"command": "a".repeat(added)}));
+        let (reply, bytes) = d.control_board();
+        assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
+        let (tickets, omitted) = board_of(&reply);
+        assert_eq!((tickets.len(), omitted), (80, 0));
+        assert!(plan_of(&tickets[0]).unwrap().1.contains("the plan is cut here"));
+        let agent = tickets[0].agent.as_ref().unwrap();
+        assert_eq!(
+            agent.permission.as_ref().unwrap().input["command"].as_str().unwrap().len(),
+            added
+        );
+        assert!(!agent.permission_omitted);
+    }
+
+    #[test]
+    fn a_short_permission_stays_when_its_omission_would_grow_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _rx) = crowded(dir.path(), 300);
+        d.control.dialogs.clear();
+        offer_permission(&mut d, serde_json::json!({"command": "pwd"}));
+        let (reply, bytes) = d.control_board();
+        assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
+        let (tickets, omitted) = board_of(&reply);
+        assert!(omitted > 0);
+        let ticket = &tickets[0];
+        let agent = ticket.agent.as_ref().unwrap();
+        assert_eq!(agent.permission.as_ref().unwrap().request, "permit");
+        assert!(!agent.permission_omitted);
+
+        let mut compacted = ticket.clone();
+        mark_detail_omitted(&mut compacted);
+        omit_permission(compacted.agent.as_mut().unwrap());
+        assert!(measure(&compacted).unwrap() > measure(ticket).unwrap());
+    }
+
+    #[test]
+    fn an_oversized_permission_leaves_workspace_and_hand_history_in_detail() {
+        use crate::worktree::{Binding, BindingStatus};
+        use mesimon_core::person_hand::{author, ClosedHand, OpenHand};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _rx) = crowded(dir.path(), 3);
+        d.control.dialogs.clear();
+        let t = &mut d.board.tickets[0];
+        let id = t.id;
+        t.closed_hands.push(ClosedHand {
+            hand: OpenHand {
+                by: author(d.board.sessions[0].id),
+                id: "resolved".into(),
+                reason: "Close the loop".into(),
+                at_ms: 1,
+            },
+            closed_by: "person".into(),
+            closed_ms: 2,
+        });
+        d.worktrees.insert(
+            id,
+            Binding::new(
+                dir.path().join("checkout"),
+                "msmn/T-1-keep-this-branch".into(),
+                String::new(),
+                String::new(),
+                BindingStatus::Attached,
+            ),
+        );
+        offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
+        let (reply, bytes) = d.control_ticket_detail(&Principal::Local, &id.to_string());
+        assert_eq!(bytes, measure(&reply));
+        assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
+        let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
+        assert_eq!(ticket.workspace.unwrap().branch, "msmn/T-1-keep-this-branch");
+        let agent = ticket.agent.unwrap();
+        assert_eq!(agent.hands[0].id, "resolved");
+        assert!(agent.permission.is_none());
+        assert!(agent.permission_omitted);
+        assert_eq!(agent.permission_refusal.as_deref(), Some(PERMISSION_ON_DEMAND));
     }
 
     #[test]
@@ -12805,8 +12974,8 @@ mod board_fit_tests {
             })
             .collect();
 
-        let (compact, compact_bytes) = d.control_board();
-        let (cards, omitted) = board_of(&compact);
+        let (usual, usual_bytes) = d.control_board();
+        let (cards, omitted) = board_of(&usual);
         assert_eq!((cards.len(), omitted), (84, 0));
         let legacy_row = |t: &Ticket| {
             let row = d.control_ticket_row(t, &d.tier_book(), &[]);
@@ -12821,26 +12990,18 @@ mod board_fit_tests {
             wire
         };
         let legacy_cards: Vec<_> = d.board.tickets.iter().chain(&extra).map(legacy_row).collect();
-        let mut legacy = serde_json::to_value(&compact).unwrap();
+        let mut legacy = serde_json::to_value(&usual).unwrap();
         legacy["tickets"] = serde_json::json!(&legacy_cards[..84]);
         let legacy_bytes = measure(&legacy).unwrap();
-        let compact_bytes = compact_bytes.unwrap();
-        eprintln!("84 cards: {legacy_bytes} legacy bytes -> {compact_bytes} bytes");
-        assert!(
-            legacy_bytes - compact_bytes >= cards.len() * 64,
-            "save at least 64 bytes per card"
-        );
+        let usual_bytes = usual_bytes.unwrap();
+        eprintln!("84 cards: {legacy_bytes} legacy bytes -> {usual_bytes} bytes");
+        assert!(usual_bytes < BOARD_WORDS_BUDGET);
+        assert!(legacy_bytes - usual_bytes >= cards.len() * 24, "save the explicit nulls");
         assert!(cards[23].workspace.as_ref().is_some_and(|ws| !ws.branch.is_empty()));
         let finished = &cards[24];
         assert_eq!(finished.workspace.as_ref().unwrap().state, "evicted");
-        assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
-        assert!(finished.detail_omitted);
-        let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &finished.id)
-        else {
-            panic!("the open ticket's details")
-        };
-        assert!(ticket.workspace.unwrap().branch.starts_with("msmn/T-25-"));
+        assert!(finished.workspace.as_ref().unwrap().branch.starts_with("msmn/T-25-"));
+        assert!(!finished.detail_omitted);
         let finished_wire = serde_json::to_value(finished).unwrap();
         assert!(finished_wire.get("agent").is_none() && finished_wire.get("queued").is_none());
         let newest_agent = serde_json::to_value(&cards[0]).unwrap();
@@ -12862,6 +13023,16 @@ mod board_fit_tests {
         let (large, _) = d.control_board();
         let (kept, omitted) = board_of(&large);
         assert!(omitted > 0);
+        let finished = &kept[24];
+        assert!(finished.detail_omitted);
+        assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
+        let (Reply::TicketDetail { ticket }, _) =
+            d.control_ticket_detail(&Principal::Local, &finished.id)
+        else {
+            panic!("the open ticket's details")
+        };
+        assert_eq!(ticket.detail_stamp, finished.detail_stamp);
+        assert!(ticket.workspace.unwrap().branch.starts_with("msmn/T-25-"));
         eprintln!("240 cards: {old_capacity} fit under the old cap, {} fit now", kept.len());
         assert!(kept.len() * 100 >= old_capacity * 150, "keep at least 50% more");
     }

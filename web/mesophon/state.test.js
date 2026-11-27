@@ -10,6 +10,7 @@ import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFiel
 import { collapseThoughts, foldWords, groupRows, mergePage, stepParts, tailAsk, withActs, withHand, withLines, wordsKey } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
+import { Store } from "./store.js";
 import { enterSends, keyboardUp, viewportVars } from "./viewport.js";
 const ticket = (id, session) => ({
   id,
@@ -103,7 +104,8 @@ test("empty, single, many projections preserve selected identity under filters a
 });
 test("sparse cards and older null-valued cards read the same", () => {
   const done = { id: "done", key: "T-1", title: "A finished worktree", column: "DONE",
-    workspace: { kind: "worktree", state: "merged" }, tags: [{ group: 1, name: "BUG", tint: 2 }] };
+    workspace: { kind: "worktree", state: "merged", branch: "msmn/t-1-finished" },
+    tags: [{ group: 1, name: "BUG", tint: 2 }] };
   const working = ticket("working", "seat");
   const stopped = { ...ticket("stopped", "gone"), agent: undefined,
     stopped: { session: "gone", provider: "codex", state: "exited" } };
@@ -120,12 +122,83 @@ test("sparse cards and older null-valued cards read the same", () => {
     board.search = "bug";
     assert.equal(board.current.workspace.state, "merged");
     assert.equal(board.visible()[0].tags[0].tint, 2);
+    board.search = "msmn/t-1-finished";
+    assert.deepEqual(board.visible().map((t) => t.id), ["done"]);
     assert.equal(board.tickets[2].agent.session, "gone");
     assert.equal(sendRefused(board.tickets[1]), false);
     assert.equal(cardAnswers({}, board.tickets[1].agent), false);
     return board.snapshot();
   };
   assert.deepEqual(view(wire), view(older));
+});
+
+test("detail survives an intervening snapshot and is read again only when its stamp changes", (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  const store = new Store(null);
+  store.active = { pin: { board: "test" }, title: "Work", selected: "done" };
+  store.detailOpen = true;
+  for (const method of ["emit", "rememberBoard", "loadNotes", "sendWaiting"])
+    t.mock.method(store, method, () => {});
+  const requests = [];
+  let pending;
+  store.connection = {
+    online: true,
+    features: ["ticket_detail"],
+    tick() {},
+    has: (op) => pending?.body.op === op,
+    request(body, context) {
+      if (body.op === "ticket_detail") {
+        pending = { body, context };
+        requests.push(pending);
+      }
+      return requests.length;
+    },
+  };
+  const snapshot = (stamp, title = "Finished") => store.onReply({
+    result: "board", title: "Work", columns: ["DONE"],
+    tickets: [{ id: "done", key: "T-1", title, column: "DONE", detail_omitted: true,
+      detail_stamp: stamp, workspace: { kind: "worktree", state: "merged" } }],
+  });
+  const detail = (stamp, branch) => {
+    const original = pending;
+    pending = undefined;
+    store.onReply({ result: "ticket_detail", ticket: {
+      id: "done", column: "DONE", detail_stamp: stamp,
+      workspace: { kind: "worktree", state: "merged", branch },
+    } }, original);
+  };
+  snapshot("version-1");
+  const first = store.board.current;
+  snapshot("version-1", "Finished, renamed");
+  assert.notEqual(store.board.current, first);
+  assert.equal(requests.length, 1);
+  detail("version-1", "msmn/finished");
+  assert.equal(store.currentTicket.workspace.branch, "msmn/finished");
+  for (let i = 0; i < 3; i++) {
+    store.tick();
+    snapshot("version-1", "Finished, renamed");
+  }
+  assert.equal(requests.length, 1);
+  snapshot("version-2");
+  assert.equal(store.currentTicket.workspace.branch, undefined);
+  assert.equal(requests.length, 2);
+  snapshot("version-3");
+  detail("version-2", "msmn/obsolete");
+  assert.equal(store.currentTicket.workspace.branch, undefined);
+  assert.equal(requests.length, 3);
+  // The visibility check can briefly mark an otherwise connected board
+  // stale. The next snapshot can use the detail that arrived meanwhile.
+  store.live = false;
+  detail("version-3", "msmn/current");
+  assert.equal(store.currentTicket.workspace.branch, undefined);
+  snapshot("version-3");
+  assert.equal(requests.length, 3);
+  assert.equal(store.currentTicket.workspace.branch, "msmn/current");
 });
 test("opening a compact card restores only matching live ticket details", () => {
   const card = { ...ticket("open", "seat"), detail_omitted: true,
