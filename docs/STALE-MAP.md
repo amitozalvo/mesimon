@@ -52280,3 +52280,14 @@ and a renamed or removed column releases its pending selection.
 All seven focused cases and 13 affected e2es passed. The workspace unit run
 reproduced only the known T-1491 help-search failure. Both fixture audits
 were clean, and `git diff --check` passed.
+
+## Staged agy launches opt into agent-mode Enter (T-1537 follow-up, 2026-11-27)
+
+The post-merge suite found two staged launch cases waiting for the old
+post-save hint and assuming Enter would start agy under the new T-1539
+default. The fixture now writes `enter_opens_ticket_page: false` and waits
+for `ticket saved`, which appears with the new card selected. The same
+Enter gesture then tests both staying for focus and navigating away.
+
+Python compilation, all 20 `agy_e2e::staged_launch::` tests, and
+`git diff --check` passed. The fixture audit was clean.

@@ -121,7 +121,11 @@ def expect_screen(fd, word):
 def open_board():
     state = Path(os.environ["HOME"]) / ".local/state/mesimon"
     (state / "welcomed").write_text("skipped board fixture\n")
-    (state / "prefs.json").write_text('{"schema_version":1,"follow_os":false}')
+    (state / "prefs.json").write_text(json.dumps({
+        "schema_version": 1,
+        "follow_os": False,
+        "enter_opens_ticket_page": False,
+    }))
     client = binary
     if case == "reload":
         client = root / "mesimon-client"
@@ -280,15 +284,13 @@ def modal(w, ticket):
 
 def start_and_focus(w, ticket, fd, draft):
     expect_screen(fd, "TODO")
-    # Saving a newly composed card, then Enter on that card, is the
-    # board's documented start-and-focus gesture.
+    # In agent mode, Enter on the newly saved card starts and focuses agy.
     os.write(fd, b"o")
     os.write(fd, draft.encode())
     expect_screen(fd, "September")
     os.write(fd, b"\r")
-    # The async Created receipt precedes selection in the next board
-    # snapshot. Wait for the TUI's own start offer before pressing Enter.
-    expect_screen(fd, "opens")
+    # The save status appears when the snapshot lands and selects the card.
+    expect_screen(fd, "ticket saved")
     os.write(fd, b"\r")
     until("start-and-focus created the native process", lambda: rows("process"),
           time.monotonic() + limit)
