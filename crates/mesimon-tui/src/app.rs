@@ -141,6 +141,12 @@ pub(crate) struct Spoke {
     pub(crate) key: u64,
     pub(crate) seen: u64,
     pub(crate) since_ms: u64,
+    /// agy's intermediate transcript steps can obscure its last unread reply.
+    pub(crate) agy_reply: Option<String>,
+}
+
+fn working_agy(s: &mesimon_core::board::SessionRecord) -> bool {
+    s.kind == SessionKind::Agy && s.state == SessionState::Running
 }
 
 /// What the last draw of a reading zone measured: which document it
@@ -2420,6 +2426,8 @@ pub struct App {
     /// restart finds every reply unread, which is how the board always
     /// looked, and greys each as the cursor reaches it.
     pub spoke: std::collections::HashMap<ulid::Ulid, Spoke>,
+    /// Working agy cards' display text and reveal clock, separate from spoke marks.
+    pub(crate) card_thoughts: std::collections::HashMap<ulid::Ulid, mesimon_core::board::Said>,
     /// The last words between the crown and each card's agent (T-783),
     /// off the snapshot, and the stamp of the ones the cursor has rested
     /// on: a card shows the words under its title until they are seen or
@@ -3030,6 +3038,7 @@ impl App {
             view_shift: std::cell::RefCell::new(None),
             table_rows: std::collections::HashMap::new(),
             spoke: std::collections::HashMap::new(),
+            card_thoughts: std::collections::HashMap::new(),
             crown_said: std::collections::HashMap::new(),
             crown_said_seen: std::collections::HashMap::new(),
             spoke_polled: None,
@@ -5656,6 +5665,7 @@ impl App {
         // The spoke marks: a redraw, never a snapshot — nothing on the wire
         // knows what an agent said, only its transcript does.
         dirty |= self.poll_spoke();
+        dirty |= self.poll_card_thoughts();
         dirty |= self.peek_cache.display_changed();
         // The picker's notes, prepared on their thread (T-1293).
         dirty |= self.poll_corpus();
@@ -6585,15 +6595,26 @@ impl App {
             return None;
         }
         let e = self.spoke.get(&ticket)?;
-        let peek = self.peek_cache.peek_for(e.kind, &e.path)?;
-        if peek.thought {
-            return None;
+        if e.kind == SessionKind::Agy {
+            let seat = self.board.pane_target(ticket)?;
+            if seat.id != e.session || crate::peek::preview_path(seat) != Some(&e.path) {
+                return None;
+            }
         }
-        let words = crate::text::one_line(peek.card.as_deref()?);
+        let peek = self.peek_cache.peek_for(e.kind, &e.path);
+        let words = if e.kind == SessionKind::Agy {
+            peek.as_deref()
+                .filter(|p| p.reply_key.is_some())
+                .and_then(|p| p.card.as_deref())
+                .or(e.agy_reply.as_deref())?
+        } else {
+            peek.as_deref().filter(|p| !p.thought)?.card.as_deref()?
+        };
+        let words = crate::text::one_line(words);
         // The draw's read can be ahead of the scan that starts the reveal's
         // clock (T-725): words the entry has not stamped yet are a reveal
         // not begun, nothing written, never the settled ink.
-        let ago = if peek.reply_key.is_some_and(|k| k != e.key) {
+        let ago = if peek.is_some_and(|p| p.reply_key.is_some_and(|k| k != e.key)) {
             0
         } else {
             mesimon_core::clock::now_ms().saturating_sub(e.since_ms)
@@ -6631,14 +6652,81 @@ impl App {
         Some((words, mesimon_core::clock::now_ms().saturating_sub(said.at_ms)))
     }
 
-    /// The resting card's line under its title: the crown's words when
-    /// they are the newest unseen news on it, else its agent's new reply.
-    /// The flag says which: `true` for the crown's, drawn in its tint.
+    /// The resting card's line under its title. The flag selects the crown's tint.
     pub(crate) fn card_news(&self, ticket: ulid::Ulid) -> Option<(String, u64, bool)> {
-        match self.crown_words(ticket) {
-            Some((words, ago)) => Some((words, ago, true)),
-            None => self.fresh_reply(ticket).map(|(words, ago)| (words, ago, false)),
+        if !self.prefs.new_replies {
+            return None;
         }
+        if let Some((words, ago)) = self.crown_words(ticket) {
+            return Some((words, ago, true));
+        }
+        if let Some(thought) = self.card_thoughts.get(&ticket) {
+            if self.board.pane_target(ticket).is_some_and(working_agy) {
+                let ago = mesimon_core::clock::now_ms().saturating_sub(thought.at_ms);
+                return Some((thought.text.clone(), ago, false));
+            }
+        }
+        self.fresh_reply(ticket).map(|(words, ago)| (words, ago, false))
+    }
+
+    pub(crate) fn poll_card_thoughts(&mut self) -> bool {
+        if !self.prefs.new_replies || !matches!(self.screen, Screen::Board) {
+            let changed = !self.card_thoughts.is_empty();
+            self.card_thoughts.clear();
+            return changed;
+        }
+
+        let before = self.card_thoughts.len();
+        self.card_thoughts
+            .retain(|ticket, _| self.board.pane_target(*ticket).is_some_and(working_agy));
+        let mut changed = self.card_thoughts.len() != before;
+        for seat in self.board.sessions.iter().filter(|s| working_agy(s)) {
+            if self.board.pane_target(seat.ticket).is_none_or(|target| target.id != seat.id) {
+                continue;
+            }
+            if let Some(words) = Self::card_thought(&self.peek_cache, seat) {
+                if self.card_thoughts.get(&seat.ticket).is_none_or(|old| old.text != words) {
+                    self.card_thoughts.insert(
+                        seat.ticket,
+                        mesimon_core::board::Said {
+                            text: words,
+                            at_ms: mesimon_core::clock::now_ms(),
+                        },
+                    );
+                    changed = true;
+                }
+            } else {
+                changed |= self.card_thoughts.remove(&seat.ticket).is_some();
+            }
+        }
+        changed
+    }
+
+    fn card_thought(
+        cache: &crate::peek::PeekCache,
+        seat: &mesimon_core::board::SessionRecord,
+    ) -> Option<String> {
+        let peek = crate::peek::preview_path(seat).and_then(|path| cache.peek_for(seat.kind, path));
+        // The preceding turn's reply can still be on disk before the prompt
+        // for this turn arrives. A reply from this turn takes the row back.
+        if peek.as_deref().is_some_and(|p| {
+            p.reply_key.is_some()
+                && p.said_ms.zip(seat.state_changed_at).is_none_or(|(said, start)| said >= start)
+        }) {
+            return None;
+        }
+        let file = peek.as_deref().filter(|p| p.thought);
+        let live = seat
+            .agy_thought
+            .as_ref()
+            .filter(|live| file.and_then(|p| p.said_ms).is_none_or(|at| at <= live.at_ms));
+        let words = if let Some(live) = live {
+            let clean = mesimon_core::text::scrub_cells(&live.text, false);
+            crate::text::one_line(&crate::peek::card_words(&clean))
+        } else {
+            crate::text::one_line(file?.card.as_deref()?)
+        };
+        (!words.is_empty()).then_some(words)
     }
 
     /// Is a new reply, or new crown words, fading in on some resting card?
@@ -6649,6 +6737,7 @@ impl App {
         self.prefs.new_replies
             && matches!(self.screen, Screen::Board)
             && (self.spoke.values().any(|e| e.key != e.seen && fading(e.since_ms))
+                || self.card_thoughts.values().any(|s| fading(s.at_ms))
                 || self.crown_said.values().any(|s| {
                     self.crown_said_seen.get(&s.ticket) != Some(&s.at_ms) && fading(s.at_ms)
                 }))
@@ -6677,6 +6766,11 @@ impl App {
         let Some(peek) = self.peek_cache.peek_fresh(kind, &path) else {
             return false;
         };
+        let agy_reply = || {
+            (kind == SessionKind::Agy && peek.reply_key.is_some())
+                .then(|| peek.card.clone())
+                .flatten()
+        };
         match self.spoke.get_mut(&ticket) {
             Some(e) if e.session == session && e.path == path => {
                 // `None` is the user's own prompt on top: the agent has not
@@ -6685,6 +6779,7 @@ impl App {
                 if let Some(k) = peek.reply_key.filter(|k| *k != e.key) {
                     e.key = k;
                     e.since_ms = mesimon_core::clock::now_ms();
+                    e.agy_reply = agy_reply();
                 }
             }
             _ => {
@@ -6697,7 +6792,10 @@ impl App {
                 // has not spoken owes nothing.
                 let key = peek.reply_key.unwrap_or(0);
                 let since_ms = mesimon_core::clock::now_ms();
-                self.spoke.insert(ticket, Spoke { session, kind, path, key, seen: 0, since_ms });
+                self.spoke.insert(
+                    ticket,
+                    Spoke { session, kind, path, key, seen: 0, since_ms, agy_reply: agy_reply() },
+                );
             }
         }
         self.spoke_unseen(ticket) != before
@@ -6725,15 +6823,13 @@ impl App {
 
     /// Between the scans, every card showing a new-reply row (T-725): one
     /// whose draw-side read already holds a newer reply than its entry is
-    /// scanned now, so the reveal starts on the next frame rather than up
-    /// to a scan late, the row blank meanwhile (`fresh_reply`). The read is
-    /// the draw's own windowed one, so this costs nothing the frame does
-    /// not already pay.
+    /// scanned now, so the reveal starts on the next frame. An agy reply
+    /// can also replace a thought, which has no unread key of its own.
     fn restamp_spoke(&mut self) -> bool {
         let behind: Vec<ulid::Ulid> = self
             .spoke
             .iter()
-            .filter(|(_, e)| e.key != e.seen)
+            .filter(|(_, e)| e.key != e.seen || e.kind == SessionKind::Agy)
             .filter(|(_, e)| {
                 self.peek_cache
                     .peek_for(e.kind, &e.path)
@@ -24512,13 +24608,17 @@ mod tests {
         let thought = serde_json::json!({
             "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
             "created_at": "2026-11-27T11:01:05Z",
-            "thinking": "Internal thought that must not appear on a closed card.",
+            "thinking": "Internal thought from the next turn.",
             "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test"}}]
         });
         append(&path, &format!("{next_prompt}\n{thought}\n"));
         app.scan_spoke();
         assert!(app.spoke_unseen(t3), "unread key from turn 1 still stands");
-        assert_eq!(app.fresh_reply(t3), None, "thought preview never reveals as an unread reply");
+        assert_eq!(
+            app.fresh_reply(t3).map(|(w, _)| w).as_deref(),
+            Some("Turn one complete."),
+            "the thought leaves the unread real reply intact"
+        );
 
         // Once a real reply lands, `fresh_reply` reveals the new reply.
         let next_reply = serde_json::json!({
@@ -26570,6 +26670,7 @@ mod tests {
                 key: 7,
                 seen: 0,
                 since_ms: 3_000,
+                agy_reply: None,
             },
         );
         assert_eq!(words(&app, worker), None, "the reply after the words wins");

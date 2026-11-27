@@ -3,6 +3,7 @@
 //! "What the agent said" is `adopt::assistant_text`'s word: a text block, or
 //! the progress note a Claude 5 model writes before a tool call (T-604).
 
+use crate::agents::transcript::{read_bytes, seal, settle, whole_lines, SEAL_BYTES};
 use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 use mesimon_core::adopt::{
     assistant_text, is_compact_summary, is_interrupt, narration, peer_said, record_ms,
@@ -128,47 +129,6 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
         }
     }
     read
-}
-
-/// How many bytes before a read's end its seal covers.
-const SEAL_BYTES: u64 = 256;
-
-fn seal(bytes: &[u8]) -> u64 {
-    use std::hash::{DefaultHasher, Hasher};
-    let mut hash = DefaultHasher::new();
-    hash.write(bytes);
-    hash.finish()
-}
-
-/// The mark for a read of `buf` (which began at `start`) that stopped at `at`.
-fn settle(buf: &[u8], start: u64, at: u64) -> super::super::Settled {
-    let end = (at - start) as usize;
-    let from = end.saturating_sub(SEAL_BYTES as usize);
-    super::super::Settled { at, seal: seal(&buf[from..end]) }
-}
-
-/// The bytes of `path` between `start` and `len`. `None` only when the file
-/// cannot be read.
-fn read_bytes(path: &Path, start: u64, len: u64) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    f.take(len - start).read_to_end(&mut buf).ok()?;
-    Some(buf)
-}
-
-/// `buf`'s whole lines as text, and how many bytes they span — where the
-/// next read resumes, so a record half written now is read whole then.
-/// `ragged` drops the first line, which a read opening mid-file can start
-/// inside of.
-fn whole_lines(buf: &[u8], ragged: bool) -> (String, u64) {
-    let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let mut lines = &buf[..whole];
-    if ragged {
-        lines = lines.iter().position(|&b| b == b'\n').map_or(&[][..], |i| &lines[i + 1..]);
-    }
-    (String::from_utf8_lossy(lines).into_owned(), whole as u64)
 }
 
 #[derive(Default)]

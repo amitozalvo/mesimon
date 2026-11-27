@@ -23,7 +23,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mesimon_backend_tmux::{Access, InputScreen, PaneFacts, TmuxBackend};
-use mesimon_core::board::ProcRow;
+use mesimon_core::board::{ProcRow, SessionKind, SessionRecord, SessionState};
 
 pub struct HookProcess {
     pub pid: i32,
@@ -31,6 +31,33 @@ pub struct HookProcess {
     pub pgid: i32,
     pub born_ms: u64,
     pub argv: String,
+}
+
+/// Identifies the working spell the sample was requested for. A stop or
+/// replacement pane may have arrived by the time the worker answers.
+pub struct AgyThoughtTarget {
+    pub id: uuid::Uuid,
+    sid: String,
+    pane: Option<String>,
+    since: Option<u64>,
+}
+
+impl AgyThoughtTarget {
+    pub fn for_record(r: &SessionRecord) -> Option<Self> {
+        (r.kind == SessionKind::Agy && r.state == SessionState::Running).then(|| Self {
+            id: r.id,
+            sid: r.sid16(),
+            pane: r.pane_key.clone(),
+            since: r.state_changed_at,
+        })
+    }
+
+    pub fn matches(&self, r: &SessionRecord) -> bool {
+        r.kind == SessionKind::Agy
+            && r.state == SessionState::Running
+            && r.pane_key == self.pane
+            && r.state_changed_at == self.since
+    }
 }
 
 /// What the tick wants read, gathered until a worker is free to take it. A
@@ -50,6 +77,8 @@ pub struct Query {
     /// Panes whose input screen is wanted: the Claude and Codex startup
     /// probes' candidates and the panes with launch words parked.
     pub screens: Vec<String>,
+    /// Working agy panes whose composer spinner should be sampled.
+    pub agy_thoughts: Vec<AgyThoughtTarget>,
     /// The RSS figure is due: `ps` over the pane process groups of these
     /// session names (ours), read off the facts.
     pub rss: Option<HashSet<String>>,
@@ -73,6 +102,7 @@ impl Query {
             && !self.activity
             && self.startup.is_empty()
             && self.screens.is_empty()
+            && self.agy_thoughts.is_empty()
             && self.rss.is_none()
             && !self.rows
             && !self.hook_rows
@@ -101,6 +131,7 @@ impl Query {
             + usize::from(self.activity)
             + self.startup.len() * 2
             + self.screens.len()
+            + self.agy_thoughts.iter().filter(|t| !self.screens.contains(&t.sid)).count()
             + usize::from(self.rss.is_some())
             + usize::from(self.rows)
             + usize::from(self.hook_rows)
@@ -122,6 +153,7 @@ pub struct Sample {
     /// title.
     pub startup: Vec<(uuid::Uuid, bool, Option<String>)>,
     pub screens: HashMap<String, InputScreen>,
+    pub agy_thoughts: Vec<(AgyThoughtTarget, Option<String>)>,
     /// RSS by pane process group, over the query's names.
     pub rss: Option<HashMap<i32, u64>>,
     pub rows: Option<Vec<ProcRow>>,
@@ -167,10 +199,23 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
             (*id, has_output, backend.pane_title(sid).ok())
         })
         .collect();
-    let screens = q
+    let screens: HashMap<_, _> = q
         .screens
         .iter()
         .filter_map(|sid| backend.capture_input_screen(sid).ok().map(|s| (sid.clone(), s)))
+        .collect();
+    let agy_thoughts = q
+        .agy_thoughts
+        .into_iter()
+        .map(|target| {
+            let extract = crate::agents::agy::spinner::thought;
+            let thought = if q.screens.contains(&target.sid) {
+                screens.get(&target.sid).and_then(extract)
+            } else {
+                backend.capture_input_screen(&target.sid).ok().as_ref().and_then(extract)
+            };
+            (target, thought)
+        })
         .collect();
     let alive = q.alive.then(|| backend.server_alive());
     let access = q.access.then(|| backend.folder_access(repo));
@@ -181,6 +226,7 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
         activity,
         startup,
         screens,
+        agy_thoughts,
         rss,
         rows,
         hook_rows,

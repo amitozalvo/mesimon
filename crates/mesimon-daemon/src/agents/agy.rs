@@ -49,6 +49,7 @@
 //! (`usage::parse_agy`), and its `email`, which nothing reads.
 
 mod history;
+pub mod spinner;
 pub(crate) use history::confirms_dispatch;
 
 use std::path::{Path, PathBuf};
@@ -986,6 +987,14 @@ impl AgentAdapter for Agy {
 
     fn preview(&self, path: &Path) -> Option<AgentPreview> {
         history::preview(path)
+    }
+
+    fn preview_after(
+        &self,
+        path: &Path,
+        prior: Option<&super::PreviewRead>,
+    ) -> Option<super::PreviewRead> {
+        history::preview_after(path, prior)
     }
 
     fn rows(

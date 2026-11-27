@@ -35,12 +35,12 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use mesimon_daemon::agents::agy::spinner::{self, is_spinner as is_agy_spinner};
 use mesimon_daemon::agents::claude::composer::{
     agy_active_items_end, agy_fullscreen_view, agy_panel_under, has_agy_composer_ending_at,
     is_agy_active_row, is_agy_placeholder, is_rule,
 };
 use ratatui::style::{Color, Modifier, Style};
-use unicode_width::UnicodeWidthStr;
 
 /// How often the pane is captured while the window shows it.
 pub(crate) const EVERY: Duration = Duration::from_millis(200);
@@ -64,13 +64,6 @@ pub(crate) const FADE_ROWS: usize = 4;
 /// Rows of the pane's own context above the composer's rule kept live: the
 /// status or spinner row Claude Code hangs there.
 const CONTEXT_ROWS: usize = 1;
-/// agy's update_steps tray has up to twelve steps; allow extra screen rows
-/// for wrapped titles and bound the search above the composer's rule.
-const AGY_CHECKLIST_STEPS: usize = 12;
-const AGY_CHECKLIST_ROWS: usize = 24;
-/// agy 1.5.18 fits its pending label to the width. Allow a few screen rows
-/// in case the terminal wraps it anyway, such as during a resize.
-const AGY_SPINNER_ROWS: usize = 3;
 /// The window when the screen shows neither a composer nor a dialog.
 const FALLBACK_ROWS: usize = 8;
 /// How far above a dialog's marker row its top is looked for: a plan
@@ -137,7 +130,7 @@ impl Shot {
                     return self.agy_checklist_context(checklist);
                 }
                 if let Some(spinner) = self.agy_spinner_above(p - 1) {
-                    return spinner;
+                    return spinner.start;
                 }
             }
             return (p - 1).saturating_sub(CONTEXT_ROWS);
@@ -155,69 +148,17 @@ impl Shot {
         end.saturating_sub(FALLBACK_ROWS)
     }
 
-    /// Walk up from the composer through agy's step tray. Continuations
-    /// align with the title or follow a terminal-width row. The elbow with
-    /// a step status must root the whole block.
     fn agy_checklist_top(&self, top: usize) -> Option<usize> {
-        let mut steps = 0;
-        for i in (top.saturating_sub(AGY_CHECKLIST_ROWS)..top).rev() {
-            let row = &self.rows[i];
-            if row.text.strip_prefix("  ⎿  ").is_some_and(is_agy_step) {
-                return Some(i);
-            }
-            if row.text.strip_prefix("     ").is_some_and(is_agy_step) {
-                steps += 1;
-                if steps == AGY_CHECKLIST_STEPS {
-                    return None;
-                }
-            } else if row.blank()
-                || !(row.text.starts_with("       ") || (i > 0 && self.fills_width(i - 1)))
-            {
-                return None;
-            }
-        }
-        None
+        spinner::checklist_top(&self.rows, usize::from(self.cols), top)
     }
 
     fn agy_checklist_context(&self, checklist: usize) -> usize {
         self.agy_spinner_above(checklist)
-            .unwrap_or_else(|| checklist.saturating_sub(CONTEXT_ROWS))
+            .map_or_else(|| checklist.saturating_sub(CONTEXT_ROWS), |rows| rows.start)
     }
 
-    /// Walk up from `below` (the composer's top rule, or an attached
-    /// checklist's elbow) to agy's braille spinner, skipping at most one
-    /// tip row (`└ Tip: …`, or the blank row `strip_hints` left in its
-    /// place) and up to `AGY_SPINNER_ROWS` wrapped spinner rows (T-1530,
-    /// T-1536). `None` with no braille spinner above `below`.
-    fn agy_spinner_above(&self, mut below: usize) -> Option<usize> {
-        if below > 0 {
-            let r = &self.rows[below - 1];
-            if r.blank() || is_agy_tip(r.text.trim_start()) {
-                below -= 1;
-            }
-        }
-        if below == 0 {
-            return None;
-        }
-        let first = below.saturating_sub(AGY_SPINNER_ROWS);
-        for i in (first..below).rev() {
-            let row = &self.rows[i];
-            if is_agy_spinner(&row.text) {
-                return Some(i);
-            }
-            if i == first || row.blank() || !self.fills_or_space_wraps(i - 1) {
-                break;
-            }
-        }
-        None
-    }
-
-    fn fills_width(&self, row: usize) -> bool {
-        self.cols > 0 && self.rows[row].text.trim_end().width() >= usize::from(self.cols)
-    }
-
-    fn fills_or_space_wraps(&self, row: usize) -> bool {
-        self.cols > 0 && self.rows[row].text.trim_end().width() + 1 >= usize::from(self.cols)
+    fn agy_spinner_above(&self, below: usize) -> Option<std::ops::Range<usize>> {
+        spinner::above(&self.rows, usize::from(self.cols), below)
     }
 
     /// The composer's own prompt row, where the words are typed: the row
@@ -337,11 +278,15 @@ impl Shot {
         // prose on Claude or Codex (or in scrollback) stays untouched.
         if top != bottom && self.rows[top + 1].text.starts_with('>') {
             let slot = self.agy_checklist_top(top).unwrap_or(top);
-            if let Some(s) = self.agy_spinner_above(slot) {
-                if slot > s + 1 && is_agy_tip(rows[slot - 1].text.trim_start()) {
-                    rows[slot - 1] = Row::default();
+            if let Some(spinner_rows) = self.agy_spinner_above(slot) {
+                for row in &mut rows[spinner_rows.end..slot] {
+                    if spinner::is_tip(row.text.trim_start()) {
+                        *row = Row::default();
+                    }
                 }
-                rows[s] = cut_hints(&rows[s], false);
+                for row in &mut rows[spinner_rows] {
+                    *row = cut_hints(row, false);
+                }
             }
         }
         // A named session's top rule carries the name (T-1187); the page
@@ -592,20 +537,6 @@ impl Shot {
         }
         out
     }
-}
-
-fn is_agy_step(text: &str) -> bool {
-    let mut chars = text.chars();
-    matches!(chars.next(), Some('✓' | '●' | '○' | '✗' | '-'))
-        && chars.as_str().strip_prefix(' ').is_some_and(|title| !title.trim().is_empty())
-}
-
-fn is_agy_spinner(text: &str) -> bool {
-    matches!(text.trim_start().chars().next(), Some('\u{2800}'..='\u{28ff}'))
-}
-
-fn is_agy_tip(lead: &str) -> bool {
-    lead.starts_with('└') && lead.trim_start_matches(['└', ' ', '\u{a0}']).starts_with("Tip:")
 }
 
 /// A dialog's selected option without its pointer: a space where the mark
@@ -1613,6 +1544,7 @@ fn unfit(sock: &Path, sid16: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_width::UnicodeWidthStr;
 
     const RULE: &str = "────────────────────────────────────────";
 
@@ -2375,6 +2307,29 @@ mod tests {
         assert_eq!(make(12, 12).anchor(), 0, "all twelve steps and twelve wrapped rows");
         assert_eq!(make(13, 0).anchor(), 13, "too many steps");
         assert_eq!(make(12, 13).anchor(), 25, "the elbow is beyond the row limit");
+    }
+
+    #[test]
+    fn agy_tip_with_a_blank_before_the_composer_leaves_the_spinner_live() {
+        for (decoration, top) in [
+            (&["└ Tip: Press ctrl+r to review artifacts.", ""][..], 4),
+            (&[""][..], 3),
+            (&[][..], 2),
+        ] {
+            let raw = shot(
+                &["Earlier output", "⠋ Comparing the panes... 4s"]
+                    .into_iter()
+                    .chain(decoration.iter().copied())
+                    .chain([RULE, "> ", RULE])
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(raw.anchor(), 1);
+            let page = raw.for_page();
+            assert!(page.rows[2..top].iter().all(Row::blank));
+            let anchor = page.anchor();
+            let (view, at) = page.page_view(anchor, page.page_box());
+            assert_eq!(&view[at..at + 2], &[1, top], "spinner and rule are adjacent and live");
+        }
     }
 
     #[test]

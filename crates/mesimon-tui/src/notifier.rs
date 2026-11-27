@@ -1256,6 +1256,43 @@ mod tests {
         assert_eq!(title_of(Path::new("/")), "mesimon", "a root with no name is not a hyphen");
     }
     #[test]
+    fn agy_thoughts_never_post_a_banner_or_supply_its_reply_text() {
+        let path =
+            std::env::temp_dir().join(format!("msmn-notify-agy-{}.jsonl", uuid::Uuid::new_v4()));
+        let step = serde_json::json!({
+            "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "thinking": "Transcript-only thought."
+        });
+        std::fs::write(&path, format!("{step}\n")).unwrap();
+        let mut r = rig(on());
+        r.change(|b| {
+            let seat = &mut b.sessions[0];
+            seat.kind = SessionKind::Agy;
+            seat.confidence = Confidence::High;
+            seat.transcript_path = Some(path.display().to_string());
+            seat.agy_thought =
+                Some(mesimon_core::board::Said { text: "Live-only thought.".into(), at_ms: 1 });
+        });
+        r.past_the_window();
+        r.beat();
+        assert!(r.said().is_empty(), "thought changes have no notification edge");
+        {
+            let board = r.board.lock().unwrap();
+            assert!(detail_for(&board, board.tickets[0].id, true).unwrap().said.is_empty());
+        }
+        r.change(|b| {
+            let seat = &mut b.sessions[0];
+            seat.agy_thought = None;
+            seat.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        });
+        r.past_the_window();
+        r.beat();
+        let finished = r.took().expect("the genuine turn-end notification");
+        assert!(!finished.body.contains("thought"), "{finished:?}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn codex_notification_reads_its_preview_artifact_and_respects_words_setting() {
         let path =
             std::env::temp_dir().join(format!("msmn-notify-codex-{}.json", uuid::Uuid::new_v4()));

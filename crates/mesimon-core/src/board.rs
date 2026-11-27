@@ -389,6 +389,9 @@ pub struct SessionRecord {
     /// automove sees a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground: Option<String>,
+    /// agy's live thought summary from the pane sampler, on snapshots only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_thought: Option<Said>,
     /// A person explicitly shared this shell's output with this ticket's agent and crown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shell_shared: bool,
@@ -845,6 +848,7 @@ impl SessionRecord {
             title: None,
             started_by: None,
             foreground: None,
+            agy_thought: None,
             shell_shared: false,
             shell_close_request: None,
             confidence: Confidence::default(),

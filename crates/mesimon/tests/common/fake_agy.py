@@ -464,6 +464,8 @@ def main():
             if st.get("review"):
                 count = len(st["artifacts"])
                 rows.append(f"{count} {'artifact' if count == 1 else 'artifacts'} · /artifact to review")
+            if st["working"] and st.get("spinner"):
+                rows.extend([st["spinner"], "└ Tip: Press ctrl+r to review artifacts.", ""])
             rows.append(rule)
             lines = st["box"].split("\n") if st["box"] else [""]
             top = len(rows)
@@ -1010,6 +1012,9 @@ def main():
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
                     paint()
                     report("reviewing")
+                elif cue == "spinner":
+                    st["spinner"] = body
+                    paint()
                 elif cue == "ask":
                     report("tool_use", pending=True)
                 elif cue == "answer":

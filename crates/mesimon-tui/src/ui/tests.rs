@@ -10860,6 +10860,7 @@ fn seed_spoke(app: &mut App, ticket: ulid::Ulid) {
             key: 1,
             seen: 0,
             since_ms: 0,
+            agy_reply: None,
         },
     );
 }
@@ -17701,6 +17702,101 @@ fn agy_spinner_and_six_checklist_steps_stay_live_above_the_ask_field() {
 }
 
 #[test]
+fn an_unselected_working_agy_card_reveals_live_and_transcript_thoughts() {
+    use mesimon_core::board::Said;
+    use std::io::Write;
+
+    let path = write_transcript("agy-board-thought", "");
+    let mut board = fixture(false);
+    attach_transcript(&mut board, &path);
+    let seat = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+    seat.kind = SessionKind::Agy;
+    seat.state_changed_at = Some(1);
+    seat.agy_thought = Some(Said { text: "Checking the panes".into(), at_ms: 2 });
+    let mut app = app_graphite(board);
+    app.seed_pref(|p| p.new_replies = true);
+    (app.cursor_col, app.cursor_row) = (0, Some(0));
+    let ticket = ulid_n(3);
+    assert_eq!(app.screen, Screen::Board);
+    assert_ne!(app.selected_ticket().map(|t| t.id), Some(ticket));
+    let under = |app: &App| {
+        let lines = render(app, 120, 30);
+        let title = lines.iter().position(|l| l.contains("Fix OSC-11")).expect("agy card");
+        lines[title + 1].clone()
+    };
+    assert!(app.poll_card_thoughts(), "new live prose owes a redraw");
+    assert!(app.animating(), "the working thought uses the existing reply reveal");
+    app.card_thoughts.get_mut(&ticket).unwrap().at_ms = 0;
+    assert!(!app.poll_card_thoughts(), "unchanged prose keeps its reveal clock");
+    let lines = render(&app, 120, 30);
+    assert!(under(&app).contains("Checking the panes"));
+    golden("board_agy_thought_120x30", &lines);
+    assert!(!app.scan_spoke());
+    assert!(!app.spoke_unseen(ticket));
+
+    let thought = serde_json::json!({
+        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2026-11-27T11:00:00Z", "thinking": "Checking the transcript"
+    });
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(file, "{thought}").unwrap();
+    app.scan_spoke();
+    assert!(app.poll_card_thoughts(), "a newer transcript thought replaces the live sample");
+    assert!(app.animating());
+    app.card_thoughts.get_mut(&ticket).unwrap().at_ms = 0;
+    assert!(under(&app).contains("Checking the transcript"));
+    assert!(!app.spoke_unseen(ticket));
+
+    let set_state = |app: &mut App, state| {
+        std::sync::Arc::make_mut(&mut app.board)
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == uuid_n(31))
+            .unwrap()
+            .set_state(state);
+    };
+    let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+    set_state(&mut app, idle.clone());
+    app.scan_spoke();
+    assert!(app.poll_card_thoughts());
+    assert!(!under(&app).contains("Checking the"));
+    assert!(!app.spoke_unseen(ticket), "no false unread mark when the turn ends");
+
+    set_state(&mut app, SessionState::Running);
+    app.seed_pref(|p| p.new_replies = false);
+    assert!(!app.poll_card_thoughts());
+    assert!(!under(&app).contains("Checking the"));
+    app.seed_pref(|p| p.new_replies = true);
+    assert!(app.poll_card_thoughts());
+
+    let reply = serde_json::json!({
+        "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2026-11-27T11:01:00Z", "content": "Verification complete."
+    });
+    writeln!(file, "{reply}").unwrap();
+    assert!(app.scan_spoke());
+    assert!(app.poll_card_thoughts());
+    app.spoke.get_mut(&ticket).unwrap().since_ms = 0;
+    assert!(
+        under(&app).contains("Verification complete."),
+        "a real reply wins while still working"
+    );
+    set_state(&mut app, idle);
+    assert!(under(&app).contains("Verification complete."));
+    assert!(app.spoke_unseen(ticket), "the real reply owns the unread mark");
+    let mut later_thought = thought;
+    later_thought["step_index"] = 3.into();
+    later_thought["created_at"] = "2026-11-27T11:02:00Z".into();
+    writeln!(file, "{later_thought}").unwrap();
+    app.scan_spoke();
+    assert!(!app.poll_card_thoughts());
+    assert!(under(&app).contains("Verification complete."));
+    assert!(!under(&app).contains("Checking the"));
+    assert!(app.spoke_unseen(ticket), "an idle thought leaves the unread reply intact");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on_reply() {
     let steps = [
         serde_json::json!({
@@ -18594,7 +18690,8 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
             fake.crown_docs = docs.clone();
             fake.crown_doc_bodies.insert(CrownScope::Global, "# Global".into());
             fake.crown_doc_bodies.insert(CrownScope::Board, "# Board".into());
-        });
+        },
+    );
         a.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: global_idx };
         a.poll_notes();
         let c = cells(&a, 120, 30);
@@ -18690,8 +18787,7 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
             fake.crown_doc_bodies
                 .insert(CrownScope::Global, "x".repeat(mesimon_core::board::NOTE_MAX_BYTES + 64));
             fake.crown_doc_bodies.insert(CrownScope::Board, "Initial board doc".into());
-        },
-    );
+        });
     g_app.open_page(ulid_n(3));
     g_app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: global_idx };
     g_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();

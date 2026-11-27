@@ -364,6 +364,11 @@ pub fn empty_agy_input(screen: &InputScreen) -> bool {
         && (b.rest.trim().is_empty() || is_agy_placeholder(b.rest))
 }
 
+pub(crate) fn agy_composer_bounds(screen: &InputScreen) -> Option<(usize, usize)> {
+    let b = locate(&screen.lines, AGY)?;
+    Some((b.row - 1, b.row + b.wrapped.len() + 1))
+}
+
 /// A working agy accepts Enter into its own queue, even with an empty
 /// composer. Read the idle footer past any `ActiveItemsModel` block.
 pub fn agy_idle_footer(screen: &InputScreen) -> bool {

@@ -52488,3 +52488,25 @@ run saw `working_relay_survives_descendant_eperm` and
 `without_terminal_notifier_the_banner_comes_from_the_mesimon_applet` fail.
 Both passed in isolation. The bounded fixture audits and `git diff --check`
 passed.
+
+## Live agy thoughts on working board cards and the ticket page tip gap (T-1549)
+
+agy 1.5.18 can show progress in its braille spinner before the transcript
+flushes a thought. The async pane sampler reads the spinner once a second
+while agy is running. It strips the elapsed clock and tool chrome and keeps
+the latest summary in the working spell's snapshot. A state change or a pane
+replacement invalidates pending samples. The summary stays off disk.
+
+Resting board cards use the existing new-reply reveal for a live or transcript
+thought. The thought has its own reveal clock. Reply keys still drive unread
+marks and notification text, and the last unread real reply survives a later
+thought. A warm agy transcript preview carries its words forward over large
+tool output.
+
+Refuted: the tip was always one row above the composer rule. agy can leave a
+blank under the tip, so both readers now find the spinner across that gap.
+The ticket page strips the tip and omits both blank rows from the live seam.
+
+Verification: 3,773 workspace unit tests passed with fixture process and
+socket access. The supervised integration checks passed 59 agy cases, four
+board preview and slow-tmux cases, and the Codex preview handover case.

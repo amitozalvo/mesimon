@@ -990,8 +990,21 @@ fn an_agy_seat_s_transcript_cost_context_and_quota_reach_the_board() {
     )
     .unwrap();
 
+    bed.cue_with("spinner", "⠋ Checking the parser's words... 1m 12s");
+    wait_until(Duration::from_secs(10), "pane sampler publishes the thought", || {
+        c.record(id)
+            .agy_thought
+            .is_some_and(|thought| thought.text == "Checking the parser's words...")
+    });
+    assert_eq!(
+        peek(&want).text,
+        Some(format!("> {title}")),
+        "the live thought isn't in the transcript"
+    );
+
     bed.cue("stop");
     c.await_state(id, "agy's turn ended", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(c.record(id).agy_thought.is_none(), "the idle snapshot clears live thoughts");
     let path = c.record(id).transcript_path.expect("the path stands");
     assert_eq!(Path::new(&path), want, "the title feed's path never replaced it");
     let done = format!("done: {title}");

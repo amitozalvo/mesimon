@@ -17,10 +17,10 @@ use std::path::Path;
 use mesimon_core::mesophon::{RowKind, TranscriptRow};
 use serde_json::Value;
 
-use crate::agents::{AgentActivity, AgentPreview};
+use crate::agents::transcript::{read_bytes, seal, settle, whole_lines, SEAL_BYTES};
+use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 
-/// Back from the end of the file; a reply further back than the second
-/// window is past a run of tool output no card shows.
+/// Bounds on a cold read. Subsequent reads carry the last words forward.
 const TAIL_BYTES: u64 = 64 * 1024;
 const TAIL_BYTES_MAX: u64 = 1024 * 1024;
 
@@ -283,31 +283,62 @@ fn walk(text: &str) -> Tail {
 /// The card's words: the newest reply, else an intermediate thought summary,
 /// else the person's prompt marked as theirs. `None` when the file cannot be read.
 pub(super) fn preview(path: &Path) -> Option<AgentPreview> {
+    preview_after(path, None).map(|read| read.preview)
+}
+
+/// A warm read starts at the last whole step. A seal detects rewrites and
+/// a partial appended step is picked up again once its newline arrives.
+pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<PreviewRead> {
     let len = std::fs::metadata(path).ok()?.len();
-    let mut tail = Tail::default();
-    for window in [TAIL_BYTES, TAIL_BYTES_MAX] {
-        let text = crate::agents::claude::tail::window_text(path, len, window)?;
-        tail = walk(&text);
-        if tail.reply.is_some()
-            || tail.thought.is_some()
-            || tail.prompt.is_some()
-            || window >= len
-        {
-            break;
+    if let Some((prior, mark)) =
+        prior.and_then(|p| Some((p, p.settled?))).filter(|(_, mark)| mark.at <= len)
+    {
+        let from = mark.at.saturating_sub(SEAL_BYTES);
+        let buf = read_bytes(path, from, len)?;
+        let (sealed, appended) = buf.split_at_checked((mark.at - from) as usize)?;
+        if seal(sealed) == mark.seal {
+            let (text, whole) = whole_lines(appended, false);
+            let mut preview = walk(&text).preview();
+            if preview.text.is_none() {
+                preview = AgentPreview {
+                    step: if preview.activity.is_some() {
+                        preview.step
+                    } else {
+                        prior.preview.step
+                    },
+                    activity: preview.activity.or_else(|| prior.preview.activity.clone()),
+                    ..prior.preview.clone()
+                };
+            }
+            let at = mark.at + whole;
+            return Some(PreviewRead { preview, settled: Some(settle(&buf, from, at)) });
         }
     }
-    let thought = tail.reply.is_none() && tail.thought.is_some();
-    Some(AgentPreview {
-        text: tail
-            .reply
-            .or(tail.thought)
-            .or_else(|| tail.prompt.map(|p| format!("> {p}"))),
-        activity: tail.activity,
-        reply_key: tail.key,
-        said_ms: tail.said_ms,
-        step: tail.step,
-        thought,
-    })
+    for window in [TAIL_BYTES, TAIL_BYTES_MAX] {
+        let from = len.saturating_sub(window);
+        let buf = read_bytes(path, from, len)?;
+        let (text, whole) = whole_lines(&buf, from > 0);
+        let preview = walk(&text).preview();
+        if preview.text.is_some() || from == 0 || window == TAIL_BYTES_MAX {
+            let at = from + whole;
+            return Some(PreviewRead { preview, settled: Some(settle(&buf, from, at)) });
+        }
+    }
+    None
+}
+
+impl Tail {
+    fn preview(self) -> AgentPreview {
+        let thought = self.reply.is_none() && self.thought.is_some();
+        AgentPreview {
+            text: self.reply.or(self.thought).or_else(|| self.prompt.map(|p| format!("> {p}"))),
+            activity: self.activity,
+            reply_key: self.key,
+            said_ms: self.said_ms,
+            step: self.step,
+            thought,
+        }
+    }
 }
 
 /// Chat folds a "Write <file>" label into its count of written files. A
@@ -577,6 +608,51 @@ mod tests {
         assert_eq!(request("plain").as_deref(), Some("plain"));
         assert_eq!(request("<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"), None);
         assert_eq!(request("<USER_REQUEST>\n  \n</USER_REQUEST>"), None);
+    }
+
+    #[test]
+    fn warm_preview_carries_thoughts_through_large_tool_output_and_yields_to_a_reply() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript_full.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let thought = serde_json::json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "thinking": "Checking the current turn.", "tool_calls": [{"name": "read_file"}]
+        });
+        writeln!(file, "{thought}").unwrap();
+        let read = super::super::super::read_preview_after(
+            mesimon_core::board::SessionKind::Agy,
+            &path,
+            None,
+        )
+        .unwrap();
+        assert!(read.preview.thought && read.preview.reply_key.is_none());
+
+        let output = serde_json::json!({
+            "step_index": 2, "source": "MODEL", "type": "GENERIC", "content": "x".repeat(1_100_000)
+        });
+        writeln!(file, "{output}").unwrap();
+        assert!(preview(&path).unwrap().text.is_none(), "the thought is past the cold window");
+        let read = preview_after(&path, Some(&read)).unwrap();
+        assert_eq!(read.preview.text.as_deref(), Some("Checking the current turn."));
+        assert!(read.preview.thought && read.preview.reply_key.is_none());
+        assert!(read.preview.activity.is_some());
+
+        let reply = r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Finished."}"#;
+        let (first, last) = reply.split_at(50);
+        write!(file, "{first}").unwrap();
+        let partial = preview_after(&path, Some(&read)).unwrap();
+        assert_eq!(partial.preview, read.preview);
+        writeln!(file, "{last}").unwrap();
+        let read = preview_after(&path, Some(&partial)).unwrap();
+        assert_eq!(read.preview.text.as_deref(), Some("Finished."));
+        assert!(!read.preview.thought && read.preview.reply_key.is_some());
+
+        std::fs::write(&path, format!("{thought}\n{output}\n")).unwrap();
+        let rewritten = preview_after(&path, Some(&read)).unwrap();
+        assert!(rewritten.preview.text.is_none(), "a replacement cannot inherit stale words");
     }
 
     #[test]

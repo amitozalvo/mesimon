@@ -11,6 +11,46 @@ use mesimon_core::mesophon::{
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+/// How many bytes before a read's end its seal covers.
+pub(super) const SEAL_BYTES: u64 = 256;
+
+pub(super) fn seal(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    hash.write(bytes);
+    hash.finish()
+}
+
+/// The mark for a read of `buf` (which began at `start`) that stopped at `at`.
+pub(super) fn settle(buf: &[u8], start: u64, at: u64) -> super::Settled {
+    let end = (at - start) as usize;
+    let from = end.saturating_sub(SEAL_BYTES as usize);
+    super::Settled { at, seal: seal(&buf[from..end]) }
+}
+
+/// The bytes of `path` between `start` and `len`. `None` only when the file
+/// cannot be read.
+pub(super) fn read_bytes(path: &Path, start: u64, len: u64) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.take(len - start).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// `buf`'s whole lines as text, and how many bytes they span — where the
+/// next read resumes, so a record half written now is read whole then.
+/// `ragged` drops the first line, which a read opening mid-file can start
+/// inside of.
+pub(super) fn whole_lines(buf: &[u8], ragged: bool) -> (String, u64) {
+    let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut lines = &buf[..whole];
+    if ragged {
+        lines = lines.iter().position(|&b| b == b'\n').map_or(&[][..], |i| &lines[i + 1..]);
+    }
+    (String::from_utf8_lossy(lines).into_owned(), whole as u64)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Page {
     pub rows: Vec<TranscriptRow>,

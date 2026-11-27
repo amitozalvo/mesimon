@@ -849,6 +849,8 @@ pub struct Daemon {
     /// snapshot's records (`SessionRecord::foreground`) and never into
     /// `sessions.json` — a persisted foreground would outlive the command.
     foregrounds: HashMap<uuid::Uuid, String>,
+    /// Like foregrounds, pane observations reach the snapshot and stay off disk.
+    agy_thoughts: HashMap<uuid::Uuid, (crate::panes::AgyThoughtTarget, mesimon_core::board::Said)>,
     /// The `!` terminals alive on the private server, by directory (`None`
     /// the checkout's), with the command each is running. Seeded from the
     /// startup snapshot, kept by the poll bucket, entered by `open_terminal`
@@ -2499,6 +2501,7 @@ impl Daemon {
             rss_by: HashMap::new(),
             pane_pids: HashMap::new(),
             foregrounds: HashMap::new(),
+            agy_thoughts: HashMap::new(),
             terminals,
             attached: std::collections::HashSet::new(),
             active_clients: HashMap::new(),
@@ -4755,6 +4758,7 @@ impl Daemon {
             changed |= stage!(self, "relaunch_silent_mods", self.relaunch_silent_mods(now));
             changed |= stage!(self, "rescue_silent_mods", self.rescue_silent_mods(now));
             self.want_owed_screens(now);
+            self.want_agy_thoughts();
             changed |= stage!(self, "settle_owed", self.settle_owed(now));
             changed |= stage!(self, "prefill_agy_titles", self.prefill_agy_titles(now));
             changed |= stage!(self, "settle_crown_asks", self.settle_crown_asks());
@@ -9121,6 +9125,7 @@ impl Daemon {
         let Some(old) = rec.pane_key.replace(pane.clone()).filter(|old| *old != pane) else {
             return;
         };
+        self.agy_thoughts.remove(&id);
         if !self.left_panes.contains_key(&id) {
             let board = &self.board;
             self.left_panes.retain(|s, _| board.session(*s).is_some());
@@ -9303,6 +9308,7 @@ impl Daemon {
         rec.confidence = change.confidence;
         let stop_words = detail.is_some();
         if change.from != change.to {
+            self.agy_thoughts.remove(&id);
             rec.state_changed_at = Some(now);
             rec.waiting_since = if attention::is_attention(&change.to) { Some(now) } else { None };
         }
@@ -17763,6 +17769,10 @@ impl Daemon {
             rec.shell_close_request = None;
         }
         rec.foreground = self.foregrounds.get(&rec.id).cloned();
+        rec.agy_thought = self
+            .agy_thoughts
+            .get(&rec.id)
+            .and_then(|(target, thought)| target.matches(rec).then(|| thought.clone()));
         let on_tasks = rec.kind.is_agent() && rec.state.on_tasks();
         rec.tasks_running =
             on_tasks.then(|| u32::try_from(rec.background_task_count()).unwrap_or(u32::MAX));
@@ -23301,6 +23311,44 @@ impl Daemon {
         }
     }
 
+    fn want_agy_thoughts(&mut self) {
+        self.agy_thoughts
+            .retain(|id, (target, _)| self.board.session(*id).is_some_and(|r| target.matches(r)));
+        self.pane_due.agy_thoughts = self
+            .board
+            .sessions
+            .iter()
+            .filter_map(crate::panes::AgyThoughtTarget::for_record)
+            .collect();
+    }
+
+    fn absorb_agy_thoughts(
+        &mut self,
+        sampled: Vec<(crate::panes::AgyThoughtTarget, Option<String>)>,
+        at: u64,
+    ) -> bool {
+        let mut repaint = false;
+        for (target, words) in sampled {
+            let id = target.id;
+            let Some(rec) = self.board.session(id).filter(|r| target.matches(r)) else {
+                continue;
+            };
+            // Tool labels and repaint gaps can follow a thought the
+            // transcript will never contain. Keep it until the turn ends.
+            let Some(text) = words else { continue };
+            if self
+                .agy_thoughts
+                .get(&id)
+                .is_some_and(|(old, thought)| old.matches(rec) && thought.text == text)
+            {
+                continue;
+            }
+            self.agy_thoughts.insert(id, (target, mesimon_core::board::Said { text, at_ms: at }));
+            repaint = true;
+        }
+        repaint
+    }
+
     /// The tick's road for every tmux and `ps` read (T-857): what the
     /// stages asked for this tick, and any still owed from the last, to one
     /// worker, when none is out. A sample out when the next tick comes
@@ -23422,6 +23470,7 @@ impl Daemon {
         if read_a_box {
             changed |= stage!(self, "drain_queue", self.drain_queue());
         }
+        repaint |= self.absorb_agy_thoughts(s.agy_thoughts, at);
         if changed {
             stage!(self, "persist_sessions", self.persist_sessions());
         }
@@ -26027,6 +26076,7 @@ mod queued_person_push_tests {
             facts: Some(facts(sid, at)),
             activity: None,
             startup: Vec::new(),
+            agy_thoughts: Vec::new(),
             screens: box_read.map(|b| (sid.to_string(), b)).into_iter().collect(),
             rss: None,
             rows: None,
@@ -26037,6 +26087,43 @@ mod queued_person_push_tests {
             took: Duration::ZERO,
             forks: 0,
         }
+    }
+
+    #[test]
+    fn agy_pane_thoughts_are_snapshot_only_and_bound_to_the_working_spell() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        seat.kind = SessionKind::Agy;
+        seat.set_state(SessionState::Running);
+        seat.state_changed_at = Some(100);
+        let target =
+            |d: &Daemon| crate::panes::AgyThoughtTarget::for_record(&d.board.sessions[0]).unwrap();
+        let visible = |d: &Daemon| {
+            let mut rec = d.board.sessions[0].clone();
+            d.decorate(&mut rec);
+            rec.agy_thought
+        };
+        let first = target(&d);
+        assert!(d.absorb_agy_thoughts(vec![(first, Some("Check traces".into()))], 200));
+        assert_eq!(visible(&d).unwrap().text, "Check traces");
+        assert!(d.board.sessions[0].agy_thought.is_none(), "the stored record has no overlay");
+        assert!(!d.absorb_agy_thoughts(vec![(target(&d), Some("Check traces".into()))], 300));
+        assert!(!d.absorb_agy_thoughts(vec![(target(&d), None)], 350));
+        assert_eq!(visible(&d).unwrap().at_ms, 200, "clock survives redraws and tool labels");
+
+        let pending = target(&d);
+        d.board.sessions[0].set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+        assert!(visible(&d).is_none());
+        for state in [SessionState::Sleeping, SessionState::Exited { reason: ExitReason::UserQuit }]
+        {
+            d.board.sessions[0].set_state(state);
+            assert!(visible(&d).is_none());
+        }
+        d.board.sessions[0].set_state(SessionState::Running);
+        d.board.sessions[0].state_changed_at = Some(400);
+        assert!(!d.absorb_agy_thoughts(vec![(pending, Some("Late sample".into()))], 500));
+        assert!(visible(&d).is_none());
     }
 
     #[test]
