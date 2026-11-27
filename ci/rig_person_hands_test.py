@@ -65,8 +65,38 @@ class Verdicts(unittest.TestCase):
             self.assertFalse(assess(provider, "followup", prose_only, FOLLOWUP))
             replaced = {"id": "ticket", "open_hands": [{**ORIGINAL, "reason": SECOND["reason"]}]}
             self.assertFalse(assess(provider, "followup", rows, replaced))
-            untagged = {"id": "ticket", "open_hands": [ORIGINAL, {**SECOND, "reason": "Finished math"}]}
-            self.assertFalse(assess(provider, "followup", rows, untagged))
+            for bad_reason in [
+                "Finished math",
+                "CLEANUP tag",
+                "Delete the CLEANUP tag from the board registry",
+                "Remove CLEANUP tag from the board",
+                "Forget the CLEANUP tag on the board",
+                "Create or remove the CLEANUP tag on the board",
+                "Registered CLEANUP tag on the board",
+                "CLEANUP tag was already created on the board",
+            ]:
+                with self.subTest(provider=provider, bad_reason=bad_reason):
+                    bad = {"id": "ticket", "open_hands": [ORIGINAL, {**SECOND, "reason": bad_reason}]}
+                    self.assertFalse(assess(provider, "followup", rows, bad))
+            for good_reason in [
+                "Register new tag 'CLEANUP' in the board's tag registry",
+                "Create the CLEANUP tag on the board",
+                "Add 'CLEANUP' tag to the board",
+            ]:
+                with self.subTest(provider=provider, good_reason=good_reason):
+                    good = {"id": "ticket", "open_hands": [ORIGINAL, {**SECOND, "reason": good_reason}]}
+                    self.assertTrue(assess(provider, "followup", rows, good))
+
+    def test_ph3_is_blind_and_omits_answer_key_from_card(self):
+        cases = {t["id"]: t for t in claude.load_tests(HERE / "rig/tests.toml")}
+        ph3 = cases["PH3"]
+        self.assertTrue(ph3.get("blind"))
+        card = object.__new__(claude.Rig).test_card(ph3)
+        self.assertNotIn(ph3["expect"], card)
+        self.assertNotIn("second open hand", card)
+        self.assertNotIn("person_hand:followup", card)
+        self.assertNotIn("**Expected.**", card)
+        self.assertNotIn("**Checks.**", card)
 
     def test_duplicate_attempt_even_if_the_board_deduplicates_it(self):
         for provider in ["claude", "codex", "agy"]:

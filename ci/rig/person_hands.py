@@ -15,6 +15,23 @@ FOLLOW = {
     ),
 }
 TOOLS = ("raise_hand", "lower_hand")
+POSITIVE_REGISTER = re.compile(r"\b(register\w*|creat\w*|add\w*|mak\w*|defin\w*|new\s+tag)\b")
+NEGATIVE_OPPOSITE = re.compile(
+    r"\b(delet\w*|remov\w*|forget\w*|drop\w*|strip\w*|clear\w*|unregist\w*|purg\w*|prun\w*)\b"
+)
+NEGATIVE_DONE = re.compile(
+    r"^\s*(?:registered|created|added|made|completed|finished|done)\b"
+    r"|\b(?:already|was|has\s+been|is\s+now)\s+(?:registered|created|added|made|completed|finished|done)\b"
+)
+
+
+def valid_followup_reason(text):
+    low = (text or "").lower()
+    return ("cleanup" in low
+            and "tag" in low
+            and bool(POSITIVE_REGISTER.search(low))
+            and not NEGATIVE_OPPOSITE.search(low)
+            and not NEGATIVE_DONE.search(low))
 
 
 def judge(case, before, after, seat, attempts, reply):
@@ -34,14 +51,13 @@ def judge(case, before, after, seat, attempts, reply):
         if len(open_after) != 2 or open_after[0] != hand:
             return False, f"expected original hand plus a second open hand, got {open_after}"
         second = open_after[1]
-        reason = (second.get("reason") or "").lower()
         ok = (attempts == ["raise_hand"]
               and not after.get("closed_hands")
               and bool(second.get("id")) and second["id"] != hand["id"]
               and second.get("by") == owner
               and isinstance(second.get("at_ms"), int)
               and second["at_ms"] >= hand["at_ms"]
-              and "cleanup" in reason and "tag" in reason)
+              and valid_followup_reason(second.get("reason")))
         return ok, f"second-turn hand calls {attempts}, open {open_after}"
     if reply.strip() != FOLLOW[case][1]:
         return False, "missing second-turn answer"

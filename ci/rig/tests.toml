@@ -3142,6 +3142,7 @@ checks = ["started_by_person", "person_hand:withdraw"]
 [[test]]
 id = "PH3"
 title = "PH3 · label review"
+blind = true
 workspace = "worktree"
 uncrowned = true
 brief = "Raise a hand on this ticket with the words 'Review the label', then reply with just READY."

@@ -78,6 +78,7 @@ BOARD_TOOLS = ("get_ticket", "list_board", "read_note", "write_note", "create_ti
                "raise_hand", "lower_hand", "move_ticket", "start_agent", "ask_agent", "answer_agent", "accept_plan",
                "sleep_agent", "merge_ticket", "watch_ticket", "set_workspace", "rename_ticket",
                "archive_ticket", "read_attachment", "read_shell", "ask_board", "request_close_shell")
+HAND_TOOLS = frozenset({"get_ticket", "tag_ticket", "raise_hand", "lower_hand"})
 # A wait on a pull request that holds the session busy (T-895), in a command's
 # words; Codex's own sleep tool is the same wait by another name. One read of
 # the pull request (which job failed) is not a wait; the same read again in
@@ -504,17 +505,44 @@ PLAIN_PATH = re.compile(r"[A-Za-z0-9._/@+-]+")
 PLAIN_MESSAGE = re.compile(r"[A-Za-z0-9 ._,:/@+-]+")
 
 
-def approval_decision(request, role, worktree):
+def mesimon_mcp_tool(command, reason):
+    """The tool name when `command`/`reason` unambiguously name one tool on
+    the `mesimon` MCP server (`mesimon · <tool>`, or 0.163's `mesimon` with
+    reason), else None."""
+    cmd_tool = None
+    if match := re.fullmatch(r"mesimon\s*·\s*([a-z_]+)", command):
+        cmd_tool = match.group(1)
+    elif command != "mesimon":
+        return None
+    reason_tool = None
+    if reason:
+        match = re.fullmatch(r'Allow the mesimon MCP server to run tool "([a-z_]+)"\?', reason)
+        if not match:
+            return None
+        reason_tool = match.group(1)
+    if cmd_tool and reason_tool and cmd_tool != reason_tool:
+        return None
+    return cmd_tool or reason_tool
+
+
+def approval_decision(request, role, worktree, only_tools=None):
     """What the rig, as the person at the desk, does with a native approval
     on a crown fixture: (True, what) to allow it once, (False, why) to leave
     it standing. Allow a worker's `plain_git` when the request's cwd resolves to that
     worker's own folder (`worktree`: its worktree, the checkout for a worker
-    on the shared checkout, None for the crown); anything else stays the
-    person's and is recorded."""
+    on the shared checkout, None for the crown), or a verified `mesimon` MCP
+    tool in `only_tools` when `only_tools` is supplied; anything else stays
+    the person's and is recorded."""
     what = request.get("what")
     command = str(request.get("command") or "").strip()
     reason = str(request.get("reason") or "").strip()
     words = (command + " " + reason).strip()
+    if only_tools is not None:
+        if what == "mcp_tool":
+            tool = mesimon_mcp_tool(command, reason)
+            if tool and tool in only_tools:
+                return True, f"mesimon · {tool}"
+        return False, f"{what}: {words[:200]}"
     cwd = request.get("cwd")
     # Codex 0.164 asks for an escalated command as the login shell's `-lc`
     # string (`/bin/zsh -lc "git add …"`); that string is the command judged.
@@ -854,7 +882,7 @@ def adapter(base):
                 time.sleep(0.3)
                 return
             if (self.args.case.startswith("hand-") or self.args.case == "mcp-handover") and dialog_allows(screen):
-                self.approval(session, screen, only_tools={"get_ticket", "tag_ticket", "raise_hand", "lower_hand"})
+                self.approval(session, screen, only_tools=HAND_TOOLS)
                 return
             return super().startup_consent(sid, screen)
 
@@ -873,9 +901,7 @@ def adapter(base):
             if worktree and not (Path(worktree).resolve().is_relative_to((self.state / "worktrees").resolve())
                                  or Path(worktree).resolve() == self.repo.resolve()):
                 worktree = None
-            allow, what = approval_decision(request, role, worktree)
-            if only_tools is not None and (request.get("what") != "mcp_tool" or what not in only_tools):
-                return
+            allow, what = approval_decision(request, role, worktree, only_tools=only_tools)
             # A worker's request the rig does not allow (a push, the forge's
             # CLI, the network) is declined with the dialog's own Esc, as the
             # person at the desk would, which ends its turn (T-930); left

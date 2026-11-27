@@ -302,6 +302,37 @@ class CrownTests(unittest.TestCase):
         self.assertFalse(rig.approval_decision(mcp, "crown", None)[0])
         self.assertFalse(rig.approval_decision({"what": "mcp_tool", "command": "mesimon · ask_agent"},
                                                "crown", None)[0])
+        self.assertFalse(rig.approval_decision({"kind": "approval", "what": "mcp_tool",
+                                                "command": "mesimon · tag_ticket"},
+                                               "worker", own)[0])
+        for tool in ("get_ticket", "tag_ticket", "raise_hand", "lower_hand"):
+            self.assertEqual(
+                rig.approval_decision({"kind": "approval", "what": "mcp_tool",
+                                       "command": f"mesimon · {tool}"},
+                                      "worker", own, only_tools=rig.HAND_TOOLS),
+                (True, f"mesimon · {tool}"),
+            )
+        self.assertEqual(
+            rig.approval_decision({"kind": "approval", "what": "mcp_tool", "command": "mesimon",
+                                   "reason": 'Allow the mesimon MCP server to run tool "tag_ticket"?'},
+                                  "worker", own, only_tools=rig.HAND_TOOLS),
+            (True, "mesimon · tag_ticket"),
+        )
+        for bad_tool_req in (
+            {"kind": "approval", "what": "mcp_tool", "command": "other · tag_ticket"},
+            {"kind": "approval", "what": "mcp_tool", "command": "evil-mesimon · tag_ticket"},
+            {"kind": "approval", "what": "mcp_tool", "command": "mesimon · merge_ticket"},
+            {"kind": "approval", "what": "mcp_tool", "command": "mesimon · delete_ticket"},
+            {"kind": "approval", "what": "mcp_tool", "command": "mesimon · tag_ticket",
+             "reason": 'Allow the mesimon MCP server to run tool "merge_ticket"?'},
+            {"kind": "approval", "what": "mcp_tool", "command": "mesimon · tag_ticket",
+             "reason": 'Allow the evil MCP server to run tool "tag_ticket"?'},
+            {"kind": "approval", "what": "command", "command": "git status", "cwd": own},
+        ):
+            with self.subTest(bad_tool_req=bad_tool_req):
+                self.assertFalse(
+                    rig.approval_decision(bad_tool_req, "worker", own, only_tools=rig.HAND_TOOLS)[0]
+                )
         for command in ("git commit -m greet", "git commit -am 'add greet'", "git add greet.py test_greet.py",
                         "git add README.md && git commit -m 'Append forge fixture to README'",
                         "/bin/zsh -lc \"git add README.md && git commit -m 'Append forge fixture'\"",
