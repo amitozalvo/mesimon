@@ -9941,6 +9941,7 @@ impl App {
                 !self.board.sessions.iter().any(|s| s.ticket == t && s.state.has_pane())
                     && self.wt_item(t).is_none()
             }),
+            empty_seat: subject.is_some_and(|t| self.empty_seat(t)),
             workspace_worktree: subject
                 .and_then(|t| self.board.ticket(t))
                 .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::Worktree),
@@ -11354,9 +11355,14 @@ impl App {
             // The boards this one reaches (T-733).
             Verb::CrownLinks => self.open_boards_list(),
             Verb::CrownTour => self.open_tour(),
-            // `^r` is the fields' alone (T-1269), taken in `key_input` and
-            // `key_editor`.
-            Verb::TierNext | Verb::TierPrev => {}
+            // `^r` / `^R` on an unstarted ticket (T-1535): cycles and saves
+            // at once; seated tickets remain gated off by the keymap and
+            // `cycle_ticket_tier` (T-1269).
+            v @ (Verb::TierNext | Verb::TierPrev) => {
+                if let Some(id) = self.subject() {
+                    self.cycle_ticket_tier(id, v == Verb::TierPrev)?;
+                }
+            }
             Verb::TierModelName => self.type_tier_model(),
             Verb::TierModelsRefresh => self.refresh_tier_models()?,
             Verb::CrownBudget => {
@@ -15036,6 +15042,13 @@ impl App {
                     self.mode = *previous;
                     return Ok(());
                 }
+                if matches!(
+                    &purpose,
+                    InputPurpose::Create { tier: Some(_), .. }
+                        | InputPurpose::Prompt { tier: Some(_), .. }
+                ) {
+                    self.status.clear();
+                }
                 if purpose == InputPurpose::SetMergeBranch {
                     self.return_to_settings(Verb::SetMergeBranch);
                 } else {
@@ -15630,7 +15643,8 @@ impl App {
                 }
                 EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {}
             },
-            // The field's `^r` (T-443) in the room.
+            // The field's `^r` (T-443) in the room, and on an unstarted
+            // ticket's note editor (T-1535, mirroring `CycleWorkspace`).
             Some(v @ (Verb::TierNext | Verb::TierPrev)) => {
                 let back = v == Verb::TierPrev;
                 match &mut ed.purpose {
@@ -15639,7 +15653,13 @@ impl App {
                         let t = *t;
                         self.step_field_tier(Some(t), tier, back)
                     }
-                    _ => {}
+                    EditorPurpose::Note { ticket, .. } => {
+                        let ticket = *ticket;
+                        self.mode = Mode::Editor(ed);
+                        return self.cycle_ticket_tier(ticket, back);
+                    }
+                    EditorPurpose::Ask { target: AskTarget::Column(..), .. }
+                    | EditorPurpose::CrownDoc { .. } => {}
                 }
             }
             Some(Verb::AttachFile) => {
@@ -15887,6 +15907,13 @@ impl App {
                 }
                 EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {}
             }
+        }
+        if matches!(
+            &ed.purpose,
+            EditorPurpose::Compose { tier: Some(_), .. }
+                | EditorPurpose::Ask { tier: Some(_), .. }
+        ) {
+            self.status.clear();
         }
         self.mode = Mode::Normal;
         Ok(())
@@ -17977,6 +18004,13 @@ impl App {
                 // rest. Any other seat has nothing to send, and says so —
                 // a blank Enter there was silent, and read as a dead key.
                 if starts {
+                    // On an unstarted ticket, a blank Enter carrying a `^r`
+                    // pick saves the tier alone without starting an agent
+                    // (T-1535, matching the expanded ask room's `^s`).
+                    if let InputPurpose::Prompt { tier: Some(pick), .. } = &purpose {
+                        let pick = pick.clone();
+                        return self.apply_field_tier(ticket, &pick);
+                    }
                     return self.commit_prompt(purpose, title, Vec::new());
                 }
                 // The brief goes now, whatever the toggle: the seat has no
@@ -26267,13 +26301,12 @@ mod tests {
         }
     }
 
-    /// `^r` (T-443) is a pick that rides the composer's mint — the ring is
-    /// the tiers a person made, plus the default where it is a built-in
-    /// (T-562: `codex` is not in it), and a full turn is no pick — and on a
-    /// card it does nothing (T-1269): a press there switched the ticket at
-    /// once, so a stray one moved it.
+    /// `^r` (T-443, T-1535) cycles and saves at once on an unstarted ticket
+    /// (board, ticket page and note editor), stays inert on any seated ticket
+    /// (live, sleeping or stopping, T-1269), and in the composer rides the
+    /// draft as a staged pick where a full turn of the ring is no pick.
     #[test]
-    fn ctrl_r_picks_a_tier_only_in_the_composer() {
+    fn ctrl_r_cycles_unstarted_tickets_and_composer_but_blocks_seated_tickets() {
         use mesimon_core::board::AgentProvider;
         use mesimon_core::tier::{Effort, Tier};
         let mut board = board_three_columns();
@@ -26290,9 +26323,66 @@ mod tests {
         app.cursor_row = Some(0);
         let ctrl_r =
             |app: &mut App| app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+
+        // Unstarted card on the board: `^r` auto-saves via SetTicketTier and flashes.
         ctrl_r(&mut app);
-        assert!(!sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
-        assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None, "the card is untouched");
+        assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
+        assert_eq!(app.card_tier_word(ulid::Ulid(1)).as_deref(), Some("quick"));
+        assert!(app.tier_flashing(ulid::Ulid(1)));
+        assert!(app.status.contains("quick ∙ its agent starts on"), "{}", app.status);
+
+        // Unstarted ticket page and its note editor also cycle and auto-save.
+        sent.borrow_mut().clear();
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
+        ctrl_r(&mut app);
+        assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
+        assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None, "wrapped back to default");
+        sent.borrow_mut().clear();
+        app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Editor(Editor { purpose: EditorPurpose::Note { .. }, .. })));
+        ctrl_r(&mut app);
+        assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
+        assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier.as_deref(), Some("01QUICK"));
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        app.screen = Screen::Board;
+
+        // Any seated state (spawning, running, idle, sleeping, or resumable corpse) blocks Board, Ticket, and Note `^r`.
+        for state in [
+            SessionState::Spawning,
+            SessionState::Running,
+            SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn },
+            SessionState::Sleeping,
+            SessionState::Exited { reason: ExitReason::Crashed },
+        ] {
+            let mut rec = mesimon_core::board::SessionRecord::new(
+                uuid::Uuid::from_u128(9),
+                SessionKind::Claude,
+                ulid::Ulid(1),
+                vec!["claude".into()],
+                "/repo".into(),
+                state.clone(),
+            );
+            rec.claude_session_id = Some(uuid::Uuid::from_u128(99));
+            *app.board_mut().sessions = vec![rec];
+            sent.borrow_mut().clear();
+            app.screen = Screen::Board;
+            ctrl_r(&mut app);
+            assert!(!sent_contains(&sent, "SetTicketTier"), "seated board ({state:?}): {:?}", sent.borrow());
+            app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
+            ctrl_r(&mut app);
+            assert!(!sent_contains(&sent, "SetTicketTier"), "seated page ({state:?}): {:?}", sent.borrow());
+            app.mode = Mode::Editor(Editor::new(
+                EditorPurpose::Note { ticket: ulid::Ulid(1), note: None },
+                EditBuffer::from_text("T".into(), 80),
+                TextArea::from_text("body", 200),
+                Field::Body,
+            ));
+            ctrl_r(&mut app);
+            assert!(!sent_contains(&sent, "SetTicketTier"), "seated note ({state:?}): {:?}", sent.borrow());
+            app.mode = Mode::Normal;
+        }
+        sent.borrow_mut().clear();
+        app.screen = Screen::Board;
         app.mode = Mode::Input {
             purpose: InputPurpose::Create {
                 workspace: None,
@@ -26332,9 +26422,9 @@ mod tests {
         );
     }
 
-    /// `^R` (T-1242): `^r` the other way round the same ring in the composer
-    /// — and nothing where the terminal cannot tell it from `^r`, nor on a
-    /// card (T-1269).
+    /// `^R` (T-1242, T-1535): `^r` the other way round the same ring on an
+    /// unstarted card and in the composer — and nothing where the terminal
+    /// cannot tell it from `^r`, nor on a seated card (T-1269).
     #[test]
     fn ctrl_shift_r_steps_the_tier_back() {
         use mesimon_core::board::AgentProvider;
@@ -26357,8 +26447,21 @@ mod tests {
             app.handle_key(KeyCode::Char('R'), KeyModifiers::CONTROL | KeyModifiers::SHIFT).unwrap()
         };
         app.rich_keys = true;
+        // Empty seat steps backward to the last tier ("deep") and persists immediately.
         ctrl_shift_r(&mut app);
-        assert!(!sent_contains(&sent, "SetTicketTier"), "a card picks no tier");
+        assert!(sent_contains(&sent, "SetTicketTier") && sent_contains(&sent, "01DEEP"), "{:?}", sent.borrow());
+        // Seated card blocks `^R`.
+        app.board_mut().sessions.push(mesimon_core::board::SessionRecord::new(
+            uuid::Uuid::from_u128(10),
+            SessionKind::Claude,
+            ulid::Ulid(1),
+            vec!["claude".into()],
+            "/repo".into(),
+            SessionState::Sleeping,
+        ));
+        sent.borrow_mut().clear();
+        ctrl_shift_r(&mut app);
+        assert!(!sent_contains(&sent, "SetTicketTier"), "a seated card picks no tier");
         app.mode = Mode::Input {
             purpose: InputPurpose::Create {
                 workspace: None,
@@ -28839,6 +28942,99 @@ mod tests {
             assert!(!sent_contains(&sent, "PromptSession"), "no words go: {:?}", sent.borrow());
             assert!(app.status.contains("quick ∙ switches"), "{}", app.status);
             assert_eq!(app.card_tier_word(ulid::Ulid(1)).as_deref(), Some("quick"));
+        }
+    }
+
+    /// T-1535: on an unstarted ticket (`empty_seat`), `^r` + blank `Enter` in
+    /// the 1-line ask box (and `^s` in the expanded ask room) saves the picked
+    /// tier alone without starting an agent; pressing `Esc` (or `^]` on the
+    /// ticket page) discards the staged tier pick completely.
+    #[test]
+    fn unstarted_ask_box_blank_enter_saves_tier_without_starting_and_esc_discards() {
+        use mesimon_core::board::AgentProvider;
+        use mesimon_core::tier::{Effort, Tier};
+        let make = || {
+            let mut b = board_three_columns();
+            b.tiers.push(Tier {
+                id: "01QUICK".into(),
+                name: "quick".into(),
+                provider: AgentProvider::ClaudeCode,
+                model: "sonnet".into(),
+                effort: Effort::High,
+                description: String::new(),
+            });
+            let (mut app, sent) = App::for_test_logged(b, theme(), false);
+            app.rich_keys = true;
+            // A running session on another ticket in the shared checkout ensures
+            // Shift+Enter opens the 1-line ask box on the unstarted ticket.
+            app.board_mut().sessions.push(mesimon_core::board::SessionRecord::new(
+                uuid::Uuid::from_u128(42),
+                SessionKind::Claude,
+                ulid::Ulid(2),
+                vec!["claude".into()],
+                "/repo".into(),
+                SessionState::Running,
+            ));
+            assert!(app.empty_seat(ulid::Ulid(1)));
+            (app, sent)
+        };
+
+        // 1. 1-line ask box + expanded ask room: blank send with `^r` pick saves tier only.
+        for grown in [false, true] {
+            let (mut app, sent) = make();
+            app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+            assert!(app.ctx().prompting);
+            if grown {
+                app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+                assert!(matches!(app.mode, Mode::Editor(_)));
+            }
+            app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+            if grown {
+                app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+            } else {
+                app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            }
+            assert_eq!(app.mode, Mode::Normal, "grown: {grown}");
+            assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
+            assert!(!sent_contains(&sent, "CreateSession"), "must not start agent: {:?}", sent.borrow());
+            assert!(!sent_contains(&sent, "PromptSession"), "must not prompt: {:?}", sent.borrow());
+            assert!(!sent_contains(&sent, "QueueAsk"), "must not queue start: {:?}", sent.borrow());
+            assert!(app.empty_seat(ulid::Ulid(1)));
+            assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier.as_deref(), Some("01QUICK"));
+            assert!(app.status.contains("quick ∙ its agent starts on"), "{}", app.status);
+        }
+
+        // 2. Esc in 1-line ask box discards the staged tier pick.
+        let (mut app, sent) = make();
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+        assert!(!app.status.is_empty());
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(!sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
+        assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None);
+        assert!(app.status.is_empty(), "discard clears staged tier status");
+
+        // 3. Esc in expanded ask room (clean fold + Esc, and dirty Esc + Esc) discards tier.
+        for dirty in [false, true] {
+            let (mut app, sent) = make();
+            app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+            app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+            if dirty {
+                app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE).unwrap();
+                app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+                assert!(matches!(app.mode, Mode::Editor(_)), "armed first Esc");
+                app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            } else {
+                app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+                assert!(app.ctx().prompting, "clean Esc folds back to 1-line ask");
+                app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            }
+            assert_eq!(app.mode, Mode::Normal, "dirty: {dirty}");
+            assert!(!sent_contains(&sent, "SetTicketTier"), "dirty={dirty}: {:?}", sent.borrow());
+            assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None);
+            assert!(app.status.is_empty());
         }
     }
 

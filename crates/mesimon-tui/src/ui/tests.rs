@@ -13777,21 +13777,22 @@ fn golden_tiers_list_both_scopes_and_a_page() {
     golden("tier_edit_model_name_120x30", &rows);
 }
 
-/// The ticket page says what the ticket runs on (no key: T-1269), and its empty seat's preview starts on it; a seat owed a
-/// switch says from what to what, and on the board the open card wears the
-/// tier and the switch it owes.
+/// The ticket page says what an unstarted ticket runs on beside `^r next`,
+/// and its empty seat's preview starts on it; a seated ticket owed a switch
+/// says from what to what with no `^r` hint (T-1269, T-1535), and on the
+/// board the open card wears the tier and the switch it owes.
 #[test]
 fn golden_the_ticket_and_the_card_wear_the_tier() {
     let mut app = tier_app();
     app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
     let rows = render(&app, 120, 30);
-    assert!(rows.iter().any(|r| r.contains("on coder")), "{rows:?}");
-    assert!(!rows.iter().any(|r| r.contains("^r")), "no tier key off the field: {rows:?}");
+    assert!(rows.iter().any(|r| r.contains("on coder ∙ ^r next")), "{rows:?}");
     assert!(rows.iter().any(|r| r.contains("starts on coder")), "{rows:?}");
     golden("ticket_tier_120x30", &rows);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     let rows = render(&app, 120, 30);
     assert!(rows.iter().any(|r| r.contains("on claude → coder at idle")), "{rows:?}");
+    assert!(!rows.iter().any(|r| r.contains("^r")), "seated page hides ^r: {rows:?}");
     app.screen = Screen::Board;
     app.cursor_col = 1;
     app.cursor_row = Some(0);
@@ -13817,6 +13818,55 @@ fn golden_the_ticket_and_the_card_wear_the_tier() {
     app.tier_flash = Some((open, std::time::Instant::now() - crate::app::TIER_FLASH));
     let rows = render(&app, 120, 30);
     assert!(!rows.iter().any(|r| r.contains("quick")), "and lets go: {rows:?}");
+}
+
+/// T-1535: pending creation (`o` phantom card and `Tab` compose modal) always
+/// shows the active tier + `^r` alongside `⎇ <workspace>  shift+tab` whenever
+/// tiers can cycle (even on the default tier), and an unstarted ticket's note
+/// editor shows the same on its context row while a seated ticket's hides it.
+#[test]
+fn compose_and_unstarted_note_context_rows_show_tier_and_ctrl_r() {
+    let mut app = tier_app();
+    app.rich_keys = true;
+    press(&mut app, 'o');
+    // Wide terminal (160 cols, 4 columns at width 38): workspace + shift+tab and tier + ^r sit side by side.
+    let wide = render(&app, 160, 30);
+    assert!(
+        wide.iter().any(|r| r.contains("⎇ shared  shift+tab ∙ quick  ^r")),
+        "inline on wide column: {wide:#?}"
+    );
+    // Narrow 4-column board at 120 cols (width 29): keeps the 2-row card and shows both values + ^r unclipped.
+    let narrow = render(&app, 120, 30);
+    assert!(
+        narrow.iter().any(|r| r.contains("⎇ shared ∙ quick  ^r")),
+        "default tier + ^r shown unclipped: {narrow:#?}"
+    );
+
+    // Expanded compose modal (`Tab`): shows default tier + `^r`, then updates on `^r`.
+    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    if let Mode::Editor(ed) = &mut app.mode {
+        ed.grow = None;
+    }
+    let modal = render(&app, 120, 30);
+    assert!(modal.iter().any(|r| r.contains("⎇ shared  shift+tab ∙ quick  ^r")), "{modal:#?}");
+    app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+    let modal = render(&app, 120, 30);
+    assert!(modal.iter().any(|r| r.contains("⎇ shared  shift+tab ∙ coder  ^r")), "{modal:#?}");
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+    // Unstarted ticket's note editor shows workspace + shift+tab and tier + ^r.
+    app.cursor_col = 0;
+    app.cursor_row = Some(0);
+    press(&mut app, 'n');
+    if let Mode::Editor(ed) = &mut app.mode {
+        ed.grow = None;
+    }
+    let note_rows = render(&app, 120, 30);
+    assert!(
+        note_rows.iter().any(|r| r.contains("⎇ shared  shift+tab ∙ coder  ^r")),
+        "{note_rows:#?}"
+    );
 }
 
 /// The author's own reading on 2026-10-01 (T-327), drawn against its own

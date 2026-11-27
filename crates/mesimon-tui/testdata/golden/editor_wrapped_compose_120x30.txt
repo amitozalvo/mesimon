@@ -3,7 +3,7 @@
    TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    1
                               ╭─ NEW TICKET ──────────────────────────────────────────────╮
    Decay treatments       >1y │  Wrap description text                                    │  z Painted accent bar  >1y
-                              │  IN PROGRESS ∙ ⎇ shared  shift+tab                        │
+                              │  IN PROGRESS ∙ ⎇ shared  shift+tab ∙ claude  ^r           │
    Keymap validator       >1y │                                                           │
                               │  A description can be a long paragraph with several       │
                               │  sentences. The editor wraps these words within the       │

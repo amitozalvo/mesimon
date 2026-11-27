@@ -126,8 +126,15 @@ impl App {
 
     // ------------------------------------------------------------ the cycle
 
-    /// Whether `^r` has somewhere to go right now: the open field's ring.
-    /// Outside a field there is no `^r` (T-1269).
+    /// Truly unstarted: empty seat and not already mid-launch behind a
+    /// worktree/init script (`launch_parked`).
+    pub(crate) fn unstarted(&self, ticket: ulid::Ulid) -> bool {
+        self.empty_seat(ticket) && !self.launch_parked(ticket)
+    }
+
+    /// Whether `^r` has somewhere to go right now: the open field's ring, or
+    /// an unstarted ticket's ring on the board, ticket page or note editor
+    /// (T-1535; seated tickets stay gated off outside the ask field, T-1269).
     pub(crate) fn tier_cycle_ctx(&self) -> bool {
         let book = self.tiers();
         match &self.mode {
@@ -143,8 +150,43 @@ impl App {
                 purpose: EditorPurpose::Ask { target: AskTarget::Ticket(t), .. },
                 ..
             }) => book.ring(*t).len() > 1,
-            _ => false,
+            Mode::Editor(Editor {
+                purpose: EditorPurpose::Note { ticket, .. },
+                reading: false,
+                ..
+            }) => self.unstarted(*ticket) && book.cycle(None).len() > 1,
+            Mode::Input { .. } | Mode::Editor(_) => false,
+            _ => self.subject().is_some_and(|t| self.unstarted(t) && book.cycle(None).len() > 1),
         }
+    }
+
+    /// `^r` / `^R` on an unstarted ticket (board, ticket page or note editor,
+    /// T-1535): steps the empty-seat ring (`Book::cycle(None)`) and saves at
+    /// once via `SetTicketTier`, with optimistic `Edit::Tier` and the card's
+    /// 1 s reveal. Seated tickets remain a strict no-op (T-1269).
+    pub(crate) fn cycle_ticket_tier(&mut self, id: ulid::Ulid, back: bool) -> Result<()> {
+        let laid = |e: &Edit| matches!(e, Edit::Tier { ticket, .. } if *ticket == id);
+        if !self.catch_up_unless_laid(laid)? {
+            return Ok(());
+        }
+        if !self.unstarted(id) {
+            return Ok(());
+        }
+        let book = self.tiers();
+        let current = book.of_ticket(id).id;
+        let Some(next) = book.step_from(id, &current, back) else { return Ok(()) };
+        let stored = book.stored_pick(&next.id);
+        let words = self.tier_press_words(id, &next);
+        match self.req(Command::SetTicketTier { id, tier: Some(next.id.clone()) }) {
+            Response::Err { message } => self.status = message,
+            _ => {
+                self.lay(Edit::Tier { ticket: id, tier: stored });
+                self.refresh_soon()?;
+                self.status = words;
+                self.tier_flash = Some((id, Instant::now()));
+            }
+        }
+        Ok(())
     }
 
     /// A blank send that carries only a field's `^r` pick (T-1269): the
@@ -237,6 +279,19 @@ impl App {
         (pick != base).then(|| self.tier_name(pick))
     }
 
+    /// Pending creation (`o` card and `Tab` compose modal, T-1535): whenever
+    /// tiers can cycle (`Book::cycle(None).len() > 1`), always name the
+    /// active tier (including the default) so the person can see and step it
+    /// before creating the ticket.
+    pub(crate) fn compose_tier_word(&self, pick: Option<&str>) -> Option<String> {
+        let book = self.tiers();
+        if book.cycle(None).len() > 1 {
+            Some(pick.map(|id| self.tier_name(id)).unwrap_or_else(|| book.default_tier().name))
+        } else {
+            self.field_tier_word(None, pick)
+        }
+    }
+
     /// Whether a person made any tier: until they do, the board does not
     /// spell `claude` on every ticket it shows.
     fn tiers_in_use(&self) -> bool {
@@ -304,7 +359,9 @@ impl App {
                 });
             }
         }
-        (self.tiers_in_use() || want.id != book.default_tier().id)
+        (self.tiers_in_use()
+            || want.id != book.default_tier().id
+            || (self.unstarted(ticket) && book.cycle(None).len() > 1))
             .then(|| format!(" ∙ on {}", want.name))
     }
 

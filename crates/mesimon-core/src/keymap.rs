@@ -865,9 +865,10 @@ pub enum Verb {
     DefaultTier,
     /// The Settings door to the tiers list (T-443).
     Tiers,
-    /// `^r` (T-443): the ticket's next agent tier, in the composer, the ask
-    /// field and the editor only (T-1269): a pick that rides the draft or
-    /// the words, like `^p`.
+    /// `^r` (T-443): the ticket's next agent tier — saved at once on an
+    /// unstarted ticket (`empty_seat`, on the board, ticket page or note
+    /// editor, T-1535), and staged as a pick riding the draft or the ask in
+    /// the composer and the ask field (T-1269), like `^p`.
     TierNext,
     /// `^R` (T-1242): `TierNext` the other way round the ring, wherever
     /// `^r` is — off the legacy floor, so only where the terminal tells
@@ -1580,6 +1581,10 @@ pub struct Ctx {
     /// page, and in the description editor, which is where it lived until
     /// T-309. It closes for good the moment work starts on the ticket.
     pub workspace_open: bool,
+    /// The subject ticket has no agent at all — none live, parked or stopping,
+    /// and no corpse an ask would resume — so `^r` can set its launch tier
+    /// directly without disturbing a seat (T-1535).
+    pub empty_seat: bool,
     /// That ticket asks for a worktree of its own (`WorkspaceStrategy`,
     /// defaulted). The hint names where the press would leave it, the way
     /// `t`'s does — so this is what tells the two words apart.
@@ -2909,6 +2914,46 @@ static BOARD: &[Binding] = &[
         prio: 0,
     },
     Binding {
+        // The ticket's next agent tier on an unstarted card (T-443, T-1535):
+        // mirroring `shift+tab`, while no agent holds the seat (`empty_seat`)
+        // `^r` steps the tier ring and saves at once. Seated tickets stay off
+        // the board keymap (T-1269) so a stray `^r` cannot switch or relaunch
+        // a session. Overlay-only on the board: the open card wears the tier
+        // and flashes on a pick, and the status line says what changed.
+        keys: &[Key::Ctrl('r')],
+        verb: Verb::TierNext,
+        show: "^r",
+        hint: |_| "tier",
+        avail: |c| {
+            c.has_ticket && !c.ticket_archived && c.empty_seat && !c.ticket_launching && c.tier_cycle
+        },
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 0,
+    },
+    Binding {
+        // `^r` the other way round the ring (T-1242). Off the legacy floor
+        // on `^S`'s clause: a terminal without the kitty tier sends the bare
+        // `^r`, which steps forward — the same ring, the long way.
+        keys: &[Key::Ctrl('R')],
+        verb: Verb::TierPrev,
+        show: "^R",
+        hint: |_| "tier back",
+        avail: |c| {
+            c.has_ticket
+                && !c.ticket_archived
+                && c.empty_seat
+                && !c.ticket_launching
+                && c.tier_cycle
+                && c.rich_keys
+        },
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 0,
+    },
+    Binding {
         // `n` opens the note the cursor means: the selected rail note on the
         // ticket page, else the description, else a fresh note that becomes
         // the description. Overlay-only here: the board's footer is for
@@ -3630,6 +3675,44 @@ static TICKET: &[Binding] = &[
         group: Group::Worktree,
         mutates: true,
         prio: 64,
+    },
+    Binding {
+        // The board's `^r` on the ticket page (T-443, T-1535): same verb, same
+        // press, gated on `empty_seat` so seated tickets stay protected
+        // (T-1269). Drawn beside the tier on the state row, where it operates,
+        // so overlay-only in the footer.
+        keys: &[Key::Ctrl('r')],
+        verb: Verb::TierNext,
+        show: "^r",
+        hint: |_| "tier",
+        avail: |c| {
+            c.has_ticket && !c.ticket_archived && c.empty_seat && !c.ticket_launching && c.tier_cycle
+        },
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 0,
+    },
+    Binding {
+        // `^r` the other way round the ring (T-1242). Off the legacy floor
+        // on `^S`'s clause: a terminal without the kitty tier sends the bare
+        // `^r`, which steps forward — the same ring, the long way.
+        keys: &[Key::Ctrl('R')],
+        verb: Verb::TierPrev,
+        show: "^R",
+        hint: |_| "tier back",
+        avail: |c| {
+            c.has_ticket
+                && !c.ticket_archived
+                && c.empty_seat
+                && !c.ticket_launching
+                && c.tier_cycle
+                && c.rich_keys
+        },
+        class: Class::Plain,
+        group: Group::Sessions,
+        mutates: true,
+        prio: 0,
     },
     Binding {
         // The description's fold (T-1302): the board's `tab` reads a card's
@@ -8816,12 +8899,20 @@ static EDITOR: &[Binding] = &[
         prio: 26,
     },
     Binding {
-        // The one-line field's `^r` (T-443) in the bigger room.
+        // The one-line field's `^r` (T-443) in the bigger room, plus an
+        // unstarted ticket's note editor (T-1535), mirroring `shift+tab`.
         keys: &[Key::Ctrl('r')],
         verb: Verb::TierNext,
         show: "^r",
         hint: |_| "tier",
-        avail: |c| c.editing && (c.editor_composing || c.editor_asking) && c.tier_cycle,
+        avail: |c| {
+            c.editing
+                && !c.editor_crown_doc
+                && (c.editor_composing
+                    || c.editor_asking
+                    || (c.empty_seat && !c.ticket_launching))
+                && c.tier_cycle
+        },
         class: Class::Plain,
         group: Group::Sessions,
         mutates: false,
@@ -8834,7 +8925,13 @@ static EDITOR: &[Binding] = &[
         show: "^R",
         hint: |_| "tier back",
         avail: |c| {
-            c.editing && (c.editor_composing || c.editor_asking) && c.tier_cycle && c.rich_keys
+            c.editing
+                && !c.editor_crown_doc
+                && (c.editor_composing
+                    || c.editor_asking
+                    || (c.empty_seat && !c.ticket_launching))
+                && c.tier_cycle
+                && c.rich_keys
         },
         class: Class::Plain,
         group: Group::Sessions,
@@ -9748,6 +9845,25 @@ mod tests {
     #[test]
     fn ctrl_shift_r_is_inert_without_rich_keys() {
         ambiguous_atoms_are_inert_without_rich_keys(Key::Ctrl('R'));
+        let unstarted = Ctx {
+            has_ticket: true,
+            empty_seat: true,
+            tier_cycle: true,
+            rich_keys: true,
+            ..Default::default()
+        };
+        for scope in [Scope::Board, Scope::Ticket] {
+            assert_eq!(resolve(scope, Key::Ctrl('R'), &unstarted), Some(Verb::TierPrev), "{scope:?}");
+            assert_eq!(resolve(scope, Key::Ctrl('r'), &unstarted), Some(Verb::TierNext), "{scope:?}");
+            let legacy = Ctx { rich_keys: false, ..unstarted.clone() };
+            assert_eq!(resolve(scope, Key::Ctrl('R'), &legacy), None, "{scope:?}");
+            assert_eq!(resolve(scope, Key::Ctrl('r'), &legacy), Some(Verb::TierNext), "{scope:?}");
+            let archived = Ctx { ticket_archived: true, ..unstarted.clone() };
+            assert_eq!(resolve(scope, Key::Ctrl('r'), &archived), None, "{scope:?}");
+            assert_eq!(resolve(scope, Key::Ctrl('R'), &archived), None, "{scope:?}");
+            let launching = Ctx { ticket_launching: true, ..unstarted.clone() };
+            assert_eq!(resolve(scope, Key::Ctrl('r'), &launching), None, "{scope:?}");
+        }
         let field =
             Ctx { prompting: true, tier_cycle: true, rich_keys: true, ..Default::default() };
         assert_eq!(resolve(Scope::Input, Key::Ctrl('R'), &field), Some(Verb::TierPrev));
@@ -9765,6 +9881,21 @@ mod tests {
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('R'), &room), Some(Verb::TierPrev));
         let ringless = Ctx { tier_cycle: false, ..room };
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('R'), &ringless), None);
+        let note_empty = Ctx {
+            editing: true,
+            empty_seat: true,
+            tier_cycle: true,
+            rich_keys: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve(Scope::Editor, Key::Ctrl('r'), &note_empty), Some(Verb::TierNext));
+        assert_eq!(resolve(Scope::Editor, Key::Ctrl('R'), &note_empty), Some(Verb::TierPrev));
+        let note_launching = Ctx { ticket_launching: true, ..note_empty.clone() };
+        assert_eq!(resolve(Scope::Editor, Key::Ctrl('r'), &note_launching), None);
+        let note_seated = Ctx { empty_seat: false, ..note_empty.clone() };
+        assert_eq!(resolve(Scope::Editor, Key::Ctrl('r'), &note_seated), None);
+        let crown_doc = Ctx { editor_crown_doc: true, ..note_empty };
+        assert_eq!(resolve(Scope::Editor, Key::Ctrl('r'), &crown_doc), None);
     }
 
     /// `^j` is the summary dialog (T-696) on both screens, gated on the
@@ -12312,15 +12443,17 @@ mod tests {
         assert_eq!(resolve(Scope::Ticket, Key::Ctrl('n'), &page), Some(Verb::LinkNext));
         assert_eq!(resolve(Scope::Ticket, Key::Ctrl('p'), &page), Some(Verb::LinkPrev));
         assert_ne!(resolve(Scope::Ticket, Key::Tab, &page), Some(Verb::LinkNext));
-        // A tier is picked only where words are typed (T-1269): every press
-        // on the board or the page switched the ticket at once, so a stray
-        // `^r` moved it and a walk to the third tier relaunched on the second.
-        let tiers =
+        // Seated tickets keep `^r` off the board and the page (T-1269), while
+        // an empty seat offers `^r` / `^R` directly (T-1535).
+        let seated =
             Ctx { has_ticket: true, tier_cycle: true, rich_keys: true, ..Default::default() };
+        let empty = Ctx { empty_seat: true, ..seated.clone() };
         for scope in [Scope::Board, Scope::Ticket] {
-            assert_eq!(resolve(scope, Key::Ctrl('r'), &tiers), None, "{scope:?}");
-            assert_eq!(resolve(scope, Key::Ctrl('R'), &tiers), None, "{scope:?}");
-            assert_eq!(hint_for(scope, Verb::TierNext, &tiers), None, "{scope:?}");
+            assert_eq!(resolve(scope, Key::Ctrl('r'), &seated), None, "{scope:?}");
+            assert_eq!(resolve(scope, Key::Ctrl('R'), &seated), None, "{scope:?}");
+            assert_eq!(hint_for(scope, Verb::TierNext, &seated), None, "{scope:?}");
+            assert_eq!(resolve(scope, Key::Ctrl('r'), &empty), Some(Verb::TierNext), "{scope:?}");
+            assert_eq!(hint_for(scope, Verb::TierNext, &empty), Some(("^r", "tier")), "{scope:?}");
         }
         let field = Ctx { prompting: true, tier_cycle: true, ..Default::default() };
         assert_eq!(resolve(Scope::Input, Key::Ctrl('r'), &field), Some(Verb::TierNext));

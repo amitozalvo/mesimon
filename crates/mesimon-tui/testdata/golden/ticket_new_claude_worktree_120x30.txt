@@ -1,7 +1,7 @@
  TICKET (T-2)   mesimon › kanban-tui
 
  Keymap validator
- TODO for >1y ∙ created >1y ago
+ TODO for >1y ∙ created >1y ago ∙ on claude ∙ ^r next
  ⎇ worktree
 
 

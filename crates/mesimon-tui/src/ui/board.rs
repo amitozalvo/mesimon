@@ -526,12 +526,19 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
             // blind until the ticket exists.
             let painted = crate::tags::painted(&app.board, tags);
             let (mut line, x_off) = card::render_edit(&ctx, buf, &painted);
-            let tier_word = app.field_tier_word(None, tier.as_deref());
+            let tier_word = app.compose_tier_word(tier.as_deref());
+            let tier_key = mesimon_core::keymap::binding_for(
+                mesimon_core::keymap::Scope::Input,
+                mesimon_core::keymap::Verb::TierNext,
+                &app.frame_ctx(),
+            )
+            .map(|b| b.show);
             let mut selector = card::render_workspace_selector(
                 &ctx,
                 app.compose_workspace(*workspace),
                 *plan,
                 tier_word.as_deref(),
+                tier_key,
             );
             // Its second tag hangs under the stripe, in the selector's row.
             if let Some(end) =

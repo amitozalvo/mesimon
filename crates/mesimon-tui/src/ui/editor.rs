@@ -441,10 +441,17 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool) -> Line<'stati
             if *plan {
                 ctx_spans.push(Span::styled(" ∙ plan mode".to_string(), dim1));
             }
-            // `^r` (T-443): the tier the new ticket starts on, where it is
-            // not the default — said beside `plan mode`, the other launch pick.
-            if let Some(word) = app.field_tier_word(None, tier.as_deref()) {
+            // `^r` (T-443, T-1535): the tier the new ticket starts on, shown
+            // with its key hint whenever tiers can cycle (even on the default).
+            if let Some(word) = app.compose_tier_word(tier.as_deref()) {
                 ctx_spans.push(Span::styled(format!(" ∙ {word}"), dim1));
+                if let Some(b) = mesimon_core::keymap::binding_for(
+                    mesimon_core::keymap::Scope::Editor,
+                    mesimon_core::keymap::Verb::TierNext,
+                    &app.frame_ctx(),
+                ) {
+                    ctx_spans.push(Span::styled(format!("  {}", b.show), dim2));
+                }
             }
             if !tags.is_empty() {
                 ctx_spans.push(Span::styled(" ∙".to_string(), dim2));
@@ -470,18 +477,36 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool) -> Line<'stati
             // dialog's width cut first.
             let t = app.board.ticket(*ticket);
             let meta = note.and_then(|id| t.and_then(|t| t.note(id)));
-            let mut parts: Vec<Span<'static>> = Vec::new();
+            let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
             // Not in the reader (T-1139, author: "why is workspace shown on
             // the note popup subtitle? it's not relevant there"): it reads
             // the note, sets nothing, and hangs under the card that already
             // wears the workspace.
             if let Some(t) = t.filter(|_| !ed.reading) {
-                parts.push(Span::styled(format!("⎇ {}", workspace_word(t.workspace)), dim1));
+                let cx = app.frame_ctx();
+                let mut ws = vec![Span::styled(format!("⎇ {}", workspace_word(t.workspace)), dim1)];
                 // Spelled only while Shift+Tab can still change it — the
                 // choice locks with the first session or worktree.
-                let cx = app.frame_ctx();
                 if cx.workspace_open {
-                    parts.push(Span::styled("shift+tab".to_string(), dim2));
+                    ws.push(Span::styled("  shift+tab".to_string(), dim2));
+                }
+                parts.push(ws);
+                // Unstarted ticket tier (T-1535), mirroring workspace: shown
+                // on an empty seat so `^r` is visible while editing its brief.
+                if cx.empty_seat
+                    && !cx.ticket_launching
+                    && (cx.tier_cycle
+                        || app.tiers().of_ticket(*ticket).id != app.tiers().default_tier().id)
+                {
+                    let mut tier_part = vec![Span::styled(app.ticket_tier_name(*ticket), dim1)];
+                    if let Some(b) = mesimon_core::keymap::binding_for(
+                        mesimon_core::keymap::Scope::Editor,
+                        mesimon_core::keymap::Verb::TierNext,
+                        &cx,
+                    ) {
+                        tier_part.push(Span::styled(format!("  {}", b.show), dim2));
+                    }
+                    parts.push(tier_part);
                 }
             }
             if let Some(m) = meta {
@@ -489,16 +514,16 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool) -> Line<'stati
                 let when = created_at_epoch_ms(&m.edited_at)
                     .map(|ms| format!(" {}", age_ago(now, ms)))
                     .unwrap_or_default();
-                parts.push(Span::styled(format!("edited by {who}{when}"), dim2));
+                parts.push(vec![Span::styled(format!("edited by {who}{when}"), dim2)]);
             }
             if !framed {
-                parts.insert(0, Span::styled(heading(app, ed), dim2));
+                parts.insert(0, vec![Span::styled(heading(app, ed), dim2)]);
             }
             for (i, part) in parts.into_iter().enumerate() {
                 if i > 0 {
                     ctx_spans.push(Span::styled(" ∙ ".to_string(), dim2));
                 }
-                ctx_spans.push(part);
+                ctx_spans.extend(part);
             }
         }
         EditorPurpose::CrownDoc { scope, .. } => {

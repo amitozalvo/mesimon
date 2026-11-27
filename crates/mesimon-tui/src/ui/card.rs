@@ -362,40 +362,54 @@ pub(super) fn render_ask_field(
     (rows, x_off, y_off)
 }
 
-/// The composer's workspace row (M4): git glyph + one word, Shift+Tab cycles.
-/// Rendered on the phantom card's selected surface, dim — a setting, not text.
+/// The composer's workspace and tier selector row (M4, T-1535): git glyph +
+/// workspace (`shift+tab`), plus plan mode and the selected tier (`^r`) when
+/// tiers can cycle — keeping the phantom card two rows high so `Tab` grows
+/// cleanly out of it. Both values and `^r` take priority over `shift+tab` on
+/// narrow columns so the selected tier is never clipped off-screen.
 pub(super) fn render_workspace_selector(
     ctx: &CardCtx,
     workspace: Option<mesimon_core::board::WorkspaceStrategy>,
     plan: bool,
     tier_word: Option<&str>,
+    tier_key: Option<&str>,
 ) -> Line<'static> {
     let theme = ctx.theme;
+    let dim1 = Style::default().fg(theme.sel.dim1);
+    let dim2 = Style::default().fg(theme.sel.dim2);
     let word = match workspace {
         Some(mesimon_core::board::WorkspaceStrategy::Worktree) => "worktree",
         Some(mesimon_core::board::WorkspaceStrategy::AdoptExisting) => "adopt",
         Some(mesimon_core::board::WorkspaceStrategy::SharedCheckout) | None => "shared",
     };
+    let lead = crate::tags::BAR + 1;
     // No `(default)` tail when the pick is the column's own (T-766): the
     // word is the workspace the ticket gets, wherever it came from.
-    let mut spans = vec![
-        Span::raw(" ".repeat(crate::tags::BAR + 1)),
-        Span::styled(format!("⎇ {word}"), Style::default().fg(theme.sel.dim1)),
-    ];
-    let hint = "  shift+tab";
-    if super::spans_width(&spans) + hint.width() < ctx.width as usize {
-        spans.push(Span::styled(hint, Style::default().fg(theme.sel.dim2)));
-    }
+    let mut spans = vec![Span::raw(" ".repeat(lead)), Span::styled(format!("⎇ {word}"), dim1)];
+    let mut tail: Vec<Span<'static>> = Vec::new();
     // `^p` armed (T-434): the claude Shift+Enter starts runs in plan mode.
     // A setting like the workspace pick, on the same row, in the same ink.
     if plan {
-        spans.push(Span::styled(" ∙ plan mode", Style::default().fg(theme.sel.dim1)));
+        tail.push(Span::styled(" ∙ plan mode", dim1));
     }
-    // `^r` (T-443): the tier the new ticket starts on, where it is not the
-    // default — the other launch pick, beside plan mode.
+    // `^r` (T-443, T-1535): the tier the new ticket starts on — always shown
+    // with its key hint whenever tiers can cycle, even on the default tier.
     if let Some(word) = tier_word {
-        spans.push(Span::styled(format!(" ∙ {word}"), Style::default().fg(theme.sel.dim1)));
+        tail.push(Span::styled(format!(" ∙ {word}"), dim1));
+        if let Some(key) = tier_key {
+            let tier_hint = format!("  {key}");
+            if super::spans_width(&spans) + super::spans_width(&tail) + tier_hint.width()
+                < ctx.width as usize
+            {
+                tail.push(Span::styled(tier_hint, dim2));
+            }
+        }
     }
+    let hint = "  shift+tab";
+    if super::spans_width(&spans) + hint.width() + super::spans_width(&tail) < ctx.width as usize {
+        spans.push(Span::styled(hint, dim2));
+    }
+    spans.extend(tail);
     Line::from(spans).style(theme.selected_row())
 }
 
