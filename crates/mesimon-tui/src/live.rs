@@ -205,7 +205,7 @@ impl Shot {
             if is_agy_spinner(&row.text) {
                 return Some(i);
             }
-            if i == first || row.blank() || is_rule(&row.text) || row.text.starts_with('>') {
+            if i == first || row.blank() || !self.fills_or_space_wraps(i - 1) {
                 break;
             }
         }
@@ -214,6 +214,10 @@ impl Shot {
 
     fn fills_width(&self, row: usize) -> bool {
         self.cols > 0 && self.rows[row].text.trim_end().width() >= usize::from(self.cols)
+    }
+
+    fn fills_or_space_wraps(&self, row: usize) -> bool {
+        self.cols > 0 && self.rows[row].text.trim_end().width() + 1 >= usize::from(self.cols)
     }
 
     /// The composer's own prompt row, where the words are typed: the row
@@ -2427,6 +2431,36 @@ mod tests {
             1,
             "wrapped spinner ending in space stays live instead of anchoring on stripped tip"
         );
+
+        // An 80-col wrapped spinner whose continuation starts with `>= 4s` stays anchored on the spinner.
+        let ge_wrap = Shot {
+            rows: parse(
+                &[format!("⣿ {}", "x".repeat(78)), ">= 4s".into(), RULE.into(), "> ".into(), RULE.into()]
+                    .join("\n"),
+            ),
+            cols: 80,
+            cursor: Some((2, 3)),
+        };
+        assert_eq!(ge_wrap.anchor(), 0);
+        assert_eq!(ge_wrap.for_page().anchor(), 0);
+
+        // A short independent line between an earlier braille row and `└ Tip:` stops the walk
+        // and leaves the literal `└ Tip:` row unblanked.
+        let separated = Shot {
+            rows: parse(
+                &["⣿ Earlier braille line", "All checks passed.", "└ Tip: retain this receipt", RULE, "> ", RULE]
+                    .join("\n"),
+            ),
+            cols: 80,
+            cursor: Some((2, 4)),
+        };
+        let separated_page = separated.for_page();
+        assert_eq!(
+            separated_page.rows[2].text,
+            "└ Tip: retain this receipt",
+            "short independent line stops spinner lookback from blanking literal Tip prose"
+        );
+        assert_eq!(separated_page.anchor(), 2);
 
         // Idle agy screen without a braille spinner keeps the single context row,
         // and literal `└ Tip:` prose on Claude, Codex, or idle agy stays untouched.
