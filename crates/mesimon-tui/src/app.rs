@@ -4340,9 +4340,9 @@ impl App {
         thrown.into_iter().chain(struck).min_by_key(age).unwrap_or(Crown::On)
     }
 
-    /// The crowned ticket's shin plays a bolt's jolt (T-1575): the page's
-    /// fast frames run for all of it, the wind-up and the grin after the
-    /// bolt included.
+    /// A ticket page's shin plays a bolt's jolt (T-1575): the page's fast
+    /// frames run for all of it, the wind-up before the bolt and the smoke
+    /// after it included.
     fn shin_jolting(&self) -> bool {
         use crate::creature::Crown;
         self.motion()

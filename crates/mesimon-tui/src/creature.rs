@@ -553,8 +553,9 @@ const THROW: &[Beat] = &[
     beat(f(300).eyes(Eyes::Happy)).puff(1),
 ];
 /// A bolt landing on the shin: it looks up while the leader runs, flashes
-/// white twice as it shakes with its stems on end, a puff of smoke, then
-/// grins with its cheeks crackling and hops, as if it liked it.
+/// white twice as it shakes with its stems on end, and blinks under a puff
+/// of smoke. The grin and the hop after it are cut (the author: "cut the
+/// last frames of incoming zap animation (the jump and smile)").
 const STRUCK: &[Beat] = &[
     beat(alarmed(200).look(0, -1)),
     beat(alarmed(100).look(0, -1)),
@@ -563,9 +564,6 @@ const STRUCK: &[Beat] = &[
     beat(jolted(100)).zap(1),
     beat(jolted(100)).jit(-1),
     beat(f(300).eyes(Eyes::Blink).mouth(Mouth::Flat).wig(1)).puff(1),
-    beat(f(300).eyes(Eyes::Happy)).spark().crackle(1).puff(2),
-    beat(f(200).eyes(Eyes::Happy).lift()).crackle(2),
-    beat(f(400).eyes(Eyes::Happy)).spark(),
 ];
 const fn beats_ms(beats: &[Beat]) -> u64 {
     let mut ms = 0;

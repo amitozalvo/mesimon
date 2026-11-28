@@ -53558,3 +53558,10 @@ person's, as below).
   `landed` proves the landing.
 - **Run 3 passed** (60 s; crown 4 turns, 7 tool calls). The crown held the merged ticket with
   hold_ticket before the person's words went in, unprompted by any tool name.
+
+## A hit ends on the smoke (T-1575, 2026-11-29, the author: "can you cut the last frames of incoming zap animation (the jump and smile)?")
+
+`STRUCK` loses its last three beats, the grin with crackling cheeks, the hop and the smile: a bolt
+that lands on a shin (a wake, a reply from another board, the crown's touch on a worker) now looks
+up, flashes and shakes, and blinks under a puff of smoke, 1 s in all; the pose comes back after it.
+The throw (`THROW`) keeps its proud ending.
