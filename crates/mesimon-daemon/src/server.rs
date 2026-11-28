@@ -5645,7 +5645,7 @@ impl Daemon {
             .collect();
         for id in &paned {
             let Some(rec) = self.board.session(*id) else { continue };
-            if let Err(why) = self.sleep_eligible(rec, now, false).and_then(|_| {
+            if let Err(why) = self.sleep_eligible(rec, now, false, Park::Automatic).and_then(|_| {
                 mesimon_core::quiet::bulk_sleep_eligible(rec.kind, &rec.state)
                     .map_err(str::to_owned)
             }) {
@@ -15449,7 +15449,7 @@ impl Daemon {
                 safe.contains(&r.ticket)
                     && mesimon_core::quiet::bulk_sleep_eligible(r.kind, &r.state).is_ok()
             })
-            .filter(|r| self.sleep_eligible(r, now, true).is_ok())
+            .filter(|r| self.sleep_eligible(r, now, true, Park::Automatic).is_ok())
             .map(|r| r.id)
             .collect()
     }
@@ -20554,7 +20554,7 @@ impl Daemon {
             .collect();
         for (sid, kind) in &awake {
             let Some(rec) = self.board.session(*sid) else { continue };
-            if let Err(why) = self.sleep_eligible(rec, now, false).and_then(|_| {
+            if let Err(why) = self.sleep_eligible(rec, now, false, Park::Automatic).and_then(|_| {
                 mesimon_core::quiet::bulk_sleep_eligible(rec.kind, &rec.state)
                     .map_err(str::to_owned)
             }) {
@@ -24683,6 +24683,7 @@ impl Daemon {
         rec: &SessionRecord,
         now: u64,
         enforce_floor: bool,
+        park: Park,
     ) -> std::result::Result<(), String> {
         if self.async_stop_pending(rec.id) {
             return Err("waiting for turn-end child processes and their rewake grace".into());
@@ -24694,7 +24695,10 @@ impl Daemon {
         if enforce_floor && rec.kind == SessionKind::Codex && rec.observation_hold {
             return Err("Codex observation has not proved this session quiet".into());
         }
-        if enforce_floor && rec.kind == SessionKind::Codex && rec.codex_side_work {
+        // A side chat may be writing in the checkout (T-1571): nothing the
+        // board does by itself (a restart, a snooze, the crown, a sweep, the
+        // column's timer) parks under it. The person's own `x` is theirs.
+        if park != Park::Deliberate && rec.kind == SessionKind::Codex && rec.codex_side_work {
             return Err("a Codex side chat in this pane is still working".into());
         }
         let age = now.saturating_sub(rec.state_changed_at.unwrap_or(now));
@@ -24738,7 +24742,7 @@ impl Daemon {
             mesimon_core::quiet::bulk_sleep_eligible(rec.kind, &rec.state)
                 .map_err(str::to_owned)?;
         }
-        self.sleep_eligible(rec, now, enforce_floor)?;
+        self.sleep_eligible(rec, now, enforce_floor, park)?;
         let sid = rec.sid16();
 
         // A shell's pane IS its record (T-366, the user: "sleep of an adopted
@@ -26572,7 +26576,9 @@ mod queued_person_push_tests {
         let later = now_ms() + 60_000;
         let due =
             |d: &Daemon| d.board.idle_park_due(d.board.session(session).unwrap(), later, 60_000);
-        let reclaim = |d: &Daemon| d.sleep_eligible(d.board.session(session).unwrap(), later, true);
+        let reclaim = |d: &Daemon| {
+            d.sleep_eligible(d.board.session(session).unwrap(), later, true, Park::Automatic)
+        };
         assert!(due(&d).is_some(), "fixture: a quiet seat is due");
         assert!(reclaim(&d).is_ok(), "fixture: and reclaimable");
         d.on_codex_snapshots(codex_snap(
@@ -26588,6 +26594,44 @@ mod queued_person_push_tests {
         d.board.sessions[0].state_changed_at = Some(now_ms() - 10 * 60_000);
         assert!(due(&d).is_some(), "due again once the side work is audited quiet");
         assert!(reclaim(&d).is_ok());
+    }
+
+    /// T-1571: a server restart and a ticket snooze park every pane by the
+    /// board's own hand, with no age floor: both refuse while a Codex side
+    /// chat works, and both go once its runtime's audit cleared it. The
+    /// person's own `x` is theirs either way.
+    #[test]
+    fn restart_and_snooze_refuse_to_park_under_codex_side_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, ticket, _rx) = codex_review_seat(dir.path());
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        d.on_codex_snapshots(codex_snap(
+            session,
+            2,
+            &end,
+            serde_json::json!({"side_work_hold": true}),
+        ));
+        let rec = d.board.session(session).unwrap().clone();
+        assert!(d.sleep_eligible(&rec, now_ms(), false, Park::Automatic).is_err());
+        assert!(
+            d.sleep_eligible(&rec, now_ms(), false, Park::Deliberate).is_ok(),
+            "the person's x"
+        );
+        let restart = d.restart_server();
+        assert!(
+            matches!(&restart, Response::Err { message } if message.contains("side chat")),
+            "{restart:?}"
+        );
+        let until = now_secs() + 3600;
+        let snooze = d.snooze_ticket(ticket, until, false);
+        assert!(
+            matches!(&snooze, Response::Err { message } if message.contains("side chat")),
+            "{snooze:?}"
+        );
+        assert!(d.board.session(session).unwrap().state.has_pane(), "nothing parked");
+        d.on_codex_snapshots(codex_snap(session, 3, &end, serde_json::json!({})));
+        let rec = d.board.session(session).unwrap().clone();
+        assert!(d.sleep_eligible(&rec, now_ms(), false, Park::Automatic).is_ok());
     }
 
     /// T-1571: a launch that resumed a side chat its seat had stored says so

@@ -52957,6 +52957,14 @@ is two cells), a divider stands at least 20 cells in with something drawn right 
 own borders are none. `resumed_side_parent` clears when the seat moves to another conversation,
 and a plain fork of a side chat is decided by its result.
 
+**Review round 3.** Mesophon's Codex walks read the cursor's column in the same tmux command as
+the capture (`capture_tail_cursor`): a cursor right of a settled divider is the sidebar's, and no
+key goes. The cropped rows keep the seat's own non-ASCII spaces (only the ASCII padding before
+the divider is trimmed), and an approval's command is wrapped at the seat side's width, not the
+pane's. A Codex side chat's work refuses every park the board makes by itself (restart, snooze,
+the crown, the sweep, the column timer) with or without the age floor; the person's own `x`
+still parks.
+
 **Deferred to its own ticket, after live 0.172.0 captures:** a side chat focused without a
 divider (narrow pane, zoomed sidebar), proving main focus with the sidebar hidden, and a person's
 focus flip between the board's paste and its Enter. **Refuted:** holding board delivery while any

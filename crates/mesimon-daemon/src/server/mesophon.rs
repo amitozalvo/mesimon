@@ -2539,10 +2539,10 @@ impl Daemon {
             }
             // A plan sent back tells a capture that failed from an empty
             // screen (T-943): it is no sign of the dialog, gone or there.
-            let capture = self.dialog_capture_sized(id);
+            let capture = self.dialog_capture_cursor(id);
             let unseen =
                 capture.is_none() && matches!(pending.answer, DeliveryAnswer::Revise { .. });
-            let (screen, cols) = capture.unwrap_or_default();
+            let (screen, cols, cursor_x) = capture.unwrap_or_default();
             let kind = self.session_kind(id);
             let sid = id.simple().to_string()[..16].to_string();
             // The crown's keys never go under a person's hands (T-958): a
@@ -2566,9 +2566,8 @@ impl Daemon {
                 }
                 Some(_) if unseen => Err("pane_unreachable"),
                 Some(_) if crown_keys && self.person_at_pane(&sid) => Err(A_PERSON_ATTACHED),
-                Some(s) => {
-                    dialog_step_for(kind, s, &screen, cols, &pending.walk).map_err(Miss::word)
-                }
+                Some(s) => dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
+                    .map_err(Miss::word),
             };
             // A plan sent back expects the cursor where its arrow puts it
             // (T-943): a cursor anywhere else on the next screen is a
@@ -2818,6 +2817,18 @@ impl Daemon {
             Response::PaneTail { lines, cols } => Some((lines.join("\n"), cols)),
             _ => None,
         }
+    }
+
+    /// `dialog_capture_sized` with the cursor's column from the same capture
+    /// (T-1571), for a key a Codex walk may press: a cursor right of a
+    /// workspace divider is a focused sidebar's, and no key goes there.
+    fn dialog_capture_cursor(&self, id: uuid::Uuid) -> Option<(String, u16, Option<usize>)> {
+        let rec = self.board.session(id).filter(|rec| rec.state.has_pane())?;
+        let n = usize::from(MAX_PANE_TAIL_LINES);
+        let (lines, cols, cursor) = self.backend.capture_tail_cursor(&rec.sid16(), n).ok()?;
+        let lines: Vec<String> =
+            lines.into_iter().map(|l| l.chars().take(MAX_PANE_TAIL_COLS).collect()).collect();
+        Some((lines.join("\n"), cols, cursor))
     }
 
     /// A dialog answer's last word (T-567): its receipt and feed line, and
@@ -7607,12 +7618,13 @@ fn dialog_step_for(
     standing: Standing<'_>,
     screen: &str,
     cols: u16,
+    cursor_x: Option<usize>,
     walk: &Walk,
 ) -> Result<DialogStep, Miss> {
     match standing {
         Standing::Approval(projection, allow) => match kind {
             SessionKind::Agy => agy_approval_step(screen, cols, allow, projection),
-            _ => codex_approval_step(screen, cols, allow, projection),
+            _ => codex_approval_step_at(screen, cols, cursor_x, allow, projection),
         },
         Standing::Revise(dialog, text) if agy_shapes(kind, dialog) => agy_dialog_step(
             dialog,
@@ -7624,7 +7636,7 @@ fn dialog_step_for(
         Standing::Revise(..) if kind != SessionKind::Claude => Err(Miss::ShapeUnrecognised),
         Standing::Revise(dialog, text) => revise_step(dialog, text, screen, walk),
         Standing::Dialog(dialog, response) if codex_shapes(kind, dialog) => {
-            codex_dialog_step(dialog, response, screen)
+            codex_dialog_step_at(dialog, response, screen, cols, cursor_x)
         }
         Standing::Dialog(dialog, response) if agy_shapes(kind, dialog) => {
             agy_dialog_step(dialog, response, screen, walk)
@@ -7710,10 +7722,16 @@ fn codex_dialog_shape(dialog: &api::Dialog, screen: &str) -> bool {
 /// A captured Codex screen's seat side (T-1571): its rows cropped left of a
 /// settled workspace divider, or `None` where a split cannot be placed. Every
 /// key the board presses into a Codex dialog reads only this.
-fn codex_main_text(screen: &str) -> Option<String> {
-    let screen = input_screen(screen);
-    let view = crate::agents::codex::main_view(&screen)?;
-    Some(view.lines.join("\n"))
+fn codex_main_text(screen: &str, cols: u16, cursor_x: Option<usize>) -> Option<(String, u16)> {
+    use crate::agents::codex::{main_view, split_column};
+    let mut screen = input_screen(screen);
+    screen.cursor = cursor_x.map(|x| (x, 0));
+    let width = match split_column(&screen)? {
+        Some(split) => u16::try_from(split).unwrap_or(cols),
+        None => cols,
+    };
+    let view = main_view(&screen)?;
+    Some((view.lines.join("\n"), width))
 }
 
 /// A captured screen as the backend's `InputScreen`, without a cursor: the
@@ -7729,13 +7747,16 @@ fn input_screen(screen: &str) -> mesimon_backend_tmux::InputScreen {
 /// chosen option's row, then Enter (`enter to submit answer`); Esc for a
 /// refusal; for a plan, Enter where the dialog stands at its `Yes` row
 /// (`plan_dialog::codex_at_default`). Anything `codex_takes` does not admit
-/// is no measured shape.
-fn codex_dialog_step(
+/// is no measured shape. Read on the seat's side of the pane (T-1571), with
+/// the cursor's column from the same capture: a focused sidebar gets no key.
+fn codex_dialog_step_at(
     dialog: &api::Dialog,
     response: &api::DialogAnswer,
     screen: &str,
+    cols: u16,
+    cursor_x: Option<usize>,
 ) -> Result<DialogStep, Miss> {
-    let main = codex_main_text(screen).ok_or(Miss::ShapeUnrecognised)?;
+    let (main, _) = codex_main_text(screen, cols, cursor_x).ok_or(Miss::ShapeUnrecognised)?;
     let screen = main.as_str();
     let plan = dialog_plan(dialog, response).ok_or(Miss::ShapeUnrecognised)?;
     if !codex_takes(dialog, response) || !codex_dialog_shape(dialog, screen) {
@@ -7779,13 +7800,27 @@ fn codex_dialog_step(
 /// dialog's heading (`codex_draws`), so a dialog that replaced it between
 /// the tap and the key gets nothing. The request's standing is re-read each key from
 /// the projection the snapshot keeps.
+#[cfg(test)]
 fn codex_approval_step(
     screen: &str,
     cols: u16,
     allow: bool,
     projection: &api::Permission,
 ) -> Result<DialogStep, Miss> {
-    let main = codex_main_text(screen).ok_or(Miss::ShapeUnrecognised)?;
+    codex_approval_step_at(screen, cols, None, allow, projection)
+}
+
+/// `codex_approval_step` on the seat's side of the pane (T-1571): its rows
+/// cropped left of a settled divider and wrapped at that side's width, and no
+/// key while the cursor stands in the sidebar.
+fn codex_approval_step_at(
+    screen: &str,
+    cols: u16,
+    cursor_x: Option<usize>,
+    allow: bool,
+    projection: &api::Permission,
+) -> Result<DialogStep, Miss> {
+    let (main, cols) = codex_main_text(screen, cols, cursor_x).ok_or(Miss::ShapeUnrecognised)?;
     let screen = main.as_str();
     if !screen.lines().any(|l| l.contains("Press enter to confirm")) {
         return Err(Miss::ShapeUnrecognised);
@@ -9971,6 +10006,7 @@ mod tests {
                     Standing::Dialog(&trust, &accept),
                     codex,
                     80,
+                    None,
                     &Walk::default()
                 ),
                 Ok(DialogStep::Submit)
@@ -9981,6 +10017,7 @@ mod tests {
                     Standing::Dialog(&trust, &accept),
                     &on_quit,
                     80,
+                    None,
                     &Walk::default()
                 ),
                 Ok(DialogStep::Up)
@@ -11780,6 +11817,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
                 Standing::Dialog(&dialog, &response),
                 screen,
                 80,
+                None,
                 &Walk::default(),
             )
         };
@@ -11867,7 +11905,14 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         // T-873: the dialog walker takes an approval to these rows.
         let walked = |allow| {
             let standing = Standing::Approval(&p, allow);
-            dialog_step_for(SessionKind::Codex, standing, CODEX_APPROVAL, 80, &Walk::default())
+            dialog_step_for(
+                SessionKind::Codex,
+                standing,
+                CODEX_APPROVAL,
+                80,
+                None,
+                &Walk::default(),
+            )
         };
         assert_eq!(walked(true), Ok(DialogStep::Submit));
         assert_eq!(walked(false), Ok(DialogStep::Down));
@@ -11921,6 +11966,70 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         );
         let bare = codex_approval(None, None);
         assert_eq!(codex_approval_step(CODEX_APPROVAL, 80, true, &bare), Err(Miss::LabelNotFound));
+    }
+
+    /// T-1571, T-1493's round-3 fixtures: a Codex approval in a 160-cell pane
+    /// split at cell 80. The cursor standing in the sidebar's draft gets no
+    /// key; the seat's rows are cropped at the divider with only the padding
+    /// spaces trimmed, so a no-break space the seat drew still differs; and
+    /// a command is wrapped at the seat side's 80 cells, not the pane's 160.
+    #[test]
+    fn a_codex_approval_walk_reads_only_the_seats_side_of_a_split() {
+        use unicode_width::UnicodeWidthStr;
+        let split = |screen: &str| -> String {
+            screen
+                .lines()
+                .enumerate()
+                .map(|(i, l)| {
+                    let side = if i == 1 { "› side draft" } else { "side" };
+                    format!("{l}{}\u{2502} {side}\n", " ".repeat(80 - l.width()))
+                })
+                .collect()
+        };
+        let reason = "May I write this disposable fixture file?";
+        let command = "/bin/zsh -lc 'printf MESIMON_REFUSED_WRITE > \
+                       /private/tmp/msmn-e2e-codex-runtime-apj3xgcw/approval-refused.txt'";
+        let p = codex_approval(Some(reason), Some(command));
+        let wide = split(CODEX_APPROVAL);
+        let at = |cursor| codex_approval_step_at(&wide, 160, cursor, true, &p);
+        assert_eq!(at(Some(84)), Err(Miss::ShapeUnrecognised), "the sidebar has the keys");
+        let standing = Standing::Approval(&p, true);
+        assert_eq!(
+            dialog_step_for(SessionKind::Codex, standing, &wide, 160, Some(84), &Walk::default()),
+            Err(Miss::ShapeUnrecognised)
+        );
+        assert_eq!(at(None), Ok(DialogStep::Submit), "the seat's dialog, cursor hidden");
+        assert_eq!(at(Some(10)), Ok(DialogStep::Submit));
+
+        let dialog = |command_line: &str| {
+            format!(
+                "  Would you like to run the following command?\n  Environment: local\n\
+                 {command_line}\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do \
+                 differently (esc)\n  Press enter to confirm or esc to cancel\n"
+            )
+        };
+        let cat = codex_approval(None, Some("/bin/zsh -lc 'cat report'"));
+        let spaced = dialog("  $ cat report\u{a0}");
+        assert_eq!(codex_approval_step(&spaced, 80, true, &cat), Err(Miss::LabelNotFound));
+        assert_eq!(
+            codex_approval_step_at(&split(&spaced), 160, None, true, &cat),
+            Err(Miss::LabelNotFound),
+            "a no-break space is the seat's text, not padding"
+        );
+        assert_eq!(
+            codex_approval_step_at(&split(&dialog("  $ cat report")), 160, None, true, &cat),
+            Ok(DialogStep::Submit)
+        );
+
+        let xs = "x".repeat(66);
+        let wrapped = codex_approval(None, Some(&format!("/bin/zsh -lc 'echo {xs} nextword'")));
+        let drawn = dialog(&format!("  $ echo {xs}\n  nextword"));
+        assert_eq!(codex_approval_step(&drawn, 80, true, &wrapped), Ok(DialogStep::Submit));
+        assert_eq!(
+            codex_approval_step_at(&split(&drawn), 160, None, true, &wrapped),
+            Ok(DialogStep::Submit),
+            "wrapped at the seat side's width"
+        );
     }
 
     /// T-1227: a Codex approval is walked only onto a dialog that draws it
@@ -12094,6 +12203,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
                 Standing::Dialog(&plan, &response),
                 screen,
                 80,
+                None,
                 &Walk::default(),
             )
         };
@@ -14691,11 +14801,18 @@ mod t1518_tests {
                 let pending = &d.control.dialog_deliveries[&worker_id];
                 let standing = d.delivery_standing(worker_id, pending).expect("standing revise");
                 assert_eq!(
-                    dialog_step_for(SessionKind::Agy, standing, closed_auto, 80, &pending.walk),
+                    dialog_step_for(
+                        SessionKind::Agy,
+                        standing,
+                        closed_auto,
+                        80,
+                        None,
+                        &pending.walk
+                    ),
                     Ok(DialogStep::OpenArtifacts)
                 );
                 assert_eq!(
-                    dialog_step_for(SessionKind::Agy, standing, open_auto, 80, &pending.walk),
+                    dialog_step_for(SessionKind::Agy, standing, open_auto, 80, None, &pending.walk),
                     Ok(DialogStep::ReviewArtifact { accept: false })
                 );
             }

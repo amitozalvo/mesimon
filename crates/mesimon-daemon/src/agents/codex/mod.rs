@@ -123,7 +123,9 @@ fn drawn_after(line: &str, split: usize) -> bool {
     line_cells(line).into_iter().any(|(at, g, _)| at > split && !g.trim().is_empty())
 }
 
-/// `line` up to display cell `end`, trailing blanks trimmed.
+/// `line` up to display cell `end`, the padding spaces before the divider
+/// trimmed. Only ASCII spaces: a no-break or ideographic space is text the
+/// seat drew (T-1493), and a command compared against it must keep it.
 fn left_of(line: &str, end: usize) -> String {
     let mut out = String::new();
     for (at, g, width) in line_cells(line) {
@@ -132,7 +134,7 @@ fn left_of(line: &str, end: usize) -> String {
         }
         out.push_str(g);
     }
-    out.truncate(out.trim_end().len());
+    out.truncate(out.trim_end_matches(' ').len());
     out
 }
 
@@ -151,28 +153,7 @@ pub fn main_view(
     screen: &mesimon_backend_tmux::InputScreen,
 ) -> Option<std::borrow::Cow<'_, mesimon_backend_tmux::InputScreen>> {
     use std::borrow::Cow;
-    let mut shared: Option<Vec<usize>> = None;
-    for line in &screen.lines {
-        let cells = divider_cells(line);
-        if cells.is_empty() {
-            return Some(Cow::Borrowed(screen));
-        }
-        shared = Some(match shared {
-            None => cells,
-            Some(prev) => prev.into_iter().filter(|cell| cells.contains(cell)).collect(),
-        });
-    }
-    let Some(shared) = shared else { return Some(Cow::Borrowed(screen)) };
-    if shared.is_empty() {
-        return None;
-    }
-    let Some(split) = shared
-        .into_iter()
-        .filter(|&cell| screen.lines.iter().any(|line| drawn_after(line, cell)))
-        .min()
-    else {
-        return Some(Cow::Borrowed(screen));
-    };
+    let Some(split) = split_column(screen)? else { return Some(Cow::Borrowed(screen)) };
     if screen.cursor.is_some_and(|(x, _)| x >= split) {
         return None;
     }
@@ -180,6 +161,33 @@ pub fn main_view(
         lines: screen.lines.iter().map(|line| left_of(line, split)).collect(),
         cursor: screen.cursor,
     }))
+}
+
+/// Where `main_view` places a settled split: `Some(Some(c))` at display cell
+/// `c` (also the seat side's width), `Some(None)` for a screen that is not
+/// split, `None` for a split that cannot be placed.
+pub fn split_column(screen: &mesimon_backend_tmux::InputScreen) -> Option<Option<usize>> {
+    let mut shared: Option<Vec<usize>> = None;
+    for line in &screen.lines {
+        let cells = divider_cells(line);
+        if cells.is_empty() {
+            return Some(None);
+        }
+        shared = Some(match shared {
+            None => cells,
+            Some(prev) => prev.into_iter().filter(|cell| cells.contains(cell)).collect(),
+        });
+    }
+    let Some(shared) = shared else { return Some(None) };
+    if shared.is_empty() {
+        return None;
+    }
+    Some(
+        shared
+            .into_iter()
+            .filter(|&cell| screen.lines.iter().any(|line| drawn_after(line, cell)))
+            .min(),
+    )
 }
 
 /// Input readiness is independent of the configurable status line. Require
@@ -1490,6 +1498,24 @@ mod input_tests {
         };
         assert!(matches!(main_view(&bordered), Some(std::borrow::Cow::Borrowed(_))));
         assert_eq!(startup_attention(&bordered), Some(mesimon_core::board::Reason::Trust));
+    }
+
+    /// T-1571: cropping trims only the ASCII spaces that pad the seat's side
+    /// up to the divider; a no-break or ideographic space the seat drew stays.
+    #[test]
+    fn cropping_keeps_the_seats_own_non_ascii_spaces() {
+        let drawn = split(
+            &["  $ cat report\u{a0}", "  $ 報告\u{3000}", "› "],
+            &["side", "side", "side"],
+            80,
+            Some((2, 2)),
+        );
+        let view = main_view(&drawn).unwrap();
+        assert_eq!(view.lines[0], "  $ cat report\u{a0}");
+        assert_eq!(view.lines[1], "  $ 報告\u{3000}");
+        assert_eq!(split_column(&drawn), Some(Some(80)));
+        let plain = screen("  $ cat report\u{a0}\n› ", Some((2, 1)));
+        assert_eq!(main_view(&plain).unwrap().lines[0], "  $ cat report\u{a0}");
     }
 
     /// The seat's dialogs, plan footer and startup screens read the seat's
