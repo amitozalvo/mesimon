@@ -1051,6 +1051,9 @@ pub struct Daemon {
     /// its turn closed, and once per release that the runtime let it go.
     codex_held_logged: HashMap<uuid::Uuid, String>,
     codex_releases: HashMap<uuid::Uuid, u32>,
+    /// Seats whose launch said it resumed a side chat (T-1571), told once
+    /// per daemon life.
+    codex_side_resumes: std::collections::HashSet<uuid::Uuid>,
     /// Orphaned Codex cleanup records (T-357): when each is next due a
     /// known-owner check, and the reason the last check refused, so the
     /// journal says it once rather than every retry.
@@ -2569,6 +2572,7 @@ impl Daemon {
             codex_plan_typed: HashMap::new(),
             codex_held_logged: HashMap::new(),
             codex_releases: HashMap::new(),
+            codex_side_resumes: std::collections::HashSet::new(),
             codex_orphan_due: HashMap::new(),
             codex_orphan_checking: false,
             moves: MoveGate::new(),
@@ -5926,9 +5930,13 @@ impl Daemon {
                 }
                 stopped.push(id);
                 self.codex_ready.remove(&id);
-                dirty |= rec.codex_stopping || rec.observation_hold || rec.pending_submit;
+                dirty |= rec.codex_stopping
+                    || rec.observation_hold
+                    || rec.codex_side_work
+                    || rec.pending_submit;
                 rec.codex_stopping = false;
                 rec.observation_hold = false;
+                rec.codex_side_work = false;
                 rec.pending_submit = false;
                 rec.pending_prefill = false;
                 rec.codex_submit_sent = false;
@@ -5939,6 +5947,25 @@ impl Daemon {
             }
             if rec.codex_stopping {
                 continue;
+            }
+            // A side chat's work (T-1571) holds the checkout on its own: on
+            // every read, handover's included, and never through the state.
+            dirty |= rec.codex_side_work != snapshot.side_work_hold;
+            rec.codex_side_work = snapshot.side_work_hold;
+            if let Some(parent) = snapshot.resumed_side_parent.as_deref() {
+                if self.codex_side_resumes.insert(id) {
+                    let detail = if parent.is_empty() {
+                        "its stored conversation is a Codex side chat".to_string()
+                    } else {
+                        format!("its stored conversation is a side chat of {parent}")
+                    };
+                    self.feed.board_outcome(
+                        "daemon",
+                        "codex_resumed_side_chat",
+                        Some(rec.ticket),
+                        &detail,
+                    );
+                }
             }
             if !snapshot.observation_hold && matches!(snapshot.state, SessionState::Idle { .. }) {
                 self.codex_ready.insert(id);
@@ -26406,6 +26433,141 @@ mod queued_person_push_tests {
         d.on_codex_snapshots(snapshot(4, &idle, true, false));
         assert_eq!(status(&d), "taken");
         assert_eq!(d.board.ticket(ticket).unwrap().column, "IN PROGRESS");
+    }
+
+    /// A Codex seat finished and in REVIEW, whose column moves a working
+    /// seat to IN PROGRESS: the daemon `daemon()` builds, its pane a Codex
+    /// seat on generation 1. Returns (daemon, seat, ticket, rx).
+    fn codex_review_seat(
+        dir: &std::path::Path,
+    ) -> (Daemon, uuid::Uuid, ulid::Ulid, std::sync::mpsc::Receiver<Msg>) {
+        let (mut d, _, rx) = daemon(dir);
+        d.queued.clear();
+        let seat = &mut d.board.sessions[0];
+        let (session, ticket) = (seat.id, seat.ticket);
+        seat.kind = SessionKind::Codex;
+        seat.pane_key = Some("pane".into());
+        seat.codex_generation = Some(1);
+        seat.observation_hold = false;
+        seat.codex_turn_id = Some("turn".into());
+        seat.codex_observed_seq = 1;
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        seat.set_state(end.clone());
+        d.machines.insert(session, Machine::new(end, now_ms()));
+        d.board.tickets.push(worker_ticket(ticket, "REVIEW", "worker"));
+        let review = d.board.columns.iter_mut().find(|c| c.name == "REVIEW").unwrap();
+        review.settings.on_working = Some("IN PROGRESS".into());
+        (d, session, ticket, rx)
+    }
+
+    fn codex_snap(
+        session: uuid::Uuid,
+        sequence: u64,
+        state: &SessionState,
+        extra: serde_json::Value,
+    ) -> Vec<(uuid::Uuid, Option<crate::agents::codex::Snapshot>)> {
+        let mut value = serde_json::json!({
+            "session": session, "generation": 1, "sequence": sequence, "heartbeat_ms": now_ms(),
+            "state": state, "turn_id": "turn", "turn_number": 1, "observation_hold": false
+        });
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        vec![(session, Some(serde_json::from_value(value).unwrap()))]
+    }
+
+    /// T-1571: a Codex side chat's work beside a finished REVIEW seat holds
+    /// the checkout and nothing else: no move, no open turn, no state
+    /// change, on a new snapshot and on a re-read one (handover), and
+    /// nothing after it ends.
+    #[test]
+    fn a_codex_side_work_hold_never_moves_or_opens_a_finished_seat() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, ticket, _rx) = codex_review_seat(dir.path());
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let side = serde_json::json!({"side_work_hold": true});
+        let settled = |d: &mut Daemon| {
+            if let Some(change) =
+                d.machines.get_mut(&session).unwrap().tick(now_ms() + attention::SETTLE_MS)
+            {
+                d.apply_change(session, &change, None, Some("codex"));
+            }
+        };
+        d.on_codex_snapshots(codex_snap(session, 2, &end, side.clone()));
+        settled(&mut d);
+        let rec = d.board.session(session).unwrap();
+        assert!(rec.codex_side_work);
+        assert!(mesimon_core::quiet::is_working(rec), "the checkout is held");
+        assert_eq!(rec.state, end);
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
+        assert!(!d.turns_open.contains(&ticket), "no crown turn opens");
+        // A handover's first read of the same snapshot restores the hold.
+        d.board.sessions[0].codex_side_work = false;
+        d.on_codex_snapshots(codex_snap(session, 2, &end, side));
+        assert!(d.board.session(session).unwrap().codex_side_work);
+        d.on_codex_snapshots(codex_snap(session, 3, &end, serde_json::json!({})));
+        settled(&mut d);
+        let rec = d.board.session(session).unwrap();
+        assert!(!rec.codex_side_work);
+        assert!(!mesimon_core::quiet::is_working(rec));
+        assert_eq!(rec.state, end);
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
+        assert!(!d.turns_open.contains(&ticket));
+    }
+
+    /// T-1571: two tickets share a checkout. While the Codex seat's side chat
+    /// works, the seat holds it against the other ticket's plan accept, even
+    /// with the seat's own plan dialog dismissed and across a handover's
+    /// re-read; once its runtime's audit ends the side work, the other plan
+    /// may go.
+    #[test]
+    fn codex_side_work_holds_a_shared_checkout_through_plan_dismissal_and_handover() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, ticket, _rx) = codex_review_seat(dir.path());
+        let cwd = d.board.session(session).unwrap().cwd.clone();
+        let other = ulid::Ulid::new();
+        d.board.tickets.push(worker_ticket(other, "IN PROGRESS", "other"));
+        let mut planner = SessionRecord::new(
+            uuid::Uuid::new_v4(),
+            SessionKind::Claude,
+            other,
+            vec!["claude".into()],
+            cwd.clone(),
+            SessionState::RequiresAction { reason: Reason::Plan },
+        );
+        planner.pane_key = Some("other-pane".into());
+        d.board.sessions.push(planner);
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        d.board.sessions[0].codex_plan_dismissed_turn = Some("turn".into());
+        let side = serde_json::json!({"side_work_hold": true});
+        // The seat's dismissed plan dialog: the runtime still reports `Plan`.
+        d.on_codex_snapshots(codex_snap(session, 2, &plan, side.clone()));
+        let rec = d.board.session(session).unwrap();
+        assert!(!rec.observation_hold, "the dismissed dialog releases the seat's own hold");
+        assert!(rec.codex_side_work, "and never the side chat's");
+        assert_eq!(d.accept_holders(&cwd), vec![ticket], "the other plan waits");
+        d.on_codex_snapshots(codex_snap(session, 2, &plan, side));
+        assert_eq!(d.accept_holders(&cwd), vec![ticket], "a handover's re-read holds too");
+        d.on_codex_snapshots(codex_snap(session, 3, &plan, serde_json::json!({})));
+        assert!(!d.board.session(session).unwrap().codex_side_work);
+        assert!(d.accept_holders(&cwd).is_empty(), "the side chat is quiet: the plan may go");
+    }
+
+    /// T-1571: a launch that resumed a side chat its seat had stored says so
+    /// once, naming the conversation it belongs to.
+    #[test]
+    fn a_codex_resumed_side_chat_is_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, _ticket, _rx) = codex_review_seat(dir.path());
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let named = serde_json::json!({"resumed_side_parent": "main-thread"});
+        d.on_codex_snapshots(codex_snap(session, 2, &end, named.clone()));
+        d.on_codex_snapshots(codex_snap(session, 3, &end, named));
+        assert!(d.codex_side_resumes.contains(&session));
+        d.feed.flush().unwrap();
+        let log = std::fs::read_to_string(d.paths.activity_log()).unwrap_or_default();
+        assert_eq!(log.matches("codex_resumed_side_chat").count(), 1, "{log}");
+        assert!(log.contains("main-thread"), "{log}");
     }
 
     #[test]

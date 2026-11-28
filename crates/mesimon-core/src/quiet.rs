@@ -45,6 +45,7 @@ pub fn is_working(s: &SessionRecord) -> bool {
                 && (s.codex_stopping || s.state.has_pane())
                 && (s.codex_stopping
                     || s.observation_hold
+                    || s.codex_side_work
                     || matches!(s.state, SessionState::Unknown { .. })))
             || (matches!(
                 s.state,
@@ -113,7 +114,12 @@ pub fn at_rest(s: &SessionRecord) -> bool {
 /// press already in flight is the daemon's to add: the record stays at
 /// `Plan` until the harness confirms it, and it is a writer from the Enter.
 pub fn holds_against_accept(s: &SessionRecord) -> bool {
-    is_working(s) && s.state != (SessionState::RequiresAction { reason: Reason::Plan })
+    is_working(s)
+        && (s.state != (SessionState::RequiresAction { reason: Reason::Plan })
+            // A Codex side chat writes in the same checkout while the seat's
+            // own plan dialog waits (T-1571): that dialog writes nothing, the
+            // side chat may.
+            || (s.kind == SessionKind::Codex && s.codex_side_work && s.state.has_pane()))
 }
 
 /// A turn actually IN PROGRESS: `is_working` minus the two clauses that
@@ -797,6 +803,39 @@ mod tests {
             working_tickets_by(&board, &none, Some("/wt/d"), &holds_against_accept),
             vec![d]
         );
+    }
+
+    /// A Codex side chat's work (T-1571) holds the checkout on its own field:
+    /// an idle seat with it is working, its own plan dialog no longer frees
+    /// the checkout for another ticket's accept, and it never needs the
+    /// seat's state to move.
+    #[test]
+    fn codex_side_work_holds_the_checkout_through_a_plan_dialog() {
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        let (s, other) = (ulid::Ulid::new(), ulid::Ulid::new());
+        let mut seat = session(s, SessionKind::Codex, "/repo", plan.clone());
+        seat.observation_hold = false;
+        assert!(!holds_against_accept(&seat), "its dialog alone writes nothing");
+        seat.codex_side_work = true;
+        assert!(holds_against_accept(&seat), "the side chat may write");
+        seat.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        assert!(is_working(&seat) && !at_rest(&seat));
+        seat.state = SessionState::Sleeping;
+        assert!(!is_working(&seat), "no pane, no side chat");
+        seat.state = plan.clone();
+        let board = board_with(vec![
+            seat.clone(),
+            session(other, SessionKind::Claude, "/repo", plan.clone()),
+        ]);
+        let none = HashSet::new();
+        assert_eq!(
+            working_tickets_by(&board, &none, Some("/repo"), &holds_against_accept),
+            vec![s],
+            "the other plan waits for the side chat"
+        );
+        seat.codex_side_work = false;
+        let board = board_with(vec![seat, session(other, SessionKind::Claude, "/repo", plan)]);
+        assert!(working_tickets_by(&board, &none, Some("/repo"), &holds_against_accept).is_empty());
     }
 }
 

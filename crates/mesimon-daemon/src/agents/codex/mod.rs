@@ -80,6 +80,79 @@ pub fn preview_path(paths: &crate::paths::Paths, id: uuid::Uuid) -> PathBuf {
     paths.hooks_dir().join(format!("{id}.preview.json"))
 }
 
+/// The column Codex paints between its conversation and its workspace
+/// sidebar: U+2502 on every row (`tui/src/app/side_pane.rs` `paint_divider`,
+/// 0.171 and 0.172), the sidebar to its right.
+const SPLIT_DIVIDER: char = '\u{2502}';
+
+/// The display cells at which `line` draws the divider, zero-based. A wide
+/// character takes two cells and a combining one none, as the terminal
+/// lays them out.
+fn divider_cells(line: &str) -> Vec<usize> {
+    use unicode_width::UnicodeWidthChar;
+    let mut cell = 0;
+    let mut cells = Vec::new();
+    for c in line.chars() {
+        if c == SPLIT_DIVIDER {
+            cells.push(cell);
+        }
+        cell += c.width().unwrap_or(0);
+    }
+    cells
+}
+
+/// `line` up to display cell `end`, trailing blanks trimmed.
+fn left_of(line: &str, end: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut cell = 0;
+    let mut out = String::new();
+    for c in line.chars() {
+        let width = c.width().unwrap_or(0);
+        if cell + width > end || (width == 0 && cell >= end) {
+            break;
+        }
+        out.push(c);
+        cell += width;
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+/// The seat's own conversation as the pane draws it (T-1571). Codex 0.171's
+/// workspace splits a wide pane: the conversation on the left, a sidebar
+/// (side chat, document, subagents) right of a divider painted on every
+/// row. With the divider settled at cell `c`, the view is every row cropped
+/// left of `c`, and `None` when the cursor stands at or right of it: the
+/// keyboard is the sidebar's, and nothing read here may answer for the
+/// seat. Every row drawing a divider with no column shared by all (a drag
+/// moving it) is a split that cannot be placed: `None`. A screen with a row
+/// that draws none is not split.
+pub fn main_view(
+    screen: &mesimon_backend_tmux::InputScreen,
+) -> Option<std::borrow::Cow<'_, mesimon_backend_tmux::InputScreen>> {
+    use std::borrow::Cow;
+    let mut shared: Option<Vec<usize>> = None;
+    for line in &screen.lines {
+        let cells = divider_cells(line);
+        if cells.is_empty() {
+            return Some(Cow::Borrowed(screen));
+        }
+        shared = Some(match shared {
+            None => cells,
+            Some(prev) => prev.into_iter().filter(|cell| cells.contains(cell)).collect(),
+        });
+    }
+    let Some(shared) = shared else { return Some(Cow::Borrowed(screen)) };
+    let split = *shared.iter().min()?;
+    if screen.cursor.is_some_and(|(x, _)| x >= split) {
+        return None;
+    }
+    Some(Cow::Owned(mesimon_backend_tmux::InputScreen {
+        lines: screen.lines.iter().map(|line| left_of(line, split)).collect(),
+        cursor: screen.cursor,
+    }))
+}
+
 /// Input readiness is independent of the configurable status line. Require
 /// the native text cursor in the composer; menus hide it, and tmux copy mode
 /// has no application cursor. Reject Codex's pre-onboarding `loading` splash
@@ -87,6 +160,8 @@ pub fn preview_path(paths: &crate::paths::Paths, id: uuid::Uuid) -> PathBuf {
 /// an active cursor milliseconds before `Hooks need review` or folder trust
 /// replaces the screen (T-1564). Structured idle observation gates delivery too.
 pub fn input_ready(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     let Some((x, y)) = screen.cursor else { return false };
     let Some(above) = screen.lines.get(..=y) else { return false };
     let Some(prompt) = prompt_row(above, '›') else { return false };
@@ -128,6 +203,8 @@ fn prompt_row(above: &[String], marker: char) -> Option<usize> {
 /// Enter for that shell line may use this box. It is never ready for a
 /// new paste, which could append model input to a command.
 pub fn shell_box_shows(screen: &mesimon_backend_tmux::InputScreen, words: &str) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     let Some(body) = words.strip_prefix('!') else { return false };
     box_rows_show(screen, '!', body)
 }
@@ -170,6 +247,8 @@ fn box_rows_show(screen: &mesimon_backend_tmux::InputScreen, marker: char, mut r
 /// a typed word would, so the cursor is the one sign (T-845): a steer's
 /// Enter repeats only while the pasted words still stand.
 pub fn composer_holds_text(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     let Some((x, y)) = screen.cursor else { return false };
     input_ready(screen)
         && !(x == 2 && screen.lines.get(y).is_some_and(|line| line.starts_with('›')))
@@ -179,6 +258,8 @@ pub fn composer_holds_text(screen: &mesimon_backend_tmux::InputScreen) -> bool {
 /// and its wrapped rows down to the cursor's, whitespace collapsed. `None`
 /// for an empty box or no composer.
 pub fn composer_text(screen: &mesimon_backend_tmux::InputScreen) -> Option<String> {
+    let Some(screen) = main_view(screen) else { return None };
+    let screen = &*screen;
     if !composer_holds_text(screen) {
         return None;
     }
@@ -197,6 +278,8 @@ pub fn composer_text(screen: &mesimon_backend_tmux::InputScreen) -> Option<Strin
 
 /// The foreground composer holds this paste, including significant whitespace.
 pub fn composer_shows(screen: &mesimon_backend_tmux::InputScreen, ours: &str) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     composer_holds_text(screen) && box_rows_show(screen, '›', ours)
 }
 
@@ -206,6 +289,8 @@ pub fn composer_shows(screen: &mesimon_backend_tmux::InputScreen, ours: &str) ->
 /// because the conversation above keeps every prompt the person sent, each
 /// behind a `›` of its own.
 pub fn dialog_shown(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     let numbered = |row: &str| {
         row.trim_start()
             .split_once(". ")
@@ -287,6 +372,8 @@ pub fn steer_presses(
 /// configured status line may leave it out; the runtime's
 /// `collaboration_mode` is the other witness.
 pub fn plan_mode_shown(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     let Some((_, y)) = screen.cursor else { return false };
     input_ready(screen)
         && !composer_holds_text(screen)
@@ -296,6 +383,8 @@ pub fn plan_mode_shown(screen: &mesimon_backend_tmux::InputScreen) -> bool {
 /// The native implementation dialog is local UI, not an app-server request.
 /// Require its choice list as well as the heading to reject conversational text.
 pub fn plan_dialog(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     let lines = &screen.lines;
     let Some(index) = lines.iter().rposition(|line| line.trim() == "Implement this plan?") else {
         return false;
@@ -310,6 +399,8 @@ pub fn plan_dialog(screen: &mesimon_backend_tmux::InputScreen) -> bool {
 /// / `… esc close`), whether hooks still await review or have already been
 /// trusted (`t trust all`).
 pub fn hooks_panel(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
     !input_ready(screen)
         && screen.lines.iter().any(|line| line.trim() == "Hooks")
         && screen.lines.iter().any(|line| line.contains("Lifecycle hooks from config"))
@@ -322,6 +413,8 @@ pub fn hooks_panel(screen: &mesimon_backend_tmux::InputScreen) -> bool {
 pub fn startup_attention(
     screen: &mesimon_backend_tmux::InputScreen,
 ) -> Option<mesimon_core::board::Reason> {
+    let Some(screen) = main_view(screen) else { return None };
+    let screen = &*screen;
     use mesimon_core::board::Reason;
     if input_ready(screen) {
         return None;
@@ -341,9 +434,13 @@ pub fn startup_attention(
                 && (text.contains("hooks need review")
                     || text.contains("t trust all")
                     || text.contains("Press t to trust all;")));
+    // `Do you trust the contents of this directory?` is 0.153.4's folder
+    // dialog (`CODEX_TESTED_VERSION`), still a supported version.
     if folder_trust || hook_review || text.contains("Do you trust") {
         Some(Reason::Trust)
-    } else if text.contains("Sign in with ChatGPT") || text.contains("Sign in with an API key") {
+    } else if text.contains("Sign in with ChatGPT") {
+        // Every version from 0.153.4 to 0.172 offers it on the sign-in
+        // screen; `Sign in with an API key` was never drawn (T-1571).
         Some(Reason::Auth)
     } else {
         None
@@ -753,6 +850,17 @@ pub struct Snapshot {
     /// names it: a thread starts in its default without saying so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collaboration_mode: Option<String>,
+    /// A side chat in this pane (T-1571), never the seat's conversation, has
+    /// work no audit has yet proved ended. It holds the checkout apart from
+    /// `observation_hold`: the seat's own state, completion and plan dialog
+    /// are untouched by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub side_work_hold: bool,
+    /// This launch resumed its stored conversation exactly and found a side
+    /// chat of this parent (T-1571): an older runtime adopted it as the
+    /// seat. Empty when the result named no parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_side_parent: Option<String>,
 }
 
 impl Snapshot {
@@ -820,6 +928,8 @@ impl Snapshot {
             compactions,
             compaction_completed,
             collaboration_mode,
+            side_work_hold,
+            resumed_side_parent,
         } = self;
         session == &other.session
             && generation == &other.generation
@@ -846,6 +956,8 @@ impl Snapshot {
             && compactions == &other.compactions
             && compaction_completed == &other.compaction_completed
             && collaboration_mode == &other.collaboration_mode
+            && side_work_hold == &other.side_work_hold
+            && resumed_side_parent == &other.resumed_side_parent
     }
 }
 
@@ -1233,6 +1345,125 @@ mod input_tests {
         let empty = screen("› Ask Codex to do anything", Some((2, 0)));
         assert_eq!(composer_text(&empty), None);
         assert!(!composer_shows(&empty, wake));
+    }
+
+    /// A Codex 0.171 workspace split (T-1571): `left` rows, padded to the
+    /// divider's display cell, the divider, then `right` rows. Wide
+    /// characters count two cells.
+    fn split(
+        left: &[&str],
+        right: &[&str],
+        divider: usize,
+        cursor: Option<(usize, usize)>,
+    ) -> InputScreen {
+        use unicode_width::UnicodeWidthStr;
+        let rows = left.len().max(right.len());
+        let lines = (0..rows)
+            .map(|i| {
+                let l = left.get(i).copied().unwrap_or("");
+                let r = right.get(i).copied().unwrap_or("");
+                format!("{l}{}{SPLIT_DIVIDER} {r}", " ".repeat(divider - l.width()))
+            })
+            .collect();
+        InputScreen { lines, cursor }
+    }
+
+    /// The keyboard is the sidebar's when the cursor stands right of the
+    /// divider (T-1493's split row): nothing reads as the seat's box. With
+    /// the cursor left of it, the seat's box reads as before, the sidebar's
+    /// text cropped away.
+    #[test]
+    fn a_cursor_right_of_a_settled_divider_is_never_the_seats_box() {
+        let side = split(&["› main draft"], &["› side words"], 40, Some((42, 0)));
+        assert!(main_view(&side).is_none());
+        assert!(!input_ready(&side));
+        assert!(!composer_holds_text(&side));
+        assert!(!composer_shows(&side, "side words"));
+        assert!(!composer_shows(&side, "main draft"));
+        assert_eq!(composer_text(&side), None);
+        let at = split(&["› main draft"], &["› side words"], 40, Some((40, 0)));
+        assert!(!input_ready(&at), "the divider's own cell is not the seat's");
+
+        let main = split(
+            &["conversation", "› hello", "", "  ? for shortcuts"],
+            &["Side chat", "› side words", "", ""],
+            100,
+            Some((7, 1)),
+        );
+        assert!(input_ready(&main));
+        assert!(composer_shows(&main, "hello"));
+        assert_eq!(composer_text(&main).as_deref(), Some("hello"));
+        assert!(!composer_shows(&main, "side words"));
+        let shell = split(&["! pwd", "", "  Shell mode"], &["› side", "", ""], 100, Some((5, 0)));
+        assert!(shell_box_shows(&shell, "!pwd"), "the shell box keeps its check");
+        assert!(!shell_box_shows(
+            &split(&["! pwd", "", "  Shell mode"], &["› side", "", ""], 100, Some((104, 0))),
+            "!pwd"
+        ));
+    }
+
+    /// Cells, not characters: a wide character takes two cells and a
+    /// combining one none, so the divider and the cursor compare where the
+    /// terminal draws them.
+    #[test]
+    fn the_divider_is_placed_in_display_cells() {
+        let wide = split(&["› 日本語の下書き"], &["› side"], 40, Some((19, 0)));
+        assert!(input_ready(&wide));
+        assert!(composer_shows(&wide, "日本語の下書き"));
+        let combining = split(&["› cafe\u{301}"], &["› side"], 40, Some((7, 0)));
+        assert!(composer_shows(&combining, "cafe\u{301}"));
+        let past = split(&["› 日本語の下書き"], &["› side"], 40, Some((41, 0)));
+        assert!(!input_ready(&past));
+    }
+
+    /// A divider being dragged moves between rows: no column is shared, the
+    /// split cannot be placed, and nothing reads as the box. A `│` on only
+    /// some rows (a table in the conversation) is no split.
+    #[test]
+    fn a_moving_divider_is_unknown_and_a_table_rule_is_no_split() {
+        let moving = InputScreen {
+            lines: vec![
+                format!("› draft{}{SPLIT_DIVIDER} side", " ".repeat(33)),
+                format!("{}{SPLIT_DIVIDER} side", " ".repeat(45)),
+            ],
+            cursor: Some((7, 0)),
+        };
+        assert!(main_view(&moving).is_none());
+        assert!(!input_ready(&moving));
+        let table = screen("| a │ b |\n| 1 │ 2 |\n\n› hello\n\n  ? for shortcuts", Some((7, 3)));
+        assert!(input_ready(&table));
+        assert!(composer_shows(&table, "hello"));
+    }
+
+    /// The seat's dialogs, plan footer and startup screens read the seat's
+    /// side of a split only.
+    #[test]
+    fn dialogs_and_startup_screens_read_the_seats_side_only() {
+        let side_dialog = split(
+            &["› hello", "", "  ? for shortcuts"],
+            &["Run it?", "› 1. Yes, proceed"],
+            80,
+            None,
+        );
+        assert!(!dialog_shown(&side_dialog), "a numbered row in the sidebar is not the seat's");
+        let seat_dialog = split(
+            &["Allow command?", "› 1. Yes, proceed", "  2. No"],
+            &["Side chat", "› side"],
+            80,
+            None,
+        );
+        assert!(dialog_shown(&seat_dialog));
+        let side_signin = split(
+            &["", "› ", "", "  ? for shortcuts"],
+            &["Sign in with ChatGPT", "", "", ""],
+            80,
+            None,
+        );
+        assert_eq!(startup_attention(&side_signin), None);
+        let footer = split(&["› ", "  Plan mode"], &["Side", ""], 80, Some((2, 0)));
+        assert!(plan_mode_shown(&footer));
+        let side_footer = split(&["› ", ""], &["Side", "Plan mode"], 80, Some((2, 0)));
+        assert!(!plan_mode_shown(&side_footer));
     }
 
     #[test]
@@ -1634,6 +1865,8 @@ mod tests {
             compactions: 0,
             compaction_completed: false,
             collaboration_mode: None,
+            side_work_hold: false,
+            resumed_side_parent: None,
         }
     }
 

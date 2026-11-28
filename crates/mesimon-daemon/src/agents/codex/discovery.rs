@@ -63,6 +63,15 @@ fn head(bytes: &[u8]) -> Option<Head> {
         if value["payload"]["thread_source"] == "system" {
             return None;
         }
+        // A side chat (T-1571) belongs to the conversation it is attached to,
+        // never a conversation of its own to take over: Codex 0.171 marks an
+        // attached fork `attached_thread`, and the TUI's side chats carry its
+        // `tui_side_chat` source.
+        if value["payload"]["attached_thread"] == true
+            || value["payload"]["thread_source"] == "tui_side_chat"
+        {
+            return None;
+        }
         let id = value["payload"]["id"].as_str()?;
         let cwd = value["payload"]["cwd"].as_str()?;
         if id.is_empty()
@@ -898,6 +907,45 @@ mod tests {
         .is_empty());
         assert_eq!(read_preview(&a).unwrap().text.as_deref(), Some("Synthetic reply"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// T-1571: a Codex side chat is never offered as a conversation of its
+    /// own. Each marker alone (an attached fork, the TUI's side-chat source)
+    /// hides its rollout; an ordinary fork beside them is still offered.
+    /// Every fixture's `id` equals its `session_id`, so the marker is the
+    /// only thing that can hide it.
+    #[test]
+    fn attached_side_chats_are_not_offered_as_external_conversations() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |name: &str, id: &str, edit: &dyn Fn(&mut Value)| {
+            let mut meta: Value = serde_json::from_str(&record(id, "/fixture/repo")).unwrap();
+            edit(&mut meta);
+            assert_eq!(meta["payload"]["id"], meta["payload"]["session_id"]);
+            let path = root.path().join(name);
+            std::fs::write(&path, format!("{meta}\n{}\n", reply("assistant", id))).unwrap();
+            path
+        };
+        let attached = write("attached.jsonl", "side-attached", &|m| {
+            m["payload"]["attached_thread"] = true.into();
+            m["payload"]["forked_from_id"] = "main".into();
+        });
+        let sourced = write("sourced.jsonl", "side-sourced", &|m| {
+            m["payload"]["thread_source"] = "tui_side_chat".into();
+        });
+        let fork = write("fork.jsonl", "ordinary-fork", &|m| {
+            m["payload"]["forked_from_id"] = "main".into();
+        });
+        let roots = vec![PathBuf::from("/fixture/repo")];
+        let items = scan_paths(
+            vec![attached.clone(), sourced.clone(), fork],
+            &roots,
+            &|_| false,
+            &ProcessInventory::default(),
+        );
+        let ids: Vec<&str> = items.iter().map(|item| item.conversation_id.as_str()).collect();
+        assert_eq!(ids, ["ordinary-fork"]);
+        assert_eq!(current_rollout(&attached), attached, "a side chat continues nothing");
+        assert_eq!(current_rollout(&sourced), sourced);
     }
 
     /// T-626: a rollout reads as its conversation: the person's words and

@@ -856,7 +856,41 @@ fn receive(socket: &mut WebSocket<RelayStream>) -> Result<Option<Message>> {
 struct Selection {
     method: String,
     thread: Option<String>,
+    role: Role,
 }
+
+/// Whose conversation a native selection request, or a request on a thread,
+/// concerns (T-1571). Codex 0.171's workspace opens side chats beside the
+/// seat's conversation in the same pane: a `thread/fork` with
+/// `attachToSource` (or `ephemeral` for a temporary one), reopened later by
+/// `thread/resume`. They share the checkout, so their work holds it, but they
+/// never become the seat's conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Selects the seat's conversation, or mutates it.
+    Foreground,
+    /// A side chat, or work on one.
+    Side,
+    /// A resume of a conversation this runtime has not seen: a saved side
+    /// chat being reopened looks the same as a person's `/resume` until its
+    /// result says which. Pending selection for the phase; side work for the
+    /// hold, so a finished seat is never projected `Running` meanwhile.
+    Unresolved,
+    /// Native bookkeeping: system threads, reads.
+    Neutral,
+}
+
+/// A thread result that is a side chat: an attached fork of another
+/// conversation (`attachedToThreadId`, an experimental field the native TUI
+/// receives), or the TUI's own side-chat source (Codex 0.171 and 0.172,
+/// `tui/src/app_server_session.rs` `ATTACHED_SIDE_CHAT_SOURCE`).
+fn side_thread(thread: &Value) -> bool {
+    thread["attachedToThreadId"].as_str().is_some_and(|parent| !parent.is_empty())
+        || thread["threadSource"] == "tui_side_chat"
+}
+
+/// At most this many side chats are tracked per runtime; one more fails closed.
+const MAX_SIDE_THREADS: usize = 1024;
 struct Audit {
     revision: u64,
     threads: BTreeMap<String, Value>,
@@ -886,7 +920,25 @@ struct Observation {
     retired: BTreeMap<String, Ledger>,
     owned_threads: BTreeSet<String>,
     pending: BTreeMap<String, Selection>,
-    native_requests: BTreeMap<String, bool>,
+    /// The launch's phase before any selection answered, which a phase falls
+    /// back to when nothing is selected and nothing is pending.
+    initial_phase: LaunchPhase,
+    /// A foreground selection failed explicitly before any conversation was
+    /// selected: no proof either way that none was created, so the phase
+    /// stays `SelectionPending`, as it always did.
+    selection_unconfirmed: bool,
+    /// Unanswered native requests by role. A `Foreground` one is a mutation
+    /// of the seat; a `Side` or `Unresolved` one holds the checkout as side
+    /// work.
+    native_requests: BTreeMap<String, Role>,
+    /// Side chats this runtime has seen (T-1571), bounded by
+    /// `MAX_SIDE_THREADS`. Never in `owned_threads`, never the seat.
+    side_threads: BTreeSet<String>,
+    /// Ledgers of side chats with observed activity since the last clean
+    /// audit.
+    side_work: BTreeMap<String, Ledger>,
+    /// Side work was forwarded or observed and no audit has proved it ended.
+    side_unobserved: bool,
     /// The native client's `turn/steer` requests on the foreground thread
     /// still unanswered (T-845); an answer without an error is a steer the
     /// running turn took, counted on the snapshot.
@@ -946,12 +998,23 @@ impl Observation {
                 compactions: 0,
                 compaction_completed: false,
                 collaboration_mode: None,
+                side_work_hold: false,
+                resumed_side_parent: None,
             },
             ledger: None,
             retired: BTreeMap::new(),
             owned_threads: BTreeSet::new(),
             pending: BTreeMap::new(),
+            initial_phase: if config.resume.is_none() {
+                LaunchPhase::BeforeSelection
+            } else {
+                LaunchPhase::SelectionPending
+            },
+            selection_unconfirmed: false,
             native_requests: BTreeMap::new(),
+            side_threads: BTreeSet::new(),
+            side_work: BTreeMap::new(),
+            side_unobserved: false,
             steers: BTreeSet::new(),
             system_threads: BTreeSet::new(),
             mutation_unobserved: false,
@@ -992,29 +1055,21 @@ impl Observation {
         // server-side effects become observable.
         self.revision = self.revision.wrapping_add(1);
         let Some(method) = frame["method"].as_str() else { return Ok(()) };
+        let params = &frame["params"];
+        let role = self.request_role(method, params);
         if let Some(id) = frame.get("id") {
             if self.native_requests.len() >= 1024 {
                 bail!("too many pending native Codex requests");
             }
-            let system = frame["params"]["ephemeral"] == true
-                || frame["params"]["threadId"]
-                    .as_str()
-                    .is_some_and(|id| self.system_threads.contains(id));
-            let mutation = !system
-                && (method.starts_with("turn/")
-                    || matches!(
-                        method,
-                        "thread/start"
-                            | "thread/resume"
-                            | "thread/fork"
-                            | "thread/compact/start"
-                            | "review/start"
-                    ));
-            self.native_requests.insert(id.to_string(), mutation);
-            self.mutation_unobserved |= mutation;
+            self.native_requests.insert(id.to_string(), role);
+            match role {
+                Role::Foreground => self.mutation_unobserved = true,
+                Role::Side | Role::Unresolved => self.side_unobserved = true,
+                Role::Neutral => {}
+            }
             if method == "turn/steer"
-                && frame["params"]["threadId"].as_str().is_some()
-                && frame["params"]["threadId"].as_str() == self.snapshot.thread_id.as_deref()
+                && params["threadId"].as_str().is_some()
+                && params["threadId"].as_str() == self.snapshot.thread_id.as_deref()
             {
                 self.steers.insert(id.to_string());
             }
@@ -1022,18 +1077,27 @@ impl Observation {
         // Each turn names the mode it runs in (T-847): an accepted plan's
         // implementation goes back to `default` with no settings notice.
         if method == "turn/start" {
-            self.note_mode(&frame["params"], &frame["params"]["collaborationMode"]);
+            self.note_mode(params, &params["collaborationMode"]);
         }
-        if !matches!(method, "thread/start" | "thread/resume" | "thread/fork")
-            || frame["params"]["ephemeral"] == true
-        {
+        if !matches!(method, "thread/start" | "thread/resume" | "thread/fork") {
             return Ok(());
         }
-        // This phase is published by the relay before forwarding this native
-        // selection. A later missing response cannot be mistaken for proof
-        // that no conversation was ever created.
-        self.snapshot.launch_phase = LaunchPhase::SelectionPending;
-        let Some(id) = frame.get("id") else { return Ok(()) };
+        // An ephemeral start is native system work (titles, predictions) and
+        // selects nothing. An ephemeral fork is a temporary side chat: its
+        // result is remembered as one, and holds nothing until it works.
+        let selection = match (params["ephemeral"] == true, method) {
+            (true, "thread/fork") => Role::Side,
+            (true, _) => return Ok(()),
+            (false, _) => role,
+        };
+        let Some(id) = frame.get("id") else {
+            // A selection nothing can answer: no proof either way.
+            if matches!(selection, Role::Foreground | Role::Unresolved) {
+                self.selection_unconfirmed = true;
+                self.derive_phase();
+            }
+            return Ok(());
+        };
         if self.pending.len() >= 128 {
             bail!("too many pending Codex thread selections");
         }
@@ -1041,16 +1105,96 @@ impl Observation {
             id.to_string(),
             Selection {
                 method: method.into(),
-                thread: frame["params"]["threadId"].as_str().map(str::to_owned),
+                thread: params["threadId"].as_str().map(str::to_owned),
+                role: selection,
             },
         );
+        // Published by the relay before it forwards this native selection
+        // (`before_native_forward`): a later missing response cannot be
+        // mistaken for proof that no conversation was ever created.
+        self.derive_phase();
+        Ok(())
+    }
+
+    /// What a native request concerns (T-1571). Only mutations hold: a turn
+    /// method, a selection, a compaction or a review.
+    fn request_role(&self, method: &str, params: &Value) -> Role {
+        let thread = params["threadId"].as_str();
+        if params["ephemeral"] == true || thread.is_some_and(|t| self.system_threads.contains(t)) {
+            return Role::Neutral;
+        }
+        let mutation = method.starts_with("turn/")
+            || matches!(
+                method,
+                "thread/start"
+                    | "thread/resume"
+                    | "thread/fork"
+                    | "thread/compact/start"
+                    | "review/start"
+            );
+        if !mutation {
+            return Role::Neutral;
+        }
+        if thread.is_some_and(|t| self.side_threads.contains(t)) {
+            return Role::Side;
+        }
+        match method {
+            "thread/fork" if params["attachToSource"] == true => Role::Side,
+            // The seat's own conversation, the launch's first selection, or
+            // one this pane already owned: a foreground resume. Anything else
+            // may be a saved side chat until its result says otherwise.
+            "thread/resume"
+                if !thread.is_some_and(|t| {
+                    self.snapshot.thread_id.as_deref() == Some(t)
+                        || self.owned_threads.contains(t)
+                        || self.retired.contains_key(t)
+                }) && self.snapshot.thread_id.is_some() =>
+            {
+                Role::Unresolved
+            }
+            _ => Role::Foreground,
+        }
+    }
+
+    /// The launch phase follows the selections themselves (T-1571): pending
+    /// while a foreground selection, or one not yet known to be a side chat,
+    /// is unanswered; else selected once a conversation is; else the
+    /// launch's own starting phase.
+    fn derive_phase(&mut self) {
+        self.snapshot.launch_phase = if self.selection_unconfirmed
+            || self
+                .pending
+                .values()
+                .any(|selection| matches!(selection.role, Role::Foreground | Role::Unresolved))
+        {
+            LaunchPhase::SelectionPending
+        } else if self.snapshot.thread_id.is_some() {
+            LaunchPhase::Selected
+        } else {
+            self.initial_phase
+        };
+    }
+
+    /// Remember a side chat (T-1571). Never the seat, never `owned_threads`.
+    fn remember_side(&mut self, id: &str) -> Result<()> {
+        if !self.side_threads.contains(id) {
+            if self.side_threads.len() >= MAX_SIDE_THREADS {
+                bail!("too many native Codex side chats");
+            }
+            self.side_threads.insert(id.into());
+        }
+        self.owned_threads.remove(id);
         Ok(())
     }
 
     fn incoming(&mut self, config: &RuntimeConfig, frame: Value) -> Result<()> {
         self.note_rate_limits(&frame);
+        // The seat's own compactions only (T-1571): a side chat's is no
+        // context the crown's rules may have lost.
         if matches!(frame["method"].as_str(), Some("item/started" | "item/completed"))
             && frame["params"]["item"]["type"] == "contextCompaction"
+            && frame["params"]["threadId"].as_str().is_some()
+            && frame["params"]["threadId"].as_str() == self.snapshot.thread_id.as_deref()
         {
             self.snapshot.compactions = self.snapshot.compactions.saturating_add(1);
         }
@@ -1073,71 +1217,8 @@ impl Observation {
             if let Some(selection) =
                 frame.get("id").and_then(|id| self.pending.remove(&id.to_string()))
             {
-                if frame.get("error").is_none() {
-                    let thread = &frame["result"]["thread"];
-                    if thread["ephemeral"] != true && thread["threadSource"] != "system" {
-                        let id = thread["id"]
-                            .as_str()
-                            .context("Codex thread response lacks identity")?;
-                        if selection.method == "thread/resume"
-                            && selection.thread.as_deref() != Some(id)
-                        {
-                            bail!("Codex resumed a different conversation than requested");
-                        }
-                        if self.snapshot.thread_id.is_none()
-                            && config.resume.as_deref().is_some_and(|expected| expected != id)
-                        {
-                            bail!("native Codex did not resume the captured conversation");
-                        }
-                        if self.snapshot.thread_id.as_deref() != Some(id) {
-                            if let (Some(previous), Some(ledger)) =
-                                (self.snapshot.thread_id.clone(), self.ledger.take())
-                            {
-                                if self.retired.len() >= 128 {
-                                    bail!("too many owned Codex foreground conversations");
-                                }
-                                self.retired.insert(previous, ledger);
-                            }
-                            self.preview = AgentPreview::default();
-                            self.snapshot.plan = None;
-                            self.snapshot.plan_key = None;
-                            self.snapshot.collaboration_mode = None;
-                            self.snapshot.history_path = None;
-                        }
-                        self.snapshot.thread_id = Some(id.into());
-                        self.snapshot.launch_phase = LaunchPhase::Selected;
-                        self.owned_threads.insert(id.into());
-                        // This is the app-server's selection path. The daemon
-                        // resolves its continuation files on the cost worker.
-                        if let Some(path) = thread["path"].as_str() {
-                            self.snapshot.history_path = Some(path.into());
-                        }
-                        self.snapshot.title =
-                            thread["name"].as_str().map(|name| bound_text(name.into(), 512));
-                        let existing = self.ledger.take().or_else(|| self.retired.remove(id));
-                        let retained = existing.is_some();
-                        let mut ledger =
-                            existing.unwrap_or_else(|| Ledger::new(id.into(), config.generation));
-                        self.needs_audit = retained
-                            || selection.method != "thread/start"
-                            || !self.retired.is_empty();
-                        self.mutation_unobserved = false;
-                        let update = if retained {
-                            // Re-selecting a conversation cannot erase locally
-                            // observed requests or unfinished descendant work.
-                            ledger.observe(config.generation, &json!({}))
-                        } else {
-                            ledger.reconcile(config.generation, thread, !self.needs_audit)
-                        };
-                        self.ledger = Some(ledger);
-                        self.apply(update);
-                        let buffered = std::mem::take(&mut self.buffered);
-                        self.buffered_bytes = 0;
-                        for event in buffered {
-                            self.observe(config, &event);
-                        }
-                    }
-                }
+                self.answered(config, &selection, &frame)?;
+                self.derive_phase();
             }
         }
         if self.ledger.is_some() {
@@ -1148,6 +1229,125 @@ impl Observation {
                 bail!("Codex observation exceeded the pre-thread event bound");
             }
             self.buffered.push(frame);
+        }
+        Ok(())
+    }
+
+    /// A native selection's answer, matched to its own request (T-1571).
+    fn answered(
+        &mut self,
+        config: &RuntimeConfig,
+        selection: &Selection,
+        frame: &Value,
+    ) -> Result<()> {
+        if frame.get("error").is_some() {
+            // An explicit refusal created nothing for a side chat, and left a
+            // selected seat where it was; before any selection it proves
+            // nothing either way.
+            if matches!(selection.role, Role::Foreground | Role::Unresolved)
+                && self.snapshot.thread_id.is_none()
+            {
+                self.selection_unconfirmed = true;
+            }
+            return Ok(());
+        }
+        let thread = &frame["result"]["thread"];
+        let id = thread["id"].as_str();
+        // The exact conversation asked for, whatever it turns out to be.
+        if selection.method == "thread/resume" && id.is_some() && selection.thread.as_deref() != id
+        {
+            bail!("Codex resumed a different conversation than requested");
+        }
+        if thread["threadSource"] == "system" {
+            return Ok(());
+        }
+        if thread["ephemeral"] == true {
+            // A temporary side chat (an ephemeral fork); other ephemeral
+            // threads are native system work.
+            if selection.role == Role::Side {
+                self.remember_side(id.context("Codex thread response lacks identity")?)?;
+            }
+            return Ok(());
+        }
+        let id = id.context("Codex thread response lacks identity")?;
+        let side = selection.role == Role::Side || side_thread(thread);
+        // A seat whose stored conversation is a side chat (an older runtime
+        // adopted it): the launch resumes exactly what it was told to
+        // (`ResumePolicy::ExactOnly`), and says whose side chat it is.
+        let exact_launch = selection.role == Role::Foreground
+            && selection.method == "thread/resume"
+            && self.snapshot.thread_id.is_none()
+            && config.resume.as_deref() == Some(id);
+        if side && !exact_launch {
+            return self.remember_side(id);
+        }
+        if side {
+            self.snapshot.resumed_side_parent = Some(bound_text(
+                thread["attachedToThreadId"].as_str().unwrap_or_default().into(),
+                512,
+            ));
+        }
+        self.adopt(config, selection, thread, id)
+    }
+
+    /// The seat's conversation is now `id`.
+    fn adopt(
+        &mut self,
+        config: &RuntimeConfig,
+        selection: &Selection,
+        thread: &Value,
+        id: &str,
+    ) -> Result<()> {
+        if self.snapshot.thread_id.is_none()
+            && config.resume.as_deref().is_some_and(|expected| expected != id)
+        {
+            bail!("native Codex did not resume the captured conversation");
+        }
+        if self.snapshot.thread_id.as_deref() != Some(id) {
+            if let (Some(previous), Some(ledger)) =
+                (self.snapshot.thread_id.clone(), self.ledger.take())
+            {
+                if self.retired.len() >= 128 {
+                    bail!("too many owned Codex foreground conversations");
+                }
+                self.retired.insert(previous, ledger);
+            }
+            self.preview = AgentPreview::default();
+            self.snapshot.plan = None;
+            self.snapshot.plan_key = None;
+            self.snapshot.collaboration_mode = None;
+            self.snapshot.history_path = None;
+        }
+        self.snapshot.thread_id = Some(id.into());
+        self.selection_unconfirmed = false;
+        self.side_threads.remove(id);
+        self.side_work.remove(id);
+        self.owned_threads.insert(id.into());
+        // This is the app-server's selection path. The daemon
+        // resolves its continuation files on the cost worker.
+        if let Some(path) = thread["path"].as_str() {
+            self.snapshot.history_path = Some(path.into());
+        }
+        self.snapshot.title = thread["name"].as_str().map(|name| bound_text(name.into(), 512));
+        let existing = self.ledger.take().or_else(|| self.retired.remove(id));
+        let retained = existing.is_some();
+        let mut ledger = existing.unwrap_or_else(|| Ledger::new(id.into(), config.generation));
+        self.needs_audit =
+            retained || selection.method != "thread/start" || !self.retired.is_empty();
+        self.mutation_unobserved = false;
+        let update = if retained {
+            // Re-selecting a conversation cannot erase locally
+            // observed requests or unfinished descendant work.
+            ledger.observe(config.generation, &json!({}))
+        } else {
+            ledger.reconcile(config.generation, thread, !self.needs_audit)
+        };
+        self.ledger = Some(ledger);
+        self.apply(update);
+        let buffered = std::mem::take(&mut self.buffered);
+        self.buffered_bytes = 0;
+        for event in buffered {
+            self.observe(config, &event);
         }
         Ok(())
     }
@@ -1186,6 +1386,11 @@ impl Observation {
     }
 
     fn observe(&mut self, config: &RuntimeConfig, frame: &Value) {
+        if let Some(thread) = frame["params"]["threadId"].as_str() {
+            if self.side_threads.contains(thread) {
+                self.observe_side(config, thread, frame);
+            }
+        }
         if let Some(thread) = frame["params"]["threadId"].as_str() {
             if self.owned_threads.contains(thread)
                 && self.snapshot.thread_id.as_deref() != Some(thread)
@@ -1239,6 +1444,46 @@ impl Observation {
         }
     }
 
+    /// A side chat's frame (T-1571): its work is the checkout's, never the
+    /// seat's. Activity holds until a clean audit; the server closing the
+    /// thread ends what it was doing.
+    fn observe_side(&mut self, config: &RuntimeConfig, thread: &str, frame: &Value) {
+        let Some(method) = frame["method"].as_str() else { return };
+        if method == "thread/closed" {
+            self.side_work.remove(thread);
+            return;
+        }
+        let activity = method.starts_with("turn/")
+            || method.starts_with("item/")
+            || method.starts_with("hook/")
+            || method == "serverRequest/resolved"
+            || (method == "thread/status/changed"
+                && frame["params"]["status"]["type"] != "idle"
+                && frame["params"]["status"]["type"] != "notLoaded")
+            || frame.get("id").is_some();
+        if !activity && !self.side_work.contains_key(thread) {
+            return;
+        }
+        if activity {
+            self.side_unobserved = true;
+        }
+        self.side_work
+            .entry(thread.into())
+            .or_insert_with(|| Ledger::new(thread.into(), config.generation))
+            .observe(config.generation, frame);
+    }
+
+    /// Side work holds the checkout (T-1571): a side request in flight, side
+    /// activity no clean audit has yet seen end, or a side ledger with work.
+    fn side_held(&self) -> bool {
+        self.side_unobserved
+            || self
+                .native_requests
+                .values()
+                .any(|role| matches!(role, Role::Side | Role::Unresolved))
+            || !self.side_work.values().all(Ledger::can_reconcile_work)
+    }
+
     fn apply(&mut self, update: Update) {
         self.snapshot.state = update.state;
         self.snapshot.observation_hold = update.observation_hold;
@@ -1290,7 +1535,11 @@ impl Observation {
                     self.snapshot.state = SessionState::Idle {
                         stop_reason: mesimon_core::board::StopReason::Unknown,
                     };
-                } else if self.transport_held() {
+                } else if self.transport_held()
+                    || (self.side_held() && !self.published_completions.contains(&identity))
+                {
+                    // Side work defers a completion never yet published, once,
+                    // until it ends; one already published stays as it was.
                     if let Some(ledger) = &mut self.ledger {
                         ledger.defer_terminal_projection();
                     }
@@ -1306,7 +1555,7 @@ impl Observation {
         self.needs_audit
             || self.mutation_unobserved
             || !self.retired.is_empty()
-            || self.native_requests.values().any(|mutation| *mutation)
+            || self.native_requests.values().any(|role| *role == Role::Foreground)
     }
 
     fn apply_transport_hold(&mut self) {
@@ -1319,6 +1568,27 @@ impl Observation {
             ) {
                 self.snapshot.state = SessionState::Running;
             }
+        }
+        // Side work holds the checkout on its own field (T-1571). The seat's
+        // state moves only for a completion it has not published yet: that
+        // one waits, `Running`, until the side work ends.
+        self.snapshot.side_work_hold = self.side_held();
+        if self.snapshot.side_work_hold
+            && self.snapshot.state
+                == (SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn })
+            && !self.completion_published()
+        {
+            self.snapshot.state = SessionState::Running;
+        }
+    }
+
+    /// The seat's current turn's completion was already published.
+    fn completion_published(&self) -> bool {
+        match (&self.snapshot.thread_id, &self.snapshot.turn_id) {
+            (Some(thread), Some(turn)) => {
+                self.published_completions.contains(&(thread.clone(), turn.clone()))
+            }
+            _ => false,
         }
     }
 
@@ -1344,13 +1614,15 @@ impl Observation {
         let required = self.needs_audit
             || self.mutation_unobserved
             || !self.retired.is_empty()
-            || ledger.needs_work_audit();
+            || ledger.needs_work_audit()
+            || self.side_held();
         if !required
             || self.audit.is_some()
             || Instant::now() < self.next_audit
             || !self.native_requests.is_empty()
             || !ledger.audit_may_release()
             || !self.retired.values().all(Ledger::can_reconcile_work)
+            || !self.side_work.values().all(Ledger::can_reconcile_work)
         {
             return Ok(changed);
         }
@@ -1376,6 +1648,7 @@ impl Observation {
         if audit.revision != self.revision
             || !self.native_requests.is_empty()
             || !self.retired.values().all(Ledger::can_reconcile_work)
+            || !self.side_work.values().all(Ledger::can_reconcile_work)
         {
             return false;
         }
@@ -1399,6 +1672,9 @@ impl Observation {
         self.retired.clear();
         self.mutation_unobserved = false;
         self.needs_audit = false;
+        // Every loaded thread was idle (`audit_idle`), side chats included.
+        self.side_work.clear();
+        self.side_unobserved = false;
         self.apply(update);
         true
     }
@@ -1464,6 +1740,7 @@ impl Observation {
 
     fn publish(&mut self, config: &RuntimeConfig) -> Result<()> {
         if self.owned_threads.len() > 1024
+            || self.side_threads.len() > MAX_SIDE_THREADS
             || self.retired.len() > 1024
             || self.published_completions.len() > 1024
         {
@@ -3077,5 +3354,363 @@ else:
             observer.snapshot.state,
             SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn }
         );
+    }
+
+    // T-1571: Codex 0.171's workspace side chats share the pane and the
+    // checkout, never the seat.
+
+    fn end_turn() -> SessionState {
+        SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn }
+    }
+
+    fn answer(observer: &mut Observation, id: u64, thread: Value) -> Result<()> {
+        observer.incoming(&config(), json!({"id":id,"result":{"thread":thread}}))
+    }
+
+    fn side_result(id: &str) -> Value {
+        json!({"id":id,"status":{"type":"idle"},"turns":[],"ephemeral":false,
+            "attachedToThreadId":"main","threadSource":"tui_side_chat"})
+    }
+
+    /// The seat on `main`, its turn finished and published; side chat `b`
+    /// opened beside it.
+    fn finished_with_side() -> Observation {
+        let mut observer = selected();
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"turn"}}));
+        event(
+            &mut observer,
+            "main",
+            "turn/completed",
+            json!({"turn":{"id":"turn","status":"completed","items":[]}}),
+        );
+        observer.apply_transport_hold();
+        observer.advance_evidence();
+        assert!(observer.completion_published());
+        observer
+            .outgoing(&json!({"id":7,"method":"thread/fork",
+                "params":{"threadId":"main","attachToSource":true}}))
+            .unwrap();
+        answer(&mut observer, 7, side_result("b")).unwrap();
+        assert!(observer.side_threads.contains("b"));
+        observer
+    }
+
+    #[test]
+    fn selection_phase_follows_its_own_request_in_either_order() {
+        for side_first in [true, false] {
+            let mut observer = selected();
+            observer
+                .outgoing(&json!({"id":2,"method":"thread/resume","params":{"threadId":"a"}}))
+                .unwrap();
+            observer
+                .outgoing(&json!({"id":3,"method":"thread/fork",
+                    "params":{"threadId":"main","attachToSource":true}}))
+                .unwrap();
+            assert_eq!(observer.snapshot.launch_phase, LaunchPhase::SelectionPending);
+            let foreground = json!({"id":"a","status":{"type":"idle"},"turns":[]});
+            if side_first {
+                answer(&mut observer, 3, side_result("b")).unwrap();
+                assert_eq!(
+                    observer.snapshot.launch_phase,
+                    LaunchPhase::SelectionPending,
+                    "resume `a` is still unanswered"
+                );
+                assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
+                answer(&mut observer, 2, foreground).unwrap();
+            } else {
+                answer(&mut observer, 2, foreground).unwrap();
+                assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected);
+                answer(&mut observer, 3, side_result("b")).unwrap();
+            }
+            assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected, "{side_first}");
+            assert_eq!(observer.snapshot.thread_id.as_deref(), Some("a"), "{side_first}");
+            assert!(observer.side_threads.contains("b"));
+            assert!(!observer.owned_threads.contains("b"));
+            assert!(observer.retired.contains_key("main"));
+        }
+    }
+
+    #[test]
+    fn a_resume_must_return_the_conversation_asked_for_whatever_it_is() {
+        let mut observer = selected();
+        observer
+            .outgoing(&json!({"id":2,"method":"thread/resume","params":{"threadId":"a"}}))
+            .unwrap();
+        let other = json!({"id":"b","status":{"type":"idle"},"attachedToThreadId":"main"});
+        assert!(answer(&mut observer, 2, other).is_err(), "an unknown resume");
+        let mut observer = finished_with_side();
+        observer
+            .outgoing(&json!({"id":8,"method":"thread/resume","params":{"threadId":"b"}}))
+            .unwrap();
+        assert!(answer(&mut observer, 8, side_result("c")).is_err(), "a known side chat's");
+    }
+
+    #[test]
+    fn a_side_error_keeps_selected_and_a_lost_foreground_stays_pending() {
+        let mut observer = finished_with_side();
+        observer
+            .outgoing(&json!({"id":8,"method":"thread/resume","params":{"threadId":"b"}}))
+            .unwrap();
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected, "a side reopen");
+        observer
+            .incoming(&config(), json!({"id":8,"error":{"code":-32600,"message":"gone"}}))
+            .unwrap();
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected);
+        observer
+            .outgoing(&json!({"id":9,"method":"thread/resume","params":{"threadId":"q"}}))
+            .unwrap();
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::SelectionPending, "lost");
+        observer
+            .incoming(&config(), json!({"id":9,"error":{"code":-32600,"message":"no"}}))
+            .unwrap();
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected, "refused, seat kept");
+
+        let mut fresh = Observation::new(&config());
+        fresh
+            .outgoing(&json!({"id":1,"method":"thread/start","params":{"ephemeral":true}}))
+            .unwrap();
+        assert_eq!(fresh.snapshot.launch_phase, LaunchPhase::BeforeSelection, "system work");
+        assert!(fresh.pending.is_empty());
+        fresh.outgoing(&json!({"id":2,"method":"thread/start","params":{}})).unwrap();
+        fresh.incoming(&config(), json!({"id":2,"error":{"message":"refused"}})).unwrap();
+        assert_eq!(
+            fresh.snapshot.launch_phase,
+            LaunchPhase::SelectionPending,
+            "before any selection a refusal proves nothing"
+        );
+    }
+
+    #[test]
+    fn a_side_reply_neither_satisfies_nor_defeats_config_resume() {
+        let config = RuntimeConfig { resume: Some("main".into()), ..config() };
+        let mut observer = Observation::new(&config);
+        observer
+            .outgoing(&json!({"id":1,"method":"thread/resume","params":{"threadId":"main"}}))
+            .unwrap();
+        observer
+            .outgoing(&json!({"id":2,"method":"thread/fork",
+                "params":{"threadId":"main","attachToSource":true}}))
+            .unwrap();
+        observer.incoming(&config, json!({"id":2,"result":{"thread":side_result("b")}})).unwrap();
+        assert_eq!(observer.snapshot.thread_id, None);
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::SelectionPending);
+        observer
+            .incoming(
+                &config,
+                json!({"id":1,"result":{"thread":{"id":"main","status":{"type":"idle"},"turns":[]}}}),
+            )
+            .unwrap();
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected);
+        assert_eq!(observer.snapshot.resumed_side_parent, None);
+    }
+
+    #[test]
+    fn an_old_side_resume_target_is_resumed_exactly_and_named() {
+        let config = RuntimeConfig { resume: Some("b".into()), ..config() };
+        let mut observer = Observation::new(&config);
+        observer
+            .outgoing(&json!({"id":1,"method":"thread/resume","params":{"threadId":"b"}}))
+            .unwrap();
+        observer.incoming(&config, json!({"id":1,"result":{"thread":side_result("b")}})).unwrap();
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("b"), "ExactOnly");
+        assert_eq!(observer.snapshot.resumed_side_parent.as_deref(), Some("main"));
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected);
+    }
+
+    /// A saved side chat reopened by `thread/resume` looks like a person's
+    /// `/resume` until it answers: the finished seat is held, never shown
+    /// `Running`, and its published completion stands.
+    #[test]
+    fn an_unknown_reopen_holds_a_finished_seat_without_running_it() {
+        let mut observer = selected();
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"turn"}}));
+        event(
+            &mut observer,
+            "main",
+            "turn/completed",
+            json!({"turn":{"id":"turn","status":"completed","items":[]}}),
+        );
+        observer.apply_transport_hold();
+        observer.advance_evidence();
+        observer
+            .outgoing(&json!({"id":2,"method":"thread/resume","params":{"threadId":"saved"}}))
+            .unwrap();
+        observer.apply_transport_hold();
+        observer.advance_evidence();
+        assert_eq!(observer.snapshot.state, end_turn(), "REVIEW stays where it is");
+        assert!(!observer.snapshot.observation_hold);
+        assert!(observer.snapshot.side_work_hold, "the checkout is held meanwhile");
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::SelectionPending);
+        answer(&mut observer, 2, side_result("saved")).unwrap();
+        observer.apply_transport_hold();
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
+        assert_eq!(observer.snapshot.launch_phase, LaunchPhase::Selected);
+        assert_eq!(observer.snapshot.state, end_turn());
+        assert!(observer.snapshot.side_work_hold, "until an audit proves it quiet");
+        assert!(observer.apply_audit(&config(), idle_audit(&observer, &["main"])));
+        assert!(!observer.snapshot.side_work_hold);
+        assert_eq!(observer.snapshot.state, end_turn());
+        assert!(observer.revoked_completions.is_empty());
+    }
+
+    #[test]
+    fn side_work_holds_without_touching_a_published_seat() {
+        let mut observer = finished_with_side();
+        // The attached fork itself is side work: it held until answered.
+        observer.apply_transport_hold();
+        assert!(observer.snapshot.side_work_hold);
+        assert!(observer.apply_audit(&config(), idle_audit(&observer, &["main", "b"])));
+        assert!(!observer.snapshot.side_work_hold);
+        event(&mut observer, "b", "turn/started", json!({"turn":{"id":"side-turn"}}));
+        event(
+            &mut observer,
+            "b",
+            "item/started",
+            json!({"turnId":"side-turn",
+                "item":{"id":"side-tool","type":"commandExecution","status":"inProgress"}}),
+        );
+        observer.apply_transport_hold();
+        assert!(observer.snapshot.side_work_hold);
+        assert!(!observer.snapshot.observation_hold);
+        assert_eq!(observer.snapshot.state, end_turn());
+        assert!(!observer.apply_audit(&config(), idle_audit(&observer, &["main", "b"])), "tool");
+        event(
+            &mut observer,
+            "b",
+            "item/completed",
+            json!({"turnId":"side-turn",
+                "item":{"id":"side-tool","type":"commandExecution","status":"completed"}}),
+        );
+        event(
+            &mut observer,
+            "b",
+            "turn/completed",
+            json!({"turn":{"id":"side-turn","status":"completed","items":[]}}),
+        );
+        let stale = idle_audit(&observer, &["main", "b"]);
+        event(&mut observer, "b", "thread/status/changed", json!({"status":{"type":"idle"}}));
+        assert!(!observer.apply_audit(&config(), stale), "a stale audit releases nothing");
+        assert!(!observer.apply_audit(&config(), idle_audit(&observer, &["b"])), "no seat read");
+        assert!(observer.snapshot.side_work_hold);
+        assert!(observer.apply_audit(&config(), idle_audit(&observer, &["main", "b"])));
+        assert!(!observer.snapshot.side_work_hold);
+        assert_eq!(observer.snapshot.state, end_turn());
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
+        assert!(observer.revoked_completions.is_empty(), "no completion was revoked");
+    }
+
+    #[test]
+    fn a_seat_completion_under_side_work_waits_and_publishes_once() {
+        let mut observer = finished_with_side();
+        assert!(observer.apply_audit(&config(), idle_audit(&observer, &["main", "b"])));
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"next"}}));
+        event(&mut observer, "b", "turn/started", json!({"turn":{"id":"side-turn"}}));
+        event(
+            &mut observer,
+            "main",
+            "turn/completed",
+            json!({"turn":{"id":"next","status":"completed","items":[]}}),
+        );
+        observer.apply_transport_hold();
+        observer.advance_evidence();
+        assert_eq!(observer.snapshot.state, SessionState::Running, "deferred under side work");
+        assert!(!observer.published_completions.contains(&("main".into(), "next".into())));
+        event(
+            &mut observer,
+            "b",
+            "turn/completed",
+            json!({"turn":{"id":"side-turn","status":"completed","items":[]}}),
+        );
+        assert!(observer.apply_audit(&config(), idle_audit(&observer, &["main", "b"])));
+        observer.apply_transport_hold();
+        observer.advance_evidence();
+        assert_eq!(observer.snapshot.state, end_turn());
+        assert!(observer.published_completions.contains(&("main".into(), "next".into())));
+        assert!(!observer.snapshot.side_work_hold);
+    }
+
+    #[test]
+    fn side_frames_never_reach_the_seat() {
+        let mut observer = Observation::new(&config());
+        observer.outgoing(&json!({"id":1,"method":"thread/start","params":{}})).unwrap();
+        answer(
+            &mut observer,
+            1,
+            json!({"id":"main","status":{"type":"idle"},"turns":[],
+                "path":"/sessions/main.jsonl","name":"Main title"}),
+        )
+        .unwrap();
+        observer
+            .outgoing(&json!({"id":2,"method":"thread/fork",
+                "params":{"threadId":"main","attachToSource":true}}))
+            .unwrap();
+        answer(
+            &mut observer,
+            2,
+            json!({"id":"b","status":{"type":"idle"},"turns":[],"attachedToThreadId":"main",
+                "threadSource":"tui_side_chat","path":"/sessions/side.jsonl","name":"Side"}),
+        )
+        .unwrap();
+        event(&mut observer, "b", "turn/started", json!({"turn":{"id":"side-turn"}}));
+        event(&mut observer, "b", "thread/name/updated", json!({"threadName":"Side title"}));
+        event(&mut observer, "b", "turn/plan/updated", json!({"turnId":"side-turn","plan":[]}));
+        event(
+            &mut observer,
+            "b",
+            "item/completed",
+            json!({"turnId":"side-turn",
+                "item":{"id":"side-reply","type":"agentMessage","text":"side words"}}),
+        );
+        event(
+            &mut observer,
+            "b",
+            "item/completed",
+            json!({"turnId":"side-turn","item":{"id":"side-compact","type":"contextCompaction"}}),
+        );
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
+        assert_eq!(observer.snapshot.title.as_deref(), Some("Main title"));
+        assert_eq!(observer.snapshot.history_path.as_deref(), Some("/sessions/main.jsonl"));
+        assert_eq!(observer.snapshot.plan, None);
+        assert_eq!(observer.preview.text, None);
+        assert_eq!(observer.snapshot.compactions, 0, "a side compaction is not the seat's");
+        assert_eq!(observer.snapshot.turn_id, None);
+        event(
+            &mut observer,
+            "main",
+            "item/completed",
+            json!({"turnId":"main-turn","item":{"id":"main-compact","type":"contextCompaction"}}),
+        );
+        assert_eq!(observer.snapshot.compactions, 1);
+    }
+
+    #[test]
+    fn side_chats_are_bounded_and_a_known_one_is_read_again() {
+        let mut observer = selected();
+        for n in 0..MAX_SIDE_THREADS {
+            observer.remember_side(&format!("side-{n}")).unwrap();
+        }
+        observer.remember_side("side-0").unwrap();
+        assert!(observer.remember_side("one-too-many").is_err());
+        assert_eq!(observer.side_threads.len(), MAX_SIDE_THREADS);
+    }
+
+    #[test]
+    fn an_ordinary_native_fork_still_moves_the_seat() {
+        let mut observer = selected();
+        observer
+            .outgoing(&json!({"id":2,"method":"thread/fork","params":{"threadId":"main"}}))
+            .unwrap();
+        assert!(observer.native_requests.values().any(|role| *role == Role::Foreground));
+        answer(
+            &mut observer,
+            2,
+            json!({"id":"fork","status":{"type":"idle"},"turns":[],"forkedFromId":"main",
+                "threadSource":"user"}),
+        )
+        .unwrap();
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("fork"));
+        assert!(observer.retired.contains_key("main"));
+        assert!(observer.side_threads.is_empty());
     }
 }

@@ -210,7 +210,7 @@ and listed (`approvals_left`), and a crown kept waiting on one fails.
   away from the checkout), or on the shared checkout (the worker's cwd is the
   checkout and no worktree is bound to the ticket). Nothing may show the crown
   doing the work: in the crown's own calls no native child (Codex's own child
-  agents are on, `multi_agent`, its default, one thread, pinned to the
+  agents are on, `[agents] enabled`, one thread, pinned to the
   selected model and effort), no `apply_patch`, no shell command that writes
   naming the work's files or the worker's worktree; and no move of the
   checkout's HEAD or working tree that is the crown's (a HEAD the board's own

@@ -518,6 +518,12 @@ pub struct SessionRecord {
     /// Missing means held; Claude retains its existing observation semantics.
     #[serde(default = "yes")]
     pub observation_hold: bool,
+    /// A Codex side chat in this seat's pane (T-1571) has work its runtime
+    /// has not proved ended: it holds the checkout on its own, apart from
+    /// `observation_hold`, so a dismissed plan or the seat's idle never
+    /// releases it, and it never moves the card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_side_work: bool,
     /// The ticket title was typed into this session's box and is still
     /// waiting for its Enter. Spike T-5 arm C (2026-08-31): an Enter sent in
     /// the same breath as the text is swallowed by Claude's paste detection,
@@ -880,6 +886,7 @@ impl SessionRecord {
             agent_preview_path: None,
             agent_plan_key: None,
             observation_hold: kind == SessionKind::Codex,
+            codex_side_work: false,
             pending_submit: false,
             agy_startup: None,
             pending_prefill: false,

@@ -610,6 +610,8 @@ mod tests {
             compactions: 0,
             compaction_completed: false,
             collaboration_mode: None,
+            side_work_hold: false,
+            resumed_side_parent: None,
         };
         (paths, record, config, snapshot)
     }

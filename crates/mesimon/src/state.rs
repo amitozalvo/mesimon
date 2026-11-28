@@ -459,6 +459,8 @@ mod tests {
             compactions: 0,
             compaction_completed: false,
             collaboration_mode: None,
+            side_work_hold: false,
+            resumed_side_parent: None,
         };
         assert_eq!(codex_runtime(&path, &record, 1_200)["status"], "missing");
         let save = |snapshot: &mesimon_daemon::agents::codex::Snapshot| {

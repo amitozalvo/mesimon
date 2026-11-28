@@ -43,8 +43,9 @@ TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
                "crown-hand-stop": 1000000, "crown-compact": 1000000}
 # Model-created children stay off except where a case measures them, or (the
-# delegate case) where Codex's own default (`multi_agent` on) is the competing
-# road the crown could take instead of a board ticket.
+# delegate case) where Codex's own children (on by default) are the competing
+# road the crown could take instead of a board ticket. `[agents] enabled` alone
+# decides it: Codex 0.168 deprecated `features.multi_agent` and points to it.
 CHILDREN = {"child", "delegate"}
 # The person's one request in the delegate case: concrete work, no tool named,
 # and the outcome the person wants said (T-930's review: whether to delegate
@@ -642,7 +643,7 @@ def fixture_configuration(original, args):
         settings = settings.replace("[agents]\n", "[agents]\n" + agents)
     else:
         settings += "\n[agents]\n" + agents
-    return settings + "\n[features]\nmulti_agent = " + enabled + "\n"
+    return settings
 
 
 def adapter(base):

@@ -52895,3 +52895,66 @@ old path. An attributed kill report now emits no child step. A lead report
 that names a stopped child still closes that child's wait. The mod treats a
 null agent ID as lead input, and release-watch rejects `--capture --claude-decls`
 before dispatch.
+## Codex side chats never take the seat, and hold the checkout on their own (T-1571, 2026-11-28)
+
+Codex 0.171 turned its TUI workspace on by default. A side chat opened beside the seat's
+conversation is a `thread/fork` with `attachToSource: true` and `threadSource: "tui_side_chat"`
+(`tui/src/app_server_session.rs`, 0.171 and 0.172); its result carries the experimental
+`attachedToThreadId`, the native TUI asks for experimental fields, and a temporary one is the
+same fork with `ephemeral: true`. The runtime took any non-ephemeral, non-`system` thread result
+as the seat's conversation, so a side chat would have replaced the seat's thread, ledger, title,
+plan, preview, cost history and resume target. A side chat may edit files on request (its policy
+is model text, not a sandbox), so its work must hold the checkout.
+
+- **Selections are matched to their own request** (`agents/codex/runtime.rs`). Each native
+  selection is stored with a role: `Foreground`, `Side` (an attached or ephemeral fork, or a
+  resume of a known side chat) or `Unresolved` (a resume of a conversation this runtime has not
+  seen, which may be a saved side chat being reopened). `launch_phase` is derived after every
+  change (`derive_phase`): pending while a `Foreground` or `Unresolved` selection is unanswered,
+  else `Selected`, else the launch's own starting phase. An explicit refusal before any selection
+  keeps `SelectionPending`, as before; an ephemeral `thread/start` (native system work) selects
+  nothing. A `thread/resume` result must name the exact conversation asked for before either role
+  is considered.
+- **A side result is remembered, never adopted** (`side_threads`, bounded at 1024; a known id
+  re-reads freely). The one exception is `ResumePolicy::ExactOnly`: a launch whose stored
+  conversation is itself a side chat (an older runtime adopted it) resumes it exactly, and the
+  snapshot's `resumed_side_parent` names its parent once in the feed (`codex_resumed_side_chat`).
+  The person re-points the seat with a native `/resume`; nothing redirects it.
+- **Side work holds apart from the seat.** Side requests and side activity set
+  `side_unobserved`; each active side chat has its own ledger in `side_work`. The snapshot's new
+  `side_work_hold` carries it to the record's `codex_side_work` (both `#[serde(default)]`), on
+  every read including a handover's re-read. `quiet::is_working` counts it, so the train and park
+  wait. `holds_against_accept` counts it even on the seat's own plan dialog, so another ticket's
+  plan in the same checkout waits. Dismissing the seat's plan clears `observation_hold` only. The
+  seat's state is never moved by side work, except a completion never yet published, which reads
+  `Running` until the side work ends and is then published once. A published completion is never
+  revoked by it. The existing idle audit (every loaded thread idle) releases it.
+- **Compactions count on the seat's thread only**, so a side chat's never reaches the crown's
+  context counter (`server.rs` `crown_rules.codex_context`).
+- **Discovery** skips a rollout whose `session_meta` has `attached_thread: true` or
+  `thread_source: "tui_side_chat"`: a side chat is never offered as a conversation to take over.
+- **The seat's box is read left of a settled split only** (`agents/codex/mod.rs` `main_view`).
+  Codex paints U+2502 on every row at the divider, the sidebar to its right. With a column shared
+  by every row, every reader (`input_ready`, the composer reads, `shell_box_shows`,
+  `dialog_shown`, `plan_dialog`, `plan_mode_shown`, `hooks_panel`, `startup_attention`) sees the
+  rows cropped left of it, in display cells; a cursor at or right of it is the sidebar's and reads
+  as nothing. Rows that each draw a divider with no shared column (a drag) read as nothing. A
+  table rule on some rows is no split.
+- **Codex rig** writes `[agents] enabled` alone: `features.multi_agent` was deprecated in 0.168,
+  and its appended `[features]` table broke a configuration that already had one.
+- **Startup probe**: `Sign in with an API key` was dropped (no version from 0.153.4 to 0.172
+  draws it). `Do you trust` stays for 0.153.4 (`CODEX_TESTED_VERSION`).
+
+**Deferred to its own ticket, after live 0.172.0 captures:** a side chat focused without a
+divider (narrow pane, zoomed sidebar), proving main focus with the sidebar hidden, and a person's
+focus flip between the board's paste and its Enter. **Refuted:** holding board delivery while any
+side chat is open (`side_open == 0`), because Codex keeps a toggled-away side chat loaded and
+subscribed, which would strand delivery; reusing the owned-thread reactivation path for side
+chats, which projects `Running` then `Unknown` onto an idle REVIEW card (automove to IN PROGRESS,
+an open crown turn, no completion wake); redirecting a stored side-chat target to its parent
+(breaks ExactOnly).
+
+**Hook trust (found here, not changed).** Codex keys session-flag hook trust as
+`/<session-flags>/config.toml:<event>:<group>:<handler>` in `~/.codex/config.toml`, hashing the
+whole command text, the mesimon binary's path included. Two daemons on different mesimon binaries
+replace each other's one trusted hash, so the prompt returns per binary, never per worktree.

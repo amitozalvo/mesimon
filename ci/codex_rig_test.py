@@ -227,9 +227,22 @@ class CrownTests(unittest.TestCase):
             config = tomllib.loads(rig.fixture_configuration(original, argparse.Namespace(
                 case=case, model="small", effort="low")))
             self.assertEqual(config["agents"]["enabled"], enabled)
-            self.assertEqual(config["features"]["multi_agent"], enabled)
+            self.assertNotIn("multi_agent", config.get("features", {}),
+                             "deprecated since Codex 0.168; [agents] enabled decides")
             self.assertEqual(config["agents"].get("max_threads"), 1 if enabled else None)
             self.assertEqual(config["agents"]["default_subagent_model"], "small")
+
+    def test_a_person_s_agents_and_features_tables_survive_the_fixture(self):
+        # T-1571: the rig appended a second [features] table, which TOML
+        # refuses when the person's own configuration already has one.
+        original = ('model = "small"\nmodel_reasoning_effort = "low"\n'
+                    '[agents]\nmax_threads = 2\n[features]\nshell_snapshot = true\n')
+        for case, enabled in (("child", True), ("forge", False)):
+            config = tomllib.loads(rig.fixture_configuration(original, argparse.Namespace(
+                case=case, model="small", effort="low")))
+            self.assertEqual(config["agents"]["enabled"], enabled, case)
+            self.assertEqual(config["agents"]["max_threads"], 2, "the person's own limit stands")
+            self.assertEqual(config["features"], {"shell_snapshot": True}, case)
 
     def test_native_turn_allowance_stops_a_crown_fixture(self):
         with tempfile.TemporaryDirectory() as directory:
