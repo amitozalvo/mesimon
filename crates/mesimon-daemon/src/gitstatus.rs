@@ -313,9 +313,11 @@ fn read_manifest(path: &Path) -> Manifest {
         _ => return Manifest::Unverified,
     }
     let mut text = String::new();
-    match file.take(MANIFEST_MAX_BYTES).read_to_string(&mut text) {
-        Ok(_) => Manifest::Text(text),
-        Err(_) => Manifest::Unverified,
+    // One byte past the bound: a file grown since its length was read is
+    // not mistaken for one that ended there.
+    match file.take(MANIFEST_MAX_BYTES + 1).read_to_string(&mut text) {
+        Ok(_) if text.len() <= MANIFEST_MAX_BYTES as usize => Manifest::Text(text),
+        _ => Manifest::Unverified,
     }
 }
 
@@ -606,6 +608,12 @@ mod tests {
         let declared = "[submodule \"vendor\"]\n\tpath = vendor\n\turl = ../vendor\n";
         std::fs::write(dir.join(".gitmodules"), declared).unwrap();
         assert_eq!(census(&dir), ["leg"], "a manifest in bounds excludes vendor");
+        // Exactly at the bound it is still read.
+        let fill = MANIFEST_MAX_BYTES as usize - declared.len() - 2;
+        let exact = format!("{declared}#{}\n", "x".repeat(fill));
+        assert_eq!(exact.len(), MANIFEST_MAX_BYTES as usize);
+        std::fs::write(dir.join(".gitmodules"), &exact).unwrap();
+        assert_eq!(census(&dir), ["leg"], "a manifest at the bound excludes vendor");
         let padding = format!("# {}\n", "x".repeat(MANIFEST_MAX_BYTES as usize));
         std::fs::write(dir.join(".gitmodules"), format!("{declared}{padding}")).unwrap();
         assert!(!census(&dir).contains(&"vendor".to_string()), "{:?}", census(&dir));
