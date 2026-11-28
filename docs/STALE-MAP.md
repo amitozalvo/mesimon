@@ -53189,3 +53189,58 @@ nothing and the row names the ticket; told lights `woke`. `ui`
 `the_crown_s_page_counts_what_is_still_to_arrive` (was `…_from_other_boards`).
 `crown_e2e::the_crown_wake_waits_for_a_person_at_the_crown_s_box`: the held row names the worker.
 **Owed:** the CHANGELOG line widens: the crown's page also counts the news waiting for it.
+## A board starts like another: Setup's fourth answer and Settings › Behaviour › Import (T-1532, 2026-11-28, the author: "copy from other board ∙ tags and columns (potentially more) ∙ this will allow users to create more boards quickly provided their structure is the same"; on the proposal: "1. both 2. open boards 3. three 4. no, it's ok", then "settings should be 'import'", then "go")
+
+**Decided on a proposal Artifact with frames.** Both roads (Setup and Settings); the list is the
+boards open in mesimon right now only (no folder field, no linked boards: there is no registry of
+closed boards, T-733's finding); three switches, all on; nothing outside `columns.toml` comes
+along (the crown's instructions file and `.mesimon-worktree-init.sh` are the repository's). The
+Settings row is named **Import**; Setup's answer stays **Like another board**.
+
+**What a structure is** (`core/src/structure.rs`, no I/O): everything `columns.toml` holds but the
+tickets', the counter (`next_key`), the crown (a ticket), sessions, `setup_pending` and team state.
+`lay(board, src, parts, Lay)` refuses columns while a ticket here, archived included, would lose
+its column (`Stranded::words`: `T-2 is in REVIEW, which billing-api has no column for`) and then
+changes nothing; columns replace whole; tags replace whole on a fresh board (`Lay::Fresh`, so the
+three starters do not linger) and are added by name and group onto an existing one (`Lay::Onto`,
+its own keep their colours, `MAX_TAGS_PER_GROUP` holds); settings copy every board switch and
+prompt, the workspace, the default column and tiers (merged by id, so no ticket loses its tier);
+`prune_dangling_refs` runs last. `merge_into` is the caller's, on `set_merge_into`'s road so the
+forge state follows (`finish_structure`; a refused merge target keeps the rest written and says
+`merging stays as it was: …`).
+
+**Reading the source** (`store::read_structure`): the other folder's `columns.toml` alone through
+the loader's own checks (conflict markers, parse, a newer schema refused, pre-v4 seeded with the
+template rules), refused in words and never quarantined or written. `board_of` is now the one
+`ColumnsFile → Board` both the load and this read use. The daemon canonicalises the folder,
+refuses its own (`that is this board`) and reads on the writer: a small file, nothing forked.
+The TUI reads the same function off the draw thread for its rows (`boards::sources`: the T-733
+walk, then each board's file; one that will not read is left out).
+
+**Wire.** `ApplySetup` gained `like: Option<Like>` (`#[serde(default)]`): its columns replace the
+template's only on an empty board and keep their own agent rules (Setup's `agent_tools` applies
+only to a template's); with settings on, its merge target, workspace and brief replace Setup's.
+`Command::ImportBoard { folder, parts }`, local only (`agent_allows` no, logged with the other
+board-wide settings). `command.rs` and `mcp.rs` changed, so the full workspace suite runs after
+merge.
+
+**TUI.** Setup: the fourth answer (quiet with `no other board is open: open it in mesimon, then
+come back` while none is, looked for again every 2 s on the first page; Enter there stays), then
+Which board (`name  7 columns ∙ 12 tags ∙ ~/path`) and What comes along (Space switches, a new
+`Verb::SetupSwitch`; `s` is the first page's only), the preview laying the chosen board's columns
+and tags, its card in the column TODO's `on_working` names. Settings: `Verb::Import`, last on
+Behaviour under a BOARD heading, a door reading `N open` (the walk re-run every 5 s while the page
+shows); `Mode::Import { idx, from }` / `Scope::Import` draws a row dialog 84 wide
+(`draw_rows_with` takes its width now) with each row's facts on its own line, three switches, a
+gap the cursor steps over, and Import; Esc goes back a page. **Differs from the frames:** the
+practice board's header does not say `∙ like mesimon` (the header has no such mark, and the
+columns say it); a row dialog marks the cursor by its ground, not `›`.
+
+**Tests:** `structure::tests` (8), `store::another_boards_structure_is_read_and_never_written`,
+`setup::like_another_board_becomes_the_outcome`, `…_waits_for_an_open_board`,
+`the_preview_is_the_board_it_would_make`, `every_page_holds_still_and_speaks` (now the fourth
+answer too), `app::import_sends_the_switches_and_refuses_stranding_columns`,
+`import_offers_columns_every_ticket_keeps`, `setup_e2e::like_another_board_and_import_copy_its_structure`;
+goldens `setup_like{,_which,_parts,_parts_off,_ready}_120x30`, `settings_import{,_from,_stranded}_120x30`,
+`settings_behaviour_120x30_end`, and `setup_work`, `settings_behaviour_board`,
+`settings_behaviour_60x20_end`, `settings_integration_120x30` reminted for the new row and answer.

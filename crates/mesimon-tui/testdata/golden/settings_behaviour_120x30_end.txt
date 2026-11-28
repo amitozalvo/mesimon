@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   6 tickets
+
+   TOD╭─ SETTINGS ∙ MACHINE ─────────────────────────────────────────────────────────────────────────────────────╮   0
+      │                                                                                                          │
+   Dec│  Theme               Enter on a card           ○ agent   ● ticket page                                   │
+      │                      Mouse                     ● on                                                      │
+   Key│  Appearance          Editor                    auto                                                      │
+      │                                                                                                          │
+      │  Notifications      SNOOZE                                                                               │
+      │                      Comes back                ● lit     ○ quiet                                         │
+      │▎ Behaviour           Week starts on            Monday                                                    │
+      │                                                                                                          │
+      │  Agents             MERGE                                                                                │
+      │                      Merge into                ● main    ○ pull requests                                 │
+      │  Crown               Integration branch        not set                                                   │
+      │                                                                                                          │
+      │  Terminal           REMOTE                                                                               │
+      │                      Fetch from the remote     ● off     ○ 1 min           ○ 5 min   ○ 15 min            │
+      │  Usage                                                                                                   │
+      │                     AUTO MERGE                                                                           │
+      │  About               Auto merge                ● on                                                      │
+      │                      Tells the agent           ● on                                                      │
+      │                                                                                                          │
+      │                     BOARD                                                                                │
+      │                      Import                    none open ›                                               │
+      │                                                                                                          │
+      │                     columns, tags or settings from a board open in mesimon ∙ no ticket moves             │
+      ╰───────────────────────────────────────────────── jk select ∙ enter change ∙ b this board ∙ esc sections ─╯
+
+ SETTINGS                                                                                                        ? keys

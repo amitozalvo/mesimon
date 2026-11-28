@@ -816,6 +816,19 @@ pub enum Command {
         merge_into: crate::board::MergeInto,
         workspace: crate::board::WorkspaceStrategy,
         agent_tools: crate::board::AgentTools,
+        /// "Like another board" (T-1532): the board open on this machine
+        /// whose structure this one starts with, in place of the template's
+        /// columns for what its switches bring. Absent, the template.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        like: Option<crate::structure::Like>,
+    },
+    /// Settings › Behaviour › Import (T-1532): another board's columns,
+    /// tags or settings laid on this one, by its repository's folder.
+    /// Columns are refused while a ticket here would lose its column. Local
+    /// only, as Setup is: every setting it writes is the person's.
+    ImportBoard {
+        folder: String,
+        parts: crate::structure::Parts,
     },
     /// Whether the crown may archive and restore tickets with
     /// `archive_ticket` (`Board::crown_archives`, T-590). Local only: taking
@@ -1896,6 +1909,7 @@ impl Command {
             | SetMergeInto { .. }
             | PromoteMain
             | ApplySetup { .. }
+            | ImportBoard { .. }
             | SetBoardWorkspace { .. }
             | SetCrownArchives { .. }
             | SetCrownWatches { .. }

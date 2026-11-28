@@ -340,7 +340,18 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
         let (w, h) = qr.cells();
         Picture { w, h: h + 1, paint: &paint }
     });
-    draw_rows_with(f, app, *idx, &title, &words, &headings, field, placeholder, picture);
+    draw_rows_with(
+        f,
+        app,
+        *idx,
+        &title,
+        &words,
+        &headings,
+        field,
+        placeholder,
+        picture,
+        dialog::MAX_W,
+    );
 }
 
 /// Under the pairing QR: what to do with it.
@@ -429,6 +440,19 @@ pub(super) fn draw_boards(f: &mut Frame, app: &App) {
     draw_rows(f, app, *idx, "REACHES BOARDS", &words, &[], field);
 }
 
+/// How wide the import list may be drawn (T-1532), the screen allowing.
+const IMPORT_W: u16 = 84;
+
+/// The import list (T-1532), one level under Settings › Behaviour: the
+/// open boards, then the chosen one's switches, a gap, and Import. Each
+/// row's words are its own line; the line under them is the page's.
+pub(super) fn draw_import(f: &mut Frame, app: &App) {
+    let Mode::Import { idx, .. } = &app.mode else { return };
+    let (title, rows, gaps) = app.import_view();
+    // Wider than a row dialog: each row carries its own facts on its line.
+    draw_rows_with(f, app, *idx, &title, &rows, &gaps, None, "", None, IMPORT_W);
+}
+
 fn draw_dense(
     f: &mut Frame,
     app: &App,
@@ -455,7 +479,7 @@ fn draw_rows(
     headings: &[bool],
     field: Option<(&str, &crate::text::EditBuffer)>,
 ) {
-    draw_rows_with(f, app, idx, name, items, headings, field, "", None);
+    draw_rows_with(f, app, idx, name, items, headings, field, "", None, dialog::MAX_W);
 }
 
 /// A picture a row dialog draws with its rows (the pairing QR, T-497): `w`
@@ -505,6 +529,7 @@ fn draw_rows_with(
     field: Option<(&str, &crate::text::EditBuffer)>,
     placeholder: &str,
     picture: Option<Picture>,
+    max_w: u16,
 ) {
     let theme = &app.theme;
     if items.is_empty() {
@@ -514,9 +539,9 @@ fn draw_rows_with(
     let rows_h = items.len() as u16 + 2;
     let placed = picture.and_then(|p| Some((place(f.area(), rows_h, &p)?, p)));
     let (inner_h, inner_max) = match &placed {
-        Some((Place::Beside, p)) => (rows_h.max(p.h), dialog::MAX_W + PICTURE_GAP + p.w),
-        Some((Place::Below, p)) => (rows_h + 1 + p.h, dialog::MAX_W),
-        None => (rows_h, dialog::MAX_W),
+        Some((Place::Beside, p)) => (rows_h.max(p.h), max_w + PICTURE_GAP + p.w),
+        Some((Place::Below, p)) => (rows_h + 1 + p.h, max_w),
+        None => (rows_h, max_w),
     };
     let area = dialog::centred(f.area(), inner_h, inner_max);
     let frame_w = area.width.saturating_sub(2) as usize;

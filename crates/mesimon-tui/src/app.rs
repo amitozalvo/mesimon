@@ -6,6 +6,7 @@
 mod background;
 pub(crate) mod boards;
 mod images;
+mod import;
 use background::ReadKey;
 pub(crate) mod launch;
 mod search;
@@ -654,6 +655,13 @@ pub enum Mode {
         typing: Option<EditBuffer>,
         armed: bool,
     },
+    /// Settings › Behaviour › Import (T-1532): the boards open on this
+    /// machine, then, `from` one of them, its three switches and the
+    /// Import row.
+    Import {
+        idx: usize,
+        from: Option<usize>,
+    },
     /// The CLAUDE.md offer's confirm dialog (T-217): the snippet that would
     /// be written, shown verbatim over the board, with four ways out. No
     /// `idx` — it is a question, not a list, and its answers are its keys.
@@ -1205,6 +1213,18 @@ fn step(idx: usize, n: usize, down: bool) -> usize {
     } else {
         idx.saturating_sub(1)
     }
+}
+
+/// `path` with the home folder written `~`, as a person would type it
+/// (T-1532), scrubbed for drawing.
+pub(crate) fn tilde_home(path: &str) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let shown = match home.as_deref().and_then(|h| std::path::Path::new(path).strip_prefix(h).ok())
+    {
+        Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => path.to_string(),
+    };
+    mesimon_core::text::scrub_cells(&shown, false)
 }
 
 /// A path as a note wrote it, rooted: `~/` through `$HOME`, an absolute
@@ -2253,6 +2273,12 @@ pub struct App {
     pub(crate) boards_rx: Option<Receiver<Vec<crate::boards::OpenBoard>>>,
     /// The walk itself, set in `lib.rs::run`; a test app has none.
     pub(crate) board_scanner: Option<crate::boards::Scanner>,
+    /// The boards an import may come from, with what each file holds
+    /// (T-1532); `None` until the first look answers.
+    pub(crate) import_sources: Option<Vec<crate::boards::Source>>,
+    pub(crate) import_rx: Option<Receiver<Vec<crate::boards::Source>>>,
+    pub(crate) import_scanned_at: Option<u64>,
+    pub(crate) import_parts: mesimon_core::structure::Parts,
     /// The machine's agent tiers (T-443), off the snapshot: the layer under
     /// `board.tiers`. Read through `App::tiers()`, never alone.
     pub machine_tiers: mesimon_core::tier::MachineTiers,
@@ -3199,6 +3225,10 @@ impl App {
             open_boards: None,
             boards_rx: None,
             board_scanner: None,
+            import_sources: None,
+            import_rx: None,
+            import_scanned_at: None,
+            import_parts: Default::default(),
             machine_tiers: Default::default(),
             model_homes: None,
             tier_models: Default::default(),
@@ -3442,6 +3472,7 @@ impl App {
             self.prefs.clone(),
             self.repo_root.clone(),
             self.setup_probes,
+            self.board_scanner,
         ) {
             Ok(s) => {
                 self.setup = Some(Box::new(s));
@@ -3476,6 +3507,7 @@ impl App {
             // for Settings, not a question for someone who has not yet
             // seen an agent work.
             agent_tools: mesimon_core::board::AgentTools::Full,
+            like: o.like.clone(),
         })?;
         if let Response::Err { message } = sent {
             self.status = message;
@@ -5906,6 +5938,7 @@ impl App {
         // the loop the way the keypress used to, spinner and all.
         dirty |= self.poll_merge()?;
         dirty |= self.poll_boards();
+        dirty |= self.poll_import();
         // The snapshot in flight (T-812): its answer lands here, on the
         // thread that never waited for it.
         dirty |= self.poll_snapshot()?;
@@ -6491,6 +6524,7 @@ impl App {
             | Mode::Tiers { idx, naming: None }
             | Mode::TierEdit { idx, field: None, .. }
             | Mode::Boards { idx, typing: None, .. }
+            | Mode::Import { idx, .. }
             | Mode::Links { idx, .. }
             | Mode::Summary { idx, .. }
             | Mode::PullRequests { idx, .. }
@@ -10197,6 +10231,7 @@ impl App {
             Mode::TierEdit { .. } => Scope::TierEdit,
             Mode::Boards { typing: Some(_), .. } => Scope::Input,
             Mode::Boards { .. } => Scope::Boards,
+            Mode::Import { .. } => Scope::Import,
             Mode::Brief { .. } => Scope::Brief,
             Mode::CrownOffer { .. } => Scope::CrownOffer,
             Mode::CrownPlaybook { .. } => Scope::CrownPlaybook,
@@ -10266,6 +10301,7 @@ impl App {
                     | Scope::Tiers
                     | Scope::TierEdit
                     | Scope::Boards
+                    | Scope::Import
                     | Scope::Brief
                     | Scope::CrownOffer
                     | Scope::CrownPlaybook
@@ -10805,6 +10841,8 @@ impl App {
             tour_tryable: self.tour.as_ref().is_some_and(|t| !t.trying && t.lesson().ask.is_some()),
             setup_back: self.setup.as_ref().is_some_and(|s| s.at > 0),
             setup_ready: self.setup.as_ref().is_some_and(|s| s.ready()),
+            setup_skip: self.setup.as_ref().is_some_and(|s| s.at == 0),
+            setup_switches: self.setup.as_ref().is_some_and(|s| s.switching()),
             board_worktree: self.board.workspace == Some(WorkspaceStrategy::Worktree),
             prompts: self.board.prompts.clone(),
             background_task_prompt_selected: matches!(self.mode, Mode::Prompts { idx, editing: None }
@@ -10849,6 +10887,9 @@ impl App {
             tier_edit_enter_word: "",
             crown_links: String::new(),
             boards_enter_word: "",
+            import_word: String::new(),
+            import_enter_word: "",
+            import_switches: false,
             tier_on_step: false,
             tier_on_model: false,
             tier_models_refresh: false,
@@ -10857,6 +10898,7 @@ impl App {
         // Agent tiers (T-443): the rows, the dialogs' Enter words and `^r`.
         self.fill_tier_ctx(&mut ctx);
         self.fill_boards_ctx(&mut ctx);
+        self.fill_import_ctx(&mut ctx);
         // The sharing dialog's Enter reads its word off the row under the
         // cursor, which only the mode knows.
         if let Mode::Sharing { idx, armed, .. } = &self.mode {
@@ -11969,6 +12011,7 @@ impl App {
             }
             // The boards this one reaches (T-733).
             Verb::CrownLinks => self.open_boards_list(),
+            Verb::Import => self.open_import(),
             Verb::CrownPlaybook => {
                 if !self.is_practice() {
                     self.open_crown_playbook(true);
@@ -13151,6 +13194,13 @@ impl App {
                     s.skip()?;
                 }
             }
+            Verb::SetupSwitch => {
+                if let Some(s) = self.setup.as_mut() {
+                    s.switch()?;
+                } else if matches!(self.mode, Mode::Import { .. }) {
+                    self.import_switch();
+                }
+            }
             Verb::AdoptObserve => self.adopt_external(false)?,
             // Shift+Tab on a ticket that has not started yet (T-309): the
             // composer's pick, still open. The composer and the editor keep
@@ -13560,6 +13610,7 @@ impl App {
                     *idx = step(*idx, n, down);
                 }
             }
+            Scope::Import => self.import_step(down),
             // Any motion disarms an unlink's first press.
             Scope::Boards => {
                 let n = self.board_rows().len();
@@ -13780,6 +13831,7 @@ impl App {
             Scope::Sharing => self.sharing_act(),
             Scope::Tiers => self.tiers_act(),
             Scope::Boards => self.boards_act(),
+            Scope::Import => self.import_act(),
             Scope::TierEdit => self.tier_edit_act(),
             // A column row is a toggle, a cycle, the sort or the delete; the
             // dialog STAYS and the row relabels off the snapshot.
@@ -13921,6 +13973,7 @@ impl App {
                 self.mode = Mode::Normal;
             }
             Scope::Boards => self.return_to_settings(Verb::CrownLinks),
+            Scope::Import => self.import_back(),
             // Back to the list, on the tier the page was about.
             Scope::TierEdit => {
                 let Mode::TierEdit { id, .. } = &self.mode else { return };
@@ -22102,6 +22155,7 @@ mod tests {
             Default::default(),
             "/practice".into(),
             false,
+            None,
         )
         .expect("setup");
         assert!(!setup.sandbox.theme.underline_colors);
@@ -37449,6 +37503,100 @@ mod tests {
         assert_eq!(app.board_prefs.bool(PrefKey::MergeTrain), None, "auto merge as it starts");
         app.refresh().unwrap();
         assert_eq!(app.mode, Mode::Normal, "applied here: not opened again");
+    }
+
+    /// Settings › Behaviour › Import (T-1532): the door opens the list of
+    /// open boards, Enter on one opens its switches with the cursor on
+    /// Import, and Enter there sends the switches as they stand. Columns a
+    /// ticket would lose its column to are refused before anything is sent.
+    #[test]
+    fn import_sends_the_switches_and_refuses_stranding_columns() {
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let enter = |app: &mut App| app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        open_section(&mut app, keymap::SettingsSection::Behaviour);
+        let row = app.settings_row(Verb::Import);
+        assert_eq!(
+            keymap::value(Verb::Import, &app.ctx()),
+            Some(keymap::Value::Door("none open".into()))
+        );
+        app.mode = Mode::Settings { idx: row };
+        enter(&mut app);
+        assert_eq!(app.mode, Mode::Import { idx: 0, from: None });
+        assert_eq!(app.ctx().import_enter_word, "", "no board to choose");
+        app.import_sources = Some(crate::boards::sample_sources());
+        assert_eq!(app.ctx().import_word, "2 open");
+        assert_eq!(app.ctx().import_enter_word, "next");
+        // billing-api has no "todo", "doing" or "done": the columns stay.
+        enter(&mut app);
+        assert_eq!(app.mode, Mode::Import { idx: 4, from: Some(0) });
+        assert_eq!(app.ctx().import_enter_word, "import");
+        let (title, rows, gaps) = app.import_view();
+        assert_eq!(title, "IMPORT FROM BILLING-API");
+        assert_eq!(
+            rows[0].0,
+            "✕ Columns         T-1 is in todo, which billing-api has no column for"
+        );
+        assert_eq!(rows[0].1, "imports tags and settings ∙ this board keeps its columns");
+        assert_eq!(gaps, [false, false, false, true, false]);
+        press(&mut app, 'k');
+        assert_eq!(app.mode, Mode::Import { idx: 2, from: Some(0) }, "the gap is stepped over");
+        press(&mut app, 'k');
+        press(&mut app, 'k');
+        app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+        assert!(app.status.contains("has no column for"), "{}", app.status);
+        press(&mut app, 'j'); // tags
+        app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+        assert!(!app.import_parts.tags);
+        press(&mut app, 'j');
+        press(&mut app, 'j'); // past the gap, onto Import
+        enter(&mut app);
+        let imported: Vec<String> =
+            sent.borrow().iter().filter(|s| s.contains("ImportBoard")).cloned().collect();
+        assert_eq!(imported.len(), 1, "{imported:?}");
+        assert!(imported[0].contains("folder: \"/work/billing-api\""), "{}", imported[0]);
+        assert!(
+            imported[0].contains("parts: Parts { columns: false, tags: false, settings: true }"),
+            "{}",
+            imported[0]
+        );
+        assert_eq!(app.status, "settings imported from billing-api");
+        assert_eq!(app.mode, Mode::Settings { idx: row }, "back on the door");
+        // Esc from the switches is the list, from the list Settings.
+        enter(&mut app);
+        enter(&mut app);
+        assert!(matches!(app.mode, Mode::Import { from: Some(0), .. }));
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Import { idx: 0, from: None });
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Settings { idx: row });
+    }
+
+    /// A board with every ticket's column in the source takes its columns.
+    #[test]
+    fn import_offers_columns_every_ticket_keeps() {
+        let mut board = board_three_columns();
+        for t in &mut board.tickets {
+            t.column = "TODO".into();
+        }
+        board.columns.push(Column::new("TODO", "9"));
+        let (mut app, sent) = App::for_test_logged(board, theme(), false);
+        app.import_sources = Some(crate::boards::sample_sources());
+        app.mode = Mode::Import { idx: 1, from: None };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let (_, rows, _) = app.import_view();
+        assert_eq!(
+            rows[0].0,
+            "● Columns         7 in place of these 4 ∙ all 3 tickets keep theirs"
+        );
+        assert!(rows[1].0.ends_with("adds 12"), "{}", rows[1].0);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let imported: Vec<String> =
+            sent.borrow().iter().filter(|s| s.contains("ImportBoard")).cloned().collect();
+        assert!(
+            imported[0].contains("parts: Parts { columns: true, tags: true, settings: true }"),
+            "{imported:?}"
+        );
+        assert_eq!(app.status, "columns, tags, settings imported from mesimon");
     }
 
     /// The auto-merge offer (T-1126) counts what the train would merge and

@@ -59,8 +59,10 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
         let on = i == setup.cursor;
         let ramp = if on { &theme.sel } else { &theme.rest };
         let mark = if on { "› " } else { "  " };
-        let label_style = if on {
+        let label_style = if on && !o.off {
             Style::default().fg(ramp.base).add_modifier(Modifier::BOLD)
+        } else if o.off {
+            Style::default().fg(ramp.dim2)
         } else {
             Style::default().fg(ramp.dim1)
         };

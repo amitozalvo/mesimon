@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   0 tickets
+
+   TODO                     0    IN PROGRESS              0    REVIEW                   0    DONE                    0
+
+   o  new ticket
+
+
+
+
+
+                 ╭─ IMPORT FROM MESIMON ──────────────────────────────────────────────────────────────╮
+                 │   ● Columns         7 in place of these 4                                          │
+                 │   ● Tags            adds 12                                                        │
+                 │   ● Board settings  merge into main ∙ worktree per ticket ∙ agent sentences        │
+                 │                                                                                    │
+                 │   Import                                                                           │
+                 │                                                                                    │
+                 │     no ticket moves ∙ the crown and Remote Control stay as they are                │
+                 ╰─────────────────────────────── jk select ∙ space switch ∙ enter import ∙ esc back ─╯
+
+
+
+
+
+
+
+
+
+
+ IMPORT  jk select ∙ space switch ∙ enter import ∙ esc back                                                      ? keys

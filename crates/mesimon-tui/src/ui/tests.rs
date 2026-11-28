@@ -1359,6 +1359,22 @@ fn golden_settings_behaviour_board_120() {
     golden("settings_behaviour_board_120x30", &render(&app, 120, 30));
 }
 
+/// Settings › Behaviour › Import (T-1532): the open boards, a board every
+/// ticket keeps its column on, and one a ticket would lose its column to.
+#[test]
+fn golden_settings_import() {
+    let mut app = app_graphite(fixture_archived());
+    app.import_sources = Some(crate::boards::sample_sources());
+    app.mode = Mode::Import { idx: 1, from: None };
+    golden("settings_import_120x30", &render(&app, 120, 30));
+    app.mode = Mode::Import { idx: 4, from: Some(0) };
+    golden("settings_import_stranded_120x30", &render(&app, 120, 30));
+    // With no ticket in a column mesimon lacks, its columns come along.
+    std::sync::Arc::make_mut(&mut app.board).tickets.retain(|t| t.column == "TODO");
+    app.mode = Mode::Import { idx: 4, from: Some(1) };
+    golden("settings_import_from_120x30", &render(&app, 120, 30));
+}
+
 #[test]
 fn golden_settings_integration_branch() {
     let mut app = app_graphite(fixture_archived());
@@ -15144,6 +15160,32 @@ fn golden_setup_first_page() {
 #[test]
 fn golden_setup_pull_requests() {
     golden("setup_ready_prs_120x30", &render(&setting_up("j\n"), 120, 30));
+}
+
+/// Like another board (T-1532), with two boards open: the answer under
+/// the cursor, the board list, the three switches, and the ready page.
+#[test]
+fn golden_setup_like_another_board() {
+    for (keys, name) in [
+        ("jjj", "setup_like_120x30"),
+        ("jjj\nj", "setup_like_which_120x30"),
+        ("jjj\nj\n", "setup_like_parts_120x30"),
+        ("jjj\nj\n ", "setup_like_parts_off_120x30"),
+        ("jjj\nj\n\n", "setup_like_ready_120x30"),
+    ] {
+        let mut board = fixture(false);
+        board.setup_pending = true;
+        let mut app = app_graphite(board);
+        app.setup_armed = true;
+        app.open_setup();
+        let s = app.setup.as_mut().expect("setup");
+        s.sources = Some(crate::boards::sample_sources());
+        for c in keys.chars() {
+            let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+            app.handle_key(code, KeyModifiers::NONE).expect("key");
+        }
+        golden(name, &render(&app, 120, 30));
+    }
 }
 
 #[test]

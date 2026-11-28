@@ -32,6 +32,52 @@ pub struct OpenBoard {
 /// The app's seam to the walk: what `App::board_scanner` holds.
 pub type Scanner = fn(PathBuf) -> Receiver<Vec<OpenBoard>>;
 
+/// An open board and what its `columns.toml` holds (T-1532): a row Setup's
+/// "Like another board" and Settings › Behaviour › Import choose from.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub name: String,
+    pub path: String,
+    pub board: mesimon_core::board::Board,
+}
+
+/// What the switches say the board settings are, the ones a person would
+/// notice first; `crown` names the crown's switches too, where there is
+/// room for them.
+pub fn settings_words(b: &mesimon_core::board::Board, crown: bool) -> String {
+    let merge =
+        if b.merge_into.pull_requests() { "through pull requests" } else { "merge into main" };
+    let mut out = vec![merge.to_string()];
+    if b.workspace == Some(mesimon_core::board::WorkspaceStrategy::Worktree) {
+        out.push("worktree per ticket".into());
+    }
+    if !b.prompts.is_default() {
+        out.push("agent sentences".into());
+    }
+    if crown {
+        out.push("crown switches".into());
+    }
+    out.join(" ∙ ")
+}
+
+/// The walk, then each board's own file, off the draw thread. A board whose
+/// file this build cannot read is left out; nothing is written anywhere.
+pub fn sources(walk: Scanner, me: PathBuf) -> Receiver<Vec<Source>> {
+    let (tx, rx) = channel();
+    let _ = std::thread::Builder::new().name("board sources".into()).spawn(move || {
+        let open = walk(me).recv().unwrap_or_default();
+        let found = open
+            .into_iter()
+            .filter_map(|o| {
+                let board = mesimon_daemon::store::read_structure(Path::new(&o.path)).ok()?;
+                Some(Source { name: o.name, path: o.path, board })
+            })
+            .collect();
+        let _ = tx.send(found);
+    });
+    rx
+}
+
 /// Ask every daemon on this machine who it is, off the draw thread. The
 /// answer comes down the channel once, sorted by name, this board left out.
 pub fn discover(me: PathBuf) -> Receiver<Vec<OpenBoard>> {
@@ -80,4 +126,57 @@ fn hello(sock: &Path) -> Option<OpenBoard> {
         }),
         _ => None,
     }
+}
+
+/// Two boards to import from, for the tests (T-1532): mesimon's own shape,
+/// seven columns, two of them collapsed, and three tag groups; and a pull
+/// request board to production with four tags. Their folders are outside
+/// any home, so a golden reads the same on every machine.
+#[cfg(test)]
+pub(crate) fn sample_sources() -> Vec<Source> {
+    use mesimon_core::board::{
+        template_settings, Board, Column, MergeInto, Tag, Template, WorkspaceStrategy,
+    };
+    let tag =
+        |name: &str, group: u8, color: u8| Tag { name: name.into(), group, color: Some(color) };
+    let mut mesimon = Board::default();
+    for (name, order) in [
+        ("RAISE HAND V2", "P"),
+        ("BACKLOG", "Q"),
+        ("TODO", "S"),
+        ("CROWN WORK", "a"),
+        ("IN PROGRESS", "j"),
+        ("REVIEW", "s"),
+        ("DONE", "w"),
+    ] {
+        let mut c = Column::new(name, order);
+        c.settings = template_settings(name).unwrap_or_default();
+        c.settings.collapsed = order < "S";
+        mesimon.columns.push(c);
+    }
+    mesimon.tags = vec![
+        tag("BUG", 1, 0),
+        tag("CHANGE", 1, 4),
+        tag("IMPROVEMENT", 1, 6),
+        tag("FEATURE", 1, 2),
+        tag("MILESTONE", 1, 8),
+        tag("MAINTENANCE", 1, 3),
+        tag("RESEARCH", 2, 1),
+        tag("READY", 2, 5),
+        tag("BLOCKED", 2, 7),
+        tag("REMOTE CONTROL", 3, 9),
+        tag("RELAY", 3, 2),
+        tag("HARNESS", 3, 6),
+    ];
+    mesimon.workspace = Some(WorkspaceStrategy::Worktree);
+    mesimon.prompts.merged = Some("merged: carry on".into());
+    let mut billing = Board::default();
+    billing.apply_template(Template::PullRequestsProduction, "PR").expect("an empty board");
+    billing.merge_into = MergeInto::PullRequests;
+    billing.workspace = Some(WorkspaceStrategy::Worktree);
+    billing.tags = vec![tag("BUG", 1, 0), tag("FEATURE", 1, 2), tag("P1", 2, 1), tag("P2", 2, 3)];
+    vec![
+        Source { name: "billing-api".into(), path: "/work/billing-api".into(), board: billing },
+        Source { name: "mesimon".into(), path: "/work/mesimon".into(), board: mesimon },
+    ]
 }

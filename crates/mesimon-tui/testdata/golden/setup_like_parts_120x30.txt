@@ -1,0 +1,30 @@
+╭─ mesimon › setup kanban-tui ─────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│   How you work ✓   Which board ✓   What comes along   Ready                                                          │
+│                                                                                                                      │
+│  What comes from mesimon?                                                                                            │
+│  no tickets ∙ the first one here is T-1                                                                              │
+│                                                                                                                      │
+│  › ● Columns         7, and what each one does                                                                       │
+│    ● Tags            12, in 3 groups                                                                                 │
+│    ● Board settings  merge into main ∙ worktree per ticket ∙ agent sentences ∙ crown switches                        │
+│                                                                                                                      │
+│  ╭─ preview ──────────────────────────────────────────────────────────────────────────────────────────────────────╮  │
+│  │ BOARD   mesimon › practice   1 ticket                                                                          │  │
+│  │                                                                                                                │  │
+│  │  0   0    TODO                     0 →    CROWN WORK                 0    IN PROGRESS             1 →   0   0  │  │
+│  │                                                                                                                │  │
+│  │  R   B    o  new ticket                                                   ⠋ Fix the login red~ ⎇↑ now   R   D  │  │
+│  │  A   A                                                                      Fixing it in my own copy    E   O  │  │
+│  │  I   C                                                                      of the code.                V   N  │  │
+│  │  S   K                                                                                            T-1   I   E  │  │
+│  │  E   L                                                                                                  E      │  │
+│  │  H   O                                                                                                  W      │  │
+│  │  A   G                                                                                                         │  │
+│  │  N                                                                                                             │  │
+│  │  D                                                                                                             │  │
+│  │  V                                                                                                             │  │
+│  │  2                                                                                                             │  │
+│  │                                                                                                                │  │
+│  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  │
+╰────────────────────────────────────────────────────── jk choose ∙ space switch ∙ enter next ∙ h back ∙ q quit setup ─╯

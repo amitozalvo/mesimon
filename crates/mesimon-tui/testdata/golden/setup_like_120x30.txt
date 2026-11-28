@@ -1,0 +1,30 @@
+╭─ mesimon › setup kanban-tui ─────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│   How you work   Which board   What comes along   Ready                                                              │
+│                                                                                                                      │
+│  How do you usually work?                                                                                            │
+│                                                                                                                      │
+│    On my own  you merge finished work into main with m                                                               │
+│    With pull requests  work goes to GitHub for review first                                                          │
+│    I'm not sure  start simple: into main with m, no pull requests                                                    │
+│  › Like another board  copy an open board's columns, tags and settings                                               │
+│                                                                                                                      │
+│  ╭─ preview ──────────────────────────────────────────────────────────────────────────────────────────────────────╮  │
+│  │ BOARD   mesimon › practice   1 ticket ∙ pull requests                                                          │  │
+│  │                                                                                                                │  │
+│  │   TODO                        0 →    IN PROGRESS                1 →    PR OPEN                    0 →   0   0  │  │
+│  │                                                                                                                │  │
+│  │   o  new ticket                      ⠋ Fix the login redire~ ⎇↑ now                                     M   P  │  │
+│  │                                        Fixing it in my own copy of                                      E   R  │  │
+│  │                                        the code.                                                        R   O  │  │
+│  │                                                                 T-1                                     G   D  │  │
+│  │                                                                                                         E   U  │  │
+│  │                                                                                                         D   C  │  │
+│  │                                                                                                             T  │  │
+│  │                                                                                                             I  │  │
+│  │                                                                                                             O  │  │
+│  │                                                                                                             N  │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  │
+╰───────────────────────────────────────────────────────────────────── jk choose ∙ enter next ∙ s skip ∙ q quit setup ─╯

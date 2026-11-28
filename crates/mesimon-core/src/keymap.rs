@@ -271,6 +271,11 @@ pub enum Scope {
     /// under the cursor does (`Ctx::boards_enter_word`), and the folder row
     /// being typed in makes the scope `Input`.
     Boards,
+    /// Settings › Behaviour › Import (T-1532): the boards open on this
+    /// machine, then what comes from the one chosen, three switches and the
+    /// Import row. Enter's hint reads what the row under the cursor does
+    /// (`Ctx::import_enter_word`); Space switches on the switches page.
+    Import,
     /// The Usage dialog (T-327), from the menu's Usage row: each provider's
     /// every quota window with its reset, how old the reading is, and why a
     /// provider has none. `r` reads again now, `s` opens the line's
@@ -314,7 +319,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 42] = [
+    pub const ALL: [Scope; 43] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -357,6 +362,7 @@ impl Scope {
         Scope::Link,
         Scope::CrownOffer,
         Scope::CrownPlaybook,
+        Scope::Import,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -383,6 +389,7 @@ impl Scope {
             | Scope::Tiers
             | Scope::TierEdit
             | Scope::Boards
+            | Scope::Import
             | Scope::Usage
             | Scope::Summary
             | Scope::Transcript
@@ -436,6 +443,7 @@ impl Scope {
             Scope::Tiers => "TIERS",
             Scope::TierEdit => "TIER",
             Scope::Boards => "BOARDS",
+            Scope::Import => "IMPORT",
             Scope::Usage => "USAGE",
             Scope::Brief => "AGENT BRIEF",
             Scope::CrownOffer => "CROWN",
@@ -671,6 +679,9 @@ pub enum Verb {
     ReleaseChannel,
     /// Setup's `s` (T-816): leave this question on its default and go on.
     SetupSkip,
+    /// Setup's Space on "What comes along" (T-1532): the switch under the
+    /// cursor.
+    SetupSwitch,
     // ---- sessions ----
     Shell,
     /// Shift+Enter on the board: open a one-line field on the selected card
@@ -942,6 +953,9 @@ pub enum Verb {
     /// this crown's card. Opens the boards list; the pairs live in the
     /// machine's `links.toml`, not the board's file.
     CrownLinks,
+    /// Settings › Behaviour › Import (T-1532): another open board's
+    /// columns, tags or settings, onto this one. Opens the import list.
+    Import,
     /// The Settings row under it (T-224): whether every claude mesimon
     /// starts on this board carries `brief::TEXT` in its system prompt.
     /// Board state like `McpTools`, and the switch the offer's dialog turns.
@@ -1303,6 +1317,10 @@ pub struct Ctx {
     pub setup_back: bool,
     /// Setup is on its last page.
     pub setup_ready: bool,
+    /// Setup's first question is on screen: `s` leaves it on its default.
+    pub setup_skip: bool,
+    /// Setup's "What comes along" is on screen: Space switches (T-1532).
+    pub setup_switches: bool,
     /// A ticket nothing else stamped works in a worktree on this board
     /// (`Board::workspace`, T-816).
     pub board_worktree: bool,
@@ -1769,6 +1787,15 @@ pub struct Ctx {
     /// The Reaches boards door's label: the names of the boards this one
     /// reaches, space-joined; empty where it reaches none.
     pub crown_links: String,
+    // ---- import (T-1532) ----
+    /// The Import door's word: how many other boards are open, or that the
+    /// walk is still looking.
+    pub import_word: String,
+    /// What Enter does on the import row under the cursor; empty where it
+    /// does nothing.
+    pub import_enter_word: &'static str,
+    /// The import's switches page is on screen: Space switches.
+    pub import_switches: bool,
     /// The boards list's Enter word for the row under the cursor (`link`,
     /// `unlink`, `unlink ∙ enter again confirms`, `type a folder`); empty is
     /// inert.
@@ -4258,11 +4285,22 @@ static SETUP: &[Binding] = &[
         prio: 20,
     },
     Binding {
+        keys: &[Key::Space],
+        verb: Verb::SetupSwitch,
+        show: "space",
+        hint: |_| "switch",
+        avail: |c| c.setup_switches,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 15,
+    },
+    Binding {
         keys: &[Key::Char('s')],
         verb: Verb::SetupSkip,
         show: "s",
         hint: |_| "skip",
-        avail: |c| !c.setup_ready,
+        avail: |c| c.setup_skip,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -5151,6 +5189,55 @@ static BOARDS: &[Binding] = &[
         show: "enter",
         hint: |c| c.boards_enter_word,
         avail: |c| !c.boards_enter_word.is_empty(),
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: true,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "back",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
+/// The import list (T-1532), one level under Settings › Behaviour: the
+/// boards open on this machine, then the switches for the one chosen.
+static IMPORT: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "jk",
+        hint: |_| "select",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Space],
+        verb: Verb::SetupSwitch,
+        show: "space",
+        hint: |_| "switch",
+        avail: |c| c.import_switches,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 15,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| c.import_enter_word,
+        avail: |c| !c.import_enter_word.is_empty(),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: true,
@@ -6405,6 +6492,17 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
+    // Another open board's structure onto this one (T-1532): the door to
+    // the import list. The board's own file is written, never the other's.
+    MenuItem {
+        verb: Verb::Import,
+        label: |_| "Import".into(),
+        detail: |_| {
+            "columns, tags or settings from a board open in mesimon ∙ no ticket moves".into()
+        },
+        avail: always,
+        key: "",
+    },
     MenuItem {
         verb: Verb::CrownPlaybook,
         label: |_| "Playbook".into(),
@@ -6912,6 +7010,8 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
             Verb::FetchEvery,
             Verb::MergeTrain,
             Verb::MergeTrainNotice,
+            // Last: a door off the page, not a setting of its own.
+            Verb::Import,
         ],
         SettingsSection::Agents => &[
             Verb::DefaultTier,
@@ -6972,6 +7072,7 @@ pub fn settings_heading(verb: Verb) -> Option<&'static str> {
         Verb::MergeInto => Some("MERGE"),
         Verb::FetchEvery => Some("REMOTE"),
         Verb::MergeTrain => Some("AUTO MERGE"),
+        Verb::Import => Some("BOARD"),
         Verb::UsageShow => Some("QUOTA LINE"),
         Verb::TabTitle => Some("TITLE"),
         Verb::TabProgress => Some("TAB"),
@@ -7094,6 +7195,7 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::CrownCost => Value::Switch(c.crown_cost),
         Verb::CrownSamples => Value::Switch(c.crown_samples),
         Verb::CrownLinks => Value::Door(or(&c.crown_links, "none").into()),
+        Verb::Import => Value::Door(c.import_word.clone()),
         Verb::CrownPlaybook => Value::Door(or(c.crown_playbook_word, "none").into()),
         Verb::CrownOfferPref => Value::Switch(c.crown_offer),
         Verb::CrownTour => Value::Door("guided tour".into()),
@@ -9390,6 +9492,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Tiers => TIERS,
         Scope::TierEdit => TIER_EDIT,
         Scope::Boards => BOARDS,
+        Scope::Import => IMPORT,
         Scope::Usage => USAGE,
         Scope::Brief => BRIEF,
         Scope::CrownOffer => CROWN_OFFER,
@@ -9911,6 +10014,7 @@ mod tests {
                 Scope::Link => 39,
                 Scope::CrownOffer => 40,
                 Scope::CrownPlaybook => 41,
+                Scope::Import => 42,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -12218,6 +12322,7 @@ mod tests {
                     Verb::SetMergeBranch,
                     Verb::FetchEvery,
                     Verb::MergeTrain,
+                    Verb::Import,
                 ],
             ),
             (
@@ -12259,7 +12364,7 @@ mod tests {
         .iter()
         .map(|m| m.verb)
         .collect();
-        assert_eq!(&on[on.len() - 2..], [Verb::MergeTrain, Verb::MergeTrainNotice]);
+        assert_eq!(&on[on.len() - 3..], [Verb::MergeTrain, Verb::MergeTrainNotice, Verb::Import]);
         for v in prefs {
             assert!(!verbs.contains(&v), "{v:?} is a preference and belongs in Settings");
         }

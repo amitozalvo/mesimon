@@ -1,0 +1,30 @@
+╭─ mesimon › setup kanban-tui ─────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│   How you work ✓   Which board ✓   What comes along ✓   Ready                                                        │
+│                                                                                                                      │
+│  Your board is ready                                                                                                 │
+│  columns, tags and settings from mesimon ∙ each ticket in its own copy                                               │
+│                                                                                                                      │
+│  › Open the board                                                                                                    │
+│    Take the guided tour first                                                                                        │
+│                                                                                                                      │
+│  ╭─ preview ──────────────────────────────────────────────────────────────────────────────────────────────────────╮  │
+│  │ BOARD   mesimon › practice   0 tickets                                                                         │  │
+│  │                                                                                                                │  │
+│  │  0   0    TODO                     0 →    CROWN WORK                 0    IN PROGRESS             0 →   0   0  │  │
+│  │                                                                                                                │  │
+│  │  R   B    o  new ticket                                                                                 R   D  │  │
+│  │  A   A                                                                                                  E   O  │  │
+│  │  I   C                                                                                                  V   N  │  │
+│  │  S   K                                                                                                  I   E  │  │
+│  │  E   L                                                                                                  E      │  │
+│  │  H   O                                                                                                  W      │  │
+│  │  A   G                                                                                                         │  │
+│  │  N                                                                                                             │  │
+│  │  D                                                                                                             │  │
+│  │  V                                                                                                             │  │
+│  │  2                                                                                                             │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  │
+╰───────────────────────────────────────────────────────────────────── jk choose ∙ enter done ∙ h back ∙ q quit setup ─╯

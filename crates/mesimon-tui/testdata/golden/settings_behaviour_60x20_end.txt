@@ -1,9 +1,6 @@
  BOARD   mesimon › kanban-tui   6 tickets
   ╭─ SETTINGS ∙ BEHAVIOUR ∙ MACHINE ─────────────────────╮
   │                                                      │
-  │  Comes back                ● lit     ○ quiet         │
-  │  Week starts on            Monday                    │
-  │                                                      │
   │ MERGE                                                │
   │  Merge into                ● main    ○ pull requests │
   │  Integration branch        not set                   │
@@ -15,6 +12,9 @@
   │  Auto merge                ● on                      │
   │  Tells the agent           ● on                      │
   │                                                      │
-  │ pastes the merged notice into the agent, which star~ │
+  │ BOARD                                                │
+  │  Import                    none open ›               │
+  │                                                      │
+  │ columns, tags or settings from a board open in mesi~ │
   ╰──────────── jk select ∙ enter change ∙ b this board ─╯
  SETTINGS                                            ? keys

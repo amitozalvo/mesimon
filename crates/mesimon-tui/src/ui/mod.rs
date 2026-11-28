@@ -349,6 +349,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     if matches!(app.mode, Mode::TierEdit { .. }) {
         menu::draw_tier_edit(f, app);
     }
+    if matches!(app.mode, Mode::Import { .. }) {
+        menu::draw_import(f, app);
+    }
     if matches!(app.mode, Mode::Boards { .. }) {
         menu::draw_boards(f, app);
     }

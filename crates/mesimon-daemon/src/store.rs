@@ -711,44 +711,7 @@ fn load_columns(cols_path: &Path, notices: &mut Vec<Notice>) -> (Board, bool, bo
                     }
                     Verdict::Load => match v.try_into::<ColumnsFile>() {
                         Ok(cf) => {
-                            let brief = brief_on(&cf);
-                            let mut b = Board {
-                                columns: cf.columns,
-                                next_key: cf.next_key,
-                                agent_provider: cf.agent_provider,
-                                crown_budget: cf.crown_budget,
-                                crown_mode: cf.crown_mode,
-                                merge_into: cf.merge_into,
-                                crown_archives: cf.crown_archives,
-                                crown_watches: cf.crown_watches,
-                                crown_context: cf.crown_context,
-                                crown_cost: cf.crown_cost,
-                                crown_samples: cf.crown_samples,
-                                reviewed_prs: cf.reviewed_prs,
-                                tags: cf.tags,
-                                tags_seeded: cf.tags_seeded,
-                                mcp_tools: cf.mcp_tools,
-                                claude_md_ignored: cf.claude_md_ignored,
-                                system_prompt: brief,
-                                default_column: cf.default_column,
-                                setup_pending: cf.setup_pending,
-                                workspace: cf.workspace,
-                                follow_up_mode: cf.follow_up_mode,
-                                prompts: PromptSet {
-                                    rebase: cf.prompt_rebase,
-                                    merged: cf.prompt_merged,
-                                    background_task_notice: cf.prompt_background_task_notice,
-                                    background_task_notice_off: cf.background_task_notice_off,
-                                    note_updated: cf.prompt_note_updated,
-                                    crown_wake: cf.prompt_crown_wake,
-                                    board_ask: cf.prompt_board_ask,
-                                    board_reply: cf.prompt_board_reply,
-                                },
-                                crown: cf.crown,
-                                tiers: cf.tiers,
-                                default_tier: cf.default_tier,
-                                ..Default::default()
-                            };
+                            let mut b = board_of(cf);
                             // v3 → v4 (T-117): the template columns get the
                             // rules they had as literals, once, on the way
                             // to the new stamp.
@@ -1016,6 +979,84 @@ impl Default for ColumnsScalars {
 /// from before the brief was on by default.
 fn brief_on(cf: &ColumnsFile) -> bool {
     cf.system_prompt || !cf.claude_md_ignored
+}
+
+/// The board `columns.toml` describes: every field it holds, and nothing
+/// of the tickets or sessions beside it.
+fn board_of(cf: ColumnsFile) -> Board {
+    let brief = brief_on(&cf);
+    Board {
+        columns: cf.columns,
+        next_key: cf.next_key,
+        agent_provider: cf.agent_provider,
+        crown_budget: cf.crown_budget,
+        crown_mode: cf.crown_mode,
+        merge_into: cf.merge_into,
+        crown_archives: cf.crown_archives,
+        crown_watches: cf.crown_watches,
+        crown_context: cf.crown_context,
+        crown_cost: cf.crown_cost,
+        crown_samples: cf.crown_samples,
+        reviewed_prs: cf.reviewed_prs,
+        tags: cf.tags,
+        tags_seeded: cf.tags_seeded,
+        mcp_tools: cf.mcp_tools,
+        claude_md_ignored: cf.claude_md_ignored,
+        system_prompt: brief,
+        default_column: cf.default_column,
+        setup_pending: cf.setup_pending,
+        workspace: cf.workspace,
+        follow_up_mode: cf.follow_up_mode,
+        prompts: PromptSet {
+            rebase: cf.prompt_rebase,
+            merged: cf.prompt_merged,
+            background_task_notice: cf.prompt_background_task_notice,
+            background_task_notice_off: cf.background_task_notice_off,
+            note_updated: cf.prompt_note_updated,
+            crown_wake: cf.prompt_crown_wake,
+            board_ask: cf.prompt_board_ask,
+            board_reply: cf.prompt_board_reply,
+        },
+        crown: cf.crown,
+        tiers: cf.tiers,
+        default_tier: cf.default_tier,
+        ..Default::default()
+    }
+}
+
+/// Another board's structure (T-1532), read from its repository's folder
+/// for an import: its `columns.toml` alone, through the loader's own
+/// checks, with a file from before v4 given its template rules as a load
+/// would. Read only: a file this build cannot read is refused in words and
+/// left exactly as it is, never quarantined, and nothing of the source is
+/// ever written. No ticket file is opened.
+pub fn read_structure(folder: &Path) -> Result<Board, String> {
+    let path = folder.join(".mesimon/board/columns.toml");
+    let name = mesimon_core::boardlink::board_name(&folder.to_string_lossy());
+    let text = std::fs::read_to_string(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{name} has no board yet"),
+        _ => format!("{name}'s board could not be read: {e}"),
+    })?;
+    if let Some(line) = conflict_marker_line(&text) {
+        return Err(format!("{name}'s board has an unresolved merge conflict at line {line}"));
+    }
+    let v = toml::from_str::<toml::Value>(&text)
+        .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
+    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
+    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_TASK_NOTICE_OFF) {
+        return Err(format!("{name}'s board was written by a newer mesimon"));
+    }
+    let cf = v
+        .try_into::<ColumnsFile>()
+        .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
+    let mut b = board_of(cf);
+    if found < 4 {
+        b.seed_template_settings();
+        for column in &mut b.columns {
+            column.settings.free_worktree = false;
+        }
+    }
+    Ok(b)
 }
 
 pub fn read_columns_scalars(paths: &Paths) -> ColumnsScalars {
@@ -1425,6 +1466,49 @@ pub(crate) mod tests {
     fn write(p: &Path, body: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
+    }
+
+    /// T-1532: another board's structure is read off its `columns.toml`
+    /// alone, every field the board's own load reads, and the file is left
+    /// byte for byte as it was, whatever this build thinks of it.
+    #[test]
+    fn another_boards_structure_is_read_and_never_written() {
+        let (dir, paths) = scratch("structure");
+        let cols = dir.join(".mesimon/board/columns.toml");
+        let mut b = Board::with_default_columns();
+        b.tags.push(mesimon_core::board::Tag { name: "BUG".into(), group: 1, color: Some(3) });
+        b.crown_mode = CrownMode::Supervised;
+        b.next_key = 41;
+        save_columns(&paths, &b).unwrap();
+        let read = read_structure(&dir).expect("a board");
+        assert_eq!(read.columns, b.columns);
+        assert_eq!(read.tags, b.tags);
+        assert_eq!(read.crown_mode, CrownMode::Supervised);
+        assert!(read.tickets.is_empty(), "no ticket file is opened");
+
+        let name = mesimon_core::boardlink::board_name(&dir.to_string_lossy());
+        for (body, says) in [
+            ("schema_version = 999\nnext_key = 1\n", "was written by a newer mesimon"),
+            ("next_key = \n", "could not be read"),
+            ("<<<<<<< HEAD\nnext_key = 1\n=======\n>>>>>>> x\n", "unresolved merge conflict"),
+        ] {
+            write(&cols, body);
+            let err = read_structure(&dir).unwrap_err();
+            assert!(err.starts_with(&name) && err.contains(says), "{body:?}: {err}");
+            assert_eq!(std::fs::read_to_string(&cols).unwrap(), body, "left as it was");
+            assert!(quarantined(&dir.join(".mesimon/board"), "columns.toml").is_empty());
+        }
+        std::fs::remove_file(&cols).unwrap();
+        assert!(read_structure(&dir).unwrap_err().ends_with("has no board yet"));
+        // A v3 file's template columns come with the rules they had then.
+        write(
+            &cols,
+            "schema_version = 3\nnext_key = 1\n\n[[columns]]\nname = \"TODO\"\norder = \"a\"\n\n\
+             [[columns]]\nname = \"IN PROGRESS\"\norder = \"b\"\n",
+        );
+        let old = read_structure(&dir).unwrap();
+        assert_eq!(old.columns[0].settings.on_working.as_deref(), Some("IN PROGRESS"));
+        cleanup(&dir, &paths);
     }
 
     fn ticket_body(key: &str, column: &str) -> String {

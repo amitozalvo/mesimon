@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   6 tickets
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    0
+
+   Decay treatments       >1y    ⠋ Fix OSC-11 detection >1y    ✓ Grapheme truncation  >1y
+
+   Keymap validator       >1y    ⠋ Adopt drawer import  >1y    x Flaky e2e on runner  >1y
+
+
+
+                 ╭─ IMPORT FROM BILLING-API ──────────────────────────────────────────────────────────╮
+                 │   ✕ Columns         T-1 is in todo, which billing-api has no column for            │
+                 │   ● Tags            adds 4                                                         │
+                 │   ● Board settings  through pull requests ∙ worktree per ticket                    │
+                 │                                                                                    │
+                 │   Import                                                                           │
+                 │                                                                                    │
+                 │     imports tags and settings ∙ this board keeps its columns                       │
+                 ╰─────────────────────────────── jk select ∙ space switch ∙ enter import ∙ esc back ─╯
+
+
+
+
+
+
+
+
+
+
+ IMPORT  jk select ∙ space switch ∙ enter import ∙ esc back                                                      ? keys

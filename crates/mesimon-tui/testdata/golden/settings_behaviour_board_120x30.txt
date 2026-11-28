@@ -2,27 +2,27 @@
 
    TOD╭─ SETTINGS ∙ THIS BOARD ──────────────────────────────────────────────────────────────────────────────────╮   0
       │                                                                                                          │
-   Dec│  Theme               Keep this machine awake   ○ off                                          inherited  │
-      │                      Awake on Remote Control   ○ off                                            machine  │
-   Key│  Appearance          Snake while idle          ○ off                                            machine  │
-      │                      Enter on a card           ○ agent   ● ticket page                          machine  │
-      │  Notifications       Mouse                     ● on                                             machine  │
-      │                      Editor                    auto                                             machine  │
-      │▎ Behaviour                                                                                               │
-      │                     SNOOZE                                                                               │
-      │  Agents              Comes back                ● lit     ○ quiet                              inherited  │
-      │                      Week starts on            Monday                                           machine  │
-      │  Crown                                                                                                   │
-      │                     MERGE                                                                                │
-      │  Terminal            Merge into                ● main    ○ pull requests                                 │
-      │                      Integration branch        not set                                                   │
-      │  Usage                                                                                                   │
-      │                     REMOTE                                                                               │
-      │  About               Fetch from the remote     ● off     ○ 1 min           ○ 5 min   ○ 15 min inherited  │
+   Dec│  Theme               Enter on a card           ○ agent   ● ticket page                          machine  │
+      │                      Mouse                     ● on                                             machine  │
+   Key│  Appearance          Editor                    auto                                             machine  │
       │                                                                                                          │
+      │  Notifications      SNOOZE                                                                               │
+      │                      Comes back                ● lit     ○ quiet                              inherited  │
+      │▎ Behaviour           Week starts on            Monday                                           machine  │
+      │                                                                                                          │
+      │  Agents             MERGE                                                                                │
+      │                      Merge into                ● main    ○ pull requests                                 │
+      │  Crown               Integration branch        not set                                                   │
+      │                                                                                                          │
+      │  Terminal           REMOTE                                                                               │
+      │                      Fetch from the remote     ● off     ○ 1 min           ○ 5 min   ○ 15 min inherited  │
+      │  Usage                                                                                                   │
       │                     AUTO MERGE                                                                           │
-      │                      Auto merge                ● on                                            set here  │
+      │  About               Auto merge                ● on                                            set here  │
       │                      Tells the agent           ● on                                           inherited  │
+      │                                                                                                          │
+      │                     BOARD                                                                                │
+      │                      Import                    none open ›                                               │
       │                                                                                                          │
       │                     machine: on ∙ merges quiet REVIEW branches, asks idle agents to rebase ∙ arming… ∙ ~ │
       ╰──────────────────────────────────────────────────── jk select ∙ enter change ∙ b machine ∙ esc sections ─╯

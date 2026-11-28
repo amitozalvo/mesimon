@@ -13,21 +13,30 @@
 //! person who has never seen mesimon cannot follow a board in motion.
 //! Nothing on it leaves the toy; the answers reach the daemon once, as
 //! `Command::ApplySetup`, when the last page is left.
+//!
+//! "Like another board" (T-1532) is the fourth answer: the boards open in
+//! mesimon right now, found by the same walk as Settings › Crown › Reaches
+//! boards and read off their own `columns.toml` on a thread, then three
+//! switches for what comes along. The preview lays the chosen board's
+//! columns and tags; the daemon reads the file again when it applies.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use mesimon_core::board::{
-    MergeInto, SessionKind, SessionRecord, SessionState, StopReason, Template,
+    Board, MergeInto, SessionKind, SessionRecord, SessionState, StopReason, Template,
 };
 use mesimon_core::command::PrItem;
 use mesimon_core::forge::Forge;
+use mesimon_core::structure::{Like, Parts};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::theme::Theme;
@@ -36,15 +45,30 @@ use crate::tour::toy::{Shared, Toy, World};
 /// One page's question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Ask {
-    /// On your own, with pull requests, or not sure (on your own).
+    /// On your own, with pull requests, not sure (on your own), or like
+    /// another board.
     Work,
+    /// Which open board this one is like (T-1532).
+    From,
+    /// What comes from it: columns, tags, settings.
+    Parts,
 }
+
+pub(crate) use crate::boards::Source;
+
+/// Where "Like another board" sits on the first page.
+const LIKE: usize = 3;
+
+/// How often the first page looks again while no other board is open.
+const RESCAN: Duration = Duration::from_secs(2);
 
 /// One answer on a page: the word the code reads, and the words it shows.
 pub(crate) struct Opt {
     pub key: &'static str,
     pub label: String,
     pub detail: String,
+    /// Drawn quiet, and Enter on it stays on the page.
+    pub off: bool,
 }
 
 /// What the folder is, learned as Setup opens.
@@ -69,6 +93,8 @@ pub(crate) struct Outcome {
     pub merge_into: MergeInto,
     /// Open the guided tour after.
     pub tour: bool,
+    /// Like another board: its folder and what comes along.
+    pub like: Option<Like>,
 }
 
 pub(crate) struct Setup {
@@ -80,6 +106,15 @@ pub(crate) struct Setup {
     skipped: HashSet<Ask>,
     pub facts: Facts,
     probe: Option<mpsc::Receiver<Option<Forge>>>,
+    /// The open boards, once the walk answered; `None` while it looks.
+    pub(crate) sources: Option<Vec<Source>>,
+    sources_rx: Option<mpsc::Receiver<Vec<Source>>>,
+    scanner: Option<crate::boards::Scanner>,
+    repo: PathBuf,
+    scanned: Option<Instant>,
+    /// The board chosen on the second page, by its place in `sources`.
+    from: usize,
+    pub(crate) parts: Parts,
     pub sandbox: Box<App>,
     world: Shared,
     theme: Theme,
@@ -98,6 +133,7 @@ impl Setup {
         prefs: crate::prefs::Prefs,
         repo: PathBuf,
         probe: bool,
+        scanner: Option<crate::boards::Scanner>,
     ) -> Result<Self> {
         let world = Rc::new(RefCell::new(World::new()));
         let sandbox = Box::new(App::practice(
@@ -107,6 +143,7 @@ impl Setup {
         )?);
         let probe = probe.then(|| {
             let (tx, rx) = mpsc::channel();
+            let repo = repo.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(mesimon_daemon::forge::setup_probe(&repo));
             });
@@ -119,19 +156,62 @@ impl Setup {
             skipped: HashSet::new(),
             facts: Facts::default(),
             probe,
+            sources: scanner.is_none().then(Vec::new),
+            sources_rx: None,
+            scanner,
+            repo,
+            scanned: None,
+            from: 0,
+            parts: Parts::default(),
             sandbox,
             world,
             theme: theme.variant(theme.flavor),
             prefs,
             canvas: RefCell::new(None),
         };
+        s.scan();
         s.stage()?;
         Ok(s)
     }
 
-    /// The pages, in order: how you work, then the last page.
+    /// Look for the open boards again, off this thread: the walk, then
+    /// each board's own file. A board whose file this build cannot read is
+    /// left out.
+    fn scan(&mut self) {
+        let Some(walk) = self.scanner else { return };
+        if self.sources_rx.is_some() {
+            return;
+        }
+        self.sources_rx = Some(crate::boards::sources(walk, self.repo.clone()));
+    }
+
+    /// The pages, in order: how you work, which board and what comes from
+    /// it where the answer is another board's, then the last page.
     pub fn asks(&self) -> Vec<Ask> {
-        vec![Ask::Work]
+        if self.like() {
+            vec![Ask::Work, Ask::From, Ask::Parts]
+        } else {
+            vec![Ask::Work]
+        }
+    }
+
+    /// The first page's answer is another board: under the cursor while it
+    /// is on screen, the one given after.
+    fn like(&self) -> bool {
+        // Read off the cursor and the answers, not `pick`: the pages depend
+        // on this, and `pick` on the pages.
+        if self.at == 0 {
+            self.cursor == LIKE && self.sources.as_ref().is_some_and(|l| !l.is_empty())
+        } else {
+            self.chosen.get(&Ask::Work).copied() == Some("like")
+        }
+    }
+
+    /// The board chosen, or under the cursor on its page.
+    fn source(&self) -> Option<&Source> {
+        let list = self.sources.as_ref()?;
+        let at = if self.ask() == Some(Ask::From) { self.cursor } else { self.from };
+        list.get(at).or_else(|| list.first())
     }
 
     /// The page's question, `None` on the last page.
@@ -155,6 +235,8 @@ impl Setup {
     pub fn rail(&self, ask: Ask) -> String {
         match ask {
             Ask::Work => "How you work".into(),
+            Ask::From => "Which board".into(),
+            Ask::Parts => "What comes along".into(),
         }
     }
 
@@ -162,14 +244,47 @@ impl Setup {
         match self.ask() {
             None => "Your board is ready".into(),
             Some(Ask::Work) => "How do you usually work?".into(),
+            Some(Ask::From) => "Which board should this one be like?".into(),
+            Some(Ask::Parts) => {
+                let name = self
+                    .source()
+                    .map_or("it".into(), |b| mesimon_core::text::scrub_cells(&b.name, false));
+                format!("What comes from {name}?")
+            }
         }
     }
 
     /// The line under the last page's question: what the board does
     /// without being asked.
     pub fn status(&self) -> Option<String> {
-        if !self.ready() {
-            return None;
+        match self.ask() {
+            Some(Ask::From) => {
+                return Some(
+                    "boards open in mesimon right now ∙ their tickets stay where they are".into(),
+                )
+            }
+            Some(Ask::Parts) => return Some("no tickets ∙ the first one here is T-1".into()),
+            Some(Ask::Work) => return None,
+            None => {}
+        }
+        if let Some(src) = self.like().then(|| self.source()).flatten() {
+            let p = self.parts;
+            let brought: Vec<&str> =
+                [(p.columns, "columns"), (p.tags, "tags"), (p.settings, "settings")]
+                    .into_iter()
+                    .filter_map(|(on, word)| on.then_some(word))
+                    .collect();
+            let what = match brought.as_slice() {
+                [] => {
+                    let name = mesimon_core::text::scrub_cells(&src.name, false);
+                    return Some(format!("nothing from {name} ∙ a plain board"));
+                }
+                [one] => one.to_string(),
+                [a, b] => format!("{a} and {b}"),
+                [a, b, c, ..] => format!("{a}, {b} and {c}"),
+            };
+            let name = mesimon_core::text::scrub_cells(&src.name, false);
+            return Some(format!("{what} from {name} ∙ each ticket in its own copy"));
         }
         let fix = if self.team() {
             format!("agents keep their {}s up to date", self.words().1)
@@ -185,6 +300,7 @@ impl Setup {
             key,
             label: label.to_string(),
             detail: detail.to_string(),
+            off: false,
         };
         match self.ask() {
             None => {
@@ -198,8 +314,97 @@ impl Setup {
                     &format!("work goes to {site} for review first"),
                 ),
                 o("unsure", "I'm not sure", "start simple: into main with m, no pull requests"),
+                match &self.sources {
+                    None => Opt {
+                        off: true,
+                        ..o("like", "Like another board", "looking for open boards…")
+                    },
+                    Some(list) if list.is_empty() => Opt {
+                        off: true,
+                        ..o(
+                            "like",
+                            "Like another board",
+                            "no other board is open: open it in mesimon, then come back",
+                        )
+                    },
+                    Some(_) => o(
+                        "like",
+                        "Like another board",
+                        "copy an open board's columns, tags and settings",
+                    ),
+                },
             ],
+            Some(Ask::From) => {
+                let list = self.sources.as_deref().unwrap_or_default();
+                let names: Vec<String> =
+                    list.iter().map(|b| mesimon_core::text::scrub_cells(&b.name, false)).collect();
+                let w = names.iter().map(|n| n.width()).max().unwrap_or(0);
+                list.iter()
+                    .zip(&names)
+                    .map(|(b, name)| {
+                        o(
+                            "board",
+                            &format!("{name}{}", " ".repeat(w - name.width())),
+                            &format!(
+                                "{} ∙ {}",
+                                mesimon_core::structure::summary(&b.board),
+                                crate::app::tilde_home(&b.path)
+                            ),
+                        )
+                    })
+                    .collect()
+            }
+            Some(Ask::Parts) => {
+                let Some(src) = self.source() else { return Vec::new() };
+                let b = &src.board;
+                let dot = |on: bool| if on { "●" } else { "○" };
+                let groups = {
+                    let mut g: Vec<u8> = b.tags.iter().map(|t| t.group).collect();
+                    g.sort_unstable();
+                    g.dedup();
+                    g.len()
+                };
+                let in_groups = match groups {
+                    0 | 1 => String::new(),
+                    n => format!(", in {n} groups"),
+                };
+                vec![
+                    o(
+                        "columns",
+                        &format!("{} Columns       ", dot(self.parts.columns)),
+                        &format!("{}, and what each one does", b.columns.len()),
+                    ),
+                    o(
+                        "tags",
+                        &format!("{} Tags          ", dot(self.parts.tags)),
+                        &format!("{}{in_groups}", b.tags.len()),
+                    ),
+                    o(
+                        "settings",
+                        &format!("{} Board settings", dot(self.parts.settings)),
+                        &crate::boards::settings_words(b, true),
+                    ),
+                ]
+            }
         }
+    }
+
+    /// Space on the switches page: the switch under the cursor.
+    pub fn switch(&mut self) -> Result<()> {
+        if self.ask() != Some(Ask::Parts) {
+            return Ok(());
+        }
+        match self.cursor {
+            0 => self.parts.columns = !self.parts.columns,
+            1 => self.parts.tags = !self.parts.tags,
+            _ => self.parts.settings = !self.parts.settings,
+        }
+        self.stage()
+    }
+
+    /// The switches page is on screen: Space has something to do.
+    pub fn switching(&self) -> bool {
+        self.ask() == Some(Ask::Parts)
     }
 
     /// Was this page left on its default?
@@ -225,17 +430,15 @@ impl Setup {
         }
         match ask {
             Ask::Work => "alone",
+            Ask::From => "board",
+            Ask::Parts => "columns",
         }
     }
 
     /// The answer to the first page is pull requests: under the cursor
     /// while it is on screen, the one given after. Not sure is on your own.
     fn team(&self) -> bool {
-        if self.at == 0 {
-            self.cursor == 1
-        } else {
-            self.chosen.get(&Ask::Work).copied() == Some("team")
-        }
+        self.pick(Ask::Work) == "team"
     }
 
     /// The board's columns: a plain board on your own, the pull request
@@ -250,11 +453,18 @@ impl Setup {
 
     /// The answers, as the daemon and the TUI take them.
     pub fn outcome(&self) -> Outcome {
+        let like = self.like().then(|| self.source()).flatten();
+        let merge_into = match like {
+            Some(src) if self.parts.settings => src.board.merge_into.clone(),
+            _ if self.team() => MergeInto::PullRequests,
+            _ => MergeInto::Main,
+        };
         Outcome {
             template: self.template(),
             noun: self.words().1,
-            merge_into: if self.team() { MergeInto::PullRequests } else { MergeInto::Main },
+            merge_into,
             tour: self.ready() && self.cursor == 1,
+            like: like.map(|src| Like { folder: src.path.clone(), parts: self.parts }),
         }
     }
 
@@ -272,6 +482,12 @@ impl Setup {
     /// Enter: this page's answer, then the next page.
     pub fn next(&mut self) -> Result<()> {
         if let Some(ask) = self.ask() {
+            if self.options().get(self.cursor).is_some_and(|o| o.off) {
+                return Ok(());
+            }
+            if ask == Ask::From {
+                self.from = self.cursor;
+            }
             let key = self.pick(ask);
             self.chosen.insert(ask, key);
             self.skipped.remove(&ask);
@@ -283,6 +499,10 @@ impl Setup {
     /// `s`: this page on its default, then the next page.
     pub fn skip(&mut self) -> Result<()> {
         if let Some(ask) = self.ask() {
+            if ask == Ask::Work {
+                // The default is on your own, whatever was under the cursor.
+                self.cursor = 0;
+            }
             self.chosen.remove(&ask);
             self.skipped.insert(ask);
             self.go(self.at + 1)?;
@@ -303,8 +523,15 @@ impl Setup {
     pub fn go(&mut self, at: usize) -> Result<()> {
         self.at = at.min(self.asks().len());
         self.cursor = 0;
-        if let Some(k) = self.ask().and_then(|a| self.chosen.get(&a).copied()) {
-            self.cursor = self.options().iter().position(|o| o.key == k).unwrap_or(0);
+        match self.ask() {
+            Some(Ask::From) => self.cursor = self.from,
+            Some(Ask::Parts) => {}
+            Some(a) => {
+                if let Some(k) = self.chosen.get(&a).copied() {
+                    self.cursor = self.options().iter().position(|o| o.key == k).unwrap_or(0);
+                }
+            }
+            None => {}
         }
         self.stage()
     }
@@ -322,6 +549,30 @@ impl Setup {
                 self.stage()?;
                 dirty = true;
             }
+        }
+        if let Some(rx) = &self.sources_rx {
+            let found = match rx.try_recv() {
+                Ok(found) => Some(found),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Vec::new()),
+            };
+            if let Some(found) = found {
+                self.sources_rx = None;
+                self.scanned = Some(Instant::now());
+                // The list a person is choosing from holds still.
+                if !matches!(self.ask(), Some(Ask::From | Ask::Parts)) {
+                    self.sources = Some(found);
+                    self.stage()?;
+                    dirty = true;
+                }
+            }
+        }
+        // No other board open yet: look again while the first page waits,
+        // so one opened meanwhile appears.
+        let none = self.sources.as_ref().is_some_and(Vec::is_empty);
+        if none && self.at == 0 && self.scanned.is_some_and(|t| t.elapsed() >= RESCAN) {
+            self.scanned = None;
+            self.scan();
         }
         Ok(dirty)
     }
@@ -361,6 +612,27 @@ impl Setup {
         let f = self.facts.forge();
         let _ = w.board.apply_template(self.template(), short);
         w.board.merge_into = if self.team() { MergeInto::PullRequests } else { MergeInto::Main };
+        if let Some(src) = self.like().then(|| self.source()).flatten() {
+            // Every page of this answer shows the board it would make: the
+            // switches page only what is switched on.
+            let all = Parts::default();
+            let parts =
+                if self.at == 0 || self.ask() == Some(Ask::From) { all } else { self.parts };
+            let how = mesimon_core::structure::Lay::Fresh;
+            let _ = mesimon_core::structure::lay(&mut w.board, &src.board, parts, how);
+            if parts.settings {
+                w.board.merge_into = src.board.merge_into.clone();
+            }
+            if self.ready() {
+                // The board as it opens: no ticket yet.
+                return;
+            }
+            let at = working_column(&w.board);
+            let a = w.ticket(&at, LOGIN);
+            w.worktree(a, 1);
+            agent(w, a, SessionState::Running, "Fixing it in my own copy of the code.");
+            return;
+        }
         match self.ask() {
             Some(Ask::Work) if self.team() => {
                 let a = w.ticket(&nth(w, 2), LOGIN);
@@ -373,11 +645,27 @@ impl Setup {
                 w.worktree(a, 1);
                 agent(w, a, SessionState::Running, "Fixing it in my own copy of the code.");
             }
+            Some(Ask::From | Ask::Parts) => {}
             None => {
                 w.ticket(&nth(w, 0), LOGIN);
             }
         }
     }
+}
+
+/// Where a card goes when its agent starts: the column the first `on
+/// working` rule names, else the second column, as the plain board's.
+fn working_column(b: &Board) -> String {
+    b.sorted_columns()
+        .iter()
+        .find_map(|c| c.settings.on_working.clone())
+        .filter(|n| b.column(n).is_some())
+        .unwrap_or_else(|| {
+            let cols = b.sorted_columns();
+            cols.get(1.min(cols.len().saturating_sub(1)))
+                .map(|c| c.name.clone())
+                .unwrap_or_default()
+        })
 }
 
 /// An agent on `ticket` in `state`, saying `words`. Placed by hand: the
@@ -439,6 +727,7 @@ mod tests {
             Default::default(),
             "/practice".into(),
             false,
+            None,
         )
         .expect("setup")
     }
@@ -449,8 +738,8 @@ mod tests {
     #[test]
     fn every_page_holds_still_and_speaks() {
         for forge in [Forge::GitHub, Forge::GitLab] {
-            for work in [0, 1, 2] {
-                let mut s = setup();
+            for work in [0, 1, 2, LIKE] {
+                let mut s = setup_with_boards();
                 s.facts.forge = Some(forge);
                 s.cursor = work;
                 s.next().expect("next");
@@ -474,6 +763,105 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Setup with two boards open on the machine (T-1532).
+    fn setup_with_boards() -> Setup {
+        let mut s = setup();
+        s.sources = Some(crate::boards::sample_sources());
+        s.stage().expect("stage");
+        s
+    }
+
+    /// Like another board walks three pages: which board, what comes along,
+    /// ready; the outcome names the board's folder and the switches, and its
+    /// settings decide where branches land.
+    #[test]
+    fn like_another_board_becomes_the_outcome() {
+        let mut s = setup_with_boards();
+        s.cursor = LIKE;
+        assert_eq!(s.asks(), [Ask::Work, Ask::From, Ask::Parts], "the rail grows under the cursor");
+        s.next().expect("like");
+        assert_eq!(s.ask(), Some(Ask::From));
+        let rows: Vec<String> = s.options().iter().map(|o| o.label.clone()).collect();
+        assert_eq!(rows, ["billing-api", "mesimon    "], "names padded to one column");
+        assert!(s.options()[1].detail.starts_with("7 columns ∙ 12 tags ∙ /work/mesimon"));
+        s.cursor_step(true).expect("mesimon");
+        s.next().expect("from");
+        assert_eq!(s.question(), "What comes from mesimon?");
+        assert!(s.options()[1].label.starts_with('●'));
+        s.cursor_step(true).expect("tags");
+        s.switch().expect("tags off");
+        assert!(s.options()[1].label.starts_with('○'));
+        s.next().expect("parts");
+        assert!(s.ready());
+        assert_eq!(
+            s.status().as_deref(),
+            Some("columns and settings from mesimon ∙ each ticket in its own copy")
+        );
+        let o = s.outcome();
+        assert_eq!(o.merge_into, MergeInto::Main);
+        assert_eq!(
+            o.like,
+            Some(Like {
+                folder: "/work/mesimon".into(),
+                parts: Parts { columns: true, tags: false, settings: true }
+            })
+        );
+        // Back to the board list keeps the board chosen.
+        s.back().expect("parts");
+        s.back().expect("from");
+        assert_eq!((s.ask(), s.cursor), (Some(Ask::From), 1));
+        // A pull request board's settings land branches through PRs.
+        s.cursor_step(false).expect("billing");
+        s.next().expect("from");
+        s.next().expect("parts");
+        let o = s.outcome();
+        assert_eq!(o.merge_into, MergeInto::PullRequests);
+        assert_eq!(o.like.map(|l| l.folder), Some("/work/billing-api".into()));
+    }
+
+    /// With no other board open the answer is there, quiet, and Enter on
+    /// it stays on the page; skipping is still on your own.
+    #[test]
+    fn like_another_board_waits_for_an_open_board() {
+        let mut s = setup();
+        assert_eq!(s.sources.as_ref().map(Vec::len), Some(0));
+        s.cursor = LIKE;
+        let o = &s.options()[LIKE];
+        assert!(o.off, "nothing to copy");
+        assert!(o.detail.contains("no other board is open"), "{}", o.detail);
+        assert_eq!(s.asks(), [Ask::Work]);
+        s.next().expect("enter");
+        assert_eq!(s.at, 0, "Enter on a quiet answer stays");
+        s.skip().expect("skip");
+        assert_eq!(s.outcome().like, None);
+        assert_eq!(s.outcome().merge_into, MergeInto::Main);
+    }
+
+    /// Every switch shows on the preview: columns off is the plain board,
+    /// the board's own columns otherwise, and the ready page lays no card.
+    #[test]
+    fn the_preview_is_the_board_it_would_make() {
+        let mut s = setup_with_boards();
+        s.cursor = LIKE;
+        s.next().expect("like");
+        s.cursor = 1;
+        s.stage().expect("stage");
+        let names = |s: &Setup| -> Vec<String> {
+            s.world.borrow().board.sorted_columns().iter().map(|c| c.name.clone()).collect()
+        };
+        assert_eq!(names(&s).len(), 7);
+        let w = s.world.borrow();
+        let card = w.board.tickets.first().map(|t| t.column.clone());
+        assert_eq!(card.as_deref(), Some("IN PROGRESS"), "where TODO's agents go");
+        drop(w);
+        s.next().expect("from");
+        s.switch().expect("columns off");
+        assert_eq!(names(&s), ["TODO", "IN PROGRESS", "REVIEW", "DONE"]);
+        s.next().expect("parts");
+        assert!(s.world.borrow().board.tickets.is_empty(), "the board as it opens");
+        assert_eq!(s.world.borrow().board.tags.len(), 12);
     }
 
     /// How you work is the only question (T-1123): whatever the answer,
@@ -507,6 +895,7 @@ mod tests {
                 noun: "PR",
                 merge_into: MergeInto::Main,
                 tour: false,
+                like: None,
             }
         );
     }

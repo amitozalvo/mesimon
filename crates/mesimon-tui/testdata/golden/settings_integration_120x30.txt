@@ -2,27 +2,27 @@
 
    TOD╭─ SETTINGS ∙ MACHINE ─────────────────────────────────────────────────────────────────────────────────────╮   0
       │                                                                                                          │
-   Dec│  Theme               Awake on Remote Control   ○ off                                                     │
-      │                      Snake while idle          ○ off                                                     │
-   Key│  Appearance          Enter on a card           ○ agent   ● ticket page                                   │
-      │                      Mouse                     ● on                                                      │
-      │  Notifications       Editor                    auto                                                      │
+   Dec│  Theme               Mouse                     ● on                                                      │
+      │                      Editor                    auto                                                      │
+   Key│  Appearance                                                                                              │
+      │                     SNOOZE                                                                               │
+      │  Notifications       Comes back                ● lit     ○ quiet                                         │
+      │                      Week starts on            Monday                                                    │
+      │▎ Behaviour                                                                                               │
+      │                     MERGE                                                                                │
+      │  Agents              Merge into                staging (integration)                                     │
+      │                      Integration branch        staging                                                   │
+      │  Crown               Promote to main           ready                                                     │
       │                                                                                                          │
-      │▎ Behaviour          SNOOZE                                                                               │
-      │                      Comes back                ● lit     ○ quiet                                         │
-      │  Agents              Week starts on            Monday                                                    │
-      │                                                                                                          │
-      │  Crown              MERGE                                                                                │
-      │                      Merge into                staging (integration)                                     │
-      │  Terminal            Integration branch        staging                                                   │
-      │                      Promote to main           ready                                                     │
+      │  Terminal           REMOTE                                                                               │
+      │                      Fetch from the remote     ● off     ○ 1 min         ○ 5 min   ○ 15 min              │
       │  Usage                                                                                                   │
-      │                     REMOTE                                                                               │
-      │  About               Fetch from the remote     ● off     ○ 1 min         ○ 5 min   ○ 15 min              │
-      │                                                                                                          │
       │                     AUTO MERGE                                                                           │
-      │                      Auto merge                ● on                                                      │
+      │  About               Auto merge                ● on                                                      │
       │                      Tells the agent           ● on                                                      │
+      │                                                                                                          │
+      │                     BOARD                                                                                │
+      │                      Import                    none open ›                                               │
       │                                                                                                          │
       │                     fast-forward main from staging                                                       │
       ╰───────────────────────────────────────────────── jk select ∙ enter change ∙ b this board ∙ esc sections ─╯

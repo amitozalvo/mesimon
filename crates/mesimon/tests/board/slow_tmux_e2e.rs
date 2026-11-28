@@ -72,6 +72,7 @@ fn the_live_preview_renders_and_enter_attaches_from_page_and_board() {
             merge_into: template.merge_into(),
             workspace: mesimon_core::board::WorkspaceStrategy::SharedCheckout,
             agent_tools: mesimon_core::board::AgentTools::Annotate,
+            like: None,
         }),
         Response::Ok
     ));

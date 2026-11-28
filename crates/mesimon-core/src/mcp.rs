@@ -2211,6 +2211,9 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::PromoteMain
         // T-816: Setup is the person choosing every one of these at once.
         | Command::ApplySetup { .. }
+        // T-1532: importing another board's structure writes every one of
+        // these at once, and its columns' agent rules too.
+        | Command::ImportBoard { .. }
         | Command::SetBoardWorkspace { .. }
         // T-590: the crown taking a card off the board is the person's
         // gesture handed over. Only the person may hand it over.
@@ -4554,6 +4557,11 @@ mod tests {
                 merge_into: crate::board::MergeInto::PullRequests,
                 workspace: crate::board::WorkspaceStrategy::Worktree,
                 agent_tools: crate::board::AgentTools::Full,
+                like: None,
+            },
+            Command::ImportBoard {
+                folder: "/elsewhere".into(),
+                parts: crate::structure::Parts::default(),
             },
             Command::SetCrownArchives { on: true },
             Command::SetCrownWatches { on: true },

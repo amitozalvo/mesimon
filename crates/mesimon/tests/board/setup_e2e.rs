@@ -11,8 +11,9 @@
 
 use std::time::{Duration, Instant};
 
-use mesimon_core::board::{AgentTools, Board, MergeInto, Template, WorkspaceStrategy};
+use mesimon_core::board::{AgentTools, Board, CrownMode, MergeInto, Template, WorkspaceStrategy};
 use mesimon_core::command::{Command, Response};
+use mesimon_core::structure::{Like, Parts};
 
 use crate::common;
 use common::*;
@@ -28,6 +29,7 @@ fn setup(template: Template, noun: &str, workspace: WorkspaceStrategy) -> Comman
         merge_into: template.merge_into(),
         workspace,
         agent_tools: AgentTools::Annotate,
+        like: None,
     }
 }
 
@@ -130,4 +132,113 @@ fn a_folder_with_no_repository_works_in_the_shared_checkout() {
     let board = board_of(c.request(Command::Snapshot));
     assert_eq!(board.workspace, Some(WorkspaceStrategy::SharedCheckout));
     assert!(!board.setup_pending);
+}
+
+/// A board folder with its own structure and no daemon: what Setup's "Like
+/// another board" and Settings' Import read (T-1532).
+fn other_board(dir: &std::path::Path, columns: &[&str], tags: &[(&str, u8)]) -> String {
+    let folder = dir.to_path_buf();
+    let mut text = "schema_version = 9\nnext_key = 77\ncrown_mode = \"supervised\"\n\
+                    workspace = \"worktree\"\n"
+        .to_string();
+    for (i, name) in columns.iter().enumerate() {
+        text.push_str(&format!("\n[[columns]]\nname = \"{name}\"\norder = \"{}\"\n", i + 1));
+    }
+    if columns.len() > 1 {
+        text.push_str(&format!("on_working = \"{}\"\n", columns[0]));
+    }
+    for (name, group) in tags {
+        text.push_str(&format!("\n[[tags]]\nname = \"{name}\"\ngroup = {group}\ncolor = 4\n"));
+    }
+    let cols = folder.join(".mesimon/board/columns.toml");
+    std::fs::create_dir_all(cols.parent().unwrap()).unwrap();
+    std::fs::write(&cols, &text).unwrap();
+    text
+}
+
+/// Setup like another board lays its columns, tags and settings on a fresh
+/// board and none of its tickets' counter; Import later adds tags, refuses
+/// columns a ticket would lose its column to, and never writes the source.
+#[test]
+fn like_another_board_and_import_copy_its_structure() {
+    let fixture = common::TestFixture::new("setup-like");
+    let repo = fixture.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let init = std::process::Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status();
+    assert!(init.unwrap().success(), "git init");
+    let src = fixture.dir.join("mesimon");
+    let src_text = other_board(&src, &["BACKLOG", "TODO", "DOING"], &[("BUG", 1), ("RESEARCH", 2)]);
+    let narrow = fixture.dir.join("narrow");
+    other_board(&narrow, &["TODO"], &[("BUG", 1), ("P1", 2)]);
+
+    let sock = fixture.paths(&repo).orch_sock();
+    let _daemon = fixture.daemon(&repo);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sock.exists() {
+        assert!(Instant::now() < deadline, "daemon socket never appeared");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut c = TestClient::connect(&sock);
+    let _ = c.request(Command::Hello {
+        version: mesimon_core::command::PROTOCOL_VERSION,
+        client: "setup".into(),
+    });
+
+    // ---- Setup, like the other board -----------------------------------------
+    let r = c.request(Command::ApplySetup {
+        template: Template::Kanban,
+        noun: "PR".into(),
+        merge_into: MergeInto::Main,
+        workspace: WorkspaceStrategy::SharedCheckout,
+        agent_tools: AgentTools::Annotate,
+        like: Some(Like { folder: src.to_string_lossy().into_owned(), parts: Parts::default() }),
+    });
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    let board = board_of(c.request(Command::Snapshot));
+    assert!(!board.setup_pending);
+    assert_eq!(names(&board), ["BACKLOG", "TODO", "DOING"]);
+    let tags: Vec<&str> = board.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tags, ["BUG", "RESEARCH"], "the starters give way");
+    assert_eq!(board.crown_mode, CrownMode::Supervised);
+    assert_eq!(board.workspace, Some(WorkspaceStrategy::Worktree), "its settings over Setup's");
+    assert!(
+        board.columns.iter().all(|c| c.settings.agent_tools == AgentTools::Full),
+        "its columns keep their own agent rules"
+    );
+    let id = match c.request(Command::CreateTicket {
+        column: "DOING".into(),
+        title: "Fix the login redirect".into(),
+        workspace: None,
+        tier: None,
+    }) {
+        Response::Created { id, .. } => id,
+        other => panic!("create: {other:?}"),
+    };
+    let key = board_of(c.request(Command::Snapshot)).ticket(id).unwrap().short_key.clone();
+    assert_eq!(key, "T-1", "the counter is this board's");
+
+    // ---- Import refuses columns a ticket would lose its column to ------------
+    let folder = narrow.to_string_lossy().into_owned();
+    let r = c.request(Command::ImportBoard { folder: folder.clone(), parts: Parts::default() });
+    let Response::Err { message } = r else { panic!("{r:?}") };
+    assert_eq!(message, "T-1 is in DOING, which narrow has no column for");
+    assert_eq!(names(&board_of(c.request(Command::Snapshot))), ["BACKLOG", "TODO", "DOING"]);
+
+    // ---- and takes its tags, keeping this board's own ------------------------
+    let parts = Parts { columns: false, tags: true, settings: false };
+    let r = c.request(Command::ImportBoard { folder, parts });
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    let board = board_of(c.request(Command::Snapshot));
+    let tags: Vec<&str> = board.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tags, ["BUG", "RESEARCH", "P1"]);
+    assert_eq!(names(&board), ["BACKLOG", "TODO", "DOING"]);
+
+    // ---- never this board, and never a write to the source --------------------
+    let r = c.request(Command::ImportBoard {
+        folder: repo.to_string_lossy().into_owned(),
+        parts: Parts::default(),
+    });
+    assert!(matches!(r, Response::Err { ref message } if message == "that is this board"), "{r:?}");
+    let after = std::fs::read_to_string(src.join(".mesimon/board/columns.toml")).unwrap();
+    assert_eq!(after, src_text, "the source is read, never written");
 }

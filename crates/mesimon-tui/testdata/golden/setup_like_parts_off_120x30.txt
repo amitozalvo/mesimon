@@ -1,0 +1,30 @@
+╭─ mesimon › setup kanban-tui ─────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│   How you work ✓   Which board ✓   What comes along   Ready                                                          │
+│                                                                                                                      │
+│  What comes from mesimon?                                                                                            │
+│  no tickets ∙ the first one here is T-1                                                                              │
+│                                                                                                                      │
+│  › ○ Columns         7, and what each one does                                                                       │
+│    ● Tags            12, in 3 groups                                                                                 │
+│    ● Board settings  merge into main ∙ worktree per ticket ∙ agent sentences ∙ crown switches                        │
+│                                                                                                                      │
+│  ╭─ preview ──────────────────────────────────────────────────────────────────────────────────────────────────────╮  │
+│  │ BOARD   mesimon › practice   1 ticket                                                                          │  │
+│  │                                                                                                                │  │
+│  │   TODO                 0 →    IN PROGRESS          1 →    REVIEW               0 →    DONE                0 →  │  │
+│  │                                                                                                                │  │
+│  │   o  new ticket               ⠋ Fix the login ~ ⎇↑ now                                                         │  │
+│  │                                 Fixing it in my own                                                            │  │
+│  │                                 copy of the code.                                                              │  │
+│  │                                                    T-1                                                         │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  │
+╰────────────────────────────────────────────────────── jk choose ∙ space switch ∙ enter next ∙ h back ∙ q quit setup ─╯
