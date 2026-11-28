@@ -34,6 +34,8 @@ how this repository works, not something mesimon the product does.
   and `tag_ticket` READY, which replaces
   RESEARCH. With no proposal yet, keep RESEARCH and say what input from the person is missing.
 - **READY: the proposal waits for the person.** Still read-only; revise the proposal if asked.
+  When a board crown coordinates a RESEARCH proposal, the research agent keeps RESEARCH and the
+  crown tags READY after the cross-family stress-test, so the person reviews only stress-tested proposals.
 - **A go** (the person's "go", or any plain consent to build): remove the group-2 tag
   (`tag_ticket` READY with `remove`), retitle the ticket for what will be built with
   `rename_ticket` (its own key and `get_ticket`'s seen stamp; a question title becomes the
