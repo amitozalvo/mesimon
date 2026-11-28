@@ -1850,6 +1850,9 @@ fn the_crown_wake_waits_for_a_person_at_the_crown_s_box() {
     wait_until(std::time::Duration::from_secs(10), "the wake row to wait on the draft", || {
         held(&mut c, a).as_deref() == Some("after your draft")
     });
+    // Still to land (T-1486): the row names whose news, for the crown's page.
+    let rows = wake_rows(&mut c, a);
+    assert!(rows.iter().any(|p| p.news_from.contains(&kw1)), "{rows:?}");
     absence_window(1500);
     assert_eq!(lines_with(&delivered), 0, "{}", std::fs::read_to_string(&got).unwrap_or_default());
     assert_eq!(lines_with("half a thought"), 0, "the draft is theirs to send");
@@ -1871,7 +1874,7 @@ fn the_crown_wake_waits_for_a_person_at_the_crown_s_box() {
     assert_eq!(
         c.crown_touches().iter().find(|t| t.ticket == a).map(|t| t.action.as_str()),
         Some("woke"),
-        "the crown's card lit when the wake was owed"
+        "the crown's card lit as the wake went in"
     );
     // The feed is written a bucket at a time.
     let feed = h.paths.state_dir.join("activity.jsonl");

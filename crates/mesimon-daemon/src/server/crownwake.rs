@@ -3168,7 +3168,16 @@ impl Daemon {
         let named = ask.filter(|_| cause == WakeCause::Answered);
         let named = named.map(|a| format!("{} {}", a.ask, a.said.word()));
         self.feed.crown_wake(crown, worker, cause.word(), named);
-        self.crown_mark(worker, crown, "woke");
+        // No bolt yet (T-1486): owed news waits on the crown's page, and
+        // strikes as the wake lands (`wake_landed`).
+    }
+
+    /// The crown's wake reached its session (T-1486): its card lights
+    /// `woke`, the bolt from the first ticket whose news it carried.
+    fn wake_landed(&mut self, crown: ulid::Ulid, wakes: &[CrownWake]) {
+        if let Some(w) = wakes.first() {
+            self.crown_mark(w.worker, crown, "woke");
+        }
     }
 
     /// A start the crown asked for could not be made (T-777): its worktree
@@ -3493,6 +3502,7 @@ impl Daemon {
         let news = self.apply_telling(telling, wakes);
         self.feed.board("automation", "crown_wake_sent", Some(crown));
         self.crown_said(crown, &news);
+        self.wake_landed(crown, wakes);
     }
 
     fn apply_telling(&mut self, telling: Telling, wakes: &[CrownWake]) -> String {
@@ -3605,6 +3615,7 @@ impl Daemon {
         );
         let news = self.apply_telling(telling, &wakes);
         self.crown_said(crown, &news);
+        self.wake_landed(crown, &wakes);
         true
     }
 
@@ -6541,16 +6552,26 @@ pub(in crate::server) mod tests {
         assert_eq!(owed_for(&b.d, w).map(|o| o.cause), Some(WakeCause::Delivered));
     }
 
-    /// Forge news strikes the crown (T-1575): its wake marks a `woke` touch
-    /// from the worker on the crown, the bolt the crown's page lands on its
-    /// shin, as a worker's own news does.
+    /// Forge news strikes the crown (T-1575) as it lands (T-1486): owed, it
+    /// lights nothing and the crown's wake row names its ticket, for the
+    /// page to count; told, its wake marks a `woke` touch from the worker on
+    /// the crown, the bolt the crown's page lands on its shin, as a worker's
+    /// own news does.
     #[test]
-    fn forge_news_strikes_the_crown() {
+    fn forge_news_strikes_the_crown_as_it_lands() {
         let mut b = watched_bed("forge-strike", None);
         let w = b.worker;
+        let key = b.d.board.ticket(w).unwrap().short_key.clone();
         assert!(b.d.hear_forge(vec![forge_news(w, "pipeline passed #43", false)]));
+        assert!(b.d.crown_touches.get(&b.crown).is_none(), "owed news strikes nothing");
+        let row = b.d.pending_items().into_iter().find(|p| p.action == PendingAction::CrownWake);
+        assert_eq!(row.map(|p| p.news_from), Some(vec![key]), "the row names whose news");
+        let telling = b.d.telling();
+        let wakes = std::mem::take(&mut *b.d.crown_wakes);
+        b.d.told(b.crown, telling, &wakes);
         let touch = b.d.crown_touches.get(&b.crown).expect("a touch on the crown");
         assert_eq!((touch.action.as_str(), touch.from), ("woke", Some(w)));
+        assert!(b.d.crown_news_from().is_empty(), "landed: nothing left to count");
     }
 
     /// A wake the crown's box held, submitted down the mod with a window

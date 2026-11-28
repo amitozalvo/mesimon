@@ -319,6 +319,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         }
     }
 

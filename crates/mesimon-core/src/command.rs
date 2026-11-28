@@ -3961,6 +3961,12 @@ pub struct Pending {
     /// Absent from an older daemon parses as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_board: Option<String>,
+    /// On the crown's wake row (T-414): the short keys of the tickets whose
+    /// news it will carry, still to land in the crown's session — a
+    /// worker's turn, hand or answer, its pull request's forge news. The
+    /// crown's page counts them (T-1486). Empty on every other row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news_from: Vec<String>,
 }
 
 impl Pending {

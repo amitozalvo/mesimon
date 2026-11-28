@@ -710,21 +710,30 @@ pub(crate) fn page_label(app: &App, ticket: ulid::Ulid, now: u64) -> Option<Stri
     waiting_label(app, ticket)
 }
 
-/// Words a crown sent that wait in `ticket`'s queue (T-1486): the crown's
-/// own, `♛ T-1 +1` on a worker's page, or a linked board's crown's, `↯
-/// relay +2` on this board's crown. Only arrivals: the words this ticket's
-/// agent sent elsewhere have left it, and are counted where they wait.
+/// What waits to land in `ticket`'s session and will wake it (T-1486):
+/// on a worker's page the crown's words, `♛ T-1 +1`; on the crown's own,
+/// a linked board's crown's words and the tickets whose news the crown's
+/// wake will carry (their turns, hands, answers, forge news), `↯ relay +2`,
+/// `↯ T-12 +1`, or `↯ +3` from more than one. Only arrivals: the words this
+/// ticket's agent sent elsewhere have left it, and are counted where they
+/// wait; a person's own queued words are theirs, and say so in the box.
 fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<String> {
+    use mesimon_core::command::PendingAction;
     let tier = app.theme.glyph_tier();
-    let rows = app.pending.iter().filter(|p| p.ticket == ticket && p.is_queued_ask());
-    let crowns: Vec<&str> = rows.clone().filter_map(|p| p.by.as_deref()).collect();
+    let rows = app.pending.iter().filter(|p| p.ticket == ticket);
+    let asks = rows.clone().filter(|p| p.is_queued_ask());
+    let crowns: Vec<&str> = asks.clone().filter_map(|p| p.by.as_deref()).collect();
     if let Some(key) = crowns.first() {
         return Some(format!("{} {key} +{}", crate::glyphs::crown(tier), crowns.len()));
     }
-    let boards: Vec<&str> = rows.filter_map(|p| p.from_board.as_deref()).collect();
-    let first = boards.first()?;
-    let name = if boards.iter().all(|b| b == first) { format!(" {first}") } else { String::new() };
-    Some(format!("{}{name} +{}", crate::glyphs::bolt(tier), boards.len()))
+    let news = rows.filter(|p| p.action == PendingAction::CrownWake);
+    let from: Vec<&str> = asks
+        .filter_map(|p| p.from_board.as_deref())
+        .chain(news.flat_map(|p| p.news_from.iter().map(String::as_str)))
+        .collect();
+    let first = from.first()?;
+    let name = if from.iter().all(|b| b == first) { format!(" {first}") } else { String::new() };
+    Some(format!("{}{name} +{}", crate::glyphs::bolt(tier), from.len()))
 }
 
 /// Where `page_label` stands on the header row: right-aligned, a cell in.

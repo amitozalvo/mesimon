@@ -21235,6 +21235,7 @@ pub(crate) mod test_support {
                             deliver: mesimon_core::command::Deliver::Idle,
                             person: None,
                             from_board: None,
+                            news_from: Vec::new(),
                         });
                         return Ok(Response::Queued { behind: waits_on, asking, held });
                     }
@@ -29675,6 +29676,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Immediately,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert_eq!(level(&app), (false, true), "reopened as the crown meant it");
@@ -30363,6 +30365,7 @@ mod tests {
                 deliver: mesimon_core::command::Deliver::Idle,
                 person: None,
                 from_board: None,
+                news_from: Vec::new(),
             }];
             app.pending_row(ulid::Ulid(1))
         };
@@ -30980,6 +30983,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         });
 
         // Open review field (does NOT reopen the queued ask), cycle to `send plan back`.
@@ -31185,6 +31189,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         }];
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("agent asked ∙ you send"));
         assert!(app.ctx().ticket_queued, "a held ask is still edited and sent from the board");
@@ -31213,6 +31218,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         let ed = editor(&app);
@@ -31251,6 +31257,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         }];
         assert!(app.ctx().ticket_queued);
         app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap();
@@ -31283,6 +31290,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         }];
         assert!(app.ctx().ticket_queued);
         assert_eq!(
@@ -31418,6 +31426,7 @@ mod tests {
                 deliver: mesimon_core::command::Deliver::Idle,
                 person: None,
                 from_board: None,
+                news_from: Vec::new(),
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
         };
@@ -31445,6 +31454,7 @@ mod tests {
                 deliver: mesimon_core::command::Deliver::Idle,
                 person: None,
                 from_board: None,
+                news_from: Vec::new(),
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
         };
@@ -31473,6 +31483,7 @@ mod tests {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         }];
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("T-411 asks ∙ you send"));
         assert!(app.ticket_queued(ulid::Ulid(1)), "^y and ^u apply to it");
@@ -31582,6 +31593,7 @@ mod tests {
                 deliver: mesimon_core::command::Deliver::Idle,
                 person: None,
                 from_board: None,
+                news_from: Vec::new(),
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
         };

@@ -14803,6 +14803,23 @@ impl Daemon {
             && flavor.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
     }
 
+    /// The tickets whose news the crown's wake will carry and has not yet
+    /// landed (T-1486): owed, held in a Codex box for its Enter, or pasted
+    /// into an agy crown awaiting its receipt. Each key once, oldest first.
+    fn crown_news_from(&self) -> Vec<String> {
+        let entering = self.crown_wake_entering.iter().flat_map(|e| e.wakes.iter());
+        let agy = self.crown_agy_wakes.iter().flat_map(|w| w.wakes.iter());
+        let mut keys: Vec<String> = Vec::new();
+        for w in self.crown_wakes.iter().chain(entering).chain(agy) {
+            if let Some(t) = self.board.ticket(w.worker) {
+                if !keys.contains(&t.short_key) {
+                    keys.push(t.short_key.clone());
+                }
+            }
+        }
+        keys
+    }
+
     /// What mesimon owes each ticket (see `Pending`). Empty until the queued
     /// ask and the merge train land; kept in one place so the snapshot road
     /// forks no git.
@@ -14828,6 +14845,7 @@ impl Daemon {
                 deliver: q.deliver,
                 person: self.queued_person_word(q).map(str::to_string),
                 from_board: q.from_board.as_ref().map(|f| f.name.clone()),
+                news_from: Vec::new(),
             })
             .collect();
         for o in self.owed.values() {
@@ -14847,6 +14865,7 @@ impl Daemon {
                     deliver: Deliver::Idle,
                     person: None,
                     from_board: None,
+                    news_from: Vec::new(),
                 });
             }
         }
@@ -14903,6 +14922,7 @@ impl Daemon {
                 deliver: Deliver::Idle,
                 person: None,
                 from_board: None,
+                news_from: self.crown_news_from(),
             });
         }
         // What the train will do once its gate is clear — said before it
@@ -14937,6 +14957,7 @@ impl Daemon {
                     deliver: Deliver::Idle,
                     person: None,
                     from_board: None,
+                    news_from: Vec::new(),
                 });
             }
             for t in plan.rebase {
@@ -14955,6 +14976,7 @@ impl Daemon {
                     deliver: Deliver::Idle,
                     person: None,
                     from_board: None,
+                    news_from: Vec::new(),
                 });
             }
             // What the train does once a worker's own turn ends (T-822):
@@ -14985,6 +15007,7 @@ impl Daemon {
                     deliver: Deliver::Idle,
                     person: None,
                     from_board: None,
+                    news_from: Vec::new(),
                 });
             }
         }

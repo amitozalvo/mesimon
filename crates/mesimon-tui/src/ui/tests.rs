@@ -4927,6 +4927,7 @@ fn golden_queued_start_open_120() {
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
         from_board: None,
+        news_from: Vec::new(),
     }];
     app.cursor_col = 0;
     app.cursor_row = Some(0);
@@ -4951,6 +4952,7 @@ fn pending_ask(ticket: u128, waits_on: &[&str]) -> mesimon_core::command::Pendin
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
         from_board: None,
+        news_from: Vec::new(),
     }
 }
 
@@ -5314,6 +5316,7 @@ fn golden_train_120() {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         },
         mesimon_core::command::Pending {
             ticket: ulid_n(6),
@@ -5330,6 +5333,7 @@ fn golden_train_120() {
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
             from_board: None,
+            news_from: Vec::new(),
         },
     ];
     app.cursor_col = 2;
@@ -5385,6 +5389,7 @@ fn golden_train_blocked_120() {
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
         from_board: None,
+        news_from: Vec::new(),
     }];
     app.cursor_col = 2;
     app.cursor_row = Some(0);
@@ -5910,6 +5915,7 @@ fn golden_train_manual_120() {
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
         from_board: None,
+        news_from: Vec::new(),
     };
     app.pending = vec![candidate.clone()];
     app.cursor_col = 2;
@@ -6059,6 +6065,7 @@ fn test_an_emptied_queued_ask_says_enter_drops() {
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
         from_board: None,
+        news_from: Vec::new(),
     }];
     ask_field_on(&mut app, ulid_n(3), "", true, false);
     // The narrowest board there is: every column at MIN_COL.
@@ -16432,11 +16439,12 @@ fn the_crown_s_queued_words_wait_in_the_header_and_strike_as_they_go_in() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// A linked board's words queued for this board's crown (T-1486): its page
-/// counts them by board, and words its own agent sent elsewhere, which
-/// have left it, are counted only where they wait.
+/// What waits to wake this board's crown (T-1486): a linked board's words
+/// and the news its wake will carry, counted on its page; words its own
+/// agent sent elsewhere, which have left it, are counted only where they
+/// wait.
 #[test]
-fn the_crown_s_page_counts_words_still_to_arrive_from_other_boards() {
+fn the_crown_s_page_counts_what_is_still_to_arrive() {
     let (mut app, path) = app_crowned_worker("tcrown-arrivals");
     app.board_mut().crown = Some(ulid_n(3));
     let from = |board: &str| mesimon_core::command::Pending {
@@ -16451,6 +16459,19 @@ fn the_crown_s_page_counts_words_still_to_arrive_from_other_boards() {
     app.pending = vec![from("relay"), from("site")];
     let lines = render(&app, 120, 30);
     assert!(lines[0].trim_end().ends_with("↯ +2"), "two boards, no one name: {}", lines[0]);
+    // The news its wake will carry counts by ticket: a worker's turn, a
+    // pull request's forge news, beside the boards' words.
+    let news = |keys: &[&str]| mesimon_core::command::Pending {
+        action: mesimon_core::command::PendingAction::CrownWake,
+        news_from: keys.iter().map(|k| k.to_string()).collect(),
+        ..pending_ask(3, &[])
+    };
+    app.pending = vec![news(&["T-12"])];
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].trim_end().ends_with("↯ T-12 +1"), "{}", lines[0]);
+    app.pending = vec![from("relay"), news(&["T-12", "T-14"])];
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].trim_end().ends_with("↯ +3"), "every arrival, no one name: {}", lines[0]);
     app.pending = vec![outgoing];
     let lines = render(&app, 120, 30);
     assert!(!lines[0].contains('+'), "outgoing words are not this page's: {}", lines[0]);

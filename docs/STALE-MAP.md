@@ -53168,3 +53168,24 @@ a_dormant_chain_flag_never_pairs_by_itself, a_place_folds_on_its_upper_column,
 stacked_round_trips_and_defaults_off}`, `column_e2e` (set, refused, on disk, restart, cleared by a
 move). **Owed:** a CHANGELOG line at the next bump — **Added:** a column can sit under the column to
 its left (column settings › Stack), the two sharing one place on the board.
+## Every message that will wake the crown waits on its page and strikes as it lands (T-1486, round 2, 2026-11-28, the author: "every pending message that will result in a wake should sit there and fire a bolt only when it's landing in the session")
+
+The first round covered the ask queue only (the crown's words to a worker, a linked board's to
+the crown) and left the crown's wake (T-414) as it was: `enter_wake` lit `woke` the moment a
+worker's or the forge's news was owed, while the crown was still mid-turn, and the landing lit
+nothing. **Refuted:** filing that as a follow-up. The author's intent was every waking message.
+
+**What was built.** `enter_wake` makes no touch. `wake_landed` marks `woke` from the first
+ticket whose news the wake carried, called from `told` (paste, Codex Enter, the mod's take) and
+from the agy receipt path, which bypasses `told`. `Pending.news_from` (serde default, skipped
+when empty) on the `CrownWake` row lists the short keys whose news is still to land:
+`crown_wakes`, a Codex box's `crown_wake_entering`, and the agy pastes awaiting a receipt
+(`crown_news_from`). `waiting_label` counts them beside a linked board's words: `↯ T-12 +1`,
+`↯ relay +2`, or `↯ +3` from more than one source. Nothing waits on a worker's side but the
+crown's asks: the train's rebase ask and the merged notice go in only on a quiet board, and a
+person's own queued words are theirs, said in the box. **Tests:** `crownwake`
+`forge_news_strikes_the_crown_as_it_lands` (was `forge_news_strikes_the_crown`): owed lights
+nothing and the row names the ticket; told lights `woke`. `ui`
+`the_crown_s_page_counts_what_is_still_to_arrive` (was `…_from_other_boards`).
+`crown_e2e::the_crown_wake_waits_for_a_person_at_the_crown_s_box`: the held row names the worker.
+**Owed:** the CHANGELOG line widens: the crown's page also counts the news waiting for it.
