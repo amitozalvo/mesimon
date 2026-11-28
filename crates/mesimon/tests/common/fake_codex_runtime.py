@@ -85,6 +85,8 @@ while not stopping:
                'compaction_completed':instruction.get('compaction_completed',False),
                'request':instruction.get('request'),'plan':instruction.get('plan'),'plan_key':instruction.get('plan_key'),
                'collaboration_mode':mode if plan_option('mode_on_snapshot',True) else None}
+        if initial.get('deferred_rollout'):
+            value['thread_before_first_turn']=not rollout_written and config['resume']!=thread
         temporary=path.with_suffix('.tmp')
         temporary.write_text(json.dumps(value));temporary.replace(path)
     wait=0.1 if not reveal else max(0,min(0.1,reveal[0]-time.monotonic()))

@@ -379,6 +379,29 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_brief_requires_an_acknowledged_enter_to_keep_its_receipt() {
+        for submitted in [true, false] {
+            with_ticket(|d, id| {
+                d.queued.clear();
+                let crown = ulid::Ulid::new();
+                let seat = &mut d.board.sessions[0];
+                seat.kind = SessionKind::Codex;
+                seat.started_by = Some(crown);
+                let sid = seat.id;
+                let receipt = d.receipt_seen(id, None);
+                d.allow_receipt_prompt(id, Prompt::Launch { crown });
+                let mut owed = Owed::pasted(id, Ack::PROMPT, now_ms());
+                owed.sent = Some(Parked { text: String::new(), brief: true, title: true });
+                d.owed.insert(sid, owed);
+
+                assert!(d.receipt_holds(id, &receipt));
+                d.settle_prompt_attributed(sid, None, false, !submitted);
+                assert_eq!(d.receipt_holds(id, &receipt), submitted);
+            });
+        }
+    }
+
+    #[test]
     fn parallel_writes_keep_their_shared_read_and_receipt_inputs() {
         with_ticket(|d, id| {
             let seen = d.seen_token(id);

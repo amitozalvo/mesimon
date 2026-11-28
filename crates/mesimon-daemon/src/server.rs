@@ -6147,7 +6147,7 @@ impl Daemon {
                     }
                 } else {
                     self.moves.asked_by_hand(ticket);
-                    self.ack_owed(id, None);
+                    self.settle_prompt_attributed(id, None, false, !submitted);
                     self.lower_hand_on(ticket);
                     self.forget_told_hand(ticket);
                 }
@@ -6768,6 +6768,9 @@ impl Daemon {
                 }
                 if board_words || shell {
                     owed.sent = Some(Parked { text: text.clone(), brief, title: false });
+                } else if brief && submit {
+                    // Keep the launch brief's origin until the turn acknowledges Enter.
+                    owed.sent.clone_from(&owed.parked);
                 }
             }
             // A client attached on the sample that let the wake's paste go
@@ -8422,6 +8425,16 @@ impl Daemon {
     }
 
     fn settle_prompt(&mut self, id: uuid::Uuid, words: Option<&str>, board_prompt: bool) -> bool {
+        self.settle_prompt_attributed(id, words, board_prompt, false)
+    }
+
+    fn settle_prompt_attributed(
+        &mut self,
+        id: uuid::Uuid,
+        words: Option<&str>,
+        board_prompt: bool,
+        codex_submit_unconfirmed: bool,
+    ) -> bool {
         let ahead_of_steer =
             self.owed.get(&id).is_some_and(|o| o.steer.is_some() && o.sent_at.is_none());
         // A `/` command or a `!` line acked off the screen (T-876, T-894)
@@ -8435,11 +8448,12 @@ impl Daemon {
         // A start's brief alone went in (T-1290): the board's own words,
         // not a person's, so they talk past no queued ask. One with a
         // person's words under it (T-294) is theirs, and does.
-        let boards_own = self
-            .owed
-            .get(&id)
-            .and_then(|o| o.sent.as_ref())
-            .is_some_and(|p| p.brief && p.text.is_empty());
+        let boards_own = !codex_submit_unconfirmed
+            && self
+                .owed
+                .get(&id)
+                .and_then(|o| o.sent.as_ref())
+                .is_some_and(|p| p.brief && p.text.is_empty());
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
@@ -8474,7 +8488,14 @@ impl Daemon {
             o.parked.is_some() && o.next_press.is_some() && o.ack.word != Ack::CROWN_WAKE.word
         }) && crate::agents::pastes(self.session_kind(id));
         if !command {
-            self.receipt_prompt(id, ahead.is_some() || ahead_of_launch || ahead_of_steer);
+            let ahead_of_codex_brief = codex_submit_unconfirmed
+                && self.owed.get(&id).is_some_and(|o| {
+                    o.sent.as_ref().or(o.parked.as_ref()).is_some_and(|p| p.brief)
+                });
+            self.receipt_prompt(
+                id,
+                ahead.is_some() || ahead_of_launch || ahead_of_steer || ahead_of_codex_brief,
+            );
             // A prompt begins a turn of its own: only the notice's ack,
             // below, marks it as the notice's (T-1247).
             self.notice_turns.remove(&id);
@@ -11399,11 +11420,8 @@ impl Daemon {
         })
     }
 
-    /// What words wait for `session`, the agent a `start_agent` just woke
-    /// on `target` (T-920): the wake itself submits nothing, so the crown's
-    /// receipt says whether an ask already holds its next turn — queued, or
-    /// parked on a resume still waiting for its worktree — or a person's
-    /// send does, or nothing will start one.
+    /// What words wait for `session` after `start_agent` wakes it (T-920).
+    /// An ask takes precedence over the brief for an empty Codex thread.
     fn words_waiting_for(&self, target: ulid::Ulid, session: uuid::Uuid) -> StartPrompt {
         if let Some(q) = self.queued.iter().find(|q| q.ticket == target) {
             return if q.held_for_person() {
@@ -11412,8 +11430,16 @@ impl Daemon {
                 StartPrompt::Queued
             };
         }
-        if self.pending_resumes.iter().any(|r| r.session == session && r.prompt.is_some()) {
+        let pending = self.pending_resumes.iter().find(|r| r.session == session);
+        if pending.is_some_and(|r| r.prompt.is_some()) {
             StartPrompt::Queued
+        } else if self.brief_parked(session)
+            || (pending.is_some()
+                && self.board.session(session).is_some_and(|rec| {
+                    crate::agents::codex::parked_before_first_turn(&self.paths, rec)
+                }))
+        {
+            StartPrompt::Brief
         } else {
             StartPrompt::None
         }
@@ -26420,6 +26446,54 @@ mod queued_person_push_tests {
             paths,
         });
         (d, sid, rx)
+    }
+
+    #[test]
+    fn crown_wake_reports_the_brief_during_provisioning_and_launch() {
+        use crate::agents::codex::{snapshot_path, write_json};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _) = daemon(dir.path());
+        let queued = std::mem::take(&mut d.queued);
+        let seat = &mut d.board.sessions[0];
+        let (id, ticket) = (seat.id, seat.ticket);
+        let cwd = std::path::PathBuf::from(&seat.cwd);
+        let rollout = dir.path().join("unwritten.jsonl");
+        seat.kind = SessionKind::Codex;
+        seat.set_state(SessionState::Sleeping);
+        seat.codex_thread_id = Some("empty-thread".into());
+        seat.transcript_path = Some(rollout.display().to_string());
+        let pick = d.launch_road(SessionKind::Codex, id);
+        let context = d.launch_context(id, ticket, SessionKind::Codex, &cwd, false, &pick);
+        let spec = crate::agents::adapter(SessionKind::Codex)
+            .unwrap()
+            .start(&context, "empty-thread")
+            .unwrap();
+        d.board.sessions[0].codex_generation = spec.generation;
+        write_json(
+            &snapshot_path(&d.paths, id),
+            &serde_json::json!({
+                "session": id, "generation": spec.generation, "sequence": 1,
+                "heartbeat_ms": now_ms(), "thread_id": "empty-thread",
+                "launch_phase": "selected", "turn_number": 0, "state": SessionState::Sleeping,
+                "observation_hold": false, "stopped": true, "history_path": rollout
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::None);
+        d.responsive.reaping.insert(sid, Instant::now());
+        assert!(matches!(d.resume_session_in(id, false, false), Response::Provisioning));
+        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Brief);
+        d.pending_resumes[0].prompt = Some("An ask that will replay with the wake.".into());
+        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Queued);
+
+        d.pending_resumes.clear();
+        let brief = Parked { text: String::new(), brief: true, title: true };
+        d.owed.insert(id, Owed::launch(ticket, brief, Ack::PROMPT));
+        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Brief);
+        d.queued = queued;
+        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Queued);
     }
 
     /// The pane's facts: one client attached, idle past the bound by an hour.

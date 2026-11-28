@@ -13,7 +13,7 @@ use mesimon_core::board::{
     AgentProvider, ExitReason, SessionKind, SessionRecord, SessionState, StopReason,
     WorkspaceStrategy, CODEX_RESUME_FAILED,
 };
-use mesimon_core::command::{AgentTicketView, Command, PendingAction, Response};
+use mesimon_core::command::{AgentTicketView, Command, PendingAction, Response, StartPrompt};
 use mesimon_core::Principal;
 use serde_json::{json, Value};
 
@@ -429,6 +429,7 @@ fn parked_codex_after_switching_from_a_resumed_thread_wakes_fresh() {
     wait_until(Duration::from_secs(10), "the new thread without a rollout", || {
         let rec = c.record(id);
         rec.codex_thread_id.as_deref() == Some(unused)
+            && rec.codex_thread_before_first_turn == Some(true)
             && rec.transcript_path.is_some_and(|p| !PathBuf::from(p).exists())
     });
     assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
@@ -507,18 +508,39 @@ fn failed_empty_codex_selection_can_retry_on_the_same_seat() {
         });
         assert_eq!(c.record(id).detail.as_deref(), Some(CODEX_RESUME_FAILED));
 
-        if crown_retry {
+        let receipt = if crown_retry {
             let key = c.key_of(ticket);
             let started = c.crown_start(reader, &key, "worktree");
-            assert!(matches!(started, Response::AgentStarted { .. }), "{started:?}");
+            let Response::AgentStarted {
+                prompt: Some(StartPrompt::Brief), seen: Some(seen), ..
+            } = started
+            else {
+                panic!("crown retry must report the brief and carry its receipt: {started:?}");
+            };
+            Some((key, seen))
         } else {
             let resumed = c.request(Command::ResumeSession { id, confirm: false });
             assert!(matches!(resumed, Response::Spawned { fresh: true, .. }), "{resumed:?}");
-        }
+            None
+        };
         c.await_state(id, "first turn on recovered seat", |s| *s == SessionState::Running);
         assert_ne!(c.record(id).codex_thread_id.as_deref(), Some(unused.as_str()));
         assert!(c.record(id).detail.is_none());
         assert_eq!(submits(&h, id), 1);
+        if let Some((key, seen)) = receipt {
+            let ask = c.send(
+                Principal::Agent { session: reader },
+                Command::AgentAskTicket {
+                    key,
+                    text: "Follow up after the brief.".into(),
+                    seen: Some(seen),
+                    plan: false,
+                    deliver: mesimon_core::command::Deliver::Idle,
+                    expect_secs: None,
+                },
+            );
+            assert!(matches!(ask, Response::AgentAsked { .. }), "{ask:?}");
+        }
     }
 }
 

@@ -53434,3 +53434,14 @@ after loss of a rollout with prior work. The affected hooks run passed all
 resume, `/new`, park and fresh wake on Codex CLI 0.172.0 with GPT-6.2 Astra
 at medium effort. The original rollout remained on disk and the replacement
 thread completed the ticket brief.
+
+### Report the recovered seat's brief to the crown
+
+`start_agent` now reports the brief on a fresh Codex wake and when a
+provisioning wake has evidence it will start fresh. Queued or held asks
+retain precedence. The previous response reported `none` even when the
+launch had a brief parked. The Codex paste also dropped the brief marker
+before its first turn could use the receipt allowance. The paste now keeps
+that marker, and only a turn that acknowledges the board's Enter can use
+it. The provider regression checks the response and the crown's follow-up
+ask using that receipt after the brief starts.
