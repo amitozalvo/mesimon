@@ -53524,3 +53524,15 @@ person, lands the next merge.
     the idle worker (`prompt_idle`);
   - checks: `woke_after:held_by_crown:delivered` and `no_fed_after:hold_ticket:merge_train`,
     with `unlanded`.
+
+**HT2, live** (claude 2.1.332, crown `claude-opus-5-5` high, workers Sonnet, at `0e96b11a`):
+- **Run 1 failed on rig setup.** The train refuses a destination checkout holding any
+  uncommitted file ("uncommitted changes in the rig-train-… checkout"), not only one in the
+  branch's way. So a blocker laid with `train_on` refused the first landing as well. The rig
+  gains `block_train`, which lays the blocker after `landed` and leaves the arming and every
+  hold untouched. `train_on` cannot be called twice, since it clears the hold.
+- **Run 2:** every crown check passed. The only red was `woke:merged`, which I wrote wrongly: a
+  delivery the train lands is told as `delivered`, at the merge. The check is dropped, and
+  `landed` proves the landing.
+- **Run 3 passed** (60 s; crown 4 turns, 7 tool calls). The crown held the merged ticket with
+  hold_ticket before the person's words went in, unprompted by any tool name.

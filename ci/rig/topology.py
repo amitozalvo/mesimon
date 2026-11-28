@@ -33,7 +33,7 @@ CROWN_STEPS = set("""
 BOARD_STEPS = set("""
     person_start rebase shared_shell person_note restart_drop_mod phone_allow phone_deny
     peer_board peer_stop hold_branch free_branch train_on train_off binary_moved
-    binary_back restart restart_old_claude restart_mods_off restart_dead_launch
+    block_train binary_back restart restart_old_claude restart_mods_off restart_dead_launch
     async_review restart_plain gate_pipeline gate_off doctor_mcp doctor forge_lab forge_off
 """.split())
 
@@ -150,7 +150,9 @@ def validate_case(case):
             notice_by = None
             if step.get("notice") and not step.get("block"):
                 notice_by = "crown" if step.get("hold") else "train"
-        if action in ("train_on", "train_off") and "block" in step:
+        if action == "block_train" and "block" not in step:
+            fail("block_train names its blocker in block")
+        if action in ("train_on", "train_off", "block_train") and "block" in step:
             block = step["block"]
             if guard != "fixture" or PurePath(block).name != block or block in ("", "..", "."):
                 fail("a train blocker must be a filename inside the fixture checkout")

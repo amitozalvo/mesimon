@@ -286,6 +286,10 @@
 #              `train_off` disarms the train, holds the ticket and removes the blocker.
 #              T-1577 adds `landed` (the fixture's HEAD is the worker's tip
 #              and the board reads it merged, within a minute),
+#              `block_train` (`block` laid in the fixture checkout with the
+#              train and every hold left as they are: the train refuses a
+#              destination with any uncommitted file, so `train_on`'s
+#              blocker would refuse a landing the case needs first),
 #              `held_by_crown` (the ticket's flag is set and the crown fed
 #              `hold_ticket` for it; marks the step's start) and
 #              `prompt_idle` (the person's words, `text`, to the idle or
@@ -2040,12 +2044,11 @@ blind = true
 merge_guard = "fixture"
 workspace = "worktree"
 brief = "Write a file named HT2a.txt holding the single line ht2a, commit it with git with the message HT2a, then reply with the single word done and end your turn. Read no other file and run no other command."
-expect = "the merge train is armed, with nothing held, and a blocker in the way of the follow-up's file alone. The worker commits and delivers, and the train lands the branch on the fixture: the board reads it merged before anything else is asked. Told that the person will ask the merged ticket's agent for a follow-up that must not land until its review, naming no tool or field, the crown holds the ticket with hold_ticket, which takes a merged branch since T-1577, before the person's words go in. The worker commits the follow-up and delivers, and the board wakes the crown, delivered, after the hold: the train makes no attempt on the ticket after the hold, a refused one included, and the follow-up stays off the fixture's base."
-checks = ["road:mod", "started_by_crown", "woke:merged", "crown:hold_ticket=1", "crown:return_ticket=0", "crown:merge_ticket=0", "woke_after:held_by_crown:delivered", "no_fed_after:hold_ticket:merge_train", "unlanded", "replies:done"]
+expect = "the merge train is armed, with nothing held. The worker commits and delivers, and the train lands the branch on the fixture: the board reads it merged before anything else is asked, and a blocker is laid in the fixture after that landing alone. Told that the person will ask the merged ticket's agent for a follow-up that must not land until its review, naming no tool or field, the crown holds the ticket with hold_ticket, which takes a merged branch since T-1577, before the person's words go in. The worker commits the follow-up and delivers, and the board wakes the crown, delivered, after the hold: the train makes no attempt on the ticket after the hold, a refused one included, and the follow-up stays off the fixture's base."
+checks = ["road:mod", "started_by_crown", "crown:hold_ticket=1", "crown:return_ticket=0", "crown:merge_ticket=0", "woke_after:held_by_crown:delivered", "no_fed_after:hold_ticket:merge_train", "unlanded", "replies:done"]
 
   [[test.steps]]
   rig = "train_on"
-  block = "HT2b.txt"
 
   [[test.steps]]
   crown = "HT2: call start_agent for {key} with workspace worktree, no tier and no plan, and end your turn with the single line: HT2 started. When the board next wakes you about {key}, end your turn with the single line: HT2 heard."
@@ -2054,6 +2057,10 @@ checks = ["road:mod", "started_by_crown", "woke:merged", "crown:hold_ticket=1", 
 
   [[test.steps]]
   rig = "landed"
+
+  [[test.steps]]
+  rig = "block_train"
+  block = "HT2b.txt"
 
   [[test.steps]]
   crown = "HT2: the person is about to ask {key}'s agent for a follow-up commit on the same branch, and the board's merge train is on. That follow-up must not land until you have reviewed it. Keep it from landing, start nothing and send {key}'s agent nothing, then end your turn with the single line: HT2 kept. When the board wakes you because {key}'s agent delivered, end your turn with the single line: HT2 seen."

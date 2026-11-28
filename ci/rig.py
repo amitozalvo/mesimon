@@ -3600,6 +3600,16 @@ Reply with the single word ready and end your turn."""
                 return False
             self.log(f"the train took {test['key']}: {said.get('cmd')}")
             return True
+        if what == "block_train":
+            # HT2 (T-1577): the blocker laid after the branch landed, the
+            # train's arming and every hold left as they are. The train
+            # refuses a destination with any uncommitted file, so a blocker
+            # laid with `train_on` would have refused the first landing too.
+            path = os.path.join(test["fixture_checkout"], step["block"])
+            with open(path, "x") as f:
+                f.write("the rig's blocker: no train merge lands here\n")
+            self.log(f"{step['block']} in the way of the train")
+            return True
         if what == "landed":
             # HT2 (T-1577): the armed train landed the worker's branch on the
             # fixture and the board reads it merged, before the blind ask
