@@ -129,3 +129,30 @@ class WorktreeRelease(unittest.TestCase):
         with ZipFile(bundle, "w") as broken:
             broken.writestr(original.name, original.read_bytes())
         self.assertNotEqual(self.command(self.tree, *activate, check=False).returncode, 0)
+
+        # Bounded passed-alone flakes in the stamp are preserved and loudly audited;
+        # over-cap or malformed entries are rejected.
+        flakes = [
+            {"road": "hooks", "binary": "mesimon::agents", "test": "agy_e2e::park_plan"},
+            {"road": "mod", "binary": "mesimon::agents", "test": "interrupt_e2e::demotes"},
+        ]
+        stamp["passed_alone"] = flakes
+        original.write_text(json.dumps(stamp))
+        saved = self.command(self.tree, *save)
+        self.assertIn("Stamp audit: 2/3 passed-alone flake(s)", saved.stdout)
+        self.assertIn("passed-alone mod mesimon::agents interrupt_e2e::demotes", saved.stdout)
+        activated = self.command(self.tree, *activate)
+        self.assertIn("Stamp audit: 2/3 passed-alone flake(s)", activated.stdout)
+        self.assertEqual(json.loads((self.main / "target/suite-passed.json").read_text())["passed_alone"], flakes)
+        checked = self.command(self.main, "python3", "-B", "ci/release-handoff.py",
+                               "check-stamp", str(self.main / "target/suite-passed.json"), sha, str(self.tmux))
+        self.assertIn("Stamp audit: 2/3 passed-alone flake(s)", checked.stdout)
+
+        for invalid in (
+            flakes * 2,
+            [{"road": "unknown", "binary": "mesimon::agents", "test": "x"}],
+            [{"road": "hooks", "binary": "", "test": "x"}],
+        ):
+            stamp["passed_alone"] = invalid
+            original.write_text(json.dumps(stamp))
+            self.assertNotEqual(self.command(self.tree, *save, check=False).returncode, 0)

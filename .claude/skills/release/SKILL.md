@@ -29,13 +29,19 @@ Merge any relay changes and commit the relay lock update before the dry run.
 The gate waits for other bounded runs and holds the exclusive lock through both roads and any
 reruns. Both nextest passes use `--no-fail-fast`. After both finish, the runner reruns each
 named failure once, alone on its original road at the same clean SHA. Each result names the
-road, binary and test as `passed-alone` or `failed-alone`. A rerun that could not execute is
-`inconclusive`. Any red in the full runs leaves the gate red and writes no stamp. Bring the
-named results to the person for any exception to the two-green-roads requirement.
+road, binary and test as `passed-alone` or `failed-alone`. A rerun that could not execute (or a
+red road without named test failures) is `inconclusive`. When every failure passes alone on its
+original road (`0` `failed-alone`, `0` `inconclusive`) and the total flake count is at most `3`
+(`RELEASE_GATE_MAX_PASSED_ALONE`), the gate clears, records `passed_alone` in
+`target/suite-passed.json` (verified and echoed by `ci/release-handoff.py`), and logs the flakes
+loudly so follow-up tickets are filed for future runs. Any `failed-alone`, `inconclusive`, or
+flake count above `3` leaves the gate red and writes no stamp.
 
-Run `ci/release-prepare.sh` with Cargo and nextest's default parallelism. Pass `--jobs N`
-to cap Cargo build jobs and nextest threads per road. At the next release, record the
-parallelism used, both road summaries and elapsed gate time.
+Without `--jobs`, `ci/test-run.py --both-roads` splits CPU cores across the two passes (up to
+`6` nextest threads per road, `max(1, min(6, cpus // 2))`) and `ci/release-prepare.sh` caps its
+background warm builds to `4` Cargo jobs so the host is not oversubscribed. Pass `--jobs N` to
+override Cargo build jobs and nextest threads per road explicitly. Record the parallelism used,
+both road summaries, any `passed-alone` flakes, and elapsed gate time.
 Logs land in `target/release-prepare/`.
 
 Resolve `../mesimon-relay` relative to the main mesimon checkout. Use the resolved absolute

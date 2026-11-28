@@ -36,5 +36,10 @@ release_site() { ci/site.sh; }
 # there) and in ci/build-linux.sh's default. MESIMON_RELEASE is what stamps a
 # build as a RELEASE (the note in ci/release.sh); it is set here and nowhere
 # else, and passed through to the Linux builds, not set a second time.
-release_build_macos() { MESIMON_RELEASE=1 cargo build --release --locked --target "$1"; }
+release_build_macos() {
+  local sysroot
+  sysroot=$(rustc --print sysroot)
+  DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}" \
+    MESIMON_RELEASE=1 cargo build --release --locked --target "$1"
+}
 release_build_linux() { MESIMON_RELEASE=1 ./ci/build-linux.sh "$@"; }

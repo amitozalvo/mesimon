@@ -35,6 +35,8 @@ cap paces builds; it must never be what fails one.
 """
 import fcntl
 import os
+from pathlib import Path
+import shutil
 import stat
 import sys
 import time
@@ -75,6 +77,25 @@ def take_slot(slots: int, wait: float) -> None:
         time.sleep(0.05)
 
 
+def restore_macos_sysroot_lib(compiler: str) -> None:
+    """`/usr/bin/env` is SIP-protected on macOS and strips rustup's
+    DYLD_FALLBACK_LIBRARY_PATH, which `rust-objcopy` and `rust-lld` under
+    `lib/rustlib/<host>/bin/` need to load `$sysroot/lib/libLLVM.dylib`."""
+    if sys.platform != "darwin":
+        return
+    exe = shutil.which(compiler) or compiler
+    try:
+        lib = Path(exe).resolve().parent.parent / "lib"
+    except OSError:
+        return
+    if not (lib / "libLLVM.dylib").is_file():
+        return
+    existing = os.environ.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+    parts = [p for p in existing.split(":") if p]
+    if str(lib) not in parts:
+        os.environ["DYLD_FALLBACK_LIBRARY_PATH"] = ":".join([str(lib), *parts])
+
+
 def main() -> int:
     command = sys.argv[1:]
     if not command:
@@ -88,6 +109,7 @@ def main() -> int:
             except OSError as error:
                 # A cap that cannot be taken must not fail the build it was meant to pace.
                 print(f"rustc-slot: no slot ({error}); compiling without one", file=sys.stderr)
+    restore_macos_sysroot_lib(command[0])
     os.execvp(command[0], command)
 
 

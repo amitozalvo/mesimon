@@ -100,6 +100,19 @@ class RoadPassTests(unittest.TestCase):
             self.assertEqual(stamp["coverage"], "full-workspace-v2")
             self.assertEqual(stamp["roads"], ["hooks", "mod"])
             self.assertEqual(stamp["sha"], "abc123")
+            self.assertEqual(stamp["passed_alone"], [])
+
+            flakes = [{"road": "mod", "binary": "mesimon::agents", "test": "interrupt_e2e::x"}]
+            out = io.StringIO()
+            with patch.object(runner.subprocess, "run", side_effect=[SimpleNamespace(stdout="abc123\n"),
+                                                                     SimpleNamespace(stdout="")]), \
+                 patch.object(runner.shutil, "which", return_value=str(tmux)), \
+                 contextlib.redirect_stdout(out):
+                runner.stamp_pass(["cargo", "nextest", "run", "--workspace"], {},
+                                  ["hooks", "mod"], target=root, passed_alone=flakes)
+            stamp = json.loads((root / "suite-passed.json").read_text())
+            self.assertEqual(stamp["passed_alone"], flakes)
+            self.assertIn("with 1 passed-alone flake(s)", out.getvalue())
 
 
 class DiskBudgetTests(unittest.TestCase):
@@ -329,6 +342,244 @@ class PassTests(unittest.TestCase):
         self.assertEqual(self.spawned_env[0]["NEXTEST_TEST_THREADS"], "2")
         self.assertEqual(self.spawned_env[0]["CARGO_BUILD_JOBS"], "2")
 
+    def test_both_roads_splits_parallelism_by_default_and_preserves_explicit_jobs(self):
+        self.assertEqual([runner.default_both_roads_jobs(n) for n in (2, 4, 8, 11, 18)],
+                         [1, 2, 4, 5, 6])
+        with patch.object(runner.os, "cpu_count", return_value=18), \
+             patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CARGO_BUILD_JOBS", None)
+            os.environ.pop("NEXTEST_TEST_THREADS", None)
+            result, spawned = self.passes_run([], [0, 0], flags=["--both-roads"])
+        self.assertEqual(result, 0)
+        self.assertEqual(spawned[0], ["cargo", "nextest", "run", "--workspace", "--test-threads", "6"])
+        self.assertEqual(spawned[1][-2:], ["--test-threads", "6"])
+        self.assertEqual(self.spawned_env[0]["NEXTEST_TEST_THREADS"], "6")
+        self.assertEqual(self.spawned_env[1]["NEXTEST_TEST_THREADS"], "6")
+        self.assertNotIn("CARGO_BUILD_JOBS", self.spawned_env[0])
+        self.assertIn("6 test threads/road", self.stdout.getvalue())
+
+        with patch.object(runner.os, "cpu_count", return_value=18):
+            result, spawned = self.passes_run([], [0, 0], flags=["--both-roads", "--jobs", "4"])
+        self.assertEqual(result, 0)
+        self.assertEqual(spawned[0], ["cargo", "nextest", "run", "--workspace", "--test-threads", "4"])
+        self.assertEqual(spawned[1][-2:], ["--test-threads", "4"])
+        self.assertEqual(self.spawned_env[0]["CARGO_BUILD_JOBS"], "4")
+        self.assertEqual(self.spawned_env[0]["NEXTEST_TEST_THREADS"], "4")
+        self.assertIn("4 build/test workers", self.stdout.getvalue())
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NEXTEST_TEST_THREADS", None)
+            self.passes_run([], [0])
+        self.assertNotIn("NEXTEST_TEST_THREADS", self.spawned_env[0])
+
+    def test_explicit_cargo_and_nextest_thread_caps_apply_consistently_across_roads(self):
+        # 1. `cargo test -j 2` caps Cargo build jobs, not libtest threads: both
+        # roads still receive the default per-road libtest thread cap.
+        with patch.object(runner.os, "cpu_count", return_value=18), \
+             patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CARGO_BUILD_JOBS", None)
+            os.environ.pop("RUST_TEST_THREADS", None)
+            os.environ.pop("NEXTEST_TEST_THREADS", None)
+            result, spawned = self.passes_run(["cargo", "test", "--workspace", "-j", "2"], [0, 0],
+                                              flags=["--both-roads"])
+        self.assertEqual(result, 0)
+        self.assertEqual(spawned, [["cargo", "test", "--workspace", "-j", "2"],
+                                   ["cargo", "test", "-p", "mesimon", "--tests"]])
+        self.assertEqual(self.spawned_env[0]["RUST_TEST_THREADS"], "6")
+        self.assertEqual(self.spawned_env[1]["RUST_TEST_THREADS"], "6")
+        self.assertIn("6 test threads/road", self.stdout.getvalue())
+
+        # An explicit libtest `-- --test-threads=2` on `cargo test` propagates to `mod` too.
+        result, spawned = self.passes_run(
+            ["cargo", "test", "--workspace", "--no-fail-fast", "--", "--test-threads=2"], [0, 0],
+            flags=["--both-roads"])
+        self.assertEqual(result, 0)
+        self.assertEqual(spawned, [
+            ["cargo", "test", "--workspace", "--no-fail-fast", "--", "--test-threads=2"],
+            ["cargo", "test", "-p", "mesimon", "--tests", "--no-fail-fast", "--", "--test-threads=2"],
+        ])
+        self.assertEqual(self.spawned_env[0]["RUST_TEST_THREADS"], "2")
+        self.assertEqual(self.spawned_env[1]["RUST_TEST_THREADS"], "2")
+
+        # 2. Explicit `cargo nextest run --workspace --test-threads 2` (and `-j`/`--jobs`
+        # aliases) propagates the per-road cap to `mod` instead of leaving `mod` uncapped.
+        for inner in (["--test-threads", "2"], ["--test-threads=2"], ["-j", "2"], ["--jobs=2"]):
+            with self.subTest(inner=inner), patch.object(runner.os, "cpu_count", return_value=18):
+                result, spawned = self.passes_run(["cargo", "nextest", "run", "--workspace", *inner],
+                                                  [0, 0], flags=["--both-roads"])
+                self.assertEqual(result, 0)
+                self.assertEqual(spawned[0], ["cargo", "nextest", "run", "--workspace", *inner])
+                self.assertEqual(spawned[1][-2:], ["--test-threads", "2"])
+                self.assertEqual(self.spawned_env[0]["NEXTEST_TEST_THREADS"], "2")
+                self.assertEqual(self.spawned_env[1]["NEXTEST_TEST_THREADS"], "2")
+
+        # 3. Runner `--jobs 2` overrides a conflicting inner `--test-threads 12` (or `-j 12`)
+        # so `hooks` cannot stay at 12 while `mod` runs at 2.
+        for inner in (["--test-threads", "12"], ["--test-threads=12"], ["-j", "12"], ["--jobs=12"]):
+            with self.subTest(override=inner):
+                result, spawned = self.passes_run(["cargo", "nextest", "run", "--workspace", *inner],
+                                                  [0, 0], flags=["--both-roads", "--jobs", "2"])
+                self.assertEqual(result, 0)
+                self.assertEqual(spawned[0], ["cargo", "nextest", "run", "--workspace", "--test-threads", "2"])
+                self.assertEqual(spawned[1][-2:], ["--test-threads", "2"])
+                self.assertEqual(self.spawned_env[0]["NEXTEST_TEST_THREADS"], "2")
+                self.assertEqual(self.spawned_env[1]["NEXTEST_TEST_THREADS"], "2")
+                self.assertEqual(self.spawned_env[0]["CARGO_BUILD_JOBS"], "2")
+
+        result, spawned = self.passes_run(
+            ["cargo", "test", "--workspace", "-j", "8", "--", "--test-threads=12"],
+            [0, 0], flags=["--both-roads", "--jobs", "2"])
+        self.assertEqual(result, 0)
+        self.assertEqual(spawned, [
+            ["cargo", "test", "--workspace", "-j", "2", "--", "--test-threads=2"],
+            ["cargo", "test", "-p", "mesimon", "--tests", "--", "--test-threads=2"],
+        ])
+        self.assertEqual(self.spawned_env[0]["RUST_TEST_THREADS"], "2")
+        self.assertEqual(self.spawned_env[1]["RUST_TEST_THREADS"], "2")
+
+
+class ReleaseGateRerunTests(unittest.TestCase):
+    """Exercise the two-road release gate rerun and stamp rules over FakeGuard."""
+
+    def run_gate(self, codes, reports=()):
+        """Run `test-run.py --both-roads --exclusive` with JUnit XML reports per road."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tmux = root / "tmux"
+            tmux.write_bytes(b"bundled tmux fixture")
+            target = root / "target"
+            for index in range(len(codes)):
+                (root / f"child-{index}.log").write_text("")
+            for road, xml in dict(reports).items():
+                if xml is not None:
+                    (root / f"{road}.xml").write_text(xml)
+            guard = FakeGuard(root, codes)
+            real_mkdtemp = tempfile.mkdtemp
+            stdout = io.StringIO()
+            with patch.object(runner.sys, "argv", ["test-run.py", "--min-free-gib", "0",
+                                                   "--both-roads", "--exclusive"]), \
+                 patch.dict(os.environ, {"MESIMON_TMUX_BIN": str(tmux), "NEXTEST_PROFILE": "default",
+                                         "MESIMON_TEST_ROAD": "hooks"}, clear=False), \
+                 patch.object(runner, "clean_head", return_value="1ca0a185"), \
+                 patch.object(runner.shutil, "which", return_value=str(tmux)), \
+                 patch.object(runner, "build_output", return_value=[target]), \
+                 patch.object(runner, "lock_dir", return_value=root), \
+                 patch.object(runner.Claims, "take"), \
+                 patch.object(runner.tempfile, "mkdtemp",
+                              side_effect=lambda **kw: real_mkdtemp(dir=root, prefix=kw["prefix"])), \
+                 patch.object(runner.subprocess, "Popen", return_value=guard), \
+                 patch.object(runner, "needs_prune", return_value=False), \
+                 contextlib.redirect_stdout(stdout), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                result = runner.main()
+            stamp_path = target / "suite-passed.json"
+            stamp = json.loads(stamp_path.read_text()) if stamp_path.exists() else None
+            return result, stamp, stdout.getvalue(), guard.spawned
+
+    @staticmethod
+    def junit(*cases):
+        items = "".join(
+            f'<testcase classname="{binary}" name="{test}"><failure message="boom"/></testcase>'
+            for binary, test in cases
+        )
+        return f'<testsuite name="nextest">{items}</testsuite>'
+
+    def test_clean_pass_stamps_empty_passed_alone(self):
+        result, stamp, out, spawned = self.run_gate([0, 0])
+        self.assertEqual(result, 0, out)
+        self.assertEqual(len(spawned), 2)
+        self.assertIsNotNone(stamp)
+        self.assertEqual(stamp["sha"], "1ca0a185")
+        self.assertEqual(stamp["roads"], ["hooks", "mod"])
+        self.assertEqual(stamp["passed_alone"], [])
+        self.assertNotIn("passed-alone flake", out)
+
+    def test_passed_alone_within_cap_stamps_and_audits_flakes(self):
+        result, stamp, out, spawned = self.run_gate(
+            [100, 100, 0, 0],
+            reports={
+                "hooks": self.junit(("mesimon::agents", "agy_e2e::park_plan")),
+                "mod": self.junit(("mesimon::agents", "interrupt_e2e::demotes")),
+            },
+        )
+        self.assertEqual(result, 0, out)
+        self.assertEqual(len(spawned), 4)
+        self.assertIsNotNone(stamp)
+        self.assertEqual(stamp["passed_alone"], [
+            {"road": "hooks", "binary": "mesimon::agents", "test": "agy_e2e::park_plan"},
+            {"road": "mod", "binary": "mesimon::agents", "test": "interrupt_e2e::demotes"},
+        ])
+        self.assertIn("Rerun passed-alone hooks mesimon::agents agy_e2e::park_plan", out)
+        self.assertIn("Rerun passed-alone mod mesimon::agents interrupt_e2e::demotes", out)
+        self.assertIn("== release gate cleared with 2/3 passed-alone flake(s)", out)
+        self.assertIn("Suite passed at 1ca0a18 with 2 passed-alone flake(s)", out)
+
+        # Boundary: exactly 3 passed-alone flakes still clears.
+        result3, stamp3, out3, _ = self.run_gate(
+            [100, 0, 0, 0, 0],
+            reports={"hooks": self.junit(("mesimon::a", "t1"), ("mesimon::a", "t2"), ("mesimon::b", "t3"))},
+        )
+        self.assertEqual(result3, 0, out3)
+        self.assertEqual(len(stamp3["passed_alone"]), 3)
+
+    def test_passed_alone_over_cap_fails_without_stamping(self):
+        result, stamp, out, _ = self.run_gate(
+            [100, 100, 0, 0, 0, 0],
+            reports={
+                "hooks": self.junit(("mesimon::a", "t1"), ("mesimon::a", "t2")),
+                "mod": self.junit(("mesimon::b", "t3"), ("mesimon::b", "t4")),
+            },
+        )
+        self.assertEqual(result, 1, out)
+        self.assertIsNone(stamp)
+        self.assertIn("== release gate FAILED: 4 passed-alone flakes exceed cap of 3", out)
+
+    def test_failed_alone_fails_without_stamping(self):
+        result, stamp, out, _ = self.run_gate(
+            [100, 100, 0, 100],
+            reports={
+                "hooks": self.junit(("mesimon::agents", "interrupt_e2e::demotes")),
+                "mod": self.junit(("mesimon::crown", "crown_e2e::real_regression")),
+            },
+        )
+        self.assertEqual(result, 1, out)
+        self.assertIsNone(stamp)
+        self.assertIn("Rerun passed-alone hooks mesimon::agents interrupt_e2e::demotes", out)
+        self.assertIn("Rerun failed-alone mod mesimon::crown crown_e2e::real_regression", out)
+        self.assertIn("== release gate FAILED: 1 failed-alone, 0 inconclusive (1 passed-alone)", out)
+
+    def test_inconclusive_rerun_or_unreported_failure_fails_without_stamping(self):
+        # 1. Rerun exits with a non-0, non-100 build/selection error.
+        result, stamp, out, _ = self.run_gate(
+            [100, 0, 101],
+            reports={"hooks": self.junit(("mesimon::agents", "interrupt_e2e::demotes"))},
+        )
+        self.assertEqual(result, 1, out)
+        self.assertIsNone(stamp)
+        self.assertIn("Rerun inconclusive hooks mesimon::agents interrupt_e2e::demotes", out)
+        self.assertIn("0 failed-alone, 1 inconclusive", out)
+
+        # 2. Red road wrote no JUnit report.
+        result, stamp, out, _ = self.run_gate([101, 0], reports={})
+        self.assertEqual(result, 1, out)
+        self.assertIsNone(stamp)
+        self.assertIn("Rerun inconclusive hooks (missing test report)", out)
+
+        # 3. Red road wrote an empty JUnit report with zero <failure> elements.
+        result, stamp, out, _ = self.run_gate([100, 0], reports={"hooks": '<testsuite name="nextest"/>'})
+        self.assertEqual(result, 1, out)
+        self.assertIsNone(stamp)
+        self.assertIn("Rerun inconclusive hooks (no named test failures)", out)
+
+        # 4. Red road exited with non-100 error even though its one named failure passed alone.
+        result, stamp, out, _ = self.run_gate(
+            [101, 0, 0],
+            reports={"hooks": self.junit(("mesimon::agents", "interrupt_e2e::demotes"))},
+        )
+        self.assertEqual(result, 1, out)
+        self.assertIsNone(stamp)
+        self.assertIn("Rerun inconclusive hooks (suite exited 101, expected 100)", out)
+
 
 HERE = Path(__file__).resolve().parent
 
@@ -429,6 +680,7 @@ fn audited() {
             self.assertNotEqual(red.returncode, 0, red.stdout)
             self.assertIn("(ci/test-run.py --both-roads --exclusive)", red.stdout)
             self.assertNotIn("build/test workers", log)
+            self.assertIn("test threads/road", log)
             self.assertTrue((root / "mod-finished").exists(), log)
             for name in ("audited-hooks", "new-mod", "other-mod"):
                 self.assertTrue((root / name).exists(), name)
@@ -443,17 +695,22 @@ fn audited() {
             stamp = pkg / "target/suite-passed.json"
             self.assertFalse(stamp.exists())
 
-            # A passed-alone flake is still a red gate, even as the only failure.
+            # Once persistent is repaired, a single passed-alone flake clears the gate
+            # and records `passed_alone` audibly in both stdout and `suite-passed.json`.
             (root / "repair").touch()
             for name in ("hooks-red", "hooks-neighbor", "mod-neighbor"):
                 (root / name).unlink()
             transient = run("bash", "ci/release-prepare.sh", check=False)
-            self.assertNotEqual(transient.returncode, 0, transient.stdout)
+            self.assertEqual(transient.returncode, 0, transient.stdout)
             self.assertEqual([line for line in transient.stdout.splitlines() if line.startswith("Rerun ")],
                              ["Rerun passed-alone hooks mesimon::gate transient"], transient.stdout)
-            self.assertFalse(stamp.exists())
+            self.assertIn("== release gate cleared with 1/3 passed-alone flake(s)", transient.stdout)
+            self.assertTrue(stamp.exists())
+            self.assertEqual(json.loads(stamp.read_text())["passed_alone"],
+                             [{"road": "hooks", "binary": "mesimon::gate", "test": "transient"}])
+            stamp.unlink()
 
-            # A fresh full green gate at the same SHA still earns its stamp.
+            # A fresh full green gate at the same SHA records an empty `passed_alone` list.
             for name in ("hooks-neighbor", "mod-neighbor"):
                 (root / name).unlink()
             green = run("bash", "ci/release-prepare.sh", "--jobs", "2", check=False)
@@ -462,6 +719,7 @@ fn audited() {
             self.assertIn("2 build/test workers", (pkg / "target/release-prepare/gate.log").read_text())
             self.assertEqual(json.loads(stamp.read_text())["sha"], candidate)
             self.assertEqual(json.loads(stamp.read_text())["roads"], ["hooks", "mod"])
+            self.assertEqual(json.loads(stamp.read_text())["passed_alone"], [])
 
 
 # A run's workload, as steps: touch:<file>, await:<file>, absent:<file>,
@@ -937,6 +1195,26 @@ class RustcSlotTests(unittest.TestCase):
         out = subprocess.run([sys.executable, "-B", str(HERE / "rustc-slot.py"), "sh", "-c", "echo probed; exit 3"],
                              env={**self.env, "MESIMON_RUSTC_SLOTS": "1"}, capture_output=True, text=True, timeout=1.5)
         self.assertEqual((out.returncode, out.stdout), (3, "probed\n"))
+
+    def test_macos_wrapper_restores_toolchain_llvm_library_path(self):
+        slot_spec = importlib.util.spec_from_file_location("rustc_slot", HERE / "rustc-slot.py")
+        slot_mod = importlib.util.module_from_spec(slot_spec)
+        slot_spec.loader.exec_module(slot_mod)
+        toolchain = Path(self.directory.name) / "toolchain"
+        (toolchain / "bin").mkdir(parents=True)
+        (toolchain / "lib").mkdir(parents=True)
+        rustc = toolchain / "bin/rustc"
+        rustc.write_text("#!/bin/sh\n")
+        rustc.chmod(0o755)
+        (toolchain / "lib/libLLVM.dylib").write_bytes(b"")
+        with patch.object(slot_mod.sys, "platform", "darwin"), \
+             patch.dict(slot_mod.os.environ, {"DYLD_FALLBACK_LIBRARY_PATH": "/existing"}, clear=False):
+            slot_mod.restore_macos_sysroot_lib(str(rustc))
+            self.assertEqual(slot_mod.os.environ["DYLD_FALLBACK_LIBRARY_PATH"],
+                             f"{toolchain.resolve() / 'lib'}:/existing")
+            slot_mod.restore_macos_sysroot_lib(str(rustc))
+            self.assertEqual(slot_mod.os.environ["DYLD_FALLBACK_LIBRARY_PATH"],
+                             f"{toolchain.resolve() / 'lib'}:/existing")
 
 
 class WorktreeInitTests(unittest.TestCase):

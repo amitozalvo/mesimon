@@ -3,9 +3,11 @@
 # On the committed candidate: ci/release-prepare.sh [--jobs N]
 # After fast-forwarding main to a worktree candidate: ci/release-prepare.sh --handoff
 #
-# Cargo and nextest choose their own parallelism unless --jobs is set. Once
-# the test build finishes, the release builds run beside the tests. Worktrees hand off only
-# the three finished binaries and the original two-road stamp.
+# ci/test-run.py --both-roads splits cores across the two roads by default
+# (up to 6 test threads per road) unless --jobs N overrides it. Once the test
+# build finishes, the niced release builds run beside the tests at 4 Cargo jobs
+# (or --jobs N). Worktrees hand off only the three finished binaries and the
+# original two-road stamp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,10 +35,11 @@ if [ "$#" = 1 ] && [ "$1" = --handoff ]; then
 fi
 
 gate_args=(--both-roads --exclusive)
+prep_jobs=
 while [ $# -gt 0 ]; do
   case "$1" in
-    --jobs) gate_args+=(--jobs "${2:?--jobs needs a number}"); shift 2 ;;
-    --jobs=*) gate_args+=(--jobs "${1#--jobs=}"); shift ;;
+    --jobs) prep_jobs="${2:?--jobs needs a number}"; gate_args+=(--jobs "$prep_jobs"); shift 2 ;;
+    --jobs=*) prep_jobs="${1#--jobs=}"; gate_args+=(--jobs "$prep_jobs"); shift ;;
     *) die "unknown argument: $1" "ci/release-prepare.sh [--lint | --jobs N | --handoff]" ;;
   esac
 done
@@ -103,8 +106,10 @@ warm() {
   shift
   mark "$name: $*"
   # macOS's /bin/bash is 3.2, without BASHPID: the exec'd sh's parent is
-  # the subshell.
+  # the subshell. Cap background build jobs beside the running gate so main
+  # checkouts without worktree .cargo/config.toml do not 2x oversubscribe CPU.
   if ! ( renice -n 10 -p "${BASHPID:-$(exec sh -c 'echo $PPID')}" >/dev/null 2>&1
+    export CARGO_BUILD_JOBS="${prep_jobs:-4}"
     "$@" ) > "$logs/$name.log" 2>&1; then
     mark "$name FAILED"
     tail -n 40 "$logs/$name.log"
@@ -134,10 +139,9 @@ wait "$gate"
 code=$?
 set -e
 mark "the gate ended ($code)"
-grep -E '^(mod \| )?( *Summary|Suite passed|Fixture audit|Check not started|Starting)' "$logs/gate.log" || true
+grep -E '^(mod \| )?( *Summary|Suite passed|Fixture audit|Check not started|Starting)|^Rerun |^== release gate |^   - ' "$logs/gate.log" || true
 if [ "$code" != 0 ]; then
   echo
-  grep -E '^Rerun ' "$logs/gate.log" || true
   grep -E '^(mod \| )? *(FAIL|TIMEOUT|LEAK|SIGSEGV|SIGABRT) ' "$logs/gate.log" | head -n 20 || true
   die "the gate failed" "$logs/gate.log"
 fi

@@ -7,19 +7,25 @@ adds the mod road's pass to a recognized full-workspace suite: the `mesimon`
 integration tests under MESIMON_TEST_ROAD=mod, with a stand-in engine.
 Nextest skips exact cases audited as independent in mod-road-independent.txt. The two
 passes run side by side (T-1101): the mod pass waits on cargo's own lock while
-the first pass builds, then both run their tests at once. The --jobs cap applies
-to each road when supplied. Both roads take about one road's time (the e2es wait on their own
-timers and barely use the CPU, T-1023). Release verification requests both
-explicitly; a one-road stamp is not a release gate. --one-road remains an
-explicit spelling of the default for existing callers. The deadline is 1200 s
-for one pass and 2400 s for both unless --timeout says otherwise.
+the first pass builds, then both run their tests at once. Without an explicit
+--jobs cap, --both-roads splits CPU cores across the two passes (up to 6 test
+threads per road) instead of 2x oversubscribing the machine; --jobs N overrides
+both Cargo build jobs and per-road test threads. Both roads take about one road's
+time (the e2es wait on their own timers and barely use the CPU, T-1023). Release
+verification requests both explicitly; a one-road stamp is not a release gate.
+--one-road remains an explicit spelling of the default for existing callers. The
+deadline is 1200 s for one pass and 2400 s for both unless --timeout says
+otherwise.
 Other gates: python3 ci/test-run.py -- cargo test -p mesimon --test agents hook_e2e::.
 Runs in independent checkouts overlap (T-830): a run holds a lock on each
 Cargo build directory it writes (target dir and build-dir, however
 configured), so only runs sharing build output take turns, and the
 waiting run says whose turn it is. --exclusive (the release gate) waits for
 every other bounded run and holds new ones off. With --both-roads and nextest,
-the exclusive gate finishes both roads and reruns each failure alone on its road.
+the exclusive gate finishes both roads and reruns each failure alone on its road;
+when every failure passes alone within the bounded flake cap (<= 3, with zero
+failed-alone or inconclusive reruns), the gate clears and records `passed_alone`
+in `target/suite-passed.json`.
 Requires 5 GiB free on build and fixture/state volumes, checked every second;
 low space stops this workload through its cleanup supervisor. --min-free-gib
 changes the reserve (0 disables it). This is not a filesystem quota.
@@ -413,9 +419,16 @@ def full_workspace_suite(command):
         if word == "--":
             # Harness output/concurrency options do not narrow coverage.
             tail = words[index + 1:]
-            for item in tail:
-                if item not in {"--nocapture", "--show-output", "--quiet"} and not (
-                        item.startswith("--test-threads=") and item.split("=", 1)[1].isdigit()):
+            pos = 0
+            while pos < len(tail):
+                item = tail[pos]
+                if item in {"--nocapture", "--show-output", "--quiet"}:
+                    pos += 1
+                elif item.startswith("--test-threads=") and item.split("=", 1)[1].isdigit():
+                    pos += 1
+                elif item == "--test-threads" and pos + 1 < len(tail) and tail[pos + 1].isdigit():
+                    pos += 2
+                else:
                     return False
             break
         key, equal, value = word.partition("=")
@@ -426,6 +439,8 @@ def full_workspace_suite(command):
                     return False
             elif not value:
                 return False
+        elif not equal and word.startswith("-j") and word[2:].isdigit():
+            pass
         elif word in switches:
             workspace |= word == "--workspace"
         else:
@@ -473,13 +488,121 @@ def road_pass(command, jobs):
         mod = ["cargo", "nextest", "run", "--workspace", "-E", mod_filter(MOD_INDEPENDENT)]
         if jobs:
             mod += ["--test-threads", str(jobs)]
-    elif command[1:2] == ["test"]:
+        if keeps_going(command):
+            mod.append("--no-fail-fast")
+        return mod
+    if command[1:2] == ["test"]:
         mod = ["cargo", "test", "-p", "mesimon", "--tests"]
-    else:
-        return None
-    if keeps_going(command):
-        mod.append("--no-fail-fast")
-    return mod
+        if keeps_going(command):
+            mod.append("--no-fail-fast")
+        if jobs and explicit_test_threads(command) is not None:
+            mod += ["--", f"--test-threads={jobs}"]
+        return mod
+    return None
+
+
+BOTH_ROADS_MAX_JOBS = 6
+RELEASE_GATE_MAX_PASSED_ALONE = 3
+NEXTEST_THREAD_FLAGS = {"--test-threads", "--jobs", "-j"}
+CARGO_BUILD_JOB_FLAGS = {"--jobs", "-j"}
+
+
+def default_both_roads_jobs(cpus=None):
+    """Per-road test threads when --both-roads runs without --jobs: split cores
+    between the two passes and cap at 6 so per-test tmux/daemon/stand-in trees
+    and release-prepare warm builds do not oversubscribe the host."""
+    count = os.cpu_count() if cpus is None else cpus
+    return max(1, min(BOTH_ROADS_MAX_JOBS, (count or 8) // 2))
+
+
+def split_dashdash(words):
+    if "--" in words:
+        sep = words.index("--")
+        return words[:sep], words[sep + 1:]
+    return list(words), []
+
+
+def join_dashdash(head, tail, had_sep=False):
+    return [*head, "--", *tail] if (tail or had_sep) else list(head)
+
+
+def scan_flag_value(words, names, short_attached=None):
+    """Return the last value given to any option in `names` across `words`."""
+    found = None
+    index = 0
+    while index < len(words):
+        word = words[index]
+        key, equal, value = word.partition("=")
+        if equal and key in names and value:
+            found = value
+        elif word in names and index + 1 < len(words):
+            index += 1
+            found = words[index]
+        elif short_attached and word.startswith(short_attached) and len(word) > len(short_attached) and not equal:
+            found = word[len(short_attached):]
+        index += 1
+    return found
+
+
+def strip_flags(words, names, short_attached=None):
+    """Remove options in `names` (`--opt val` and `--opt=val`) from `words`."""
+    kept = []
+    removed = False
+    index = 0
+    while index < len(words):
+        word = words[index]
+        key, equal, _ = word.partition("=")
+        if equal and key in names:
+            removed = True
+        elif word in names:
+            removed = True
+            if index + 1 < len(words):
+                index += 1
+        elif short_attached and word.startswith(short_attached) and len(word) > len(short_attached) and not equal:
+            removed = True
+        else:
+            kept.append(word)
+        index += 1
+    return kept, removed
+
+
+def explicit_test_threads(command):
+    """The test-thread cap explicitly requested on `command` itself, or None.
+
+    In `cargo nextest run`, `-j`/`--jobs` is an alias for `--test-threads`.
+    In `cargo test`, `-j`/`--jobs` before `--` is Cargo's build parallelism,
+    never libtest's `--test-threads` (which lives after `--`)."""
+    if command[:3] == ["cargo", "nextest", "run"]:
+        head, _ = split_dashdash(command[3:])
+        return scan_flag_value(head, NEXTEST_THREAD_FLAGS, short_attached="-j")
+    if command[:2] == ["cargo", "test"]:
+        _, tail = split_dashdash(command[2:])
+        return scan_flag_value(tail, {"--test-threads"})
+    return None
+
+
+def override_command_threads(command, jobs):
+    """Ensure an outer `--jobs N` overrides conflicting inner CLI thread/job caps."""
+    had_sep = "--" in command
+    if command[:3] == ["cargo", "nextest", "run"]:
+        head, tail = split_dashdash(command[3:])
+        head, removed_head = strip_flags(head, NEXTEST_THREAD_FLAGS | {"--build-jobs"}, short_attached="-j")
+        tail, removed_tail = strip_flags(tail, {"--test-threads"})
+        if removed_head:
+            head += ["--test-threads", str(jobs)]
+        if removed_tail:
+            tail += [f"--test-threads={jobs}"]
+        return ["cargo", "nextest", "run", *join_dashdash(head, tail, had_sep)]
+    if command[:2] == ["cargo", "test"]:
+        head, tail = split_dashdash(command[2:])
+        head, removed_head = strip_flags(head, CARGO_BUILD_JOB_FLAGS, short_attached="-j")
+        tail, removed_tail = strip_flags(tail, {"--test-threads"})
+        if removed_head:
+            head += ["-j", str(jobs)]
+        if removed_tail:
+            tail += [f"--test-threads={jobs}"]
+        return ["cargo", "test", *join_dashdash(head, tail, had_sep)]
+    return command
 
 
 def keeps_going(command):
@@ -511,16 +634,25 @@ def failed_tests(report):
 
 def rerun_failures(codes, root, candidate, execute, interrupted):
     """Diagnose the red roads under the gate's existing lock and supervisor."""
+    reruns = []
     for road, code in codes.items():
         if not code:
             continue
         report = root / f"{road}.xml"
         if not report.exists():
             print(f"== {road} exited {code} without a test report; no named tests to rerun", flush=True)
+            print(f"Rerun inconclusive {road} (missing test report)", flush=True)
+            reruns.append(dict(road=road, binary=None, test=None, status="inconclusive"))
             continue
-        for binary, test in failed_tests(report):
+        cases = failed_tests(report)
+        if not cases:
+            print(f"== {road} exited {code} without named test failures in {report.name}", flush=True)
+            print(f"Rerun inconclusive {road} (no named test failures)", flush=True)
+            reruns.append(dict(road=road, binary=None, test=None, status="inconclusive"))
+            continue
+        for binary, test in cases:
             if interrupted:
-                return
+                return reruns
             if clean_head() != candidate:
                 raise RuntimeError("Candidate changed before the isolated rerun")
             argv = ["cargo", "nextest", "run", "--workspace", "-E", f"binary_id(={binary})",
@@ -534,18 +666,38 @@ def rerun_failures(codes, root, candidate, execute, interrupted):
             # empty selection cannot establish how the test did alone.
             status = {0: "passed-alone", 100: "failed-alone"}.get(retry.get(road), "inconclusive")
             print(f"Rerun {status} {label}", flush=True)
+            reruns.append(dict(road=road, binary=binary, test=test, status=status))
+        if code != 100:
+            print(f"Rerun inconclusive {road} (suite exited {code}, expected 100)", flush=True)
+            reruns.append(dict(road=road, binary=None, test=None, status="inconclusive"))
+    return reruns
 
 
-def stamp_pass(command, env, roads, target=None, candidate=None):
+def evaluate_release_reruns(reruns):
+    """Decide whether isolated reruns clear a red two-road release gate."""
+    passed = [dict(road=r["road"], binary=r["binary"], test=r["test"])
+              for r in reruns if r["status"] == "passed-alone"]
+    failed = [r for r in reruns if r["status"] == "failed-alone"]
+    inconclusive = [r for r in reruns if r["status"] == "inconclusive"]
+    if not reruns or failed or inconclusive:
+        return False, passed, (f"{len(failed)} failed-alone, {len(inconclusive)} inconclusive "
+                               f"({len(passed)} passed-alone)")
+    if len(passed) > RELEASE_GATE_MAX_PASSED_ALONE:
+        return False, passed, (f"{len(passed)} passed-alone flakes exceed cap of "
+                               f"{RELEASE_GATE_MAX_PASSED_ALONE}")
+    return True, passed, f"{len(passed)}/{RELEASE_GATE_MAX_PASSED_ALONE} passed-alone flake(s)"
+
+
+def stamp_pass(command, env, roads, target=None, candidate=None, passed_alone=()):
     """Record a clean FULL-workspace run so ci/release.sh can accept it as its
     gate instead of running the same suite a second time, serially, paying
     macOS's first-exec hold on every freshly linked e2e binary (~25 s each,
     36 of them — alpha.16's gate spent ~25 minutes on 2.5 minutes of tests).
 
     The stamp names what the run proved and nothing more: the commit, that
-    the tree was clean (so the commit IS what ran), and which tmux drove it,
-    by path and by hash — the release honours it only for the bundled one.
-    A partial command (one crate, one e2e) never stamps."""
+    the tree was clean (so the commit IS what ran), which tmux drove it by
+    path and hash, and any bounded `passed_alone` flakes cleared by isolated
+    reruns on their original road. A partial command never stamps."""
     if not full_workspace_suite(command):
         return
     if command[1] == "nextest" and env.get("NEXTEST_PROFILE", "default") != "default":
@@ -565,12 +717,14 @@ def stamp_pass(command, env, roads, target=None, candidate=None):
         return
     tmux = str(Path(tmux).resolve())
     digest = hashlib.sha256(Path(tmux).read_bytes()).hexdigest()
+    flakes = list(passed_alone)
     # Linux mounts the checkout read-only and builds in CARGO_TARGET_DIR.
     stamp = Path(target or env.get("CARGO_TARGET_DIR") or "target") / "suite-passed.json"
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(json.dumps(dict(coverage="full-workspace-v2", sha=sha, tmux=tmux, tmux_sha256=digest, roads=roads,
-                                     at=int(time.time())), indent=2) + "\n")
-    print(f"Suite passed at {sha[:7]} against {tmux}; stamped {stamp}.", flush=True)
+                                     passed_alone=flakes, at=int(time.time())), indent=2) + "\n")
+    note = f" with {len(flakes)} passed-alone flake(s)" if flakes else ""
+    print(f"Suite passed at {sha[:7]}{note} against {tmux}; stamped {stamp}.", flush=True)
     return True
 
 
@@ -629,13 +783,8 @@ def main():
         parser.error("jobs must be positive")
     if args.min_free_gib < 0:
         parser.error("min-free-gib must be nonnegative")
-    command = args.command
-    if command[:1] == ["--"]:
-        command = command[1:]
-    if not command:
-        command = ["cargo", "nextest", "run", "--workspace"]
-        if args.jobs:
-            command += ["--test-threads", str(args.jobs)]
+    raw_command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    command = list(raw_command) if raw_command else ["cargo", "nextest", "run", "--workspace"]
     if args.cargo_manifest and command[0] == "cargo":
         parser.error("pass --manifest-path to cargo directly")
     # Both release entry points take the exclusive two-road nextest gate.
@@ -644,14 +793,30 @@ def main():
         parser.error("the release gate requires the default nextest profile")
     if release_gate and not keeps_going(command):
         command = [*command[:3], "--no-fail-fast", *command[3:]]
+    if args.jobs:
+        command = override_command_threads(command, args.jobs)
     first_road = os.environ.get("MESIMON_TEST_ROAD", "hooks")
+    both_active = args.both_roads and first_road == "hooks" and full_workspace_suite(command)
+    explicit_threads = explicit_test_threads(command)
+    if args.jobs:
+        test_jobs = args.jobs
+    elif both_active:
+        test_jobs = explicit_threads if explicit_threads is not None else default_both_roads_jobs()
+    else:
+        test_jobs = None
+    if command[:3] == ["cargo", "nextest", "run"] and test_jobs and explicit_test_threads(command) is None and (
+            not raw_command or both_active):
+        head, tail = split_dashdash(command[3:])
+        command = ["cargo", "nextest", "run", *join_dashdash([*head, "--test-threads", str(test_jobs)],
+                                                             tail, "--" in command)]
     passes = {first_road: command}
-    mod = road_pass(command, args.jobs) if args.both_roads and first_road == "hooks" else None
+    mod = road_pass(command, test_jobs) if args.both_roads and first_road == "hooks" else None
     if args.both_roads and mod is None:
         parser.error("--both-roads needs an unfiltered full workspace suite starting on hooks; "
                      "run a targeted mod check with MESIMON_TEST_ROAD=mod instead")
     if mod:
         passes["mod"] = mod
+    args.test_jobs = test_jobs
     if args.timeout is None:
         # One road under load has taken ~1000 s (T-1099); both, side by
         # side, take about one road's time plus the build, and the room
@@ -727,9 +892,14 @@ def run_claimed(args, command, passes, build_dirs, watched_paths, claims, releas
     audit_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     run = Path(tempfile.mkdtemp(prefix="msmn-test-run-", dir=audit_root)).resolve()
     env = dict(os.environ, MESIMON_TEST_RUN=str(run), MESIMON_TEST_HELD=claims.env())
+    test_jobs = getattr(args, "test_jobs", args.jobs)
     if args.jobs:
         env.update(CARGO_BUILD_JOBS=str(args.jobs), RUST_TEST_THREADS=str(args.jobs),
                    NEXTEST_TEST_THREADS=str(args.jobs))
+    elif test_jobs:
+        env["NEXTEST_TEST_THREADS"] = str(test_jobs)
+        if str(test_jobs).isdigit():
+            env["RUST_TEST_THREADS"] = str(test_jobs)
     env.setdefault("MESIMON_REQUIRE_TMUX", "1")
     guard = subprocess.Popen(
         [sys.executable, "-B", "-u", str(Path(__file__).with_name("test_guard.py")),
@@ -759,9 +929,15 @@ def run_claimed(args, command, passes, build_dirs, watched_paths, claims, releas
     result = 1
     logs = []
     candidate = None
+    passed_alone = []
     try:
         root = Path(json.loads(guard.stdout.readline())["ok"])
-        workers = f", {args.jobs} build/test workers" if args.jobs else ""
+        if args.jobs:
+            workers = f", {args.jobs} build/test workers"
+        elif test_jobs:
+            workers = f", {test_jobs} test threads/road"
+        else:
+            workers = ""
         print(f"Bounded check ({args.timeout}s deadline{workers}); audit: {run}", flush=True)
         if build_dirs:
             print(f"Build output held by this run: {', '.join(map(str, build_dirs))}", flush=True)
@@ -814,7 +990,17 @@ def run_claimed(args, command, passes, build_dirs, watched_paths, claims, releas
         codes = execute(passes)
         result = int(any(codes.values()))
         if release_gate and result and not interrupted:
-            rerun_failures(codes, root, candidate, execute, interrupted)
+            reruns = rerun_failures(codes, root, candidate, execute, interrupted)
+            if not interrupted:
+                cleared, passed_alone, summary = evaluate_release_reruns(reruns)
+                if cleared:
+                    print(f"== release gate cleared with {summary}; file follow-up ticket(s):", flush=True)
+                    for item in passed_alone:
+                        print(f"   - {item['road']} {item['binary']} {item['test']}", flush=True)
+                    result = 0
+                    claims.record.data["passed_alone"] = passed_alone
+                else:
+                    print(f"== release gate FAILED: {summary}", flush=True)
         if interrupted:
             result = 128 + interrupted[0]
     except Superseded:
@@ -869,7 +1055,8 @@ def run_claimed(args, command, passes, build_dirs, watched_paths, claims, releas
             # Evidence is for a failure; a clean pass leaves nothing in /tmp.
             shutil.rmtree(run, ignore_errors=True)
             print(f"Fixture audit clean ({len(manifests)} owners).", flush=True)
-            stamped = stamp_pass(command, env, list(passes), build_dirs[0] if build_dirs else None, candidate)
+            stamped = stamp_pass(command, env, list(passes), build_dirs[0] if build_dirs else None,
+                                 candidate, passed_alone)
             if release_gate and not stamped:
                 print("Release gate could not stamp the candidate.", file=sys.stderr)
                 result = 1

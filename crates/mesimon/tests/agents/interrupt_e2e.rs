@@ -31,18 +31,36 @@ fn interrupted_turn_demotes_to_idle_without_any_hook() {
     let sock = paths.orch_sock();
     let hook_sock = paths.hook_sock();
 
-    // "Working, then interrupted": paint sub-second for ~6 s, then silence.
-    let stub = dir.join("claude-stub.sh");
+    // "Working, then interrupted": paint continuously in-process (no per-tick
+    // `/bin/sleep` fork/exec that parallel load can stall across tmux's 1 s
+    // `window_activity` boundary, and gated on `quiet` rather than a wall-clock
+    // loop count racing `SpawnSession` + `hook_send`).
+    let painting = dir.join("painting");
+    let quiet = dir.join("quiet");
+    let stub = dir.join("claude-stub.py");
     std::fs::write(
         &stub,
-        "#!/bin/sh\ntrap 'exit 0' TERM\ni=0\nwhile [ $i -lt 20 ]; do echo tick; i=$((i+1)); sleep 0.3; done\nwhile true; do sleep 1; done\n",
+        format!(
+            "#!/usr/bin/env python3\n\
+             import os, pathlib, signal, time\n\
+             signal.signal(signal.SIGTERM, lambda *_: os._exit(0))\n\
+             painting = pathlib.Path({painting:?})\n\
+             quiet = pathlib.Path({quiet:?})\n\
+             os.write(1, b'tick\\n')\n\
+             painting.write_text('ok')\n\
+             while not quiet.exists():\n\
+             \x20   os.write(1, b'tick\\n')\n\
+             \x20   time.sleep(0.05)\n\
+             while True:\n\
+             \x20   time.sleep(1.0)\n"
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     fixture.set_env("MESIMON_HOOK_BIN", env!("CARGO_BIN_EXE_mesimon"));
     fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
-    // Real threshold is 8 s; the e2e can't spend that per verdict.
+    // Real threshold is 60 s; the e2e can't spend that per verdict.
     fixture.set_env("MESIMON_PANE_QUIET_MS", "1500");
 
     let daemon_repo = repo.clone();
@@ -77,6 +95,11 @@ fn interrupted_turn_demotes_to_idle_without_any_hook() {
         Response::Spawned { id, .. } => id,
         other => panic!("spawn failed: {other:?}"),
     };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !painting.exists() {
+        assert!(Instant::now() < deadline, "stub painter never started");
+        std::thread::sleep(Duration::from_millis(25));
+    }
     // The hooks a real session would fire: started, then a submitted prompt.
     hook_send(&hook_sock, &sid.to_string(), "SessionStart", r#"{"session_id":"x"}"#);
     hook_send(&hook_sock, &sid.to_string(), "UserPromptSubmit", r#"{"session_id":"x"}"#);
@@ -98,6 +121,7 @@ fn interrupted_turn_demotes_to_idle_without_any_hook() {
 
     // The paint stops (the "Esc"); no hook will ever fire. The probe must
     // demote within quiet (1.5 s seam) + settle (1.5 s) + cadence slack.
+    std::fs::write(&quiet, "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(12);
     let final_rec = loop {
         let r = rec(&mut c);
