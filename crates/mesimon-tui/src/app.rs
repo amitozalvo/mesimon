@@ -3969,6 +3969,34 @@ impl App {
         }
     }
 
+    /// The ticket links the surface on top resolved, as its walk reads
+    /// them (T-1576): each one's spelling and ticket. The transcript's
+    /// message, the reader's note, the page's conversation.
+    pub(crate) fn surface_ticket_links(&self) -> Vec<(String, ulid::Ulid)> {
+        let ticket = |link: &TicketLink| match link.target {
+            LinkTarget::Ticket(id) => Some((link.text.clone(), id)),
+            _ => None,
+        };
+        match &self.mode {
+            Mode::Transcript { .. } => {
+                self.transcript_links().iter().filter_map(|(_, l)| ticket(l)).collect()
+            }
+            Mode::Editor(ed) if ed.reading => {
+                self.reader_links(ed).iter().filter_map(|(_, l)| ticket(l)).collect()
+            }
+            // The page's whole conversation as the last draw laid it out:
+            // a link's row is where its words first appear, so the rows on
+            // screen may hold an occurrence whose row is not.
+            Mode::Normal if matches!(self.screen, Screen::Ticket { .. }) => self
+                .page_doc
+                .borrow()
+                .as_ref()
+                .map(|d| d.links.iter().filter_map(|l| ticket(&l.link)).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The link or command picked on one of the three surfaces that walk
     /// them (T-1192): the ticket page's conversation, the transcript
     /// dialog, the note reader. `^k`'s row is a list's cursor, not a pick.

@@ -138,10 +138,19 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
             if !area.rect.contains(Position { x: px, y: py }) {
                 return None;
             }
-            let (x0, x1, n) = pointed(&marks.keys, (px, py))?;
-            let key = crate::rich::ticket_key(n)?;
-            let ticket = app.board.ticket_by_key(&key).map(|t| t.id)?;
-            if Some(ticket) == area.ticket {
+            let (x0, x1, mark) = pointed(&marks.keys, (px, py))?;
+            // The key is the one among the surface's resolved links whose
+            // spelling the mark carries: what `^n` walks, so a key the walk
+            // does not resolve (`T-01`, the page's own) hangs no tip. Two
+            // such keys sharing a hash hang none rather than the wrong one.
+            let hash = crate::rich::mark_hash(mark);
+            let mut ids = app
+                .surface_ticket_links()
+                .into_iter()
+                .filter(|(spelling, _)| crate::rich::key_hash(spelling) == hash)
+                .map(|(_, id)| id);
+            let ticket = ids.next()?;
+            if ids.any(|id| id != ticket) || Some(ticket) == area.ticket {
                 return None;
             }
             Some((Anchor { ticket, y: py, x0, x1, walked: false }, area))
@@ -168,7 +177,7 @@ fn first_run(mut cells: impl Iterator<Item = Position>) -> Option<(u16, u16, u16
 /// words were wrapped, so the cells say which ticket whatever their letters
 /// are (`[T-1](T-2)` is T-2's, `界T-1` no key). Returns the run of cells
 /// wearing that mark around the pointer and the key's number.
-fn pointed(keys: &[(Position, u16)], at: (u16, u16)) -> Option<(u16, u16, u16)> {
+fn pointed(keys: &[(Position, u32)], at: (u16, u16)) -> Option<(u16, u16, u32)> {
     let (px, y) = at;
     let mark =
         |x: u16| keys.binary_search_by(|(p, _)| (p.y, p.x).cmp(&(y, x))).ok().map(|i| keys[i].1);

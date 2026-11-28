@@ -25,7 +25,7 @@ use crate::theme::Theme;
 #[derive(Debug, Default)]
 pub(super) struct Marks {
     pub picked: Vec<Position>,
-    pub keys: Vec<(Position, u16)>,
+    pub keys: Vec<(Position, u32)>,
 }
 
 pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
@@ -37,7 +37,7 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
     // The mark is stripped from every cell that wears it, drawn or not: it
     // is the renderers' word to this pass, never the terminal's.
     let mut picked: Vec<Position> = Vec::new();
-    let mut keys: Vec<(Position, u16)> = Vec::new();
+    let mut keys: Vec<(Position, u32)> = Vec::new();
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];

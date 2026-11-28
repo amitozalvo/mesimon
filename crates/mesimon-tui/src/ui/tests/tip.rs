@@ -220,17 +220,20 @@ fn a_key_on_the_last_row_hangs_its_tip_above() {
 /// of a column.
 #[test]
 fn an_archived_tickets_tip_says_archived_where_the_archive_is_held() {
-    let (mut app, path) = app_saying("tip-archived", "It replaced T-7, long gone.");
-    let lines = render(&app, 120, 30);
-    let (kx, ky) = spot(&lines, "T-7,");
-    app.pointer.set(Some((kx, ky)));
+    let (app, path) = app_saying("tip-archived", "It replaced T-7, long gone.");
     assert!(app.board.ticket_by_key("T-7").is_none(), "the snapshot holds no archive");
-    assert!(!render(&app, 120, 30).join("\n").contains("Painted accent bar"));
-    let mut t7 = fixture_archived().tickets.into_iter().find(|t| t.id == ulid_n(7)).unwrap();
-    t7.title = "Painted accent bar".into();
+    assert!(!point(&app, "T-7,", 0).join("\n").contains("Painted accent bar"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    // The archive laid into the board before the words are laid out: the
+    // key resolves, as the walk's does, and its tip says so.
+    let (mut app, path) = app_saying("tip-archived-held", "It replaced T-7, long gone.");
+    let t7 = fixture_archived().tickets.into_iter().find(|t| t.id == ulid_n(7)).unwrap();
     std::sync::Arc::make_mut(&mut app.board).tickets.push(t7);
-    let lines = render(&app, 120, 30);
+    app.page_messages.borrow_mut().clear();
+    app.page_composed.borrow_mut().clear();
+    let lines = point(&app, "T-7,", 0);
     let text = lines.join("\n");
+    let (_, ky) = spot(&lines, "T-7,");
     assert!(text.contains("│ Painted accent bar"), "{text}");
     assert!(lines[ky as usize + 3].contains("archived"), "{text}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
@@ -585,4 +588,74 @@ fn a_dark_256_colour_ground_steps_to_the_ramps_floor() {
         assert_eq!(theme.bg, Some(Color::Indexed(233)), "{flavor:?}");
         assert_eq!(theme.tip_shadow(), Some(Color::Indexed(232)), "{flavor:?}");
     }
+}
+
+/// Round 3, first: nothing a render marks is held after it, so no number of
+/// keys rendered before can leave a later key without its tip. Seventy
+/// thousand distinct keys go through the renderer first (past any 16-bit
+/// table), then a key first seen after them still tips, and a mark is the
+/// same for the same spelling in every render.
+#[test]
+fn no_number_of_rendered_keys_exhausts_the_hover() {
+    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+    for chunk in 0..7 {
+        let words: Vec<String> =
+            (0..10_000).map(|i| format!("T-{}", 100_000 + chunk * 10_000 + i)).collect();
+        let _ = crate::rich::render_all(&words.join(" "), 120, &theme, crate::rich::Newline::Space);
+    }
+    // A key no other test renders, first seen after all of those: a table
+    // filled by them would have no room left for it.
+    let (mut app, path) = app_saying("tip-many", "Then T-987654321, after them all.");
+    std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(2)).unwrap().short_key =
+        "T-987654321".into();
+    app.page_messages.borrow_mut().clear();
+    app.page_composed.borrow_mut().clear();
+    let lines = point(&app, "T-987654321,", 2);
+    assert!(lines.join("\n").contains("│ Keymap validator"), "{}", lines.join("\n"));
+    assert_eq!(crate::rich::key_hash("T-1"), crate::rich::key_hash("T-1"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 3, second: two links that touch are two runs, each tipping over
+/// itself.
+#[test]
+fn touching_links_stay_two() {
+    let (app, path) = app_saying("tip-flush", "Twice [T-1](T-1)[T-1](T-1) here.");
+    let lines = render(&app, 120, 30);
+    let (x, y) = spot(&lines, "T-1T-1");
+    for (cell, notch) in [(x, x + 1), (x + 4, x + 4)] {
+        app.pointer.set(Some((cell, y)));
+        let buf = cells(&app, 120, 30);
+        let text = lines_of(&buf).join("\n");
+        assert_eq!(buf[(notch, y + 1)].symbol(), "┴", "pointer at {cell}:\n{text}");
+        assert!(shows_tip(&lines_of(&buf)), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 3, third: a label's words in two weights are one link, and the
+/// blank between them is the link's.
+#[test]
+fn a_mixed_weight_labels_blank_is_the_links() {
+    let (app, path) = app_saying("tip-mixed", "See [fix **this now**](T-2) soon.");
+    let lines = point(&app, "fix this now", 3);
+    assert!(lines.join("\n").contains("│ Keymap validator"), "{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 3, fourth: a code span split around its keys keeps its ground on
+/// the blank between them, and the blank tips nothing.
+#[test]
+fn a_code_spans_blank_keeps_its_ground() {
+    let (app, path) = app_saying("tip-code", "Run `T-1 T-1` twice.");
+    let lines = render(&app, 120, 30);
+    let (x, y) = spot(&lines, "T-1 T-1");
+    let buf = cells(&app, 120, 30);
+    assert_ne!(buf[(x, y)].bg, buf[(x - 2, y)].bg, "the span wears a ground");
+    assert_eq!(buf[(x + 3, y)].bg, buf[(x, y)].bg, "and so does its blank");
+    app.pointer.set(Some((x + 3, y)));
+    assert!(!shows_tip(&render(&app, 120, 30)), "the blank tips nothing");
+    app.pointer.set(Some((x + 4, y)));
+    assert!(shows_tip(&render(&app, 120, 30)), "its keys do");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }

@@ -53873,6 +53873,23 @@ steps to it, not to the cube's white 231. Tests: `the_mark_carries_the_key_as_sp
 `a_short_titles_walked_tip_below_keeps_its_keys`, `a_dark_256_colour_ground_steps_to_the_ramps_floor`,
 `tip::tests::a_walked_tip_below_has_room_for_its_keys`.
 
+**Round 3: nothing is held between renders.** Round 2's process-wide key table is gone: 65,536
+distinct spellings rendered in a session would have left every later key without a tip. A mark
+now carries `rich::key_hash`, the spelling folded to 16 bits, and its occurrence's parity (red
+2 or 3); the tip finds the key among the links the surface resolved
+(`App::surface_ticket_links`: the transcript's message, the reader's note, the page's whole
+conversation), so hover is `^n`'s resolution by construction, and two resolved keys sharing a
+hash hang no tip rather than the wrong one. Occurrences are counted per render (a thread-local
+reset at `render_with`'s start); a markdown link gives back what its label's own words counted,
+so two links that touch (`[T-1](T-1)[T-1](T-1)`) alternate in parity and stay two runs. The
+blank between two words is `rich::separator`'s: the words' style where it is one, else the code
+span's ground when both are inside one span (`code_end`/`code_start` part two spans) and the
+link's mark when both are one occurrence, so `[fix **this now**](T-2)`'s blank tips T-2 and a
+split `` `T-1 T-1` `` keeps its ground. Tests: `no_number_of_rendered_keys_exhausts_the_hover`
+(70,000 keys rendered, then a key first seen after them tips), `touching_links_stay_two`,
+`a_mixed_weight_labels_blank_is_the_links`, `a_code_spans_blank_keeps_its_ground`; the archived
+test now holds the archive before the page lays its words out, as the walk resolves them then.
+
 **Refuted / not built.** A one-row tip (revision 2): it read as one more line of the
 conversation. Holding the archive on every page and reader so archived keys tip there too
 (B2's suggestion): one archive read per snapshot and a change to what `^n` walks; the
