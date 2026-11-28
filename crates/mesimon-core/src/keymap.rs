@@ -21,6 +21,7 @@
 //! and its parent" (rule 3 — with no override escape hatch, because the
 //! shipped keymap does not need one).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::board::AgentProvider;
@@ -628,6 +629,8 @@ pub enum Verb {
     ColumnCollapse,
     /// The Width row (T-1135): S, M, L or XL, the column's share of the board.
     ColumnWidth,
+    /// The Stack row (T-1465): off, or under the column to its left.
+    ColumnStack,
     SortColumn,
     ColumnWorkspace,
     ColumnClaudeMode,
@@ -2002,8 +2005,16 @@ pub struct Ctx {
     pub col_on_sort: bool,
     pub col_sort_word: &'static str,
     pub col_collapse_word: &'static str,
-    /// The column's width word (T-1135): `S`, `M`, `L` or `XL`.
+    /// The column's width word (T-1135): `S`, `M`, `L` or `XL`. On a
+    /// stacked pair both words are the upper column's (T-1465).
     pub col_width_word: &'static str,
+    /// The column to the dialog column's left (T-1465); empty on the first.
+    pub col_left: String,
+    /// The dialog column is stacked under `col_left`.
+    pub col_stacked: bool,
+    /// The other column of the dialog column's pair; empty when it is
+    /// alone. Collapsed and Width then belong to both.
+    pub col_pair: String,
     pub col_workspace_word: &'static str,
     pub col_claude_mode_word: &'static str,
     pub col_codex_sandbox_word: &'static str,
@@ -6978,12 +6989,26 @@ pub enum Value {
     /// A switch: on or off.
     Switch(bool),
     /// One of a few states, every one drawn so the others are in view; the
-    /// row's Enter steps to the next, as it always did.
-    Choice { options: &'static [&'static str], at: usize },
+    /// row's Enter steps to the next, as it always did. An option may be
+    /// worded at run time (`under BACKLOG`, T-1465), and `tail` is a dim
+    /// word after them — what else the setting belongs to (`with TODO`) —
+    /// which gives way before any option does.
+    Choice { options: Vec<Cow<'static, str>>, at: usize, tail: Option<String> },
     /// A state with more steps than fit on the line: its word alone.
     Word(String),
     /// A door to a list of its own: what is behind it.
     Door(String),
+}
+
+impl Value {
+    /// A choice among fixed words, with no tail.
+    pub fn choice(options: &'static [&'static str], at: usize) -> Self {
+        Value::Choice {
+            options: options.iter().map(|o| Cow::Borrowed(*o)).collect(),
+            at,
+            tail: None,
+        }
+    }
 }
 
 /// mesimon's repository, as its manifests name it.
@@ -6992,12 +7017,10 @@ pub const PROJECT_PAGE: &str = env!("CARGO_PKG_REPOSITORY");
 /// The value a Settings row shows (T-717), from the same `Ctx` its detail
 /// reads; `None` for a verb that is not a Settings row.
 pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
-    let choice = |options: &'static [&'static str], word: &str| Value::Choice {
-        options,
-        at: options.iter().position(|o| *o == word).unwrap_or(0),
+    let choice = |options: &'static [&'static str], word: &str| {
+        Value::choice(options, options.iter().position(|o| *o == word).unwrap_or(0))
     };
-    let pick =
-        |options: &'static [&'static str], at: bool| Value::Choice { options, at: usize::from(at) };
+    let pick = |options: &'static [&'static str], at: bool| Value::choice(options, usize::from(at));
     Some(match verb {
         Verb::StatusLine => pick(&["top", "bottom"], !c.status_top),
         Verb::CrownLightning => pick(&["lightning", "still"], !c.crown_lightning),
@@ -7074,26 +7097,26 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::CrownPlaybook => Value::Door(or(c.crown_playbook_word, "none").into()),
         Verb::CrownOfferPref => Value::Switch(c.crown_offer),
         Verb::CrownTour => Value::Door("guided tour".into()),
-        Verb::TabTitle => Value::Choice {
-            options: &["off", "project", "mesimon ∙ project"],
-            at: match c.tab_title_word {
+        Verb::TabTitle => Value::choice(
+            &["off", "project", "mesimon ∙ project"],
+            match c.tab_title_word {
                 "" | "off" => 0,
                 "project name" => 1,
                 _ => 2,
             },
-        },
+        ),
         Verb::TabTitleNeedsYou => Value::Switch(c.tab_title_needs_you),
         Verb::TabTitleFocus => Value::Switch(c.tab_title_focus),
         Verb::TabProgress => Value::Switch(c.tab_progress),
         Verb::TabTheme => Value::Switch(c.tab_theme),
-        Verb::TabColor => Value::Choice {
-            options: &["off", "dot", "whole tab"],
-            at: match c.tab_color_word {
+        Verb::TabColor => Value::choice(
+            &["off", "dot", "whole tab"],
+            match c.tab_color_word {
                 "" | "off" => 0,
                 "the tab's dot" => 1,
                 _ => 2,
             },
-        },
+        ),
         Verb::TabSubtitle => Value::Switch(c.tab_subtitle),
         Verb::TabIcon => Value::Switch(c.tab_icon),
         Verb::Usage => Value::Door("pace and cost".into()),
@@ -7290,7 +7313,9 @@ static COLUMN_ITEMS: &[MenuItem] = &[
     MenuItem {
         verb: Verb::ColumnCollapse,
         label: |_| "Collapsed".into(),
-        detail: |_| "a one-cell spine until the cursor enters it".into(),
+        detail: |c| {
+            shared_detail(c).unwrap_or_else(|| "a one-cell spine until the cursor enters it".into())
+        },
         avail: |c| !c.col_new,
         key: "",
     },
@@ -7299,8 +7324,20 @@ static COLUMN_ITEMS: &[MenuItem] = &[
     MenuItem {
         verb: Verb::ColumnWidth,
         label: |_| "Width".into(),
-        detail: |_| "its share of the space above the floor ∙ S none, M one, L two, XL four".into(),
+        detail: |c| {
+            shared_detail(c).unwrap_or_else(|| {
+                "its share of the space above the floor ∙ S none, M one, L two, XL four".into()
+            })
+        },
         avail: |c| !c.col_new && c.column_widths,
+        key: "",
+    },
+    // T-1465: two columns in one place, this one below.
+    MenuItem {
+        verb: Verb::ColumnStack,
+        label: |_| "Stack".into(),
+        detail: |c| format!("shares {}'s place on the board, below it", c.col_left),
+        avail: |c| !c.col_new && !c.col_left.is_empty(),
         key: "",
     },
     MenuItem {
@@ -7522,7 +7559,7 @@ static COLUMN_ITEMS: &[MenuItem] = &[
 /// `Some("")` a section set apart by its blank line alone (the agent door).
 pub fn column_group(verb: Verb) -> Option<&'static str> {
     Some(match verb {
-        Verb::ColumnCollapse | Verb::ColumnWidth | Verb::SortColumn => "LOOK",
+        Verb::ColumnCollapse | Verb::ColumnWidth | Verb::ColumnStack | Verb::SortColumn => "LOOK",
         Verb::ColumnRefusesNew | Verb::ColumnWorkspace => "NEW TICKETS",
         Verb::ColumnArrives
         | Verb::ColumnRequiresMerge
@@ -7544,10 +7581,26 @@ pub fn column_group(verb: Verb) -> Option<&'static str> {
 /// What the column dialog draws beside a row's name (T-806), as `value`
 /// does for a Settings row. The Name row has none: it is drawn alone, as a
 /// field.
+/// A stacked pair's shared row (T-1465): which two columns it is for.
+fn shared_detail(c: &Ctx) -> Option<String> {
+    if c.col_pair.is_empty() {
+        return None;
+    }
+    let (upper, lower) =
+        if c.col_stacked { (&c.col_pair, &c.col_name) } else { (&c.col_name, &c.col_pair) };
+    Some(format!("one setting for {upper} and {lower} ∙ a change here changes both"))
+}
+
 fn column_value(verb: Verb, c: &Ctx) -> Option<Value> {
-    let choice = |options: &'static [&'static str], word: &str| Value::Choice {
-        options,
-        at: options.iter().position(|o| *o == word).unwrap_or(0),
+    // The pair's rows say which other column they belong to (T-1465).
+    let shared = |v: Value| match v {
+        Value::Choice { options, at, .. } if !c.col_pair.is_empty() => {
+            Value::Choice { options, at, tail: Some(format!("with {}", c.col_pair)) }
+        }
+        v => v,
+    };
+    let choice = |options: &'static [&'static str], word: &str| {
+        Value::choice(options, options.iter().position(|o| *o == word).unwrap_or(0))
     };
     let moves = |to: &str| {
         Value::Word(if to.is_empty() { "stays".into() } else { format!("moves to {to}") })
@@ -7562,9 +7615,16 @@ fn column_value(verb: Verb, c: &Ctx) -> Option<Value> {
     Some(match verb {
         Verb::ColumnDescription => Value::Word(or(&c.col_description, "none").into()),
         Verb::ColumnCollapse => {
-            choice(&["off", "always", "when empty"], or(c.col_collapse_word, "off"))
+            shared(choice(&["off", "always", "when empty"], or(c.col_collapse_word, "off")))
         }
-        Verb::ColumnWidth => choice(&crate::board::ColumnWidth::WORDS, or(c.col_width_word, "M")),
+        Verb::ColumnWidth => {
+            shared(choice(&crate::board::ColumnWidth::WORDS, or(c.col_width_word, "M")))
+        }
+        Verb::ColumnStack => Value::Choice {
+            options: vec!["off".into(), format!("under {}", c.col_left).into()],
+            at: usize::from(c.col_stacked),
+            tail: None,
+        },
         Verb::SortColumn => Value::Word(or(c.col_sort_word, "newest first").into()),
         Verb::ColumnRefusesNew => Value::Switch(!c.col_refuses_new),
         // A column that says nothing works where the board does (T-816).
@@ -7587,14 +7647,14 @@ fn column_value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::ColumnReclaim => {
             choice(&["off", "sleep", "archive", "sleep + archive"], or(c.col_offers_word, "off"))
         }
-        Verb::ColumnTrain => Value::Choice {
-            options: &["off", "rebase only", "on"],
-            at: match c.col_train_word {
+        Verb::ColumnTrain => Value::choice(
+            &["off", "rebase only", "on"],
+            match c.col_train_word {
                 "rebase asks" => 1,
                 "auto-merge" => 2,
                 _ => 0,
             },
-        },
+        ),
         // The door says what is behind it: the launch, the tools, the park.
         Verb::ColumnAgentBehaviour => {
             let tools = format!("tools {}", or(c.col_tools_word, "full"));
@@ -13147,10 +13207,7 @@ mod tests {
         assert!(detail(Verb::MergeTrain, MergeInto::Main).contains("merges quiet REVIEW branches"));
         assert!(detail(Verb::MergeInto, MergeInto::Main).contains("no forge is read"));
         let c = Ctx { merge_into: MergeInto::PullRequests, ..Default::default() };
-        assert_eq!(
-            value(Verb::MergeInto, &c),
-            Some(Value::Choice { options: &["main", "pull requests"], at: 1 })
-        );
+        assert_eq!(value(Verb::MergeInto, &c), Some(Value::choice(&["main", "pull requests"], 1)));
         assert_eq!(SettingsSection::for_verb(Verb::MergeInto), SettingsSection::Behaviour);
     }
 
@@ -13174,7 +13231,7 @@ mod tests {
             for item in settings_items(&Ctx { settings_section: section, ..full.clone() }) {
                 assert_eq!(SettingsSection::for_verb(item.verb), section, "{:?}", item.verb);
                 match value(item.verb, &full) {
-                    Some(Value::Choice { options, at }) => assert!(at < options.len()),
+                    Some(Value::Choice { options, at, .. }) => assert!(at < options.len()),
                     Some(_) => {}
                     None => panic!("{:?} has no value", item.verb),
                 }

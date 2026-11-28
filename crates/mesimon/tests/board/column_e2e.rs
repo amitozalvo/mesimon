@@ -2,7 +2,8 @@
 //! reorder, rename — carrying every ticket, archived ones included, and
 //! every rule naming the column — delete refused while tickets are in it,
 //! a self-referencing rule refused, a one-shot sort that is not a move, the
-//! settings inside each `[[columns]]` table on disk at schema 4, and all of
+//! settings inside each `[[columns]]` table on disk at schema 4, a column
+//! stacked under its left neighbour (T-1465), and all of
 //! it surviving a daemon restart.
 //!
 //! No tmux and no agent — columns are pure board state, so this runs
@@ -237,8 +238,26 @@ fn columns_are_added_renamed_sorted_deleted_and_survive_a_restart() {
         "no such column",
     );
 
+    // ---- a column stacked under its left one (T-1465) ---------------------------
+    let stacked = |b: &Board, name: &str, on: bool| {
+        let mut s = settings(b, name);
+        s.stacked = on;
+        Command::SetColumnSettings { name: name.into(), settings: s }
+    };
+    let board = board_of(c.request(Command::Snapshot));
+    assert_eq!(names(&board), ["LATER", "DOING", "QA", "DONE"]);
+    err_containing(c.request(stacked(&board, "LATER", true)), "no column to its left");
+    assert!(matches!(c.request(stacked(&board, "DONE", true)), Response::Ok));
+    let board = board_of(c.request(Command::Snapshot));
+    assert_eq!(board.places(), vec![vec![0], vec![1], vec![2, 3]]);
+    err_containing(c.request(stacked(&board, "QA", true)), "DONE is under it");
+
     // ---- the file ----------------------------------------------------------------
     let cols = std::fs::read_to_string(&cols_path).unwrap();
+    let done = cols.find("name = \"DONE\"").unwrap();
+    let flag = cols.find("stacked = true").unwrap();
+    assert!(done < flag, "the flag sits inside DONE's table:\n{cols}");
+    assert_eq!(cols.matches("stacked").count(), 1, "only where set:\n{cols}");
     assert!(
         cols.contains(&format!("schema_version = {}", mesimon_daemon::store::COLUMNS_SCHEMA)),
         "{cols}"
@@ -276,6 +295,16 @@ fn columns_are_added_renamed_sorted_deleted_and_survive_a_restart() {
     assert!(settings(&board, "DONE").requires_merge);
     let sorted: Vec<ulid::Ulid> = board.column_tickets("LATER").iter().map(|t| t.id).collect();
     assert_eq!(sorted, vec![t1, t2, parked]);
+    assert!(settings(&board, "DONE").stacked, "the pair survives the restart");
+    // Moving the pair's upper column unstacks it (the owner's call), on disk.
+    assert!(matches!(
+        c.request(Command::ReorderColumn { name: "QA".into(), before: Some("LATER".into()) }),
+        Response::Ok
+    ));
+    let board = board_of(c.request(Command::Snapshot));
+    assert!(!settings(&board, "DONE").stacked);
+    let cols = std::fs::read_to_string(&cols_path).unwrap();
+    assert!(!cols.contains("stacked"), "{cols}");
 
     let _ = c.request(Command::Shutdown);
     let _ = daemon.join();

@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   15 tickets
+
+   IDEAS                      1    BACKLOG                    5    IN PROGRESS               2   2
+
+   Release beta 00          >1y    Backlog card 00          >1y    Working on 00           >1y   R
+                            T-1                                                                  E
+                                   Backlog card 01          >1y    Working on 01           >1y   V
+                                                                                                 I
+                                   Backlog card 02          >1y                                  E
+                                                                                                 W
+                                   Backlog card 03          >1y
+                                                                                                 3
+                                   Backlog card 04          >1y
+                                                                                                 D
+                                   TODO                       2                                  O
+                                                                                                 N
+                                   Todo card 00             >1y                                  E
+
+                                   Todo card 01             >1y
+
+
+
+ T-1 Release beta 00 ∙ created >1y ago
+ enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                   esc menu ∙ ? keys

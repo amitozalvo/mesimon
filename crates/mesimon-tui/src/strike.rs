@@ -210,6 +210,10 @@ pub(crate) struct Spots {
     /// and lands when the board turns into its table and back, and where
     /// `head` finds a bolt's cell.
     pub head_rows: Vec<(String, Rect)>,
+    /// Each open column's own rectangle, by its index (T-1465): a stacked
+    /// pair's two are one above the other, which is how `h`/`l` find the
+    /// member level with the cursor.
+    pub members: Vec<(usize, Rect)>,
 }
 
 #[derive(Debug)]
@@ -217,6 +221,9 @@ pub(crate) struct SpineSpot {
     pub column: String,
     pub contact: (u16, u16),
     pub verb_y: u16,
+    /// The row past the spine's own run: a stacked pair's upper name stops
+    /// above the lower one's (T-1465), so its word does too.
+    pub bottom: u16,
 }
 
 /// One card's title row on screen.
@@ -669,7 +676,8 @@ fn draw_spine_landings(buf: &mut Buffer, app: &App, spots: &Spots, area: Rect, n
         }
         let Some(ink) = app.theme.bolt_ink(heat, app.theme.bg) else { continue };
         // CrownTouch actions are the daemon's ASCII words, one cell each.
-        if s.action.len() <= usize::from(area.bottom().saturating_sub(spine.verb_y)) {
+        let bottom = area.bottom().min(spine.bottom);
+        if s.action.len() <= usize::from(bottom.saturating_sub(spine.verb_y)) {
             for (y, letter) in (spine.verb_y..).zip(s.action.chars()) {
                 buf[(spine.contact.0, y)].set_char(letter).set_fg(ink);
             }

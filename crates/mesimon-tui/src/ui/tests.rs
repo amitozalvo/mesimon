@@ -17,6 +17,8 @@ use crate::app::{App, InputPurpose, Mode, Screen, SharingRow};
 use crate::theme::{Flavor, Profile, Theme};
 
 mod phase1_contract;
+#[path = "tests/stacked.rs"]
+mod stacked;
 #[path = "tests/terminal_comparison.rs"]
 mod terminal_comparison;
 

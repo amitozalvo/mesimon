@@ -53123,3 +53123,48 @@ other_boards`; golden `ticket_held_120x30` gains `♛ T-544 +1`; e2e assertions 
 after `^y`). **Owed:** a CHANGELOG line at the next bump — **Changed:** the crown's lightning
 strikes when its words reach an agent, not when they are queued; a ticket page shows how many of
 the crown's messages are still waiting for it in its top right corner.
+
+## A column can stack under its left neighbour (T-1465, 2026-11-28, the author: "2 columns same vertical space ∙ one above the other. it will allow for more use of vertical space and save horizontal space"; then "lower column won't have collapsed option in it's settings, it will simply follow the top column settings (or change it directly from it's settings but indicating the settings are shared)", "equals", "clear")
+
+**Now:** `ColumnSettings::stacked` (`#[serde(default)]`, written only when set; no schema bump —
+a build that drops it draws the two side by side). Column settings › LOOK › `Stack  ○ off  ○ under
+<LEFT>` (no row on the first column). `Board::places` pairs a stacked column with its left
+neighbour unless that one is a lower one already, so a hand-edited chain reads as a pair and a
+column alone; `set_column_settings` refuses a first column, a left one already under another and a
+column something is under (`stack_refusal`): never three tall. **Shared:** a pair's Collapsed and
+Width are its upper column's (`place_pinned`, `column_index`); both columns' dialogs show them with a
+dim `with <OTHER>` tail and write the upper column (`set_pair_column`). The lower one's own values
+stay on disk, unused, until it is unstacked. **Moves clear:** add, delete, reorder and settings
+snapshot the drawn pairs and keep a column stacked only under the column it was under
+(`keep_pairs`), so nothing re-pairs with a new neighbour and a dormant chain flag is dropped; a
+rename keeps the pair. `H`/`L` on a header steps over a pair beside it whole (one `ReorderColumn`);
+a pair member's own move breaks its pair.
+**Drawing:** `layout::board_geometry` runs its window over places (`Slot::Under` for the lower
+column); a place's size is its upper column's, cursor grow covers both. `draw_columns` measures both
+(`flatten`, `Flat::need`), keeps the footer's two rows once per place, a blank row between, and
+`layout::stack_split` shares the rest: both whole when they fit, the short one whole when one is
+long, equal halves when both are (upper takes the odd row); a lower share under `MIN_STACK_H` is
+its header alone and the upper gets the freed rows. A folded pair is one spine with both runs
+(`split_two`), each its own `SpineSpot` (with its `bottom`, so a crown verb stops above the lower
+name) and `Target::Column`. `Spots::members` records each open column's rectangle.
+**Keys** (the board; the table ignores stacking): `j` off the upper's last card, or its empty
+header, is the lower header; `k` off the lower header is the upper's last card. `h`/`l`, `H`/`L` on
+a card and `>`/`<` aim at the next place, of a pair the member level with the cursor card
+(`App::beside`), the upper one off a header or into a folded pair; into a lower column the cursor
+takes the card nearest its row (`row_level_with`). `J`/`K` cross the pair's edge as the table's do.
+**Settings rows:** `Value::Choice` options are `Cow` (run-time `under <LEFT>`) with an optional
+`tail`; a run-time word does not widen the shared option grid (`option_columns`), and the tail is
+cut, then dropped, before an option — `Width` keeps `○ XL` beside a long name inside the 82-cell
+dialog. The column dialog goldens gained the Stack row.
+**Refuted:** reserving the footer's two rows in each member (a 4-row lower share drew no card:
+cold plan review B2); `with <X>` as an option-grid word (pushed Width past its room, B1); keeping
+`stacked` across a reorder (pairs a column with whatever lands beside it, the owner: "clear").
+**Tests:** `ui::tests::stacked::*` (goldens `stacked_two_pairs_120x30`, `stacked_both_long_120x30`,
+`stacked_pair_folded_120x20`, `stacked_narrow_100x24`, `stacked_lower_dialog_120x34`),
+`layout::tests::{split_two_shares_rows_by_need, stack_split_folds_a_lower_column_too_short_for_a_card,
+a_stacked_pair_is_one_place}`, `board::tests::{places_pair_a_stacked_column_with_its_left_one,
+a_stack_is_refused_where_it_would_be_three_tall, a_column_change_clears_only_the_pairs_it_breaks,
+a_dormant_chain_flag_never_pairs_by_itself, a_place_folds_on_its_upper_column,
+stacked_round_trips_and_defaults_off}`, `column_e2e` (set, refused, on disk, restart, cleared by a
+move). **Owed:** a CHANGELOG line at the next bump — **Added:** a column can sit under the column to
+its left (column settings › Stack), the two sharing one place on the board.

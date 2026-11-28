@@ -2967,6 +2967,7 @@ order = "a0"
                     collapsed: true,
                     collapsed_when_empty: false,
                     width: mesimon_core::board::ColumnWidth::Xl,
+                    stacked: true,
                     workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
                     refuses_new: true,
                     claude_mode: mesimon_core::board::ClaudeMode::Plan,

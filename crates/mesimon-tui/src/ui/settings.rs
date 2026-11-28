@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
 use mesimon_core::keymap::{self, MenuItem, SettingsSection, Value};
@@ -233,7 +234,9 @@ fn draw_page(f: &mut Frame, app: &App, area: Rect) {
 
 /// The cells each option column takes on a page: a switch is its first
 /// column, a choice's options are its columns in order, each wide enough
-/// for its widest mark and word.
+/// for its widest mark and word. A word made at run time (`under TODO`,
+/// T-1465) stands in its column without widening it, so a long column name
+/// never pushes every other row's options out of their room.
 pub(super) fn option_columns(values: impl Iterator<Item = Value>) -> Vec<usize> {
     let mut cols: Vec<usize> = Vec::new();
     let mut take = |i: usize, w: usize| {
@@ -247,7 +250,9 @@ pub(super) fn option_columns(values: impl Iterator<Item = Value>) -> Vec<usize> 
             Value::Switch(_) => take(0, "○ off".width()),
             Value::Choice { options, .. } => {
                 for (i, o) in options.iter().enumerate() {
-                    take(i, o.width() + 2);
+                    if let Cow::Borrowed(o) = o {
+                        take(i, o.width() + 2);
+                    }
                 }
             }
             Value::Word(_) | Value::Door(_) => {}
@@ -286,8 +291,21 @@ pub(super) fn row_line(
     let room = width.saturating_sub(1 + name_w + 3 + tag_w);
     let on = Style::default().fg(ramp.base).add_modifier(Modifier::BOLD);
     let off = Style::default().fg(ramp.dim2);
-    if let Some(value) = keymap::value(item.verb, ctx) {
-        spans.extend(value_spans(app, &value, cols, room, on, off));
+    let value = keymap::value(item.verb, ctx);
+    if let Some(value) = &value {
+        spans.extend(value_spans(app, value, cols, room, on, off));
+    }
+    // A choice's tail (T-1465, `with TODO`) takes what the options left,
+    // right-aligned before any scope word: it is cut, then dropped, before
+    // an option is.
+    if let Some(Value::Choice { tail: Some(tail), .. }) = &value {
+        let used = super::spans_width(&spans);
+        let left = width.saturating_sub(used + tag_w + 1);
+        if left >= TAIL_GAP + 4 {
+            let word = truncate(tail, left - TAIL_GAP);
+            spans.push(Span::raw(" ".repeat(left - word.width())));
+            spans.push(Span::styled(word, Style::default().fg(ramp.dim3)));
+        }
     }
     let used: usize = super::spans_width(&spans);
     if let Some(t) = tag {
@@ -303,6 +321,8 @@ pub(super) fn row_line(
 
 /// Columns between two options.
 const OPTION_GAP: usize = 3;
+/// At least this much between a choice's last option and its tail.
+const TAIL_GAP: usize = 2;
 
 /// A value in `room` cells: a switch's word with its mark, every option of
 /// a choice with the chosen one marked, each in its page column (or the
@@ -322,12 +342,13 @@ fn value_spans(
     match value {
         Value::Switch(true) => vec![Span::styled(fit(&format!("{set} on")), on)],
         Value::Switch(false) => vec![Span::styled(fit(&format!("{unset} off")), off)],
-        Value::Choice { options, at } => {
+        Value::Choice { options, at, .. } => {
             let col = |i: usize| cols.get(i).copied().unwrap_or(0);
-            let all: usize = (0..options.len()).map(col).sum::<usize>()
-                + OPTION_GAP * options.len().saturating_sub(1);
+            let all: usize =
+                (0..options.len()).map(|i| col(i).max(options[i].width() + 2)).sum::<usize>()
+                    + OPTION_GAP * options.len().saturating_sub(1);
             if all > room {
-                let chosen = options.get(*at).copied().unwrap_or_default();
+                let chosen = options.get(*at).map(|o| o.as_ref()).unwrap_or_default();
                 return vec![Span::styled(fit(chosen), on)];
             }
             let mut spans = Vec::new();

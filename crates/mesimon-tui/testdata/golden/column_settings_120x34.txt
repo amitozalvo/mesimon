@@ -5,6 +5,7 @@
    Decay treatment│ LOOK                                                                             │ accent bar  >1y
                   │  Collapsed               ● off   ○ always   ○ when empty                         │
    Keymap validato│  Width                   ○ S     ● M        ○ L            ○ XL                  │
+                  │  Stack                   ● off   ○ under todo                                    │
                   │  Sort once               newest first                                            │
                   │                                                                                  │
                   │ NEW TICKETS                                                                      │
@@ -28,7 +29,6 @@
                   │  Auto merge              ● off   ○ rebase only   ○ on                            │
                   │                                                                                  │
                   │  Agent behaviour         mode auto ∙ tools full ∙ sleep off ›                    │
-                  │                                                                                  │
                   │  what this column is for ∙ agents read it to pick a column                       │
                   ╰──────────────────────────────────────────── jk select ∙ enter choose ∙ esc back ─╯
  COLUMN                                                                                                          ? keys

@@ -2780,7 +2780,11 @@ pub struct App {
     /// Which of `columns_sorted` is a spine; see `pinned_columns`.
     columns_pinned: Vec<bool>,
     /// Each column's width word (T-1135), in board order, off the snapshot.
+    /// A stacked pair's two are both its upper column's (T-1465).
     columns_width: Vec<ColumnWidth>,
+    /// Which of `columns_sorted` is drawn under the column to its left
+    /// (T-1465, `Board::places`); see `stacks`.
+    columns_under: Vec<bool>,
     /// Where the shin stood in the last frame and what it drew there, for
     /// the scoped block-glyph law (T-451).
     pub mascot: std::cell::RefCell<Option<crate::creature::Drawn>>,
@@ -3068,7 +3072,8 @@ impl App {
         // staging dir off the same repo path everything else keys on.
         let release = crate::release::ReleaseWatch::new(&repo_root);
         let crown_acts = crate::crownacts::Acts::new(&repo_root);
-        let (columns_sorted, columns_pinned, columns_width) = column_index(&snap.board);
+        let (columns_sorted, columns_pinned, columns_width, columns_under) =
+            column_index(&snap.board);
         let mut app = Self {
             client,
             repo_root,
@@ -3267,6 +3272,7 @@ impl App {
             columns_sorted,
             columns_pinned,
             columns_width,
+            columns_under,
             mascot: std::cell::RefCell::new(None),
             qr: std::cell::RefCell::new(None),
             creature_clock: Cell::new(None),
@@ -5313,11 +5319,80 @@ impl App {
         }
         let mut sizes = self.columns_width.clone();
         if self.prefs.cursor_grow {
-            if let Some(s) = sizes.get_mut(self.cursor_col) {
-                *s = ColumnWidth::Xl;
+            // A pair grows as one (T-1465): the cursor in either member.
+            let (upper, lower) = self.place_of(self.cursor_col);
+            for i in std::iter::once(upper).chain(lower) {
+                if let Some(s) = sizes.get_mut(i) {
+                    *s = ColumnWidth::Xl;
+                }
             }
         }
         sizes
+    }
+
+    /// Which of `columns()` is a stacked pair's lower column (T-1465), for
+    /// the geometry: it shares its upper column's place.
+    pub(crate) fn stacks(&self) -> &[bool] {
+        &self.columns_under
+    }
+
+    /// The place column `ci` is drawn in: its upper column, and the lower
+    /// one when the place is a stacked pair (T-1465).
+    pub(crate) fn place_of(&self, ci: usize) -> (usize, Option<usize>) {
+        let under = |i: usize| self.columns_under.get(i).copied().unwrap_or(false);
+        if ci > 0 && under(ci) {
+            (ci - 1, Some(ci))
+        } else if under(ci + 1) {
+            (ci, Some(ci + 1))
+        } else {
+            (ci, None)
+        }
+    }
+
+    /// The column `h`/`l`, `H`/`L` and `>`/`<` aim at beside the cursor
+    /// (T-1465): the next place over, and of a pair the member level with
+    /// the cursor card on screen — the upper one when there is no cursor
+    /// card (on a header, before a frame) or the pair was folded. The
+    /// table (T-1240) steps one column, as it always did.
+    fn beside(&self, right: bool) -> Option<usize> {
+        let n = self.columns().len();
+        if self.table_view() {
+            let to = if right { self.cursor_col + 1 } else { self.cursor_col.checked_sub(1)? };
+            return (to < n).then_some(to);
+        }
+        let (upper, lower) = self.place_of(self.cursor_col);
+        let to = if right { lower.unwrap_or(upper) + 1 } else { upper.checked_sub(1)? };
+        if to >= n {
+            return None;
+        }
+        let (upper, lower) = self.place_of(to);
+        let Some(lower) = lower else { return Some(upper) };
+        let card_y = self.cursor_card.get().map(|r| r.y);
+        let spots = self.spots.borrow();
+        let top = spots.members.iter().find(|(c, _)| *c == lower).map(|(_, r)| r.y);
+        Some(match (card_y, top) {
+            (Some(y), Some(top)) if y >= top => lower,
+            _ => upper,
+        })
+    }
+
+    /// The cursor's row on landing in a pair's lower column beside it
+    /// (T-1465): the card drawn nearest the cursor card's row, not the
+    /// same index, which would drop it far down the lower column.
+    fn row_level_with(&self, col: usize, card_y: Option<u16>) -> Option<usize> {
+        let tickets = self.board.column_tickets(self.columns().get(col)?);
+        if tickets.is_empty() {
+            return None;
+        }
+        let Some(y) = card_y else { return Some(0) };
+        let spots = self.spots.borrow();
+        tickets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| spots.card(t.id).map(|c| (i, c.y.abs_diff(y))))
+            .min_by_key(|&(_, d)| d)
+            .map(|(i, _)| i)
+            .or(Some(0))
     }
 
     /// The column a pending move's ghost stands in (T-1133): the board
@@ -5333,7 +5408,8 @@ impl App {
     /// `board`. `absorb` calls it; so must anything else that rewrites
     /// `board.columns` or moves a ticket between columns.
     pub(crate) fn reindex_columns(&mut self) {
-        (self.columns_sorted, self.columns_pinned, self.columns_width) = column_index(&self.board);
+        (self.columns_sorted, self.columns_pinned, self.columns_width, self.columns_under) =
+            column_index(&self.board);
     }
 
     /// This frame's `Ctx` (see the field): built once, on the first read.
@@ -5517,13 +5593,18 @@ impl App {
     /// slide in from the right), and a board of nothing but spines is left
     /// where it is.
     fn leave_pinned_column(&mut self, was: Option<&str>) {
-        let cols = self.board.sorted_columns();
-        let Some(col) = cols.get(self.cursor_col) else { return };
-        if !self.board.column_pinned(col) || was == Some(col.name.as_str()) {
+        // A stacked pair folds as one (T-1465): its two columns are one
+        // place here, and a cursor still on either member stays.
+        let (names, pinned, _, _) = column_index(&self.board);
+        if self.cursor_col >= names.len() || !pinned[self.cursor_col] {
             return;
         }
-        let expanded = |i: &usize| !self.board.column_pinned(cols[*i]);
-        let right = (self.cursor_col + 1..cols.len()).find(expanded);
+        let (upper, lower) = self.place_of(self.cursor_col);
+        if std::iter::once(upper).chain(lower).any(|i| was == Some(names[i].as_str())) {
+            return;
+        }
+        let expanded = |i: &usize| !pinned[*i];
+        let right = (self.cursor_col + 1..names.len()).find(expanded);
         let left = (0..self.cursor_col).rev().find(expanded);
         if let Some(to) = right.or(left) {
             self.cursor_col = to;
@@ -10202,6 +10283,23 @@ impl App {
         // The column the dialog is on, else the cursor's (T-117).
         let col = self.dialog_column().or_else(|| self.cursor_column());
         let cs = col.map(|c| c.settings.clone()).unwrap_or_default();
+        // A stacked pair's shared rows read its upper column (T-1465).
+        let col_index = col.and_then(|c| self.columns().iter().position(|n| *n == c.name));
+        let col_left = col_index
+            .and_then(|i| i.checked_sub(1))
+            .map(|i| self.columns()[i].clone())
+            .unwrap_or_default();
+        let col_place = col_index.map(|i| (i, self.place_of(i)));
+        let col_stacked = col_place.is_some_and(|(i, (_, lower))| lower == Some(i));
+        let col_pair = match col_place {
+            Some((i, (upper, Some(lower)))) => {
+                self.columns()[if i == upper { lower } else { upper }].clone()
+            }
+            _ => String::new(),
+        };
+        let shared_cs = col
+            .and_then(|c| self.pair_upper_of(&c.name))
+            .map_or_else(|| cs.clone(), |u| u.settings.clone());
         let col_tickets = col.map(|c| self.board.column_tickets(&c.name)).unwrap_or_default();
         // The picker, when it is up: how many rows it has and which half of
         // the board it is over. Every `Scope::Search` binding gates on
@@ -10270,8 +10368,11 @@ impl App {
             col_new,
             col_on_sort: false,
             col_sort_word,
-            col_collapse_word: cs.collapse().word(),
-            col_width_word: cs.width.word(),
+            col_collapse_word: shared_cs.collapse().word(),
+            col_width_word: shared_cs.width.word(),
+            col_left,
+            col_stacked,
+            col_pair,
             col_workspace_word: match cs.workspace {
                 None => "",
                 Some(WorkspaceStrategy::Worktree) => "worktree",
@@ -12944,8 +13045,11 @@ impl App {
                     ));
                 }
             }
-            Verb::ColumnCollapse => self.set_column(|s| s.set_collapse(s.collapse().next()))?,
-            Verb::ColumnWidth => self.set_column(|s| s.width = s.width.next())?,
+            // A stacked pair's Collapsed and Width are its upper column's
+            // (T-1465), from either column's dialog.
+            Verb::ColumnCollapse => self.set_pair_column(|s| s.set_collapse(s.collapse().next()))?,
+            Verb::ColumnWidth => self.set_pair_column(|s| s.width = s.width.next())?,
+            Verb::ColumnStack => self.set_column(|s| s.stacked = !s.stacked)?,
             Verb::SortColumn => {
                 if let Mode::ColumnSettings { subject: ColumnSubject::Existing(name), sort, .. } =
                     &self.mode
@@ -13201,8 +13305,17 @@ impl App {
         let up = verb == Verb::CursorUp;
         match scope {
             Scope::Board => match verb {
-                Verb::CursorLeft => self.step_column(self.cursor_col.saturating_sub(1)),
-                Verb::CursorRight => self.step_column(self.cursor_col + 1),
+                Verb::CursorLeft | Verb::CursorRight => {
+                    let card_y = self.cursor_card.get().map(|r| r.y);
+                    let Some(to) = self.beside(verb == Verb::CursorRight) else { return };
+                    let into_lower = !self.table_view() && self.place_of(to).1 == Some(to);
+                    self.step_column(to);
+                    // Into a pair's lower column the cursor lands level
+                    // with where it was (T-1465).
+                    if into_lower && self.cursor_row.is_some() {
+                        self.cursor_row = self.row_level_with(to, card_y);
+                    }
+                }
                 // `k` off the top card lands on the column header (T-117),
                 // and off the column header on the board's own top row
                 // (T-305) — but only where that row has a section to stand
@@ -13234,6 +13347,19 @@ impl App {
                         self.last_ticket_up = None;
                         return;
                     }
+                    // `k` off a stacked pair's lower header is the upper
+                    // column's last card, or its header (T-1465).
+                    if !self.table_view() && self.on_column_header() {
+                        if let (upper, Some(lower)) = self.place_of(self.cursor_col) {
+                            if lower == self.cursor_col {
+                                self.cursor_col = upper;
+                                let n = self.board.column_tickets(&self.columns()[upper]).len();
+                                self.cursor_row = n.checked_sub(1);
+                                self.last_ticket_up = None;
+                                return;
+                            }
+                        }
+                    }
                     if self.on_column_header() {
                         // The leftmost chip drawn: the git clause when there
                         // is one, so `k` then Enter is still the diff.
@@ -13262,6 +13388,17 @@ impl App {
                         .get(self.cursor_col)
                         .map_or(0, |c| self.board.column_tickets(c).len());
                     let last = n == 0 || self.cursor_row == Some(n - 1);
+                    // `j` off a stacked pair's upper column's last card (or
+                    // its empty header) is the lower column's header (T-1465).
+                    if !self.table_view() && last {
+                        if let (upper, Some(lower)) = self.place_of(self.cursor_col) {
+                            if upper == self.cursor_col {
+                                self.cursor_col = lower;
+                                self.cursor_row = None;
+                                return;
+                            }
+                        }
+                    }
                     if next_column && last {
                         self.cursor_col += 1;
                         let n = self.board.column_tickets(&self.columns()[self.cursor_col]).len();
@@ -13901,17 +14038,46 @@ impl App {
         }
     }
 
+    /// The dialog column's pair's upper column (T-1465): the dialog column
+    /// itself unless it is stacked under another.
+    fn dialog_pair_upper(&self) -> Option<&Column> {
+        let col = self.dialog_column()?;
+        self.pair_upper_of(&col.name).or(Some(col))
+    }
+
+    /// The column `name` is stacked under, when it is a pair's lower one.
+    fn pair_upper_of(&self, name: &str) -> Option<&Column> {
+        let i = self.columns().iter().position(|c| c == name)?;
+        match self.place_of(i) {
+            (upper, Some(lower)) if lower == i => self.board.column(&self.columns()[upper]),
+            _ => None,
+        }
+    }
+
     /// One column setting changed from the dialog: the whole struct goes to
     /// the daemon (one validation site for the two rule targets) and the row
     /// relabels off the snapshot — nothing local is flipped.
     fn set_column(&mut self, f: impl FnOnce(&mut ColumnSettings)) -> Result<()> {
+        self.set_column_of(false, f)
+    }
+
+    /// A setting a stacked pair shares (T-1465): written on its upper
+    /// column whichever column's dialog it was changed from.
+    fn set_pair_column(&mut self, f: impl FnOnce(&mut ColumnSettings)) -> Result<()> {
+        self.set_column_of(true, f)
+    }
+
+    fn set_column_of(&mut self, pair: bool, f: impl FnOnce(&mut ColumnSettings)) -> Result<()> {
         // The settings as the daemon has them (T-812 review): the whole
         // struct goes, so a second edit before the first's board lands
-        // would otherwise send the first's setting back off.
+        // would otherwise send the first's setting back off. The pair is
+        // read off that same board.
         if !self.catch_up()? {
             return Ok(());
         }
-        let Some(col) = self.dialog_column() else { return Ok(()) };
+        let Some(col) = (if pair { self.dialog_pair_upper() } else { self.dialog_column() }) else {
+            return Ok(());
+        };
         let name = col.name.clone();
         let mut settings = col.settings.clone();
         f(&mut settings);
@@ -15208,12 +15374,8 @@ impl App {
         if scope != Scope::Move {
             let Some(t) = self.selected_ticket() else { return Ok(()) };
             let id = t.id;
-            let col = if c == '>' {
-                self.cursor_col.checked_add(1).filter(|col| *col < cols.len())
-            } else {
-                self.cursor_col.checked_sub(1)
-            };
-            let Some(col) = col else { return Ok(()) };
+            // The place beside, by what is on screen (T-1465).
+            let Some(col) = self.beside(c == '>') else { return Ok(()) };
             let Some(row) = self.cursor_row else { return Ok(()) };
             self.mode =
                 Mode::Move { ticket: id, col, idx: 0, grab: c, home: (self.cursor_col, row) };
@@ -15264,13 +15426,23 @@ impl App {
         if !right && !left {
             return Ok(());
         }
-        let to = if right {
+        let mut to = if right {
             (self.cursor_col + 1).min(cols.len() - 1)
         } else {
             self.cursor_col.saturating_sub(1)
         };
         if to == self.cursor_col {
             return Ok(());
+        }
+        // A stacked pair beside it is stepped over whole (T-1465), so moving
+        // a column never splits a pair it is not in; its own pair, if it has
+        // one, is the move's to break.
+        if !table {
+            let (upper, lower) = self.place_of(to);
+            let own = upper == self.cursor_col || lower == Some(self.cursor_col);
+            if let (Some(lower), false) = (lower, own) {
+                to = if right { lower } else { upper };
+            }
         }
         // Before the column that will stand after it: one further right, or
         // the one it is swapping with when moving left.
@@ -15314,14 +15486,9 @@ impl App {
         }
         let (col, idx) = match key {
             Key::Char('H' | 'L') | Key::AltLeft | Key::AltRight => {
-                let to = if matches!(key, Key::Char('L') | Key::AltRight) {
-                    (self.cursor_col + 1).min(cols.len() - 1)
-                } else {
-                    self.cursor_col.saturating_sub(1)
-                };
-                if to == self.cursor_col {
-                    return Ok(());
-                }
+                // The place beside, by what is on screen (T-1465).
+                let right = matches!(key, Key::Char('L') | Key::AltRight);
+                let Some(to) = self.beside(right) else { return Ok(()) };
                 (to, 0)
             }
             Key::Char('J' | 'K') | Key::AltUp | Key::AltDown => {
@@ -15339,9 +15506,17 @@ impl App {
                     // the foot of the one above.
                     let down = matches!(key, Key::Char('J') | Key::AltDown);
                     if !self.table_view() {
-                        return Ok(());
-                    }
-                    if down && self.cursor_col + 1 < cols.len() {
+                        // Over the edge between a stacked pair's two
+                        // columns (T-1465), as the table's do.
+                        let (upper, lower) = self.place_of(self.cursor_col);
+                        match lower {
+                            Some(lower) if down && self.cursor_col == upper => (lower, 0),
+                            Some(_) if !down && self.cursor_col != upper && row == 0 => {
+                                (upper, self.board.column_tickets(&cols[upper]).len())
+                            }
+                            _ => return Ok(()),
+                        }
+                    } else if down && self.cursor_col + 1 < cols.len() {
                         (self.cursor_col + 1, 0)
                     } else if !down && row == 0 && self.cursor_col > 0 {
                         let above = self.cursor_col - 1;
@@ -20459,14 +20634,25 @@ fn snapshot_of(resp: Response) -> Result<Snapshot> {
 /// The column names in display order (see `App::columns`), which of them
 /// is pinned as a spine (`Board::column_pinned`), and each one's width, for
 /// the geometry the board and the composer both lay out.
-fn column_index(board: &Board) -> (Vec<String>, Vec<bool>, Vec<ColumnWidth>) {
-    let (mut names, mut pinned, mut widths) = (Vec::new(), Vec::new(), Vec::new());
-    for c in board.sorted_columns() {
-        names.push(c.name.clone());
-        pinned.push(board.column_pinned(c));
-        widths.push(c.settings.width);
+/// `columns()` and what the geometry reads beside it, by board order:
+/// whether each is folded, its width word and whether it is a stacked
+/// pair's lower column (T-1465). A pair folds and sizes as one, on its
+/// upper column's settings.
+fn column_index(board: &Board) -> (Vec<String>, Vec<bool>, Vec<ColumnWidth>, Vec<bool>) {
+    let sorted = board.sorted_columns();
+    let names: Vec<String> = sorted.iter().map(|c| c.name.clone()).collect();
+    let (mut pinned, mut widths, mut under) =
+        (vec![false; names.len()], vec![ColumnWidth::M; names.len()], vec![false; names.len()]);
+    for place in board.places() {
+        let folded = board.place_pinned(&place);
+        let width = sorted[place[0]].settings.width;
+        for (k, &i) in place.iter().enumerate() {
+            pinned[i] = folded;
+            widths[i] = width;
+            under[i] = k == 1;
+        }
     }
-    (names, pinned, widths)
+    (names, pinned, widths, under)
 }
 
 /// Test-only transport + constructor: canned snapshots, no daemon, no tmux.
@@ -28396,10 +28582,10 @@ mod tests {
                     let ctx = app.ctx();
                     assert_eq!(
                         keymap::value(Verb::ColumnWorkspace, &ctx),
-                        Some(keymap::Value::Choice {
-                            options: &["worktree", "shared checkout"],
-                            at: usize::from(expected == SharedCheckout),
-                        }),
+                        Some(keymap::Value::choice(
+                            &["worktree", "shared checkout"],
+                            usize::from(expected == SharedCheckout),
+                        )),
                         "default {default:?}, column {column:?}"
                     );
                     let settings = &app.board.column("todo").unwrap().settings;
@@ -35976,10 +36162,11 @@ mod tests {
                 .into_iter()
                 .find(|m| m.verb == Verb::NotifyVia)
                 .expect("the row, under the switch");
-            let Some(keymap::Value::Choice { options, at }) = keymap::value(item.verb, &ctx) else {
+            let Some(keymap::Value::Choice { options, at, .. }) = keymap::value(item.verb, &ctx)
+            else {
                 panic!("a choice")
             };
-            (options[at], (item.detail)(&ctx))
+            (options[at].to_string(), (item.detail)(&ctx))
         };
         assert_eq!(row(&app).0, "mesimon");
         assert!(row(&app).1.contains("with the mascot"), "{}", row(&app).1);
@@ -36213,10 +36400,11 @@ mod tests {
                 .into_iter()
                 .find(|m| m.verb == Verb::ReleaseChannel)
                 .expect("the row, under About");
-            let Some(keymap::Value::Choice { options, at }) = keymap::value(item.verb, ctx) else {
+            let Some(keymap::Value::Choice { options, at, .. }) = keymap::value(item.verb, ctx)
+            else {
                 panic!("a choice")
             };
-            (options[at], (item.detail)(ctx))
+            (options[at].to_string(), (item.detail)(ctx))
         };
         // The channel is the version's (T-946): with no preference saved, a
         // stable build follows stable and an unstable build unstable.
@@ -36224,13 +36412,20 @@ mod tests {
             assert_eq!(row(&app.ctx()).0, "unstable", "an unstable build follows unstable");
             app.seed_pref(|p| p.release_channel = Some(Channel::Stable));
         } else {
-            assert_eq!(row(&app.ctx()), ("stable", String::new()), "a stable build follows stable");
+            assert_eq!(
+                row(&app.ctx()),
+                ("stable".to_string(), String::new()),
+                "a stable build follows stable"
+            );
         }
         let ctx = app.ctx();
         app.dispatch(Verb::ReleaseChannel, Key::Enter, Scope::Settings, &ctx).expect("the row");
         assert_eq!(app.machine_prefs.release_channel, Some(Channel::Unstable));
         assert_eq!(app.release.channel(), Channel::Unstable, "the check was told");
-        assert_eq!(row(&app.ctx()), ("unstable", "builds before they reach stable".into()));
+        assert_eq!(
+            row(&app.ctx()),
+            ("unstable".to_string(), "builds before they reach stable".into())
+        );
         assert!(app.status.contains("follows unstable"), "{}", app.status);
         let ctx = app.ctx();
         app.dispatch(Verb::ReleaseChannel, Key::Enter, Scope::Settings, &ctx).expect("the row");

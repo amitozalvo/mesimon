@@ -36,39 +36,87 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
         app.move_target(),
         pinned,
         &app.column_sizes(),
+        app.stacks(),
         &mut window,
     );
     app.col_window.set(window);
 
     for (ci, name) in cols.iter().enumerate() {
+        // A stacked pair's lower column (T-1465) is drawn with its upper.
+        let lower = match geom.slots.get(ci + 1) {
+            Some(Slot::Under { top }) if *top == ci => Some(ci + 1),
+            _ => None,
+        };
         match geom.slots[ci] {
             Slot::Expanded { x, width } => {
-                let rect = Rect { x: area.x + x, y: area.y, width, height: area.height };
-                // The wheel turns the column under it; its header row is
-                // the column's own spot (T-716). The cards land on top.
-                let mut hits = app.hits.borrow_mut();
-                hits.record(rect, crate::mouse::Target::Lane(ci));
-                hits.record(Rect { height: 1, ..rect }, crate::mouse::Target::Column(ci));
-                drop(hits);
-                app.spots.borrow_mut().columns.push((ci, rect.x, width));
-                app.spots.borrow_mut().head_rows.push((name.clone(), Rect { height: 1, ..rect }));
-                draw_column(f, rect, app, ci, name);
+                let place = Rect { x: area.x + x, y: area.y, width, height: area.height };
+                let Some(lo) = lower else {
+                    open_spots(app, ci, name, place);
+                    draw_column(f, place, app, ci, name);
+                    continue;
+                };
+                // One place, two columns: the footer's clearance is kept once,
+                // under the lower one, and a blank row stands between them.
+                let (top, bottom) =
+                    (flatten(app, ci, name, width), flatten(app, lo, &cols[lo], width));
+                let h = area.height.saturating_sub(FOOTER_CLEAR);
+                let need = |flat: &Flat, c: usize| flat.need(app.cursor_col == c);
+                let (th, bh) = layout::stack_split(h, need(&top, ci), 1 + need(&bottom, lo));
+                let upper = Rect { height: th, ..place };
+                let under = Rect { y: place.y + th + 1, height: bh.saturating_sub(1), ..place };
+                open_spots(app, ci, name, upper);
+                draw_flat(f, upper, app, ci, name, top, 0);
+                if under.height > 0 {
+                    open_spots(app, lo, &cols[lo], under);
+                    draw_flat(f, under, app, lo, &cols[lo], bottom, 0);
+                }
             }
             Slot::Spine { x } => {
                 let rect = Rect { x: area.x + x, y: area.y, width: 1, height: area.height };
-                // A folded column's title (its marks, count and letters)
-                // is its header: the click that opens it, and all a hover
-                // lights (T-1142). The strip under it is the wheel's lane.
-                let title = draw_spine(f, rect, app, name);
-                let mut hits = app.hits.borrow_mut();
-                hits.record(rect, crate::mouse::Target::Lane(ci));
-                hits.record(Rect { height: title, ..rect }, crate::mouse::Target::Column(ci));
-                drop(hits);
-                app.spots.borrow_mut().columns.push((ci, rect.x, 1));
-                app.spots.borrow_mut().head_rows.push((name.clone(), Rect { height: 1, ..rect }));
+                let Some(lo) = lower else {
+                    spine_spots(f, app, ci, name, rect);
+                    continue;
+                };
+                // A folded pair is one spine with both names (T-1465), each
+                // run keeping its count and the start of its name.
+                let need = |n: &str| spine_need(app, n);
+                let (th, bh) = layout::split_two(rect.height, need(name), 1 + need(&cols[lo]));
+                spine_spots(f, app, ci, name, Rect { height: th, ..rect });
+                let under = Rect { y: rect.y + th + 1, height: bh.saturating_sub(1), ..rect };
+                if under.height > 0 {
+                    spine_spots(f, app, lo, &cols[lo], under);
+                }
             }
+            Slot::Under { .. } => {}
         }
     }
+}
+
+/// An open column's pointer spots: the wheel turns the column under it, its
+/// header row is the column's own spot (T-716), and the cards land on top.
+/// A stacked pair's two record their own rectangles (T-1465).
+fn open_spots(app: &App, ci: usize, name: &str, rect: Rect) {
+    let mut hits = app.hits.borrow_mut();
+    hits.record(rect, crate::mouse::Target::Lane(ci));
+    hits.record(Rect { height: 1, ..rect }, crate::mouse::Target::Column(ci));
+    drop(hits);
+    let mut spots = app.spots.borrow_mut();
+    spots.columns.push((ci, rect.x, rect.width));
+    spots.head_rows.push((name.to_owned(), Rect { height: 1, ..rect }));
+    spots.members.push((ci, rect));
+}
+
+/// A folded column's spine and its spots: its title (its marks, count and
+/// letters) is its header, the click that opens it and all a hover lights
+/// (T-1142); the strip under it is the wheel's lane.
+fn spine_spots(f: &mut Frame, app: &App, ci: usize, name: &str, rect: Rect) {
+    let title = draw_spine(f, rect, app, name);
+    let mut hits = app.hits.borrow_mut();
+    hits.record(rect, crate::mouse::Target::Lane(ci));
+    hits.record(Rect { height: title, ..rect }, crate::mouse::Target::Column(ci));
+    drop(hits);
+    app.spots.borrow_mut().columns.push((ci, rect.x, 1));
+    app.spots.borrow_mut().head_rows.push((name.to_owned(), Rect { height: 1, ..rect }));
 }
 
 /// The card's reply, through the draw cache: the highest-precedence
@@ -666,22 +714,60 @@ fn record_cards(
     }
 }
 
+/// A column's rows before the scroll (T-1465 split it out of the draw): what
+/// a stacked pair measures to share its place, and then draws.
+struct Flat {
+    lines: Vec<Line<'static>>,
+    card_ranges: Vec<(usize, usize, bool)>,
+    placed: Vec<Placed>,
+    cursor_range: Option<(usize, usize)>,
+    edit_at: Option<(usize, u16)>,
+    shaken: Option<(usize, usize, i16)>,
+    hangs: Vec<usize>,
+    tail: Option<Line<'static>>,
+    count: usize,
+    column_ask: Option<(Vec<Line<'static>>, u16)>,
+}
+
+impl Flat {
+    /// The header's rows: the header, the blank under it — plus the ask
+    /// field and its delivery row while it is open.
+    fn head_rows(&self) -> usize {
+        2 + self.column_ask.as_ref().map_or(0, |(rows, _)| rows.len())
+    }
+
+    /// Every row the column would draw with room for all of it: its header
+    /// and its cards, or the empty cursor column's hint.
+    fn need(&self, cursor_here: bool) -> u16 {
+        let body = if self.lines.is_empty() { usize::from(cursor_here) } else { self.lines.len() };
+        (self.head_rows() + body).min(u16::MAX as usize) as u16
+    }
+}
+
+/// Rows kept blank under every column above the board's footer gap: once
+/// per place, so a stacked pair shares them (T-1465).
+const FOOTER_CLEAR: u16 = 2;
+
 fn draw_column(f: &mut Frame, area: Rect, app: &App, ci: usize, name: &str) {
+    let flat = flatten(app, ci, name, area.width);
+    draw_flat(f, area, app, ci, name, flat, FOOTER_CLEAR);
+}
+
+fn flatten(app: &App, ci: usize, name: &str, width: u16) -> Flat {
     let theme = &app.theme;
-    let is_cursor_col = app.cursor_col == ci;
     let editing: Option<(&InputPurpose, &EditBuffer)> = match &app.mode {
         Mode::Input { purpose, buffer } => Some((purpose, buffer)),
         _ => None,
     };
     let ctx = CardCtx {
         theme,
-        width: area.width,
+        width,
         now_ms: now_ms(),
         spin: app.spin_frame(),
         names_key: true,
         row: false,
     };
-    let (groups, count) = column_groups(app, ci, name, area.width, false);
+    let (groups, count) = column_groups(app, ci, name, width, false);
 
     // Flatten with rhythm: one blank row between cards. Track the cursor
     // card's line range and each card's, for scroll + badges.
@@ -743,11 +829,46 @@ fn draw_column(f: &mut Frame, area: Rect, app: &App, ci: usize, name: &str) {
     // ticket's hangs under its card: the header is what names where the
     // words go, so it stays whole and the field takes rows from the body.
     let column_ask = column_ask_rows(app, &ctx, name, editing);
-    // Header, blank — plus the field and its delivery row while it is open.
-    let head_rows = 2 + column_ask.as_ref().map_or(0, |(rows, _)| rows.len());
-    // Keep two blank rows inside the column above the board's footer gap.
-    // Overflow cues also reserve a row plus a blank next to visible cards.
-    let body_h = area.height.saturating_sub(2 + head_rows as u16) as usize;
+    Flat {
+        lines,
+        card_ranges,
+        placed,
+        cursor_range,
+        edit_at,
+        shaken,
+        hangs,
+        tail,
+        count,
+        column_ask,
+    }
+}
+
+/// Draw a flattened column into `area`, keeping `clear` blank rows at its
+/// foot: the footer clearance, or none for a stacked pair's member, whose
+/// place keeps it once (T-1465).
+fn draw_flat(f: &mut Frame, area: Rect, app: &App, ci: usize, name: &str, flat: Flat, clear: u16) {
+    let theme = &app.theme;
+    let is_cursor_col = app.cursor_col == ci;
+    let editing: Option<(&InputPurpose, &EditBuffer)> = match &app.mode {
+        Mode::Input { purpose, buffer } => Some((purpose, buffer)),
+        _ => None,
+    };
+    let head_rows = flat.head_rows();
+    let Flat {
+        lines,
+        card_ranges,
+        placed,
+        cursor_range,
+        edit_at,
+        shaken,
+        hangs,
+        tail,
+        count,
+        column_ask,
+    } = flat;
+    // Keep `clear` blank rows inside the column above the board's footer
+    // gap. Overflow cues also reserve a row plus a blank next to visible cards.
+    let body_h = area.height.saturating_sub(clear + head_rows as u16) as usize;
     let total = lines.len();
     let mut scroll =
         if is_cursor_col { app.scroll_row.get().min(total.saturating_sub(1)) } else { 0 };
@@ -1506,10 +1627,20 @@ fn draw_spine(f: &mut Frame, area: Rect, app: &App, name: &str) -> u16 {
             column: name.to_owned(),
             contact: (area.x, area.y + contact as u16),
             verb_y: area.y.saturating_add(title).saturating_add(1),
+            bottom: area.bottom(),
         });
     }
     f.render_widget(Paragraph::new(lines), area);
     title
+}
+
+/// Every row a spine would draw for `name` with room for all of it: the
+/// needs-you mark, the count block and a letter a row (T-1465).
+fn spine_need(app: &App, name: &str) -> u16 {
+    let tickets = app.board.column_tickets(name);
+    let waiting = tickets.iter().any(|t| card::needs_you(t, &ticket_sessions(app, t.id)));
+    let letters = name.chars().filter(|c| c.is_ascii_alphanumeric()).count();
+    (usize::from(waiting) + 2 + letters).min(u16::MAX as usize) as u16
 }
 
 /// The spine's count block: the digit, and the cell under it — a space, or

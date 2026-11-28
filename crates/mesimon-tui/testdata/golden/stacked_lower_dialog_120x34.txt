@@ -1,0 +1,34 @@
+ BOARD   mesimon › kanban-tui   15 tickets
+                  ╭─ COLUMN ∙ TODO ──────────────────────────────────────────────────────────────────╮
+   IDEAS          │  Description             none                                                    │               2
+                  │                                                                                  │
+   Release beta 00│ LOOK                                                                             │ 00          >1y
+                  │  Collapsed               ● off   ○ always   ○ when empty           with backlog  │
+                  │  Width                   ○ S     ● M        ○ L            ○ XL    with backlog  │ 01          >1y
+                  │  Stack                   ○ off   ● under backlog                                 │
+                  │  Sort once               newest first                                            │               3
+                  │                                                                                  │
+                  │ NEW TICKETS                                                                      │00           >1y
+                  │  Filed here              ● on                                                    │
+                  │  Workspace               ○ worktree   ● shared checkout                          │01           >1y
+                  │                                                                                  │
+                  │ COMING IN                                                                        │02           >1y
+                  │  Moves in when           nothing                                                 │
+                  │  Needs merged branch     ○ off                                                   │
+                  │  Needs passed pipeline   ○ off                                                   │
+                  │  Needs boxes ticked      ○ off                                                   │
+                  │                                                                                  │
+                  │ GOING OUT                                                                        │
+                  │  Agent starts working    stays                                                   │
+                  │  Agent ends a turn       stays                                                   │
+                  │  Branch merged           stays                                                   │
+                  │                                                                                  │
+                  │ FINISHED TICKETS                                                                 │
+                  │  Free worktree           ○ off                                                   │
+                  │  Offer                   ● off   ○ sleep         ○ archive   ○ sleep + archive   │
+                  │  Auto merge              ● off   ○ rebase only   ○ on                            │
+                  │                                                                                  │
+                  │  Agent behaviour         mode auto ∙ tools full ∙ sleep off ›                    │
+                  │  what this column is for ∙ agents read it to pick a column                       │
+                  ╰──────────────────────────────────────────── jk select ∙ enter choose ∙ esc back ─╯
+ COLUMN                                                                                                          ? keys

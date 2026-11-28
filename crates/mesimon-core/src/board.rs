@@ -1898,6 +1898,13 @@ pub struct ColumnSettings {
     /// draws the column at M.
     #[serde(default, skip_serializing_if = "ColumnWidth::is_m")]
     pub width: ColumnWidth,
+    /// Drawn under the column to its left, the two sharing one place on
+    /// the board (T-1465); the pair's Collapsed and Width are the upper
+    /// column's. Layout only: board order, automove and every rule read
+    /// the columns as before. No schema bump: a build that drops it draws
+    /// the two side by side.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stacked: bool,
     /// The workspace a ticket CREATED here starts with, stamped onto the
     /// ticket at mint; the ticket field stays the truth and a change here is
     /// never retroactive. `None` = the board's (`Board::workspace`).
@@ -2093,6 +2100,9 @@ impl ColumnSettings {
         }
         if !self.width.is_m() {
             out.push(format!("width: {}", self.width.word()));
+        }
+        if self.stacked {
+            out.push("stacked under the column to its left".into());
         }
         if self.refuses_new {
             out.push("takes no new tickets".into());
@@ -3663,6 +3673,13 @@ impl Board {
 
     /// Add a column after `after` (the sorted successor), else at the end.
     pub fn add_column(&mut self, name: String, after: Option<&str>) -> Result<(), String> {
+        let pairs = self.stacked_pairs();
+        let out = self.add_column_unpaired(name, after);
+        self.keep_pairs(&pairs, None);
+        out
+    }
+
+    fn add_column_unpaired(&mut self, name: String, after: Option<&str>) -> Result<(), String> {
         if self.column_name_taken(&name) {
             return Err(format!("a column named {name} already exists"));
         }
@@ -3726,6 +3743,16 @@ impl Board {
     /// `on_working`/`on_done`/`on_merged` pointing at it; returns those, as
     /// `prune_dangling_refs` does.
     pub fn delete_column(&mut self, name: &str) -> Result<Vec<(String, &'static str)>, String> {
+        let pairs = self.stacked_pairs();
+        let out = self.delete_column_unpaired(name);
+        self.keep_pairs(&pairs, None);
+        out
+    }
+
+    fn delete_column_unpaired(
+        &mut self,
+        name: &str,
+    ) -> Result<Vec<(String, &'static str)>, String> {
         if self.column(name).is_none() {
             return Err(format!("no such column: {name}"));
         }
@@ -3745,6 +3772,13 @@ impl Board {
 
     /// Move a column before `before` in board order, else to the end.
     pub fn reorder_column(&mut self, name: &str, before: Option<&str>) -> Result<(), String> {
+        let pairs = self.stacked_pairs();
+        let out = self.reorder_column_unpaired(name, before);
+        self.keep_pairs(&pairs, None);
+        out
+    }
+
+    fn reorder_column_unpaired(&mut self, name: &str, before: Option<&str>) -> Result<(), String> {
         if self.column(name).is_none() {
             return Err(format!("no such column: {name}"));
         }
@@ -3800,10 +3834,84 @@ impl Board {
         if s.refuses_new && self.columns.iter().all(|c| c.name == name || c.settings.refuses_new) {
             return Err("new tickets: the board's last column that takes them".into());
         }
+        let pairs = self.stacked_pairs();
+        let was_stacked = self.column(name).is_some_and(|c| c.settings.stacked);
+        if s.stacked && !was_stacked {
+            self.stack_refusal(name)?;
+        }
         if let Some(c) = self.column_mut(name) {
             c.settings = s;
         }
+        self.keep_pairs(&pairs, Some(name));
         Ok(())
+    }
+
+    /// Why `name` cannot go under the column to its left (T-1465): there is
+    /// none, that one is under another already, or one is under `name` —
+    /// any of them would make a place three columns tall.
+    fn stack_refusal(&self, name: &str) -> Result<(), String> {
+        let sorted = self.sorted_columns();
+        let Some(i) = sorted.iter().position(|c| c.name == name) else {
+            return Err(format!("no such column: {name}"));
+        };
+        let places = self.places();
+        let lower = |j: usize| places.iter().any(|p| p.get(1) == Some(&j));
+        if i == 0 {
+            return Err("stack: there is no column to its left".into());
+        }
+        if lower(i - 1) {
+            let above = &sorted[i - 2].name;
+            return Err(format!("stack: {} is already under {above}", sorted[i - 1].name));
+        }
+        if lower(i + 1) {
+            return Err(format!("stack: {} is under it", sorted[i + 1].name));
+        }
+        Ok(())
+    }
+
+    /// The board's places, left to right (T-1465): each the index in
+    /// `sorted_columns` of a column drawn alone, or of an upper column and
+    /// the one stacked under it. A `stacked` column joins its left
+    /// neighbour only when that one is not itself a lower one, so a chain
+    /// a hand edit left on disk reads as a pair and a column alone.
+    pub fn places(&self) -> Vec<Vec<usize>> {
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        for (i, c) in self.sorted_columns().iter().enumerate() {
+            match out.last_mut() {
+                Some(p) if c.settings.stacked && p.len() == 1 => p.push(i),
+                _ => out.push(vec![i]),
+            }
+        }
+        out
+    }
+
+    /// The (upper, lower) names of every pair `places` draws.
+    fn stacked_pairs(&self) -> Vec<(String, String)> {
+        let sorted = self.sorted_columns();
+        self.places()
+            .iter()
+            .filter(|p| p.len() == 2)
+            .map(|p| (sorted[p[0]].name.clone(), sorted[p[1]].name.clone()))
+            .collect()
+    }
+
+    /// After a column was added, deleted, moved or set (T-1465): a column
+    /// stays stacked only while it is under the same column it was under
+    /// before, so no column ever pairs with a new neighbour by itself and a
+    /// flag a pair did not draw (a hand-edited chain's third) is dropped.
+    /// `set` is the column whose own new settings asked to be stacked.
+    fn keep_pairs(&mut self, before: &[(String, String)], set: Option<&str>) {
+        let now = self.stacked_pairs();
+        let keep: Vec<String> = now
+            .into_iter()
+            .filter(|pair| before.contains(pair) || Some(pair.1.as_str()) == set)
+            .map(|(_, lower)| lower)
+            .collect();
+        for c in self.columns.iter_mut() {
+            if c.settings.stacked && !keep.contains(&c.name) {
+                c.settings.stacked = false;
+            }
+        }
     }
 
     /// One-shot: fresh fractional indices for every live ticket in the
@@ -4212,6 +4320,21 @@ impl Board {
             self.tickets.iter().filter(|t| t.column == column && !t.is_archived()).collect();
         v.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
         v
+    }
+
+    /// Whether a place is folded to a spine (T-1465): a pair folds on its
+    /// upper column's Collapsed, and `when empty` only while both are.
+    pub fn place_pinned(&self, place: &[usize]) -> bool {
+        let sorted = self.sorted_columns();
+        let Some(upper) = place.first().and_then(|&i| sorted.get(i)) else { return false };
+        match upper.settings.collapse() {
+            Collapse::Off => false,
+            Collapse::Always => true,
+            Collapse::WhenEmpty => place.iter().all(|&i| {
+                let name = &sorted[i].name;
+                !self.tickets.iter().any(|t| &t.column == name && !t.is_archived())
+            }),
+        }
     }
 
     /// Whether a column is pinned as a spine (T-117), which a `WhenEmpty`
@@ -6329,6 +6452,139 @@ mod tests {
         b.set_column_settings("TODO", s.clone()).unwrap();
         assert_eq!(b.column("TODO").unwrap().settings, s);
         assert!(b.set_column_settings("NOPE", ColumnSettings::default()).is_err());
+    }
+
+    /// A board of `names`, each listed column `stacked` set straight on
+    /// disk, as a hand edit would leave it.
+    fn stacked_board(names: &[&str], stacked: &[&str]) -> Board {
+        let mut b = Board::with_default_columns();
+        b.columns.clear();
+        for n in names {
+            b.add_column((*n).into(), None).unwrap();
+        }
+        for c in b.columns.iter_mut() {
+            c.settings.stacked = stacked.contains(&c.name.as_str());
+        }
+        b
+    }
+
+    fn stacked_names(b: &Board) -> Vec<String> {
+        b.sorted_columns().iter().filter(|c| c.settings.stacked).map(|c| c.name.clone()).collect()
+    }
+
+    fn stack(b: &mut Board, name: &str, on: bool) -> Result<(), String> {
+        let mut s = b.column(name).unwrap().settings.clone();
+        s.stacked = on;
+        b.set_column_settings(name, s)
+    }
+
+    /// T-1465: a stacked column joins its left neighbour unless that one
+    /// is a lower one already, so a hand-edited chain reads as a pair and
+    /// a column alone.
+    #[test]
+    fn places_pair_a_stacked_column_with_its_left_one() {
+        let b = stacked_board(&["A", "B", "C", "D"], &["B", "D"]);
+        assert_eq!(b.places(), vec![vec![0, 1], vec![2, 3]]);
+        let chain = stacked_board(&["X", "A", "B"], &["A", "B"]);
+        assert_eq!(chain.places(), vec![vec![0, 1], vec![2]]);
+        let first = stacked_board(&["A", "B"], &["A"]);
+        assert_eq!(first.places(), vec![vec![0], vec![1]]);
+        assert_eq!(stacked_board(&["A", "B"], &[]).places(), vec![vec![0], vec![1]]);
+    }
+
+    /// Never three tall, never the first column.
+    #[test]
+    fn a_stack_is_refused_where_it_would_be_three_tall() {
+        let mut b = stacked_board(&["A", "B", "C"], &[]);
+        assert_eq!(stack(&mut b, "A", true).unwrap_err(), "stack: there is no column to its left");
+        stack(&mut b, "B", true).unwrap();
+        assert_eq!(stack(&mut b, "C", true).unwrap_err(), "stack: B is already under A");
+        let mut b = stacked_board(&["Z", "A", "B"], &["B"]);
+        assert_eq!(stack(&mut b, "A", true).unwrap_err(), "stack: B is under it");
+        assert_eq!(stacked_names(&b), ["B"]);
+        // Another setting on a stacked column keeps it stacked.
+        let mut s = b.column("B").unwrap().settings.clone();
+        s.width = ColumnWidth::L;
+        b.set_column_settings("B", s).unwrap();
+        assert_eq!(stacked_names(&b), ["B"]);
+        // Off is always allowed.
+        stack(&mut b, "B", false).unwrap();
+        assert!(stacked_names(&b).is_empty());
+    }
+
+    /// T-1465, the owner: a move clears the stack. Every column change
+    /// keeps exactly the pairs that still stand under the same column.
+    #[test]
+    fn a_column_change_clears_only_the_pairs_it_breaks() {
+        // Moving the upper or the lower one unstacks the pair.
+        for moved in ["A", "B"] {
+            let mut b = stacked_board(&["A", "B", "C", "X", "Y"], &["B", "Y"]);
+            b.reorder_column(moved, None).unwrap();
+            assert_eq!(stacked_names(&b), ["Y"], "moving {moved}");
+        }
+        // A column moved into the gap breaks the pair; one moved past it
+        // (before the upper one) does not.
+        let mut b = stacked_board(&["A", "B", "C"], &["B"]);
+        b.reorder_column("C", Some("B")).unwrap();
+        assert!(stacked_names(&b).is_empty());
+        let mut b = stacked_board(&["A", "B", "C"], &["B"]);
+        b.reorder_column("C", Some("A")).unwrap();
+        assert_eq!(stacked_names(&b), ["B"]);
+        // Adding between unstacks; adding elsewhere does not.
+        let mut b = stacked_board(&["A", "B", "C"], &["B"]);
+        b.add_column("N".into(), Some("A")).unwrap();
+        assert!(stacked_names(&b).is_empty());
+        let mut b = stacked_board(&["A", "B", "C"], &["B"]);
+        b.add_column("N".into(), Some("C")).unwrap();
+        assert_eq!(stacked_names(&b), ["B"]);
+        // Deleting the upper one unstacks the lower.
+        let mut b = stacked_board(&["A", "B", "C"], &["B"]);
+        b.delete_column("A").unwrap();
+        assert!(stacked_names(&b).is_empty());
+        // A rename keeps the pair.
+        let mut b = stacked_board(&["A", "B", "C"], &["B"]);
+        b.rename_column("A", "AA").unwrap();
+        assert_eq!(b.places(), vec![vec![0, 1], vec![2]]);
+    }
+
+    /// The reviewer's chain: X, A(stacked), B(stacked) draws [X/A], [B].
+    /// Deleting X, or unstacking A, must not snap B under A.
+    #[test]
+    fn a_dormant_chain_flag_never_pairs_by_itself() {
+        let mut b = stacked_board(&["X", "A", "B"], &["A", "B"]);
+        b.delete_column("X").unwrap();
+        assert_eq!(b.places(), vec![vec![0], vec![1]]);
+        assert!(stacked_names(&b).is_empty());
+        let mut b = stacked_board(&["X", "A", "B"], &["A", "B"]);
+        stack(&mut b, "A", false).unwrap();
+        assert_eq!(b.places(), vec![vec![0], vec![1], vec![2]]);
+        assert!(stacked_names(&b).is_empty());
+    }
+
+    /// A pair folds on its upper column's Collapsed; `when empty` only while
+    /// both columns are empty.
+    #[test]
+    fn a_place_folds_on_its_upper_column() {
+        let mut b = stacked_board(&["A", "B"], &["B"]);
+        assert!(!b.place_pinned(&[0, 1]));
+        b.columns.iter_mut().find(|c| c.name == "B").unwrap().settings.collapsed = true;
+        assert!(!b.place_pinned(&[0, 1]), "the lower column's own Collapsed is not the pair's");
+        b.columns.iter_mut().find(|c| c.name == "A").unwrap().settings.collapsed_when_empty = true;
+        assert!(b.place_pinned(&[0, 1]));
+        b.tickets.push(ticket(1, "B", "a"));
+        assert!(!b.place_pinned(&[0, 1]), "a card in the lower one keeps the pair open");
+    }
+
+    /// The flag reaches disk only when set and reads back as written.
+    #[test]
+    fn stacked_round_trips_and_defaults_off() {
+        let s = ColumnSettings { stacked: true, ..Default::default() };
+        let text = toml::to_string(&s).unwrap();
+        assert!(text.contains("stacked = true"), "{text}");
+        assert_eq!(toml::from_str::<ColumnSettings>(&text).unwrap(), s);
+        let plain = toml::to_string(&ColumnSettings::default()).unwrap();
+        assert!(!plain.contains("stacked"), "{plain}");
+        assert!(!toml::from_str::<ColumnSettings>("").unwrap().stacked);
     }
 
     #[test]

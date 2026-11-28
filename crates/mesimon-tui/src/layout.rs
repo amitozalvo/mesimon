@@ -63,6 +63,9 @@ pub(crate) enum Slot {
     Expanded { x: u16, width: u16 },
     /// Collapsed 1-cell vertical spine.
     Spine { x: u16 },
+    /// A stacked pair's lower column (T-1465): drawn in the place of column
+    /// `top`, below it — open when that one is, on its spine when folded.
+    Under { top: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,8 +134,13 @@ fn split(avail: u16, sizes: &[ColumnWidth]) -> Option<Vec<u16>> {
 /// Compute the board geometry. `window` persists across frames in App and is
 /// slid here so the cursor's column is always expanded. `pinned[col]` says
 /// the column is a spine unless it holds the cursor (T-117); `window` is an
-/// index into the LIVE columns — the unpinned ones plus the cursor's — and
+/// index into the LIVE places — the unpinned ones plus the cursor's — and
 /// the clamp absorbs a pin set that changed under it.
+///
+/// `under[col]` says the column is a stacked pair's lower one (T-1465): it
+/// shares the place of the column to its left, which the window, the fold
+/// and the split all count as one. A pair's `pinned` and `sizes` are read
+/// off its upper column; the caller gives both members the pair's.
 ///
 /// `target` is a pending move's column (T-1133, user: "open collapsed column
 /// when a ticket is pending move into there"): it is expanded beside the
@@ -144,6 +152,7 @@ fn split(avail: u16, sizes: &[ColumnWidth]) -> Option<Vec<u16>> {
 /// caller puts XL on the cursor's column when the cursor-grow switch is on.
 /// A column falls off the window when the floors no longer fit, whatever
 /// its size: a size moves slack, never the fold.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn board_geometry(
     w: u16,
     n_total: usize,
@@ -151,21 +160,37 @@ pub(crate) fn board_geometry(
     target: Option<usize>,
     pinned: &[bool],
     sizes: &[ColumnWidth],
+    under: &[bool],
     window: &mut usize,
 ) -> BoardGeometry {
     if n_total == 0 {
         return BoardGeometry { slots: vec![], window: 0, visible: 0 };
     }
-    let live: Vec<usize> = (0..n_total)
-        .filter(|&c| {
-            c == cursor_col || Some(c) == target || !pinned.get(c).copied().unwrap_or(false)
+    // Each place's upper column; a lower one joins the place before it.
+    let mut place_of = vec![0usize; n_total];
+    let mut uppers: Vec<usize> = Vec::new();
+    for c in 0..n_total {
+        if c > 0 && under.get(c).copied().unwrap_or(false) && !uppers.is_empty() {
+            place_of[c] = uppers.len() - 1;
+        } else {
+            uppers.push(c);
+            place_of[c] = uppers.len() - 1;
+        }
+    }
+    let n_places = uppers.len();
+    let holds = |p: usize, col: Option<usize>| col.is_some_and(|c| c < n_total && place_of[c] == p);
+    let live: Vec<usize> = (0..n_places)
+        .filter(|&p| {
+            holds(p, Some(cursor_col))
+                || holds(p, target)
+                || !pinned.get(uppers[p]).copied().unwrap_or(false)
         })
         .collect();
-    let size_of = |c: usize| sizes.get(c).copied().unwrap_or_default();
-    let at = |col: usize| live.iter().position(|&c| c == col);
-    let spines_off = (n_total - live.len()) as u16;
+    let size_of = |p: usize| sizes.get(uppers[p]).copied().unwrap_or_default();
+    let at = |col: usize| live.iter().position(|&p| col < n_total && p == place_of[col]);
+    let spines_off = (n_places - live.len()) as u16;
     // The widest window that fits: for each count, the slide that holds the
-    // cursor and then the ghost, and the split over exactly those columns.
+    // cursor and then the ghost, and the split over exactly those places.
     let mut fitted = None;
     for n_vis in (1..=live.len()).rev() {
         let mut win = (*window).min(live.len() - n_vis);
@@ -179,14 +204,14 @@ pub(crate) fn board_geometry(
         let spines = (live.len() - n_vis) as u16 + spines_off;
         let fixed = LPAD + RPAD + (n_vis as u16 - 1) * GUT + spines * (SPINE + GUT + 2 * SPINE_GAP);
         let Some(avail) = w.checked_sub(fixed) else { continue };
-        let vis: Vec<ColumnWidth> = live[win..win + n_vis].iter().map(|&c| size_of(c)).collect();
+        let vis: Vec<ColumnWidth> = live[win..win + n_vis].iter().map(|&p| size_of(p)).collect();
         if let Some(widths) = split(avail, &vis) {
             fitted = Some((win, widths));
             break;
         }
     }
     let (win, widths) = fitted.unwrap_or_else(|| {
-        // Nothing fits even alone: one column takes what there is.
+        // Nothing fits even alone: one place takes what there is.
         let i = at(cursor_col).unwrap_or(0);
         (i, vec![w.saturating_sub(LPAD + RPAD).min(cap(size_of(live[i])))])
     });
@@ -196,7 +221,12 @@ pub(crate) fn board_geometry(
     let mut slots = Vec::with_capacity(n_total);
     let mut x = LPAD;
     for col in 0..n_total {
-        let shown = at(col).filter(|&i| i >= win && i < win + visible);
+        let p = place_of[col];
+        if uppers[p] != col {
+            slots.push(Slot::Under { top: uppers[p] });
+            continue;
+        }
+        let shown = live.iter().position(|&q| q == p).filter(|&i| i >= win && i < win + visible);
         match shown {
             None => {
                 x += SPINE_GAP;
@@ -213,6 +243,46 @@ pub(crate) fn board_geometry(
     BoardGeometry { slots, window: win, visible }
 }
 
+/// A stacked pair's lower column needs this many rows of its place to draw
+/// a card (T-1465): the blank above its header, the header, the blank under
+/// it and one card row. Below it the lower column is its header alone.
+pub(crate) const MIN_STACK_H: u16 = 4;
+/// The rows a lower column drawn as its header alone takes: the blank that
+/// separates it from the upper column, and the header.
+pub(crate) const STACK_HEAD_ONLY: u16 = 2;
+
+/// Two runs sharing `h` rows, one above the other (T-1465), each wanting
+/// `top` and `bottom`: both whole when they fit, the lower one taking what
+/// the upper leaves; else the short one whole and the long one the rest;
+/// else equal halves, the upper one taking the odd row (the owner's call).
+pub(crate) fn split_two(h: u16, top: u16, bottom: u16) -> (u16, u16) {
+    let half = h / 2;
+    let lower = if top.saturating_add(bottom) <= h {
+        h - top
+    } else if bottom <= half {
+        bottom
+    } else if top <= half {
+        h - top
+    } else {
+        half
+    };
+    (h - lower, lower)
+}
+
+/// A stacked pair's rows (T-1465): `h` is its place's height with the
+/// board's footer clearance already taken once, `top`/`bottom` what each
+/// column would draw (the lower one's separating blank included). A lower
+/// share too small for a card is its header alone, and the upper one gets
+/// the rows that frees.
+pub(crate) fn stack_split(h: u16, top: u16, bottom: u16) -> (u16, u16) {
+    let (upper, lower) = split_two(h, top, bottom);
+    if lower < MIN_STACK_H {
+        let lower = STACK_HEAD_ONLY.min(h);
+        return (h - lower, lower);
+    }
+    (upper, lower)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,14 +291,14 @@ mod tests {
     fn default_board_at_120() {
         // D33i's published number: 4 columns at 120 → T floor 25.
         let mut win = 0;
-        let g = board_geometry(120, 4, 0, None, &[], &[], &mut win);
+        let g = board_geometry(120, 4, 0, None, &[], &[], &[], &mut win);
         assert_eq!(g.visible, 4);
         let widths: Vec<u16> = g
             .slots
             .iter()
             .map(|s| match s {
                 Slot::Expanded { width, .. } => *width,
-                Slot::Spine { .. } => panic!("no spines at 120"),
+                Slot::Spine { .. } | Slot::Under { .. } => panic!("no spines at 120"),
             })
             .collect();
         assert_eq!(widths, vec![29, 29, 29, 28]); // T = 26,26,26,25
@@ -241,7 +311,7 @@ mod tests {
     fn default_board_at_100_grows_one_spine() {
         // 4×MIN_COL doesn't fit at 100 — the far column collapses.
         let mut win = 0;
-        let g = board_geometry(100, 4, 0, None, &[], &[], &mut win);
+        let g = board_geometry(100, 4, 0, None, &[], &[], &[], &mut win);
         assert_eq!(g.visible, 3);
         assert!(matches!(g.slots[3], Slot::Spine { .. }));
         assert!(g.slots[..3].iter().all(|s| matches!(s, Slot::Expanded { .. })));
@@ -250,12 +320,12 @@ mod tests {
     #[test]
     fn window_slides_to_cursor_and_spines_swap_edges() {
         let mut win = 0;
-        let g = board_geometry(100, 4, 3, None, &[], &[], &mut win);
+        let g = board_geometry(100, 4, 3, None, &[], &[], &[], &mut win);
         assert_eq!(g.window, 1);
         assert!(matches!(g.slots[0], Slot::Spine { x } if x == LPAD + SPINE_GAP));
         assert!(g.slots[1..].iter().all(|s| matches!(s, Slot::Expanded { .. })));
         // Sliding back left restores the original window.
-        let g = board_geometry(100, 4, 0, None, &[], &[], &mut win);
+        let g = board_geometry(100, 4, 0, None, &[], &[], &[], &mut win);
         assert_eq!(g.window, 0);
         assert!(matches!(g.slots[3], Slot::Spine { .. }));
     }
@@ -264,7 +334,7 @@ mod tests {
     fn window_is_sticky_between_edges() {
         // Cursor inside the window does not move it.
         let mut win = 1;
-        let g = board_geometry(100, 4, 2, None, &[], &[], &mut win);
+        let g = board_geometry(100, 4, 2, None, &[], &[], &[], &mut win);
         assert_eq!(g.window, 1);
         assert!(matches!(g.slots[0], Slot::Spine { .. }));
         assert!(matches!(g.slots[3], Slot::Spine { .. }) || g.visible == 3);
@@ -273,7 +343,7 @@ mod tests {
     #[test]
     fn wide_terminals_clamp_column_width() {
         let mut win = 0;
-        let g = board_geometry(300, 4, 0, None, &[], &[], &mut win);
+        let g = board_geometry(300, 4, 0, None, &[], &[], &[], &mut win);
         for s in &g.slots {
             if let Slot::Expanded { width, .. } = s {
                 assert!(*width <= MAX_COL);
@@ -284,7 +354,7 @@ mod tests {
     #[test]
     fn single_column_survives_any_width() {
         let mut win = 0;
-        let g = board_geometry(60, 1, 0, None, &[], &[], &mut win);
+        let g = board_geometry(60, 1, 0, None, &[], &[], &[], &mut win);
         assert_eq!(g.visible, 1);
         assert!(matches!(g.slots[0], Slot::Expanded { .. }));
     }
@@ -295,7 +365,7 @@ mod tests {
         // everything within bounds.
         let mut win = 0;
         for cursor in 0..8 {
-            let g = board_geometry(60, 8, cursor, None, &[], &[], &mut win);
+            let g = board_geometry(60, 8, cursor, None, &[], &[], &[], &mut win);
             assert!(g.visible >= 1);
             assert!(matches!(g.slots[cursor], Slot::Expanded { .. }), "cursor col expanded");
             // No slot may run past the right pad.
@@ -303,6 +373,7 @@ mod tests {
                 let end = match s {
                     Slot::Expanded { x, width } => x + width,
                     Slot::Spine { x } => x + SPINE,
+                    Slot::Under { .. } => 0,
                 };
                 assert!(end <= 60 - RPAD);
             }
@@ -312,7 +383,7 @@ mod tests {
     #[test]
     fn empty_board() {
         let mut win = 0;
-        let g = board_geometry(120, 0, 0, None, &[], &[], &mut win);
+        let g = board_geometry(120, 0, 0, None, &[], &[], &[], &mut win);
         assert!(g.slots.is_empty());
     }
 
@@ -322,7 +393,7 @@ mod tests {
     fn a_spine_breathes_on_both_sides() {
         let mut win = 0;
         let pinned = [false, true, false];
-        let g = board_geometry(120, 3, 0, None, &pinned, &[], &mut win);
+        let g = board_geometry(120, 3, 0, None, &pinned, &[], &[], &mut win);
         let (
             Slot::Expanded { x: x0, width: w0 },
             Slot::Spine { x: sx },
@@ -341,11 +412,11 @@ mod tests {
     fn pinned_column_is_a_spine_at_any_width() {
         let mut win = 0;
         let pinned = [false, false, false, true];
-        let g = board_geometry(120, 4, 0, None, &pinned, &[], &mut win);
+        let g = board_geometry(120, 4, 0, None, &pinned, &[], &[], &mut win);
         assert_eq!(g.visible, 3);
         assert!(matches!(g.slots[3], Slot::Spine { .. }));
         assert!(g.slots[..3].iter().all(|s| matches!(s, Slot::Expanded { .. })));
-        let g = board_geometry(120, 4, 3, None, &pinned, &[], &mut win);
+        let g = board_geometry(120, 4, 3, None, &pinned, &[], &[], &mut win);
         assert!(matches!(g.slots[3], Slot::Expanded { .. }), "the cursor expands it");
         assert_eq!(g.visible, 4);
         // A pinned spine off the window's edge still costs its cell: no slot
@@ -353,12 +424,13 @@ mod tests {
         let mut win = 0;
         let pinned = [true, true, true, true, true, false, false, false];
         for cursor in 0..8 {
-            let g = board_geometry(60, 8, cursor, None, &pinned, &[], &mut win);
+            let g = board_geometry(60, 8, cursor, None, &pinned, &[], &[], &mut win);
             assert!(matches!(g.slots[cursor], Slot::Expanded { .. }), "cursor col expanded");
             for s in &g.slots {
                 let end = match s {
                     Slot::Expanded { x, width } => x + width,
                     Slot::Spine { x } => x + SPINE,
+                    Slot::Under { .. } => 0,
                 };
                 assert!(end <= 60 - RPAD);
             }
@@ -377,32 +449,33 @@ mod tests {
                 .iter()
                 .filter_map(|s| match s {
                     Slot::Expanded { width, .. } => Some(*width),
-                    Slot::Spine { .. } => None,
+                    Slot::Spine { .. } | Slot::Under { .. } => None,
                 })
                 .collect()
         };
         let mut win = 0;
-        let g = board_geometry(120, 4, 0, None, &[], &[M, M, M, M], &mut win);
+        let g = board_geometry(120, 4, 0, None, &[], &[M, M, M, M], &[], &mut win);
         assert_eq!(widths(&g), vec![29, 29, 29, 28], "all M is the old split");
         // 120: 115 cells, 104 of floors, 11 of slack over 6 shares.
-        let g = board_geometry(120, 4, 0, None, &[], &[M, Xl, M, S], &mut win);
+        let g = board_geometry(120, 4, 0, None, &[], &[M, Xl, M, S], &[], &mut win);
         assert_eq!(widths(&g), vec![28, 34, 27, 26]);
         // 100 folds one column at all M; a size folds no other.
-        let g = board_geometry(100, 4, 0, None, &[], &[M, Xl, M, S], &mut win);
+        let g = board_geometry(100, 4, 0, None, &[], &[M, Xl, M, S], &[], &mut win);
         assert_eq!(g.visible, 3, "{:?}", g.slots);
         assert!(matches!(g.slots[3], Slot::Spine { .. }));
         // Wide: each size stops at its ceiling and the rest is left over.
         let mut win = 0;
-        let g = board_geometry(300, 4, 0, None, &[], &[S, M, L, Xl], &mut win);
+        let g = board_geometry(300, 4, 0, None, &[], &[S, M, L, Xl], &[], &mut win);
         assert_eq!(widths(&g), vec![26, 40, 60, 90]);
         // The grown column: TODO and DONE keep their x across the step.
         let x_of = |g: &BoardGeometry, c: usize| match g.slots[c] {
             Slot::Expanded { x, .. } => x,
             Slot::Spine { x } => x,
+            Slot::Under { .. } => unreachable!("no stacks here"),
         };
         let mut win = 0;
-        let a = board_geometry(120, 4, 1, None, &[], &[M, Xl, M, M], &mut win);
-        let b = board_geometry(120, 4, 2, None, &[], &[M, M, Xl, M], &mut win);
+        let a = board_geometry(120, 4, 1, None, &[], &[M, Xl, M, M], &[], &mut win);
+        let b = board_geometry(120, 4, 2, None, &[], &[M, M, Xl, M], &[], &mut win);
         assert_eq!(widths(&a), vec![28, 33, 27, 27]);
         assert_eq!(widths(&b), vec![28, 28, 32, 27], "the leftover cells stay leftmost");
         assert_eq!(x_of(&a, 0), x_of(&b, 0));
@@ -418,24 +491,90 @@ mod tests {
         // Pinned: DONE is a spine until a ghost enters it.
         let pinned = [false, false, false, true];
         let mut win = 0;
-        let g = board_geometry(120, 4, 2, Some(3), &pinned, &[], &mut win);
+        let g = board_geometry(120, 4, 2, Some(3), &pinned, &[], &[], &mut win);
         assert!(expanded(&g, 3) && expanded(&g, 2), "{:?}", g.slots);
         // The drop or the cancel folds it again.
-        let g = board_geometry(120, 4, 2, None, &pinned, &[], &mut win);
+        let g = board_geometry(120, 4, 2, None, &pinned, &[], &[], &mut win);
         assert!(!expanded(&g, 3), "{:?}", g.slots);
         // Squeezed out at 100: the window slides one to take the ghost in.
         let mut win = 0;
-        let g = board_geometry(100, 4, 2, Some(3), &[], &[], &mut win);
+        let g = board_geometry(100, 4, 2, Some(3), &[], &[], &[], &mut win);
         assert!(expanded(&g, 3) && expanded(&g, 2), "{:?}", g.slots);
         assert_eq!(g.window, 1);
         // Leftward the same, across a pinned column and the window's edge.
         let mut win = 1;
-        let g = board_geometry(100, 4, 1, Some(0), &[true, false, false, false], &[], &mut win);
+        let g =
+            board_geometry(100, 4, 1, Some(0), &[true, false, false, false], &[], &[], &mut win);
         assert!(expanded(&g, 0) && expanded(&g, 1), "{:?}", g.slots);
         // One column fits: the ghost's is the one shown.
         let mut win = 0;
-        let g = board_geometry(60, 8, 4, Some(5), &[], &[], &mut win);
+        let g = board_geometry(60, 8, 4, Some(5), &[], &[], &[], &mut win);
         assert_eq!(g.visible, 1);
         assert!(expanded(&g, 5), "{:?}", g.slots);
+    }
+
+    /// T-1465: two runs in one place. Both whole when they fit; the short
+    /// one whole when one is long; halves when both are, the odd row up.
+    #[test]
+    fn split_two_shares_rows_by_need() {
+        assert_eq!(split_two(24, 8, 6), (8, 16), "both fit: the lower takes the rest");
+        assert_eq!(split_two(24, 30, 6), (18, 6), "a short lower keeps its rows");
+        assert_eq!(split_two(24, 6, 30), (6, 18), "a short upper keeps its rows");
+        assert_eq!(split_two(24, 30, 30), (12, 12), "both long: halves");
+        assert_eq!(split_two(25, 30, 30), (13, 12), "the odd row goes up");
+        assert_eq!(split_two(0, 3, 3), (0, 0));
+    }
+
+    /// Below `MIN_STACK_H` the lower column is its header alone and the
+    /// upper one takes the rows that frees (B2), never dead blanks.
+    #[test]
+    fn stack_split_folds_a_lower_column_too_short_for_a_card() {
+        assert_eq!(stack_split(24, 30, MIN_STACK_H), (24 - MIN_STACK_H, MIN_STACK_H));
+        assert_eq!(stack_split(24, 30, 3), (24 - STACK_HEAD_ONLY, STACK_HEAD_ONLY));
+        assert_eq!(stack_split(6, 30, 30), (6 - STACK_HEAD_ONLY, STACK_HEAD_ONLY), "halves of 3");
+        assert_eq!(stack_split(1, 30, 30), (0, 1));
+    }
+
+    /// A pair is one place: one slot wide, folded and slid as one, its
+    /// lower column `Under` its upper; the cursor in either keeps it open.
+    #[test]
+    fn a_stacked_pair_is_one_place() {
+        let under = [false, false, true, false, false, true];
+        let mut win = 0;
+        // Six columns as four places fit at 120: no spine.
+        let g = board_geometry(120, 6, 0, None, &[], &[], &under, &mut win);
+        assert_eq!(g.visible, 4);
+        assert_eq!(g.slots[2], Slot::Under { top: 1 });
+        assert_eq!(g.slots[5], Slot::Under { top: 4 });
+        assert!(g.slots.iter().all(|s| !matches!(s, Slot::Spine { .. })));
+        // At 100, the far pair folds to one spine.
+        let mut win = 0;
+        let g = board_geometry(100, 6, 0, None, &[], &[], &under, &mut win);
+        assert!(matches!(g.slots[4], Slot::Spine { .. }));
+        assert_eq!(g.slots[5], Slot::Under { top: 4 });
+        // The cursor in the lower column slides the pair into the window.
+        let mut win = 0;
+        let g = board_geometry(100, 6, 5, None, &[], &[], &under, &mut win);
+        assert!(matches!(g.slots[4], Slot::Expanded { .. }));
+        assert!(matches!(g.slots[0], Slot::Spine { .. }));
+        // Pinned on its upper column: a spine, opened by the cursor or a
+        // ghost in the lower one.
+        let pinned = [false, false, false, false, true, true];
+        let mut win = 0;
+        let g = board_geometry(120, 6, 0, None, &pinned, &[], &under, &mut win);
+        assert!(matches!(g.slots[4], Slot::Spine { .. }));
+        let g = board_geometry(120, 6, 5, None, &pinned, &[], &under, &mut win);
+        assert!(matches!(g.slots[4], Slot::Expanded { .. }));
+        let g = board_geometry(120, 6, 3, Some(5), &pinned, &[], &under, &mut win);
+        assert!(matches!(g.slots[4], Slot::Expanded { .. }), "the ghost's pair opens");
+        // A pair's size is its upper column's.
+        use ColumnWidth::*;
+        let mut win = 0;
+        let g = board_geometry(300, 6, 0, None, &[], &[M, Xl, S, M, M, M], &under, &mut win);
+        let w = |c: usize| match g.slots[c] {
+            Slot::Expanded { width, .. } => width,
+            _ => 0,
+        };
+        assert_eq!(w(1), cap(Xl));
     }
 }

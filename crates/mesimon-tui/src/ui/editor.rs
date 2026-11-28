@@ -272,6 +272,7 @@ fn dialog_rect(app: &App, cards: Rect) -> Rect {
         app.move_target(),
         pinned,
         &app.column_sizes(),
+        app.stacks(),
         &mut window,
     );
     let cols: Vec<(u16, u16)> = geom
@@ -279,7 +280,7 @@ fn dialog_rect(app: &App, cards: Rect) -> Rect {
         .iter()
         .filter_map(|s| match s {
             Slot::Expanded { x, width } => Some((*x, *width)),
-            Slot::Spine { .. } => None,
+            Slot::Spine { .. } | Slot::Under { .. } => None,
         })
         .collect();
     // The card the dialog came from (T-1144), in the zone's cells: a run
