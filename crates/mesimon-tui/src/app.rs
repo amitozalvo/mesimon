@@ -25197,8 +25197,12 @@ mod tests {
     fn on_artifact_note(app: &mut App, n: u128, opens: mesimon_core::board::NoteOpens) {
         let board = std::sync::Arc::make_mut(&mut app.board);
         let note = board.tickets[0].notes.iter_mut().find(|m| m.id == ulid::Ulid(n)).unwrap();
-        note.artifact =
-            Some(mesimon_core::board::NoteArtifact { rev: 1, digest: "d".into(), opens });
+        note.artifact = Some(mesimon_core::board::NoteArtifact {
+            rev: 1,
+            digest: "d".into(),
+            seq: None,
+            opens,
+        });
         let at = app
             .rail_rows(ulid::Ulid(1))
             .iter()
@@ -25257,7 +25261,8 @@ mod tests {
         let brain = root.join("brain");
         std::fs::create_dir_all(brain.join(LEAD)).unwrap();
         std::fs::write(brain.join(LEAD).join("walkthrough.md"), "# Walkthrough").unwrap();
-        let dest = root.join("rt").join("open");
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        let dest = root.join("state").canonicalize().unwrap().join("open");
         let (mut app, _) = app_with_three_notes();
         app.opener = Some("open".into());
         app.agy_brain = Some(brain.clone());

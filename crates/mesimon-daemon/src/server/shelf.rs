@@ -432,7 +432,7 @@ impl Daemon {
     /// A ticket's notes as the shelf holds them: the list and the
     /// description, as the page asks for them, then the other notes'
     /// bodies, the latest written first, while they fit one item.
-    fn shelf_notes(&self, t: &Ticket) -> Option<Shelved> {
+    pub(super) fn shelf_notes(&self, t: &Ticket) -> Option<Shelved> {
         let ticket = t.id.to_string();
         let principal = Principal::Local;
         let notes = self.control_notes(&principal, &ticket);

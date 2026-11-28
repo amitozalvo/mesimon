@@ -56,8 +56,8 @@ use std::path::{Path, PathBuf};
 
 use mesimon_core::attention::{Signal, TurnOutcome};
 use mesimon_core::board::{
-    AgentProvider, AgentTools, AgyArtifact, AgyStop, AgyTouched, FailReason, Reason, SessionRecord,
-    SessionState, UnknownReason, AGY_TOUCHED_MAX,
+    AgentProvider, AgentTools, AgyArtifact, AgyStop, FailReason, Reason, SessionRecord,
+    SessionState, UnknownReason,
 };
 use serde_json::{json, Value};
 
@@ -521,7 +521,7 @@ pub(crate) fn parse_tool_call(payload: &Value) -> Option<ToolCall> {
 }
 
 pub(crate) mod artifacts;
-pub use artifacts::private_copy;
+pub use artifacts::{private_copy, AgyRead};
 #[cfg(test)]
 mod touched_tests;
 
@@ -868,7 +868,7 @@ impl Agy {
                     switched = true;
                     // The old conversation's artifacts are owed as they
                     // stand: each names its own lead (T-1410).
-                    result.agy_artifacts = std::mem::take(&mut record.agy_touched);
+                    result.agy_artifacts = artifacts::owe_touched(record);
                     artifacts::end_review(record);
                     record.transcript_path = None;
                     record.agy_stop = AgyStop::None;
@@ -900,7 +900,7 @@ impl Agy {
                 // owes its artifacts' notes: the next turn's first call
                 // writes them (T-1410).
                 if first && !record.agy_touched.is_empty() {
-                    result.agy_artifacts = std::mem::take(&mut record.agy_touched);
+                    result.agy_artifacts = artifacts::owe_touched(record);
                     result.metadata_changed = true;
                 }
                 record.agy_stop = AgyStop::None;
@@ -919,19 +919,15 @@ impl Agy {
                 let witness = artifacts::witnessed(frame, record);
                 // An artifact meant for the person and asking nothing of
                 // them is a note owed at the turn's end (T-1410); one
-                // asking for feedback is the plan the board reviews.
+                // asking for feedback is the plan the board reviews, and a
+                // later write's metadata can withdraw what an earlier owed.
                 if let (Some(w), Some(lead)) =
-                    (witness.as_ref().filter(|w| !w.feedback), record.agy_conversation_id.clone())
+                    (witness.as_ref(), record.agy_conversation_id.clone())
                 {
-                    let entry = AgyTouched { lead, name: w.name.clone() };
-                    if !record.agy_touched.contains(&entry)
-                        && record.agy_touched.len() < AGY_TOUCHED_MAX
-                    {
-                        record.agy_touched.push(entry);
-                        result.metadata_changed = true;
-                    }
+                    result.metadata_changed |= artifacts::note_witness(record, &lead, w);
                 }
-                if let Some(name) = witness.filter(|w| w.feedback).map(|w| w.name) {
+                let plan = witness.filter(|w| w.class == artifacts::Class::Plan);
+                if let Some(name) = plan.map(|w| w.name) {
                     record.agy_artifact = match &record.agy_artifact {
                         AgyArtifact::Unseen => AgyArtifact::Named(name),
                         AgyArtifact::Named(existing) if existing == &name => {
@@ -946,11 +942,11 @@ impl Agy {
             // A turn that also wrote a plan for review keeps that review
             // whole; its other artifacts are owed all the same (T-1410).
             STOP if record.agy_review_count > 0 => {
-                result.agy_artifacts = std::mem::take(&mut record.agy_touched);
+                result.agy_artifacts = artifacts::owe_touched(record);
                 result.metadata_changed |= !result.agy_artifacts.is_empty();
             }
             STOP => {
-                result.agy_artifacts = std::mem::take(&mut record.agy_touched);
+                result.agy_artifacts = artifacts::owe_touched(record);
                 result.metadata_changed |= !result.agy_artifacts.is_empty();
                 record.agy_review_count = 0;
                 result.signal = stop_signal(payload, record);

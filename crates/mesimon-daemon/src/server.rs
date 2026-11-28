@@ -601,9 +601,12 @@ enum Msg {
     /// A shell-environment capture finished. Off-thread because it forks the
     /// user's login shell and runs their rc files (`crate::shellenv`).
     ShellEnvCaptured(std::result::Result<crate::shellenv::ShellEnv, String>),
-    /// A worker's read of a seat's owed agy artifacts (T-1410): each with
-    /// the note body it read, or none.
-    AgyArtifactsRead(uuid::Uuid, Vec<(mesimon_core::board::AgyTouched, Option<String>)>),
+    /// A worker's read of a seat's owed agy artifacts (T-1410): each entry
+    /// as it was read, with what the read found.
+    AgyArtifactsRead(
+        uuid::Uuid,
+        Vec<(mesimon_core::board::AgyTouched, crate::agents::agy::AgyRead)>,
+    ),
     /// `agy models` came back (T-1234): how many models the file now
     /// lists, or why it was left as it was. Off-thread: a network call.
     AgyModelsRead(std::result::Result<usize, String>),
@@ -1285,9 +1288,9 @@ pub struct Daemon {
     /// the cause of a crown turn.
     /// Read, never kept (D11): set as the frame is handled, cleared after.
     frame_words: Option<String>,
-    /// agy artifact reads in flight (T-1410): one worker per seat at a
-    /// time, the artifacts owed meanwhile queued behind it.
-    agy_reads: HashMap<uuid::Uuid, Vec<mesimon_core::board::AgyTouched>>,
+    /// The agy seats with an artifact read out (T-1410): one worker per
+    /// seat at a time. What it owes is on its record (`agy_pending`).
+    agy_reads: std::collections::HashSet<uuid::Uuid>,
     /// The crown's expectation of a turn's length, by ticket (T-973,
     /// `crownexpect`): armed by `start_agent`'s and `ask_agent`'s
     /// `expect_secs`, begun with the turn their words begin, ended with it.
@@ -2005,6 +2008,8 @@ pub fn run(paths: Paths) -> Result<()> {
     // first client or crown RPC can read `needs_you` (T-933, T-1556).
     d.recover_persisted_agy_plans();
     d.control_recover_dialogs();
+    // agy artifact notes a last daemon owed and never wrote (T-1410).
+    d.resume_agy_artifact_reads();
     // Everything above ran before any client's Hello could be answered
     // (T-1149): a board waits `HELLO_WAIT` for it, and this line is how long
     // that was.
@@ -2650,7 +2655,7 @@ impl Daemon {
             left_panes: HashMap::new(),
             frame_prompt: None,
             frame_words: None,
-            agy_reads: HashMap::new(),
+            agy_reads: std::collections::HashSet::new(),
             crown_expects: Default::default(),
             held: crate::movegate::HeldMoves::default(),
             crown_watched: Default::default(),
@@ -7299,9 +7304,13 @@ impl Daemon {
                 dirty |= self.arm_owed(id, now);
             }
         }
-        // The agy artifacts a turn's edge owes notes for (T-1410).
-        let owed = std::mem::take(&mut observation.agy_artifacts);
-        self.read_agy_artifacts(id, owed);
+        // The agy artifacts a turn's edge owes notes for (T-1410), and at
+        // a turn's end any still owed from a read that could not finish.
+        let retry = frame.event == crate::agents::agy::STOP
+            && self.board.session(id).is_some_and(|s| !s.agy_pending.is_empty());
+        if !observation.agy_artifacts.is_empty() || retry {
+            self.read_agy_artifacts(id);
+        }
         // An approved plan is the agent's note on the ticket.
         if let Some(plan) = observation.plan {
             dirty |= self.record_plan(id, plan);
@@ -18143,12 +18152,19 @@ impl Daemon {
         self.write_note_marked(ticket, note, text, rev, by, None)
     }
 
-    /// [`Self::write_note`], and with `opens` the note is the board's for
-    /// that artifact (T-1410): the mark, its revision and the body's digest
-    /// go into the same metadata write as the note itself, so a crash leaves
-    /// either the old note or the new one, never a note without its mark.
-    /// Without `opens` a revise keeps whatever mark the note has: only the
-    /// artifact writer sets one.
+    /// [`Self::write_note`], and with `mark` the note is the board's for
+    /// that artifact (T-1410): its target and the publish's sequence, with
+    /// the revision and the body's digest, go into the same metadata write
+    /// as the note itself. Without `mark` a revise keeps whatever mark the
+    /// note has: only the artifact writer sets one.
+    ///
+    /// A write is one durable commit (T-1410): the body is written, then the
+    /// ticket's file with the new metadata, staged on a copy; only once that
+    /// save lands does the board take the copy and broadcast. A save that
+    /// fails puts the old body back (or removes a new note's body) and is
+    /// the write's error, so memory, disk and the receipt agree. A crash
+    /// between the two leaves the old metadata over the new body, which the
+    /// artifact writer recognises as its own on the next publish.
     fn write_note_marked(
         &mut self,
         ticket: ulid::Ulid,
@@ -18156,7 +18172,7 @@ impl Daemon {
         text: String,
         rev: Option<u64>,
         by: &Principal,
-        opens: Option<mesimon_core::board::NoteOpens>,
+        mark: Option<(mesimon_core::board::NoteOpens, Option<u64>)>,
     ) -> Response {
         use mesimon_core::board::{note_name, note_size_error, sanitize_note, NoteMeta};
         // Too long is refused before anything is touched (T-328): the
@@ -18202,28 +18218,33 @@ impl Daemon {
             }
             (existing, false) => {
                 let id = existing.unwrap_or_else(ulid::Ulid::new);
+                let previous = existing.and_then(|id| store::read_note(&self.paths, &key, id).ok());
                 if let Err(e) = store::save_note(&self.paths, &key, id, &text) {
                     return Response::Err { message: format!("could not write the note: {e}") };
                 }
                 let name = note_name(&text);
-                let mark = |rev: u64| {
-                    opens.clone().map(|opens| mesimon_core::board::NoteArtifact {
+                let marked = |rev: u64| {
+                    mark.clone().map(|(opens, seq)| mesimon_core::board::NoteArtifact {
                         rev,
                         digest: mesimon_core::artifact::digest(&text),
+                        seq,
                         opens,
                     })
                 };
-                self.with_ticket(ticket, |t| match t.notes.iter_mut().find(|n| n.id == id) {
+                let Some(mut staged) = self.board.ticket(ticket).cloned() else {
+                    return no_such_ticket();
+                };
+                match staged.notes.iter_mut().find(|n| n.id == id) {
                     Some(n) => {
                         n.name = name;
                         n.rev += 1;
                         n.edited_at = now.clone();
                         n.edited_by = author.clone();
-                        if let Some(mark) = mark(n.rev) {
-                            n.artifact = Some(mark);
+                        if let Some(marked) = marked(n.rev) {
+                            n.artifact = Some(marked);
                         }
                     }
-                    None => t.notes.push(NoteMeta {
+                    None => staged.notes.push(NoteMeta {
                         id,
                         name,
                         rev: 1,
@@ -18231,9 +18252,20 @@ impl Daemon {
                         created_by: author.clone(),
                         edited_at: now.clone(),
                         edited_by: author.clone(),
-                        artifact: mark(1),
+                        artifact: marked(1),
                     }),
-                });
+                }
+                if let Err(e) = store::save_ticket(&self.paths, &staged) {
+                    let _ = match previous {
+                        Some(old) => store::save_note(&self.paths, &key, id, &old),
+                        None => store::delete_note(&self.paths, &key, id),
+                    };
+                    return Response::Err { message: format!("could not save the note: {e}") };
+                }
+                if let Some(t) = self.board.ticket_mut(ticket) {
+                    *t = staged;
+                }
+                self.broadcast();
                 Response::NoteWritten { note: Some(id) }
             }
         };

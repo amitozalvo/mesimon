@@ -38,7 +38,29 @@ pub(super) fn published_page(payload: &serde_json::Value) -> Option<(String, Str
     Some((url.to_owned(), title.to_owned(), version))
 }
 
+/// What one artifact write came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// The note was written: made, or revised.
+    Written,
+    /// Nothing to write: the same words again, or an older publish.
+    Unchanged,
+    /// Refused or failed: the seat may not write, the ticket is gone, or
+    /// the note could not be saved. The next publish or read tries again.
+    Failed,
+}
+
 impl Daemon {
+    /// The checkout and the seat's own folder: what a host path in a note's
+    /// text is written relative to.
+    fn path_roots(&self, session: uuid::Uuid) -> Vec<String> {
+        let mut roots = vec![self.paths.repo_root.display().to_string()];
+        if let Some(rec) = self.board.session(session) {
+            roots.push(rec.cwd.clone());
+        }
+        roots
+    }
+
     /// A `PostToolUse` from seat `id`: a page it published becomes, or
     /// revises, its note. A Claude seat's alone; a shell pane speaking the
     /// hook protocol, Codex and agy publish no pages.
@@ -56,114 +78,200 @@ impl Daemon {
             }
             return;
         };
+        let roots = self.path_roots(id);
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let title = mesimon_core::artifact::redact_host_paths(&title, &roots);
         let body = mesimon_core::artifact::page_note(&title, &url, version);
-        self.record_artifact(id, NoteOpens::Page { url }, body);
+        self.record_artifact(id, NoteOpens::Page { url }, body, version);
     }
 
     /// Write `body` as the note seat `session`'s ticket keeps for `opens`,
-    /// under the seat's own principal. The note the board last wrote for
-    /// that artifact, still holding those words, is revised; with none (a
-    /// first publish, a deletion, a person's edit since) a new note is made.
-    /// The same words again write nothing. True when a note was written.
+    /// under the seat's own principal, after an explicit `authorize()`.
+    ///
+    /// - A publish older than the newest one any note for this artifact
+    ///   holds (`seq`) is a replay: nothing is written.
+    /// - The note the board last wrote for the artifact (its mark's `rev` is
+    ///   the note's) is revised only while its stored body is still the
+    ///   board's: the words the mark's digest names, or these very words (a
+    ///   write of ours a crash cut before its metadata landed). Its body
+    ///   changed any other way, it is left as it stands and a new note is
+    ///   made; the same words under the same mark write nothing.
+    /// - With no such note (a first publish, a deletion, a person's edit
+    ///   since) a new note is made.
     pub(super) fn record_artifact(
         &mut self,
         session: uuid::Uuid,
         opens: NoteOpens,
         body: String,
-    ) -> bool {
+        seq: Option<u64>,
+    ) -> Outcome {
         let Some(ticket) = self.board.session(session).map(|s| s.ticket) else {
-            return false;
+            return Outcome::Failed;
         };
         let by = Principal::Agent { session };
         if authorize(&by, &Action::Mutate, &Resource::Ticket { id: ticket }).denied() {
-            return false;
+            return Outcome::Failed;
         }
         let body = mesimon_core::board::sanitize_note(&body);
         if body.trim().is_empty() {
-            return false;
+            return Outcome::Failed;
         }
         let digest = mesimon_core::artifact::digest(&body);
         let key = opens.key();
-        let Some(t) = self.board.ticket(ticket) else { return false };
-        let own = t.notes.iter().find_map(|n| {
-            let a = n.artifact.as_ref()?;
-            (a.rev == n.rev && a.opens.key() == key).then(|| (n.id, n.rev, a.digest == digest))
-        });
-        let (note, rev) = match own {
-            Some((_, _, true)) => return false,
-            Some((id, rev, false)) => (Some(id), Some(rev)),
-            None => (None, None),
+        let Some(t) = self.board.ticket(ticket) else { return Outcome::Failed };
+        let marks = || {
+            t.notes.iter().filter_map(|n| {
+                n.artifact.as_ref().filter(|a| a.opens.key() == key).map(|a| (n, a))
+            })
         };
-        match self.write_note_marked(ticket, note, body, rev, &by, Some(opens)) {
+        let newest = marks().filter_map(|(_, a)| a.seq).max();
+        if let (Some(seq), Some(newest)) = (seq, newest) {
+            if seq < newest {
+                self.feed.board(by.actor(), "artifact_replay_refused", Some(ticket));
+                return Outcome::Unchanged;
+            }
+        }
+        let own =
+            marks().find(|(n, a)| a.rev == n.rev).map(|(n, a)| (n.id, n.rev, a.digest.clone()));
+        let short_key = t.short_key.clone();
+        let (note, rev) = match own {
+            None => (None, None),
+            Some((id, rev, written)) => {
+                let stored = crate::store::read_note(&self.paths, &short_key, id)
+                    .ok()
+                    .map(|text| mesimon_core::artifact::digest(&text));
+                match stored {
+                    Some(now) if now == digest && written == digest => return Outcome::Unchanged,
+                    Some(now) if now == written || now == digest => (Some(id), Some(rev)),
+                    _ => (None, None),
+                }
+            }
+        };
+        match self.write_note_marked(ticket, note, body, rev, &by, Some((opens, seq))) {
             Response::NoteWritten { note: Some(_) } => {
                 self.feed.board(by.actor(), "artifact_note", Some(ticket));
-                true
+                Outcome::Written
             }
             _ => {
                 self.feed.board(by.actor(), "artifact_note_failed", Some(ticket));
-                false
+                Outcome::Failed
             }
         }
     }
 
-    /// Read the agy artifacts seat `session` owes notes for, off the writer:
-    /// one worker per seat, whatever comes due meanwhile queued behind it.
-    pub(super) fn read_agy_artifacts(&mut self, session: uuid::Uuid, owed: Vec<AgyTouched>) {
-        if owed.is_empty() || self.board.session(session).map(|s| s.kind) != Some(SessionKind::Agy)
+    /// Read the agy artifacts seat `session` owes notes for (its durable
+    /// `agy_pending`), off the writer: one worker per seat at a time. A read
+    /// is not owed less for being out; only its answer, once written,
+    /// acknowledges it.
+    pub(super) fn read_agy_artifacts(&mut self, session: uuid::Uuid) {
+        let Some(rec) = self.board.session(session) else { return };
+        if rec.kind != SessionKind::Agy
+            || rec.agy_pending.is_empty()
+            || self.agy_reads.contains(&session)
         {
             return;
         }
-        if let Some(queued) = self.agy_reads.get_mut(&session) {
-            for entry in owed {
-                if !queued.contains(&entry) {
-                    queued.push(entry);
-                }
-            }
-            return;
-        }
-        self.agy_reads.insert(session, Vec::new());
+        let owed = rec.agy_pending.clone();
+        let roots = self.path_roots(session);
+        self.agy_reads.insert(session);
         // Resolved here, on the writer: the worker reads exactly this folder.
         let brain = crate::agents::agy::home().join("brain");
         self.off_writer(move || {
             let read = owed
                 .into_iter()
                 .map(|entry| {
-                    let body = crate::agents::agy::artifacts::touched_note(
+                    let found = crate::agents::agy::artifacts::touched_note(
                         &brain,
                         &entry.lead,
                         &entry.name,
+                        &roots,
                     );
-                    (entry, body)
+                    (entry, found)
                 })
                 .collect();
             Msg::AgyArtifactsRead(session, read)
         });
     }
 
-    /// A worker's read came back: each artifact read whole is written as its
-    /// note, if the seat is still an agy seat on the board. Then the queue
-    /// behind it, if any, is read.
+    /// Every agy seat's owed notes, read again at the daemon's start: a
+    /// handover or a crash with a read out loses none.
+    pub(super) fn resume_agy_artifact_reads(&mut self) {
+        let owed: Vec<uuid::Uuid> = self
+            .board
+            .sessions
+            .iter()
+            .filter(|s| s.kind == SessionKind::Agy && !s.agy_pending.is_empty())
+            .map(|s| s.id)
+            .collect();
+        for id in owed {
+            self.read_agy_artifacts(id);
+        }
+    }
+
+    /// A worker's read came back. Each entry is written only while the seat
+    /// still owes that very write of the file (its witness number): one a
+    /// later write superseded or withdrew writes nothing. A note written,
+    /// or a file found gone, acknowledges the entry; a read that could not
+    /// finish, or a note that could not be saved, stays owed for the next
+    /// edge, up to [`mesimon_core::board::AGY_READ_ATTEMPTS`]. What came due
+    /// while it was out is read next.
     pub(super) fn agy_artifacts_read(
         &mut self,
         session: uuid::Uuid,
-        read: Vec<(AgyTouched, Option<String>)>,
+        read: Vec<(AgyTouched, crate::agents::agy::AgyRead)>,
     ) {
-        let queued = self.agy_reads.remove(&session).unwrap_or_default();
-        if self.board.session(session).map(|s| s.kind) == Some(SessionKind::Agy) {
-            for (entry, body) in read {
-                let opens = NoteOpens::AgyFile { lead: entry.lead, name: entry.name };
-                match body {
-                    Some(body) => {
-                        self.record_artifact(session, opens, body);
-                    }
-                    None => {
-                        let ticket = self.board.session(session).map(|s| s.ticket);
-                        self.feed.board("hook", "agy_artifact_unread", ticket);
-                    }
+        use crate::agents::agy::AgyRead;
+        self.agy_reads.remove(&session);
+        if self.board.session(session).map(|s| s.kind) != Some(SessionKind::Agy) {
+            return;
+        }
+        let asked: Vec<(String, String, u64)> =
+            read.iter().map(|(e, _)| (e.lead.clone(), e.name.clone(), e.witness)).collect();
+        for (entry, found) in read {
+            let owed = |d: &Daemon| {
+                d.board.session(session).is_some_and(|s| {
+                    s.agy_pending.iter().any(|p| p.same_file(&entry) && p.witness == entry.witness)
+                })
+            };
+            if !owed(self) {
+                continue;
+            }
+            let done = match found {
+                AgyRead::Body(body) => {
+                    let opens =
+                        NoteOpens::AgyFile { lead: entry.lead.clone(), name: entry.name.clone() };
+                    self.record_artifact(session, opens, body, None) != Outcome::Failed
+                }
+                AgyRead::Gone => true,
+                AgyRead::Retry => false,
+            };
+            let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == session) else {
+                return;
+            };
+            let at = rec
+                .agy_pending
+                .iter()
+                .position(|p| p.same_file(&entry) && p.witness == entry.witness);
+            if let Some(at) = at {
+                rec.agy_pending[at].attempts += 1;
+                if done || rec.agy_pending[at].attempts >= mesimon_core::board::AGY_READ_ATTEMPTS {
+                    rec.agy_pending.remove(at);
                 }
             }
+            if !done {
+                let ticket = rec.ticket;
+                self.feed.board("hook", "agy_artifact_unread", Some(ticket));
+            }
         }
-        self.read_agy_artifacts(session, queued);
+        self.persist_sessions();
+        let fresh = self.board.session(session).is_some_and(|s| {
+            s.agy_pending.iter().any(|p| {
+                !asked.iter().any(|(l, n, w)| *l == p.lead && *n == p.name && *w == p.witness)
+            })
+        });
+        if fresh {
+            self.read_agy_artifacts(session);
+        }
     }
 }
 

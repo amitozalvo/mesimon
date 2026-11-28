@@ -53313,38 +53313,54 @@ each test run red on the round-1 code where the round-1 API allowed it).**
 ## A published page and an agy artifact are notes that open them (T-1410, 2026-11-28, the author: "they should be integrated in notes … enter will just open them in browser. also should work in remote control"; on the proposal: "1. system opener 2. artifacts marked as meant for you 3. once 4. … open page button")
 
 Proposal: https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5. Plan note on the ticket, revised by
-T-1493's cold plan review (four blockers, folded in).
+T-1493's cold plan review (four blockers) and built in two rounds (round 1's code review held six
+more, folded into round 2).
 
 **Claude Code.** A seat's `Artifact` publish (no `action`, or `publish`; never `asset: true`) is
 read off its `PostToolUse` `tool_response` (`url`, `title`, `seq`, as a real transcript holds it)
 in `hook_frame` (`server/artifacts.rs::hear_published_page`), after the road, pane,
 sleeping-seat and ingest checks, so the socket's `Msg::Hook`, `on_hook` and the mod bridge all
-reach it; a Claude seat alone. `mesimon_core::artifact::page_url` matches the whole raw string:
+reach it; a Claude seat alone, and `authorize()` under its own agent principal.
+`mesimon_core::artifact::page_url` matches the whole raw string:
 `https://claude.ai/artifact/<id>` or `https://claude.ai/code/artifact/<id>`, nothing rewritten.
 The note: `# <title>`, the address, `Version <seq>`.
-**agy.** A `.md` agy marks user-facing (`ArtifactMetadata` or the sidecar), written in the lead's
-own folder and asking no feedback, goes on `SessionRecord::agy_touched` as `(lead, name)`
-(persisted, at most 16), taken at every `Stop` (a review-held one too, so a turn writing a report
-and a plan keeps its review and owes the report), at the next turn's first call (an Esc fires no
-`Stop`) and at a `/clear`/`/resume` switch, each entry under its own lead. A worker reads them
-(`artifacts::touched_note`: `openat` with no link followed from `brain` down, the sidecar
-rechecked, the preview within the note limit with the footer `agy artifact: <name>`; never the
-host's path, since the phone reads the note), one worker per seat, more queued behind it.
-**One note per artifact.** `NoteMeta::artifact` (`rev`, `digest`, `opens`: `Page{url}` or
-`AgyFile{lead,name}`, validated when read) is written in the same `save_ticket` as the note
-(`write_note_marked`). A publish revises the note only while it still holds the board's words
-(`rev` and `digest`); a person's edit or a deletion makes the next one a new note; the same words
-again write nothing. A write from anyone else keeps the mark and never sets one; a duplicate and
-a content transfer drop it.
+**agy.** Each witnessed `.md` write in the lead's own folder is classified: public (meant for
+the person, asking nothing), plan (asking feedback: the existing review), private, or unknown (no
+metadata inline and the sidecar missing or unreadable). Public owes the file under a fresh witness
+number (`SessionRecord::agy_witness`) on `agy_touched`; plan or private withdraws every earlier
+witness of it, this turn's and owed; unknown re-owes a file last classified public
+(`agy_classified`, bounded). At every `Stop` (a review-held one too), the next turn's first call and
+a `/clear`/`/resume` switch, `agy_touched` moves onto the durable `agy_pending`, each entry under its
+own lead, bounded at 32; it is acknowledged only once its note is written or its file found gone,
+resumed at the daemon's start, and let go after three reads that could not finish. A worker reads
+it (`artifacts::touched_note`, one per seat): the file walked from agy's home by descriptor with no
+link followed (`brain` included), the sidecar read again (missing is the witness's word, private or
+plan is gone, unreadable is a retry), the preview with every host path out of it
+(`artifact::redact_host_paths`: the checkout and the seat's folder written relative, any other
+absolute, `file://` or `~/` path as its last component) and the footer `agy artifact: <name>`. An
+answer is written only for the witness the seat still owes. **The writer still does** the
+witness's own work at `PostToolUse`, as the plan review's always did: the folder comparison
+(`same_folder` canonicalizes) and the sidecar read when the call carries no metadata.
+**One note per artifact.** `NoteMeta::artifact` (`rev`, `digest`, `seq`, `opens`: `Page{url}` or
+`AgyFile{lead,name}`, validated when read). Every note write is one durable commit
+(`write_note_marked`): the body, then the ticket's file staged on a copy; a save that fails puts the
+old body back or removes the new one, is the write's error, and broadcasts nothing. A publish older
+than the newest `seq` writes nothing. The note the board last wrote is revised only while its stored
+body is the board's (the mark's digest, or these very words: a write a crash cut before its
+metadata); a body changed any other way keeps its id and words and the publish is a new note, as a
+person's edit or a deletion makes one. A write from anyone else keeps the mark and never sets one; a
+duplicate and a content transfer drop it.
 **Opening.** The rail marks `↗` (page) and `▤` (file); Enter says `open page`/`open file` and
 opens, `n` still edits. A file opens as a private 0400 copy made from the checked descriptor
-(`agy::private_copy`, under the state dir's `open/`, now listed in PROMISES' table), so nothing
-swapped in after the check reaches the opener. The phone's `NoteRow::opens` carries a page's
-address alone; the note pane draws `Open page` first, a `target="_blank" rel="noopener
-noreferrer"` link, only for an address its own pattern accepts (shelf rows included).
+(`agy::private_copy`): `open/` and `open/<lead>/` under the state dir made or opened from its
+descriptor with no link followed, the copy written under a fresh name and renamed in that folder
+(the `open/` copies are in PROMISES' table). The phone's `NoteRow::opens` carries a page's address
+alone; the note pane draws `Open page` first, a `target="_blank" rel="noopener noreferrer"` link,
+only for an address its own pattern accepts (shelf rows included).
 **Refuted.** A map on `Ticket` (about twenty struct literals, and a second record to keep in step
-with the note); a raw host path in the note or on the meta (the phone and the shelf carry note
-text); reading agy files on the writer; opening the file by its path after a check.
+with the note); a raw host path on the meta or in a shared body; a canonicalized `brain` or a
+leaf-only folder check; acknowledging an owed read when it is sent; a failed ticket save reported as
+a written note.
 **Owed.** A live Claude Code publish's `PostToolUse` shape is from a transcript, not a captured
-hook frame; which files agy 1.5 marks user-facing beyond its plan and walkthrough. Codex
-publishes nothing.
+hook frame; which files agy 1.5 marks user-facing beyond its plan and walkthrough; an existing note
+is not withdrawn when its file later turns private. Codex publishes nothing.

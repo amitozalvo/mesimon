@@ -574,11 +574,6 @@ fn m2_attention_headless() {
     );
 }
 
-/// T-1287: a background task's `<task-notification>` fires Claude Code's
-/// `UserPromptSubmit` (T-135), inside a turn or waking an idle seat. Neither
-/// answers a hand the agent raised for the person: the hand stays lit until
-/// a person's prompt. Before, the first notification took it down (T-1208's
-/// crown seat, 2026-11-13: nine minutes after it went up, unseen).
 /// T-1410: a page a Claude seat publishes, its own or a subagent's, is one
 /// note on its ticket that opens the page, through the real hook binary and
 /// socket (on the mod road's pass, through its bridge too). A republish
@@ -647,6 +642,11 @@ fn a_published_page_is_one_note_that_opens_it() {
     assert!(body(&mut c, note.id).ends_with("Version 2\n"));
 }
 
+/// T-1287: a background task's `<task-notification>` fires Claude Code's
+/// `UserPromptSubmit` (T-135), inside a turn or waking an idle seat. Neither
+/// answers a hand the agent raised for the person: the hand stays lit until
+/// a person's prompt. Before, the first notification took it down (T-1208's
+/// crown seat, 2026-11-13: nine minutes after it went up, unseen).
 #[test]
 fn a_task_notification_leaves_a_raised_hand_up() {
     use mesimon_core::Principal;

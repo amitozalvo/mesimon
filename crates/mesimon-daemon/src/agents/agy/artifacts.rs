@@ -1,6 +1,7 @@
 //! agy's artifact panel identifies entries by filename. A decision also binds
 //! the inode revision read for the card and a fresh projection nonce.
 use super::*;
+use mesimon_core::board::AgyTouched;
 use rustix::fs::{open, openat, Mode, OFlags};
 use std::fs::File;
 use std::io::Read;
@@ -21,44 +22,85 @@ fn metadata_requests_feedback(meta: &Value) -> bool {
     metadata_user_facing(meta) && feedback
 }
 
-/// The artifact's `<name>.metadata.json` beside it, read within
-/// [`SIDECAR_MAX_BYTES`]; `None` when absent, oversized or not JSON.
-fn sidecar(brain: &Path, lead: &str, name: &str) -> Option<Value> {
+/// What an artifact's `<name>.metadata.json` beside it says (T-1410):
+/// absent, present but not readable as metadata (not a regular file, larger
+/// than [`SIDECAR_MAX_BYTES`], not JSON, a folder that cannot be opened),
+/// or its metadata.
+enum Sidecar {
+    Missing,
+    Unreadable,
+    Meta(Value),
+}
+
+fn sidecar_read(brain: &Path, lead: &str, name: &str) -> Sidecar {
     let sidecar_name = format!("{name}.metadata.json");
-    let dir = conversation(brain, lead)?;
-    let file = regular(&dir, &sidecar_name)?;
-    if file.metadata().ok().is_none_or(|m| m.len() > SIDECAR_MAX_BYTES) {
-        return None;
+    let Some(dir) = conversation(brain, lead) else { return Sidecar::Unreadable };
+    let fd = match openat(&dir, sidecar_name.as_str(), FLAGS, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Sidecar::Missing,
+        Err(_) => return Sidecar::Unreadable,
+    };
+    let file = File::from(fd);
+    if file.metadata().ok().is_none_or(|m| !m.is_file() || m.len() > SIDECAR_MAX_BYTES) {
+        return Sidecar::Unreadable;
     }
     let mut bytes = Vec::new();
     if file.take(SIDECAR_MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
         || bytes.len() as u64 > SIDECAR_MAX_BYTES
     {
-        return None;
+        return Sidecar::Unreadable;
     }
-    serde_json::from_slice::<Value>(&bytes).ok()
+    serde_json::from_slice::<Value>(&bytes).map_or(Sidecar::Unreadable, Sidecar::Meta)
+}
+
+/// The sidecar's metadata, when it has some to read.
+fn sidecar(brain: &Path, lead: &str, name: &str) -> Option<Value> {
+    match sidecar_read(brain, lead, name) {
+        Sidecar::Meta(meta) => Some(meta),
+        Sidecar::Missing | Sidecar::Unreadable => None,
+    }
 }
 
 fn sidecar_requests_feedback(brain: &Path, lead: &str, name: &str) -> bool {
     sidecar(brain, lead, name).is_some_and(|meta| metadata_requests_feedback(&meta))
 }
 
-/// A Markdown artifact a hook saw written, one agy marks as meant for the
-/// person (T-1410), and whether it also asks for feedback, which makes it
-/// the plan the board reviews.
+/// What one write's metadata says a Markdown artifact is (T-1410).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Class {
+    /// Meant for the person, asking nothing: a note is owed.
+    Public,
+    /// Meant for the person and asking for feedback: the plan the board
+    /// reviews, never an artifact note.
+    Plan,
+    /// Metadata says it is not meant for the person.
+    Private,
+    /// No metadata to read (none inline and no sidecar), or a sidecar that
+    /// cannot be read: no classification, the file keeps its last one.
+    Unknown,
+}
+
+fn classify(meta: &Value) -> Class {
+    match (metadata_user_facing(meta), metadata_requests_feedback(meta)) {
+        (true, true) => Class::Plan,
+        (true, false) => Class::Public,
+        (false, _) => Class::Private,
+    }
+}
+
+/// A Markdown artifact a hook saw written in the lead's own folder, and what
+/// that write's metadata says it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Witness {
     pub name: String,
-    pub feedback: bool,
+    pub class: Class,
 }
 
-/// A user-facing Markdown file written directly in the lead's artifact
-/// directory, with whether it asks for feedback: one asking for feedback is
-/// the plan the board reviews, and the tool's inline content is never the
-/// plan note. Nothing else is witnessed:
-/// another conversation's folder, a subfolder, a name that is not one path
-/// component, a failed write, a file with no metadata saying it is meant
-/// for the person.
+/// A Markdown file written directly in the lead's artifact directory, with
+/// its write's classification: inline `ArtifactMetadata` when the call
+/// carries it, else the sidecar. A plan's inline content is never the plan
+/// note. Nothing else is witnessed: another conversation's folder, a
+/// subfolder, a name that is not one path component, a failed write.
 pub(super) fn witnessed(frame: &HookFrame, record: &SessionRecord) -> Option<Witness> {
     if frame.payload.get("error").and_then(Value::as_str).is_some_and(|e| !e.is_empty()) {
         return None;
@@ -90,58 +132,161 @@ pub(super) fn witnessed(frame: &HookFrame, record: &SessionRecord) -> Option<Wit
         return None;
     }
     let metadata = &args["ArtifactMetadata"];
-    let meta =
-        if metadata.is_object() { Some(metadata.clone()) } else { sidecar(&brain, lead, name) };
-    let meta = meta.filter(metadata_user_facing)?;
-    Some(Witness { name: name.into(), feedback: metadata_requests_feedback(&meta) })
+    let class = if metadata.is_object() {
+        classify(metadata)
+    } else {
+        match sidecar_read(&brain, lead, name) {
+            Sidecar::Meta(meta) => classify(&meta),
+            Sidecar::Missing | Sidecar::Unreadable => Class::Unknown,
+        }
+    };
+    Some(Witness { name: name.into(), class })
+}
+
+/// Apply one witnessed write of `w` in conversation `lead` to the seat
+/// (T-1410). Public: the file's classification is public and this write is
+/// owed a note, under a fresh witness number that supersedes any earlier
+/// one of the same file. Plan or private: the classification says so, and
+/// every earlier witness of the file, this turn's or owed, is withdrawn (a
+/// read out for one comes back to nothing). Unknown: a file last classified
+/// public is owed again for its new text; any other is left as it was.
+/// True when the record changed.
+pub(super) fn note_witness(rec: &mut SessionRecord, lead: &str, w: &Witness) -> bool {
+    use mesimon_core::board::{AgyClassified, AGY_CLASSIFIED_MAX, AGY_TOUCHED_MAX};
+    let entry = AgyTouched { lead: lead.into(), name: w.name.clone(), witness: 0, attempts: 0 };
+    let was_public =
+        rec.agy_classified.iter().find(|c| c.lead == lead && c.name == w.name).map(|c| c.public);
+    let classify = |rec: &mut SessionRecord, public: bool| {
+        rec.agy_classified.retain(|c| !(c.lead == lead && c.name == w.name));
+        rec.agy_classified.push(AgyClassified { lead: lead.into(), name: w.name.clone(), public });
+        while rec.agy_classified.len() > AGY_CLASSIFIED_MAX {
+            rec.agy_classified.remove(0);
+        }
+    };
+    let owe = match w.class {
+        Class::Public => {
+            classify(rec, true);
+            true
+        }
+        Class::Plan | Class::Private => {
+            classify(rec, false);
+            rec.agy_touched.retain(|t| !t.same_file(&entry));
+            rec.agy_pending.retain(|t| !t.same_file(&entry));
+            return true;
+        }
+        Class::Unknown => was_public == Some(true),
+    };
+    if !owe {
+        return false;
+    }
+    rec.agy_witness += 1;
+    rec.agy_touched.retain(|t| !t.same_file(&entry));
+    if rec.agy_touched.len() < AGY_TOUCHED_MAX {
+        rec.agy_touched.push(AgyTouched { witness: rec.agy_witness, ..entry });
+    }
+    true
+}
+
+/// This turn's witnesses, now owed (T-1410): moved onto the seat's durable
+/// pending list, each replacing an older witness of its file there, the
+/// list bounded by [`mesimon_core::board::AGY_PENDING_MAX`] (the oldest let
+/// go). The moved entries are returned.
+pub(super) fn owe_touched(rec: &mut SessionRecord) -> Vec<AgyTouched> {
+    let taken = std::mem::take(&mut rec.agy_touched);
+    for entry in &taken {
+        rec.agy_pending.retain(|p| !p.same_file(entry));
+        rec.agy_pending.push(entry.clone());
+    }
+    while rec.agy_pending.len() > mesimon_core::board::AGY_PENDING_MAX {
+        rec.agy_pending.remove(0);
+    }
+    taken
+}
+
+/// What a worker's read of an owed artifact found (T-1410).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgyRead {
+    /// The note's body: the bounded preview with the host's paths out of it
+    /// and the basename footer, within the note limit.
+    Body(String),
+    /// Nothing to write, now or later: the file is gone, a link, empty, or
+    /// its sidecar now says it is not for the person or asks for feedback.
+    Gone,
+    /// Try again at the next edge: the sidecar cannot be read, or the file
+    /// changed while it was read.
+    Retry,
 }
 
 /// An owed artifact note's body (T-1410), read by a worker off the writer:
-/// the file, opened without following a link from the brain folder down,
-/// still a regular file meant for the person (a sidecar that now says
-/// otherwise withdraws it), its bounded preview and the basename footer,
-/// within the note limit. `None` when anything fails or the file changed
-/// while it was read; the next write of it owes the note again.
-pub(crate) fn touched_note(brain: &Path, lead: &str, name: &str) -> Option<String> {
+/// the file, opened from agy's home by descriptor with no link followed,
+/// still a regular file meant for the person and asking nothing (a sidecar
+/// is read again: missing is the witness's word, unreadable is a retry),
+/// its bounded preview with every host path out of it (`roots` written
+/// relative, any other as its last component) and the basename footer.
+pub(crate) fn touched_note(brain: &Path, lead: &str, name: &str, roots: &[String]) -> AgyRead {
     use mesimon_core::{artifact, board::NOTE_MAX_BYTES};
     if !artifact::valid_lead(lead) || !artifact::valid_md_name(name) {
-        return None;
+        return AgyRead::Gone;
     }
-    let file = regular(&conversation(brain, lead)?, name)?;
-    if sidecar(brain, lead, name).is_some_and(|meta| !metadata_user_facing(&meta)) {
-        return None;
+    let Some(file) = conversation(brain, lead).and_then(|dir| regular(&dir, name)) else {
+        return AgyRead::Gone;
+    };
+    match sidecar_read(brain, lead, name) {
+        Sidecar::Unreadable => return AgyRead::Retry,
+        Sidecar::Meta(meta) if classify(&meta) != Class::Public => return AgyRead::Gone,
+        Sidecar::Meta(_) | Sidecar::Missing => {}
     }
-    let stamp = revision(&file)?;
-    let footer = artifact::agy_footer(name);
-    let cap = NOTE_MAX_BYTES - footer.len();
-    let size = file.metadata().ok()?.len();
-    let mut head = Vec::new();
-    (&file).take(cap as u64 + 4).read_to_end(&mut head).ok()?;
-    if revision(&file)? != stamp {
-        return None;
-    }
-    let preview = lossy_preview_within(&head, size, cap);
+    let read = (|| {
+        let stamp = revision(&file)?;
+        let size = file.metadata().ok()?.len();
+        let mut head = Vec::new();
+        let footer = artifact::agy_footer(name);
+        let cap = NOTE_MAX_BYTES - footer.len();
+        (&file).take(cap as u64 + 4).read_to_end(&mut head).ok()?;
+        (revision(&file)? == stamp).then(|| (lossy_preview_within(&head, size, cap), footer))
+    })();
+    let Some((preview, footer)) = read else { return AgyRead::Retry };
+    let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let preview = artifact::redact_host_paths(&preview, &roots);
     if preview.trim().is_empty() {
-        return None;
+        return AgyRead::Gone;
     }
     let mut body = preview.trim_end().to_owned();
     body.push_str(&footer);
-    Some(body)
+    AgyRead::Body(body)
 }
 
 /// The most a private copy for the opener holds.
 const COPY_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
+/// A trusted folder, opened by its canonical path: the one place a link is
+/// followed, the folder's own location (agy's home, the board's state dir).
+fn trusted(dir: &Path) -> Option<rustix::fd::OwnedFd> {
+    open(dir.canonicalize().ok()?, FLAGS | OFlags::DIRECTORY, Mode::empty()).ok()
+}
+
+/// A child folder of `parent`, made 0700 when absent, opened with no link
+/// followed: a link planted where it should be is refused, never followed.
+fn private_dir(parent: &impl rustix::fd::AsFd, name: &str) -> std::io::Result<rustix::fd::OwnedFd> {
+    match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(openat(parent, name, FLAGS | OFlags::DIRECTORY, Mode::empty())?)
+}
+
 /// A private, read-only copy of an agy artifact for the system's opener
-/// (T-1410): read from the file this conversation's folder holds, opened
-/// with no link followed from `brain` down, never by its path again, and
-/// written under `dest` (the board's own state folder, `open/`) as
-/// `<lead>/<name>`, mode 0400, replacing an older copy whole. The opener
-/// gets the copy, so nothing swapped in after the check reaches it.
+/// (T-1410). The source is the file this conversation's folder holds, walked
+/// from agy's home by descriptor with no link followed (`brain`, the
+/// conversation, the file), and read from that descriptor alone. The copy
+/// is made the same way under `dest` (the board's state dir's `open/`):
+/// `open/` and `open/<lead>/` are made or opened from the state dir's
+/// descriptor with no link followed, and the copy is written there under a
+/// fresh name, set 0400 and renamed over `<name>` in that folder. The
+/// opener gets the copy, so nothing swapped in after the check reaches it.
 pub fn private_copy(brain: &Path, lead: &str, name: &str, dest: &Path) -> Result<PathBuf, String> {
     use mesimon_core::artifact;
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     if !artifact::valid_lead(lead) || !artifact::valid_md_name(name) {
         return Err("not an agy artifact".into());
     }
@@ -151,44 +296,45 @@ pub fn private_copy(brain: &Path, lead: &str, name: &str, dest: &Path) -> Result
     if source.metadata().map_err(|e| e.to_string())?.len() > COPY_MAX_BYTES {
         return Err(format!("{name} is too large to open"));
     }
-    let folder = dest.join(lead);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)
-        .map_err(|e| format!("could not make a copy: {e}"))?;
-    if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+    let fail = |e: std::io::Error| format!("could not make a copy: {e}");
+    let (Some(state), Some(open_name)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str()))
+    else {
         return Err("could not make a copy".into());
-    }
-    let tmp = folder.join(format!(".{}.{}.tmp", uuid::Uuid::new_v4().simple(), std::process::id()));
+    };
+    let state_path = state.canonicalize().map_err(fail)?;
+    let state = trusted(&state_path).ok_or_else(|| "could not make a copy".to_string())?;
+    let folder = private_dir(&private_dir(&state, open_name).map_err(fail)?, lead).map_err(fail)?;
+    let tmp = format!(".{}.tmp", uuid::Uuid::new_v4().simple());
     let made = (|| -> std::io::Result<()> {
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc_nofollow())
-            .open(&tmp)?;
+        let fd = openat(
+            &folder,
+            &tmp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?;
+        let mut out = File::from(fd);
         let copied = std::io::copy(&mut (&source).take(COPY_MAX_BYTES + 1), &mut out)?;
         if copied > COPY_MAX_BYTES {
             return Err(std::io::Error::other("too large"));
         }
         out.flush()?;
-        out.set_permissions(std::fs::Permissions::from_mode(0o400))?;
-        std::fs::rename(&tmp, folder.join(name))
+        rustix::fs::fchmod(&out, Mode::from_raw_mode(0o400))?;
+        rustix::fs::renameat(&folder, tmp.as_str(), &folder, name)?;
+        Ok(())
     })();
     if let Err(e) = made {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("could not make a copy: {e}"));
+        let _ = rustix::fs::unlinkat(&folder, tmp.as_str(), rustix::fs::AtFlags::empty());
+        return Err(fail(e));
     }
-    Ok(folder.join(name))
+    Ok(state_path.join(open_name).join(lead).join(name))
 }
 
-fn libc_nofollow() -> i32 {
-    OFlags::NOFOLLOW.bits() as i32
-}
-
+/// A conversation's folder, walked from agy's home by descriptor: `brain`
+/// and the conversation are each opened from their parent with no link
+/// followed, so a linked `brain` or a linked conversation reads nothing.
 fn conversation(brain: &Path, lead: &str) -> Option<File> {
-    let brain = open(brain.canonicalize().ok()?, FLAGS | OFlags::DIRECTORY, Mode::empty()).ok()?;
+    let home = trusted(brain.parent()?)?;
+    let brain = openat(&home, brain.file_name()?, FLAGS | OFlags::DIRECTORY, Mode::empty()).ok()?;
     Some(File::from(
         openat(brain, conversation_id(lead)?, FLAGS | OFlags::DIRECTORY, Mode::empty()).ok()?,
     ))

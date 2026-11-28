@@ -56,6 +56,61 @@ pub fn agy_footer(name: &str) -> String {
     format!("\n\n---\n\nagy artifact: {name}\n")
 }
 
+/// An artifact's text with the host's paths out of it (T-1410): a note's
+/// body goes to a paired phone and the relay's shelf, so no absolute path of
+/// this machine rides it. A path under one of `roots` (the checkout, the
+/// seat's worktree) is written relative to it; any other absolute path, a
+/// `file://` address or a `~/` path, as its last component. A path is a word
+/// that starts with `/` (two components or more, so `/clear` stays) or `~/`,
+/// at the start of the text or after a space or an opening bracket or quote;
+/// an address's own path (`https://host/a/b`) is never one.
+pub fn redact_host_paths(text: &str, roots: &[&str]) -> String {
+    const OPENS: &[char] = &['(', '[', '<', '`', '"', '\'', '=', '{'];
+    const ENDS: &[char] = &[')', ']', '>', '`', '"', '\'', '<', '|', '*', '}'];
+    let mut roots: Vec<&str> =
+        roots.iter().map(|r| r.trim_end_matches('/')).filter(|r| r.len() > 1).collect();
+    roots.sort_by_key(|r| std::cmp::Reverse(r.len()));
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut prev: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        let boundary = prev.is_none_or(|p| p.is_whitespace() || OPENS.contains(&p));
+        let (lead, body) = match rest.strip_prefix("file://") {
+            Some(after) if boundary && after.starts_with('/') => ("file://".len(), after),
+            _ => (0, rest),
+        };
+        let starts = boundary
+            && ((body.starts_with('/') && !body.starts_with("//")) || body.starts_with("~/"));
+        if starts {
+            let end = body
+                .find(|ch: char| ch.is_whitespace() || ENDS.contains(&ch))
+                .unwrap_or(body.len());
+            let word = body[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            let components =
+                word.trim_start_matches(['~', '/']).split('/').filter(|p| !p.is_empty()).count();
+            let host = lead > 0 || word.starts_with("~/") || components >= 2;
+            if host && !word.is_empty() {
+                let under = roots.iter().find_map(|root| {
+                    word.strip_prefix(root).and_then(|tail| tail.strip_prefix('/'))
+                });
+                let shown = match under {
+                    Some(tail) if !tail.is_empty() => tail,
+                    _ => word.rsplit('/').find(|p| !p.is_empty()).unwrap_or(""),
+                };
+                out.push_str(shown);
+                let used = lead + word.len();
+                prev = rest[..used].chars().last();
+                rest = &rest[used..];
+                continue;
+            }
+        }
+        out.push(c);
+        prev = Some(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// The digest of a note body the board wrote, persisted beside it.
 pub fn digest(text: &str) -> String {
     format!("{:016x}", crate::text::fnv1a(text.bytes()))
@@ -126,6 +181,41 @@ mod tests {
         assert!(page_note("first\nsecond", url, None).starts_with("# first\n"));
     }
 
+    /// No host path survives into a shared body: the checkout's and the
+    /// worktree's become relative, any other one its last component, and
+    /// what only looks like a path is left alone.
+    #[test]
+    fn host_paths_leave_the_shared_text() {
+        let roots = ["/Users/a/code/mesimon", "/Users/a/.local/state/w/T-1"];
+        let cases = [
+            ("See /Users/a/code/mesimon/src/x.rs:12.", "See src/x.rs:12."),
+            ("[x](file:///Users/a/code/mesimon/src/x.rs)", "[x](src/x.rs)"),
+            ("`/Users/a/.local/state/w/T-1/crates/y.rs`", "`crates/y.rs`"),
+            ("open /etc/ssh/sshd_config now", "open sshd_config now"),
+            ("(/Users/a/secret/plan.md)", "(plan.md)"),
+            ("at ~/notes/todo.md", "at todo.md"),
+            ("![p](file:///private/tmp/x/shot.png)", "![p](shot.png)"),
+            ("\"/Users/a/code/mesimon\"", "\"mesimon\""),
+            ("/Users/b/x/y\n/opt/z/w", "y\nw"),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(redact_host_paths(raw, &roots), want, "{raw:?}");
+        }
+        for kept in [
+            "run /clear first",
+            "https://claude.ai/artifact/abc/x and http://h/a/b",
+            "and/or 1/2 a / b",
+            "//cdn.example/x/y",
+            "# Walkthrough",
+            "",
+        ] {
+            assert_eq!(redact_host_paths(kept, &roots), kept, "{kept:?}");
+        }
+        let fenced = "```\ncat /Users/a/code/mesimon/Cargo.toml\n```";
+        assert_eq!(redact_host_paths(fenced, &roots), "```\ncat Cargo.toml\n```");
+        assert_eq!(redact_host_paths("/Users/ü/x/ñ.md", &[]), "ñ.md");
+    }
+
     #[test]
     fn the_footer_names_the_file_alone() {
         assert_eq!(agy_footer("walkthrough.md"), "\n\n---\n\nagy artifact: walkthrough.md\n");
@@ -146,7 +236,7 @@ mod tests {
             created_by: "agent:x".into(),
             edited_at: "@1".into(),
             edited_by: "agent:x".into(),
-            artifact: Some(NoteArtifact { rev: 3, digest: "d".into(), opens }),
+            artifact: Some(NoteArtifact { rev: 3, digest: "d".into(), seq: None, opens }),
         };
         #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
         struct Holder {

@@ -1473,6 +1473,7 @@ fn a_walkthrough_beside_a_plan_is_a_note_and_the_review_stays() {
     let rec = c.record(id);
     assert!(rec.agy_plan_request.is_some(), "the review is whole");
     assert!(rec.agy_touched.is_empty(), "nothing is owed after the Stop");
+    assert!(rec.agy_pending.is_empty(), "the note written acknowledges what was owed");
     let plan = rec.plan_note.expect("the plan's note");
     assert_ne!(plan, note.id, "the plan and the walkthrough are two notes");
     assert!(matches!(

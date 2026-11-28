@@ -489,6 +489,18 @@ pub struct SessionRecord {
     /// persisted, so a restart between the write and the `Stop` loses none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agy_touched: Vec<AgyTouched>,
+    /// The artifact notes this seat owes (T-1410), taken from `agy_touched`
+    /// at a turn's edge and held until the note is written, the file is
+    /// gone, or a later write withdraws it: persisted, so a handover or a
+    /// crash with a read out resumes it at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agy_pending: Vec<AgyTouched>,
+    /// The seat's write counter behind [`AgyTouched::witness`].
+    #[serde(default, skip_serializing_if = "crate::board::zero_reviews")]
+    pub agy_witness: u64,
+    /// Each file's last successful classification, the newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agy_classified: Vec<AgyClassified>,
     /// Ephemeral observations of agy's lead turn and the work its title lists.
     #[serde(skip)]
     pub agy_stop: AgyStop,
@@ -885,6 +897,9 @@ impl SessionRecord {
             agy_artifact: AgyArtifact::Unseen,
             agy_review_count: 0,
             agy_touched: Vec::new(),
+            agy_pending: Vec::new(),
+            agy_witness: 0,
+            agy_classified: Vec::new(),
             agy_stop: AgyStop::None,
             agy_background_tasks: 0,
             codex_generation: None,
@@ -2409,6 +2424,11 @@ pub struct NoteMeta {
 pub struct NoteArtifact {
     pub rev: u64,
     pub digest: String,
+    /// The publish's own sequence (Claude Code's `seq`), when it has one: a
+    /// publish older than the newest one written is a replay and writes
+    /// nothing, so a late frame never rolls a page's note back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     pub opens: NoteOpens,
 }
 
@@ -2461,10 +2481,40 @@ impl NoteOpens {
 pub struct AgyTouched {
     pub lead: String,
     pub name: String,
+    /// Which write of the file this is, from the seat's own counter
+    /// (`SessionRecord::agy_witness`): a read that comes back for an older
+    /// one than the seat now holds writes nothing.
+    #[serde(default)]
+    pub witness: u64,
+    /// Reads that could not finish (an unreadable sidecar, a file changing
+    /// under the read); dropped at [`AGY_READ_ATTEMPTS`].
+    #[serde(default)]
+    pub attempts: u8,
+}
+
+impl AgyTouched {
+    pub fn same_file(&self, other: &AgyTouched) -> bool {
+        self.lead == other.lead && self.name == other.name
+    }
+}
+
+/// The last thing a seat learned about one agy file (T-1410): whether a
+/// write's metadata marked it meant for the person and asking nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyClassified {
+    pub lead: String,
+    pub name: String,
+    pub public: bool,
 }
 
 /// The most artifacts one seat holds for its next notes write.
 pub const AGY_TOUCHED_MAX: usize = 16;
+/// The most artifact notes one seat owes at once, waiting reads included.
+pub const AGY_PENDING_MAX: usize = 32;
+/// The most files whose last classification one seat remembers.
+pub const AGY_CLASSIFIED_MAX: usize = 32;
+/// How many times an owed read is tried before it is let go.
+pub const AGY_READ_ATTEMPTS: u8 = 3;
 
 /// A REGISTRY entry: the vocabulary, and what each name looks like.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
