@@ -172,6 +172,11 @@ impl App {
             }
         }
         const CHANGED: &str = "text changed while reading clipboard ∙ paste again";
+        // The text, for the collection's check once it has landed whole.
+        let read = match &result {
+            Ok(Pasted::Text(text)) => Some(text.clone()),
+            _ => None,
+        };
         let one_line = self.board_field();
         self.status = match (&mut self.mode, pending.landing) {
             (Mode::Editor(ed), Landing::Editor { body, .. }) => {
@@ -206,6 +211,10 @@ impl App {
             }
             _ => return false,
         };
+        // Whole, into the note or the ask: maybe the collection (T-1579).
+        if let Some(text) = read.filter(|_| self.status == "text pasted") {
+            self.pasted_whole(&text);
+        }
         true
     }
 

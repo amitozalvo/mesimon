@@ -99,6 +99,14 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
     let ink = &theme.rest;
     let word = screen_word(app);
     let mut spans = vec![chip(app, &word), Span::raw("  ".to_string())];
+    // A collected ticket's page says so for as long as it is (T-1579): the
+    // chip names the ticket either way, and a status is gone at the next key.
+    if let Screen::Ticket { ticket, .. } = &app.screen {
+        if let Some(clause) = app.collected_clause(*ticket) {
+            spans.push(Span::styled(clause, theme.dim2()));
+            spans.push(Span::raw("   ".to_string()));
+        }
+    }
     spans.extend(breadcrumb(app, ink));
     let mut awake = Vec::new();
     // The preference reserves a fixed-width label; activity changes its text
@@ -517,10 +525,13 @@ fn suggestion_chip(app: &App, budget: usize) -> Vec<Span<'static>> {
     // Every offer is taken from the menu, so every chip names `esc`. One that
     // also has a key of its own names that first — a key that works right now
     // should not need a menu to be found.
+    // While a collection exists the first Esc clears it (T-1579), so the
+    // menu is two away.
+    let esc = if app.collected() > 0 { "esc esc" } else { "esc" };
     if top.key.is_empty() {
-        text.push_str(" (esc)");
+        text.push_str(&format!(" ({esc})"));
     } else {
-        text.push_str(&format!(" ({} ∙ esc)", top.key));
+        text.push_str(&format!(" ({} ∙ {esc})", top.key));
     }
     let mark = crate::glyphs::suggest_mark(theme.glyph_tier());
     if text.width() + 2 > budget {
@@ -657,6 +668,9 @@ pub(super) fn hover_line(app: &App, width: usize) -> Option<Line<'static>> {
     if !at_rest || app.header_focus || app.tag_armed.is_some() {
         return None;
     }
+    if let Some(line) = collect_line(app, width) {
+        return Some(line);
+    }
     let ticket = app.selected_ticket()?;
     let theme = &app.theme;
     let key = format!(" {} ", ticket.short_key);
@@ -674,6 +688,48 @@ pub(super) fn hover_line(app: &App, width: usize) -> Option<Line<'static>> {
         Span::styled(key, theme.dim2()),
         Span::styled(title, theme.dim1()),
         Span::styled(stats, theme.dim2()),
+    ]))
+}
+
+/// While a collection exists (T-1579) the hover row is its standing hint,
+/// in place of the cursor card's name: what is collected, in press order,
+/// and the key that clears it — `✓ 2 collected: T-1, T-3 ∙ esc clears`. The
+/// keys give way first, from the end, to `… +N`.
+fn collect_line(app: &App, width: usize) -> Option<Line<'static>> {
+    let keys = app.collected_keys();
+    if keys.is_empty() {
+        return None;
+    }
+    let theme = &app.theme;
+    let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { 'v' } else { '✓' };
+    let head = format!(" {mark} {} collected", keys.len());
+    let tail_w = " ∙ esc clears".width() + 1;
+    let room = width.saturating_sub(head.width() + 2 + tail_w);
+    let mut list = String::new();
+    for (i, k) in keys.iter().enumerate() {
+        let sep = if i == 0 { "" } else { ", " };
+        let more = format!(", … +{}", keys.len() - i);
+        let fits_all = list.width() + sep.width() + k.width() <= room;
+        let fits_more = i + 1 == keys.len() || list.width() + sep.width() + k.width() + more.width() <= room;
+        if !(fits_all && fits_more) {
+            if i == 0 {
+                list = format!("… +{}", keys.len());
+            } else {
+                list.push_str(&more);
+            }
+            break;
+        }
+        list.push_str(sep);
+        list.push_str(k);
+    }
+    let bold = Style::default().fg(theme.rest.base).add_modifier(Modifier::BOLD);
+    Some(Line::from(vec![
+        Span::styled(head, bold),
+        Span::styled(": ".to_string(), theme.dim2()),
+        Span::styled(list, theme.dim1()),
+        Span::styled(" ∙ ".to_string(), theme.dim3()),
+        Span::styled("esc".to_string(), bold),
+        Span::styled(" clears".to_string(), theme.dim2()),
     ]))
 }
 
@@ -768,7 +824,18 @@ pub(super) fn hint_spans(
     ink: &Ramp,
     budget: usize,
 ) -> Vec<Span<'static>> {
-    spell(items, ink, budget, false, |b| (b.hint)(ctx).into())
+    spell(items, ink, budget, false, |b| word_with_count(b, ctx))
+}
+
+/// A hint's word, with the one count a `&'static` hint cannot carry: the
+/// board's Esc while a collection exists says how many it clears (T-1579).
+fn word_with_count(b: &Binding, ctx: &Ctx) -> std::borrow::Cow<'static, str> {
+    let word = (b.hint)(ctx);
+    if b.verb == keymap::Verb::Menu && ctx.collected > 0 {
+        format!("{word} {}", ctx.collected).into()
+    } else {
+        word.into()
+    }
 }
 
 /// `hint_spans`' body, and the footer's: each binding's key and `word`, to

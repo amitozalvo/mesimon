@@ -8,18 +8,18 @@
    │ MOVE AROUND                     TICKETS                                           SESSIONS                     │
    │   hjkl      move around           o         new ticket                              x         sleep sessions   │
    │   g         top of column         c         copy id                                                            │
-   │   G         bottom of column      > <       move card, stay on original column    VIEW                         │
-   │   enter     ticket                HJKL      move card                               !         terminal         │
-   │   space     ticket                O         new column                              P         show every reply │
-   │   /         search                r         rename                                  $         show costs       │
-   │                                   ^o        crown                                   b         table            │
-   │                                   tab       description                                                        │
-   │                                   n         note                                  APP                          │
-   │                                   ^t        tags                                    ,         settings         │
-   │                                   a         archive                                 esc       menu             │
-   │                                   z         snooze                                  q         quit             │
-   │                                   d         delete                                  ?         keys             │
-   │                                                                                     ^L        redraw           │
+   │   G         bottom of column      C         collect                               VIEW                         │
+   │   enter     ticket                > <       move card, stay on original column      !         terminal         │
+   │   space     ticket                HJKL      move card                               P         show every reply │
+   │   /         search                O         new column                              $         show costs       │
+   │                                   r         rename                                  b         table            │
+   │                                   ^o        crown                                                              │
+   │                                   tab       description                           APP                          │
+   │                                   n         note                                    ,         settings         │
+   │                                   ^t        tags                                    esc       menu             │
+   │                                   a         archive                                 q         quit             │
+   │                                   z         snooze                                  ?         keys             │
+   │                                   d         delete                                  ^L        redraw           │
    │                                                                                     ^Z        suspend mesimon  │
    ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 

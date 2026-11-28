@@ -512,6 +512,9 @@ pub enum Verb {
     /// on the same ticket copies its title, a third the two together, and
     /// round again. Any other verb starts the cycle over.
     CopyTicket,
+    /// `C` (T-1579): add the ticket to this client's collection, or take it
+    /// off; every press copies the whole collection's keys, `T-1, T-3`.
+    CollectTicket,
     /// `y y` — copy the selected board card.
     DuplicatePrefix,
     Duplicate,
@@ -1365,6 +1368,11 @@ pub struct Ctx {
     pub has_ticket: bool,
     /// What the next `c` copies (T-674): 0 the key, 1 the title, 2 both.
     pub copy_step: u8,
+    /// How many tickets this client has collected with `C` (T-1579). While
+    /// any are, the board's Esc clears them before it opens the menu.
+    pub collected: usize,
+    /// The ticket under the cursor (or the page's) is in the collection.
+    pub subject_collected: bool,
     /// More than one column exists — otherwise there is nowhere to move to.
     pub multi_column: bool,
     /// The selected ticket has at least one session record.
@@ -2308,6 +2316,21 @@ fn send_hint(c: &Ctx) -> &'static str {
 /// (A workspace of repositories held it too until T-368: a worktree there
 /// now cuts one worktree per nested repo.)
 /// `c`'s word (T-674): what this press puts on the clipboard.
+/// `C`'s word (T-1579): what this press does to the ticket.
+fn collect_hint(c: &Ctx) -> &'static str {
+    if c.subject_collected {
+        "uncollect"
+    } else {
+        "collect"
+    }
+}
+
+/// `C` collects a live ticket, never an archived one (a snooze is an archive
+/// with a deadline), and never while a link is picked.
+fn collect_avail(c: &Ctx) -> bool {
+    c.has_ticket && !c.ticket_archived && !c.link_picked
+}
+
 fn copy_hint(c: &Ctx) -> &'static str {
     match c.copy_step {
         0 => "copy id",
@@ -2762,6 +2785,20 @@ static BOARD: &[Binding] = &[
         show: "c",
         hint: copy_hint,
         avail: |c| c.has_ticket,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        // Shift widens `c` (T-1579): many tickets instead of one. Overlay-
+        // only like `c`; while a collection exists the footer's Esc says so.
+        // Inert under a picked link, so `c` and `C` never name two things.
+        keys: &[Key::Char('C')],
+        verb: Verb::CollectTicket,
+        show: "C",
+        hint: collect_hint,
+        avail: collect_avail,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
@@ -3393,7 +3430,10 @@ static BOARD: &[Binding] = &[
         keys: &[Key::Esc],
         verb: Verb::Menu,
         show: "esc",
-        hint: |_| "menu",
+        // One Esc on the board (an atom is bound once per scope): while a
+        // collection exists (T-1579) it clears that first, and the footer
+        // adds the count (`esc clear 2`).
+        hint: |c| if c.collected > 0 { "clear" } else { "menu" },
         avail: always,
         class: Class::Plain,
         group: Group::App,
@@ -3639,6 +3679,18 @@ static TICKET: &[Binding] = &[
         show: "c",
         hint: copy_hint,
         avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        // The board's `C` (T-1579), on the page about the same ticket.
+        keys: &[Key::Char('C')],
+        verb: Verb::CollectTicket,
+        show: "C",
+        hint: collect_hint,
+        avail: collect_avail,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
@@ -12195,9 +12247,11 @@ mod tests {
     fn shift_stays_on_one_axis() {
         let t = Ctx { sel_session: true, ticket_shells: true, ..Default::default() };
         assert_eq!(resolve(Scope::Ticket, Key::Char('c'), &t), Some(Verb::CopyTicket));
-        // `C` is gone: a ticket holds one claude, and the second seat is a
-        // shell (STALE-MAP "One claude per ticket"). Shift on `c` is inert.
-        assert_eq!(resolve(Scope::Ticket, Key::Char('C'), &t), None);
+        // `C` widens `c` (T-1579): the copy reaches many tickets, the
+        // collection's keys, where `c` copies one.
+        let on = Ctx { has_ticket: true, ..t.clone() };
+        assert_eq!(resolve(Scope::Ticket, Key::Char('C'), &on), Some(Verb::CollectTicket));
+        assert_eq!(resolve(Scope::Board, Key::Char('C'), &on), Some(Verb::CollectTicket));
         assert_eq!(resolve(Scope::Ticket, Key::Char('s'), &t), Some(Verb::Shell));
         assert_eq!(resolve(Scope::Ticket, Key::Char('S'), &t), Some(Verb::ShellNew));
         // The picker's pair is the same bargain on a motion: `hjkl` steps,

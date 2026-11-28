@@ -20917,3 +20917,116 @@ fn a_capped_competing_file_is_never_called_saved() {
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
     assert_eq!(count(&sent, "WriteCrownDoc"), 0);
 }
+
+/// The cell where `text` starts, cell by cell (a wide glyph's tail is a
+/// cell of its own, so a line's char index is not its x).
+fn find_cell(buf: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
+    let area = buf.area();
+    let want: Vec<String> = text.chars().map(String::from).collect();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let fits = want.iter().enumerate().all(|(i, c)| {
+                let cx = x + i as u16;
+                cx < area.width && buf[(cx, y)].symbol() == c
+            });
+            if fits {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// The board with T-1 and T-3 collected (T-1579), the cursor on T-5 and
+/// T-4 needing the person: `C` pressed on each, the receipt gone.
+fn collected_board(theme: Theme) -> App {
+    let mut app = App::for_test(fixture(true), theme);
+    for (col, row) in [(0, 0), (1, 0)] {
+        app.cursor_col = col;
+        app.cursor_row = Some(row);
+        press(&mut app, 'C');
+    }
+    app.cursor_col = 2;
+    app.cursor_row = Some(0);
+    app.status.clear();
+    app
+}
+
+/// The collection's look (T-1579, the author's design): a collected card
+/// grows a `✓ collected` row; every other card recedes to the move trail's
+/// grey, except the card that needs the person and the cursor's; the hover
+/// row names the list and the key that clears it, and the footer's Esc
+/// says how many.
+#[test]
+fn golden_collected_board_120() {
+    let app = collected_board(Theme::new(Flavor::Graphite, Profile::TrueColor));
+    app.spin_epoch.set(Some(std::time::Instant::now()));
+    let buf = cells(&app, 120, 30);
+    let lines = lines_of(&buf);
+    assert_eq!(lines.iter().filter(|l| l.contains("✓ collected")).count(), 1, "{lines:#?}");
+    let row = lines.iter().position(|l| l.contains("Decay treatments")).unwrap();
+    assert!(lines[row + 1].matches("✓ collected").count() == 2, "both, under their titles");
+    assert!(lines.iter().any(|l| l.contains("✓ 2 collected: T-1, T-3 ∙ esc clears")), "{lines:#?}");
+    assert!(lines.last().unwrap().ends_with("esc clear 2 ∙ ? keys"), "{lines:#?}");
+
+    let theme = &app.theme;
+    let fg = |text: &str| {
+        let (x, y) = find_cell(&buf, text).unwrap_or_else(|| panic!("{text}: {lines:#?}"));
+        buf[(x, y)].fg
+    };
+    assert_eq!(fg("Keymap validator"), theme.rest.dim3, "left out: receded");
+    assert_eq!(fg("Painted accent bar"), theme.rest.dim3);
+    assert_ne!(fg("Decay treatments"), theme.rest.dim3, "collected: as it was");
+    assert_ne!(fg("Grapheme truncation"), theme.rest.dim3, "the cursor's card reads");
+    let (x, y) = find_cell(&buf, "Adopt drawer import").unwrap();
+    assert_eq!(buf[(x, y)].bg, theme.attn, "needs-you never recedes");
+    let (x, y) = find_cell(&buf, "✓ collected").unwrap();
+    assert_eq!(buf[(x, y)].fg, theme.rest.base, "the lit half");
+    assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
+    golden("board_collected_120x30", &lines);
+
+    // The unlit half dims the row without taking it away.
+    app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(1050)));
+    let buf = cells(&app, 120, 30);
+    let (x, y) = find_cell(&buf, "✓ collected").expect("the row stays");
+    assert_eq!(buf[(x, y)].fg, theme.rest.dim3);
+}
+
+/// The table view's row takes the collected row as its one line (T-1240).
+#[test]
+fn golden_collected_table_80() {
+    let mut app = collected_board(Theme::new(Flavor::Graphite, Profile::TrueColor));
+    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    let lines = render(&app, 80, 24);
+    let row = lines.iter().position(|l| l.contains("Decay treatments")).unwrap();
+    assert!(lines[row + 1].contains("✓ collected"), "{lines:#?}");
+    golden("board_collected_table_80x24", &lines);
+}
+
+/// Mono has no grey to step down: the left-out cards take the terminal's
+/// dim, and the collected row holds steady.
+#[test]
+fn collected_board_in_mono_dims_by_attribute() {
+    let app = collected_board(Theme::new(Flavor::Graphite, Profile::Mono));
+    let buf = cells(&app, 120, 30);
+    let (x, y) = find_cell(&buf, "Keymap validator").unwrap();
+    assert!(buf[(x, y)].modifier.contains(Modifier::DIM));
+    let (x, y) = find_cell(&buf, "Decay treatments").unwrap();
+    assert!(!buf[(x, y)].modifier.contains(Modifier::DIM));
+    // The ASCII tier's mark, as everywhere in mono.
+    let lines = lines_of(&buf);
+    assert!(lines.iter().any(|l| l.contains("  v collected")), "{lines:#?}");
+}
+
+/// A collected ticket's page names its place in the list beside the chip,
+/// for as long as it is collected (T-1579).
+#[test]
+fn a_collected_ticket_page_says_so_in_its_header() {
+    let mut app = collected_board(Theme::new(Flavor::Graphite, Profile::TrueColor));
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].contains("TICKET (T-3)   ✓ collected 2 of 2   mesimon"), "{:?}", lines[0]);
+    app.screen = Screen::Ticket { ticket: ulid_n(2), rail_idx: 0 };
+    let lines = render(&app, 120, 30);
+    assert!(!lines[0].contains("collected"), "{:?}", lines[0]);
+}

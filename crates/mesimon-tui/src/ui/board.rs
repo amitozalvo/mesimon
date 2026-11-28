@@ -411,6 +411,8 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 app.ticket_note_links(t.id),
                 !left && app.moved_unseen(t.id),
                 glide,
+                // A move's trail is where the card was, not the card.
+                if left { None } else { app.collect_mark(t.id) },
             )
         };
         let (mut lines, end) = render(open, peek.as_deref());

@@ -2497,6 +2497,10 @@ pub struct App {
     /// `c`'s cycle (T-674): the ticket the last press copied from and what
     /// it copied (0 id, 1 title, 2 both). Any other verb clears it.
     copy_cycle: Option<(ulid::Ulid, u8)>,
+    /// The tickets `C` collected (T-1579), in press order, and the text its
+    /// last copy offered. In a cell: every copy forgets the offer, and a
+    /// copy is a `&self` step.
+    collect: std::cell::RefCell<crate::collect::Collect>,
     /// The m flow's dialog (T-431): open from the first `m` until the
     /// second performs what it names, Esc declines, or a stray key cancels
     /// — never while a merge is running inside it.
@@ -3239,6 +3243,7 @@ impl App {
             theme,
             resume_refused: None,
             copy_cycle: None,
+            collect: Default::default(),
             merge_dialog: None,
             transcript: None,
             adopt_armed: None,
@@ -3559,7 +3564,11 @@ impl App {
 
     /// `text` to the clipboard, the status line's words for it back. The
     /// tour's practice board copies only when a person pressed the key.
+    /// Every explicit copy in this client comes through here, so the
+    /// collection's offer is forgotten the moment anything else is copied
+    /// (T-1579): a paste of other words must never read as the list.
     fn copy(&self, subject: &str, text: &str) -> String {
+        self.collect.borrow_mut().offer(None);
         if self.practice && !self.practice_copies {
             return format!("{subject} copied");
         }
@@ -5146,6 +5155,7 @@ impl App {
         self.lay_held(&mut board);
         self.note_lowered_hands(&board);
         let held = self.rail_key();
+        self.prune_collect(&board);
         self.board = Arc::new(board);
         self.transcript_links_dirty();
         self.reindex_columns();
@@ -6471,7 +6481,7 @@ impl App {
                     let text = std::mem::take(&mut *self.selected_text.borrow_mut());
                     if a != b || (word && !text.trim().is_empty()) {
                         if !text.trim().is_empty() {
-                            self.status = crate::clipboard::copy_status("selection", &text);
+                            self.status = self.copy("selection", &text);
                         }
                         self.last_click.set(None);
                         return Ok(true);
@@ -7093,6 +7103,9 @@ impl App {
         };
         if pasted.trimmed {
             self.status = format!("paste trimmed ∙ {what} holds at most {}", limit_words(limit));
+        } else if matches!(what, "an ask" | "a note") {
+            // Words to an agent or a note: where a collection is pasted.
+            self.pasted_whole(text);
         }
         if matches!(self.mode, Mode::Search(_)) {
             self.research(false);
@@ -10695,6 +10708,8 @@ impl App {
             col_offers_word: cs.offers().word(),
             has_ticket: subject.is_some(),
             copy_step: subject.map_or(0, |id| self.copy_step(id)),
+            collected: self.collect.borrow().len(),
+            subject_collected: subject.is_some_and(|id| self.collect.borrow().contains(id)),
             multi_column: self.columns().len() > 1,
             ticket_has_sessions: !sessions.is_empty(),
             ticket_has_hands: self
@@ -11672,7 +11687,7 @@ impl App {
                 // Once brew has swapped the binary, the exe's mtime moves and
                 // the board offers `U` like after any install.
                 self.status =
-                    crate::clipboard::copy_status("brew upgrade mesimon", "brew upgrade mesimon");
+                    self.copy("brew upgrade mesimon", "brew upgrade mesimon");
             }
             Verb::InstallUpdate => {
                 // The fresh read may move the channel, and with it the offer:
@@ -11743,6 +11758,11 @@ impl App {
             Verb::Act => self.act(scope)?,
             Verb::Back => self.back(scope),
             Verb::Quit => self.quit = true,
+            // The board's one Esc (T-1579): a collection first, then the menu.
+            Verb::Menu if !self.collect.borrow().is_empty() => {
+                self.collect.borrow_mut().clear();
+                self.status = "list cleared".into();
+            }
             Verb::Menu => self.mode = Mode::Menu { idx: 0 },
             // The dialog opens on its section list, on the first section
             // and the machine's settings (T-717), Theme on this board's
@@ -11971,6 +11991,7 @@ impl App {
                 }
             }
             Verb::CopyTicket => self.copy_ticket(),
+            Verb::CollectTicket => self.collect_ticket(),
             Verb::DuplicatePrefix => {
                 if let Some(id) = self.subject() {
                     self.duplicate_armed = Some(id);
@@ -12551,7 +12572,7 @@ impl App {
                 }
             }
             Verb::BriefCopy => {
-                self.status = crate::clipboard::copy_status("brief", mesimon_core::brief::TEXT);
+                self.status = self.copy("brief", mesimon_core::brief::TEXT);
             }
             // Notifications (T-282). The door, then its five rows — every
             // one of them through `set_pref`, the tail every preference
@@ -13669,6 +13690,117 @@ impl App {
             status
         };
         self.copy_cycle = Some((id, step));
+    }
+
+    /// `C` (T-1579): the subject onto the collection or off it, and the
+    /// whole collection's keys to the clipboard, `T-1, T-3`, in press order.
+    fn collect_ticket(&mut self) {
+        let Some(id) = self.subject() else { return };
+        let Some(t) = self.board.ticket(id) else { return };
+        if t.is_archived() {
+            self.status = "archived tickets are not collected".into();
+            return;
+        }
+        let key = t.short_key.clone();
+        let added = self.collect.borrow_mut().toggle(id);
+        let removed = if added { String::new() } else { format!("{key} removed ∙ ") };
+        let keys = self.collected_keys();
+        if keys.is_empty() {
+            self.collect.borrow_mut().offer(None);
+            self.status = format!("{key} removed ∙ list empty");
+            return;
+        }
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let text = crate::collect::join(&refs);
+        let n = keys.len();
+        // The receipt names the keys while they fit beside its words.
+        let subject = if n <= 6 {
+            text.clone()
+        } else {
+            format!("{}, … {}", keys[0], keys[n - 1])
+        };
+        let status = self.copy(&subject, &text);
+        let handed = !status.starts_with("could not copy");
+        self.collect.borrow_mut().offer(handed.then(|| text.clone()));
+        self.status = if status.ends_with(" copied") {
+            format!("{removed}{status} ∙ {n} collected ∙ C again removes")
+        } else {
+            format!("{removed}{n} collected ∙ {status}")
+        };
+    }
+
+    /// The collected tickets' keys, in press order.
+    pub(crate) fn collected_keys(&self) -> Vec<String> {
+        let collect = self.collect.borrow();
+        collect
+            .ids()
+            .iter()
+            .filter_map(|id| self.board.ticket(*id).map(|t| t.short_key.clone()))
+            .collect()
+    }
+
+    /// How a card wears the collection (T-1579): `None` while there is none,
+    /// `Some(true)` collected, `Some(false)` left out.
+    pub(crate) fn collect_mark(&self, id: ulid::Ulid) -> Option<bool> {
+        let collect = self.collect.borrow();
+        (!collect.is_empty()).then(|| collect.contains(id))
+    }
+
+    /// The ticket page's words for a collected ticket (T-1579): `✓
+    /// collected 2 of 3`, its place in press order; `None` when it is not.
+    pub(crate) fn collected_clause(&self, ticket: ulid::Ulid) -> Option<String> {
+        let collect = self.collect.borrow();
+        let at = collect.ids().iter().position(|id| *id == ticket)?;
+        let mark = if self.theme.glyph_tier() == crate::glyphs::Tier::Ascii { 'v' } else { '✓' };
+        Some(format!("{mark} collected {} of {}", at + 1, collect.len()))
+    }
+
+    /// How many tickets are collected.
+    pub(crate) fn collected(&self) -> usize {
+        self.collect.borrow().len()
+    }
+
+    /// A paste that landed whole in one of this client's own fields (T-1579):
+    /// when it is exactly the collection's last copy, the list has done its
+    /// job, and the status says so after the paste's own words.
+    pub(crate) fn pasted_whole(&mut self, text: &str) {
+        if !self.collect.borrow().matches_paste(text) {
+            return;
+        }
+        self.collect.borrow_mut().clear();
+        self.status = if self.status.is_empty() {
+            "list cleared".into()
+        } else {
+            format!("{} ∙ list cleared", self.status)
+        };
+    }
+
+    /// The collection keeps only tickets still on `next`, the board about to
+    /// be drawn, and not archived there (a snooze is an archive with a
+    /// deadline). What left is said once, by the key the board on screen
+    /// knew it by, and the clipboard is not touched (T-1579).
+    fn prune_collect(&mut self, next: &mesimon_core::board::Board) {
+        if self.collect.borrow().is_empty() {
+            return;
+        }
+        let mut gone: Vec<(String, &'static str)> = Vec::new();
+        let shown = &self.board;
+        self.collect.borrow_mut().retain(|id| {
+            let why = match next.ticket(id) {
+                Some(t) if !t.is_archived() => return true,
+                Some(_) => "archived",
+                None => "no longer on the board",
+            };
+            let key = next.ticket(id).or_else(|| shown.ticket(id)).map(|t| t.short_key.clone());
+            gone.push((key.unwrap_or_else(|| "a ticket".into()), why));
+            false
+        });
+        if gone.is_empty() {
+            return;
+        }
+        let keys: Vec<&str> = gone.iter().map(|(k, _)| k.as_str()).collect();
+        let why = if gone.iter().all(|(_, w)| *w == gone[0].1) { gone[0].1 } else { "archived or gone" };
+        self.status = format!("{} left the list: {why}", keys.join(", "));
     }
 
     fn subject(&self) -> Option<ulid::Ulid> {
@@ -15507,7 +15639,7 @@ impl App {
                 self.dispatch(Verb::Mesophon, Key::Enter, Scope::Sharing, &self.ctx())
             }
             SharingRow::ControlOrigin => {
-                self.status = crate::clipboard::copy_status("browser URL", &self.control.origin);
+                self.status = self.copy("browser URL", &self.control.origin);
                 Ok(())
             }
             SharingRow::ControlEnable => {
@@ -15563,7 +15695,7 @@ impl App {
                 if self.opener.is_some() {
                     self.open_outside(url.into());
                 } else {
-                    self.status = crate::clipboard::copy_status("license page", url);
+                    self.status = self.copy("license page", url);
                 }
                 Ok(())
             }
@@ -15601,7 +15733,7 @@ impl App {
             SharingRow::InviteViewer => self.send(Command::MintInvite { role: "viewer".into() }),
             SharingRow::Code(code) => {
                 let what = if self.mesophon_dialog { "pairing code" } else { "invite code" };
-                self.status = crate::clipboard::copy_status(what, &code);
+                self.status = self.copy(what, &code);
                 Ok(())
             }
             SharingRow::Member(device) if armed => {
@@ -33286,6 +33418,139 @@ mod tests {
         press(&mut app, 'c');
         assert_eq!(copied().as_deref(), Some("ticket 1"));
         assert!(matches!(app.screen, Screen::Ticket { .. }), "no handover");
+    }
+
+    /// `C` collects (T-1579): each press puts the ticket on the list or
+    /// takes it off and copies the whole list's keys in press order; the
+    /// board's one Esc clears the list before it opens the menu; `c` copies
+    /// one ticket and keeps the list, but forgets its offer.
+    #[test]
+    fn shift_c_collects_in_press_order_and_esc_clears_before_the_menu() {
+        let copied = || crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
+        let esc = |app: &mut App| app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let (mut app, _, _) = app_with_claude(SessionState::Sleeping, false);
+        let (t1, t2, t3) = (ulid::Ulid(1), ulid::Ulid(2), ulid::Ulid(3));
+        assert_eq!(app.collect_mark(t1), None, "no list, no marks");
+        assert_eq!(
+            keymap::hint_for(Scope::Board, Verb::CollectTicket, &app.ctx()),
+            Some(("C", "collect"))
+        );
+        assert_eq!(keymap::hint_for(Scope::Board, Verb::Menu, &app.ctx()), Some(("esc", "menu")));
+        press(&mut app, 'j');
+        press(&mut app, 'C');
+        assert_eq!(copied().as_deref(), Some("T-2"));
+        assert_eq!(app.status, "T-2 copied ∙ 1 collected ∙ C again removes");
+        press(&mut app, 'k');
+        press(&mut app, 'C');
+        assert_eq!(copied().as_deref(), Some("T-2, T-1"), "press order, not board order");
+        assert_eq!(app.status, "T-2, T-1 copied ∙ 2 collected ∙ C again removes");
+        assert_eq!((app.collect_mark(t1), app.collect_mark(t3)), (Some(true), Some(false)));
+        assert_eq!(
+            keymap::hint_for(Scope::Board, Verb::CollectTicket, &app.ctx()),
+            Some(("C", "uncollect"))
+        );
+        assert_eq!(keymap::hint_for(Scope::Board, Verb::Menu, &app.ctx()), Some(("esc", "clear")));
+
+        // Again on a collected card takes it off and copies what is left.
+        press(&mut app, 'C');
+        assert_eq!(copied().as_deref(), Some("T-2"));
+        assert_eq!(app.status, "T-1 removed ∙ T-2 copied ∙ 1 collected ∙ C again removes");
+        assert_eq!(app.collect_mark(t2), Some(true));
+
+        // `c` copies the one ticket; the list stays, its offer does not.
+        press(&mut app, 'c');
+        assert_eq!(copied().as_deref(), Some("T-1"));
+        assert_eq!(app.collected(), 1);
+        assert!(!app.collect.borrow().matches_paste("T-2"), "the clipboard moved on");
+
+        // The ticket page's `C` is the same list.
+        app.screen = Screen::Ticket { ticket: t1, rail_idx: 0 };
+        press(&mut app, 'C');
+        assert_eq!(copied().as_deref(), Some("T-2, T-1"));
+        assert_eq!(app.collected_clause(t1).as_deref(), Some("✓ collected 2 of 2"));
+        // Its Esc is Back, and the list rides it to the board.
+        esc(&mut app);
+        assert_eq!(app.screen, Screen::Board);
+        assert_eq!(app.collected(), 2);
+
+        // On the board the first Esc clears, the clipboard untouched; the
+        // second opens the menu.
+        let before = crate::clipboard::COPIED.with(|c| c.borrow().len());
+        esc(&mut app);
+        assert_eq!(app.collected(), 0);
+        assert_eq!(app.collect_mark(t2), None);
+        assert_eq!(app.status, "list cleared");
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(crate::clipboard::COPIED.with(|c| c.borrow().len()), before);
+        esc(&mut app);
+        assert!(matches!(app.mode, Mode::Menu { .. }), "{:?}", app.mode);
+
+        // The last one off leaves nothing to copy, and says so.
+        app.mode = Mode::Normal;
+        press(&mut app, 'C');
+        press(&mut app, 'C');
+        assert_eq!(app.collected(), 0);
+        assert!(app.status.ends_with("removed ∙ list empty"), "{}", app.status);
+    }
+
+    /// A paste that lands whole in an ask or a note and is exactly the
+    /// list's copy clears the list (T-1579); a near miss, a title field or
+    /// another copy since never does.
+    #[test]
+    fn only_a_whole_paste_of_the_list_into_an_ask_clears_it() {
+        let (mut app, _, _) = app_with_claude(SessionState::Sleeping, false);
+        app.rich_keys = true;
+        press(&mut app, 'C');
+        assert_eq!(app.collected(), 1);
+        // A title is not where a list goes.
+        press(&mut app, 'r');
+        assert!(matches!(app.mode, Mode::Input { purpose: InputPurpose::Rename { .. }, .. }));
+        app.on_paste("T-1").unwrap();
+        assert_eq!(app.collected(), 1, "a rename's paste");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert!(matches!(app.mode, Mode::Input { purpose: InputPurpose::Prompt { .. }, .. }));
+        app.on_paste("T-10").unwrap();
+        assert_eq!(app.collected(), 1, "T-1 is not inside T-10");
+        app.on_paste("see T-1").unwrap();
+        assert_eq!(app.collected(), 1, "nor a sentence quoting it");
+        app.on_paste(" T-1\r\n").unwrap();
+        assert_eq!(app.collected(), 0, "the list, give or take its line end");
+        assert_eq!(app.status, "list cleared");
+    }
+
+    /// A collected ticket archived (or snoozed) or deleted leaves the list
+    /// on the next board, said once by its key; the clipboard is untouched.
+    /// An archived ticket is never collected (T-1579).
+    #[test]
+    fn an_archived_ticket_leaves_the_list_and_is_never_collected() {
+        let mut app = app_three_columns();
+        press(&mut app, 'C');
+        press(&mut app, 'j');
+        press(&mut app, 'C');
+        assert_eq!(app.collected_keys(), vec!["T-1".to_string(), "T-2".to_string()]);
+        let copies = crate::clipboard::COPIED.with(|c| c.borrow().len());
+        let mut b = board_three_columns();
+        b.tickets[0].archived = Some(mesimon_core::board::Archived {
+            at: "@100".into(),
+            by: "local".into(),
+            until: Some("@200".into()),
+            needs_you: false,
+        });
+        app.absorb(Snapshot { board: b.clone(), ..Default::default() });
+        assert_eq!(app.collected_keys(), vec!["T-2".to_string()]);
+        assert_eq!(app.status, "T-1 left the list: archived");
+        assert_eq!(crate::clipboard::COPIED.with(|c| c.borrow().len()), copies);
+        b.tickets.retain(|t| t.id != ulid::Ulid(2));
+        app.absorb(Snapshot { board: b, ..Default::default() });
+        assert_eq!(app.collected(), 0);
+        assert_eq!(app.status, "T-2 left the list: no longer on the board");
+
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
+        let ctx = app.ctx();
+        assert!(ctx.ticket_archived);
+        assert_eq!(keymap::resolve(Scope::Ticket, Key::Char('C'), &ctx), None);
     }
 
     /// The legacy floor. A terminal that cannot spell Shift+Enter sends a

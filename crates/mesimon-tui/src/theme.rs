@@ -1832,6 +1832,32 @@ impl Theme {
 
     /// Fade only an untagged bar toward its neutral shadow. Tag colors no
     /// longer share the selection ladder: dimming them hid their identity.
+    /// A card the collection left out (T-1579): the move trail's grey for
+    /// every ink, the tag bar faded most of the way into the ground, no
+    /// weight. `err` keeps its hue — an alarm holds in a de-emphasis — and
+    /// where the profile has no ramp to step down, the terminal's dim.
+    pub(crate) fn muted(&self, s: Style) -> Style {
+        let mut s = s.remove_modifier(Modifier::BOLD);
+        if s.fg != Some(self.err) {
+            s.fg = Some(self.rest.dim3);
+        }
+        if s.underline_color.is_some() {
+            s.underline_color = Some(self.rest.dim3);
+        }
+        if let Some(bg) = s.bg.filter(|bg| Some(*bg) != self.bg) {
+            s.bg = Some(if self.profile == Profile::TrueColor {
+                let ground = self.bg.unwrap_or(hex(self.flavor.palette().truecolor.shadow));
+                mix(bg, ground, 0.35)
+            } else {
+                self.bar_ghost
+            });
+        }
+        if !self.has_colour() {
+            s = s.add_modifier(Modifier::DIM);
+        }
+        s
+    }
+
     pub(crate) fn faded(&self, base: Color, level: TagLevel) -> Color {
         // A tintless palette still fades its neutral block: the ladder is the
         // card's, not the ring's.

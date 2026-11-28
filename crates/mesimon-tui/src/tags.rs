@@ -183,6 +183,14 @@ impl StripeEnd {
         })
     }
 
+    /// The same end, receded with the card it ends (T-1579).
+    pub(crate) fn muted(self, theme: &Theme) -> Self {
+        let StripeEnd { mut foot, mut hang } = self;
+        foot.style = theme.muted(foot.style);
+        hang.style = theme.muted(hang.style);
+        StripeEnd { foot, hang }
+    }
+
     /// Close the stripe on this row, the card's last.
     pub(crate) fn foot(&self, line: &mut Line<'static>) {
         first_cell(line, self.foot.clone());

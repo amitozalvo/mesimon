@@ -6,18 +6,18 @@
 
   PREVIEW                                                                                  SESSIONS                  2
 
-    ● working                                                                             ⠋ ✻ claude               >1y
-    nothing said ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────╮             >1y
-                 │ MOVE AROUND                   TICKETS                 SESSIONS                    │
+    ● working    ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────╮             >1y
+    nothing said │ MOVE AROUND                   TICKETS                 SESSIONS                    │             >1y
                  │   jk        select session      c         copy id       enter     focus           │
-                 │   q         board               ^o        crown         !         terminal        │
-                 │                                 r         rename        x         sleep           │
-                 │                                 n         describe                                │
-                 │                                 N         new note    APP                         │
-                 │                                 ^t        tags          ,         settings        │
-                 │                                 a         archive       ?         keys            │
-                 │                                 z         snooze        ^L        redraw          │
-                 │                                 d         delete        ^Z        suspend mesimon │
+                 │   q         board               C         collect       !         terminal        │
+                 │                                 ^o        crown         x         sleep           │
+                 │                                 r         rename                                  │
+                 │                                 n         describe    APP                         │
+                 │                                 N         new note      ,         settings        │
+                 │                                 ^t        tags          ?         keys            │
+                 │                                 a         archive       ^L        redraw          │
+                 │                                 z         snooze        ^Z        suspend mesimon │
+                 │                                 d         delete                                  │
                  ╰───────────────────────────────────────────────────────────────────────────────────╯
 
 

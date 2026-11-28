@@ -53771,3 +53771,44 @@ under `Active:` through `playbook_preview`'s fallback to that body. Verified by
 `a_recovered_playbook_shows_the_file_read_before_its_snapshot`, extended through the external
 deletion and two `b` switches: the starter is shown, `Active:` is gone, and 0 creates are sent.
 It fails with the clear removed.
+## `C` collects tickets: their keys on the clipboard, the rest muted, `✓ collected` flashing (T-1579, 2026-11-29, "shift + C to copy multiple tickets")
+
+**Shipped.** `C` on a card or a ticket page (`Verb::CollectTicket`, `mutates: false`, overlay-
+only like `c`) puts the ticket on this client's collection or takes it off, and copies the
+whole collection's keys in press order, `T-1, T-3`. `crate::collect::Collect` holds the ids
+and `offered`, the exact text the last `C` handed the clipboard. The two stay apart: the marks
+mean "collected here", never "on the clipboard". Client state only: never persisted, not on
+the wire, and gone with the process (a board switch is an exec).
+
+**Look (the author's design, approved on a mock).** While a collection exists, every card
+not on it recedes through `Theme::muted`: the move trail's `dim3` on every ink, bold dropped,
+the tag bar mixed 35% into the ground (a ghost bar below truecolor), and SGR dim in mono. The
+stripe end recedes with it. Three cards never mute: the needs-you card (the alarm rule), the
+cursor's card, and a card mid-gesture (delete, archive, the move ghost). An `err` ink keeps its
+hue. A collected card gains a row under its title, `✓ collected` (`v` on the ASCII tier),
+flashing on `glyphs::pulse_lit`'s one-second beat: fg base to `dim3`, never SGR blink, never
+gone. In the table view that row is the row's one line. The card renderer's three returns all
+pass through one `finish` closure, so the row and the muting reach the table and the ghost.
+
+**The hint (the author: "add a hint during collection escape to clear").** While a collection
+exists, the hover row is `✓ 2 collected: T-1, T-3 ∙ esc clears` in place of the cursor card's
+name (the keys give way from the end to `… +N`). The footer's Esc reads `esc clear 2`: the
+board has one Esc binding (`no_key_bound_twice_in_a_chain`), so `Verb::Menu`'s hint is
+contextual, and `chrome::word_with_count` adds the count a `&'static` hint cannot carry. The
+first Esc clears and the next opens the menu, so the suggestion chip says `(esc esc)`. The
+ticket page's Esc stays Back; its header shows `✓ collected 2 of 3` beside the chip.
+
+**Clearing.** Esc on the board. A paste that lands whole (bracketed, or `^v` text) in the ask
+field or a note body, and equals `offered` with surrounding whitespace trimmed, clears the
+list. `T-1` never matches inside `T-10`, and a trimmed, changed, image or other-field paste
+never clears. Every explicit copy goes through `App::copy`, which forgets the offer, so a
+paste of other words never reads as the list. That covers the six direct `copy_status` sites,
+which now go through it. A collected ticket that a snapshot shows archived (a snooze too) or
+gone leaves the list, said once (`T-1 left the list: archived`), and the clipboard is not
+touched. An archived ticket is never collected, and `C` is inert under a picked link.
+
+**Refuted.** A dashed or animated outline: a card is one borderless row, so there are no
+cells to draw it in. The key in the corner slot (rev 2): the author found it too hard to tell
+apart. Clearing on detach: `handover::run` serves editors, shells, gates and failed focus too,
+so a detach proves no paste, and the list survives it. `App::targets()` is deferred until a
+bulk mutation exists, so a copy never quietly widens what a later move or archive acts on.

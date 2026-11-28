@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui  !1    7 tickets
+
+  TODO  2
+▋ Decay treatments                             claude                       >1y
+▋ ✓ collected
+▋ Keymap validator                             claude                       >1y
+
+  IN PROGRESS  2
+▋ ⠋ Fix OSC-11 detection                       claude                       >1y
+▋   ✓ collected
+▋ ! Adopt drawer import                        claude                       >1y
+
+  REVIEW  2
+▋ ✓ Grapheme truncation                        claude                       >1y
+▋ x Flaky e2e on runner                        claude                       >1y
+
+  DONE  1
+▋ z Painted accent bar                         claude                       >1y
+
+
+
+
+ ✓ 2 collected: T-1, T-3 ∙ esc clears
+ enter ticket ∙ space ticket ∙ HJKL move card              esc clear 2 ∙ ? keys

@@ -6,6 +6,7 @@ mod appearance;
 mod caffeine;
 mod caffeine_watch;
 mod clipboard;
+mod collect;
 mod creature;
 mod crownacts;
 mod image_paste;

@@ -833,6 +833,7 @@ pub(super) fn render(
     links: bool,
     moved: bool,
     ghost: bool,
+    collect: Option<bool>,
 ) -> (Vec<Line<'static>>, Option<crate::tags::StripeEnd>) {
     let theme = ctx.theme;
     let t_cells = (ctx.width as usize).saturating_sub(crate::tags::BAR + 2);
@@ -959,7 +960,7 @@ pub(super) fn render(
     // A table row has no row under it for the stripe's end (T-1240): its
     // tags are thin stripes side by side instead (`tags::row_stripes`).
     let stripes = if ctx.row && !trail { crate::tags::row_stripes(theme, tags) } else { None };
-    let end = (!trail && stripes.is_none())
+    let mut end = (!trail && stripes.is_none())
         .then(|| crate::tags::StripeEnd::new(theme, tags, bar_surface))
         .flatten();
     let bar_spans = || {
@@ -1459,6 +1460,51 @@ pub(super) fn render(
         .iter()
         .find_map(|s| s.agy_worktree_trust_hint())
         .map(|hint| mesimon_core::text::scrub_cells(hint, false));
+    // How a card wears the collection (T-1579), on every road out of here.
+    let finish = |lines: &mut Vec<Line<'static>>, end: &mut Option<crate::tags::StripeEnd>| {
+        // A collected card (T-1579, the author's design): a row under its title
+        // that says so, flashing on the one-second beat the board already keeps
+        // (`glyphs::pulse_lit`) — fg on the grey ramp, never SGR blink, and it
+        // dims rather than vanishes, so the row keeps its place. A table row
+        // has one line under it at most (T-1240): this one, while collected.
+        if collect == Some(true) && !trail {
+            let ramp = if cursorish { &theme.sel } else { &theme.rest };
+            let ink = if glyphs::pulse_lit(ctx.spin) || !theme.has_colour() {
+                ramp.base
+            } else {
+                ramp.dim3
+            };
+            let mark = if tier == crate::glyphs::Tier::Ascii { 'v' } else { '✓' };
+            let mut all = bar_spans();
+            all.push(Span::raw(" ".repeat(1 + glyph_cells)));
+            all.push(Span::styled(
+                truncate(&format!("{mark} collected"), t_cells.saturating_sub(glyph_cells)),
+                Style::default().fg(ink).add_modifier(Modifier::BOLD),
+            ));
+            let used: usize = super::spans_width(&all);
+            all.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
+            let row = Line::from(all).style(acc_style);
+            if ctx.row {
+                lines.truncate(1);
+            }
+            lines.insert(1.min(lines.len()), row);
+        }
+        // Every card the collection left out recedes while it exists (T-1579),
+        // all of it at once (`Theme::muted`), so the rows keep their geometry.
+        // Never the needs-you card: the one saturated colour holds in every
+        // de-emphasis context but a move trail. Never the cursor's card, which
+        // is about to be read, nor a card mid-gesture, which has its own flash.
+        if collect == Some(false) && !(attn_card || cursorish || doomed || archiving || held || ghost) {
+            for line in lines.iter_mut() {
+                line.style = theme.muted(line.style);
+                for span in &mut line.spans {
+                    span.style = theme.muted(span.style);
+                }
+            }
+            *end = end.take().map(|e| e.muted(theme));
+        }
+    };
+
     if ctx.row {
         if row_open && !held && notice.is_none() {
             let ramp = if cursorish { &theme.sel } else { &theme.rest };
@@ -1496,6 +1542,7 @@ pub(super) fn render(
                 lines.push(Line::from(row).style(acc_style));
             }
         }
+        finish(&mut lines, &mut end);
         // The second tag's stripe beside the first, down every row.
         if let Some((_, Some(second))) = &stripes {
             for line in &mut lines {
@@ -1506,6 +1553,7 @@ pub(super) fn render(
     }
 
     if held {
+        finish(&mut lines, &mut end);
         return (lines, end);
     }
 
@@ -1847,6 +1895,8 @@ pub(super) fn render(
     if brief_last && !ship_drawn {
         lines.push(brief_row(brief));
     }
+
+    finish(&mut lines, &mut end);
 
     // No meta strip at rest (author 2026-08-30): the session dots repeated
     // the aggregate glyph — a resting card is one line, plus its stripe.
