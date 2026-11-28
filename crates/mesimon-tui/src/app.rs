@@ -3493,6 +3493,18 @@ impl App {
     /// the tour where it was asked for.
     fn finish_setup(&mut self) -> Result<()> {
         let Some(o) = self.setup.as_ref().map(|s| s.outcome()) else { return Ok(()) };
+        // Like another board with its board gone is not the plain Setup
+        // (round 2, B1): it waits for a board to be chosen again.
+        let any = o
+            .like
+            .as_ref()
+            .map_or_else(|| self.setup.as_ref().is_some_and(|s| s.parts.any()), |l| l.parts.any());
+        if o.liked && any && o.like.is_none() {
+            if let Some(s) = self.setup.as_mut() {
+                s.refused("the board chosen is no longer open ∙ choose again".into());
+            }
+            return Ok(());
+        }
         // Every ticket in its own worktree (T-1123): the recommended
         // answer, no longer asked.
         let workspace = mesimon_core::board::WorkspaceStrategy::Worktree;
@@ -3524,17 +3536,15 @@ impl App {
             })?,
         };
         if let Response::Err { message } = sent {
-            if o.like.is_some() {
-                // Setup stays where it was, saying why, with the boards
-                // looked for again: the source may have changed or closed.
-                if let Some(s) = self.setup.as_mut() {
+            // Setup stays open, saying why, and nothing is applied (round 2,
+            // B1): like another board goes back to its board list with the
+            // boards looked for again, the plain Setup stays on its page.
+            if let Some(s) = self.setup.as_mut() {
+                if o.like.is_some() {
                     s.refused(message);
+                } else {
+                    s.failed(message);
                 }
-            } else {
-                self.setup = None;
-                self.mode = Mode::Normal;
-                self.setup_done = true;
-                self.status = message;
             }
             return Ok(());
         }
@@ -10870,6 +10880,7 @@ impl App {
             setup_back: self.setup.as_ref().is_some_and(|s| s.at > 0),
             setup_ready: self.setup.as_ref().is_some_and(|s| s.ready()),
             setup_skip: self.setup.as_ref().is_some_and(|s| s.at == 0),
+            setup_blocked: self.setup.as_ref().is_some_and(|s| s.blocked()),
             setup_switches: self.setup.as_ref().is_some_and(|s| s.switching()),
             board_worktree: self.board.workspace == Some(WorkspaceStrategy::Worktree),
             prompts: self.board.prompts.clone(),
@@ -37626,7 +37637,10 @@ mod tests {
         assert_eq!(imported.len(), 1, "{imported:?}");
         assert!(imported[0].contains("folder: \"/work/billing-api\""), "{}", imported[0]);
         // What was shown goes with it, so a changed source is refused (B6).
-        let shown = crate::boards::sample_sources()[0].digest.clone();
+        let shown = mesimon_core::structure::digest(
+            &crate::boards::sample_sources()[0].board,
+            mesimon_core::structure::Parts { columns: false, tags: false, settings: true },
+        );
         assert!(imported[0].contains(&format!("digest: \"{shown}\"")), "{}", imported[0]);
         assert!(
             imported[0].contains("parts: Parts { columns: false, tags: false, settings: true }"),
@@ -37657,6 +37671,53 @@ mod tests {
         let (_, rows, _) = app.import_view();
         assert!(rows[2].0.contains("merge into staging"), "{}", rows[2].0);
         assert!(!rows[2].0.contains("merge into main"), "{}", rows[2].0);
+    }
+
+    /// Round 2, B1: a refused Setup like another board whose rescan finds
+    /// no board stays Setup: Enter goes nowhere, nothing is sent, and the
+    /// board still waits for Setup. A refused plain Setup stays open too.
+    #[test]
+    fn a_refused_setup_with_no_board_left_sends_nothing() {
+        let mut board = board_three_columns();
+        board.tickets.clear();
+        board.setup_pending = true;
+        let (mut app, sent) = App::for_test_logged(board, theme(), false);
+        app.setup_armed = true;
+        app.open_setup();
+        app.setup.as_mut().unwrap().sources = Some(crate::boards::sample_sources());
+        let enter = |app: &mut App| app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        for _ in 0..3 {
+            press(&mut app, 'j');
+        }
+        enter(&mut app);
+        enter(&mut app);
+        enter(&mut app);
+        assert!(app.setup.as_ref().is_some_and(|s| s.ready()));
+        // The daemon refused it; the boards were looked for again, and
+        // none is open now.
+        let s = app.setup.as_mut().unwrap();
+        s.refused("billing-api changed since it was shown ∙ look again".into());
+        s.sources = Some(Vec::new());
+        assert!(app.ctx().setup_blocked, "Enter waits for a board");
+        for _ in 0..4 {
+            enter(&mut app);
+        }
+        assert!(!sent.borrow().iter().any(|s| s.contains("ApplySetup")), "{:?}", sent.borrow());
+        assert_eq!(app.mode, Mode::Setup);
+        assert!(app.board.setup_pending);
+        // Its board gone from under the ready page too: no plain Setup.
+        let s = app.setup.as_mut().unwrap();
+        s.sources = Some(crate::boards::sample_sources());
+        s.go(3).unwrap();
+        s.sources = Some(Vec::new());
+        enter(&mut app);
+        assert!(!sent.borrow().iter().any(|s| s.contains("ApplySetup")));
+        assert_eq!(app.mode, Mode::Setup);
+        // A plain Setup the daemon refuses stays open, saying why.
+        let s = app.setup.as_mut().unwrap();
+        s.failed("the board could not be saved: denied".into());
+        assert_eq!(s.at, s.asks().len().min(s.at));
+        assert!(s.status().is_some_and(|l| l.contains("could not be saved")));
     }
 
     /// B7 (round 1): Setup like another board sends its own command, and

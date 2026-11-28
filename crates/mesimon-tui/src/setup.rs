@@ -77,6 +77,9 @@ pub(crate) struct Facts {
     /// The forge `origin` is on; `None` until the probe answers, or where
     /// there is no such remote.
     pub forge: Option<Forge>,
+    /// The folder holds a repository a worktree can be cut from (round 2):
+    /// `None` where Setup did not look (a test), read as yes.
+    pub repo: Option<bool>,
 }
 
 impl Facts {
@@ -95,6 +98,9 @@ pub(crate) struct Outcome {
     pub tour: bool,
     /// Like another board: its folder and what comes along.
     pub like: Option<Like>,
+    /// The answer was like another board, whether or not its board is
+    /// still there to be `like` (round 2, B1).
+    pub liked: bool,
 }
 
 pub(crate) struct Setup {
@@ -144,6 +150,9 @@ impl Setup {
             theme.variant(theme.flavor),
             &prefs,
         )?);
+        let has_repo = probe.then(|| {
+            repo.join(".git").exists() || !mesimon_daemon::gitstatus::census(&repo).is_empty()
+        });
         let probe = probe.then(|| {
             let (tx, rx) = mpsc::channel();
             let repo = repo.clone();
@@ -157,7 +166,7 @@ impl Setup {
             cursor: 0,
             chosen: HashMap::new(),
             skipped: HashSet::new(),
-            facts: Facts::default(),
+            facts: Facts { repo: has_repo, ..Facts::default() },
             probe,
             sources: scanner.is_none().then(Vec::new),
             sources_rx: None,
@@ -215,7 +224,19 @@ impl Setup {
     fn source(&self) -> Option<&Source> {
         let list = self.sources.as_ref()?;
         let at = if self.ask() == Some(Ask::From) { self.cursor } else { self.from };
-        list.get(at).or_else(|| list.first())
+        // The board at the place chosen, or none: never another in its
+        // place (round 2, B1).
+        list.get(at)
+    }
+
+    /// Like another board with something switched on, and no board to take
+    /// it from: Enter goes nowhere until one is chosen (round 2, B1).
+    pub fn blocked(&self) -> bool {
+        match self.ask() {
+            Some(Ask::From | Ask::Parts) => self.source().is_none(),
+            None => self.like() && self.parts.any() && self.source().is_none(),
+            Some(Ask::Work) => false,
+        }
     }
 
     /// The page's question, `None` on the last page.
@@ -271,6 +292,14 @@ impl Setup {
             Some(Ask::Work) => return None,
             None => {}
         }
+        if let Some(why) = &self.refusal {
+            return Some(why.clone());
+        }
+        if self.blocked() {
+            return Some("the board chosen is no longer open ∙ h goes back to choose again".into());
+        }
+        // A worktree needs a repository to cut it from (round 2 polish).
+        let copies = self.facts.repo != Some(false);
         if let Some(src) = self.like().then(|| self.source()).flatten() {
             let p = self.parts;
             let brought: Vec<&str> =
@@ -290,8 +319,10 @@ impl Setup {
             let name = mesimon_core::text::scrub_cells(&src.name, false);
             // Its settings say where a ticket works: a board that shares its
             // checkout gives no ticket a copy of its own (round 1).
-            let own = !p.settings
-                || src.board.workspace == Some(mesimon_core::board::WorkspaceStrategy::Worktree);
+            let own = copies
+                && (!p.settings
+                    || src.board.workspace
+                        == Some(mesimon_core::board::WorkspaceStrategy::Worktree));
             let works =
                 if own { "each ticket in its own copy" } else { "tickets share the checkout" };
             return Some(format!("{what} from {name} ∙ {works}"));
@@ -301,7 +332,9 @@ impl Setup {
         } else {
             "you merge finished work into main with m".to_string()
         };
-        Some(format!("{fix} ∙ each ticket in its own copy"))
+        let works =
+            if copies { "each ticket in its own copy" } else { "tickets share the checkout" };
+        Some(format!("{fix} ∙ {works}"))
     }
 
     pub fn options(&self) -> Vec<Opt> {
@@ -409,6 +442,12 @@ impl Setup {
         self.scan();
     }
 
+    /// The daemon refused the plain Setup (round 2, B1): it stays on its
+    /// last page, saying why, and nothing is applied.
+    pub fn failed(&mut self, message: String) {
+        self.refusal = Some(message);
+    }
+
     /// Space on the switches page: the switch under the cursor.
     pub fn switch(&mut self) -> Result<()> {
         if self.ask() != Some(Ask::Parts) {
@@ -487,8 +526,9 @@ impl Setup {
             like: like.map(|src| Like {
                 folder: src.path.clone(),
                 parts: self.parts,
-                digest: src.digest.clone(),
+                digest: mesimon_core::structure::digest(&src.board, self.parts),
             }),
+            liked: self.like(),
         }
     }
 
@@ -507,6 +547,10 @@ impl Setup {
     pub fn next(&mut self) -> Result<()> {
         if let Some(ask) = self.ask() {
             if self.options().get(self.cursor).is_some_and(|o| o.off) {
+                return Ok(());
+            }
+            // No board under the cursor, or none chosen: nowhere to go.
+            if matches!(ask, Ask::From | Ask::Parts) && self.source().is_none() {
                 return Ok(());
             }
             if ask == Ask::From {
@@ -832,7 +876,10 @@ mod tests {
         );
         let o = s.outcome();
         assert_eq!(o.merge_into, MergeInto::Main);
-        let shown = crate::boards::sample_sources()[1].digest.clone();
+        let shown = mesimon_core::structure::digest(
+            &crate::boards::sample_sources()[1].board,
+            Parts { columns: true, tags: false, settings: true },
+        );
         assert_eq!(
             o.like,
             Some(Like {
@@ -879,6 +926,31 @@ mod tests {
         s.next().expect("parts");
         assert!(
             s.status().is_some_and(|l| l.ends_with("each ticket in its own copy")),
+            "{:?}",
+            s.status()
+        );
+    }
+
+    /// Round 2 polish: a folder with no repository gives no ticket a copy
+    /// of its own, and the ready page says so, on either road.
+    #[test]
+    fn the_ready_page_knows_a_folder_with_no_repository() {
+        let mut s = setup();
+        s.facts.repo = Some(false);
+        s.next().expect("on my own");
+        assert!(
+            s.status().is_some_and(|l| l.ends_with("tickets share the checkout")),
+            "{:?}",
+            s.status()
+        );
+        let mut s = setup_with_boards();
+        s.facts.repo = Some(false);
+        s.cursor = LIKE;
+        s.next().expect("like");
+        s.next().expect("billing");
+        s.next().expect("parts");
+        assert!(
+            s.status().is_some_and(|l| l.ends_with("tickets share the checkout")),
             "{:?}",
             s.status()
         );
@@ -982,6 +1054,7 @@ mod tests {
                 merge_into: MergeInto::Main,
                 tour: false,
                 like: None,
+                liked: false,
             }
         );
     }

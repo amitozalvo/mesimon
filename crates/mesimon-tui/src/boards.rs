@@ -39,9 +39,6 @@ pub struct Source {
     pub name: String,
     pub path: String,
     pub board: mesimon_core::board::Board,
-    /// `structure::digest` of the board as read: what the press sends, so
-    /// the daemon refuses a source changed since it was shown.
-    pub digest: String,
 }
 
 /// What the switches say the board settings are, the ones a person would
@@ -82,7 +79,7 @@ pub fn sources(walk: Scanner, me: PathBuf) -> Receiver<Vec<Source>> {
             .into_iter()
             .filter_map(|o| {
                 let src = mesimon_daemon::store::read_source(&o.path, &me_path).ok()?;
-                Some(Source { name: o.name, path: o.path, board: src.board, digest: src.digest })
+                Some(Source { name: o.name, path: o.path, board: src.board })
             })
             .collect();
         let _ = tx.send(found);
@@ -188,17 +185,7 @@ pub(crate) fn sample_sources() -> Vec<Source> {
     billing.workspace = Some(WorkspaceStrategy::Worktree);
     billing.tags = vec![tag("BUG", 1, 0), tag("FEATURE", 1, 2), tag("P1", 2, 1), tag("P2", 2, 3)];
     vec![
-        Source {
-            name: "billing-api".into(),
-            path: "/work/billing-api".into(),
-            digest: mesimon_core::structure::digest(&billing),
-            board: billing,
-        },
-        Source {
-            name: "mesimon".into(),
-            path: "/work/mesimon".into(),
-            digest: mesimon_core::structure::digest(&mesimon),
-            board: mesimon,
-        },
+        Source { name: "billing-api".into(), path: "/work/billing-api".into(), board: billing },
+        Source { name: "mesimon".into(), path: "/work/mesimon".into(), board: mesimon },
     ]
 }

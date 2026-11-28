@@ -37,14 +37,29 @@ impl Daemon {
             return Response::Err { message: self.barred_message("columns") };
         }
         let src = match like.filter(|(l, _)| l.parts.any()) {
-            Some((l, read)) => match source_read(read, &l.digest) {
+            Some((l, read)) => match source_read(read, &l.digest, l.parts) {
                 Ok(src) => Some((l.parts, src)),
                 Err(message) => return Response::Err { message },
             },
             None => None,
         };
+        let empty = self.board.tickets.is_empty();
+        // Columns previewed onto an empty board cannot come as shown once
+        // another client filed a ticket (round 2, B2): refused before any
+        // rule changes, so the person chooses again, and no column is left
+        // with Setup's tools in place of the ones previewed.
+        if let Some((parts, src)) = &src {
+            if parts.columns && !empty {
+                return Response::Err {
+                    message: format!(
+                        "a ticket was filed here while Setup was open, so {}'s columns cannot \
+                         come as shown ∙ choose again",
+                        mesimon_core::text::scrub_cells(&src.name, false)
+                    ),
+                };
+            }
+        }
         let mut next = self.board.clone();
-        let empty = next.tickets.is_empty();
         let columns_come = empty && src.as_ref().is_some_and(|(p, _)| p.columns);
         let noun = if noun == "MR" { "MR" } else { "PR" };
         if empty && !columns_come {
@@ -93,7 +108,7 @@ impl Daemon {
         if !parts.any() {
             return Response::Err { message: "nothing to import".into() };
         }
-        let src = match source_read(read, digest) {
+        let src = match source_read(read, digest, parts) {
             Ok(src) => src,
             Err(message) => return Response::Err { message },
         };
@@ -130,8 +145,12 @@ impl Daemon {
     /// trees queues those standing in it, and a new merge target reads the
     /// forge afresh.
     fn commit_structure(&mut self, next: Board) -> Response {
-        if let Err(message) = self.check_merge_into(&next.merge_into) {
-            return Response::Err { message };
+        // Only a target this change chooses is its to judge (round 2, B5):
+        // a board's own target, standing or gone, blocks no other import.
+        if next.merge_into != self.board.merge_into {
+            if let Err(message) = self.check_merge_into(&next.merge_into) {
+                return Response::Err { message };
+            }
         }
         if let Err(e) =
             store::save_columns_if_changed(&self.paths, &next, &mut self.columns_written)
@@ -149,6 +168,9 @@ impl Daemon {
                 self.hold_unwatched_sends(id);
             }
             self.feed.board("automation", "crown_watch_dropped", self.board.crown);
+            // On disk before the reply, not at the next tick (round 2, B3):
+            // a crash in between must not bring the watches back.
+            self.persist_crown();
         }
         if fx.starts_freeing {
             self.seed_column_evictions();
@@ -165,11 +187,16 @@ impl Daemon {
 }
 
 /// The source the connection thread read, when it read one and it is what
-/// was shown (round 1, B6): `digest` is the preview's, and an import that
-/// names none is refused, since it showed nothing to agree to.
-fn source_read(read: Option<Box<SourceRead>>, digest: &str) -> Result<Source, String> {
+/// was shown (round 1, B6): `digest` is the preview's of the parts switched
+/// on (round 2), and an import that names none is refused, since it showed
+/// nothing to agree to.
+fn source_read(
+    read: Option<Box<SourceRead>>,
+    digest: &str,
+    parts: Parts,
+) -> Result<Source, String> {
     let src = (*read.ok_or_else(|| "the other board was not read".to_string())?)?;
-    if digest.is_empty() || src.digest != digest {
+    if digest.is_empty() || structure::digest(&src.board, parts) != digest {
         return Err(structure::changed(&src.name));
     }
     Ok(src)
@@ -179,11 +206,19 @@ fn source_read(read: Option<Box<SourceRead>>, digest: &str) -> Result<Source, St
 mod tests {
     use super::*;
 
-    /// What the connection thread would attach for `src`: its digest as the
-    /// preview's, and the read.
+    /// What the connection thread would attach for `src`, and the digest a
+    /// preview of every part would have sent.
     fn read(d: &Daemon, src: &std::path::Path) -> (String, Option<Box<SourceRead>>) {
+        read_parts(d, src, Parts::default())
+    }
+
+    fn read_parts(
+        d: &Daemon,
+        src: &std::path::Path,
+        parts: Parts,
+    ) -> (String, Option<Box<SourceRead>>) {
         let r = crate::store::read_source(&src.to_string_lossy(), &d.paths.repo_root);
-        let digest = r.as_ref().map(|s| s.digest.clone()).unwrap_or_default();
+        let digest = r.as_ref().map(|s| structure::digest(&s.board, parts)).unwrap_or_default();
         (digest, Some(Box::new(r)))
     }
 
@@ -332,5 +367,118 @@ mod tests {
         );
         assert!(matches!(r, Response::Ok), "{r:?}");
         assert!(!d.board.setup_pending);
+    }
+
+    /// Round 2, B2: Setup like another board previewed its columns; a
+    /// ticket another client filed before Done means they cannot come as
+    /// shown, so Setup is refused before any rule changes, and the person
+    /// chooses again. No column takes Setup's tools in their place.
+    #[test]
+    fn a_ticket_filed_during_setup_refuses_the_columns_it_previewed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _id, _rx) = bed(dir.path());
+        d.board.column_mut("TODO").unwrap().settings.agent_tools =
+            mesimon_core::board::AgentTools::Read;
+        let before = d.board.columns.clone();
+        let mut b = supervised();
+        b.column_mut("TODO").unwrap().settings.agent_tools = mesimon_core::board::AgentTools::Off;
+        let src = source(dir.path(), &b);
+        let (digest, got) = read(&d, &src);
+        let like =
+            Like { folder: src.to_string_lossy().into_owned(), parts: Parts::default(), digest };
+        let r = d.apply_setup(
+            mesimon_core::board::Template::Kanban,
+            "PR",
+            MergeInto::Main,
+            WorkspaceStrategy::Worktree,
+            mesimon_core::board::AgentTools::Full,
+            Some((like, got)),
+        );
+        assert!(matches!(r, Response::Err { .. }), "{r:?}");
+        assert_eq!(d.board.columns, before, "no rule changed");
+        assert_eq!(d.board.crown_mode, CrownMode::Autonomous);
+    }
+
+    /// Round 2, B3: a watch the import ended stays ended across a restart:
+    /// the ledger is on disk as the reply leaves, and a ledger from before
+    /// it brings back no watch the board's switch now refuses.
+    #[test]
+    fn an_ended_watch_stays_ended_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, _rx) = bed(dir.path());
+        let crown =
+            match d.create_ticket(&Principal::Local, "TODO".into(), "crown".into(), None, None) {
+                Response::Created { id } => id,
+                other => panic!("{other:?}"),
+            };
+        d.board.crown = Some(crown);
+        d.persist_crown();
+        let before = std::fs::read_to_string(d.paths.crown_file()).unwrap();
+        assert!(before.contains(&id.to_string()), "the watch is on file: {before}");
+        let src = source(dir.path(), &supervised());
+        let (digest, got) = read(&d, &src);
+        assert!(matches!(d.import_board(Parts::default(), &digest, got), Response::Ok));
+        // The files as the reply left them.
+        let (ledger, _, _) = super::super::crownledger::load_or_recover(&d.paths);
+        d.crown_watched.insert(crown);
+        d.crown_watched.clear();
+        d.restore_crown(ledger);
+        assert!(d.crown_watched.is_empty(), "restored from the files of the reply");
+        // A ledger written before the import: the board's off wins.
+        std::fs::write(d.paths.crown_file(), &before).unwrap();
+        let (ledger, _, _) = super::super::crownledger::load_or_recover(&d.paths);
+        d.restore_crown(ledger);
+        assert!(d.crown_watched.is_empty(), "watches off on the board brings none back");
+    }
+
+    /// Round 2, B5: a merge target the import does not choose is not its
+    /// to judge, so a tags-only import goes through on a board whose own
+    /// integration branch is gone; one it does choose, and this repository
+    /// lacks, is refused before anything is written or adopted.
+    #[test]
+    fn only_a_merge_target_the_import_chooses_is_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _id, _rx) = bed(dir.path());
+        d.board.merge_into = MergeInto::Branch("gone".into());
+        let mut b = supervised();
+        b.tags.push(mesimon_core::board::Tag { name: "P1".into(), group: 2, color: None });
+        let src = source(dir.path(), &b);
+        let tags = Parts { columns: false, tags: true, settings: false };
+        let (digest, got) = read_parts(&d, &src, tags);
+        let r = d.import_board(tags, &digest, got);
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        assert!(d.board.tag_def(2, "P1").is_some());
+        d.board.merge_into = MergeInto::Main;
+        b.merge_into = MergeInto::Branch("missing".into());
+        let src = source(dir.path(), &b);
+        let file = std::fs::read_to_string(d.paths.board_dir.join("board/columns.toml")).unwrap();
+        let (digest, got) = read(&d, &src);
+        let r = d.import_board(Parts::default(), &digest, got);
+        assert!(matches!(r, Response::Err { .. }), "{r:?}");
+        assert_eq!(d.board.merge_into, MergeInto::Main);
+        assert_eq!(d.board.crown_mode, CrownMode::Autonomous, "nothing adopted");
+        let after = std::fs::read_to_string(d.paths.board_dir.join("board/columns.toml")).unwrap();
+        assert_eq!(after, file, "nothing written");
+    }
+
+    /// Round 2, B6: what was not switched on may change between the
+    /// preview and the press; what was may not.
+    #[test]
+    fn only_the_parts_switched_on_must_match_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _id, _rx) = bed(dir.path());
+        let mut b = supervised();
+        let src = source(dir.path(), &b);
+        let tags = Parts { columns: false, tags: true, settings: false };
+        let (shown, _) = read_parts(&d, &src, tags);
+        b.crown_cost = true;
+        source(dir.path(), &b);
+        let (_, got) = read(&d, &src);
+        assert!(matches!(d.import_board(tags, &shown, got), Response::Ok), "settings unselected");
+        let (shown, _) = read_parts(&d, &src, tags);
+        b.tags.push(mesimon_core::board::Tag { name: "P9".into(), group: 2, color: None });
+        source(dir.path(), &b);
+        let (_, got) = read(&d, &src);
+        assert!(matches!(d.import_board(tags, &shown, got), Response::Err { .. }), "tags selected");
     }
 }

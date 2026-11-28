@@ -265,7 +265,9 @@ impl App {
             return Ok(());
         }
         let name = scrub_cells(&src.name, false);
-        let sent = Command::ImportBoard { folder: src.path, parts, digest: src.digest, read: None };
+        // What was shown of the parts sent, and no more (round 2, B6).
+        let digest = structure::digest(&src.board, parts);
+        let sent = Command::ImportBoard { folder: src.path, parts, digest, read: None };
         match self.client.request(sent)? {
             Response::Err { message } => {
                 // A source changed since it was shown (round 1, B6): back to

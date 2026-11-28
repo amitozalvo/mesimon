@@ -1319,6 +1319,9 @@ pub struct Ctx {
     pub setup_ready: bool,
     /// Setup's first question is on screen: `s` leaves it on its default.
     pub setup_skip: bool,
+    /// Setup like another board has no board to take from: Enter waits
+    /// for one to be chosen (T-1532).
+    pub setup_blocked: bool,
     /// Setup's "What comes along" is on screen: Space switches (T-1532).
     pub setup_switches: bool,
     /// A ticket nothing else stamped works in a worktree on this board
@@ -4278,7 +4281,7 @@ static SETUP: &[Binding] = &[
         verb: Verb::Act,
         show: "enter",
         hint: |c| if c.setup_ready { "done" } else { "next" },
-        avail: always,
+        avail: |c| !c.setup_blocked,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: true,

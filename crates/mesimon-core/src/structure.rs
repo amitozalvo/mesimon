@@ -69,13 +69,12 @@ pub enum Lay {
 }
 
 /// The source of an import as read for the command that lays it: its
-/// name (its folder's), the structure, and the digest of what was shown
-/// (`digest`). Filled by the daemon's connection thread, never by a client.
+/// name (its folder's) and the structure. Filled by the daemon's
+/// connection thread, never by a client.
 #[derive(Debug, Clone)]
 pub struct Source {
     pub name: String,
     pub board: Board,
-    pub digest: String,
 }
 
 /// What the connection thread read for an import: the source, or why not.
@@ -91,20 +90,19 @@ pub fn changed(name: &str) -> String {
     format!("{name} changed since it was shown ∙ {LOOK_AGAIN}")
 }
 
-/// A fingerprint of what an import would take from `b`: every part it
-/// copies, and nothing it leaves (its tickets, its counter, its crown), so
-/// a ticket filed over there between the preview and the press is no
-/// change here, and a switch turned is.
-pub fn digest(b: &Board) -> String {
+/// A fingerprint of what an import would take from `b` with `parts` on:
+/// those parts and nothing else (round 2, B6), so a ticket filed over there
+/// between the preview and the press, its counter, its crown, whether its
+/// starter tags were ever offered, or a part switched off is no change
+/// here, and an edit to a part switched on is.
+pub fn digest(b: &Board, parts: Parts) -> String {
     #[derive(Serialize)]
-    struct View<'a> {
-        columns: Vec<&'a crate::board::Column>,
-        tags: &'a [crate::board::Tag],
+    struct Settings<'a> {
         agent_provider: &'a crate::board::AgentProvider,
         crown_budget: u8,
         crown_mode: &'a crate::board::CrownMode,
         merge_into: &'a crate::board::MergeInto,
-        switches: [bool; 10],
+        switches: [bool; 9],
         default_column: &'a Option<String>,
         follow_up_mode: &'a crate::board::FollowUpMode,
         prompts: &'a crate::prompts::PromptSet,
@@ -112,31 +110,38 @@ pub fn digest(b: &Board) -> String {
         tiers: &'a [Tier],
         default_tier: &'a Option<String>,
     }
+    #[derive(Serialize)]
+    struct View<'a> {
+        columns: Option<Vec<&'a crate::board::Column>>,
+        tags: Option<&'a [crate::board::Tag]>,
+        settings: Option<Settings<'a>>,
+    }
     let view = View {
-        columns: b.sorted_columns(),
-        tags: &b.tags,
-        agent_provider: &b.agent_provider,
-        crown_budget: b.crown_budget,
-        crown_mode: &b.crown_mode,
-        merge_into: &b.merge_into,
-        switches: [
-            b.crown_archives,
-            b.crown_watches,
-            b.crown_context,
-            b.crown_cost,
-            b.crown_samples,
-            b.reviewed_prs,
-            b.mcp_tools,
-            b.system_prompt,
-            b.claude_md_ignored,
-            b.tags_seeded,
-        ],
-        default_column: &b.default_column,
-        follow_up_mode: &b.follow_up_mode,
-        prompts: &b.prompts,
-        workspace: &b.workspace,
-        tiers: &b.tiers,
-        default_tier: &b.default_tier,
+        columns: parts.columns.then(|| b.sorted_columns()),
+        tags: parts.tags.then_some(b.tags.as_slice()),
+        settings: parts.settings.then(|| Settings {
+            agent_provider: &b.agent_provider,
+            crown_budget: b.crown_budget,
+            crown_mode: &b.crown_mode,
+            merge_into: &b.merge_into,
+            switches: [
+                b.crown_archives,
+                b.crown_watches,
+                b.crown_context,
+                b.crown_cost,
+                b.crown_samples,
+                b.reviewed_prs,
+                b.mcp_tools,
+                b.system_prompt,
+                b.claude_md_ignored,
+            ],
+            default_column: &b.default_column,
+            follow_up_mode: &b.follow_up_mode,
+            prompts: &b.prompts,
+            workspace: &b.workspace,
+            tiers: &b.tiers,
+            default_tier: &b.default_tier,
+        }),
     };
     let json = serde_json::to_string(&view).unwrap_or_default();
     format!("{:016x}", crate::text::fnv1a(json.bytes()))
@@ -381,9 +386,14 @@ fn copy_settings(
         board_reply: clean(&p.board_reply)?,
     };
     // Tiers by id: the source's replace this board's of the same id and
-    // the rest are added, so no ticket here loses the tier it names; a name
-    // another tier here has, under another id, is refused, as Save is.
+    // the rest are added, so no ticket here loses the tier it names. The
+    // whole set is assembled first and then judged as the catalogue it
+    // makes (round 2, B4): the machine's tiers with this board's overrides
+    // in their place, then the board's own, every imported tier's name
+    // unique in it, as Save would have it, whatever order the source lists
+    // them in.
     let mut tiers = board.tiers.clone();
+    let mut imported: Vec<String> = Vec::new();
     for t in &src.tiers {
         let mut t = t.clone();
         t.name = t.name.trim().to_string();
@@ -393,17 +403,24 @@ fn copy_settings(
         if t.id.is_empty() || t.is_builtin() {
             return Err(format!("{from}'s tier {shown} edits a built-in tier"));
         }
-        let taken: Vec<Tier> = machine.iter().chain(&tiers).cloned().collect();
-        crate::tier::check_name(&t.name, &taken, Some(&t.id))
-            .and_then(|()| crate::tier::check_model(&t.model))
-            .map_err(|e| format!("{from}'s tier {shown}: {e}"))?;
+        crate::tier::check_model(&t.model).map_err(|e| format!("{from}'s tier {shown}: {e}"))?;
         if !crate::tier::Effort::ring(t.provider).contains(&t.effort) {
             return Err(format!("{from}'s tier {shown} has an effort its provider lacks"));
         }
+        imported.push(t.id.clone());
         match tiers.iter_mut().find(|m| m.id == t.id) {
             Some(mine) => *mine = t,
             None => tiers.push(t),
         }
+    }
+    let catalogue: Vec<Tier> = machine
+        .iter()
+        .map(|m| tiers.iter().find(|b| b.id == m.id).unwrap_or(m).clone())
+        .chain(tiers.iter().filter(|b| !machine.iter().any(|m| m.id == b.id)).cloned())
+        .collect();
+    for t in catalogue.iter().filter(|t| imported.contains(&t.id)) {
+        crate::tier::check_name(&t.name, &catalogue, Some(&t.id))
+            .map_err(|e| format!("{from}'s tier {}: {e}", scrub_cells(&t.name, false)))?;
     }
     let resolves = |id: &String| {
         crate::tier::is_builtin_id(id) || tiers.iter().chain(machine).any(|t| &t.id == id)
@@ -625,14 +642,19 @@ mod tests {
         src.columns[0].settings.description = Some("do\u{1b}[2J this".into());
         src.tags.push(tag("BAD\u{1b}]52;c;x\u{7}", 2, 0));
         let mut b = fresh();
-        let _ = lay(&mut b, &src, Parts::default(), Lay::Fresh);
-        assert!(b.columns.iter().all(|c| !c
-            .settings
-            .description
-            .as_deref()
-            .unwrap_or_default()
-            .contains('\u{1b}')));
-        assert!(b.tags.iter().all(|t| !t.name.contains('\u{1b}')));
+        let laid = lay(&mut b, &src, Parts::default(), Lay::Fresh)
+            .expect("words are cleaned, not refused");
+        assert!(laid.columns && laid.settings);
+        let first = b.column(&src.columns[0].name).expect("the column came");
+        let words = first.settings.description.as_deref().expect("its description survived");
+        assert!(!words.contains('\u{1b}') && words.contains("this"), "{words:?}");
+        let bad = b
+            .tags
+            .iter()
+            .find(|t| t.group == 2 && t.name.starts_with("BAD"))
+            .expect("the tag came");
+        assert!(!bad.name.contains('\u{1b}') && !bad.name.contains('\u{7}'), "{:?}", bad.name);
+        assert!(b.tag_def(2, "RESEARCH").is_some(), "its neighbours too");
     }
 
     /// B4: a column's name is its identity, so one the column sanitizer
@@ -676,18 +698,18 @@ mod tests {
     #[test]
     fn the_digest_follows_what_an_import_takes() {
         let src = source();
-        let d = digest(&src);
+        let d = digest(&src, Parts::default());
         let mut busier = src.clone();
         busier.next_key += 40;
         busier.crown = Some(ulid::Ulid::new());
         busier.tickets.push(ticket("T-9", "TODO"));
-        assert_eq!(digest(&busier), d);
+        assert_eq!(digest(&busier, Parts::default()), d);
         let mut turned = src.clone();
         turned.crown_mode = CrownMode::Autonomous;
-        assert_ne!(digest(&turned), d);
+        assert_ne!(digest(&turned, Parts::default()), d);
         let mut renamed = src;
         renamed.tags[0].name = "DEFECT".into();
-        assert_ne!(digest(&renamed), d);
+        assert_ne!(digest(&renamed, Parts::default()), d);
     }
 
     /// B2 (round 1): what a change asks of what already stands.
@@ -706,6 +728,55 @@ mod tests {
         freeing.columns[done].settings.free_worktree = false;
         let fx = effects(&freeing, &old);
         assert!(fx.starts_freeing && !effects(&old, &freeing).starts_freeing);
+    }
+
+    /// Round 2, B4: two tiers trading names is a valid board in whichever
+    /// order the source lists them; a name a third tier here keeps is not.
+    #[test]
+    fn tiers_trading_names_import_in_either_order() {
+        use crate::tier::Tier;
+        let mk = |id: &str, name: &str| Tier {
+            id: id.into(),
+            name: name.into(),
+            provider: Default::default(),
+            model: String::new(),
+            effort: Default::default(),
+            description: String::new(),
+        };
+        let settings = Parts { columns: false, tags: false, settings: true };
+        for order in [[("01A", "deep"), ("01B", "fast")], [("01B", "fast"), ("01A", "deep")]] {
+            let mut src = source();
+            src.tiers = order.iter().map(|(id, name)| mk(id, name)).collect();
+            let mut b = fresh();
+            b.tiers = vec![mk("01A", "fast"), mk("01B", "deep")];
+            let (next, _) = plan(&b, "mesimon", &src, settings, Lay::Onto, &[]).expect("a swap");
+            let names: Vec<_> =
+                next.tiers.iter().map(|t| (t.id.as_str(), t.name.as_str())).collect();
+            assert_eq!(names, [("01A", "deep"), ("01B", "fast")], "{order:?}");
+        }
+        // The same swap against the machine's tiers, overridden here.
+        let mut src = source();
+        src.tiers = vec![mk("01A", "deep"), mk("01B", "fast")];
+        let machine = [mk("01A", "fast"), mk("01B", "deep")];
+        assert!(plan(&fresh(), "mesimon", &src, settings, Lay::Onto, &machine).is_ok());
+        // A genuine collision: a machine tier nobody overrides keeps "fast".
+        let machine = [mk("01C", "fast")];
+        assert!(plan(&fresh(), "mesimon", &src, settings, Lay::Onto, &machine).is_err());
+    }
+
+    /// Round 2, B6: the digest covers the parts switched on and no others.
+    #[test]
+    fn the_digest_covers_only_the_parts_switched_on() {
+        let src = source();
+        let tags_only = Parts { columns: false, tags: true, settings: false };
+        let mut edited = src.clone();
+        edited.crown_mode = CrownMode::Autonomous;
+        edited.columns[0].settings.collapsed = !edited.columns[0].settings.collapsed;
+        edited.tags_seeded = !edited.tags_seeded;
+        assert_eq!(digest(&edited, tags_only), digest(&src, tags_only), "unselected parts");
+        assert_ne!(digest(&edited, Parts::default()), digest(&src, Parts::default()));
+        edited.tags[0].color = Some(9);
+        assert_ne!(digest(&edited, tags_only), digest(&src, tags_only), "a selected part");
     }
 
     #[test]

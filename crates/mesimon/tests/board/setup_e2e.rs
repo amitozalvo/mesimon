@@ -32,10 +32,11 @@ fn setup(template: Template, noun: &str, workspace: WorkspaceStrategy) -> Comman
     }
 }
 
-/// The digest Setup or Import would have shown for `folder`.
+/// The digest Setup or Import would have shown for `folder`, every part on.
 fn shown(folder: &std::path::Path, repo: &std::path::Path) -> String {
     let repo = std::fs::canonicalize(repo).unwrap();
-    mesimon_daemon::store::read_source(&folder.to_string_lossy(), &repo).unwrap().digest
+    let src = mesimon_daemon::store::read_source(&folder.to_string_lossy(), &repo).unwrap();
+    mesimon_core::structure::digest(&src.board, Parts::default())
 }
 
 #[test]
@@ -242,6 +243,9 @@ fn like_another_board_and_import_copy_its_structure() {
 
     // ---- and takes its tags, keeping this board's own ------------------------
     let parts = Parts { columns: false, tags: true, settings: false };
+    let repo_c = std::fs::canonicalize(&repo).unwrap();
+    let narrowed = mesimon_daemon::store::read_source(&folder, &repo_c).unwrap();
+    let digest = mesimon_core::structure::digest(&narrowed.board, parts);
     let r = c.request(Command::ImportBoard { folder, parts, digest, read: None });
     assert!(matches!(r, Response::Ok), "{r:?}");
     let board = board_of(c.request(Command::Snapshot));

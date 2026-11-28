@@ -1100,7 +1100,7 @@ fn read_structure_text(folder: &Path) -> std::io::Result<String> {
 /// The source of an import, by the folder a client named (T-1532): the
 /// folder canonicalised (the person's choice, links in it resolved), never
 /// this board's own (`me`), named by its directory, read by
-/// `read_structure`, with the digest of what it would give.
+/// `read_structure`.
 pub fn read_source(folder: &str, me: &Path) -> mesimon_core::structure::SourceRead {
     let path = std::fs::canonicalize(folder).map_err(|_| {
         format!("{} is not a folder on this machine", mesimon_core::text::scrub_text(folder))
@@ -1110,8 +1110,7 @@ pub fn read_source(folder: &str, me: &Path) -> mesimon_core::structure::SourceRe
     }
     let name = mesimon_core::boardlink::board_name(&path.to_string_lossy());
     let board = read_structure(&path)?;
-    let digest = mesimon_core::structure::digest(&board);
-    Ok(mesimon_core::structure::Source { name, board, digest })
+    Ok(mesimon_core::structure::Source { name, board })
 }
 
 pub fn read_columns_scalars(paths: &Paths) -> ColumnsScalars {

@@ -53287,3 +53287,26 @@ each test run red on the round-1 code where the round-1 API allowed it).**
 - **Also:** round 1's `USING.md` paragraph had pushed "`o` adds a ticket" out of the guide
   passage `help::tests` reads. That test was red and round 1 never ran it after the docs edit.
   The paragraph now follows that one.
+
+**Round 3 (T-1493's round-2 read, `HOLD` on `4641bbc6..571ab19d`, six blockers and two polishes).**
+- **B1:** the "like" answer no longer depends on its board still being there. `Setup::source`
+  never substitutes another board, Enter is unavailable while no board is chosen
+  (`Ctx::setup_blocked`), Done refuses without one when any switch is on, and a refused plain
+  Setup stays open saying why (`Setup::failed`). Test: `a_refused_setup_with_no_board_left_sends_nothing`.
+- **B2:** columns previewed onto an empty board are refused before any rule changes once a
+  ticket appears, and the person chooses again (`a_ticket_filed_during_setup_refuses_the_columns_it_previewed`,
+  red then green).
+- **B3:** the crown ledger is written as soon as an import ends the watches, and
+  `restore_crown` brings back no watch while `board.crown_watches` is off
+  (`an_ended_watch_stays_ended_after_a_restart`, red then green).
+- **B4:** tiers are assembled by id first, then each imported tier's name is checked in the
+  resolved catalogue: the machine's tiers with this board's overrides in their place, plus the
+  board's own (`tiers_trading_names_import_in_either_order`, red on the round-2 file then green).
+- **B5:** the merge target is checked only when the change selects a different one
+  (`only_a_merge_target_the_import_chooses_is_judged`, red then green).
+- **B6:** `structure::digest(board, parts)` covers only the parts switched on and leaves out
+  `tags_seeded`. The TUI computes it as it sends, and `Source` carries none
+  (`the_digest_covers_only_the_parts_switched_on`, `only_the_parts_switched_on_must_match_the_preview`).
+- **Polishes:** Setup looks for a repository when it opens (`Facts::repo`), and the ready page
+  says `tickets share the checkout` where there is none. The sanitizer test now asserts `Ok`
+  and the cleaned values.
