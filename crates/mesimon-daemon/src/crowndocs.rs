@@ -126,7 +126,9 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
     let sanitized = sanitize_note(&raw);
     let stripped = sanitized.strip_suffix('\n').unwrap_or(&sanitized);
     let text = if empty { String::new() } else { stripped.to_string() };
-    let rev = disk_rev(raw.as_bytes(), disk_bytes);
+    // The descriptor's own bytes (T-1557): hashed before the lossy decode,
+    // which reads `EF BF BD` and an invalid `F0 9F 92` as the same U+FFFD.
+    let rev = disk_rev(&bytes, disk_bytes);
     let modified_ms = fd_md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
     let meta = CrownDocMeta { scope, rev, modified_ms };
     (stamp, Some(LoadedDoc { meta, path: path.display().to_string(), text, disk_bytes, empty }))
@@ -925,6 +927,21 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // Invalid UTF-8 the lossy decode reads as U+FFFD: its revision is its
+        // own bytes', never the replacement character's.
+        let mut revs = Vec::new();
+        for bytes in [[0xEF, 0xBF, 0xBD, b'\n'], [0xF0, 0x9F, 0x92, b'\n']] {
+            std::fs::write(&path, bytes).unwrap();
+            match s.read(&paths, CrownScope::Global).0 {
+                Response::CrownDoc { meta, text } => {
+                    assert_eq!(text, "\u{FFFD}", "{bytes:02x?} reads as U+FFFD");
+                    assert_eq!(meta.rev, mesimon_core::crowndoc::disk_rev(&bytes, 4));
+                    revs.push(meta.rev);
+                }
+                other => panic!("{bytes:02x?}: {other:?}"),
+            }
+        }
+        assert_ne!(revs[0], revs[1], "the same decoded text, two files");
         // Another's file: the same 32,767 bytes, then two newlines, not one.
         std::fs::write(&path, format!("{body}\n\n")).unwrap();
         match s.read(&paths, CrownScope::Global).0 {

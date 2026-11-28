@@ -53740,3 +53740,25 @@ Verification:
 
 The TUI pair each fail with their fix removed. Also `cargo ut`, `crown_rules_e2e::` (6) and
 `cargo build --workspace`.
+
+### Round 6 cold review (T-1557, 2026-11-29)
+
+- **A `CROWN.md` revision hashes the descriptor's own bytes.** It hashed the
+  `String::from_utf8_lossy` output, so a real `EF BF BD 0A` (U+FFFD then a newline) and an
+  invalid `F0 9F 92 0A` shared a revision at length 4. `load_one` now hashes the bytes it read,
+  before the lossy decode.
+- **`playbook_preview` shows a file a read found before its snapshot lists it.** After an
+  unanswered read, the retry read found a file made elsewhere and cached its body, but the
+  preview still drew the starter under an `Active:` label until the snapshot arrived. A cached
+  body now renders for a scope the snapshot does not list yet.
+
+Verification:
+- `crowndocs::tests::a_capped_readback_never_passes_for_the_bytes_staged` (now with the 4-byte
+  pair)
+- `app::tests::a_recovered_playbook_shows_the_file_read_before_its_snapshot` (the first frame
+  drawn with the snapshot held back)
+
+Each fails with its fix removed. Also `cargo ut`, `crown_rules_e2e::` and
+`cargo build --workspace`. One unrelated red,
+`agents::codex::runtime::tests::working_relay_survives_descendant_esrch`, passed 3/3 alone and in
+the full rerun.

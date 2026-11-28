@@ -17836,7 +17836,12 @@ impl App {
             Some(CrownDiskProbe::Blocked(err) | CrownDiskProbe::Unread(err)) => {
                 PlaybookPreview::Error(err.as_str())
             }
-            None => PlaybookPreview::Starter(self.starter_text_for(scope)),
+            // A read found a file the snapshot does not list yet (T-1557):
+            // its body, never the starter, while the snapshot is on its way.
+            None => match self.crown_doc_bodies.get(&scope).and_then(|n| n.text.as_deref()) {
+                Some(text) => PlaybookPreview::Active(text),
+                None => PlaybookPreview::Starter(self.starter_text_for(scope)),
+            },
         }
     }
 
@@ -23016,6 +23021,41 @@ mod tests {
     fn release(hold: &std::rc::Rc<std::cell::RefCell<Hold>>) {
         let (reply, tx) = hold.borrow_mut().replies.pop_front().expect("an ask to answer");
         tx.send(reply).unwrap();
+    }
+
+    /// The playbook recovers from an unanswered read onto a file made
+    /// elsewhere, with the snapshot that lists it held back: the first frame
+    /// reads that file, never the starter under an `Active:` label (T-1557).
+    #[test]
+    fn a_recovered_playbook_shows_the_file_read_before_its_snapshot() {
+        use mesimon_core::command::{CrownDocMeta, CrownScope};
+        let (mut app, sent) = App::for_test_with(board_three_columns(), theme(), |fake| {
+            fake.crown_docs.push(CrownDocMeta {
+                scope: CrownScope::Global,
+                rev: 9,
+                modified_ms: Some(1_000_000),
+            });
+            fake.crown_doc_bodies.insert(CrownScope::Global, "# My rules".into());
+            fake.fail_crown_reads = 1;
+        });
+        // The board as it stood before the file was made.
+        app.crown_docs.clear();
+        let hold = slow(&mut app);
+        app.open_crown_playbook(true);
+        assert!(matches!(app.mode, Mode::CrownPlaybook { scope: CrownScope::Global, .. }));
+        assert!(app.ctx().crown_playbook_unread);
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.crown_docs.is_empty(), "the snapshot is still held back");
+        assert_eq!(app.playbook_preview(CrownScope::Global), PlaybookPreview::Active("# My rules"));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let frame: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(frame.contains("My rules"), "the file read is shown");
+        assert!(!frame.contains("Own the outcome"), "never the starter");
+        assert!(frame.contains("Active:"));
+        assert!(!sent.borrow().iter().any(|c| c.starts_with("CreateCrownDoc")));
+        release(&hold);
     }
 
     struct HeldBackground {
