@@ -167,8 +167,9 @@ impl Daemon {
     }
 
     /// The receipt's one sentence: what the hold now does, and what it does
-    /// not — a rebase already asked runs, a pull request's merge is the
-    /// forge's, a returned ticket waits for the train's own gates.
+    /// not — a rebase already asked runs, a pull-request board's landing is
+    /// not the hold's to decide, a supervised crown returns and merges
+    /// nothing, a returned ticket waits for the train's own gates.
     fn hold_detail(
         &self,
         target: ulid::Ulid,
@@ -183,47 +184,63 @@ impl Daemon {
                  and its return stay the person's"
             ),
             Some(HoldBy::Crown) => {
-                // A merged branch's hold is for the commits to come (T-1577);
-                // on a pull-request board the forge lands them, and
-                // merge_ticket refuses there, so neither sentence offers it.
+                // A merged branch's hold is for the commits to come (T-1577).
+                // The receipt promises only what this crown may do: a
+                // supervised crown neither returns nor merges, and on a
+                // pull-request board merge_ticket refuses and the hold
+                // decides no landing: a leg with no remote is the person's
+                // to merge, the rest the forge's, a follow-up maybe both.
                 let merged = self.merge_state_word(target).as_deref() == Some("merged");
+                let autonomous = self.board.crown_mode.merges();
+                let until = if autonomous {
+                    "until hold_ticket returns it"
+                } else {
+                    "until a person returns it with t on its page (Crown mode is supervised)"
+                };
                 let mut s = match (changed, merged, prs) {
                     (false, ..) => format!("{key} was already held by the crown; nothing changed"),
                     (true, true, false) => format!(
                         "{key}'s branch is already merged, and no merge is undone: the hold \
                          keeps the commits to come out of the merge train, which neither merges \
-                         them nor asks its agent to rebase until hold_ticket returns it; their \
-                         delivery wakes this session, and merge_ticket still merges them"
+                         them nor asks its agent to rebase {until}; their delivery wakes this \
+                         session"
                     ),
                     (true, true, true) => format!(
-                        "{key}'s branch is already merged, and no merge is undone. This board \
-                         merges through pull requests: the hold stops the merge train's rebase \
-                         asks for the commits to come until hold_ticket returns it, and their \
-                         delivery wakes this session; the forge, never the hold, decides \
-                         whether they land"
+                        "{key}'s branch is already merged, and no merge is undone: the hold \
+                         keeps the merge train from asking its agent to rebase the commits to \
+                         come {until}, and their delivery wakes this session"
                     ),
                     (true, false, false) => format!(
                         "{key} is out of the merge train: the train neither merges its branch \
-                         nor asks its agent to rebase until hold_ticket returns it, and its \
-                         delivery wakes this session; merge_ticket still merges it"
+                         nor asks its agent to rebase {until}, and its delivery wakes this \
+                         session"
                     ),
                     (true, false, true) => format!(
-                        "{key} is out of the merge train: the train neither merges its branch \
-                         nor asks its agent to rebase until hold_ticket returns it, and its \
-                         delivery wakes this session"
+                        "{key} is out of the merge train: the train asks its agent no rebase \
+                         {until}, and its delivery wakes this session"
                     ),
                 };
+                if changed && autonomous && !prs {
+                    s.push_str(if merged {
+                        ", and merge_ticket still merges them"
+                    } else {
+                        "; merge_ticket still merges it"
+                    });
+                }
                 if self.train.in_rebase_turn(target, self.base_tip_of(target)) {
                     s.push_str(
                         ". A rebase the train asked of its agent before the hold is not taken \
                          back: that turn runs, and the train merges nothing after it",
                     );
                 }
-                if prs && !(changed && merged) {
-                    s.push_str(
-                        ". This board merges through pull requests: the hold stops the \
-                         train's rebase asks, never the forge's merge",
-                    );
+                if prs {
+                    s.push_str(if merged {
+                        ". This board merges through pull requests: the hold stops only the \
+                         train's rebase asks and does not decide how the commits to come land"
+                    } else {
+                        ". This board merges through pull requests: the hold stops only the \
+                         train's rebase asks and does not decide how its branch lands"
+                    });
                 }
                 s
             }

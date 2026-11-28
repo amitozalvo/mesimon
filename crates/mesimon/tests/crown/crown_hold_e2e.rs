@@ -867,27 +867,57 @@ fn a_hold_and_a_start_take_each_other_s_stamp() {
     assert!(flag(&mut c, v), "the hold stands through the start");
 }
 
+/// A stand-in `gh` for the remote case: signed in, no pull request.
+const GH_EMPTY: &str = "#!/bin/sh
+case \"$1 $2\" in
+  \"auth status\") exit 0 ;;
+  \"pr list\") echo '[]' ;;
+  api\\ *) echo '{}' ;;
+  *) echo \"stub gh: $*\" >&2; exit 1 ;;
+esac
+";
+
 /// A merged branch held on a board that lands through pull requests
-/// (T-1577): the receipt says no merge is undone and that the forge, never
-/// the hold, decides whether the commits to come land, and it never offers
-/// `merge_ticket`, which refuses there. An unmerged ticket's receipt on the
-/// same board does not offer it either.
-#[test]
-fn a_merged_branch_held_on_a_pull_request_board_says_the_forge_lands_it() {
+/// (T-1577): the receipt says no merge is undone and that the hold stops
+/// only the train's rebase asks, deciding no landing; it offers no
+/// `merge_ticket`, which refuses there. The same words hold whichever way
+/// the follow-up lands: by the person where the repository has no remote,
+/// through the forge where it has one. An unmerged ticket's receipt on the
+/// same board offers no `merge_ticket` either.
+fn a_merged_hold_on_a_pull_request_board(name: &str, remote: bool) {
     use mesimon_core::board::MergeInto;
+    let stub = std::env::temp_dir().join(format!("msmn-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stub);
+    std::fs::create_dir_all(&stub).unwrap();
+    let gh = stub.join("gh");
+    std::fs::write(&gh, GH_EMPTY).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path_var = format!(
+        "{}:{}",
+        stub.display(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
+    );
     let Some(h) = Harness::boot_with_env(
-        "crown_hold_prs",
+        name,
         Some(RECORDING_STUB),
         &[
             ("MESIMON_NO_TAG_SEED", "1"),
             ("MESIMON_PANE_QUIET_MS", "600000"),
             ("MESIMON_WT_REFRESH_TICKS", "4"),
+            ("MESIMON_FORGE_EVERY_MS", "500"),
+            ("PATH", &path_var),
         ],
     ) else {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let mut c = h.client("crown_hold_prs");
+    if remote {
+        git(&h.repo, &["remote", "add", "origin", "https://github.com/example/forge.git"]);
+    }
+    let mut c = h.client(name);
     let worktree = |c: &mut TestClient, title: &str| {
         let id = c.create_ticket(title);
         assert!(matches!(
@@ -897,7 +927,7 @@ fn a_merged_branch_held_on_a_pull_request_board_says_the_forge_lands_it() {
         id
     };
     let a = c.create_ticket("coordinate");
-    let w = worktree(&mut c, "merged through its PR");
+    let w = worktree(&mut c, "merged on a pull-request board");
     let kw = c.key_of(w);
     let u = worktree(&mut c, "not yet merged");
     let ku = c.key_of(u);
@@ -913,7 +943,7 @@ fn a_merged_branch_held_on_a_pull_request_board_says_the_forge_lands_it() {
     let path = std::path::PathBuf::from(wait_attached(&mut c, w).path.expect("a path"));
     let branch = c.agent_read(sa, &kw).unwrap().branch.expect("a branch");
     commit(&path, "one.txt");
-    // Landed outside the board, as a forge's merge would be.
+    // Landed outside the board, as a forge's or a person's merge would be.
     git(&h.repo, &["merge", "-q", "--ff-only", &branch]);
     assert!(matches!(
         c.request(Command::SetMergeInto { into: MergeInto::PullRequests }),
@@ -929,16 +959,129 @@ fn a_merged_branch_held_on_a_pull_request_board_says_the_forge_lands_it() {
     assert_eq!(
         detail,
         format!(
-            "{kw}'s branch is already merged, and no merge is undone. This board merges \
-             through pull requests: the hold stops the merge train's rebase asks for the \
-             commits to come until hold_ticket returns it, and their delivery wakes this \
-             session; the forge, never the hold, decides whether they land"
+            "{kw}'s branch is already merged, and no merge is undone: the hold keeps the merge \
+             train from asking its agent to rebase the commits to come until hold_ticket \
+             returns it, and their delivery wakes this session. This board merges through pull \
+             requests: the hold stops only the train's rebase asks and does not decide how the \
+             commits to come land"
         )
     );
     assert!(flag(&mut c, w));
 
+    // The follow-up's merger is the road's, not the hold's: the person with
+    // no remote, the forge with one. The receipt said neither.
+    commit(&path, "two.txt");
+    let want = if remote { "forge" } else { "person" };
+    wait_until(std::time::Duration::from_secs(15), "the follow-up's merger", || {
+        c.agent_read(sa, &kw).unwrap().merge.is_some_and(|m| m.by == want)
+    });
+    let view = c.agent_read(sa, &kw).unwrap();
+    assert_eq!(view.held.as_deref(), Some("crown"));
+    if !remote {
+        let why = view.merge.unwrap().why;
+        assert!(why.contains("local merge by the person, no remote"), "{why}");
+    }
+
     let (held, _, changed, detail) = hold_now(&mut c, sa, &ku, true).unwrap();
     assert!(held && changed, "{detail}");
-    assert!(!detail.contains("merge_ticket"), "merge_ticket refuses on this board: {detail}");
-    assert!(detail.contains("never the forge's merge"), "{detail}");
+    assert_eq!(
+        detail,
+        format!(
+            "{ku} is out of the merge train: the train asks its agent no rebase until \
+             hold_ticket returns it, and its delivery wakes this session. This board merges \
+             through pull requests: the hold stops only the train's rebase asks and does not \
+             decide how its branch lands"
+        )
+    );
+}
+
+#[test]
+fn a_merged_hold_on_a_pull_request_board_with_no_remote_decides_no_landing() {
+    a_merged_hold_on_a_pull_request_board("crown_hold_prs_local", false);
+}
+
+#[test]
+fn a_merged_hold_on_a_pull_request_board_with_a_remote_decides_no_landing() {
+    a_merged_hold_on_a_pull_request_board("crown_hold_prs_remote", true);
+}
+
+/// A supervised crown holds a merged branch (T-1577) and its receipt
+/// promises neither a return nor a merge it cannot make: a person returns
+/// it, and neither `hold_ticket`'s return nor `merge_ticket` is offered.
+/// Both are refused when tried, and the follow-up's merger is the person.
+#[test]
+fn a_supervised_crown_s_merged_hold_promises_no_return_and_no_merge() {
+    let Some(h) = Harness::boot_with_env(
+        "crown_hold_supervised",
+        Some(RECORDING_STUB),
+        &[
+            ("MESIMON_NO_TAG_SEED", "1"),
+            ("MESIMON_PANE_QUIET_MS", "600000"),
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+        ],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let mut c = h.client("crown_hold_supervised");
+    let a = c.create_ticket("coordinate");
+    let w = c.create_ticket("merged under a supervised crown");
+    let kw = c.key_of(w);
+    assert!(matches!(
+        c.request(Command::SetWorkspace { id: w, workspace: Some(WorkspaceStrategy::Worktree) }),
+        Response::Ok
+    ));
+    let sa = c.spawn_claude(a);
+    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.one_turn(&mut c, sa);
+    match c.crown_start(sa, &kw, "worktree") {
+        Response::AgentStarted { .. } => {}
+        other => panic!("start_agent: {other:?}"),
+    }
+    let path = std::path::PathBuf::from(wait_attached(&mut c, w).path.expect("a path"));
+    let branch = c.agent_read(sa, &kw).unwrap().branch.expect("a branch");
+    commit(&path, "one.txt");
+    git(&h.repo, &["merge", "-q", "--ff-only", &branch]);
+    wait_until(std::time::Duration::from_secs(10), "the flags to read it merged", || {
+        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("merged")
+    });
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
+        Response::Ok
+    ));
+
+    let (held, by, changed, detail) = hold_now(&mut c, sa, &kw, true).unwrap();
+    assert!(held && changed, "{detail}");
+    assert_eq!(by, "crown");
+    assert_eq!(
+        detail,
+        format!(
+            "{kw}'s branch is already merged, and no merge is undone: the hold keeps the \
+             commits to come out of the merge train, which neither merges them nor asks its \
+             agent to rebase until a person returns it with t on its page (Crown mode is \
+             supervised); their delivery wakes this session"
+        )
+    );
+    // What the receipt did not offer is refused.
+    let refused = hold_now(&mut c, sa, &kw, false).unwrap_err();
+    assert!(refused.contains("Crown mode is supervised"), "{refused}");
+    assert!(flag(&mut c, w), "a supervised crown's return moved nothing");
+    commit(&path, "two.txt");
+    wait_until(std::time::Duration::from_secs(10), "the flags to read it ahead", || {
+        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("ahead")
+    });
+    let view = c.agent_read(sa, &kw).unwrap();
+    let merge = view.merge.expect("a branch has a merger");
+    assert_eq!((merge.by.as_str(), merge.why.as_str()), ("person", "crown mode is supervised"));
+    match c.send(
+        Principal::Agent { session: sa },
+        Command::AgentMergeTicket { key: kw.clone(), seen: view.seen },
+    ) {
+        Response::Err { message } => {
+            assert!(message.contains("Crown mode is supervised"), "{message}")
+        }
+        other => panic!("merge_ticket under a supervised crown: {other:?}"),
+    }
+    assert!(!is_ancestor(&h.repo, &branch, "main"), "nothing merged the follow-up");
 }

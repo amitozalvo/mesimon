@@ -53493,10 +53493,16 @@ flag was never the problem. `set_manual_merge`, `train::lane` and `train_could_t
   return, an uncrowned caller.
   - The receipt says no merge is undone and the hold keeps the commits to come out of the
     train.
-  - On a pull-request board the receipt says the hold stops the train's rebase asks for them
-    and the forge, never the hold, decides whether they land.
-  - A PR board's receipt no longer offers `merge_ticket` on any branch, merged or not, because
-    it refuses there (`server.rs` `prs_refusal`).
+  - The receipt promises only what this crown may do (Round 2, T-1493's cold review):
+    - `until hold_ticket returns it` and `merge_ticket still merges` appear under an
+      autonomous crown on a local-merge board alone;
+    - a supervised crown's receipt says a person returns it with `t`, and offers no
+      `merge_ticket`.
+  - On a pull-request board the receipt says the hold stops only the train's rebase asks and
+    does not decide how the commits land, merged or not.
+    - A leg with no remote is the person's to merge, the rest the forge's, and a follow-up
+      touching both may be both (`local_leg_merge`).
+    - The first build said "the forge decides", which was false for a remote-less root.
 - **`merge_by` is unchanged.** It reads `nobody` / `already merged` while merged, then `crown`
   / `held out of the train by the crown` once the follow-up puts the branch ahead.
 - **Tool text** (816 of 880 bytes): "on a merged branch it holds the commits to come (no merge is
@@ -53514,8 +53520,15 @@ person, lands the next merge.
   - the follow-up's FRESH `delivered` wake (counted past step 2's) with `merge: crown`;
   - no `merge_train*` feed line after the hold;
   - the return lands it.
-- New `a_merged_branch_held_on_a_pull_request_board_says_the_forge_lands_it`: the complete
-  PR-board receipt, and no `merge_ticket` on an unmerged ticket's.
+- `a_merged_hold_on_a_pull_request_board_with_{no_remote,a_remote}_decides_no_landing`: the
+  same complete receipt on both boards, and then the follow-up's real merger, `person` with
+  `local merge by the person, no remote` versus `forge`; an unmerged ticket's receipt offers no
+  `merge_ticket`.
+- `a_supervised_crown_s_merged_hold_promises_no_return_and_no_merge`:
+  - the complete supervised receipt;
+  - the return is refused;
+  - the follow-up's merger is `person` / `crown mode is supervised`, `merge_ticket` is refused,
+    and nothing lands.
 - TUI `t_on_a_merged_branch_holds_its_next_commits`: a real keypress sends `SetManualMerge`
   and the train-word status, on the board, the page and a PR board.
 - Rig `HT2` (blind):
