@@ -2849,6 +2849,11 @@ pub struct App {
     /// it, never `App::new`, so no test app finds the developer's browser.
     /// None means a link can be copied but not opened.
     pub opener: Option<String>,
+    /// Where an agy artifact's private copy for the opener goes, and the
+    /// brain folder it is read from (T-1410): `None` is the board's state
+    /// folder (`open/`) and agy's own, the seams a test points elsewhere.
+    pub artifact_copies: Option<PathBuf>,
+    pub agy_brain: Option<PathBuf>,
     /// A link to open outside the terminal, parked for the main loop:
     /// `[opener, target]`, launched detached (`opener::launch`).
     pub pending_open: Option<Vec<String>>,
@@ -3316,6 +3321,8 @@ impl App {
             pending_external_edit: None,
             editors: crate::external::Editors::default(),
             opener: None,
+            artifact_copies: None,
+            agy_brain: None,
             pending_open: None,
             pending_gate_then: None,
             pending_stage_focus: None,
@@ -7958,6 +7965,51 @@ impl App {
         }
     }
 
+    /// What note `note` on `ticket` opens, when the board keeps it for an
+    /// artifact and its target is one the board accepts (T-1410).
+    fn note_opens(
+        &self,
+        ticket: ulid::Ulid,
+        note: ulid::Ulid,
+    ) -> Option<mesimon_core::board::NoteOpens> {
+        let opens = self.board.ticket(ticket)?.note(note)?.artifact.as_ref()?.opens.clone();
+        (opens.page().is_some() || opens.agy_file().is_some()).then_some(opens)
+    }
+
+    /// Open an artifact note's target (T-1410): a page goes to the opener as
+    /// its address; an agy file as a private read-only copy made from the
+    /// file its conversation's folder holds (`agy::private_copy`), never the
+    /// path itself, so nothing swapped in after the check is opened.
+    fn open_artifact(&mut self, opens: mesimon_core::board::NoteOpens) {
+        if let Some(url) = opens.page() {
+            self.open_outside(url.to_owned());
+            return;
+        }
+        let Some((lead, name)) = opens.agy_file() else { return };
+        if self.ctx().team_viewer {
+            self.status = format!("{name} is on the board host's machine");
+            return;
+        }
+        let dest = match self.artifact_copies.clone() {
+            Some(dest) => dest,
+            None => match mesimon_daemon::Paths::for_repo(&self.repo_root) {
+                Ok(paths) => paths.state_dir.join("open"),
+                Err(_) => {
+                    self.status = format!("could not open {name}");
+                    return;
+                }
+            },
+        };
+        let brain = self
+            .agy_brain
+            .clone()
+            .unwrap_or_else(|| mesimon_daemon::agents::agy::home().join("brain"));
+        match mesimon_daemon::agents::agy::private_copy(&brain, lead, name, &dest) {
+            Ok(copy) => self.open_outside(copy.display().to_string()),
+            Err(message) => self.status = message,
+        }
+    }
+
     fn selected_crown_doc(&self) -> Option<mesimon_core::command::CrownScope> {
         match self.rail_row()? {
             RailRow::CrownDoc(c) => Some(c.scope),
@@ -10551,6 +10603,10 @@ impl App {
             git_fetch_note: crate::frame_clock::collect(|| self.git_fetch_note()).0,
             sel_session: selected.is_some(),
             sel_note: matches!(row, Some(RailRow::Note(_))),
+            sel_note_page: matches!(row, Some(RailRow::Note(n))
+                if n.artifact.as_ref().and_then(|a| a.opens.page()).is_some()),
+            sel_note_file: matches!(row, Some(RailRow::Note(n))
+                if n.artifact.as_ref().and_then(|a| a.opens.agy_file()).is_some()),
             sel_crown_doc: matches!(row, Some(RailRow::CrownDoc(_))),
             // A start parked behind its worktree (T-1156) has had its press:
             // the row's Enter waits for the agent the launch is making.
@@ -13784,6 +13840,12 @@ impl App {
                         return self.open_crown_doc_editor(ticket, scope, viewer);
                     }
                     if let Some(note) = self.selected_note() {
+                        // A note kept for an artifact opens what it names
+                        // (T-1410); `n` edits it as any note.
+                        if let Some(opens) = self.note_opens(ticket, note) {
+                            self.open_artifact(opens);
+                            return Ok(());
+                        }
                         return self.open_note_editor(ticket, Some(note));
                     }
                     // The `+ agent session` row (T-300): the offer IS the
@@ -20867,6 +20929,7 @@ pub(crate) mod test_support {
                             edited_at: "1970-01-01T00:00:00Z".into(),
                             created_by: "local".into(),
                             edited_by: "local".into(),
+                            artifact: None,
                         });
                         self.notes.insert(id, text);
                     }
@@ -21095,6 +21158,7 @@ pub(crate) mod test_support {
                                 created_by: "local".into(),
                                 edited_at: "@1000".into(),
                                 edited_by: "local".into(),
+                                artifact: None,
                             });
                             id
                         }
@@ -24062,6 +24126,7 @@ mod tests {
             created_by: by.into(),
             edited_at: "@1000".into(),
             edited_by: by.into(),
+            artifact: None,
         }
     }
 
@@ -25125,6 +25190,106 @@ mod tests {
         app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
         assert_eq!(on_note(&app), None);
         assert!(!sent_contains(&sent, "ReadNote"), "{:?}", sent.borrow());
+    }
+
+    /// T-1410: a note the board keeps for an artifact, put on note 91 or 92
+    /// of `app_with_three_notes`, with the rail cursor on it.
+    fn on_artifact_note(app: &mut App, n: u128, opens: mesimon_core::board::NoteOpens) {
+        let board = std::sync::Arc::make_mut(&mut app.board);
+        let note = board.tickets[0].notes.iter_mut().find(|m| m.id == ulid::Ulid(n)).unwrap();
+        note.artifact =
+            Some(mesimon_core::board::NoteArtifact { rev: 1, digest: "d".into(), opens });
+        let at = app
+            .rail_rows(ulid::Ulid(1))
+            .iter()
+            .position(|r| matches!(r, RailRow::Note(m) if m.id == ulid::Ulid(n)))
+            .expect("the note is on the rail");
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: at };
+    }
+
+    /// T-1410: Enter on a published page's note opens the page, and `n` on
+    /// the same note edits it as any note.
+    #[test]
+    fn enter_opens_a_pages_note_and_n_still_edits_it() {
+        use mesimon_core::keymap::hint_for;
+        let page = "https://claude.ai/artifact/Q6FTXzzxjp32L5DRxM6KA1";
+        let (mut app, _) = app_with_three_notes();
+        app.opener = Some("open".into());
+        on_artifact_note(&mut app, 91, mesimon_core::board::NoteOpens::Page { url: page.into() });
+        let ctx = app.ctx();
+        assert!(ctx.sel_note && ctx.sel_note_page && !ctx.sel_note_file);
+        assert_eq!(hint_for(Scope::Ticket, Verb::Act, &ctx), Some(("enter", "open page")));
+        assert_eq!(hint_for(Scope::Ticket, Verb::NoteEdit, &ctx), Some(("n", "edit note")));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.pending_open, Some(crate::opener::host_argv("open", page)));
+        assert_eq!(app.mode, Mode::Normal, "no editor");
+        app.pending_open = None;
+        press(&mut app, 'n');
+        assert_eq!(on_note(&app), Some(ulid::Ulid(91)), "n edits the same note");
+        assert!(app.pending_open.is_none());
+    }
+
+    /// T-1410: a mark that is not one the board accepts (cached by an older
+    /// build, edited on disk) opens nothing: Enter edits, as on any note.
+    #[test]
+    fn a_forged_mark_opens_nothing() {
+        let (mut app, _) = app_with_three_notes();
+        app.opener = Some("open".into());
+        let forged = mesimon_core::board::NoteOpens::Page { url: "javascript:alert(1)".into() };
+        on_artifact_note(&mut app, 91, forged);
+        assert!(!app.ctx().sel_note_page);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.pending_open.is_none());
+        assert_eq!(on_note(&app), Some(ulid::Ulid(91)));
+    }
+
+    /// T-1410: Enter on an agy artifact's note hands the opener a private
+    /// copy of the file, and a file that is gone is said so.
+    #[test]
+    fn enter_opens_a_private_copy_of_an_agy_artifact() {
+        use mesimon_core::keymap::hint_for;
+        const LEAD: &str = "e491708f-fd93-4aec-9a23-1ad87af7c910";
+        let root = std::env::temp_dir().join(format!(
+            "msmn-t1410-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let brain = root.join("brain");
+        std::fs::create_dir_all(brain.join(LEAD)).unwrap();
+        std::fs::write(brain.join(LEAD).join("walkthrough.md"), "# Walkthrough").unwrap();
+        let dest = root.join("rt").join("open");
+        let (mut app, _) = app_with_three_notes();
+        app.opener = Some("open".into());
+        app.agy_brain = Some(brain.clone());
+        app.artifact_copies = Some(dest.clone());
+        let opens = mesimon_core::board::NoteOpens::AgyFile {
+            lead: LEAD.into(),
+            name: "walkthrough.md".into(),
+        };
+        on_artifact_note(&mut app, 92, opens);
+        let ctx = app.ctx();
+        assert!(ctx.sel_note_file && !ctx.sel_note_page);
+        assert_eq!(hint_for(Scope::Ticket, Verb::Act, &ctx), Some(("enter", "open file")));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let copy = dest.join(LEAD).join("walkthrough.md");
+        assert_eq!(
+            app.pending_open,
+            Some(crate::opener::host_argv("open", &copy.display().to_string()))
+        );
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# Walkthrough");
+
+        app.pending_open = None;
+        std::fs::remove_file(brain.join(LEAD).join("walkthrough.md")).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.pending_open.is_none());
+        assert_eq!(app.status, "walkthrough.md is gone");
+        press(&mut app, 'n');
+        assert_eq!(on_note(&app), Some(ulid::Ulid(92)), "n edits it still");
+        let _ = std::fs::set_permissions(dest.join(LEAD).join("walkthrough.md"), {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::Permissions::from_mode(0o600)
+        });
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// T-309: the same press, one screen out. A ticket nobody has started

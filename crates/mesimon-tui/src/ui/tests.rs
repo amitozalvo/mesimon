@@ -7270,6 +7270,7 @@ fn note_meta(n: u128, name: &str, by: &str) -> mesimon_core::board::NoteMeta {
         created_by: by.into(),
         edited_at: "@100".into(),
         edited_by: by.into(),
+        artifact: None,
     }
 }
 
@@ -9876,6 +9877,58 @@ fn ask_field_on(app: &mut App, on: ulid::Ulid, text: &str, queued: bool, immedia
         },
         buffer,
     };
+}
+
+/// T-1410: the notes the board keeps for artifacts wear what they open on
+/// the rail, a page's `↗` and an agy file's `▤`, and the footer's Enter
+/// says it opens while `n` still edits.
+#[test]
+fn golden_ticket_rail_artifact_notes_120() {
+    use mesimon_core::board::{NoteArtifact, NoteOpens};
+    let mut b = fixture(false);
+    let mark = |opens| Some(NoteArtifact { rev: 1, digest: "d".into(), opens });
+    if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)) {
+        t.notes.push(note_meta(300, "Artifact integration", "local"));
+        let mut page = note_meta(301, "Proposal page", "agent:0000");
+        page.artifact = mark(NoteOpens::Page {
+            url: "https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5".into(),
+        });
+        t.notes.push(page);
+        let mut file = note_meta(302, "Walkthrough", "agent:0000");
+        file.artifact = mark(NoteOpens::AgyFile {
+            lead: "e491708f-fd93-4aec-9a23-1ad87af7c910".into(),
+            name: "walkthrough.md".into(),
+        });
+        t.notes.push(file);
+        let mut forged = note_meta(303, "Summary", "agent:0000");
+        forged.artifact = mark(NoteOpens::Page { url: "javascript:alert(1)".into() });
+        t.notes.push(forged);
+    }
+    let mut app = app_graphite(b);
+    app.rich_keys = true;
+    app.remember_note(ulid_n(300), 1, Some("Published pages open from their notes.".into()));
+    app.remember_note(
+        ulid_n(301),
+        1,
+        Some(
+            "# Proposal page\n\nhttps://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5\n\nVersion 3\n"
+                .into(),
+        ),
+    );
+    let at = app
+        .rail_rows(ulid_n(3))
+        .iter()
+        .position(|r| matches!(r, crate::app::RailRow::Note(n) if n.id == ulid_n(301)))
+        .expect("the page's note is on the rail");
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: at };
+    let lines = render(&app, 120, 30);
+    let rail = rail_cols(&lines);
+    assert!(rail.iter().any(|l| l.contains("↗ Proposal page")), "{rail:#?}");
+    assert!(rail.iter().any(|l| l.contains("▤ Walkthrough")), "{rail:#?}");
+    assert!(rail.iter().any(|l| l.contains("≡ Summary")), "a forged mark is a plain note");
+    let foot = lines.last().unwrap();
+    assert!(foot.contains("enter open page") && foot.contains("n edit note"), "{foot}");
+    golden("ticket_rail_artifact_notes_120x30", &lines);
 }
 
 /// The rail as a list (T-975): the sessions and the `NOTES` heading stay,

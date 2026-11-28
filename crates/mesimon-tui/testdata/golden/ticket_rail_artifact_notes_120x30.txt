@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ Fix OSC-11 detection
+ IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
+
+
+  NOTE
+
+   Proposal page                                                                           SESSIONS                  2
+
+   https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5                                      ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
+   Version 3
+
+                                                                                           NOTES                     4
+
+                                                                                           ≡ description       you >1y
+                                                                                           ↗ Proposal page   agent >1y
+                                                                                           ▤ Walkthrough     agent >1y
+                                                                                           ≡ Summary         agent >1y
+                                                                                           N new note
+
+
+
+
+
+
+
+
+ jk select session ∙ enter open page ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n edit note                 ? keys

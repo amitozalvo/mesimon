@@ -8,7 +8,7 @@ import { Markdown } from "./markdown.js";
 // A person's note reads a newline as a break, an agent's as a space, as the
 // desk's `Newline::of_note` reads them (T-626).
 const byPerson = (row) => !!row && row.by !== "agent";
-import { NOTE_MAX_BYTES, ago, isCrownRow } from "./notes.js";
+import { NOTE_MAX_BYTES, ago, isCrownRow, pageOf } from "./notes.js";
 import { extract } from "./summary.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -80,7 +80,12 @@ export function NotePane({ store, ticket, pane, shown }) {
   const body = pending ? pending.text : store.noteBook().body(ticket.id, row.id);
   const editable = !crown && store.canWriteNotes && (body !== undefined || !!pending) && pending?.status !== "sending";
   const writes = store.canWriteNotes;
+  // A page an agent published (T-1410): its note opens it from the first
+  // line, a link the browser follows in a new tab, away or not.
+  const page = crown ? undefined : pageOf(row);
   return html`<div class="note-pane" data-note=${row.id} data-crown=${crown ? "true" : undefined}>
+    ${page && html`<a id=${shown ? "open-page" : undefined} class="btn note-open-page" href=${page}
+      target="_blank" rel="noopener noreferrer">Open page</a>`}
     <p class="note-pane-meta"><span>${row.by} · ${ago(row.at)}${asOf}</span></p>
     <${PendingStrip} store=${store} item=${pending} />
     ${body !== undefined

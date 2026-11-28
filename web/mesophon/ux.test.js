@@ -182,7 +182,7 @@ function fixture() {
     told: [],
     mailedPrompts: [],
     noteRow(n) {
-      return { id: n.id, name: n.name, by: n.by, at: n.at, rev: n.rev };
+      return { id: n.id, name: n.name, by: n.by, at: n.at, rev: n.rev, ...(n.opens ? { opens: n.opens } : {}) };
     },
     stampNotes() {
       for (const t of this.tickets) {
@@ -1600,8 +1600,35 @@ async function notesFlow(browser, engineName, size, viewport) {
     await toast("Saved");
     const live = await page.evaluate(() => fixture.noteWrites.at(-1));
     assert.deepEqual([live.op, live.note, live.text.includes("Live op.")], ["write_note", "plan-0", true]);
+
+    // A page an agent published (T-1410): its note opens it from the first
+    // line, in a new tab that holds no handle on this page; a row whose
+    // address is not one the desk accepts draws no link at all.
+    await page.evaluate(() => {
+      const url = "https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5";
+      fixture.notes["ticket-0"].push(
+        { id: "page-0", name: "Proposal page", by: "agent", at: Date.now(), rev: 1, opens: url,
+          text: `# Proposal page\n\n${url}\n\nVersion 3\n` },
+        { id: "forged-0", name: "Forged page", by: "agent", at: Date.now(), rev: 1,
+          opens: "javascript:alert(1)", text: "# Forged page\n" },
+      );
+      fixture.stampNotes();
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    await goTo("Proposal page");
+    const link = pane.locator("a.note-open-page");
+    await link.waitFor();
+    assert.deepEqual(
+      await link.evaluate((a) => [a.id, a.textContent, a.getAttribute("href"), a.target, a.rel]),
+      ["open-page", "Open page", "https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5", "_blank", "noopener noreferrer"],
+    );
+    await shot("notes-page");
+    await goTo("Forged page");
+    assert.equal(await pane.locator("a.note-open-page").count(), 0, "a forged address opens nothing");
+    assert.equal(await page.locator('a[href^="javascript:"]').count(), 0);
     assert.deepEqual(errors, []);
-    console.log(`${engineName} ${size}: notes as panes read, swiped, walked, edited, told, stale, added, deleted, pictured, away, kept and live passed`);
+    console.log(`${engineName} ${size}: notes as panes read, swiped, walked, edited, told, stale, added, deleted, pictured, away, kept, live and page passed`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-notes-failure.png`) });
     throw error;

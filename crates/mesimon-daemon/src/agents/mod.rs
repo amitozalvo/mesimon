@@ -320,6 +320,9 @@ pub struct HookObservation {
     pub detail: Option<String>,
     pub plan: Option<String>,
     pub agy_candidate: Option<(String, String)>,
+    /// agy artifacts whose notes are owed now (T-1410), taken off the
+    /// record at a turn's edge.
+    pub agy_artifacts: Vec<mesimon_core::board::AgyTouched>,
     pub metadata_changed: bool,
 }
 

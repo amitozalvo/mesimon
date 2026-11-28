@@ -946,6 +946,38 @@ def main():
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
                     paint()
                     report("reviewing")
+                elif cue in ("report", "report-plan"):
+                    # T-1410: a walkthrough meant for the person and asking
+                    # nothing (the body is its text), then the turn's Stop;
+                    # `report-plan` writes a plan for review in the same turn.
+                    artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
+                    os.makedirs(artifact_dir, exist_ok=True)
+                    path = os.path.join(artifact_dir, "walkthrough.md")
+                    with open(path, "w") as file:
+                        file.write(body)
+                    hook("PostToolUse", {"artifactDirectoryPath": artifact_dir, "toolCall": {
+                        "id": "write-" + str(st["steps"]), "name": "write_file", "args": {
+                            "Path": path, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": False}
+                        }}})
+                    if cue == "report-plan":
+                        st["artifacts"] = ["implementation_plan.md"]
+                        st["review_mode"] = "plan"
+                        st["review_cursor"] = 0
+                        plan = os.path.join(artifact_dir, "implementation_plan.md")
+                        with open(plan, "w") as file:
+                            file.write("# The plan\n\nKeep the title.")
+                        hook("PostToolUse", {"artifactDirectoryPath": artifact_dir, "toolCall": {
+                            "id": "write-plan-" + str(st["steps"]), "name": "write_file", "args": {
+                                "Path": plan, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": True}
+                            }}})
+                        st["review"] = "closed"
+                        st["working"] = False
+                        hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
+                        paint()
+                        report("reviewing")
+                    else:
+                        stop()
+                        paint()
                 elif cue == "timer-stop":
                     st["timers"] = ["[15:22:54] 1h 37m timer running"]
                     st["working"] = False

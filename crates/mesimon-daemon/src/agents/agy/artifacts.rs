@@ -12,32 +12,54 @@ const FLAGS: OFlags =
 const SIDECAR_MAX_BYTES: u64 = 64 * 1024;
 const ARTIFACT_MAX_BYTES: u64 = crate::ingest::HOOK_FRAME_MAX_BYTES;
 
-fn metadata_requests_feedback(meta: &Value) -> bool {
-    let user_facing = meta["userFacing"] == true || meta["UserFacing"] == true;
-    let feedback = meta["requestFeedback"] == true || meta["RequestFeedback"] == true;
-    user_facing && feedback
+fn metadata_user_facing(meta: &Value) -> bool {
+    meta["userFacing"] == true || meta["UserFacing"] == true
 }
 
-fn sidecar_requests_feedback(brain: &Path, lead: &str, name: &str) -> bool {
+fn metadata_requests_feedback(meta: &Value) -> bool {
+    let feedback = meta["requestFeedback"] == true || meta["RequestFeedback"] == true;
+    metadata_user_facing(meta) && feedback
+}
+
+/// The artifact's `<name>.metadata.json` beside it, read within
+/// [`SIDECAR_MAX_BYTES`]; `None` when absent, oversized or not JSON.
+fn sidecar(brain: &Path, lead: &str, name: &str) -> Option<Value> {
     let sidecar_name = format!("{name}.metadata.json");
-    let Some(dir) = conversation(brain, lead) else { return false };
-    let Some(file) = regular(&dir, &sidecar_name) else { return false };
+    let dir = conversation(brain, lead)?;
+    let file = regular(&dir, &sidecar_name)?;
     if file.metadata().ok().is_none_or(|m| m.len() > SIDECAR_MAX_BYTES) {
-        return false;
+        return None;
     }
     let mut bytes = Vec::new();
     if file.take(SIDECAR_MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
         || bytes.len() as u64 > SIDECAR_MAX_BYTES
     {
-        return false;
+        return None;
     }
-    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else { return false };
-    metadata_requests_feedback(&meta)
+    serde_json::from_slice::<Value>(&bytes).ok()
 }
 
-/// Bind a user-facing feedback request to a Markdown file directly in the lead's
-/// artifact directory. The tool's inline content is never the plan note.
-pub(super) fn written(frame: &HookFrame, record: &SessionRecord) -> Option<String> {
+fn sidecar_requests_feedback(brain: &Path, lead: &str, name: &str) -> bool {
+    sidecar(brain, lead, name).is_some_and(|meta| metadata_requests_feedback(&meta))
+}
+
+/// A Markdown artifact a hook saw written, one agy marks as meant for the
+/// person (T-1410), and whether it also asks for feedback, which makes it
+/// the plan the board reviews.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Witness {
+    pub name: String,
+    pub feedback: bool,
+}
+
+/// A user-facing Markdown file written directly in the lead's artifact
+/// directory, with whether it asks for feedback: one asking for feedback is
+/// the plan the board reviews, and the tool's inline content is never the
+/// plan note. Nothing else is witnessed:
+/// another conversation's folder, a subfolder, a name that is not one path
+/// component, a failed write, a file with no metadata saying it is meant
+/// for the person.
+pub(super) fn witnessed(frame: &HookFrame, record: &SessionRecord) -> Option<Witness> {
     if frame.payload.get("error").and_then(Value::as_str).is_some_and(|e| !e.is_empty()) {
         return None;
     }
@@ -68,12 +90,101 @@ pub(super) fn written(frame: &HookFrame, record: &SessionRecord) -> Option<Strin
         return None;
     }
     let metadata = &args["ArtifactMetadata"];
-    let requests_feedback = if metadata.is_object() {
-        metadata_requests_feedback(metadata)
-    } else {
-        sidecar_requests_feedback(&brain, lead, name)
-    };
-    requests_feedback.then(|| name.into())
+    let meta =
+        if metadata.is_object() { Some(metadata.clone()) } else { sidecar(&brain, lead, name) };
+    let meta = meta.filter(metadata_user_facing)?;
+    Some(Witness { name: name.into(), feedback: metadata_requests_feedback(&meta) })
+}
+
+/// An owed artifact note's body (T-1410), read by a worker off the writer:
+/// the file, opened without following a link from the brain folder down,
+/// still a regular file meant for the person (a sidecar that now says
+/// otherwise withdraws it), its bounded preview and the basename footer,
+/// within the note limit. `None` when anything fails or the file changed
+/// while it was read; the next write of it owes the note again.
+pub(crate) fn touched_note(brain: &Path, lead: &str, name: &str) -> Option<String> {
+    use mesimon_core::{artifact, board::NOTE_MAX_BYTES};
+    if !artifact::valid_lead(lead) || !artifact::valid_md_name(name) {
+        return None;
+    }
+    let file = regular(&conversation(brain, lead)?, name)?;
+    if sidecar(brain, lead, name).is_some_and(|meta| !metadata_user_facing(&meta)) {
+        return None;
+    }
+    let stamp = revision(&file)?;
+    let footer = artifact::agy_footer(name);
+    let cap = NOTE_MAX_BYTES - footer.len();
+    let size = file.metadata().ok()?.len();
+    let mut head = Vec::new();
+    (&file).take(cap as u64 + 4).read_to_end(&mut head).ok()?;
+    if revision(&file)? != stamp {
+        return None;
+    }
+    let preview = lossy_preview_within(&head, size, cap);
+    if preview.trim().is_empty() {
+        return None;
+    }
+    let mut body = preview.trim_end().to_owned();
+    body.push_str(&footer);
+    Some(body)
+}
+
+/// The most a private copy for the opener holds.
+const COPY_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// A private, read-only copy of an agy artifact for the system's opener
+/// (T-1410): read from the file this conversation's folder holds, opened
+/// with no link followed from `brain` down, never by its path again, and
+/// written under `dest` (the board's own state folder, `open/`) as
+/// `<lead>/<name>`, mode 0400, replacing an older copy whole. The opener
+/// gets the copy, so nothing swapped in after the check reaches it.
+pub fn private_copy(brain: &Path, lead: &str, name: &str, dest: &Path) -> Result<PathBuf, String> {
+    use mesimon_core::artifact;
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    if !artifact::valid_lead(lead) || !artifact::valid_md_name(name) {
+        return Err("not an agy artifact".into());
+    }
+    let source = conversation(brain, lead)
+        .and_then(|dir| regular(&dir, name))
+        .ok_or_else(|| format!("{name} is gone"))?;
+    if source.metadata().map_err(|e| e.to_string())?.len() > COPY_MAX_BYTES {
+        return Err(format!("{name} is too large to open"));
+    }
+    let folder = dest.join(lead);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .map_err(|e| format!("could not make a copy: {e}"))?;
+    if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+        return Err("could not make a copy".into());
+    }
+    let tmp = folder.join(format!(".{}.{}.tmp", uuid::Uuid::new_v4().simple(), std::process::id()));
+    let made = (|| -> std::io::Result<()> {
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc_nofollow())
+            .open(&tmp)?;
+        let copied = std::io::copy(&mut (&source).take(COPY_MAX_BYTES + 1), &mut out)?;
+        if copied > COPY_MAX_BYTES {
+            return Err(std::io::Error::other("too large"));
+        }
+        out.flush()?;
+        out.set_permissions(std::fs::Permissions::from_mode(0o400))?;
+        std::fs::rename(&tmp, folder.join(name))
+    })();
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not make a copy: {e}"));
+    }
+    Ok(folder.join(name))
+}
+
+fn libc_nofollow() -> i32 {
+    OFlags::NOFOLLOW.bits() as i32
 }
 
 fn conversation(brain: &Path, lead: &str) -> Option<File> {
@@ -116,11 +227,13 @@ pub(crate) fn plan_note_body(raw: &str) -> String {
 /// The note preview of an artifact's first bytes: a character cut by the
 /// cap is dropped whole, other invalid UTF-8 is replaced.
 fn lossy_preview(bytes: &[u8], total_size: u64) -> String {
-    use mesimon_core::{
-        board::{sanitize_note, NOTE_MAX_BYTES},
-        text::cap_bytes,
-    };
-    let mut slice = &bytes[..bytes.len().min(NOTE_MAX_BYTES)];
+    lossy_preview_within(bytes, total_size, mesimon_core::board::NOTE_MAX_BYTES)
+}
+
+/// [`lossy_preview`] within `cap` bytes, the truncation footer included.
+fn lossy_preview_within(bytes: &[u8], total_size: u64, cap: usize) -> String {
+    use mesimon_core::{board::sanitize_note, text::cap_bytes};
+    let mut slice = &bytes[..bytes.len().min(cap)];
     if total_size > slice.len() as u64 {
         if let Err(err) = std::str::from_utf8(slice) {
             if err.error_len().is_none() {
@@ -129,11 +242,12 @@ fn lossy_preview(bytes: &[u8], total_size: u64) -> String {
         }
     }
     let mut text = sanitize_note(&String::from_utf8_lossy(slice));
-    if total_size > NOTE_MAX_BYTES as u64 {
+    if total_size > cap as u64 {
         let marker = format!("\n\n[Preview truncated · full artifact: {total_size} bytes]");
-        text.truncate(cap_bytes(&text, NOTE_MAX_BYTES - marker.len()).len());
+        text.truncate(cap_bytes(&text, cap - marker.len()).len());
         text.push_str(&marker);
     }
+    text.truncate(cap_bytes(&text, cap).len());
     text
 }
 

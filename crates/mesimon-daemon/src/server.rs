@@ -101,6 +101,7 @@ impl Mint {
 mod agy_startup;
 #[cfg(test)]
 mod arrival_tests;
+mod artifacts;
 mod asynchooks;
 mod attachments;
 mod bridge;
@@ -600,6 +601,9 @@ enum Msg {
     /// A shell-environment capture finished. Off-thread because it forks the
     /// user's login shell and runs their rc files (`crate::shellenv`).
     ShellEnvCaptured(std::result::Result<crate::shellenv::ShellEnv, String>),
+    /// A worker's read of a seat's owed agy artifacts (T-1410): each with
+    /// the note body it read, or none.
+    AgyArtifactsRead(uuid::Uuid, Vec<(mesimon_core::board::AgyTouched, Option<String>)>),
     /// `agy models` came back (T-1234): how many models the file now
     /// lists, or why it was left as it was. Off-thread: a network call.
     AgyModelsRead(std::result::Result<usize, String>),
@@ -1281,6 +1285,9 @@ pub struct Daemon {
     /// the cause of a crown turn.
     /// Read, never kept (D11): set as the frame is handled, cleared after.
     frame_words: Option<String>,
+    /// agy artifact reads in flight (T-1410): one worker per seat at a
+    /// time, the artifacts owed meanwhile queued behind it.
+    agy_reads: HashMap<uuid::Uuid, Vec<mesimon_core::board::AgyTouched>>,
     /// The crown's expectation of a turn's length, by ticket (T-973,
     /// `crownexpect`): armed by `start_agent`'s and `ask_agent`'s
     /// `expect_secs`, begun with the turn their words begin, ended with it.
@@ -2067,6 +2074,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::ProvisionInit(..) => "provision init".into(),
             Msg::ProvisionProgress(..) => "provision progress".into(),
             Msg::ShellEnvCaptured(_) => "shell env captured".into(),
+            Msg::AgyArtifactsRead(..) => "agy artifacts read".into(),
             Msg::AgyModelsRead(_) => "agy models read".into(),
             Msg::ExternalScanned(_) => "external scanned".into(),
             Msg::TreesSized(_) => "trees sized".into(),
@@ -2140,6 +2148,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.on_provision_progress(ticket, done, total)
             }
             Msg::ShellEnvCaptured(result) => d.on_shell_env(result),
+            Msg::AgyArtifactsRead(id, read) => d.agy_artifacts_read(id, read),
             Msg::AgyModelsRead(result) => d.on_agy_models_read(result),
             Msg::ExternalScanned(items) => d.on_external_scanned(items),
             Msg::TreesSized(sized) => d.on_trees_sized(sized),
@@ -2641,6 +2650,7 @@ impl Daemon {
             left_panes: HashMap::new(),
             frame_prompt: None,
             frame_words: None,
+            agy_reads: HashMap::new(),
             crown_expects: Default::default(),
             held: crate::movegate::HeldMoves::default(),
             crown_watched: Default::default(),
@@ -6925,6 +6935,12 @@ impl Daemon {
         {
             return;
         }
+        // A page a Claude seat published, its own or a subagent's (T-1410):
+        // the ticket keeps a note that opens it. Read off the tool's own
+        // result, never prose.
+        if frame.event == "PostToolUse" {
+            self.hear_published_page(id, &frame);
+        }
         // A `gh pr create` / `glab mr create` the session just ran (T-895):
         // the forge is asked now, mid-turn, not at the turn's end or on the
         // minute. The command is the tool's own input, never prose.
@@ -7283,6 +7299,9 @@ impl Daemon {
                 dirty |= self.arm_owed(id, now);
             }
         }
+        // The agy artifacts a turn's edge owes notes for (T-1410).
+        let owed = std::mem::take(&mut observation.agy_artifacts);
+        self.read_agy_artifacts(id, owed);
         // An approved plan is the agent's note on the ticket.
         if let Some(plan) = observation.plan {
             dirty |= self.record_plan(id, plan);
@@ -16037,8 +16056,11 @@ impl Daemon {
             archived: None,
         };
         // Preserve note authorship and order, but give each copy its own identity.
+        // A copy is a plain note (T-1410): the artifact the original was
+        // kept for is the original ticket's, so its mark stays there.
         for note in &mut ticket.notes {
             note.id = ulid::Ulid::new();
+            note.artifact = None;
         }
         let saved = (|| -> Result<()> {
             for (meta, bytes) in &attachments {
@@ -16199,6 +16221,7 @@ impl Daemon {
                 edited_at: now,
                 created_by: author.clone(),
                 edited_by: author,
+                artifact: None,
             });
         }
         let saved = (|| -> Result<()> {
@@ -18117,6 +18140,24 @@ impl Daemon {
         rev: Option<u64>,
         by: &Principal,
     ) -> Response {
+        self.write_note_marked(ticket, note, text, rev, by, None)
+    }
+
+    /// [`Self::write_note`], and with `opens` the note is the board's for
+    /// that artifact (T-1410): the mark, its revision and the body's digest
+    /// go into the same metadata write as the note itself, so a crash leaves
+    /// either the old note or the new one, never a note without its mark.
+    /// Without `opens` a revise keeps whatever mark the note has: only the
+    /// artifact writer sets one.
+    fn write_note_marked(
+        &mut self,
+        ticket: ulid::Ulid,
+        note: Option<ulid::Ulid>,
+        text: String,
+        rev: Option<u64>,
+        by: &Principal,
+        opens: Option<mesimon_core::board::NoteOpens>,
+    ) -> Response {
         use mesimon_core::board::{note_name, note_size_error, sanitize_note, NoteMeta};
         // Too long is refused before anything is touched (T-328): the
         // existing note stays whole and the receipt says why. The cap inside
@@ -18165,12 +18206,22 @@ impl Daemon {
                     return Response::Err { message: format!("could not write the note: {e}") };
                 }
                 let name = note_name(&text);
+                let mark = |rev: u64| {
+                    opens.clone().map(|opens| mesimon_core::board::NoteArtifact {
+                        rev,
+                        digest: mesimon_core::artifact::digest(&text),
+                        opens,
+                    })
+                };
                 self.with_ticket(ticket, |t| match t.notes.iter_mut().find(|n| n.id == id) {
                     Some(n) => {
                         n.name = name;
                         n.rev += 1;
                         n.edited_at = now.clone();
                         n.edited_by = author.clone();
+                        if let Some(mark) = mark(n.rev) {
+                            n.artifact = Some(mark);
+                        }
                     }
                     None => t.notes.push(NoteMeta {
                         id,
@@ -18180,6 +18231,7 @@ impl Daemon {
                         created_by: author.clone(),
                         edited_at: now.clone(),
                         edited_by: author.clone(),
+                        artifact: mark(1),
                     }),
                 });
                 Response::NoteWritten { note: Some(id) }
@@ -28402,6 +28454,7 @@ mod crown_checkout_tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            artifact: None,
         };
         d.board.tickets[0].notes.push(note_meta.clone());
 

@@ -579,6 +579,74 @@ fn m2_attention_headless() {
 /// answers a hand the agent raised for the person: the hand stays lit until
 /// a person's prompt. Before, the first notification took it down (T-1208's
 /// crown seat, 2026-11-13: nine minutes after it went up, unseen).
+/// T-1410: a page a Claude seat publishes, its own or a subagent's, is one
+/// note on its ticket that opens the page, through the real hook binary and
+/// socket (on the mod road's pass, through its bridge too). A republish
+/// revises it, the same publish again and an asset upload write nothing.
+#[test]
+fn a_published_page_is_one_note_that_opens_it() {
+    let Some(h) = Harness::boot("hook_artifact", None) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let hook_sock = h.paths.hook_sock();
+    let mut c = h.client("hook_artifact");
+    let t = c.create_ticket("mesimon-probe-1410 publishes a page");
+    let s = c.spawn_claude(t);
+    h.prompt_turn(&mut c, s);
+    const URL: &str = "https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5";
+    let publish = |seq: u64, extra: &str| {
+        format!(
+            r#"{{"tool_name":"Artifact",{extra}"tool_input":{{"file_path":"/tmp/p.html"}},"tool_response":{{"url":"{URL}","title":"Proposal page","seq":{seq},"updated":{}}}}}"#,
+            seq > 1
+        )
+    };
+    let marked = |c: &mut TestClient| -> Vec<mesimon_core::board::NoteMeta> {
+        c.board()
+            .ticket(t)
+            .unwrap()
+            .notes
+            .iter()
+            .filter(|n| n.artifact.is_some())
+            .cloned()
+            .collect()
+    };
+    let body = |c: &mut TestClient, note| match c.request(Command::ReadNote { ticket: t, note }) {
+        Response::Note { text, .. } => text,
+        other => panic!("read_note: {other:?}"),
+    };
+    hook_send(&hook_sock, &s.to_string(), "PostToolUse", &publish(1, ""));
+    wait_until(Duration::from_secs(5), "the page's note", || marked(&mut c).len() == 1);
+    let note = marked(&mut c)[0].clone();
+    assert_eq!(note.name, "Proposal page");
+    assert_eq!(note.artifact.as_ref().unwrap().opens.page(), Some(URL));
+    assert_eq!(body(&mut c, note.id), format!("# Proposal page\n\n{URL}\n\nVersion 1\n"));
+
+    // A subagent's republish is the seat's: the same note, revised.
+    hook_send(&hook_sock, &s.to_string(), "PostToolUse", &publish(2, r#""agent_id":"a1b2","#));
+    wait_until(Duration::from_secs(5), "the note revised", || {
+        marked(&mut c).first().is_some_and(|n| n.rev == 2)
+    });
+    // The same publish again, and an asset upload, write nothing.
+    hook_send(&hook_sock, &s.to_string(), "PostToolUse", &publish(2, ""));
+    let asset = format!(
+        r#"{{"tool_name":"Artifact","tool_input":{{"asset":true,"url":"{URL}"}},"tool_response":{{"url":"{URL}","title":"logo.png"}}}}"#
+    );
+    hook_send(&hook_sock, &s.to_string(), "PostToolUse", &asset);
+    // A frame after them, so their turn on the writer has come and gone.
+    hook_send(
+        &hook_sock,
+        &s.to_string(),
+        "PostToolUse",
+        r#"{"tool_name":"Bash","tool_input":{"command":"true"},"tool_response":{}}"#,
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let after = marked(&mut c);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!((after[0].id, after[0].rev), (note.id, 2));
+    assert!(body(&mut c, note.id).ends_with("Version 2\n"));
+}
+
 #[test]
 fn a_task_notification_leaves_a_raised_hand_up() {
     use mesimon_core::Principal;

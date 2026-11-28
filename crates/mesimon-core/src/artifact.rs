@@ -1,0 +1,179 @@
+//! A published artifact as a ticket note (T-1410).
+//!
+//! An agent that publishes a page (Claude Code's `Artifact` tool) or writes
+//! an artifact agy marks as meant for the person gets a note on its ticket,
+//! and the note opens what it names: the page in the browser, the file with
+//! the system's opener. This module is the pure half: which addresses and
+//! names are accepted, what the note says, and the digest that tells a
+//! replay from a revision. No filesystem, no board.
+
+/// The longest artifact id the board accepts in a page's address.
+const ID_MAX: usize = 64;
+
+/// The page's address when it is exactly one the board opens:
+/// `https://claude.ai/artifact/<id>` or `https://claude.ai/code/artifact/<id>`,
+/// the id letters, digits and `-`. The whole raw string is matched, so no
+/// userinfo, port, query, fragment, trailing slash, other host or scheme
+/// gets through, and nothing is rewritten into an accepted form.
+pub fn page_url(raw: &str) -> Option<&str> {
+    let rest = raw.strip_prefix("https://claude.ai/")?;
+    let id = rest.strip_prefix("artifact/").or_else(|| rest.strip_prefix("code/artifact/"))?;
+    let ok = !id.is_empty()
+        && id.len() <= ID_MAX
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    ok.then_some(raw)
+}
+
+/// An agy conversation id as agy spells it: hex and `-`, at most 64, never
+/// leading with `-`. The one rule the daemon's agy adapter reads ids by.
+pub fn valid_lead(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= 64
+        && word.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        && !word.starts_with('-')
+}
+
+/// A Markdown artifact's basename: a single path component, `.md`.
+pub fn valid_md_name(name: &str) -> bool {
+    crate::attachment::valid_basename(name) && name.len() > 3 && name.ends_with(".md")
+}
+
+/// The note a published page gets: its title as the name, its address, and
+/// the version the publish reported.
+pub fn page_note(title: &str, url: &str, version: Option<u64>) -> String {
+    let title = title.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Published page");
+    let title = title.trim_start_matches('#').trim();
+    let title = if title.is_empty() { "Published page" } else { title };
+    match version {
+        Some(v) => format!("# {title}\n\n{url}\n\nVersion {v}\n"),
+        None => format!("# {title}\n\n{url}\n"),
+    }
+}
+
+/// The last line of an agy artifact's note: the file's basename, never the
+/// host's path (the note's text goes to a paired phone).
+pub fn agy_footer(name: &str) -> String {
+    format!("\n\n---\n\nagy artifact: {name}\n")
+}
+
+/// The digest of a note body the board wrote, persisted beside it.
+pub fn digest(text: &str) -> String {
+    format!("{:016x}", crate::text::fnv1a(text.bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_url_takes_both_claude_forms_whole() {
+        for ok in [
+            "https://claude.ai/artifact/Q6FTXzzxjp32L5DRxM6KA1",
+            "https://claude.ai/code/artifact/bafdd159-b720-494a-8c06-22635d5665fa",
+        ] {
+            assert_eq!(page_url(ok), Some(ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn page_url_refuses_every_other_address() {
+        for bad in [
+            "",
+            "javascript:alert(1)",
+            "http://claude.ai/artifact/abc",
+            "https://claude.ai/artifact/",
+            "https://claude.ai/artifact/abc/",
+            "https://claude.ai/artifact/abc?x=1",
+            "https://claude.ai/artifact/abc#frag",
+            "https://claude.ai/artifact/a%2Fb",
+            "https://claude.ai/artifact/../x",
+            "https://claude.ai.evil.example/artifact/abc",
+            "https://evil.example/https://claude.ai/artifact/abc",
+            "https://user@claude.ai/artifact/abc",
+            "https://claude.ai:443/artifact/abc",
+            "HTTPS://claude.ai/artifact/abc",
+            " https://claude.ai/artifact/abc",
+            "https://claude.ai/artifact/abc ",
+            "https://claude.ai/artifact/abc\n",
+            "https://claude.ai/chat/abc",
+            "-https://claude.ai/artifact/abc",
+            &format!("https://claude.ai/artifact/{}", "a".repeat(ID_MAX + 1)),
+        ] {
+            assert_eq!(page_url(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn leads_and_names_are_single_safe_words() {
+        assert!(valid_lead("8f1c2d3e-aa"));
+        for bad in ["", "-8f", "../x", "8f/1c", "zz", &"a".repeat(65)] {
+            assert!(!valid_lead(bad), "{bad:?}");
+        }
+        assert!(valid_md_name("walkthrough.md"));
+        for bad in ["", ".md", "a.txt", "../a.md", "a/b.md", "a\n.md", ".."] {
+            assert!(!valid_md_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_note_is_named_by_its_title() {
+        let url = "https://claude.ai/artifact/abc";
+        let note = page_note("Pending crown words", url, Some(2));
+        assert_eq!(note, "# Pending crown words\n\nhttps://claude.ai/artifact/abc\n\nVersion 2\n");
+        assert_eq!(crate::board::note_name(&note), "Pending crown words");
+        assert!(page_note("\n  \n", url, None).starts_with("# Published page\n"));
+        assert!(page_note("## ", url, None).starts_with("# Published page\n"));
+        assert!(page_note("first\nsecond", url, None).starts_with("# first\n"));
+    }
+
+    #[test]
+    fn the_footer_names_the_file_alone() {
+        assert_eq!(agy_footer("walkthrough.md"), "\n\n---\n\nagy artifact: walkthrough.md\n");
+        assert_ne!(digest("a"), digest("b"));
+        assert_eq!(digest("a"), digest("a"));
+    }
+
+    /// The target survives the ticket file's TOML and the snapshot's JSON,
+    /// and a value forged on disk reads as nothing to open.
+    #[test]
+    fn note_opens_round_trips_and_validates_when_read() {
+        use crate::board::{NoteArtifact, NoteMeta, NoteOpens};
+        let meta = |opens| NoteMeta {
+            id: ulid::Ulid::from(7u128),
+            name: "n".into(),
+            rev: 3,
+            created_at: "@1".into(),
+            created_by: "agent:x".into(),
+            edited_at: "@1".into(),
+            edited_by: "agent:x".into(),
+            artifact: Some(NoteArtifact { rev: 3, digest: "d".into(), opens }),
+        };
+        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+        struct Holder {
+            notes: Vec<NoteMeta>,
+        }
+        for opens in [
+            NoteOpens::Page { url: "https://claude.ai/artifact/abc".into() },
+            NoteOpens::AgyFile { lead: "8f1c".into(), name: "walkthrough.md".into() },
+        ] {
+            let h = Holder { notes: vec![meta(opens)] };
+            let toml = toml::to_string(&h).unwrap();
+            assert_eq!(toml::from_str::<Holder>(&toml).unwrap(), h, "{toml}");
+            let json = serde_json::to_string(&h).unwrap();
+            assert_eq!(serde_json::from_str::<Holder>(&json).unwrap(), h);
+        }
+        let old: NoteMeta =
+            serde_json::from_str(r#"{"id":"01M8HKWNVGRCR76TK4RWWYDSW9","created_at":"@1"}"#)
+                .unwrap();
+        assert_eq!(old.artifact, None);
+        let forged = NoteOpens::Page { url: "javascript:alert(1)".into() };
+        assert_eq!(forged.page(), None);
+        let forged = NoteOpens::AgyFile { lead: "../x".into(), name: "a.md".into() };
+        assert_eq!(forged.agy_file(), None);
+        let forged = NoteOpens::AgyFile { lead: "8f".into(), name: "../a.md".into() };
+        assert_eq!(forged.agy_file(), None);
+        let good = NoteOpens::Page { url: "https://claude.ai/artifact/abc".into() };
+        assert_eq!(good.page(), Some("https://claude.ai/artifact/abc"));
+        assert_eq!(good.key(), "page:https://claude.ai/artifact/abc");
+    }
+}

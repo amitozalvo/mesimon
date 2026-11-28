@@ -1534,6 +1534,12 @@ pub struct Ctx {
     pub git_fetch_note: String,
     /// The rail cursor is on a NOTE row, not a session.
     pub sel_note: bool,
+    /// That note is one the board keeps for a published page (T-1410):
+    /// Enter opens the page, `n` still edits the note.
+    pub sel_note_page: bool,
+    /// That note is one the board keeps for an agy artifact file (T-1410):
+    /// Enter opens the file with the system's opener.
+    pub sel_note_file: bool,
     /// The subject ticket has somewhere `^k` could look: a description
     /// (`notes[0]`) or a claude whose transcript can be read (T-307). The
     /// bodies are not on the board, so this is the cheap proxy for "there
@@ -3520,6 +3526,10 @@ static TICKET: &[Binding] = &[
                 "read"
             } else if c.sel_crown_doc {
                 "edit"
+            } else if c.sel_note && c.sel_note_page {
+                "open page"
+            } else if c.sel_note && c.sel_note_file {
+                "open file"
             } else if c.sel_note && c.team_viewer {
                 // A viewer opens the note to read it; the editor's save
                 // stands down (`Binding::live`).

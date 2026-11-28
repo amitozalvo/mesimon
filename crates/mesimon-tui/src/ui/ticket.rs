@@ -4501,7 +4501,7 @@ fn draw_rail(
             } else {
                 theme.base()
             };
-            let mark = glyphs::note_mark(tier);
+            let mark = glyphs::note_mark_of(n, tier);
             let head = format!(" {mark} {name}");
             let used: usize = head.width() + tail.width() + 1;
             let spans = vec![

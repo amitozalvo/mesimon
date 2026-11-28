@@ -2657,6 +2657,7 @@ by = "local"
                 created_by: "local".into(),
                 edited_at: "@2".into(),
                 edited_by: "agent:00000000-0000-0000-0000-000000000000".into(),
+                artifact: None,
             }],
             archived: Some(mesimon_core::board::Archived {
                 at: "@3".into(),

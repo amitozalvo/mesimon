@@ -1424,6 +1424,63 @@ impl TestPhone {
     }
 }
 
+/// T-1410: a turn that writes a walkthrough meant for the person and a plan
+/// for review keeps the review whole, and its walkthrough is a note at the
+/// Stop, read off the writer: named by its file, opening it, holding its
+/// text and never the host's path.
+#[test]
+fn a_walkthrough_beside_a_plan_is_a_note_and_the_review_stays() {
+    let Some(bed) = Bed::boot("agy-report", true) else { return };
+    let mut c = bed.h.client("agy-report");
+    agy_board(&mut c);
+    let t = ticket(&mut c, "Report the greeting");
+    let Response::Spawned { id, .. } = c.request(Command::SpawnSession {
+        ticket: t,
+        kind: SessionKind::Agy,
+        submit_prompt: true,
+        plan: true,
+    }) else {
+        panic!("spawn")
+    };
+    bed.await_prompt(0, "turn", "Report the greeting");
+    bed.cue_with("report-plan", "# Walkthrough\n\nThe greeting is short.\n");
+    c.await_state(id, "the plan awaits review", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let file_notes = |c: &mut TestClient| -> Vec<mesimon_core::board::NoteMeta> {
+        let board = c.board();
+        let notes = &board.ticket(t).unwrap().notes;
+        notes
+            .iter()
+            .filter(|n| n.artifact.as_ref().is_some_and(|a| a.opens.agy_file().is_some()))
+            .cloned()
+            .collect()
+    };
+    wait_until(Duration::from_secs(10), "the walkthrough's note", || file_notes(&mut c).len() == 1);
+    let note = file_notes(&mut c).remove(0);
+    assert_eq!(note.name, "Walkthrough");
+    assert_eq!(note.artifact.as_ref().unwrap().opens.agy_file(), Some((MINTED, "walkthrough.md")));
+    let Response::Note { text, .. } = c.request(Command::ReadNote { ticket: t, note: note.id })
+    else {
+        panic!("read the note")
+    };
+    assert!(text.starts_with("# Walkthrough\n\nThe greeting is short."), "{text}");
+    assert!(text.ends_with("agy artifact: walkthrough.md\n"), "{text}");
+    assert!(
+        !text.contains("agy-home") && !text.contains(&bed.h.dir.display().to_string()),
+        "{text}"
+    );
+    let rec = c.record(id);
+    assert!(rec.agy_plan_request.is_some(), "the review is whole");
+    assert!(rec.agy_touched.is_empty(), "nothing is owed after the Stop");
+    let plan = rec.plan_note.expect("the plan's note");
+    assert_ne!(plan, note.id, "the plan and the walkthrough are two notes");
+    assert!(matches!(
+        c.request(Command::ReadNote { ticket: t, note: plan }),
+        Response::Note { text, .. } if text.starts_with("# The plan")
+    ));
+}
+
 #[test]
 fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
     let Some((bed, port)) = Bed::boot_with_relay("agy-plan") else { return };

@@ -481,6 +481,14 @@ pub struct SessionRecord {
     /// agy's last count of outstanding reviews. Only fresh writes identify a row.
     #[serde(default, skip_serializing_if = "crate::board::zero_reviews")]
     pub agy_review_count: u64,
+    /// The artifacts agy marks as meant for the person that this seat wrote
+    /// since its notes were last written (T-1410), each bound to the lead
+    /// conversation it was written in, so a `/clear` or `/resume` onto
+    /// another conversation never reads that one's file of the same name.
+    /// Taken at a `Stop`, at the next turn's first call and at a switch;
+    /// persisted, so a restart between the write and the `Stop` loses none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agy_touched: Vec<AgyTouched>,
     /// Ephemeral observations of agy's lead turn and the work its title lists.
     #[serde(skip)]
     pub agy_stop: AgyStop,
@@ -876,6 +884,7 @@ impl SessionRecord {
             agy_plan_request: None,
             agy_artifact: AgyArtifact::Unseen,
             agy_review_count: 0,
+            agy_touched: Vec::new(),
             agy_stop: AgyStop::None,
             agy_background_tasks: 0,
             codex_generation: None,
@@ -2382,7 +2391,80 @@ pub struct NoteMeta {
     pub edited_at: String,
     #[serde(default)]
     pub edited_by: String,
+    /// What this note opens (T-1410): a page an agent published, or an agy
+    /// artifact file. Set by the daemon's artifact writer alone; a write
+    /// from a person, an agent or the phone revises the body and keeps it,
+    /// and a duplicate, an import or a transfer leaves it off. A TOML table,
+    /// so it stays last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<NoteArtifact>,
 }
+
+/// A note the board keeps for a published artifact (T-1410). `rev` is the
+/// revision the board last wrote and `digest` the body it wrote then: a
+/// publish revises the note only while it still holds those words, so a
+/// person's edit is never written over, and a replay of the same publish
+/// writes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteArtifact {
+    pub rev: u64,
+    pub digest: String,
+    pub opens: NoteOpens,
+}
+
+/// Where a note's Enter goes (T-1410). Validated when read, so a value
+/// edited on disk or cached by an older build opens nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoteOpens {
+    /// A page on claude.ai, as [`crate::artifact::page_url`] accepts it.
+    Page { url: String },
+    /// An agy artifact: its lead conversation and the file's basename in
+    /// that conversation's folder. Never a host path.
+    AgyFile { lead: String, name: String },
+}
+
+impl NoteOpens {
+    /// The page's address, when it is one the board accepts.
+    pub fn page(&self) -> Option<&str> {
+        match self {
+            NoteOpens::Page { url } => crate::artifact::page_url(url).map(|_| url.as_str()),
+            NoteOpens::AgyFile { .. } => None,
+        }
+    }
+
+    /// The agy file, when its conversation and name are ones the board accepts.
+    pub fn agy_file(&self) -> Option<(&str, &str)> {
+        match self {
+            NoteOpens::AgyFile { lead, name }
+                if crate::artifact::valid_lead(lead) && crate::artifact::valid_md_name(name) =>
+            {
+                Some((lead.as_str(), name.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The one artifact this target names, the note's identity on its
+    /// ticket: a later publish of the same artifact revises this note.
+    pub fn key(&self) -> String {
+        match self {
+            NoteOpens::Page { url } => format!("page:{url}"),
+            NoteOpens::AgyFile { lead, name } => format!("agy:{lead}/{name}"),
+        }
+    }
+}
+
+/// One agy artifact a turn wrote (T-1410): its lead conversation and its
+/// basename in that conversation's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyTouched {
+    pub lead: String,
+    pub name: String,
+}
+
+/// The most artifacts one seat holds for its next notes write.
+pub const AGY_TOUCHED_MAX: usize = 16;
 
 /// A REGISTRY entry: the vocabulary, and what each name looks like.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

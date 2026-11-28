@@ -1872,6 +1872,7 @@ impl Daemon {
                             .unwrap_or_else(|| author.clone()),
                         edited_at: at.into(),
                         edited_by: author,
+                        artifact: None,
                     })
                 };
                 (Some(project::digest(&(text, meta))), vec![intermediate])
@@ -2386,6 +2387,7 @@ impl Daemon {
                     created_by: author.clone(),
                     edited_at: now,
                     edited_by: author,
+                    artifact: None,
                 });
             }
         }

@@ -498,6 +498,12 @@ pub struct NoteRow {
     /// When, in milliseconds since the epoch, the host's clock.
     pub at: u64,
     pub rev: u64,
+    /// The page this note opens (T-1410), an address
+    /// [`crate::artifact::page_url`] accepts; the pane draws it as an Open
+    /// page button. An agy file's note has none: no host path leaves the
+    /// machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
 }
 
 impl NoteRow {
@@ -508,6 +514,7 @@ impl NoteRow {
             by,
             at: crate::board::stamp_secs(&meta.edited_at).unwrap_or(0) * 1000,
             rev: meta.rev,
+            opens: meta.artifact.as_ref().and_then(|a| a.opens.page()).map(str::to_owned),
         }
     }
 }
@@ -1558,6 +1565,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1790845550".into(),
             edited_by: "local".into(),
+            artifact: None,
         };
         let one = notes_stamp(&[meta(1)]);
         assert_eq!(one.len(), 16);

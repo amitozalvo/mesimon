@@ -2007,6 +2007,7 @@ mod tests {
             created_by: String::new(),
             edited_at: String::new(),
             edited_by: by.into(),
+            artifact: None,
         };
         for by in ["local", "device:phone", "member:dana"] {
             assert_eq!(Newline::of_note(&meta(by)), Newline::Break, "{by}");

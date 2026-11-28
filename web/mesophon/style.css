@@ -2572,6 +2572,10 @@ select {
 .note-pane-body .markdown h4 {
   font-size: 1.0625rem;
 }
+.note-open-page {
+  align-self: stretch;
+  text-decoration: none;
+}
 .note-pane-foot {
   margin-top: auto;
   display: flex;

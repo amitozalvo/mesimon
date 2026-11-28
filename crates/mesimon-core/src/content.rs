@@ -159,6 +159,7 @@ impl PreparedImport {
                 created_by: "imported".into(),
                 edited_at: placement.created_at.clone(),
                 edited_by: "imported".into(),
+                artifact: None,
             });
             note_bodies.push((id, body));
         }

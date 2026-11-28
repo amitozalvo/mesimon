@@ -813,6 +813,20 @@ pub(crate) fn note_mark(tier: Tier) -> char {
     }
 }
 
+/// A rail note's mark by what it opens (T-1410): an arrow out for a page
+/// an agent published, a page of lines for an agy artifact file, the plain
+/// note's three lines otherwise (a target the board does not accept too).
+pub(crate) fn note_mark_of(meta: &mesimon_core::board::NoteMeta, tier: Tier) -> char {
+    let opens = meta.artifact.as_ref().map(|a| &a.opens);
+    match (opens, tier) {
+        (Some(o), Tier::Unicode) if o.page().is_some() => '↗',
+        (Some(o), Tier::Ascii) if o.page().is_some() => '*',
+        (Some(o), Tier::Unicode) if o.agy_file().is_some() => '▤',
+        (Some(o), Tier::Ascii) if o.agy_file().is_some() => '#',
+        _ => note_mark(tier),
+    }
+}
+
 /// The search picker's prompt lead (T-349): the one cell that says "type
 /// here". `>` is the ASCII spelling, and it is also what telescope's own
 /// prompt draws on a terminal without the angle quote.

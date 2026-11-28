@@ -20,6 +20,11 @@ const isRow = (r) =>
   r && typeof r.id === "string" && typeof r.name === "string" && Number.isInteger(r.rev);
 export const isCrownId = (id) => typeof id === "string" && id.startsWith("crown:");
 export const isCrownRow = (r) => !!r && (r.crown === true || isCrownId(r.id));
+// The page a note opens (T-1410): the host's `opens`, taken only when it is
+// exactly an address the desk accepts (`artifact::page_url`), so a row from
+// an older host, the shelf or a forged reply opens nothing else.
+const PAGE_URL = /^https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9-]{1,64}$/;
+export const pageOf = (row) => (row && typeof row.opens === "string" && PAGE_URL.test(row.opens) ? row.opens : undefined);
 export const firstRegularRow = (rows) => (Array.isArray(rows) ? rows.find((r) => !isCrownRow(r)) : undefined);
 
 // The notes of one board's tickets, as this browser last read them.

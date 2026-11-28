@@ -5167,6 +5167,7 @@ impl Daemon {
                     by: "you".into(),
                     at: meta.modified_ms.unwrap_or(0),
                     rev: meta.rev,
+                    opens: None,
                 });
             }
         }
@@ -5209,6 +5210,7 @@ impl Daemon {
                         by: "you".into(),
                         at: meta.modified_ms.unwrap_or(0),
                         rev: meta.rev,
+                        opens: None,
                     },
                     text: text.to_owned(),
                 },
@@ -11513,6 +11515,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             created_by: "local".into(),
             edited_at: "@2".into(),
             edited_by: "agent:00000000-0000-0000-0000-000000000000".into(),
+            artifact: None,
         };
         let t = Ticket {
             id: ulid::Ulid(1),
@@ -13252,6 +13255,7 @@ mod board_fit_tests {
                 created_by: "local".into(),
                 edited_at: "@0".into(),
                 edited_by: "local".into(),
+                artifact: None,
             });
             if n <= 24 {
                 t.column = "IN PROGRESS".into();

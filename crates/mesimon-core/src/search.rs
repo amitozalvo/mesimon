@@ -764,6 +764,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            artifact: None,
         };
         b.tickets[1].notes.push(meta(90));
         b.tickets[1].notes.push(meta(91));
@@ -854,6 +855,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            artifact: None,
         });
         let mut bodies = bodies();
         bodies.insert(ulid_n(92), Body::new("Le CAFÉ du coin, ouvert tôt.\n"));
@@ -967,6 +969,7 @@ mod tests {
                 created_by: "local".into(),
                 edited_at: "@1".into(),
                 edited_by: "local".into(),
+                artifact: None,
             });
             bodies.insert(ulid_n(n + 5000), Body::new(&line.repeat(26)));
             b.tickets.push(t);

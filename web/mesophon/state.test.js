@@ -1299,6 +1299,35 @@ test("a note's pictures are named in the draft and linked only once sent", async
   const last = pieceOf(bytes, first.end);
   assert.deepEqual([last.end, Buffer.from(last.data, "base64").length], [bytes.length, 5]);
 });
+test("a note opens a page only at an address the desk accepts, the shelf's rows too", async () => {
+  const { NoteBook, pageOf } = await import("./notes.js");
+  const url = "https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5";
+  const code = "https://claude.ai/code/artifact/bafdd159-b720-494a-8c06-22635d5665fa";
+  for (const ok of [url, code]) assert.equal(pageOf({ opens: ok }), ok);
+  for (const bad of [
+    undefined, "", 7, "javascript:alert(1)", "http://claude.ai/artifact/x", "https://claude.ai/artifact/x/",
+    "https://claude.ai/artifact/x?y", "https://claude.ai/artifact/x#", "https://claude.ai.evil.example/artifact/x",
+    "https://evil.example/https://claude.ai/artifact/x", " https://claude.ai/artifact/x", "https://claude.ai/artifact/x\n",
+    `https://claude.ai/artifact/${"a".repeat(65)}`,
+  ])
+    assert.equal(pageOf({ opens: bad }), undefined, String(bad));
+  assert.equal(pageOf(undefined), undefined);
+  // Kept and restored, a row keeps its address and is judged again.
+  const book = new NoteBook();
+  const row = (id, opens) => ({ id, name: id, by: "agent", at: 5, rev: 1, opens });
+  book.listed("t", { notes: [row("page", url), row("forged", "javascript:x")] }, "s", 10);
+  const back = new NoteBook();
+  back.restore(JSON.parse(JSON.stringify(book.stored())));
+  const rows = back.entry("t").rows;
+  assert.equal(pageOf(rows.find((r) => r.id === "page")), url);
+  assert.equal(pageOf(rows.find((r) => r.id === "forged")), undefined);
+  // The relay's shelved copy is read for the page alone, and judged alike.
+  book.listed("u", { notes: [row("page", url), row("forged", "javascript:x")] }, "s", 10, true);
+  const shelved = book.entry("u").rows;
+  assert.equal(pageOf(shelved.find((r) => r.id === "page")), url);
+  assert.equal(pageOf(shelved.find((r) => r.id === "forged")), undefined);
+});
+
 test("a remembered board keeps each ticket's note count and digest", () => {
   const board = new BoardState();
   board.update({ title: "B", columns: ["TODO"], tickets: [{ ...ticket("one"), notes: 2, noted: "abc" }, ticket("two")] });

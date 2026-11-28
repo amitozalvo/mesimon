@@ -777,6 +777,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            artifact: None,
         };
         let r = render(Response::Note { text: "# Why\n\nbecause".into(), meta });
         assert_eq!(r["content"][0]["text"], "# Why\n\nbecause");

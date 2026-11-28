@@ -56,8 +56,8 @@ use std::path::{Path, PathBuf};
 
 use mesimon_core::attention::{Signal, TurnOutcome};
 use mesimon_core::board::{
-    AgentProvider, AgentTools, AgyArtifact, AgyStop, FailReason, Reason, SessionRecord,
-    SessionState, UnknownReason,
+    AgentProvider, AgentTools, AgyArtifact, AgyStop, AgyTouched, FailReason, Reason, SessionRecord,
+    SessionState, UnknownReason, AGY_TOUCHED_MAX,
 };
 use serde_json::{json, Value};
 
@@ -486,11 +486,7 @@ fn prepare(context: &LaunchContext<'_>, trusted: &[String]) -> Result<(PathBuf, 
 /// A conversation id as it may ride argv: agy's are uuids, and a frame is
 /// any same-uid process's to send.
 fn conversation_id(word: &str) -> Option<&str> {
-    (!word.is_empty()
-        && word.len() <= 64
-        && word.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
-        && !word.starts_with('-'))
-    .then_some(word)
+    mesimon_core::artifact::valid_lead(word).then_some(word)
 }
 
 /// The conversation a hook or title frame names, if it names a valid one.
@@ -525,6 +521,9 @@ pub(crate) fn parse_tool_call(payload: &Value) -> Option<ToolCall> {
 }
 
 pub(crate) mod artifacts;
+pub use artifacts::private_copy;
+#[cfg(test)]
+mod touched_tests;
 
 /// The context window a title report names for its model
 /// (`context_window.context_window_size`): 0 until the model is known.
@@ -867,6 +866,9 @@ impl Agy {
                         return result;
                     }
                     switched = true;
+                    // The old conversation's artifacts are owed as they
+                    // stand: each names its own lead (T-1410).
+                    result.agy_artifacts = std::mem::take(&mut record.agy_touched);
                     artifacts::end_review(record);
                     record.transcript_path = None;
                     record.agy_stop = AgyStop::None;
@@ -894,6 +896,13 @@ impl Agy {
                 if first || record.agy_review_count > 0 {
                     result.metadata_changed |= artifacts::end_review(record);
                 }
+                // A turn that ended with no `Stop` (an Esc, T-1233) still
+                // owes its artifacts' notes: the next turn's first call
+                // writes them (T-1410).
+                if first && !record.agy_touched.is_empty() {
+                    result.agy_artifacts = std::mem::take(&mut record.agy_touched);
+                    result.metadata_changed = true;
+                }
                 record.agy_stop = AgyStop::None;
                 result.signal =
                     Some(if first { Signal::UserPromptSubmit } else { Signal::TurnStarted });
@@ -907,7 +916,22 @@ impl Agy {
                 }
             }
             POST_TOOL_USE => {
-                if let Some(name) = artifacts::written(frame, record) {
+                let witness = artifacts::witnessed(frame, record);
+                // An artifact meant for the person and asking nothing of
+                // them is a note owed at the turn's end (T-1410); one
+                // asking for feedback is the plan the board reviews.
+                if let (Some(w), Some(lead)) =
+                    (witness.as_ref().filter(|w| !w.feedback), record.agy_conversation_id.clone())
+                {
+                    let entry = AgyTouched { lead, name: w.name.clone() };
+                    if !record.agy_touched.contains(&entry)
+                        && record.agy_touched.len() < AGY_TOUCHED_MAX
+                    {
+                        record.agy_touched.push(entry);
+                        result.metadata_changed = true;
+                    }
+                }
+                if let Some(name) = witness.filter(|w| w.feedback).map(|w| w.name) {
                     record.agy_artifact = match &record.agy_artifact {
                         AgyArtifact::Unseen => AgyArtifact::Named(name),
                         AgyArtifact::Named(existing) if existing == &name => {
@@ -919,8 +943,15 @@ impl Agy {
                     result.metadata_changed = true;
                 }
             }
-            STOP if record.agy_review_count > 0 => {}
+            // A turn that also wrote a plan for review keeps that review
+            // whole; its other artifacts are owed all the same (T-1410).
+            STOP if record.agy_review_count > 0 => {
+                result.agy_artifacts = std::mem::take(&mut record.agy_touched);
+                result.metadata_changed |= !result.agy_artifacts.is_empty();
+            }
             STOP => {
+                result.agy_artifacts = std::mem::take(&mut record.agy_touched);
+                result.metadata_changed |= !result.agy_artifacts.is_empty();
                 record.agy_review_count = 0;
                 result.signal = stop_signal(payload, record);
                 if matches!(
