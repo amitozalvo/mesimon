@@ -612,7 +612,6 @@ fn no_number_of_rendered_keys_exhausts_the_hover() {
     app.page_composed.borrow_mut().clear();
     let lines = point(&app, "T-987654321,", 2);
     assert!(lines.join("\n").contains("│ Keymap validator"), "{}", lines.join("\n"));
-    assert_eq!(crate::rich::key_hash("T-1"), crate::rich::key_hash("T-1"));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
@@ -657,5 +656,62 @@ fn a_code_spans_blank_keeps_its_ground() {
     assert!(!shows_tip(&render(&app, 120, 30)), "the blank tips nothing");
     app.pointer.set(Some((x + 4, y)));
     assert!(shows_tip(&render(&app, 120, 30)), "its keys do");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 4, first: a mark names its key exactly, by its place in the
+/// layout's own table. `T-378` and `T-731` shared a 16-bit hash: with only
+/// T-378 on the board, T-731 showed T-378's title; with both, neither
+/// tipped. Each now hangs its own, and the absent one none.
+#[test]
+fn keys_that_shared_a_hash_each_hang_their_own() {
+    let rekey = |app: &mut App, n: u128, key: &str| {
+        std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(n)).unwrap().short_key =
+            key.into();
+    };
+    let (mut app, path) = app_saying("tip-hash-one", "See T-731 here and T-378 there.");
+    rekey(&mut app, 2, "T-378");
+    assert!(!point(&app, "T-731 here", 1).join("\n").contains("Keymap validator"), "absent");
+    let lines = point(&app, "T-378 there", 1);
+    assert!(lines.join("\n").contains("│ Keymap validator"), "{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+
+    let (mut app, path) = app_saying("tip-hash-both", "See T-731 here and T-378 there.");
+    rekey(&mut app, 1, "T-378");
+    rekey(&mut app, 2, "T-731");
+    let lines = point(&app, "T-731 here", 1);
+    assert!(lines.join("\n").contains("│ Keymap validator"), "{}", lines.join("\n"));
+    let lines = point(&app, "T-378 there", 1);
+    assert!(lines.join("\n").contains("│ Decay treatments"), "{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 4, second: walked, two touching occurrences of the picked target
+/// are two runs too, and the tip hangs from the first.
+#[test]
+fn a_walked_pair_of_touching_links_hangs_from_the_first() {
+    let (mut app, path) = app_saying("tip-walk-flush", "Twice [T-1](T-1)[T-1](T-1) here.");
+    let _ = cells(&app, 120, 30);
+    next_link(&mut app);
+    let buf = risen(&mut app, 120, 30);
+    let lines = lines_of(&buf);
+    let (x, y) = spot(&lines, "T-1T-1");
+    assert_eq!(buf[(x + 1, y + 1)].symbol(), "┴", "over the first:\n{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 4, third: the page's words laid out before the archive arrived
+/// tip its archived key the moment the board holds it, with no new layout.
+#[test]
+fn a_warm_page_tips_an_archived_key_once_the_archive_arrives() {
+    let (mut app, path) = app_saying("tip-warm", "It replaced T-7, long gone.");
+    assert!(!point(&app, "T-7,", 0).join("\n").contains("Painted accent bar"), "not yet held");
+    let t7 = fixture_archived().tickets.into_iter().find(|t| t.id == ulid_n(7)).unwrap();
+    std::sync::Arc::make_mut(&mut app.board).tickets.push(t7);
+    let lines = render(&app, 120, 30);
+    let text = lines.join("\n");
+    let (_, ky) = spot(&lines, "T-7,");
+    assert!(text.contains("│ Painted accent bar"), "{text}");
+    assert!(lines[ky as usize + 3].contains("archived"), "{text}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }

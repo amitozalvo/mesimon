@@ -886,7 +886,7 @@ fn reader_lines(
             .map_or(crate::rich::Newline::Break, crate::rich::Newline::of_note),
         _ => crate::rich::Newline::Break,
     };
-    let (rows, widest) = {
+    let (rows, widest, keys) = {
         let mut slot = r.rows.borrow_mut();
         let fresh = slot.as_ref().is_some_and(|c| {
             c.key == key
@@ -902,6 +902,7 @@ fn reader_lines(
             let text = crate::peek::sanitize(ed.body.as_str());
             let rows =
                 crate::rich::render_all_on(&text, lay, theme, surface, newline, selected.as_ref());
+            let keys = std::rc::Rc::new(crate::rich::take_marked());
             let widest = rows.iter().map(|l| super::spans_width(&l.spans)).max().unwrap_or(0);
             *slot = Some(crate::app::ReaderRows {
                 key,
@@ -912,10 +913,11 @@ fn reader_lines(
                 rows: std::rc::Rc::new(rows),
                 widest,
                 selected: selected.clone(),
+                keys,
             });
         }
         let c = slot.as_ref().expect("laid out above");
-        (std::rc::Rc::clone(&c.rows), c.widest)
+        (std::rc::Rc::clone(&c.rows), c.widest, std::rc::Rc::clone(&c.keys))
     };
     let mut at = r.pager.window(Some(key), rows.len(), budget, false);
     // A link just selected is brought into the window, clear of the cut
@@ -954,7 +956,7 @@ fn reader_lines(
         _ => None,
     };
     let words = Rect { x: area.x + pad, y: area.y, width: width as u16, height: budget as u16 };
-    app.tip_area.set(Some(crate::ui::TipArea::of(words, ticket)));
+    app.tip_area.replace(Some(crate::ui::TipArea::of(words, ticket, keys)));
     let mut shown: Vec<Line<'static>> = rows
         .iter()
         .skip(at)

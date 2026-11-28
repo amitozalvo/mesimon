@@ -30,17 +30,24 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, LinkTarget, Mode, Screen};
 use crate::theme::Theme;
 
-/// Where a surface drew the words a tip may hang in, and the ticket they
-/// belong to: its own key gets no tip, as Enter's link resolution skips it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a surface drew the words a tip may hang in, the ticket they
+/// belong to (its own key gets no tip, as Enter's link resolution skips
+/// it), and the table of keys its layout marked, by place
+/// (`rich::take_marked`): what a ticket mark in those cells names.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TipArea {
     pub rect: Rect,
     pub ticket: Option<ulid::Ulid>,
+    pub keys: std::rc::Rc<Vec<String>>,
 }
 
 impl TipArea {
-    pub(crate) fn of(rect: Rect, ticket: Option<ulid::Ulid>) -> Self {
-        TipArea { rect, ticket }
+    pub(crate) fn of(
+        rect: Rect,
+        ticket: Option<ulid::Ulid>,
+        keys: std::rc::Rc<Vec<String>>,
+    ) -> Self {
+        TipArea { rect, ticket, keys }
     }
 }
 
@@ -102,7 +109,7 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
 /// mode); then a live walk's ticket key, and only it; an act's flash hangs
 /// none; with no pick, the key under the pointer.
 fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
-    let area = app.tip_area.get()?;
+    let area = app.tip_area.borrow().clone()?;
     if app.help
         || app.tag_armed.is_some()
         || app.merge_dialog.is_some()
@@ -123,7 +130,8 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
             let LinkTarget::Ticket(ticket) = app.picked_link()?.target else { return None };
             // The renderer marks every place the picked target is written;
             // the tip hangs from the first, one contiguous run of it.
-            let (y, x0, x1) = first_run(marks.picked.iter().copied())?;
+            let cells = marks.picked.iter().copied().zip(marks.picked_next.iter().copied());
+            let (y, x0, x1) = first_run(cells)?;
             if !area.rect.contains(Position { x: x0, y }) {
                 return None;
             }
@@ -138,19 +146,14 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
             if !area.rect.contains(Position { x: px, y: py }) {
                 return None;
             }
-            let (x0, x1, mark) = pointed(&marks.keys, (px, py))?;
-            // The key is the one among the surface's resolved links whose
-            // spelling the mark carries: what `^n` walks, so a key the walk
-            // does not resolve (`T-01`, the page's own) hangs no tip. Two
-            // such keys sharing a hash hang none rather than the wrong one.
-            let hash = crate::rich::mark_hash(mark);
-            let mut ids = app
-                .surface_ticket_links()
-                .into_iter()
-                .filter(|(spelling, _)| crate::rich::key_hash(spelling) == hash)
-                .map(|(_, id)| id);
-            let ticket = ids.next()?;
-            if ids.any(|id| id != ticket) || Some(ticket) == area.ticket {
+            let (x0, x1, place) = pointed(&marks.keys, (px, py))?;
+            // The mark's place in the layout's table is the finder's exact
+            // spelling, read against the board as it is now: a key no ticket
+            // wears (`T-01`) hangs none, and one whose ticket arrived since
+            // the words were laid out (an archive loaded) hangs its own.
+            let key = area.keys.get(place as usize)?;
+            let ticket = app.board.ticket_by_key(key).map(|t| t.id)?;
+            if Some(ticket) == area.ticket {
                 return None;
             }
             Some((Anchor { ticket, y: py, x0, x1, walked: false }, area))
@@ -158,13 +161,14 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
     }
 }
 
-/// The first contiguous run of `cells` (in reading order): its row and its
-/// first and last cell.
-fn first_run(mut cells: impl Iterator<Item = Position>) -> Option<(u16, u16, u16)> {
-    let first = cells.next()?;
+/// The first contiguous run of `cells` (in reading order) of one
+/// occurrence, the parity beside each cell telling two that touch apart:
+/// its row and its first and last cell.
+fn first_run(mut cells: impl Iterator<Item = (Position, bool)>) -> Option<(u16, u16, u16)> {
+    let (first, odd) = cells.next()?;
     let mut x1 = first.x;
-    for p in cells {
-        if p.y != first.y || p.x != x1 + 1 {
+    for (p, o) in cells {
+        if p.y != first.y || p.x != x1 + 1 || o != odd {
             break;
         }
         x1 = p.x;

@@ -141,6 +141,7 @@ fn render_with(
         return Vec::new();
     }
     OCC.with(|c| c.set(0));
+    MARKED.with(|m| m.borrow_mut().clear());
     let paint = Paint::of(theme, surface);
     let mut out =
         Out { lines: Vec::new(), max: max_lines, width, theme, paint, cut: false, selected };
@@ -290,12 +291,13 @@ struct Emph {
     url: bool,
     /// Only the transcript's explicitly selected target.
     selected: bool,
-    /// The ticket key this run is a link to (T-1576), as `key_hash` of the
-    /// link finder's own spelling: resolved before wrapping, so a ticket
+    /// The ticket key this run is a link to (T-1576): its place in the
+    /// render's own table of marked keys (`take_marked`), which holds the
+    /// link finder's exact spelling. Resolved before wrapping, so a ticket
     /// key's tip under the pointer reads the link, never the letters
-    /// (`[T-1](T-2)` is T-2's; `界T-1` is no key). The tip finds the key by
-    /// it among the surface's resolved links, the ones `^n` walks.
-    ticket: Option<u16>,
+    /// (`[T-1](T-2)` is T-2's; `界T-1` is no key; `T-01` is `T-01`). One
+    /// place per occurrence: two occurrences never share one.
+    ticket: Option<u32>,
     /// Which occurrence of a marked target this run is part of (T-1576),
     /// counted within one render: the words of one link share it, so the
     /// blank between them is the link's; two occurrences side by side do
@@ -307,6 +309,60 @@ thread_local! {
     /// The occurrences counted in the render under way (T-1576): reset at
     /// each render's start, so a handle lives no longer than its words.
     static OCC: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The keys marked in the render under way (T-1576), by place: the
+    /// render's own table, taken with its rows (`take_marked`) and kept, or
+    /// dropped, with them. Nothing outlives the layout that marked it.
+    static MARKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The most places one layout's table holds: what a mark's colour can say.
+const MARK_PLACES: u32 = 1 << 17;
+
+/// A place in the render's table for one occurrence of `key`.
+fn mark_key(key: &str) -> Option<u32> {
+    MARKED.with(|m| {
+        let mut m = m.borrow_mut();
+        let n = m.len() as u32;
+        (n < MARK_PLACES).then(|| {
+            m.push(key.to_string());
+            n
+        })
+    })
+}
+
+/// The table of keys the last render marked (T-1576), by place: take it
+/// with the rows, before the next render starts its own.
+pub(crate) fn take_marked() -> Vec<String> {
+    MARKED.with(|m| std::mem::take(&mut *m.borrow_mut()))
+}
+
+/// `lines` with every ticket mark moved `by` places (T-1576): a layout's
+/// rows joined after `by` keys of another's, its table appended to theirs.
+/// A place past what a mark can say loses its mark, never borrows another.
+pub(crate) fn rebase_marks(lines: &[Line<'static>], by: u32) -> Vec<Line<'static>> {
+    if by == 0 {
+        return lines.to_vec();
+    }
+    lines
+        .iter()
+        .map(|line| {
+            let mut line = line.clone();
+            for span in &mut line.spans {
+                let Some(n) = span.style.underline_color.and_then(ticket_mark_of) else {
+                    continue;
+                };
+                span.style = match n.checked_add(by).filter(|n| *n < MARK_PLACES) {
+                    Some(n) => ticket_marked(span.style, n),
+                    None => {
+                        let mut st = span.style.remove_modifier(Modifier::UNDERLINED);
+                        st.underline_color = None;
+                        st
+                    }
+                };
+            }
+            line
+        })
+        .collect()
 }
 
 /// A fresh occurrence for a marked target's runs, in this render.
@@ -722,7 +778,7 @@ fn target_runs(text: &str, emph: Emph, selected: Option<&mesimon_core::links::Fo
                 [link] => match &link.target {
                     Found::Ticket(key) => Some((
                         key.clone(),
-                        Emph { ticket: Some(key_hash(key)), occ: fresh_occ(), ..emph },
+                        Emph { ticket: mark_key(key), occ: fresh_occ(), ..emph },
                     )),
                     _ => None,
                 },
@@ -778,8 +834,8 @@ fn mark_literal(
         .flat_map(|span| {
             target_runs(&span.content, Emph::default(), selected).into_iter().map(move |run| {
                 let style = match run.emph {
-                    Emph { selected: true, .. } => picked(span.style),
-                    Emph { ticket: Some(n), occ, .. } => ticket_marked(span.style, n, occ),
+                    Emph { selected: true, occ, .. } => picked_at(span.style, occ),
+                    Emph { ticket: Some(n), .. } => ticket_marked(span.style, n),
                     _ => span.style,
                 };
                 Span::styled(run.text, style)
@@ -1066,17 +1122,19 @@ fn link(
     }
     // The label is the link to the url's target (T-1576): a ticket there
     // marks the label as that ticket's, whatever the label says.
+    // The label's own words are this link's, whatever they would mark on
+    // their own: what counting and marking them took is given back, so the
+    // next link is the next occurrence, and two that touch differ.
+    let counted = OCC.with(std::cell::Cell::get);
+    let places = MARKED.with(|m| m.borrow().len());
+    let label_runs = inline(&label, None);
+    OCC.with(|c| c.set(counted));
+    MARKED.with(|m| m.borrow_mut().truncate(places));
     let ticket = match mesimon_core::links::classify_target(&url) {
-        Some(mesimon_core::links::Found::Ticket(key)) if !marked => Some(key_hash(&key)),
+        Some(mesimon_core::links::Found::Ticket(key)) if !marked => mark_key(&key),
         _ => None,
     };
     let occ = if marked || ticket.is_some() { fresh_occ() } else { 0 };
-    // The label's own words are this link's, whatever they would mark on
-    // their own: what counting them took is given back, so the next link
-    // is the next occurrence and two that touch differ in their mark.
-    let counted = OCC.with(std::cell::Cell::get);
-    let label_runs = inline(&label, None);
-    OCC.with(|c| c.set(counted));
     let mut runs: Vec<Run> = label_runs
         .into_iter()
         .map(|r| Run {
@@ -1123,9 +1181,9 @@ fn style_of(e: Emph, role: Role, paint: &Paint) -> Style {
         }
     }
     if e.selected {
-        s = picked(s);
+        s = picked_at(s, e.occ);
     } else if let Some(n) = e.ticket {
-        s = ticket_marked(s, n, e.occ);
+        s = ticket_marked(s, n);
     }
     s
 }
@@ -1157,52 +1215,58 @@ fn separator(a: Emph, b: Emph) -> Emph {
 /// underline rather than nothing.
 pub(crate) const PICK_MARK: ratatui::style::Color = ratatui::style::Color::Rgb(1, 2, 3);
 
+/// The picked link's mark on every other occurrence of it (T-1576): two
+/// occurrences of the picked target that touch stay two runs, so the tip
+/// hangs from the first alone.
+pub(crate) const PICK_MARK_NEXT: ratatui::style::Color = ratatui::style::Color::Rgb(1, 2, 5);
+
 /// `style` marked as a picked link's (`PICK_MARK`).
 pub(crate) fn picked(style: Style) -> Style {
     style.add_modifier(Modifier::UNDERLINED).underline_color(PICK_MARK)
 }
 
+/// `style` marked as the picked link's occurrence `occ`: `PICK_MARK` or
+/// `PICK_MARK_NEXT` by its parity.
+fn picked_at(style: Style, occ: u32) -> Style {
+    let mark = if occ % 2 == 0 { PICK_MARK } else { PICK_MARK_NEXT };
+    style.add_modifier(Modifier::UNDERLINED).underline_color(mark)
+}
+
+/// Is `color` a picked link's mark, either occurrence's?
+pub(crate) fn is_pick_mark(color: ratatui::style::Color) -> bool {
+    color == PICK_MARK || color == PICK_MARK_NEXT
+}
+
 /// Is `style` a picked link's? Not any underline: a ticket key wears its
 /// own mark (`ticket_marked`), and the pane's words their own underlines.
 pub(crate) fn is_picked(style: Style) -> bool {
-    style.add_modifier.contains(Modifier::UNDERLINED) && style.underline_color == Some(PICK_MARK)
+    style.add_modifier.contains(Modifier::UNDERLINED)
+        && style.underline_color.is_some_and(is_pick_mark)
 }
 
 /// The mark every ticket key's cells carry out of the renderer (T-1576),
 /// read off the finished frame by `ui::pick` like `PICK_MARK` and stripped
 /// there: an underline whose colour, in a band no theme holds (red 2 or
-/// 3), carries the key's `key_hash` and its occurrence's parity, so two
-/// occurrences that touch stay two runs. Nothing is held between renders:
-/// the hash is the spelling's, and the tip matches it against the links
-/// the surface resolved, as `^n` walks them.
-pub(crate) fn ticket_marked(style: Style, hash: u16, occ: u32) -> Style {
-    let [hi, lo] = hash.to_be_bytes();
-    let red = 2 + (occ & 1) as u8;
+/// 3), is the occurrence's place in its layout's table of keys. The surface
+/// that draws the layout hands the table to the tip with the words' rect
+/// (`ui::TipArea`), so the key is the finder's exact spelling: no hash to
+/// collide, nothing held past the layout.
+pub(crate) fn ticket_marked(style: Style, place: u32) -> Style {
+    let red = 2 + (place >> 16) as u8;
+    let (hi, lo) = ((place >> 8) as u8, place as u8);
     style
         .add_modifier(Modifier::UNDERLINED)
         .underline_color(ratatui::style::Color::Rgb(red, hi, lo))
 }
 
-/// The mark `color` is, if it is a ticket key's: its parity and hash, one
-/// number, equal for the cells of one occurrence.
+/// The place `color` names in its layout's table, if it is a ticket mark.
 pub(crate) fn ticket_mark_of(color: ratatui::style::Color) -> Option<u32> {
     match color {
         ratatui::style::Color::Rgb(red @ (2 | 3), hi, lo) => {
-            Some(u32::from(red - 2) << 16 | u32::from(u16::from_be_bytes([hi, lo])))
+            Some(u32::from(red - 2) << 16 | u32::from(hi) << 8 | u32::from(lo))
         }
         _ => None,
     }
-}
-
-/// The hash a mark carries (`ticket_mark_of`'s low half).
-pub(crate) fn mark_hash(mark: u32) -> u16 {
-    (mark & 0xFFFF) as u16
-}
-
-/// A key's spelling folded to 16 bits (FNV-1a), the same in every render.
-pub(crate) fn key_hash(key: &str) -> u16 {
-    let h = key.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    ((h >> 16) ^ h) as u16
 }
 
 /// The mark on the selected open ask's heading words (T-1479: who raised it

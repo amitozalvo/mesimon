@@ -1333,7 +1333,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     // not among them, are where a key's tip hangs (T-1576).
                     let words =
                         Rect { y: cue_top, height: rect.bottom().saturating_sub(cue_top), ..rect };
-                    app.tip_area.set(Some(crate::ui::TipArea::of(words, Some(ticket_id))));
+                    app.tip_area.replace(Some(crate::ui::TipArea::of(
+                        words,
+                        Some(ticket_id),
+                        page_keys(app),
+                    )));
                     // The first row is a raised hand's heading (the
                     // selected one with its lower key, or one lowered by
                     // you): the upper pill takes the PREVIEW row instead.
@@ -1799,7 +1803,11 @@ fn draw_preview(
             if gutter && doc.is_some() {
                 let y = area.y + lines.len() as u16;
                 let rect = Rect { x: area.x, y, width: area.width, height: top_n as u16 };
-                app.tip_area.set(Some(crate::ui::TipArea::of(rect, Some(rec.ticket))));
+                app.tip_area.replace(Some(crate::ui::TipArea::of(
+                    rect,
+                    Some(rec.ticket),
+                    page_keys(app),
+                )));
             }
             lines.extend((shown.len()..top_n).map(|_| Line::default()));
             if gutter {
@@ -1944,7 +1952,11 @@ fn draw_preview(
                 if let (Some(rec), true) = (record, drawn) {
                     let height = shown.len() as u16;
                     let rect = Rect { x: area.x, y: first_y, width: area.width, height };
-                    app.tip_area.set(Some(crate::ui::TipArea::of(rect, Some(rec.ticket))));
+                    app.tip_area.replace(Some(crate::ui::TipArea::of(
+                        rect,
+                        Some(rec.ticket),
+                        page_keys(app),
+                    )));
                 }
                 lines.extend(shown);
                 let y = area.y + lines.len() as u16 - 1;
@@ -3124,6 +3136,7 @@ fn conversation(
     let mut rows: Vec<Line<'static>> = Vec::new();
     let mut moved = 0usize;
     let mut links: Vec<crate::app::PageLink> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
     let mut heads: Vec<(String, usize)> = Vec::new();
     let mut focus: Option<std::ops::Range<usize>> = None;
     let mut cache = app.page_messages.borrow_mut();
@@ -3140,13 +3153,11 @@ fn conversation(
         let stamp = (size, width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
             let clean = crate::peek::sanitize(text);
-            let (body, found) = if t.is_rename(m) {
-                (rename_rows(&clean, width), Vec::new())
+            let (body, found, keys) = if t.is_rename(m) {
+                (rename_rows(&clean, width), Vec::new(), Vec::new())
             } else {
-                (
-                    crate::rich::render_all(&clean, width, theme, newline),
-                    app.page_links(rec.ticket, &clean),
-                )
+                let body = crate::rich::render_all(&clean, width, theme, newline);
+                (body, app.page_links(rec.ticket, &clean), crate::rich::take_marked())
             };
             let link_rows = found.iter().map(|(_, link)| row_of(&body, &link.text)).collect();
             cache.insert(
@@ -3156,6 +3167,7 @@ fn conversation(
                     rows: Rc::new(finish(m, &body)),
                     links: Rc::new(found),
                     link_rows,
+                    keys: Rc::new(keys),
                 },
             );
         }
@@ -3196,18 +3208,26 @@ fn conversation(
         // it, as the dialog does; the mark never enters the cache.
         let source =
             selected.filter(|(key, _)| *key == m.key).and_then(|(_, j)| entry.links.get(j));
+        // Each message's ticket marks name places in its own table; joined
+        // into the document they are moved past the keys before them, and
+        // its table appended to the document's (T-1576).
+        let by = keys.len() as u32;
         match source.map(|(found, _)| found) {
-            Some(source) => rows.extend(finish(
-                m,
-                &crate::rich::render_all_with_link(
+            Some(source) => {
+                let body = crate::rich::render_all_with_link(
                     &crate::peek::sanitize(text),
                     width,
                     theme,
                     newline,
                     source,
-                ),
-            )),
-            None => rows.extend(entry.rows.iter().cloned()),
+                );
+                keys.extend(crate::rich::take_marked());
+                rows.extend(crate::rich::rebase_marks(&finish(m, &body), by));
+            }
+            None => {
+                rows.extend(crate::rich::rebase_marks(&entry.rows, by));
+                keys.extend(entry.keys.iter().cloned());
+            }
         }
         if focused {
             focus = Some(focus_from..rows.len());
@@ -3237,7 +3257,8 @@ fn conversation(
             app.preview.request.set(Some((k, at + moved)));
         }
     }
-    let doc = crate::app::PageDoc { key, links: Rc::new(links), first: first.key };
+    let doc =
+        crate::app::PageDoc { key, links: Rc::new(links), first: first.key, keys: Rc::new(keys) };
     *app.page_doc.borrow_mut() = Some(doc.clone());
     app.page_composed.borrow_mut().insert(
         rec.id,
@@ -4070,8 +4091,27 @@ pub(super) fn rendered_with_link<T: AsRef<str>>(
         }
         None => crate::rich::render_all(text.as_ref(), width, &app.theme, newline),
     });
-    *slot = Some(RichCache { key, width, flavor, selected, rows: Rc::clone(&rows) });
+    let keys = Rc::new(crate::rich::take_marked());
+    *slot = Some(RichCache { key, width, flavor, selected, rows: Rc::clone(&rows), keys });
     rows
+}
+
+/// The keys the rows `rendered` last returned name by place (T-1576): read
+/// right after it, while the one slot still holds them.
+pub(super) fn rendered_keys(app: &App) -> Rc<Vec<String>> {
+    app.rich_cache.borrow().as_ref().map(|c| Rc::clone(&c.keys)).unwrap_or_default()
+}
+
+/// The page document's keys by place (T-1576), while the window on screen
+/// is that document's: else none, so no mark reads another layout's table.
+pub(super) fn page_keys(app: &App) -> Rc<Vec<String>> {
+    let view = app.preview.view.get().key;
+    app.page_doc
+        .borrow()
+        .as_ref()
+        .filter(|d| Some(d.key) == view)
+        .map(|d| Rc::clone(&d.keys))
+        .unwrap_or_default()
 }
 
 /// The zone's window onto `rows`: the preview pager's draw half

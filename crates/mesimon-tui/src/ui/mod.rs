@@ -90,6 +90,8 @@ pub(crate) struct RichCache {
     pub width: usize,
     pub flavor: crate::theme::Flavor,
     pub rows: std::rc::Rc<Vec<Line<'static>>>,
+    /// The keys the rows' ticket marks name, by place (T-1576).
+    pub keys: std::rc::Rc<Vec<String>>,
 }
 
 pub(crate) struct Description {
@@ -110,7 +112,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     crate::mouse::forget_hints();
     // The live window is a fact of the frame that draws it (T-1143).
     app.live_rect.set(None);
-    app.tip_area.set(None);
+    app.tip_area.replace(None);
     draw_screen(f, app);
     // A picked link's look (T-1192), over whichever surface drew it.
     let marks = pick::paint(f, app);

@@ -118,7 +118,8 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     let words = Rect { y: body.y + 2, height: body.height - 2, ..inner };
     f.render_widget(Paragraph::new(shown), words);
     // A ticket key's tip hangs in the words (T-1576), inside the frame.
-    app.tip_area.set(Some(crate::ui::TipArea::of(words, Some(t.ticket))));
+    let keys = super::ticket::rendered_keys(app);
+    app.tip_area.replace(Some(crate::ui::TipArea::of(words, Some(t.ticket), keys)));
 }
 
 /// The message's first row (who, when, the steps that followed it) and its

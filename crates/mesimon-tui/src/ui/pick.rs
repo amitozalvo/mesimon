@@ -26,6 +26,9 @@ use crate::theme::Theme;
 pub(super) struct Marks {
     pub picked: Vec<Position>,
     pub keys: Vec<(Position, u32)>,
+    /// Beside `picked`, which of the picked target's occurrences each cell
+    /// is, by parity: two that touch are two runs (T-1576).
+    pub picked_next: Vec<bool>,
 }
 
 pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
@@ -38,6 +41,7 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
     // is the renderers' word to this pass, never the terminal's.
     let mut picked: Vec<Position> = Vec::new();
     let mut keys: Vec<(Position, u32)> = Vec::new();
+    let mut picked_next: Vec<bool> = Vec::new();
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];
@@ -45,7 +49,8 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
                 continue;
             }
             let key = crate::rich::ticket_mark_of(cell.underline_color);
-            if cell.underline_color == crate::rich::PICK_MARK || key.is_some() {
+            let next = cell.underline_color == crate::rich::PICK_MARK_NEXT;
+            if crate::rich::is_pick_mark(cell.underline_color) || key.is_some() {
                 cell.modifier.remove(Modifier::UNDERLINED);
                 cell.underline_color = Color::Reset;
                 // A wide letter's cells past its own are the letter's too
@@ -55,15 +60,18 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
                     let at = Position { x: x + dx, y };
                     match key {
                         Some(n) => keys.push((at, n)),
-                        None => picked.push(at),
+                        None => {
+                            picked.push(at);
+                            picked_next.push(next);
+                        }
                     }
                 }
             }
         }
     }
-    let Some(ack) = drawn else { return Marks { picked, keys } };
+    let Some(ack) = drawn else { return Marks { picked, keys, picked_next } };
     if picked.is_empty() {
-        return Marks { picked, keys };
+        return Marks { picked, keys, picked_next };
     }
     // The footer row is the pick's keys: it stays as drawn. So does the
     // card a picked ticket link names (T-820): the board blinks it out of
@@ -108,7 +116,7 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
         };
         cell.set_style(style);
     }
-    Marks { picked, keys }
+    Marks { picked, keys, picked_next }
 }
 
 /// The selected open ask's heading on the ticket page (T-1479): the

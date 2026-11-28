@@ -1013,6 +1013,8 @@ pub struct ReaderRows {
     pub widest: usize,
     /// The link drawn selected in these rows.
     pub selected: Option<mesimon_core::links::Found>,
+    /// The keys the rows' ticket marks name, by place (T-1576).
+    pub keys: std::rc::Rc<Vec<String>>,
 }
 
 /// The reader's document (T-1139): one key per note and text, for its rows,
@@ -1795,6 +1797,9 @@ pub(crate) struct PageDoc {
     /// The first message held when it was laid out: earlier pages land
     /// above it, and the window moves down by the rows they add.
     pub first: (u64, usize),
+    /// The keys `rows`' ticket marks name, by place (T-1576): each
+    /// message's table, joined as its rows are.
+    pub keys: std::rc::Rc<Vec<String>>,
 }
 
 /// Each held message's laid-out rows, by its session and its key.
@@ -1825,6 +1830,8 @@ pub(crate) struct PageMessage {
     pub links: std::rc::Rc<TranscriptLinks>,
     /// Each link's row within `rows`.
     pub link_rows: Vec<usize>,
+    /// The keys `rows`' ticket marks name, by place (T-1576).
+    pub keys: std::rc::Rc<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2689,7 +2696,7 @@ pub struct App {
     /// Where the last frame drew the words a ticket key's tip may hang in
     /// (T-1576): the surface that walks links writes it as it draws, the
     /// one drawn last winning. Cleared at the top of every frame.
-    pub tip_area: std::cell::Cell<Option<crate::ui::TipArea>>,
+    pub tip_area: std::cell::RefCell<Option<crate::ui::TipArea>>,
     /// The ticket whose tip is up and when it began to rise (T-1576), on
     /// the injected clock; `None` while no tip shows.
     pub tip_rise: std::cell::Cell<Option<(ulid::Ulid, u64)>>,
@@ -3312,7 +3319,7 @@ impl App {
             retiring_live: None,
             tmux_sock: None,
             live_rect: std::cell::Cell::new(None),
-            tip_area: std::cell::Cell::new(None),
+            tip_area: std::cell::RefCell::new(None),
             tip_rise: std::cell::Cell::new(None),
             live_last: std::collections::HashMap::new(),
             live_paged: std::cell::RefCell::new(None),
@@ -3966,34 +3973,6 @@ impl App {
             Mode::Editor(ed) if ed.reading => self.reader_cursor_link(ed),
             Mode::Normal if matches!(self.screen, Screen::Ticket { .. }) => self.page_cursor_link(),
             _ => None,
-        }
-    }
-
-    /// The ticket links the surface on top resolved, as its walk reads
-    /// them (T-1576): each one's spelling and ticket. The transcript's
-    /// message, the reader's note, the page's conversation.
-    pub(crate) fn surface_ticket_links(&self) -> Vec<(String, ulid::Ulid)> {
-        let ticket = |link: &TicketLink| match link.target {
-            LinkTarget::Ticket(id) => Some((link.text.clone(), id)),
-            _ => None,
-        };
-        match &self.mode {
-            Mode::Transcript { .. } => {
-                self.transcript_links().iter().filter_map(|(_, l)| ticket(l)).collect()
-            }
-            Mode::Editor(ed) if ed.reading => {
-                self.reader_links(ed).iter().filter_map(|(_, l)| ticket(l)).collect()
-            }
-            // The page's whole conversation as the last draw laid it out:
-            // a link's row is where its words first appear, so the rows on
-            // screen may hold an occurrence whose row is not.
-            Mode::Normal if matches!(self.screen, Screen::Ticket { .. }) => self
-                .page_doc
-                .borrow()
-                .as_ref()
-                .map(|d| d.links.iter().filter_map(|l| ticket(&l.link)).collect())
-                .unwrap_or_default(),
-            _ => Vec::new(),
         }
     }
 

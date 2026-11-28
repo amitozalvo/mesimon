@@ -53890,6 +53890,26 @@ split `` `T-1 T-1` `` keeps its ground. Tests: `no_number_of_rendered_keys_exhau
 `a_mixed_weight_labels_blank_is_the_links`, `a_code_spans_blank_keeps_its_ground`; the archived
 test now holds the archive before the page lays its words out, as the walk resolves them then.
 
+**Round 4: a layout's own table, exact keys, the board as it is.** Round 3's 16-bit hash
+collided (`T-378` and `T-731`: the absent one showed the present one's title, and with both
+neither tipped). A ticket mark is now an occurrence's place in its layout's table of keys
+(`rich::take_marked`, a thread-local the render fills and the caller takes with its rows; up to
+2^17 places, red 2 or 3). The table lives where the rows do: `PageMessage::keys`, joined into
+`PageDoc::keys` as the conversation composes (`rich::rebase_marks` moves each message's places
+past the ones before), `RichCache::keys` (the transcript dialog and the page's reply),
+`ReaderRows::keys`; the surface hands it to the tip with the rect (`TipArea::keys`, now in a
+`RefCell`), and the page only while the window on screen is that document (`page_keys`), so no
+mark reads another layout's table. The key is resolved against the board at the hover, not
+against the links resolved at layout, so a warm page tips an archived key the moment the
+archive arrives; `T-01` still hangs none, as no ticket wears it. The picked target's
+occurrences alternate between `PICK_MARK` and `PICK_MARK_NEXT`, so a walked pair that touches
+hangs from the first (`pick::Marks::picked_next`). `App::surface_ticket_links` went with the
+hash. Tests: `keys_that_shared_a_hash_each_hang_their_own` (one present, both present),
+`a_walked_pair_of_touching_links_hangs_from_the_first`,
+`a_warm_page_tips_an_archived_key_once_the_archive_arrives`. `cargo ut --no-fail-fast` failed the daemon's
+`working_relay_survives_descendant_eperm` and `…_esrch` under the suite's load; both passed alone
+three times, and the diff touches no daemon file: reruns, not repairs.
+
 **Refuted / not built.** A one-row tip (revision 2): it read as one more line of the
 conversation. Holding the archive on every page and reader so archived keys tip there too
 (B2's suggestion): one archive read per snapshot and a change to what `^n` walks; the
