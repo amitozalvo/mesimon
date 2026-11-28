@@ -20148,7 +20148,9 @@ fn crown_ghost_rows_stand_for_missing_files_only_where_a_write_is_offered() {
         b.role = "viewer".into();
     }
     let rows = app.rail_rows(ulid_n(1));
-    assert!(rows.iter().any(|r| matches!(r, RailRow::CrownDoc(c) if c.scope == CrownScope::Global)));
+    assert!(rows
+        .iter()
+        .any(|r| matches!(r, RailRow::CrownDoc(c) if c.scope == CrownScope::Global)));
     assert!(!rows.iter().any(|r| matches!(r, RailRow::CrownGhost(_))));
     drop(rows);
     on_crown_row(&mut app, CrownScope::Global);
@@ -20172,7 +20174,11 @@ fn crown_ghost_enter_adds_the_shown_starter_only_when_the_disk_says_absent() {
     assert!(wide.iter().any(|l| l.contains("No global playbook yet.")), "{wide:#?}");
     assert!(wide.last().unwrap().contains("enter add starter"), "{:?}", wide.last());
     assert_eq!(
-        mesimon_core::keymap::hint_for(mesimon_core::keymap::Scope::Ticket, mesimon_core::keymap::Verb::NoteEdit, &app.ctx()),
+        mesimon_core::keymap::hint_for(
+            mesimon_core::keymap::Scope::Ticket,
+            mesimon_core::keymap::Verb::NoteEdit,
+            &app.ctx()
+        ),
         Some(("n", "edit first"))
     );
     let at = sent.borrow().len();
@@ -20187,7 +20193,9 @@ fn crown_ghost_enter_adds_the_shown_starter_only_when_the_disk_says_absent() {
     assert_eq!(app.mode, Mode::Normal);
     // The row turned real in place: the cursor is on the global file.
     app.refresh().unwrap();
-    assert!(matches!(app.rail_row(), Some(crate::app::RailRow::CrownDoc(c)) if c.scope == CrownScope::Global));
+    assert!(
+        matches!(app.rail_row(), Some(crate::app::RailRow::CrownDoc(c)) if c.scope == CrownScope::Global)
+    );
 
     // Global present, board ghost: the stub, not the starter again.
     let (mut app, sent) = crown_ghost_app(&[(CrownScope::Global, "# Global")], &[], graphite());
@@ -20366,7 +20374,10 @@ fn crown_ghosts_scroll_with_the_notes_and_keep_the_cursor_drawn() {
         app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: idx };
         let frame = render(&app, w, h);
         let want = label(&app);
-        assert!(frame.iter().any(|l| l.contains(&want)), "row {idx} `{want}` offscreen: {frame:#?}");
+        assert!(
+            frame.iter().any(|l| l.contains(&want)),
+            "row {idx} `{want}` offscreen: {frame:#?}"
+        );
     }
     for idx in (first..rows).rev() {
         app.handle_key(KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
@@ -20378,7 +20389,10 @@ fn crown_ghosts_scroll_with_the_notes_and_keep_the_cursor_drawn() {
             }
         }
         let want = label(&app);
-        assert!(frame.iter().any(|l| l.contains(&want)), "`{want}` offscreen walking up: {frame:#?}");
+        assert!(
+            frame.iter().any(|l| l.contains(&want)),
+            "`{want}` offscreen walking up: {frame:#?}"
+        );
     }
 }
 
@@ -20650,7 +20664,10 @@ fn a_lost_create_over_another_clients_file_is_never_called_saved() {
     app.open_page(ulid_n(3));
     app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert_eq!(
+        app.status,
+        "global CROWN.md already exists with other text ∙ nothing was overwritten"
+    );
     assert!(matches!(app.mode, Mode::CrownOffer { .. }), "not finished as saved: {:?}", app.mode);
     assert_eq!(app.crown_create_uncertain, None);
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -20671,7 +20688,10 @@ fn a_lost_create_over_another_clients_file_is_never_called_saved() {
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     app.refresh().unwrap();
     assert!(!app.status.contains("saved"), "{}", app.status);
-    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert_eq!(
+        app.status,
+        "global CROWN.md already exists with other text ∙ nothing was overwritten"
+    );
     assert!(matches!(app.mode, Mode::CrownOffer { .. }), "{:?}", app.mode);
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
@@ -20738,7 +20758,10 @@ fn an_editor_create_whose_reply_is_lost_saves_on_one_create() {
     let write = sent.borrow().iter().find(|c| c.starts_with("WriteCrownDoc")).cloned();
     let write = write.expect("the moved-on draft is written");
     let rev = mesimon_core::crowndoc::written_rev(STARTER_TEXT);
-    assert!(write.contains("ZQ") && write.contains(&format!("expected_rev: Some({rev})")), "{write}");
+    assert!(
+        write.contains("ZQ") && write.contains(&format!("expected_rev: Some({rev})")),
+        "{write}"
+    );
 
     // The reconnect's snapshot settles it first: the editor learns the
     // revision, and the next `^s` has nothing to send.
@@ -20763,7 +20786,10 @@ fn an_editor_create_whose_reply_is_lost_saves_on_one_create() {
     });
     open(&mut app);
     ctrl_s(&mut app);
-    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert_eq!(
+        app.status,
+        "global CROWN.md already exists with other text ∙ nothing was overwritten"
+    );
     assert_eq!(draft(&app).as_deref(), Some(STARTER_TEXT));
     ctrl_s(&mut app);
     assert_eq!(draft(&app).as_deref(), Some(STARTER_TEXT));
@@ -20887,7 +20913,10 @@ fn the_playbooks_enter_on_an_unread_frame_only_reads() {
     assert_eq!(app.status, "global CROWN.md is absent ∙ enter saves the starter shown");
     app.status.clear();
     let frame = render(&app, 120, 30);
-    assert!(frame.iter().any(|l| l.contains("Own the outcome")), "the starter is drawn: {frame:#?}");
+    assert!(
+        frame.iter().any(|l| l.contains("Own the outcome")),
+        "the starter is drawn: {frame:#?}"
+    );
     assert!(frame.iter().any(|l| l.contains("enter save")), "{frame:#?}");
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
@@ -20909,12 +20938,21 @@ fn a_capped_competing_file_is_never_called_saved() {
         fake.cap_readback = true;
     });
     app.open_page(ulid_n(1));
-    app.open_crown_doc_editor_full(Some(ulid_n(1)), CrownScope::Global, false, Some(long.clone()), None)
-        .unwrap();
+    app.open_crown_doc_editor_full(
+        Some(ulid_n(1)),
+        CrownScope::Global,
+        false,
+        Some(long.clone()),
+        None,
+    )
+    .unwrap();
     app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
     let read = app.crown_doc_bodies.get(&CrownScope::Global).and_then(|n| n.text.clone());
     assert_eq!(read.as_deref(), Some(long.as_str()), "the capped readback is the text sent");
-    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert_eq!(
+        app.status,
+        "global CROWN.md already exists with other text ∙ nothing was overwritten"
+    );
     assert!(matches!(app.mode, Mode::Editor(_)), "the draft stays: {:?}", app.mode);
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
     assert_eq!(count(&sent, "WriteCrownDoc"), 0);

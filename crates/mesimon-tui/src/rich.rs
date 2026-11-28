@@ -142,10 +142,12 @@ fn render_with(
     }
     OCC.with(|c| c.set(0));
     MARKED.with(|m| m.borrow_mut().clear());
+    MARKING.with(|m| m.set(true));
     let paint = Paint::of(theme, surface);
     let mut out =
         Out { lines: Vec::new(), max: max_lines, width, theme, paint, cut: false, selected };
     out.blocks(blocks(src, newline, selected));
+    MARKING.with(|m| m.set(false));
     out.finish()
 }
 
@@ -313,6 +315,9 @@ thread_local! {
     /// render's own table, taken with its rows (`take_marked`) and kept, or
     /// dropped, with them. Nothing outlives the layout that marked it.
     static MARKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether a render is under way: the plain-text walks (`plain`, a
+    /// card's summary) mark nothing and keep no table.
+    static MARKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The most places one layout's table holds: what a mark's colour can say.
@@ -320,6 +325,9 @@ const MARK_PLACES: u32 = 1 << 17;
 
 /// A place in the render's table for one occurrence of `key`.
 fn mark_key(key: &str) -> Option<u32> {
+    if !MARKING.with(std::cell::Cell::get) {
+        return None;
+    }
     MARKED.with(|m| {
         let mut m = m.borrow_mut();
         let n = m.len() as u32;
@@ -336,33 +344,45 @@ pub(crate) fn take_marked() -> Vec<String> {
     MARKED.with(|m| std::mem::take(&mut *m.borrow_mut()))
 }
 
-/// `lines` with every ticket mark moved `by` places (T-1576): a layout's
-/// rows joined after `by` keys of another's, its table appended to theirs.
-/// A place past what a mark can say loses its mark, never borrows another.
-pub(crate) fn rebase_marks(lines: &[Line<'static>], by: u32) -> Vec<Line<'static>> {
-    if by == 0 {
-        return lines.to_vec();
-    }
-    lines
-        .iter()
-        .map(|line| {
-            let mut line = line.clone();
-            for span in &mut line.spans {
-                let Some(n) = span.style.underline_color.and_then(ticket_mark_of) else {
-                    continue;
-                };
-                span.style = match n.checked_add(by).filter(|n| *n < MARK_PLACES) {
-                    Some(n) => ticket_marked(span.style, n),
-                    None => {
-                        let mut st = span.style.remove_modifier(Modifier::UNDERLINED);
-                        st.underline_color = None;
-                        st
+/// Gathers the ticket marks of the rows a window shows into one table the
+/// size of what is on screen (T-1576), however long the document: each row
+/// names places in its own layout's table, and `remap` makes them name
+/// places in this one. One occurrence keeps one place across its spans and
+/// rows; a mark whose layout's table lacks its place, or one past what a
+/// mark can say, loses its mark and never borrows another key.
+#[derive(Default)]
+pub(crate) struct Gathered {
+    pub keys: Vec<String>,
+    seen: std::collections::HashMap<(usize, u32), u32>,
+}
+
+impl Gathered {
+    /// `line`'s marks, read in `table` (layout `id`'s), made to name places
+    /// in `self.keys`.
+    pub(crate) fn remap(&mut self, line: &mut Line<'static>, id: usize, table: &[String]) {
+        for span in &mut line.spans {
+            let Some(n) = span.style.underline_color.and_then(ticket_mark_of) else { continue };
+            let place = match self.seen.get(&(id, n)) {
+                Some(p) => Some(*p),
+                None => match (table.get(n as usize), u32::try_from(self.keys.len()).ok()) {
+                    (Some(key), Some(p)) if p < MARK_PLACES => {
+                        self.keys.push(key.clone());
+                        self.seen.insert((id, n), p);
+                        Some(p)
                     }
-                };
-            }
-            line
-        })
-        .collect()
+                    _ => None,
+                },
+            };
+            span.style = match place {
+                Some(p) => ticket_marked(span.style, p),
+                None => {
+                    let mut st = span.style.remove_modifier(Modifier::UNDERLINED);
+                    st.underline_color = None;
+                    st
+                }
+            };
+        }
+    }
 }
 
 /// A fresh occurrence for a marked target's runs, in this render.
@@ -776,10 +796,8 @@ fn target_runs(text: &str, emph: Emph, selected: Option<&mesimon_core::links::Fo
             }
             None => match found.as_slice() {
                 [link] => match &link.target {
-                    Found::Ticket(key) => Some((
-                        key.clone(),
-                        Emph { ticket: mark_key(key), occ: fresh_occ(), ..emph },
-                    )),
+                    Found::Ticket(key) => mark_key(key)
+                        .map(|n| (key.clone(), Emph { ticket: Some(n), occ: fresh_occ(), ..emph })),
                     _ => None,
                 },
                 _ => None,

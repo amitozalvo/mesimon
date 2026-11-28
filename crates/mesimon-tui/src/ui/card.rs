@@ -1503,7 +1503,9 @@ pub(super) fn render(
         // The bar and the pad beside it are the tag channel: their tints fade
         // into the ground (`Theme::muted_tag`) rather than turn grey, so a
         // receded card still says which tags it wears.
-        if collect == Some(false) && !(attn_card || cursorish || doomed || archiving || held || ghost) {
+        if collect == Some(false)
+            && !(attn_card || cursorish || doomed || archiving || held || ghost)
+        {
             for line in lines.iter_mut() {
                 line.style = theme.muted(line.style);
                 let mut x = 0;

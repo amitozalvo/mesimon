@@ -715,3 +715,63 @@ fn a_warm_page_tips_an_archived_key_once_the_archive_arrives() {
     assert!(lines[ky as usize + 3].contains("archived"), "{text}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// Round 5, first: the page's marks are gathered from the rows on screen,
+/// so however many keys the conversation holds before them, a key in view
+/// names its own. The page's reader holds a conversation's newest page and
+/// fetches earlier ones later, so the document is composed here as the page
+/// composes it (each message's rows and table, which table each row reads),
+/// from four replies holding 160,000 occurrences of T-1 (past what one
+/// page-wide table could number), then `See T-2 now.`, and drawn through
+/// the page's own window.
+#[test]
+fn a_long_conversations_keys_on_screen_name_their_own() {
+    use std::rc::Rc;
+    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+    let many = "T-1 ".repeat(40_000);
+    let mut rows: Vec<ratatui::text::Line<'static>> = Vec::new();
+    let mut tables: Vec<Rc<Vec<String>>> = Vec::new();
+    let mut row_table: Vec<u32> = Vec::new();
+    for words in [many.as_str(), &many, &many, &many, "See T-2 now."] {
+        let laid = crate::rich::render_all(words, 100, &theme, crate::rich::Newline::Space);
+        row_table.resize(rows.len(), u32::MAX);
+        rows.extend(laid);
+        row_table.resize(rows.len(), tables.len() as u32);
+        tables.push(Rc::new(crate::rich::take_marked()));
+    }
+    let held: usize = tables.iter().map(|t| t.len()).sum();
+    assert!(held > 131_072, "the conversation marks {held} keys");
+    let app = app_graphite(fixture(false));
+    let key = 0x1576;
+    *app.page_doc.borrow_mut() = Some(crate::app::PageDoc {
+        key,
+        links: Rc::new(Vec::new()),
+        first: (0, 0),
+        tables: Rc::new(tables),
+        row_table: Rc::new(row_table),
+    });
+    let shown = super::super::ticket::window(&app, Some(key), &rows, 6, 100, true);
+    let keys = super::super::ticket::page_keys(&app);
+    let span = shown
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .find(|s| s.content.as_ref() == "T-2")
+        .expect("the newest words are in the window");
+    let place = span.style.underline_color.and_then(crate::rich::ticket_mark_of).expect("marked");
+    assert_eq!(keys.get(place as usize).map(String::as_str), Some("T-2"), "{keys:?}");
+    let id = app.board.ticket_by_key("T-2").map(|t| t.id).unwrap();
+    assert_eq!(app.ticket_tip(id).map(|(title, _)| title).as_deref(), Some("Keymap validator"));
+    assert!(keys.len() < 2_000, "the table is the window's, not the conversation's");
+}
+
+/// Round 5, second: the plain-text walks (a card's summary) mark nothing,
+/// so they leave no table behind for a render to clear.
+#[test]
+fn a_plain_walk_keeps_no_table() {
+    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+    let _ = crate::rich::render_all("See T-1.", 40, &theme, crate::rich::Newline::Space);
+    assert_eq!(crate::rich::take_marked(), vec!["T-1".to_string()], "a render marks");
+    assert_eq!(crate::rich::plain("See T-1 and T-2."), "See T-1 and T-2.");
+    let _ = crate::rich::plain_inline("See T-3.");
+    assert!(crate::rich::take_marked().is_empty(), "the plain walks marked nothing");
+}

@@ -1638,9 +1638,14 @@ pub(crate) enum GhostDrawn {
 pub(crate) enum GhostDisk {
     Absent,
     /// An empty regular file, at its revision.
-    Empty { rev: u64 },
+    Empty {
+        rev: u64,
+    },
     /// A file with `text`, as the daemon read it, at its revision.
-    Active { rev: u64, text: String },
+    Active {
+        rev: u64,
+        text: String,
+    },
     Blocked(String),
 }
 
@@ -1797,9 +1802,11 @@ pub(crate) struct PageDoc {
     /// The first message held when it was laid out: earlier pages land
     /// above it, and the window moves down by the rows they add.
     pub first: (u64, usize),
-    /// The keys `rows`' ticket marks name, by place (T-1576): each
-    /// message's table, joined as its rows are.
-    pub keys: std::rc::Rc<Vec<String>>,
+    /// The tables of keys the messages' ticket marks name, by place
+    /// (T-1576), one per message, kept as each was laid out.
+    pub tables: std::rc::Rc<Vec<std::rc::Rc<Vec<String>>>>,
+    /// Which of `tables` each row's marks read (`u32::MAX`: none).
+    pub row_table: std::rc::Rc<Vec<u32>>,
 }
 
 /// Each held message's laid-out rows, by its session and its key.
@@ -2721,6 +2728,9 @@ pub struct App {
     pub page_composed: std::cell::RefCell<std::collections::HashMap<uuid::Uuid, Composed>>,
     /// The zone's conversation document as the last draw laid it out.
     pub page_doc: std::cell::RefCell<Option<PageDoc>>,
+    /// The keys the page's window names by place, gathered from the rows it
+    /// showed last (T-1576), with the document's key.
+    pub page_shown_keys: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<String>>)>>,
     /// Where the reader left the conversation's foot (T-1174): the
     /// document's pager key and its newest message's key at that moment.
     /// The jump pill counts the agent's messages after it, as Claude Code
@@ -3331,6 +3341,7 @@ impl App {
             page_messages: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_composed: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_doc: std::cell::RefCell::new(None),
+            page_shown_keys: std::cell::RefCell::new(None),
             page_unseen: std::cell::Cell::new(None),
             page_link: std::cell::RefCell::new(None),
             link_ack: None,
@@ -5755,7 +5766,9 @@ impl App {
     /// frame drew, while it is still the one `scope` would get (T-1557).
     fn ghost_shown(&self, scope: mesimon_core::command::CrownScope) -> Option<&'static str> {
         match self.ghost_drawn.get() {
-            Some(GhostDrawn::Starter(s, text)) if s == scope && text == self.starter_text_for(s) => {
+            Some(GhostDrawn::Starter(s, text))
+                if s == scope && text == self.starter_text_for(s) =>
+            {
                 Some(text)
             }
             _ => None,
@@ -11211,10 +11224,9 @@ impl App {
                 _ => false,
             },
             crown_playbook_unread: match self.mode {
-                Mode::CrownPlaybook { scope, .. } => matches!(
-                    self.crown_doc_disk_probe.get(&scope),
-                    Some(CrownDiskProbe::Unread(_))
-                ),
+                Mode::CrownPlaybook { scope, .. } => {
+                    matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Unread(_)))
+                }
                 _ => false,
             },
             crown_offer_scrolls: matches!(self.mode, Mode::CrownPlaybook { .. })
@@ -13765,11 +13777,8 @@ impl App {
         let text = crate::collect::join(&refs);
         let n = keys.len();
         // The receipt names the keys while they fit beside its words.
-        let subject = if n <= 6 {
-            text.clone()
-        } else {
-            format!("{}, … {}", keys[0], keys[n - 1])
-        };
+        let subject =
+            if n <= 6 { text.clone() } else { format!("{}, … {}", keys[0], keys[n - 1]) };
         let status = self.copy(&subject, &text);
         let handed = !status.starts_with("could not copy");
         self.collect.borrow_mut().offer(handed.then(|| text.clone()));
@@ -13850,7 +13859,8 @@ impl App {
             return;
         }
         let keys: Vec<&str> = gone.iter().map(|(k, _)| k.as_str()).collect();
-        let why = if gone.iter().all(|(_, w)| *w == gone[0].1) { gone[0].1 } else { "archived or gone" };
+        let why =
+            if gone.iter().all(|(_, w)| *w == gone[0].1) { gone[0].1 } else { "archived or gone" };
         self.status = format!("{} left the list: {why}", keys.join(", "));
     }
 
@@ -18213,8 +18223,10 @@ impl App {
             0 if self.crown_doc_on_disk(scope)
                 && self.crown_create_uncertain.as_ref().is_none_or(|u| u.scope != scope) =>
             {
-                self.status =
-                    format!("{} already exists ∙ View or edit playbook… opens it", scope.rail_label());
+                self.status = format!(
+                    "{} already exists ∙ View or edit playbook… opens it",
+                    scope.rail_label()
+                );
             }
             0 => self.create_starter_crown_doc(scope, false)?,
             1 => {
@@ -18316,7 +18328,8 @@ impl App {
         // the drawn starter saves it.
         if matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Unread(_))) {
             if self.resolve_crown_ghost(scope) == GhostDisk::Absent {
-                self.status = format!("{} is absent ∙ enter saves the starter shown", scope.rail_label());
+                self.status =
+                    format!("{} is absent ∙ enter saves the starter shown", scope.rail_label());
             }
             return Ok(());
         }
@@ -21924,8 +21937,10 @@ pub(crate) mod test_support {
                 }
                 Command::CreateCrownDoc { scope, text } => {
                     if let Some(theirs) = self.compete_on_create.take() {
-                        let rev =
-                            mesimon_core::crowndoc::disk_rev(theirs.as_bytes(), theirs.len() as u64);
+                        let rev = mesimon_core::crowndoc::disk_rev(
+                            theirs.as_bytes(),
+                            theirs.len() as u64,
+                        );
                         self.crown_docs.push(mesimon_core::command::CrownDocMeta {
                             scope,
                             rev,
@@ -23236,7 +23251,8 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
-        let frame: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        let frame: String =
+            terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(frame.contains("My rules"), "the file read is shown");
         assert!(!frame.contains("Own the outcome"), "never the starter");
         assert!(frame.contains("Active:"));
@@ -23259,7 +23275,8 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
-        let frame: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        let frame: String =
+            terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(frame.contains("Own the outcome"), "the starter is shown");
         assert!(!frame.contains("My rules"));
         assert!(!frame.contains("Active:"), "nothing on disk is called active");

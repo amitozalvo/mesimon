@@ -53910,6 +53910,21 @@ hash. Tests: `keys_that_shared_a_hash_each_hang_their_own` (one present, both pr
 `working_relay_survives_descendant_eperm` and `…_esrch` under the suite's load; both passed alone
 three times, and the diff touches no daemon file: reruns, not repairs.
 
+**Round 5: the window gathers its own table.** Round 4 joined every message's table into one
+page-wide table at compose time, so a conversation marking more than 2^17 keys before a key
+stripped that key's mark. The document now keeps each message's table as laid out
+(`PageDoc::tables`) and notes which one each row reads (`PageDoc::row_table`); the page's
+`window` gathers the rows it shows into one table the size of the screen (`rich::Gathered`,
+one place per occurrence across its spans and rows), held with the document's key
+(`App::page_shown_keys`, read by `page_keys`). `rich::rebase_marks` is gone. The plain-text
+walks (`rich::plain`, a card's summary) mark nothing and keep no table (`MARKING`, set only
+inside a render). Tests: `a_long_conversations_keys_on_screen_name_their_own` (a document
+composed as the page composes it, with 160,000 earlier marks, drawn through the page's
+`window`: `T-2` names `T-2`; the page's own reader holds only a conversation's newest page,
+so the test composes the document rather than loading it), `a_plain_walk_keeps_no_table`.
+`cargo fmt` also reformatted T-1579's lines in `card.rs`, `chrome.rs`, `app.rs` and the tests
+(rustfmt is pinned; formatting only).
+
 **Refuted / not built.** A one-row tip (revision 2): it read as one more line of the
 conversation. Holding the archive on every page and reader so archived keys tip there too
 (B2's suggestion): one archive read per snapshot and a change to what `^n` walks; the

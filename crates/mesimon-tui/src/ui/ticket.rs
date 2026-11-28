@@ -80,11 +80,20 @@ const DESC_MAX_ROWS: usize = 8;
 /// heading spelling it would put the same words in the row under it, which is
 /// the duplication this ticket is about at one surface's scale.
 enum DocView<'a> {
-    Note { meta: &'a NoteMeta, text: Option<&'a str>, description: bool },
-    Crown { meta: &'a mesimon_core::command::CrownDocMeta, text: Option<&'a str> },
+    Note {
+        meta: &'a NoteMeta,
+        text: Option<&'a str>,
+        description: bool,
+    },
+    Crown {
+        meta: &'a mesimon_core::command::CrownDocMeta,
+        text: Option<&'a str>,
+    },
     /// A missing `CROWN.md` (T-1557): what the file is for, then the
     /// starter its ghost row's `enter` adds.
-    CrownGhost { scope: mesimon_core::command::CrownScope },
+    CrownGhost {
+        scope: mesimon_core::command::CrownScope,
+    },
 }
 
 /// Who a note's author string names, in the page's own words: a person at
@@ -3136,7 +3145,8 @@ fn conversation(
     let mut rows: Vec<Line<'static>> = Vec::new();
     let mut moved = 0usize;
     let mut links: Vec<crate::app::PageLink> = Vec::new();
-    let mut keys: Vec<String> = Vec::new();
+    let mut tables: Vec<Rc<Vec<String>>> = Vec::new();
+    let mut row_table: Vec<u32> = Vec::new();
     let mut heads: Vec<(String, usize)> = Vec::new();
     let mut focus: Option<std::ops::Range<usize>> = None;
     let mut cache = app.page_messages.borrow_mut();
@@ -3208,10 +3218,11 @@ fn conversation(
         // it, as the dialog does; the mark never enters the cache.
         let source =
             selected.filter(|(key, _)| *key == m.key).and_then(|(_, j)| entry.links.get(j));
-        // Each message's ticket marks name places in its own table; joined
-        // into the document they are moved past the keys before them, and
-        // its table appended to the document's (T-1576).
-        let by = keys.len() as u32;
+        // Each message's ticket marks name places in its own table, kept
+        // as it is: the document notes which table each row reads, and the
+        // window gathers the rows it shows into one (T-1576).
+        let from = rows.len();
+        let table = tables.len() as u32;
         match source.map(|(found, _)| found) {
             Some(source) => {
                 let body = crate::rich::render_all_with_link(
@@ -3221,14 +3232,16 @@ fn conversation(
                     newline,
                     source,
                 );
-                keys.extend(crate::rich::take_marked());
-                rows.extend(crate::rich::rebase_marks(&finish(m, &body), by));
+                tables.push(Rc::new(crate::rich::take_marked()));
+                rows.extend(finish(m, &body));
             }
             None => {
-                rows.extend(crate::rich::rebase_marks(&entry.rows, by));
-                keys.extend(entry.keys.iter().cloned());
+                tables.push(Rc::clone(&entry.keys));
+                rows.extend(entry.rows.iter().cloned());
             }
         }
+        row_table.resize(from, NO_TABLE);
+        row_table.resize(rows.len(), table);
         if focused {
             focus = Some(focus_from..rows.len());
         }
@@ -3257,8 +3270,14 @@ fn conversation(
             app.preview.request.set(Some((k, at + moved)));
         }
     }
-    let doc =
-        crate::app::PageDoc { key, links: Rc::new(links), first: first.key, keys: Rc::new(keys) };
+    row_table.resize(rows.len(), NO_TABLE);
+    let doc = crate::app::PageDoc {
+        key,
+        links: Rc::new(links),
+        first: first.key,
+        tables: Rc::new(tables),
+        row_table: Rc::new(row_table),
+    };
     *app.page_doc.borrow_mut() = Some(doc.clone());
     app.page_composed.borrow_mut().insert(
         rec.id,
@@ -4102,23 +4121,27 @@ pub(super) fn rendered_keys(app: &App) -> Rc<Vec<String>> {
     app.rich_cache.borrow().as_ref().map(|c| Rc::clone(&c.keys)).unwrap_or_default()
 }
 
-/// The page document's keys by place (T-1576), while the window on screen
-/// is that document's: else none, so no mark reads another layout's table.
+/// The keys the page's window names by place (T-1576), gathered from the
+/// rows it shows (`window`), while the window on screen is that
+/// document's: else none, so no mark reads another layout's table.
 pub(super) fn page_keys(app: &App) -> Rc<Vec<String>> {
     let view = app.preview.view.get().key;
-    app.page_doc
+    app.page_shown_keys
         .borrow()
         .as_ref()
-        .filter(|d| Some(d.key) == view)
-        .map(|d| Rc::clone(&d.keys))
+        .filter(|(key, _)| Some(*key) == view)
+        .map(|(_, keys)| Rc::clone(keys))
         .unwrap_or_default()
 }
+
+/// A document row no message's table is read for (a head, a blank).
+const NO_TABLE: u32 = u32::MAX;
 
 /// The zone's window onto `rows`: the preview pager's draw half
 /// (`Pager::window` — the request, the clamp written back, the glide's
 /// frame), then the rows from there. A window that stops short of the last
 /// row ends in the `~` cut mark.
-fn window(
+pub(super) fn window(
     app: &App,
     key: Option<u64>,
     rows: &[Line<'static>],
@@ -4130,6 +4153,20 @@ fn window(
     let at = app.preview.window(key, total, budget, follows_tail);
     app.preview_measured();
     let mut shown: Vec<Line<'static>> = rows.iter().skip(at).take(budget).cloned().collect();
+    // The page's conversation: the rows shown, and only they, gathered into
+    // one table of the keys their ticket marks name (T-1576), held for the
+    // tip with the document's key (`page_keys`).
+    if let Some(doc) =
+        app.page_doc.borrow().as_ref().filter(|d| Some(d.key) == key && d.row_table.len() == total)
+    {
+        let mut gathered = crate::rich::Gathered::default();
+        for (i, line) in shown.iter_mut().enumerate() {
+            let table = doc.row_table.get(at + i).copied().unwrap_or(NO_TABLE);
+            let keys = doc.tables.get(table as usize).map_or(&[][..], |t| t.as_slice());
+            gathered.remap(line, table as usize, keys);
+        }
+        *app.page_shown_keys.borrow_mut() = Some((doc.key, Rc::new(gathered.keys)));
+    }
     if at + shown.len() < total {
         crate::rich::mark_cut(&mut shown, width, &app.theme);
     }

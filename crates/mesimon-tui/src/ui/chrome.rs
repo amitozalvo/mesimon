@@ -710,7 +710,8 @@ fn collect_line(app: &App, width: usize) -> Option<Line<'static>> {
         let sep = if i == 0 { "" } else { ", " };
         let more = format!(", … +{}", keys.len() - i);
         let fits_all = list.width() + sep.width() + k.width() <= room;
-        let fits_more = i + 1 == keys.len() || list.width() + sep.width() + k.width() + more.width() <= room;
+        let fits_more =
+            i + 1 == keys.len() || list.width() + sep.width() + k.width() + more.width() <= room;
         if !(fits_all && fits_more) {
             if i == 0 {
                 list = format!("… +{}", keys.len());
