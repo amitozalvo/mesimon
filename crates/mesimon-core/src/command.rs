@@ -816,19 +816,37 @@ pub enum Command {
         merge_into: crate::board::MergeInto,
         workspace: crate::board::WorkspaceStrategy,
         agent_tools: crate::board::AgentTools,
-        /// "Like another board" (T-1532): the board open on this machine
-        /// whose structure this one starts with, in place of the template's
-        /// columns for what its switches bring. Absent, the template.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        like: Option<crate::structure::Like>,
+    },
+    /// Setup's answers "like another board" (T-1532): `ApplySetup`'s, with
+    /// the board open on this machine whose structure this one starts with,
+    /// for what its switches bring. A command of its own (round 1, B7), so a
+    /// daemon that does not know it refuses it rather than running the plain
+    /// Setup. Local only (`Action::LayStructure`).
+    ApplySetupLike {
+        template: crate::board::Template,
+        noun: String,
+        merge_into: crate::board::MergeInto,
+        workspace: crate::board::WorkspaceStrategy,
+        agent_tools: crate::board::AgentTools,
+        like: crate::structure::Like,
+        /// The source as the daemon's connection thread read it, off the
+        /// writer (round 1, B3). Never on the wire: a client cannot supply it.
+        #[serde(skip)]
+        read: Option<Box<crate::structure::SourceRead>>,
     },
     /// Settings › Behaviour › Import (T-1532): another board's columns,
     /// tags or settings laid on this one, by its repository's folder.
-    /// Columns are refused while a ticket here would lose its column. Local
-    /// only, as Setup is: every setting it writes is the person's.
+    /// Columns are refused while a ticket here would lose its column, and
+    /// the whole import while the source differs from `digest`, what was
+    /// shown. Local only (`Action::LayStructure`).
     ImportBoard {
         folder: String,
         parts: crate::structure::Parts,
+        #[serde(default)]
+        digest: String,
+        /// As `ApplySetupLike`'s: the connection thread's read, never sent.
+        #[serde(skip)]
+        read: Option<Box<crate::structure::SourceRead>>,
     },
     /// Whether the crown may archive and restore tickets with
     /// `archive_ticket` (`Board::crown_archives`, T-590). Local only: taking
@@ -1828,6 +1846,9 @@ impl Command {
             CreateTicketWithNote { .. } | CreateTicket { .. } => m(Mutate, true, None),
             DiscardAttachmentUploads { .. } | UploadAttachment { .. } => m(Mutate, false, None),
             ImportTicket { .. } => m(Action::ImportContent, true, None),
+            // Another board's structure laid on this one (T-1532): every
+            // board setting at once, the person's alone.
+            ApplySetupLike { .. } | ImportBoard { .. } => m(Action::LayStructure, true, None),
             Mesophon { action: crate::mesophon::LocalAction::Status } => m(Read, false, None),
             Mesophon { .. } => m(Mutate, true, None),
             TeamRefresh => m(Read, false, None),
@@ -1909,7 +1930,6 @@ impl Command {
             | SetMergeInto { .. }
             | PromoteMain
             | ApplySetup { .. }
-            | ImportBoard { .. }
             | SetBoardWorkspace { .. }
             | SetCrownArchives { .. }
             | SetCrownWatches { .. }
@@ -4726,6 +4746,42 @@ mod tests {
         assert!(!super::Pending { action: Merge, ..crown }.is_held());
     }
     use super::*;
+
+    /// T-1532, round 1 (B3, B7): Setup like another board has a wire name of
+    /// its own, which a daemon without it refuses, and the source a command
+    /// carries is the daemon's own read: never written to the wire, and a
+    /// client that sends one has it ignored.
+    #[test]
+    fn a_laid_structure_carries_no_read_on_the_wire() {
+        let read = Some(Box::new(Err::<crate::structure::Source, String>("x".into())));
+        let like = Command::ApplySetupLike {
+            template: crate::board::Template::Kanban,
+            noun: "PR".into(),
+            merge_into: crate::board::MergeInto::Main,
+            workspace: crate::board::WorkspaceStrategy::Worktree,
+            agent_tools: crate::board::AgentTools::Full,
+            like: crate::structure::Like {
+                folder: "/b".into(),
+                parts: Default::default(),
+                digest: "d".into(),
+            },
+            read,
+        };
+        let json = serde_json::to_value(&like).unwrap();
+        assert_eq!(json["cmd"], "apply_setup_like");
+        assert!(json.get("read").is_none(), "{json}");
+        let forged = serde_json::json!({
+            "cmd": "import_board", "folder": "/b",
+            "parts": { "columns": true, "tags": true, "settings": true },
+            "digest": "d", "read": { "Ok": { "name": "x" } }
+        });
+        match serde_json::from_value::<Command>(forged).unwrap() {
+            Command::ImportBoard { read, .. } => {
+                assert!(read.is_none(), "a client cannot supply it")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     /// Every clause of the brief offer, one at a time (T-247: computed here,
     /// once, and read everywhere). Four are the feature's own logic; the

@@ -39,15 +39,26 @@ pub struct Source {
     pub name: String,
     pub path: String,
     pub board: mesimon_core::board::Board,
+    /// `structure::digest` of the board as read: what the press sends, so
+    /// the daemon refuses a source changed since it was shown.
+    pub digest: String,
 }
 
 /// What the switches say the board settings are, the ones a person would
 /// notice first; `crown` names the crown's switches too, where there is
 /// room for them.
 pub fn settings_words(b: &mesimon_core::board::Board, crown: bool) -> String {
-    let merge =
-        if b.merge_into.pull_requests() { "through pull requests" } else { "merge into main" };
-    let mut out = vec![merge.to_string()];
+    use mesimon_core::board::MergeInto;
+    // Where its branches land, as it says (round 1, B6): its integration
+    // branch by name.
+    let merge = match &b.merge_into {
+        MergeInto::Main => "merge into main".to_string(),
+        MergeInto::PullRequests => "through pull requests".to_string(),
+        MergeInto::Branch(branch) => {
+            format!("merge into {}", mesimon_core::text::scrub_cells(branch, false))
+        }
+    };
+    let mut out = vec![merge];
     if b.workspace == Some(mesimon_core::board::WorkspaceStrategy::Worktree) {
         out.push("worktree per ticket".into());
     }
@@ -64,13 +75,14 @@ pub fn settings_words(b: &mesimon_core::board::Board, crown: bool) -> String {
 /// file this build cannot read is left out; nothing is written anywhere.
 pub fn sources(walk: Scanner, me: PathBuf) -> Receiver<Vec<Source>> {
     let (tx, rx) = channel();
+    let me_path = std::fs::canonicalize(&me).unwrap_or_else(|_| me.clone());
     let _ = std::thread::Builder::new().name("board sources".into()).spawn(move || {
         let open = walk(me).recv().unwrap_or_default();
         let found = open
             .into_iter()
             .filter_map(|o| {
-                let board = mesimon_daemon::store::read_structure(Path::new(&o.path)).ok()?;
-                Some(Source { name: o.name, path: o.path, board })
+                let src = mesimon_daemon::store::read_source(&o.path, &me_path).ok()?;
+                Some(Source { name: o.name, path: o.path, board: src.board, digest: src.digest })
             })
             .collect();
         let _ = tx.send(found);
@@ -176,7 +188,17 @@ pub(crate) fn sample_sources() -> Vec<Source> {
     billing.workspace = Some(WorkspaceStrategy::Worktree);
     billing.tags = vec![tag("BUG", 1, 0), tag("FEATURE", 1, 2), tag("P1", 2, 1), tag("P2", 2, 3)];
     vec![
-        Source { name: "billing-api".into(), path: "/work/billing-api".into(), board: billing },
-        Source { name: "mesimon".into(), path: "/work/mesimon".into(), board: mesimon },
+        Source {
+            name: "billing-api".into(),
+            path: "/work/billing-api".into(),
+            digest: mesimon_core::structure::digest(&billing),
+            board: billing,
+        },
+        Source {
+            name: "mesimon".into(),
+            path: "/work/mesimon".into(),
+            digest: mesimon_core::structure::digest(&mesimon),
+            board: mesimon,
+        },
     ]
 }

@@ -1024,16 +1024,23 @@ fn board_of(cf: ColumnsFile) -> Board {
     }
 }
 
+/// The most of another board's `columns.toml` an import reads (T-1532):
+/// a board's file is a few KiB, and this is headroom, not a format.
+pub const STRUCTURE_READ_MAX_BYTES: u64 = 1 << 20;
+
 /// Another board's structure (T-1532), read from its repository's folder
 /// for an import: its `columns.toml` alone, through the loader's own
 /// checks, with a file from before v4 given its template rules as a load
-/// would. Read only: a file this build cannot read is refused in words and
-/// left exactly as it is, never quarantined, and nothing of the source is
-/// ever written. No ticket file is opened.
+/// would. The folder is the one the person chose; under it each step is
+/// opened without following a link, the file must be a regular one, it is
+/// opened without waiting on a pipe, and at most
+/// [`STRUCTURE_READ_MAX_BYTES`] are read (round 1, B3). Read only: a file
+/// this build cannot read is refused in words and left exactly as it is,
+/// never quarantined, and nothing of the source is ever written. No ticket
+/// file is opened.
 pub fn read_structure(folder: &Path) -> Result<Board, String> {
-    let path = folder.join(".mesimon/board/columns.toml");
     let name = mesimon_core::boardlink::board_name(&folder.to_string_lossy());
-    let text = std::fs::read_to_string(&path).map_err(|e| match e.kind() {
+    let text = read_structure_text(folder).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("{name} has no board yet"),
         _ => format!("{name}'s board could not be read: {e}"),
     })?;
@@ -1057,6 +1064,54 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
         }
     }
     Ok(b)
+}
+
+/// `<folder>/.mesimon/board/columns.toml`'s text, read as `read_structure`
+/// says.
+fn read_structure_text(folder: &Path) -> std::io::Result<String> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::io::{Error, ErrorKind, Read};
+    let flags =
+        OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+    let dir_flags = flags | OFlags::DIRECTORY;
+    let mut dir = open(folder, dir_flags, Mode::empty()).map_err(Error::from)?;
+    for segment in [".mesimon", "board"] {
+        dir = openat(&dir, segment, dir_flags, Mode::empty()).map_err(Error::from)?;
+    }
+    let file = std::fs::File::from(
+        openat(&dir, "columns.toml", flags, Mode::empty()).map_err(Error::from)?,
+    );
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "columns.toml is not a regular file"));
+    }
+    let too_big = || Error::new(ErrorKind::InvalidData, "columns.toml is past its size limit");
+    if meta.len() > STRUCTURE_READ_MAX_BYTES {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    file.take(STRUCTURE_READ_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > STRUCTURE_READ_MAX_BYTES {
+        return Err(too_big());
+    }
+    String::from_utf8(bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))
+}
+
+/// The source of an import, by the folder a client named (T-1532): the
+/// folder canonicalised (the person's choice, links in it resolved), never
+/// this board's own (`me`), named by its directory, read by
+/// `read_structure`, with the digest of what it would give.
+pub fn read_source(folder: &str, me: &Path) -> mesimon_core::structure::SourceRead {
+    let path = std::fs::canonicalize(folder).map_err(|_| {
+        format!("{} is not a folder on this machine", mesimon_core::text::scrub_text(folder))
+    })?;
+    if path == me {
+        return Err("that is this board".into());
+    }
+    let name = mesimon_core::boardlink::board_name(&path.to_string_lossy());
+    let board = read_structure(&path)?;
+    let digest = mesimon_core::structure::digest(&board);
+    Ok(mesimon_core::structure::Source { name, board, digest })
 }
 
 pub fn read_columns_scalars(paths: &Paths) -> ColumnsScalars {
@@ -1509,6 +1564,49 @@ pub(crate) mod tests {
         let old = read_structure(&dir).unwrap();
         assert_eq!(old.columns[0].settings.on_working.as_deref(), Some("IN PROGRESS"));
         cleanup(&dir, &paths);
+    }
+
+    /// B3 (round 1): under the folder chosen, nothing is followed: a linked
+    /// file, a linked `.mesimon` or `board`, a pipe (opened without waiting
+    /// for a writer) and a file past its bound are each refused, in words.
+    #[test]
+    fn another_boards_file_is_read_bounded_and_never_through_a_link() {
+        let (dir, paths) = scratch("structure-links");
+        let elsewhere = dir.join("elsewhere");
+        let mut b = Board::with_default_columns();
+        b.next_key = 3;
+        std::fs::create_dir_all(elsewhere.join(".mesimon/board")).unwrap();
+        let real = Paths { board_dir: elsewhere.join(".mesimon"), ..paths.clone() };
+        save_columns(&real, &b).unwrap();
+        assert!(read_structure(&elsewhere).is_ok(), "the real one reads");
+        let board = dir.join(".mesimon/board");
+        let cols = board.join("columns.toml");
+        let refused = |why: &str| {
+            let err = read_structure(&dir).unwrap_err();
+            assert!(
+                err.contains("could not be read") || err.contains("has no board"),
+                "{why}: {err}"
+            );
+        };
+        let _ = std::fs::remove_file(&cols);
+        std::os::unix::fs::symlink(elsewhere.join(".mesimon/board/columns.toml"), &cols).unwrap();
+        refused("a linked file");
+        std::fs::remove_file(&cols).unwrap();
+        std::fs::remove_dir_all(dir.join(".mesimon")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(".mesimon"), dir.join(".mesimon")).unwrap();
+        refused("a linked .mesimon");
+        std::fs::remove_file(dir.join(".mesimon")).unwrap();
+        std::fs::create_dir_all(&board).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&cols).status().unwrap();
+        assert!(made.success(), "mkfifo");
+        refused("a pipe");
+        std::fs::remove_file(&cols).unwrap();
+        let big = format!("next_key = 1\n#{}\n", "x".repeat(STRUCTURE_READ_MAX_BYTES as usize));
+        write(&cols, &big);
+        let err = read_structure(&dir).unwrap_err();
+        assert!(err.contains("size limit"), "{err}");
+        cleanup(&dir, &paths);
+        let _ = std::fs::remove_dir_all(&elsewhere);
     }
 
     fn ticket_body(key: &str, column: &str) -> String {

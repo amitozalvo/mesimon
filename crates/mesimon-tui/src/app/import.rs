@@ -265,8 +265,18 @@ impl App {
             return Ok(());
         }
         let name = scrub_cells(&src.name, false);
-        match self.client.request(Command::ImportBoard { folder: src.path, parts })? {
-            Response::Err { message } => self.status = message,
+        let sent = Command::ImportBoard { folder: src.path, parts, digest: src.digest, read: None };
+        match self.client.request(sent)? {
+            Response::Err { message } => {
+                // A source changed since it was shown (round 1, B6): back to
+                // the list, looked for again, so what is chosen is today's.
+                if message.ends_with(structure::LOOK_AGAIN) {
+                    self.import_sources = None;
+                    self.mode = Mode::Import { idx: 0, from: None };
+                    self.scan_import();
+                }
+                self.status = message;
+            }
             _ => {
                 self.refresh_soon()?;
                 let brought: Vec<&str> = [

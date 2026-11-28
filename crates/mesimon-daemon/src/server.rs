@@ -132,6 +132,7 @@ mod session_saves;
 mod shelf;
 mod shells;
 mod steer;
+mod structure;
 mod teamglue;
 mod tiers;
 #[cfg(test)]
@@ -3891,7 +3892,22 @@ fn client_loop(stream: UnixStream, tx: Sender<Msg>, diff_ctx: Arc<DiffCtx>) {
         let mut client_protocol = mesimon_core::command::MCP_PROTOCOL;
         let resp = match serde_json::from_str::<mesimon_core::command::WireRequest>(&line) {
             Ok(request) => {
-                let env = request.envelope;
+                let mut env = request.envelope;
+                // Another board's structure (T-1532) is read here, off the
+                // writer, and only for the person at this machine: the
+                // command carries what was read in a field no client sends.
+                if matches!(env.principal, Principal::Local) {
+                    let me = &diff_ctx.paths.repo_root;
+                    match &mut env.command {
+                        Command::ImportBoard { folder, read, .. } => {
+                            *read = Some(Box::new(store::read_source(folder, me)));
+                        }
+                        Command::ApplySetupLike { like, read, .. } if like.parts.any() => {
+                            *read = Some(Box::new(store::read_source(&like.folder, me)));
+                        }
+                        _ => {}
+                    }
+                }
                 if matches!(env.command, Command::Subscribe) {
                     // Shared socket option, set before any notification writer starts.
                     if reader.get_ref().set_write_timeout(Some(SUBSCRIBER_WRITE_TIMEOUT)).is_err() {
@@ -4417,10 +4433,28 @@ impl Daemon {
             Command::SetCrownMode { mode } => self.set_crown_mode(mode),
             Command::SetMergeInto { into } => self.set_merge_into(into),
             Command::SetBoardWorkspace { workspace } => self.set_board_workspace(workspace),
-            Command::ApplySetup { template, noun, merge_into, workspace, agent_tools, like } => {
-                self.apply_setup(template, &noun, merge_into, workspace, agent_tools, like)
+            Command::ApplySetup { template, noun, merge_into, workspace, agent_tools } => {
+                self.apply_setup(template, &noun, merge_into, workspace, agent_tools, None)
             }
-            Command::ImportBoard { folder, parts } => self.import_board(&folder, parts),
+            Command::ApplySetupLike {
+                template,
+                noun,
+                merge_into,
+                workspace,
+                agent_tools,
+                like,
+                read,
+            } => self.apply_setup(
+                template,
+                &noun,
+                merge_into,
+                workspace,
+                agent_tools,
+                Some((like, read)),
+            ),
+            Command::ImportBoard { parts, digest, read, .. } => {
+                self.import_board(parts, &digest, read)
+            }
             Command::SetCrownArchives { on } => self.set_crown_archives(on),
             Command::SetCrownWatches { on } => self.set_crown_watches(on),
             Command::SetCrownContext { on } => self.set_board_switch(|b| &mut b.crown_context, on, |_| {}),
@@ -20828,41 +20862,54 @@ impl Daemon {
         if self.columns_barred {
             return Response::Err { message: self.barred_message("columns") };
         }
-        if let Some(branch) = into.integration_branch() {
-            if let Err(message) = self.validate_integration_branch(branch) {
-                return Response::Err { message };
-            }
+        if let Err(message) = self.check_merge_into(&into) {
+            return Response::Err { message };
         }
         if self.board.merge_into != into {
-            if self.worktrees.values().any(|binding| binding.status == BindingStatus::Provisioning)
-            {
-                return Response::Err {
-                    message:
-                        "wait for worktree provisioning to finish before changing the merge target"
-                            .into(),
-                };
-            }
-            self.board.merge_into = into.clone();
-            if into.pull_requests() {
-                let (file, notices, barred) = crate::forge::load_or_recover(&self.paths);
-                self.notices.extend(notices);
-                self.forge_barred = barred;
-                self.restore_forge(file);
-                self.queue_backfill();
-            } else {
-                let (gen, epoch) =
-                    (self.forge.gen.wrapping_add(1), self.forge.epoch.wrapping_add(1));
-                self.forge = crate::forge::State::default();
-                (self.forge.gen, self.forge.epoch) = (gen, epoch);
-                self.forge_written.clear();
-            }
-            self.merge_target_gen = self.merge_target_gen.wrapping_add(1);
-            self.forget_worktree_flags();
-            self.upstreams.clear();
-            self.refresh_worktree_flags();
+            self.board.merge_into = into;
+            self.merge_into_moved();
             self.persist_and_notify();
         }
         Response::Ok
+    }
+
+    /// Whether `into` may be where branches land now: an integration
+    /// branch this repository has, and no worktree mid-provision when it
+    /// changes. Nothing is changed.
+    pub(super) fn check_merge_into(&self, into: &MergeInto) -> Result<(), String> {
+        if let Some(branch) = into.integration_branch() {
+            self.validate_integration_branch(branch)?;
+        }
+        if self.board.merge_into != *into
+            && self.worktrees.values().any(|binding| binding.status == BindingStatus::Provisioning)
+        {
+            return Err(
+                "wait for worktree provisioning to finish before changing the merge target".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// What follows `Board::merge_into` having just changed: the forge's
+    /// state read back or let go, and the worktree flags read afresh. The
+    /// caller persists.
+    pub(super) fn merge_into_moved(&mut self) {
+        if self.board.merge_into.pull_requests() {
+            let (file, notices, barred) = crate::forge::load_or_recover(&self.paths);
+            self.notices.extend(notices);
+            self.forge_barred = barred;
+            self.restore_forge(file);
+            self.queue_backfill();
+        } else {
+            let (gen, epoch) = (self.forge.gen.wrapping_add(1), self.forge.epoch.wrapping_add(1));
+            self.forge = crate::forge::State::default();
+            (self.forge.gen, self.forge.epoch) = (gen, epoch);
+            self.forge_written.clear();
+        }
+        self.merge_target_gen = self.merge_target_gen.wrapping_add(1);
+        self.forget_worktree_flags();
+        self.upstreams.clear();
+        self.refresh_worktree_flags();
     }
 
     /// The repositories a worktree can be cut from, named: the root when it
@@ -20961,131 +21008,6 @@ impl Daemon {
     /// A worktree can be cut here: the root is a repository, or holds some.
     fn has_repo(&self) -> bool {
         !self.repo_legs().is_empty()
-    }
-
-    /// `Command::ApplySetup` (T-816): Setup's answers in one turn. The
-    /// template replaces the columns only while the board has no ticket (a
-    /// phone may have filed one before the person reached Setup); a
-    /// worktree needs a repository to cut it from, so a folder with none
-    /// gets the shared checkout whatever was asked; the brief goes on, as
-    /// Setup showed it. "Like another board" (T-1532) lays that board's
-    /// structure instead, for what its switches bring: its columns in place
-    /// of the template's (with their own agent rules), its tags in place of
-    /// the starters, and its settings in place of Setup's answers.
-    fn apply_setup(
-        &mut self,
-        template: mesimon_core::board::Template,
-        noun: &str,
-        merge_into: MergeInto,
-        workspace: WorkspaceStrategy,
-        agent_tools: mesimon_core::board::AgentTools,
-        like: Option<mesimon_core::structure::Like>,
-    ) -> Response {
-        use mesimon_core::structure::{lay, Lay};
-        if self.columns_barred {
-            return Response::Err { message: self.barred_message("columns") };
-        }
-        let like = match like {
-            Some(l) => match self.read_structure(&l.folder) {
-                Ok((_, src)) => Some((l.parts, src)),
-                Err(message) => return Response::Err { message },
-            },
-            None => None,
-        };
-        let empty = self.board.tickets.is_empty();
-        let columns_come = empty && like.as_ref().is_some_and(|(p, _)| p.columns);
-        let noun = if noun == "MR" { "MR" } else { "PR" };
-        if empty && !columns_come {
-            let _ = self.board.apply_template(template, noun);
-        }
-        if !columns_come {
-            for c in &mut self.board.columns {
-                c.settings.agent_tools = agent_tools;
-            }
-        }
-        let (mut merge_into, mut workspace, mut brief) = (merge_into, Some(workspace), true);
-        if let Some((parts, src)) = &like {
-            let parts = mesimon_core::structure::Parts { columns: columns_come, ..*parts };
-            let how = if empty { Lay::Fresh } else { Lay::Onto };
-            // Columns come only onto an empty board, so nothing strands.
-            let _ = lay(&mut self.board, src, parts, how);
-            if parts.settings {
-                merge_into = src.merge_into.clone();
-                workspace = src.workspace;
-                brief = src.system_prompt;
-            }
-        }
-        self.board.workspace = self.workspace_here(workspace);
-        self.board.system_prompt = brief;
-        self.board.setup_pending = false;
-        self.finish_structure(merge_into)
-    }
-
-    /// `Command::ImportBoard` (T-1532): Settings › Behaviour › Import. The
-    /// tags this board lacks are added and its own keep their colours; the
-    /// columns are replaced only while every ticket here keeps its column,
-    /// and refused in words otherwise, with nothing changed.
-    fn import_board(&mut self, folder: &str, parts: mesimon_core::structure::Parts) -> Response {
-        use mesimon_core::structure::{lay, Lay};
-        if self.columns_barred {
-            return Response::Err { message: self.barred_message("columns") };
-        }
-        if !parts.any() {
-            return Response::Err { message: "nothing to import".into() };
-        }
-        let (name, src) = match self.read_structure(folder) {
-            Ok(found) => found,
-            Err(message) => return Response::Err { message },
-        };
-        if let Err(stranded) = lay(&mut self.board, &src, parts, Lay::Onto) {
-            return Response::Err { message: stranded.words(&name) };
-        }
-        let mut merge_into = self.board.merge_into.clone();
-        if parts.settings {
-            self.board.workspace = self.workspace_here(src.workspace);
-            merge_into = src.merge_into.clone();
-        }
-        self.finish_structure(merge_into)
-    }
-
-    /// Another board's structure, by the folder its walk named: refused for
-    /// a folder that is not one, for this board itself, and for a file the
-    /// store will not read (`store::read_structure`). A small file read on
-    /// the writer, as the board's own load is; nothing is forked.
-    fn read_structure(&self, folder: &str) -> Result<(String, Board), String> {
-        let path = std::fs::canonicalize(folder).map_err(|_| {
-            format!("{} is not a folder on this machine", mesimon_core::text::scrub_text(folder))
-        })?;
-        if path == self.paths.repo_root {
-            return Err("that is this board".into());
-        }
-        let name = mesimon_core::boardlink::board_name(&path.to_string_lossy());
-        Ok((name, crate::store::read_structure(&path)?))
-    }
-
-    /// Where a ticket works, as asked, where this folder can give it: a
-    /// worktree needs a repository to cut it from.
-    fn workspace_here(&self, asked: Option<WorkspaceStrategy>) -> Option<WorkspaceStrategy> {
-        match asked {
-            Some(WorkspaceStrategy::SharedCheckout) | None => asked,
-            Some(_) if !self.has_repo() => Some(WorkspaceStrategy::SharedCheckout),
-            Some(w) => Some(w),
-        }
-    }
-
-    /// The last step of Setup and of an import: where branches land, on its
-    /// own road so the forge state follows; the board is written either
-    /// way, so a merge target this repository refuses keeps the rest.
-    fn finish_structure(&mut self, merge_into: MergeInto) -> Response {
-        if self.board.merge_into != merge_into {
-            if let Response::Err { message } = self.set_merge_into(merge_into) {
-                self.persist_and_notify();
-                return Response::Err { message: format!("merging stays as it was: {message}") };
-            }
-            return Response::Ok;
-        }
-        self.persist_and_notify();
-        Response::Ok
     }
 
     /// The backfill (T-810): on a board that merges through pull requests,

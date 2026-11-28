@@ -3492,27 +3492,55 @@ impl App {
     /// command, this board's auto merge where an answer turned it off, and
     /// the tour where it was asked for.
     fn finish_setup(&mut self) -> Result<()> {
-        let Some(s) = self.setup.take() else { return Ok(()) };
-        let o = s.outcome();
-        self.mode = Mode::Normal;
-        self.setup_done = true;
-        let sent = self.client.request(Command::ApplySetup {
-            template: o.template,
-            noun: o.noun.into(),
-            merge_into: o.merge_into.clone(),
-            // Every ticket in its own worktree (T-1123): the recommended
-            // answer, no longer asked.
-            workspace: mesimon_core::board::WorkspaceStrategy::Worktree,
-            // Every tool, always (T-850): a board with fewer is a choice
-            // for Settings, not a question for someone who has not yet
-            // seen an agent work.
-            agent_tools: mesimon_core::board::AgentTools::Full,
-            like: o.like.clone(),
-        })?;
+        let Some(o) = self.setup.as_ref().map(|s| s.outcome()) else { return Ok(()) };
+        // Every ticket in its own worktree (T-1123): the recommended
+        // answer, no longer asked.
+        let workspace = mesimon_core::board::WorkspaceStrategy::Worktree;
+        // Every tool, always (T-850): a board with fewer is a choice for
+        // Settings, not a question for someone who has not yet seen an
+        // agent work.
+        let agent_tools = mesimon_core::board::AgentTools::Full;
+        let (template, noun, merge_into) = (o.template, o.noun.to_string(), o.merge_into.clone());
+        // Like another board (T-1532) is its own command, so a daemon that
+        // does not know it refuses it rather than running the plain Setup
+        // (round 1, B7); with every switch off it is the plain Setup.
+        let liked = o.like.clone().filter(|l| l.parts.any());
+        let sent = match liked {
+            Some(like) => self.client.request(Command::ApplySetupLike {
+                template,
+                noun,
+                merge_into,
+                workspace,
+                agent_tools,
+                like,
+                read: None,
+            })?,
+            None => self.client.request(Command::ApplySetup {
+                template,
+                noun,
+                merge_into,
+                workspace,
+                agent_tools,
+            })?,
+        };
         if let Response::Err { message } = sent {
-            self.status = message;
+            if o.like.is_some() {
+                // Setup stays where it was, saying why, with the boards
+                // looked for again: the source may have changed or closed.
+                if let Some(s) = self.setup.as_mut() {
+                    s.refused(message);
+                }
+            } else {
+                self.setup = None;
+                self.mode = Mode::Normal;
+                self.setup_done = true;
+                self.status = message;
+            }
             return Ok(());
         }
+        self.setup = None;
+        self.mode = Mode::Normal;
+        self.setup_done = true;
         // On your own, auto merge starts off (T-1126): the train would land
         // an agent's branch in main with no review, and nobody chose that.
         // The header offers it once a finished branch is waiting. With pull
@@ -37505,6 +37533,49 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal, "applied here: not opened again");
     }
 
+    /// The source folder `one_board` names, set by the test that uses it.
+    static ONE_BOARD: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+    /// A walk that finds one open board, at `ONE_BOARD`.
+    fn one_board(_: std::path::PathBuf) -> Receiver<Vec<crate::boards::OpenBoard>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = ONE_BOARD.get().expect("the folder").to_string_lossy().into_owned();
+        let _ =
+            tx.send(vec![crate::boards::OpenBoard { name: "mesimon".into(), path, crown: None }]);
+        rx
+    }
+
+    /// B1 (round 1): the first run opens Setup the way `run` does, and the
+    /// walk it was given lists the open board, so "Like another board" can
+    /// be chosen there and not only in a test.
+    #[test]
+    fn the_first_run_setup_lists_the_open_boards() {
+        let dir = std::env::temp_dir().join(format!("msmn-first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("mesimon");
+        std::fs::create_dir_all(src.join(".mesimon/board")).unwrap();
+        let text = format!(
+            "schema_version = 9\nnext_key = 4\n\n[[columns]]\nname = \"TODO\"\norder = \"a\"\n"
+        );
+        std::fs::write(src.join(".mesimon/board/columns.toml"), text).unwrap();
+        let _ = ONE_BOARD.set(src);
+        let mut board = board_three_columns();
+        board.setup_pending = true;
+        let mut app = App::for_test(board, theme());
+        crate::arm_first_run(&mut app, one_board, false);
+        assert_eq!(app.mode, Mode::Setup);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.setup.as_ref().is_some_and(|s| s.sources.is_none()) {
+            assert!(std::time::Instant::now() < deadline, "the walk never answered");
+            app.tick_setup().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let s = app.setup.as_ref().unwrap();
+        assert_eq!(s.sources.as_ref().map(Vec::len), Some(1), "the open board is listed");
+        assert!(!s.options()[3].off, "and Like another board can be chosen");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Settings › Behaviour › Import (T-1532): the door opens the list of
     /// open boards, Enter on one opens its switches with the cursor on
     /// Import, and Enter there sends the switches as they stand. Columns a
@@ -37554,6 +37625,9 @@ mod tests {
             sent.borrow().iter().filter(|s| s.contains("ImportBoard")).cloned().collect();
         assert_eq!(imported.len(), 1, "{imported:?}");
         assert!(imported[0].contains("folder: \"/work/billing-api\""), "{}", imported[0]);
+        // What was shown goes with it, so a changed source is refused (B6).
+        let shown = crate::boards::sample_sources()[0].digest.clone();
+        assert!(imported[0].contains(&format!("digest: \"{shown}\"")), "{}", imported[0]);
         assert!(
             imported[0].contains("parts: Parts { columns: false, tags: false, settings: true }"),
             "{}",
@@ -37569,6 +37643,54 @@ mod tests {
         assert_eq!(app.mode, Mode::Import { idx: 0, from: None });
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert_eq!(app.mode, Mode::Settings { idx: row });
+    }
+
+    /// B6 (round 1): a source that lands on an integration branch says so
+    /// by name, never "merge into main".
+    #[test]
+    fn import_names_the_sources_integration_branch() {
+        let (mut app, _sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let mut sources = crate::boards::sample_sources();
+        sources[1].board.merge_into = mesimon_core::board::MergeInto::Branch("staging".into());
+        app.import_sources = Some(sources);
+        app.mode = Mode::Import { idx: 4, from: Some(1) };
+        let (_, rows, _) = app.import_view();
+        assert!(rows[2].0.contains("merge into staging"), "{}", rows[2].0);
+        assert!(!rows[2].0.contains("merge into main"), "{}", rows[2].0);
+    }
+
+    /// B7 (round 1): Setup like another board sends its own command, and
+    /// with every switch off the plain Setup.
+    #[test]
+    fn setup_like_another_board_sends_its_own_command() {
+        for (switch_off, want) in [(false, "ApplySetupLike"), (true, "ApplySetup {")] {
+            let mut board = board_three_columns();
+            board.tickets.clear();
+            board.setup_pending = true;
+            let (mut app, sent) = App::for_test_logged(board, theme(), false);
+            app.setup_armed = true;
+            app.open_setup();
+            app.setup.as_mut().unwrap().sources = Some(crate::boards::sample_sources());
+            let enter = |app: &mut App| app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            for _ in 0..3 {
+                press(&mut app, 'j');
+            }
+            enter(&mut app);
+            enter(&mut app); // billing-api
+            if switch_off {
+                for _ in 0..3 {
+                    app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+                    press(&mut app, 'j');
+                }
+            }
+            enter(&mut app);
+            enter(&mut app); // done
+            let applied: Vec<String> =
+                sent.borrow().iter().filter(|s| s.contains("ApplySetup")).cloned().collect();
+            assert_eq!(applied.len(), 1, "{applied:?}");
+            assert!(applied[0].contains(want), "{}", applied[0]);
+            assert_eq!(app.mode, Mode::Normal);
+        }
     }
 
     /// A board with every ticket's column in the source takes its columns.

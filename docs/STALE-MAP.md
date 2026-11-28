@@ -53244,3 +53244,46 @@ answer too), `app::import_sends_the_switches_and_refuses_stranding_columns`,
 goldens `setup_like{,_which,_parts,_parts_off,_ready}_120x30`, `settings_import{,_from,_stranded}_120x30`,
 `settings_behaviour_120x30_end`, and `setup_work`, `settings_behaviour_board`,
 `settings_behaviour_60x20_end`, `settings_integration_120x30` reminted for the new row and answer.
+
+**Round 2 (T-1493's cold read, `HOLD` on `852b73d6..cd6ddf0d`, seven blockers and two polishes,
+each test run red on the round-1 code where the round-1 API allowed it).**
+- **B1:** `lib.rs::run` opened Setup before it installed the walk, so first-run Setup listed no
+  board in production. `arm_first_run` installs the walk first and is what `run` calls
+  (`the_first_run_setup_lists_the_open_boards`, red then green).
+- **B2:** the import copied supervised mode and watches-off without what their own rows do.
+  `commit_structure` now applies `structure::effects`: `hold_crown_sends`, ending every watch,
+  `seed_column_evictions` for a column that now frees trees, and the reclaim figures
+  (`an_import_revokes_what_it_turns_off_and_frees_what_it_turns_on`, red then green).
+- **B3:** the source was read unbounded on the writer and followed links. It is now read on the
+  connection thread, local principal only (`store::read_source`). Under the chosen folder each
+  step is opened with no-follow (`openat`, `O_NOFOLLOW|O_NONBLOCK`), the file must be regular,
+  and at most 1 MiB is read. The result rides the command in a `#[serde(skip)] read` field, so
+  no client can supply it (`another_boards_file_is_read_bounded_and_never_through_a_link`,
+  `a_laid_structure_carries_no_read_on_the_wire`).
+- **B4:** `structure::plan` judges the whole result before anything is kept. It refuses columns
+  a ticket would lose, a set with no filing column, a column name the sanitizer would change or
+  that comes twice, every rule through `Board::set_column_settings`, agent sentences past
+  `sanitize_template`, and a tier that edits a built-in, has a bad name or model, an effort its
+  provider lacks, or a name another tier here or on the machine already has. Descriptions,
+  environments and tags cross their sanitizers, and tag groups must be 1–10. Three of these
+  tests were red on round 1.
+- **B5:** `next` is written (`save_columns_if_changed`, an error returned) before it is adopted
+  (`structure::adopt`, the structure fields alone). An unwritable board now refuses with
+  nothing changed or revoked (`an_unwritable_board_refuses_and_changes_nothing`, red then
+  green). `set_merge_into` is split into `check_merge_into` and `merge_into_moved`, so the merge
+  target is checked before the write.
+- **B6:** the switches name the source's integration branch. `structure::digest` fingerprints
+  what an import takes and not its tickets, counter or crown, so a ticket filed over there is no
+  change. The TUI sends the digest it showed, and the daemon refuses a mismatch or an empty
+  digest with `… changed since it was shown ∙ look again`. On that refusal Import goes back to a
+  fresh list and Setup to its board list.
+- **B7:** Setup-like is `Command::ApplySetupLike`, so an older daemon refuses it instead of
+  running plain Setup. Both commands are `Action::LayStructure`, which `authorize` allows to
+  `Principal::Local` alone (agent, phone, teammate, peer and automation are denied), and
+  `agent_allows` denies them.
+- **Polishes:** with every switch off, Setup sends the plain `ApplySetup` and needs no source.
+  The ready page says `tickets share the checkout` for a shared-checkout source. A refused Setup
+  stays open, saying why.
+- **Also:** round 1's `USING.md` paragraph had pushed "`o` adds a ticket" out of the guide
+  passage `help::tests` reads. That test was red and round 1 never ran it after the docs edit.
+  The paragraph now follows that one.

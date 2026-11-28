@@ -162,6 +162,10 @@ opens the folder; `ctrl-c` quits. Each of these is a setting afterwards: each co
 column's *Tools* and *Agents › Agent brief* change that. *Settings › About* opens mesimon's
 project page.
 
+On the board, `o` adds a ticket, `enter` opens its page by default, and `space` always opens
+it. `HJKL` or shift+arrows move the card (`>` or `<` twice does too). `p` shows each agent's
+latest reply under its card, `,` opens Settings, and `q` quits.
+
 To start a board like one you already have, answer **Like another board**. It lists the boards
 open in mesimon right now (open the one you want in another terminal if it is not listed), then
 three switches for what comes along: its columns and what each one does, its tags, and its board
@@ -171,10 +175,6 @@ with it; the new board starts at T-1. For a board that already exists, **Setting
 Import** does the same: tags this board lacks are added and its own keep their colours, and the
 columns are replaced only when every ticket here keeps its column, otherwise the row names the
 ticket that would not. Either way the other board's files are read, never written.
-
-On the board, `o` adds a ticket, `enter` opens its page by default, and `space` always opens
-it. `HJKL` or shift+arrows move the card (`>` or `<` twice does too). `p` shows each agent's
-latest reply under its card, `,` opens Settings, and `q` quits.
 
 `/` searches. Type any part of a ticket's title, its key, its column or a tag it wears and the
 list narrows as you go; `ctrl-n` / `ctrl-p` walk it, `enter` puts the cursor on that card, `esc`

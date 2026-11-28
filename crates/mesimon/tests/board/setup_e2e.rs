@@ -29,8 +29,13 @@ fn setup(template: Template, noun: &str, workspace: WorkspaceStrategy) -> Comman
         merge_into: template.merge_into(),
         workspace,
         agent_tools: AgentTools::Annotate,
-        like: None,
     }
+}
+
+/// The digest Setup or Import would have shown for `folder`.
+fn shown(folder: &std::path::Path, repo: &std::path::Path) -> String {
+    let repo = std::fs::canonicalize(repo).unwrap();
+    mesimon_daemon::store::read_source(&folder.to_string_lossy(), &repo).unwrap().digest
 }
 
 #[test]
@@ -185,13 +190,18 @@ fn like_another_board_and_import_copy_its_structure() {
     });
 
     // ---- Setup, like the other board -----------------------------------------
-    let r = c.request(Command::ApplySetup {
+    let r = c.request(Command::ApplySetupLike {
         template: Template::Kanban,
         noun: "PR".into(),
         merge_into: MergeInto::Main,
         workspace: WorkspaceStrategy::SharedCheckout,
         agent_tools: AgentTools::Annotate,
-        like: Some(Like { folder: src.to_string_lossy().into_owned(), parts: Parts::default() }),
+        like: Like {
+            folder: src.to_string_lossy().into_owned(),
+            parts: Parts::default(),
+            digest: shown(&src, &repo),
+        },
+        read: None,
     });
     assert!(matches!(r, Response::Ok), "{r:?}");
     let board = board_of(c.request(Command::Snapshot));
@@ -219,14 +229,20 @@ fn like_another_board_and_import_copy_its_structure() {
 
     // ---- Import refuses columns a ticket would lose its column to ------------
     let folder = narrow.to_string_lossy().into_owned();
-    let r = c.request(Command::ImportBoard { folder: folder.clone(), parts: Parts::default() });
+    let digest = shown(&narrow, &repo);
+    let r = c.request(Command::ImportBoard {
+        folder: folder.clone(),
+        parts: Parts::default(),
+        digest: digest.clone(),
+        read: None,
+    });
     let Response::Err { message } = r else { panic!("{r:?}") };
     assert_eq!(message, "T-1 is in DOING, which narrow has no column for");
     assert_eq!(names(&board_of(c.request(Command::Snapshot))), ["BACKLOG", "TODO", "DOING"]);
 
     // ---- and takes its tags, keeping this board's own ------------------------
     let parts = Parts { columns: false, tags: true, settings: false };
-    let r = c.request(Command::ImportBoard { folder, parts });
+    let r = c.request(Command::ImportBoard { folder, parts, digest, read: None });
     assert!(matches!(r, Response::Ok), "{r:?}");
     let board = board_of(c.request(Command::Snapshot));
     let tags: Vec<&str> = board.tags.iter().map(|t| t.name.as_str()).collect();
@@ -237,6 +253,8 @@ fn like_another_board_and_import_copy_its_structure() {
     let r = c.request(Command::ImportBoard {
         folder: repo.to_string_lossy().into_owned(),
         parts: Parts::default(),
+        digest: String::new(),
+        read: None,
     });
     assert!(matches!(r, Response::Err { ref message } if message == "that is this board"), "{r:?}");
     let after = std::fs::read_to_string(src.join(".mesimon/board/columns.toml")).unwrap();

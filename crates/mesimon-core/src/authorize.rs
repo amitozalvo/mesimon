@@ -31,6 +31,11 @@ pub enum Action {
     /// no wire command for this seam. Existing agents and daemon automation
     /// do not acquire import authority from ordinary content-write access.
     ImportContent,
+    /// Lay another board's structure on this one (T-1532): Setup's "Like
+    /// another board" and Settings' Import. Every board setting at once,
+    /// read from another folder on this machine, so the person at this
+    /// machine's keyboard alone: no agent, phone, teammate, peer or rule.
+    LayStructure,
     /// Submit user input to an existing session; does not confer lifecycle authority.
     PromptExisting,
     /// Answer one pending native permission; no policy or lifecycle authority.
@@ -164,6 +169,12 @@ impl Decision {
 /// owner's alone.
 pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) -> Decision {
     let deny = |reason: &str| Decision::Deny { reason: reason.to_string() };
+    if *action == Action::LayStructure {
+        return match principal {
+            Principal::Local => Decision::Allow,
+            _ => deny("laying another board's structure is the person's, at this machine"),
+        };
+    }
     if let Action::SampleAgent { crown } = action {
         return match (principal, resource) {
             (Principal::Agent { .. }, Resource::Session { .. }) if *crown => Decision::Allow,
@@ -361,6 +372,23 @@ pub fn authorize_execution(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-1532: laying another board's structure is the local person's
+    /// alone: no agent, paired phone, teammate, peer or rule of the daemon.
+    #[test]
+    fn laying_a_structure_is_the_local_persons_alone() {
+        let action = Action::LayStructure;
+        assert_eq!(authorize(&Principal::Local, &action, &Resource::Board), Decision::Allow);
+        for p in [
+            Principal::Agent { session: uuid::Uuid::nil() },
+            Principal::Automation { rule: "x".into() },
+            Principal::Peer { board: "b".into() },
+            Principal::Remote { member: "m".into() },
+            Principal::Paired { device: "device".into(), grant: "grant".into() },
+        ] {
+            assert!(authorize(&p, &action, &Resource::Board).denied(), "{p:?}");
+        }
+    }
 
     fn agent() -> Principal {
         Principal::Agent { session: uuid::Uuid::nil() }

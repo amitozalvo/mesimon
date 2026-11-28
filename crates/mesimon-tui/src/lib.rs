@@ -281,9 +281,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     intro::before_board(&mut terminal, &app.theme)?;
     // Setup over a board that was just made (T-816), with the prefs and
     // the keys it draws in now known; it may ask git and the forge's CLI.
-    app.setup_armed = true;
-    app.setup_probes = true;
-    app.open_setup();
+    arm_first_run(&mut app, crate::boards::discover, true);
     // Which terminal the tab belongs to (T-492) — set here and never in
     // `App::new`, so no test app reads a developer's terminal.
     app.terminal = title::terminal();
@@ -292,8 +290,6 @@ pub fn run(repo_root: &Path) -> Result<()> {
     app.editors = external::Editors::find(&app.repo_root);
     // What `^k` opens a URL with — same rule, same reason.
     app.opener = opener::find();
-    // The boards open on this machine (T-733): a walk of the runtime root.
-    app.board_scanner = Some(crate::boards::discover);
     // The zone a quota's reset time is told in (T-327) — same rule: a test
     // app tells it in UTC, so no golden reads a developer's clock.
     app.clock = localtime::at;
@@ -755,4 +751,16 @@ fn blank_primary_screen() -> Result<()> {
         cursor::MoveTo(0, 0),
     )?;
     Ok(())
+}
+
+/// The first run's Setup (T-816) armed and opened, with the walk of the
+/// boards open on this machine (T-733) it lists for "Like another board"
+/// (T-1532). `probes` lets it ask git and the forge's CLI.
+pub(crate) fn arm_first_run(app: &mut App, walk: crate::boards::Scanner, probes: bool) {
+    // The walk first: Setup takes it when it opens, and one opened
+    // without it lists no board (round 1, B1).
+    app.board_scanner = Some(walk);
+    app.setup_armed = true;
+    app.setup_probes = probes;
+    app.open_setup();
 }

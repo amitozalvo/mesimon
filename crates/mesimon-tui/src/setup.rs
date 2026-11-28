@@ -115,6 +115,9 @@ pub(crate) struct Setup {
     /// The board chosen on the second page, by its place in `sources`.
     from: usize,
     pub(crate) parts: Parts,
+    /// Why the daemon refused this Setup like another board, said on the
+    /// board list Setup went back to, until the next answer.
+    refusal: Option<String>,
     pub sandbox: Box<App>,
     world: Shared,
     theme: Theme,
@@ -163,6 +166,7 @@ impl Setup {
             scanned: None,
             from: 0,
             parts: Parts::default(),
+            refusal: None,
             sandbox,
             world,
             theme: theme.variant(theme.flavor),
@@ -259,9 +263,9 @@ impl Setup {
     pub fn status(&self) -> Option<String> {
         match self.ask() {
             Some(Ask::From) => {
-                return Some(
-                    "boards open in mesimon right now ∙ their tickets stay where they are".into(),
-                )
+                return Some(self.refusal.clone().unwrap_or_else(|| {
+                    "boards open in mesimon right now ∙ their tickets stay where they are".into()
+                }))
             }
             Some(Ask::Parts) => return Some("no tickets ∙ the first one here is T-1".into()),
             Some(Ask::Work) => return None,
@@ -284,7 +288,13 @@ impl Setup {
                 [a, b, c, ..] => format!("{a}, {b} and {c}"),
             };
             let name = mesimon_core::text::scrub_cells(&src.name, false);
-            return Some(format!("{what} from {name} ∙ each ticket in its own copy"));
+            // Its settings say where a ticket works: a board that shares its
+            // checkout gives no ticket a copy of its own (round 1).
+            let own = !p.settings
+                || src.board.workspace == Some(mesimon_core::board::WorkspaceStrategy::Worktree);
+            let works =
+                if own { "each ticket in its own copy" } else { "tickets share the checkout" };
+            return Some(format!("{what} from {name} ∙ {works}"));
         }
         let fix = if self.team() {
             format!("agents keep their {}s up to date", self.words().1)
@@ -389,6 +399,16 @@ impl Setup {
         }
     }
 
+    /// The daemon refused this Setup like another board (round 1): back to
+    /// the board list, saying why, with the open boards looked for again,
+    /// since the one chosen may have changed or closed.
+    pub fn refused(&mut self, message: String) {
+        self.refusal = Some(message);
+        let _ = self.go(1);
+        self.scanned = None;
+        self.scan();
+    }
+
     /// Space on the switches page: the switch under the cursor.
     pub fn switch(&mut self) -> Result<()> {
         if self.ask() != Some(Ask::Parts) {
@@ -464,7 +484,11 @@ impl Setup {
             noun: self.words().1,
             merge_into,
             tour: self.ready() && self.cursor == 1,
-            like: like.map(|src| Like { folder: src.path.clone(), parts: self.parts }),
+            like: like.map(|src| Like {
+                folder: src.path.clone(),
+                parts: self.parts,
+                digest: src.digest.clone(),
+            }),
         }
     }
 
@@ -488,6 +512,7 @@ impl Setup {
             if ask == Ask::From {
                 self.from = self.cursor;
             }
+            self.refusal = None;
             let key = self.pick(ask);
             self.chosen.insert(ask, key);
             self.skipped.remove(&ask);
@@ -559,9 +584,15 @@ impl Setup {
             if let Some(found) = found {
                 self.sources_rx = None;
                 self.scanned = Some(Instant::now());
-                // The list a person is choosing from holds still.
-                if !matches!(self.ask(), Some(Ask::From | Ask::Parts)) {
+                // The list a person is choosing from holds still, unless the
+                // daemon just refused it as it stood.
+                if self.refusal.is_some() || !matches!(self.ask(), Some(Ask::From | Ask::Parts)) {
+                    let n = found.len();
                     self.sources = Some(found);
+                    self.from = self.from.min(n.saturating_sub(1));
+                    if self.ask() == Some(Ask::From) {
+                        self.cursor = self.from;
+                    }
                     self.stage()?;
                     dirty = true;
                 }
@@ -801,11 +832,13 @@ mod tests {
         );
         let o = s.outcome();
         assert_eq!(o.merge_into, MergeInto::Main);
+        let shown = crate::boards::sample_sources()[1].digest.clone();
         assert_eq!(
             o.like,
             Some(Like {
                 folder: "/work/mesimon".into(),
-                parts: Parts { columns: true, tags: false, settings: true }
+                parts: Parts { columns: true, tags: false, settings: true },
+                digest: shown,
             })
         );
         // Back to the board list keeps the board chosen.
@@ -819,6 +852,59 @@ mod tests {
         let o = s.outcome();
         assert_eq!(o.merge_into, MergeInto::PullRequests);
         assert_eq!(o.like.map(|l| l.folder), Some("/work/billing-api".into()));
+    }
+
+    /// The ready page says where a ticket works as the source's settings
+    /// put it: a board that shares its checkout gives no ticket a copy of
+    /// its own (round 1 polish); with its settings off, Setup's worktree.
+    #[test]
+    fn the_ready_page_says_where_a_ticket_works() {
+        let mut s = setup_with_boards();
+        if let Some(list) = s.sources.as_mut() {
+            list[1].board.workspace = Some(mesimon_core::board::WorkspaceStrategy::SharedCheckout);
+        }
+        s.cursor = LIKE;
+        s.next().expect("like");
+        s.cursor = 1;
+        s.next().expect("mesimon");
+        s.next().expect("parts");
+        assert!(
+            s.status().is_some_and(|l| l.ends_with("tickets share the checkout")),
+            "{:?}",
+            s.status()
+        );
+        s.back().expect("parts");
+        s.cursor = 2;
+        s.switch().expect("settings off");
+        s.next().expect("parts");
+        assert!(
+            s.status().is_some_and(|l| l.ends_with("each ticket in its own copy")),
+            "{:?}",
+            s.status()
+        );
+    }
+
+    /// A refusal from the daemon puts Setup back on the board list, saying
+    /// why, until the next answer.
+    #[test]
+    fn a_refused_setup_goes_back_to_the_board_list() {
+        let mut s = setup_with_boards();
+        s.cursor = LIKE;
+        s.next().expect("like");
+        s.next().expect("billing");
+        s.next().expect("parts");
+        assert!(s.ready());
+        s.refused("billing-api changed since it was shown ∙ look again".into());
+        assert_eq!(s.ask(), Some(Ask::From));
+        assert_eq!(
+            s.status().as_deref(),
+            Some("billing-api changed since it was shown ∙ look again")
+        );
+        s.next().expect("billing again");
+        assert_ne!(
+            s.status().as_deref().unwrap_or_default(),
+            "billing-api changed since it was shown ∙ look again"
+        );
     }
 
     /// With no other board open the answer is there, quiet, and Enter on

@@ -2213,6 +2213,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::ApplySetup { .. }
         // T-1532: importing another board's structure writes every one of
         // these at once, and its columns' agent rules too.
+        | Command::ApplySetupLike { .. }
         | Command::ImportBoard { .. }
         | Command::SetBoardWorkspace { .. }
         // T-590: the crown taking a card off the board is the person's
@@ -4557,11 +4558,25 @@ mod tests {
                 merge_into: crate::board::MergeInto::PullRequests,
                 workspace: crate::board::WorkspaceStrategy::Worktree,
                 agent_tools: crate::board::AgentTools::Full,
-                like: None,
+            },
+            Command::ApplySetupLike {
+                template: crate::board::Template::Kanban,
+                noun: "PR".into(),
+                merge_into: crate::board::MergeInto::Main,
+                workspace: crate::board::WorkspaceStrategy::Worktree,
+                agent_tools: crate::board::AgentTools::Full,
+                like: crate::structure::Like {
+                    folder: "/elsewhere".into(),
+                    parts: Default::default(),
+                    digest: String::new(),
+                },
+                read: None,
             },
             Command::ImportBoard {
                 folder: "/elsewhere".into(),
                 parts: crate::structure::Parts::default(),
+                digest: String::new(),
+                read: None,
             },
             Command::SetCrownArchives { on: true },
             Command::SetCrownWatches { on: true },
