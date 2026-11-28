@@ -2826,9 +2826,7 @@ impl Daemon {
         let rec = self.board.session(id).filter(|rec| rec.state.has_pane())?;
         let n = usize::from(MAX_PANE_TAIL_LINES);
         let (lines, cols, cursor) = self.backend.capture_tail_cursor(&rec.sid16(), n).ok()?;
-        let lines: Vec<String> =
-            lines.into_iter().map(|l| l.chars().take(MAX_PANE_TAIL_COLS).collect()).collect();
-        Some((lines.join("\n"), cols, cursor))
+        bounded_dialog_capture(rec.kind, lines, cols, cursor)
     }
 
     /// A dialog answer's last word (T-567): its receipt and feed line, and
@@ -7719,6 +7717,25 @@ fn codex_dialog_shape(dialog: &api::Dialog, screen: &str) -> bool {
     }
 }
 
+/// A dialog walk's capture, each row bounded to `MAX_PANE_TAIL_COLS` (T-1571).
+/// A Codex row past the bound is refused whole rather than clipped: clipping
+/// could cut away the workspace divider and the sidebar the cursor stands in,
+/// and the frame would read as the seat's (T-1493). `None` is no capture, so
+/// no key goes.
+fn bounded_dialog_capture(
+    kind: SessionKind,
+    lines: Vec<String>,
+    cols: u16,
+    cursor: Option<usize>,
+) -> Option<(String, u16, Option<usize>)> {
+    if kind == SessionKind::Codex && lines.iter().any(|l| l.chars().count() > MAX_PANE_TAIL_COLS) {
+        return None;
+    }
+    let lines: Vec<String> =
+        lines.into_iter().map(|l| l.chars().take(MAX_PANE_TAIL_COLS).collect()).collect();
+    Some((lines.join("\n"), cols, cursor))
+}
+
 /// A captured Codex screen's seat side (T-1571): its rows cropped left of a
 /// settled workspace divider, or `None` where a split cannot be placed. Every
 /// key the board presses into a Codex dialog reads only this.
@@ -12029,6 +12046,53 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             codex_approval_step_at(&split(&drawn), 160, None, true, &wrapped),
             Ok(DialogStep::Submit),
             "wrapped at the seat side's width"
+        );
+    }
+
+    /// T-1571, T-1493's round-4 fixture: the divider at cell
+    /// `MAX_PANE_TAIL_COLS`, a `cat report` approval on Yes at the left, the
+    /// cursor four cells right of the divider in a side draft. The capture is
+    /// refused, not clipped (clipping cut the divider away and the frame read
+    /// as the seat's): the walk's screen is empty and no key goes.
+    #[test]
+    fn a_codex_capture_wider_than_the_bound_is_refused_not_clipped() {
+        let cap = super::super::MAX_PANE_TAIL_COLS;
+        let dialog = "  Would you like to run the following command?\n  Environment: local\n  \
+                      $ cat report\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do \
+                      differently (esc)\n  Press enter to confirm or esc to cancel";
+        let rows: Vec<String> = dialog
+            .lines()
+            .enumerate()
+            .map(|(i, l)| {
+                let side = if i == 1 { "› side draft" } else { "side" };
+                format!("{l}{}\u{2502} {side}", " ".repeat(cap - l.chars().count()))
+            })
+            .collect();
+        let cat = codex_approval(None, Some("/bin/zsh -lc 'cat report'"));
+        let cursor = Some(cap + 4);
+        // Clipped first, as before, the divider is gone and Yes was pressed.
+        let clipped: Vec<String> = rows.iter().map(|l| l.chars().take(cap).collect()).collect();
+        assert_eq!(
+            codex_approval_step_at(&clipped.join("\n"), 2000, cursor, true, &cat),
+            Ok(DialogStep::Submit),
+            "the hole this closes"
+        );
+        assert_eq!(
+            codex_approval_step_at(&rows.join("\n"), 2000, cursor, true, &cat),
+            Err(Miss::ShapeUnrecognised),
+            "unclipped, the sidebar has the keys"
+        );
+        assert_eq!(bounded_dialog_capture(SessionKind::Codex, rows.clone(), 2000, cursor), None);
+        let (screen, cols, cursor) = Default::default();
+        let standing = Standing::Approval(&cat, true);
+        assert_eq!(
+            dialog_step_for(SessionKind::Codex, standing, screen, cols, cursor, &Walk::default()),
+            Err(Miss::ShapeUnrecognised),
+            "a refused capture walks no key"
+        );
+        assert!(
+            bounded_dialog_capture(SessionKind::Claude, rows, 2000, None).is_some(),
+            "other harnesses keep the bounded capture"
         );
     }
 

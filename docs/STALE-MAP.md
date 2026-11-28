@@ -52965,6 +52965,11 @@ pane's. A Codex side chat's work refuses every park the board makes by itself (r
 the crown, the sweep, the column timer) with or without the age floor; the person's own `x`
 still parks.
 
+**Review round 4.** A Codex dialog walk's capture with a row past `MAX_PANE_TAIL_COLS` is
+refused whole (`bounded_dialog_capture`), never clipped: clipping could cut away the divider and
+the sidebar the cursor stands in, and the frame would read as the seat's. The other Codex screen
+readers already take the unclipped `capture_input_screen`.
+
 **Deferred to its own ticket, after live 0.172.0 captures:** a side chat focused without a
 divider (narrow pane, zoomed sidebar), proving main focus with the sidebar hidden, and a person's
 focus flip between the board's paste and its Enter. **Refuted:** holding board delivery while any
