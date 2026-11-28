@@ -58,7 +58,7 @@ installed binaries, dates, saved checkpoints, and network access. Run the offlin
 unit suite with `python3 -B ci/release_watch_test.py`.
 
 `--capture` runs the live pane capture separately. The CLI rejects its combination
-with either `--dry-run` or `--mark-read`.
+with `--dry-run`, `--mark-read`, or `--claude-decls`.
 
 `--claude-decls` runs a separate, network-free installed-binary comparison (Python
 3.14's `compression.zstd`). After reviewing, add `--mark-read` to save its text,

@@ -52886,3 +52886,12 @@ The 29 offline tests passed. Against 2fbf9272 the new fixture tests failed on
 the absent pointer, all three HTTP status controls, the release-only first
 baseline and both capture flag conflicts. Tests use temporary checkpoints and
 synthetic upstream responses.
+
+## Keep child permission dialogs open across task-kill reports (T-1572 review, 2026-11-28)
+
+A child's `ModTasksKilled` report fell through to generic child progress and
+closed the sender's open permission dialog. The new reducer test failed on the
+old path. An attributed kill report now emits no child step. A lead report
+that names a stopped child still closes that child's wait. The mod treats a
+null agent ID as lead input, and release-watch rejects `--capture --claude-decls`
+before dispatch.

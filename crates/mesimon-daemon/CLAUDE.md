@@ -5,8 +5,8 @@ Loaded when a session works under this directory; the root `CLAUDE.md` still app
 ## Attention flow and the mod road
 
 **Attention flow (M2).** Claude sessions spawn with `--settings <state>/hooks/<uuid>.json`, a
-32-entry generated hook set (`daemon/src/hook_settings.rs`; its unit tests encode Claude Code's
-silent-failure traps). Thirty-one entries exec `mesimon hook`, a **pure observer** that reads
+27-entry generated hook set (`daemon/src/hook_settings.rs`; its unit tests encode Claude Code's
+silent-failure traps). Twenty-five entries exec `mesimon hook`, a **pure observer** that reads
 stdin to EOF first, **never writes stdout** (stdout is injected into the agent's context), exits
 0 always, and self-aborts at 500 ms. `daemon/src/ingest.rs` distills frames into `Signal`s;
 `core/src/attention.rs` is the pure, time-injected state machine (fixed precedence ranks 0–16,

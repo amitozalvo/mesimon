@@ -1047,7 +1047,7 @@ export const register: Register = on => {
     return next(e)
   })
   on('turn.start', async ($, e, next) => {
-    if (e.agentId !== undefined) return next(e)
+    if (typeof e.agentId === 'string') return next(e)
     void refreshTools($)
     if (await nativeRoad($, 'turn.start')) {
       let id: string | undefined
@@ -1128,13 +1128,14 @@ export const register: Register = on => {
   // A task the person stopped (T-1313) is told the daemon at once, on both
   // roads: its notification waits in the queue and no turn comes.
   on('session.append', async ($, e, next) => {
-    if (e.agentId === undefined) {
+    const agent = typeof e.agentId === 'string' ? e.agentId : undefined
+    if (agent === undefined) {
       for (const id of rowNotified(e)) ledger.delete(id)
     }
     const killed = rowKilled(e)
     if (killed.length > 0) {
       const body: Record<string, unknown> = { task_ids: killed }
-      if (e.agentId !== undefined) body.agent_id = e.agentId
+      if (agent !== undefined) body.agent_id = agent
       void relay($, 'ModTasksKilled', undefined, body, false)
     }
     return next(e)

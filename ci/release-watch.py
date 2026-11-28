@@ -474,8 +474,8 @@ def main(argv=None):
     parser.add_argument("--claude-decls", action="store_true", help="separate offline installed-Claude declaration comparison (Python 3.14)")
     parser.add_argument("--capture", action="store_true", help="capture the installed CLIs' screens and check the ticket page reads them (ci/pane-capture.py; two tiny Haiku turns)")
     args = parser.parse_args(argv)
-    if args.capture and (args.dry_run or args.mark_read):
-        parser.error("--capture cannot be combined with --dry-run or --mark-read")
+    if args.capture and (args.dry_run or args.mark_read or args.claude_decls):
+        parser.error("--capture cannot be combined with --dry-run, --mark-read or --claude-decls")
     try:
         if args.claude_decls:
             return declarations_step(args)

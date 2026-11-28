@@ -18,9 +18,13 @@ use crate::ingest::HookFrame;
 /// after declining a question without a PostToolUse for that question.
 pub fn child_hook(frame: &HookFrame) -> Option<mesimon_core::attention::ChildHook> {
     use mesimon_core::{attention::ChildEvent, board::Reason};
+    let event = frame.event.as_str();
+    // An attributed kill report says nothing about the sender's own dialog.
+    if event == mesimon_core::road::MOD_TASKS_KILLED && has_agent_id(frame) {
+        return None;
+    }
     let p = &frame.payload;
     let owner = p["agent_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128);
-    let event = frame.event.as_str();
     let child = owner.map(|agent| {
         let tool = p["tool_name"].as_str().filter(|s| s.len() <= 256).unwrap_or("");
         let question = tool == "AskUserQuestion";
@@ -53,7 +57,7 @@ pub fn child_hook(frame: &HookFrame) -> Option<mesimon_core::attention::ChildHoo
     };
     match event {
         "SubagentStop" => end(owner),
-        mesimon_core::road::MOD_TASKS_KILLED if p["agent_id"].as_str().is_none() => {
+        mesimon_core::road::MOD_TASKS_KILLED => {
             for id in killed_tasks(frame) {
                 end(Some(id));
             }
@@ -632,6 +636,28 @@ mod tests {
         let nested = frame("ModTasksKilled", None, r#"{"agent_id":"a1","task_ids":["b3"]}"#);
         assert_eq!(signal_with_background(&nested, &mut tasks), None);
         assert_eq!(tasks.count(), 1);
+    }
+
+    #[test]
+    fn a_child_task_kill_keeps_its_permission_dialog_open() {
+        use mesimon_core::{attention::Machine, board::SessionState};
+
+        let mut machine = Machine::new(SessionState::Running, 0);
+        let permission =
+            frame("PermissionRequest", None, r#"{"agent_id":"a7","tool_name":"Bash"}"#);
+        machine.apply(&child_hook(&permission).unwrap().scoped(None), 1);
+        assert!(machine.showing_child_dialog());
+
+        let killed = frame("ModTasksKilled", None, r#"{"agent_id":"a7","task_ids":["s1"]}"#);
+        if let Some(child) = child_hook(&killed) {
+            machine.apply(&child.scoped(None), 2);
+        }
+        assert!(machine.showing_child_dialog(), "a task-kill report is not child progress");
+        assert!(child_hook(&killed).is_none());
+
+        let lead_killed_child = frame("ModTasksKilled", None, r#"{"task_ids":["a7"]}"#);
+        machine.apply(&child_hook(&lead_killed_child).unwrap().scoped(None), 3);
+        assert!(!machine.showing_child_dialog());
     }
 
     #[test]

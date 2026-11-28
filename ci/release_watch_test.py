@@ -272,13 +272,15 @@ class CheckpointTests(unittest.TestCase):
         self.assertIn("Release-only first baseline.", watch.digest(state, f["before"], result))
 
     def test_capture_flag_conflicts_exit_without_dispatch(self):
-        for flag in ("--dry-run", "--mark-read"):
+        for flag in ("--dry-run", "--mark-read", "--claude-decls"):
             with self.subTest(flag=flag), patch.object(watch.subprocess, "run") as run, \
+                    patch.object(watch, "declarations_step") as declarations, \
                     contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as caught:
                     watch.main(["--capture", flag])
                 self.assertNotEqual(caught.exception.code, 0)
                 run.assert_not_called()
+                declarations.assert_not_called()
 
     def test_normal_run_does_not_write_and_mark_read_checkpoints_complete_capture(self):
         f = fixture()

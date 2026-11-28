@@ -1062,12 +1062,21 @@ test('native: child starts and queue kills leave the lead session and its Monito
   expect(bodyOf(only(runs, 'Stop')[0]).background_tasks.map((task: any) => task.id)).toEqual(['mon1'])
 
   id.value = 'sid-1'
-  await $.turn.start({ text, turnId: 'wake' } as any)
+  await $.session.append({
+    agentId: null, door: 'queue', origin: { kind: 'task-notification' }, uuid: 'lead-row',
+    message: { type: 'user', role: 'user', content: [{ type: 'text', text }] },
+  } as any)
+  const leadPrompt = 'continue'
+  await $.turn.start({ agentId: null, text: leadPrompt, turnId: 'wake' } as any)
   await $.turn.complete({ ...TURN, turnId: 'wake' } as any)
   await settle()
   expect(only(runs, 'SessionStart')).toHaveLength(1)
   expect(only(runs, 'UserPromptSubmit').map(bodyOf)).toEqual([
-    { hook_event_name: 'UserPromptSubmit', prompt: text, session_id: 'sid-1' },
+    { hook_event_name: 'UserPromptSubmit', prompt: leadPrompt, session_id: 'sid-1' },
+  ])
+  expect(only(runs, 'ModTasksKilled').map(bodyOf)).toEqual([
+    { agent_id: 'a7', task_ids: ['mon1'] },
+    { task_ids: ['mon1'] },
   ])
   expect(bodyOf(only(runs, 'Stop')[1]).background_tasks).toEqual([])
 })
