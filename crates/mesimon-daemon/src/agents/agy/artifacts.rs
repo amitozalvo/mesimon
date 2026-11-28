@@ -169,7 +169,7 @@ fn open_artifact(brain: &Path, lead: &str, name: &str) -> Result<File, rustix::i
 }
 
 /// The file's revision as a witness binds it; empty when it cannot be read.
-fn witnessed_revision(brain: &Path, lead: &str, name: &str) -> String {
+pub(crate) fn witnessed_revision(brain: &Path, lead: &str, name: &str) -> String {
     open_artifact(brain, lead, name).ok().and_then(|f| revision(&f)).unwrap_or_default()
 }
 
@@ -286,16 +286,31 @@ pub(crate) fn touched_note(
         Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::INVAL) => return AgyRead::Gone,
         Err(_) => return AgyRead::Retry,
     };
+    // The bytes are the witness's only at the revision it bound, checked
+    // before the read and again after it against that revision itself. A
+    // witness with none (its sample failed, or an older build's entry) has
+    // nothing to check against, and publishes only on fresh evidence: a
+    // sidecar that says, now, that the file is meant for the person.
     if !witnessed.is_empty() && revision(&file).as_deref() != Some(witnessed) {
         return AgyRead::Retry;
     }
     match sidecar_read(brain, lead, name) {
         Sidecar::Unreadable => return AgyRead::Retry,
         Sidecar::Meta(meta) if classify(&meta) != Class::Public => return AgyRead::Gone,
+        Sidecar::Missing if witnessed.is_empty() => return AgyRead::Gone,
         Sidecar::Meta(_) | Sidecar::Missing => {}
     }
+    #[cfg(test)]
+    BEFORE_READ.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook();
+        }
+    });
     let read = (|| {
-        let stamp = revision(&file)?;
+        let stamp = if witnessed.is_empty() { revision(&file)? } else { witnessed.to_owned() };
+        if revision(&file)? != stamp {
+            return None;
+        }
         let size = file.metadata().ok()?.len();
         let mut head = Vec::new();
         let footer = artifact::agy_footer(name);
@@ -312,6 +327,14 @@ pub(crate) fn touched_note(
     let mut body = preview.trim_end().to_owned();
     body.push_str(&footer);
     AgyRead::Body(body)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// A test's step between `touched_note`'s first revision check and its
+    /// read (T-1410): an edit made there must not be read as the witness's.
+    pub(super) static BEFORE_READ: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The most a private copy for the opener holds.

@@ -64,8 +64,9 @@ pub fn agy_footer(name: &str) -> String {
 /// that starts with `/` (two components or more, so `/clear` stays) or `~/`,
 /// at the start of the text or after a space, an opening bracket or quote, or
 /// Markdown emphasis (`**`, `_`, `~~`), whose closing marks and any trailing
-/// punctuation stay outside it; an address's own path (`https://host/a/b`)
-/// is never one.
+/// punctuation stay outside it. A web address (`http://`, `https://`) is
+/// copied whole before any of that is looked at, so nothing inside one, an
+/// underscore or a path of its own, is ever read as a path.
 pub fn redact_host_paths(text: &str, roots: &[&str]) -> String {
     const OPENS: &[char] = &['(', '[', '<', '`', '"', '\'', '=', '{', '*', '_', '~'];
     const ENDS: &[char] = &[')', ']', '>', '`', '"', '\'', '<', '|', '*', '}'];
@@ -76,6 +77,18 @@ pub fn redact_host_paths(text: &str, roots: &[&str]) -> String {
     let mut rest = text;
     let mut prev: Option<char> = None;
     while let Some(c) = rest.chars().next() {
+        let web = rest.get(..8).is_some_and(|h| h.eq_ignore_ascii_case("https://"))
+            || rest.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("http://"));
+        if web {
+            let end = rest
+                .find(|ch: char| ch.is_whitespace() || ENDS.contains(&ch))
+                .unwrap_or(rest.len());
+            let url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '_', '~']);
+            out.push_str(url);
+            prev = url.chars().last();
+            rest = &rest[url.len()..];
+            continue;
+        }
         let boundary = prev.is_none_or(|p| p.is_whitespace() || OPENS.contains(&p));
         let (lead, body) = match rest.strip_prefix("file://") {
             Some(after) if boundary && after.starts_with('/') => ("file://".len(), after),
@@ -212,6 +225,9 @@ mod tests {
             "run /clear first",
             "**/clear** and _/review_",
             "**https://claude.ai/artifact/abc/x**",
+            "**https://docs.test/guide/_/api/v1**",
+            "see _https://docs.test/a/_b_/c_ and (http://h/x/_/y).",
+            "HTTPS://Docs.Test/_/a/b",
             "https://claude.ai/artifact/abc/x and http://h/a/b",
             "and/or 1/2 a / b",
             "//cdn.example/x/y",

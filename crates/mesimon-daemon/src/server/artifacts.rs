@@ -146,10 +146,17 @@ impl Daemon {
         let short_key = t.short_key.clone();
         let mut own = None;
         for (id, rev, written, intent) in candidates {
-            let stored = crate::store::read_note(&self.paths, &short_key, id)
-                .ok()
-                .map(|text| mesimon_core::artifact::digest(&text));
-            let Some(now) = stored else { continue };
+            // A body that is not there is no one's; one that cannot be read
+            // might be the board's, so nothing is decided on it: no second
+            // note is made beside it.
+            let now = match crate::store::read_note(&self.paths, &short_key, id) {
+                Ok(text) => mesimon_core::artifact::digest(&text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    self.feed.board(by.actor(), "artifact_note_unreadable", Some(ticket));
+                    return Outcome::Failed;
+                }
+            };
             if now == digest && written == digest {
                 return Outcome::Unchanged;
             }
@@ -221,7 +228,14 @@ impl Daemon {
             if rec.kind != SessionKind::Agy {
                 continue;
             }
-            let moved = crate::agents::agy::artifacts::owe_touched(rec);
+            // A seat mid-turn (a handover while it works) keeps its witnesses
+            // for that turn's own Stop, where a later write can still
+            // withdraw them; only a seat at rest is owed them now.
+            let moved = if rec.observed_in_turn() {
+                Vec::new()
+            } else {
+                crate::agents::agy::artifacts::owe_touched(rec)
+            };
             if !rec.agy_pending.is_empty() {
                 owed.push((rec.id, !moved.is_empty()));
             }

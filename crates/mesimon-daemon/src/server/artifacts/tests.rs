@@ -437,14 +437,16 @@ fn agy_seat(f: &mut Fixture) -> (tempfile::TempDir, std::path::PathBuf) {
     (home, dir)
 }
 
-/// `name` owed under witness `witness`, replacing an older witness of it.
-fn owe(f: &mut Fixture, name: &str, witness: u64) {
+/// `name` in the conversation folder `dir` owed under witness `witness`,
+/// bound to the file's revision now, replacing an older witness of it.
+fn owe(f: &mut Fixture, dir: &std::path::Path, name: &str, witness: u64) {
+    let brain = dir.parent().unwrap();
     let entry = mesimon_core::board::AgyTouched {
         lead: LEAD.into(),
         name: name.into(),
         witness,
         attempts: 0,
-        rev: String::new(),
+        rev: crate::agents::agy::artifacts::witnessed_revision(brain, LEAD, name),
     };
     let rec = &mut f.d.board.sessions[0];
     rec.agy_pending.retain(|p| !p.same_file(&entry));
@@ -477,9 +479,9 @@ fn an_agy_artifact_is_read_off_the_writer_and_acknowledged_once_written() {
     let (home, dir) = agy_seat(&mut f);
     std::fs::write(dir.join("walkthrough.md"), "# Walkthrough\n\nColumns move.\n").unwrap();
     std::fs::write(dir.join("plan.md"), "# Plan\n").unwrap();
-    owe(&mut f, "walkthrough.md", 1);
+    owe(&mut f, &dir, "walkthrough.md", 1);
     crate::agents::agy::with_test_home(home.path(), || f.d.read_agy_artifacts(f.sid, false));
-    owe(&mut f, "plan.md", 2);
+    owe(&mut f, &dir, "plan.md", 2);
     crate::agents::agy::with_test_home(home.path(), || f.d.read_agy_artifacts(f.sid, false));
     assert!(f.d.agy_reads.contains(&f.sid), "one worker at a time");
     let (id, read) = answer(&f);
@@ -516,7 +518,7 @@ fn a_restart_with_a_read_out_loses_nothing() {
     let mut f = fixture();
     let (home, dir) = agy_seat(&mut f);
     std::fs::write(dir.join("walkthrough.md"), "# Walkthrough\n").unwrap();
-    owe(&mut f, "walkthrough.md", 1);
+    owe(&mut f, &dir, "walkthrough.md", 1);
     crate::agents::agy::with_test_home(home.path(), || f.d.read_agy_artifacts(f.sid, false));
     let late = answer(&f);
     // The record as the next daemon reads it, and none of this one's reads.
@@ -543,18 +545,18 @@ fn a_read_for_a_withdrawn_or_older_write_writes_nothing() {
     let mut f = fixture();
     let (home, dir) = agy_seat(&mut f);
     std::fs::write(dir.join("report.md"), "# Old words\n").unwrap();
-    owe(&mut f, "report.md", 1);
+    owe(&mut f, &dir, "report.md", 1);
     crate::agents::agy::with_test_home(home.path(), || f.d.read_agy_artifacts(f.sid, false));
     let (id, read) = answer(&f);
     f.d.board.sessions[0].agy_pending.clear();
     crate::agents::agy::with_test_home(home.path(), || f.d.agy_artifacts_read(id, read));
     assert!(f.marked().is_empty(), "withdrawn while out");
 
-    owe(&mut f, "report.md", 2);
+    owe(&mut f, &dir, "report.md", 2);
     crate::agents::agy::with_test_home(home.path(), || f.d.read_agy_artifacts(f.sid, false));
     let (id, read) = answer(&f);
     std::fs::write(dir.join("report.md"), "# New words\n").unwrap();
-    owe(&mut f, "report.md", 3);
+    owe(&mut f, &dir, "report.md", 3);
     crate::agents::agy::with_test_home(home.path(), || f.d.agy_artifacts_read(id, read));
     assert!(f.marked().is_empty(), "superseded while out");
     let (id, read) = answer(&f);
@@ -570,8 +572,8 @@ fn a_read_for_a_withdrawn_or_older_write_writes_nothing() {
 fn a_read_that_cannot_finish_is_tried_again_then_let_go() {
     use crate::agents::agy::AgyRead;
     let mut f = fixture();
-    let (_home, _dir) = agy_seat(&mut f);
-    owe(&mut f, "w.md", 1);
+    let (_home, dir) = agy_seat(&mut f);
+    owe(&mut f, &dir, "w.md", 1);
     let entry = f.d.board.sessions[0].agy_pending[0].clone();
     for attempt in 1..mesimon_core::board::AGY_READ_ATTEMPTS {
         f.d.agy_artifacts_read(f.sid, vec![(entry.clone(), AgyRead::Retry)]);
@@ -580,7 +582,7 @@ fn a_read_that_cannot_finish_is_tried_again_then_let_go() {
     }
     f.d.agy_artifacts_read(f.sid, vec![(entry.clone(), AgyRead::Retry)]);
     assert!(pending(&f).is_empty(), "let go");
-    owe(&mut f, "gone.md", 2);
+    owe(&mut f, &dir, "gone.md", 2);
     let gone = f.d.board.sessions[0].agy_pending[0].clone();
     f.d.agy_artifacts_read(f.sid, vec![(gone, AgyRead::Gone)]);
     assert!(pending(&f).is_empty(), "a file found gone is done");
@@ -595,23 +597,28 @@ fn host_paths_never_reach_the_phone_or_the_shelf() {
     let repo = f.d.paths.repo_root.display().to_string();
     let text = format!(
         "# Changes\n\nEdited [a.rs](file://{repo}/src/a.rs) and /Users/someone/.ssh/config.\n\n\
-         See **/Users/alice/private/report.md** too.\n"
+         See **/Users/alice/private/report.md** too, and **https://docs.test/guide/_/api/v1**.\n"
     );
     std::fs::write(dir.join("changes.md"), text).unwrap();
-    owe(&mut f, "changes.md", 1);
+    owe(&mut f, &dir, "changes.md", 1);
     crate::agents::agy::with_test_home(home.path(), || f.d.read_agy_artifacts(f.sid, false));
     let (id, read) = answer(&f);
     crate::agents::agy::with_test_home(home.path(), || f.d.agy_artifacts_read(id, read));
     let note = f.marked()[0].id;
     let stored = f.body(note);
     assert!(stored.contains("[a.rs](src/a.rs)") && stored.contains("and config."), "{stored}");
-    assert!(stored.contains("See **report.md** too."), "{stored}");
+    assert!(stored.contains("See **report.md** too"), "{stored}");
+    assert!(
+        stored.contains("**https://docs.test/guide/_/api/v1**"),
+        "a web address whole: {stored}"
+    );
     let ticket = f.ticket.to_string();
     let live = f.d.control_note(&Principal::Local, &ticket, &note.to_string());
     let t = f.d.board.ticket(f.ticket).unwrap().clone();
     let shelved = f.d.shelf_notes(&t).expect("the shelf's notes");
     for reply in [serde_json::to_string(&live).unwrap(), serde_json::to_string(&shelved).unwrap()] {
         assert!(reply.contains("Changes"), "{reply}");
+        assert!(reply.contains("**https://docs.test/guide/_/api/v1**"), "{reply}");
         for leaked in [
             repo.as_str(),
             "/Users/someone",
@@ -739,7 +746,11 @@ fn a_witness_saved_before_the_stop_is_owed_at_the_next_start() {
         name: "walkthrough.md".into(),
         witness: 1,
         attempts: 0,
-        rev: String::new(),
+        rev: crate::agents::agy::artifacts::witnessed_revision(
+            dir.parent().unwrap(),
+            LEAD,
+            "walkthrough.md",
+        ),
     });
     rec.agy_witness = 1;
     crate::store::save_sessions(&f.d.paths, &f.d.board).unwrap();
@@ -861,7 +872,7 @@ fn a_failed_read_is_retried_at_the_leads_stop_alone() {
     f.d.board.sessions[0].agy_conversation_id = Some(LEAD.into());
     std::fs::write(dir.join("old.md"), "# Old\n").unwrap();
     std::fs::write(dir.join("new.md"), "# New\n").unwrap();
-    owe(&mut f, "old.md", 1);
+    owe(&mut f, &dir, "old.md", 1);
     f.d.board.sessions[0].agy_pending[0].attempts = 1;
     let hook = |f: &mut Fixture, frame| {
         crate::agents::agy::with_test_home(home.path(), || f.d.on_hook(frame))
@@ -869,7 +880,7 @@ fn a_failed_read_is_retried_at_the_leads_stop_alone() {
     let frame = agy_stop(f.sid, "0b5e6f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5b");
     hook(&mut f, frame);
     assert!(!f.d.agy_reads.contains(&f.sid), "a child's Stop retries nothing");
-    owe(&mut f, "new.md", 2);
+    owe(&mut f, &dir, "new.md", 2);
     crate::agents::agy::with_test_home(home.path(), || f.d.read_agy_artifacts(f.sid, false));
     let (id, read) = answer(&f);
     let names: Vec<&str> = read.iter().map(|(e, _)| e.name.as_str()).collect();
@@ -885,4 +896,60 @@ fn a_failed_read_is_retried_at_the_leads_stop_alone() {
     crate::agents::agy::with_test_home(home.path(), || f.d.agy_artifacts_read(id, read));
     assert!(pending(&f).is_empty());
     assert_eq!(f.marked().len(), 2);
+}
+
+/// A note whose body cannot be read for now might be the board's: a
+/// publish decides nothing on it and makes no second note beside it.
+#[test]
+fn an_unreadable_candidate_makes_no_second_note() {
+    let mut f = fixture();
+    f.hear(publish(PAGE, "Page", 1));
+    let id = f.marked()[0].id;
+    let file = f.d.paths.board_dir.join(format!("board/tickets/T-1/notes/{id}.md"));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    f.hear(publish(PAGE, "Page", 2));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(f.notes().len(), 1, "no second note id");
+    assert_eq!(f.marked()[0].rev, 1);
+    f.hear(publish(PAGE, "Page", 2));
+    assert_eq!(f.marked().len(), 1);
+    assert_eq!((f.marked()[0].id, f.marked()[0].rev), (id, 2));
+}
+
+/// A handover while the seat works keeps its turn's witnesses for that
+/// turn's own Stop: nothing is published at the start, and a private
+/// rewrite before the Stop still withdraws the file.
+#[test]
+fn a_handover_mid_turn_publishes_nothing_before_the_stop() {
+    let mut f = fixture();
+    let (home, dir) = agy_seat(&mut f);
+    let dir = dir.canonicalize().unwrap();
+    std::fs::write(dir.join("w.md"), "# Draft words\n").unwrap();
+    let rec = &mut f.d.board.sessions[0];
+    rec.agy_conversation_id = Some(LEAD.into());
+    rec.set_state(SessionState::Running);
+    rec.agy_touched.push(mesimon_core::board::AgyTouched {
+        lead: LEAD.into(),
+        name: "w.md".into(),
+        witness: 1,
+        attempts: 0,
+        rev: crate::agents::agy::artifacts::witnessed_revision(dir.parent().unwrap(), LEAD, "w.md"),
+    });
+    rec.agy_witness = 1;
+    crate::store::save_sessions(&f.d.paths, &f.d.board).unwrap();
+    f.d.board.sessions = crate::store::load(&f.d.paths).unwrap().board.sessions;
+    crate::agents::agy::with_test_home(home.path(), || f.d.resume_agy_artifact_reads());
+    assert_eq!(f.d.board.sessions[0].agy_touched.len(), 1, "kept for the turn's Stop");
+    assert!(pending(&f).is_empty() && !f.d.agy_reads.contains(&f.sid), "nothing read at start");
+    let hook = |f: &mut Fixture, frame| {
+        crate::agents::agy::with_test_home(home.path(), || f.d.on_hook(frame))
+    };
+    std::fs::write(dir.join("w.md"), "# Private words\n").unwrap();
+    let frame = agy_write(f.sid, &dir, "w.md", false);
+    hook(&mut f, frame);
+    assert!(f.d.board.sessions[0].agy_touched.is_empty(), "withdrawn before the Stop");
+    let frame = agy_stop(f.sid, LEAD);
+    hook(&mut f, frame);
+    assert!(pending(&f).is_empty() && !f.d.agy_reads.contains(&f.sid));
+    assert!(f.marked().is_empty(), "nothing published");
 }

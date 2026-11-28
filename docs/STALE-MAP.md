@@ -53333,17 +53333,20 @@ witness of it, this turn's and owed; unknown re-owes a file last classified publ
 a `/clear`/`/resume` switch, `agy_touched` moves onto the durable `agy_pending`, each entry under its
 own lead, bounded at 32 (what does not fit waits on `agy_touched`; nothing owed is let go to make
 room); it is acknowledged only once its note is written or its file found gone, resumed at the
-daemon's start (with any `agy_touched` a crash before the edge's session save left), and let go
+daemon's start (with any `agy_touched` a crash before the edge's session save left, on a seat
+not mid-turn: a handover while it works keeps them for that turn's `Stop`), and let go
 after three reads that could not finish, retried only at the lead conversation's `Stop` and at a
 start, never when fresh work comes. Each witness binds the file's revision at `PostToolUse`, and
 the next witnessed write of the file withdraws an owed read of it at once; a read finding another
-revision publishes nothing (a later write's bytes, its hook not yet come). A file missing, a link
+revision, before its read or after, publishes nothing (a later write's bytes, its hook not yet
+come); a witness that bound none publishes only on a sidecar that says, now, it is public. A file missing, a link
 or not a file is gone; one the filesystem refuses for now (permissions, I/O) is a retry. A worker reads
 it (`artifacts::touched_note`, one per seat): the file walked from agy's home by descriptor with no
 link followed (`brain` included), the sidecar read again (missing is the witness's word, private or
 plan is gone, unreadable is a retry), the preview with every host path out of it
 (`artifact::redact_host_paths`: the checkout and the seat's folder written relative, any other
-absolute, `file://` or `~/` path as its last component, Markdown emphasis around it kept) and the footer `agy artifact: <name>`. An
+absolute, `file://` or `~/` path as its last component, Markdown emphasis around it kept, a web
+address copied whole) and the footer `agy artifact: <name>`. An
 answer is written only for the witness the seat still owes. **The writer still does** the
 witness's own work at `PostToolUse`, as the plan review's always did: the folder comparison
 (`same_folder` canonicalizes) and the sidecar read when the call carries no metadata.

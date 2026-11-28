@@ -74,8 +74,10 @@ fn brain_with(root: &Path, lead: &str) -> PathBuf {
     dir.canonicalize().unwrap()
 }
 
+/// The file read as a witness bound to its revision now would read it.
 fn read(brain: &Path, lead: &str, name: &str) -> AgyRead {
-    artifacts::touched_note(brain, lead, name, "", &[])
+    let rev = artifacts::witnessed_revision(brain, lead, name);
+    artifacts::touched_note(brain, lead, name, &rev, &[])
 }
 
 fn body(found: AgyRead) -> String {
@@ -362,7 +364,8 @@ fn a_touched_note_is_the_artifact_and_its_basename() {
         /Users/a/.ssh/config, see `/private/tmp/agy/notes.md`.\n";
     std::fs::write(dir.join("changes.md"), host).unwrap();
     let roots = vec!["/Users/a/code/mesimon".to_string()];
-    let shared = body(artifacts::touched_note(&brain, A, "changes.md", "", &roots));
+    let rev = artifacts::witnessed_revision(&brain, A, "changes.md");
+    let shared = body(artifacts::touched_note(&brain, A, "changes.md", &rev, &roots));
     assert_eq!(
         shared,
         "# Changes\n\nEdited [x.rs](src/x.rs) and config, see `notes.md`.\n\n---\n\nagy artifact: changes.md\n"
@@ -562,4 +565,43 @@ fn a_file_the_filesystem_refuses_for_now_is_a_retry() {
     assert_eq!(unreadable, AgyRead::Retry);
     assert!(matches!(read(&brain, A, "w.md"), AgyRead::Body(_)));
     assert_eq!(read(&brain, A, "missing.md"), AgyRead::Gone);
+}
+
+/// An in-place edit after the first revision check and before the read is
+/// not the witness's write: the read is held to the witness's own revision
+/// after it too, never to a fresh sample.
+#[test]
+fn an_edit_between_the_checks_is_not_read_as_the_witnesses() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = brain_with(root.path(), A);
+    let brain = root.path().join("brain");
+    std::fs::write(dir.join("w.md"), "# witnessed").unwrap();
+    let rev = artifacts::witnessed_revision(&brain, A, "w.md");
+    let path = dir.join("w.md");
+    artifacts::BEFORE_READ.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.write_all(b"# PRIVATE!").unwrap();
+        }));
+    });
+    let found = artifacts::touched_note(&brain, A, "w.md", &rev, &[]);
+    artifacts::BEFORE_READ.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(found, AgyRead::Retry, "the edit is not the witness's");
+}
+
+/// A witness that bound no revision (its sample failed, an older build's
+/// entry) publishes only on fresh evidence: a sidecar that says now the
+/// file is meant for the person. With no sidecar, nothing is published.
+#[test]
+fn an_unbound_witness_publishes_only_on_a_fresh_sidecar() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = brain_with(root.path(), A);
+    let brain = root.path().join("brain");
+    std::fs::write(dir.join("w.md"), "# w").unwrap();
+    assert_eq!(artifacts::touched_note(&brain, A, "w.md", "", &[]), AgyRead::Gone);
+    std::fs::write(dir.join("w.md.metadata.json"), r#"{"userFacing": true}"#).unwrap();
+    assert!(matches!(artifacts::touched_note(&brain, A, "w.md", "", &[]), AgyRead::Body(_)));
+    std::fs::write(dir.join("w.md.metadata.json"), r#"{"userFacing": false}"#).unwrap();
+    assert_eq!(artifacts::touched_note(&brain, A, "w.md", "", &[]), AgyRead::Gone);
 }
