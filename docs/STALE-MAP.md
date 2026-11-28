@@ -53042,3 +53042,24 @@ author's to take later. **Owed:** a CHANGELOG line at the next bump — **Added:
 terminal the ticket page's mascot is the larger one, with all its props; it winds up and throws
 the crown's lightning, and gets a jolt when a reply from another board strikes it. **Changed:**
 compacting shows the mascot shrinking and growing back, and the larger mascot's smile is smaller.
+
+## The larger shin's rail is 34 wide from 121 columns, its props tight, its compaction calm (T-1575, 2026-11-28, the author after using the 42-column rail: "I don't think it needs that much space, there's too much empty space when it's only the mascot"; on the frames: "go recommended. the compact animation is too disruptive, we can stay on the smaller mascot frames for longer to prevent annoyance")
+
+Frames: https://claude.ai/artifact/LN7s3aQ7ZGxs92n84tJrB1 (34 against the merged 42 and the
+earlier 30). `WIDE_RAIL_W` 42 → 34 and `WIDE_PAGE_MIN_W` 150 → 121: the zone keeps 84 columns
+there. 121, not the proposed 120, by the author's choice: the suite draws its pages at 120, and
+at exactly 120 seventy-five tests moved with no news about the shin in any of them.
+
+**Tight props.** The larger shin is 24 columns; every prop now ends by pixel column 27, 32
+columns at the widest stage. `MEDIUM_LAPTOP` (screen 21..27, the hand on the body's edge),
+`MEDIUM_CLOUD` (beside the head at 18, no trail), and `medium_prop`'s page, key, envelope and
+magnifier flush against the side with the hand on its edge, the hourglass five wide, the helper
+the `TINY` shin with a three-pixel laptop that blinks as it types. **Refuted:** 30 columns (the
+objects would cover half the body and the hand would vanish into its ink).
+
+**The compaction** (`SHRINKING`, then `COMPACTING`): the flicker down plays once as the intro,
+and the cycle stays small (blinks, a look each way) for as long as the compaction lasts; the
+state that follows draws it at its size. The 5 s loop of shrinking and growing was the
+"disruptive" one. **Tests:** `compacting_shrinks_the_shin_once_and_keeps_it_small`,
+`the_larger_shin_holds_its_own_props_within_the_wide_rail` (columns 17..27, stage under 33),
+`the_crown_tints_the_stems_top_and_nothing_else` now tells the cloud's pixels from the stems'.

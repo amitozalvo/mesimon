@@ -18751,7 +18751,7 @@ fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws
         let col = 4 + expected.rsplit('\n').next().unwrap().len() as u16;
         assert_eq!(backend.cursor_position(), (col, last as u16).into());
     };
-    let size = (170, 37);
+    let size = (162, 37);
     frame(&app, size, None);
     app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
     frame(&app, size, Some(""));
@@ -18813,7 +18813,7 @@ fn a_queued_ask_keeps_the_preview_fit_through_agy_redraws() {
         for (boxed, height) in [(true, 37), (false, 37), (true, 37), (false, 37), (true, 39)] {
             let pane = if boxed { composer.as_str() } else { status };
             agy_capture(&mut app, pane, boxed.then_some((2, 1)));
-            let lines = render(&app, 170, height);
+            let lines = render(&app, 162, height);
             let preview = lines.iter().position(|l| l.contains("PREVIEW")).unwrap();
             let indicators: Vec<_> =
                 lines.iter().enumerate().filter(|(_, l)| l.contains("queued ∙")).collect();
@@ -18829,7 +18829,7 @@ fn a_queued_ask_keeps_the_preview_fit_through_agy_redraws() {
         assert_eq!(geometry[..4], [geometry[0]; 4], "workspace row: {has_workspace}");
         assert_eq!(geometry[4], (top, (width, height + 2)), "a real resize");
         app.pending.clear();
-        let lines = render(&app, 170, 39);
+        let lines = render(&app, 162, 39);
         assert!(!lines.iter().any(|l| l.contains("queued ∙") || l.contains("next CSV step")));
     }
 }
@@ -18852,7 +18852,7 @@ fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
         }
         pane.push(&footer);
         agy_capture(&mut app, &pane.join("\n"), Some((2, 1)));
-        let lines = render(&app, 170, 37);
+        let lines = render(&app, 162, 37);
         let words = lines.iter().position(|l| l.contains("next CSV step")).unwrap();
         assert_eq!(lines.iter().filter(|l| l.contains("Agent(research:")).count(), count);
         for (i, agent) in agents[..count].iter().enumerate() {
@@ -18873,7 +18873,7 @@ fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
         let last = words.lines().last().unwrap_or("");
         let cursor_y = words.lines().count().max(1) as u16;
         agy_capture(&mut app, &pane, Some(((2 + last.trim_start().len()) as u16, cursor_y)));
-        let lines = render(&app, 170, 37);
+        let lines = render(&app, 162, 37);
         let held = !words.is_empty();
         assert_eq!(app.frame_ctx().ticket_box_held, held);
         assert_eq!(lines.iter().any(|l| l.contains("next CSV step")), !held);

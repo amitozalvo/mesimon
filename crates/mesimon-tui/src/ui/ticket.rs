@@ -39,10 +39,14 @@ use super::chrome;
 pub(super) const TWO_ZONE_MIN_W: u16 = 107;
 pub(super) const RAIL_W: u16 = 30;
 /// From this width the rail widens to `WIDE_RAIL_W` and its shin is the
-/// larger one (T-1575): the zone, and the agent's own screen in it, keep
-/// 105 columns, wider than the 80 most tools lay out for.
-pub(super) const WIDE_PAGE_MIN_W: u16 = 150;
-pub(super) const WIDE_RAIL_W: u16 = 42;
+/// larger one (T-1575): the zone, and the agent's own screen in it, keep 84
+/// columns at the least, wider than the 80 most tools lay out for. The
+/// larger shin is 24 columns and its props sit tight against it, 32 at the
+/// widest (42 and 150 first, the author: "too much empty space when it's
+/// only the mascot"). 121, not 120, by the author's choice: the suite draws
+/// its pages at 120.
+pub(super) const WIDE_PAGE_MIN_W: u16 = 121;
+pub(super) const WIDE_RAIL_W: u16 = 34;
 
 /// The rail's width on a page `width` wide. A fact of the terminal, never of
 /// what the rail holds, so the rail and its shin keep still as rows come

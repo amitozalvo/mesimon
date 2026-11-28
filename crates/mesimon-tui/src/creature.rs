@@ -775,30 +775,30 @@ const UNKNOWN: &[Frame] = &[
 // -- T-1467: what else the shin can tell apart --------------------------------------
 
 /// A compaction (T-1467), as the person asked (T-1575): "like a shrinking
-/// mario animation of the mascot itself". It notices, flickers between its
-/// size and a smaller one and is small; looks round, blinks; flickers back
-/// to its size and hops with a sparkle, the conversation summed up.
+/// mario animation of the mascot itself". It notices and flickers down a
+/// size, once; then it stays small for as long as the compaction lasts,
+/// blinking and looking round (the author: "too disruptive … stay on the
+/// smaller mascot frames for longer"), and is its size again with the state
+/// that follows.
 const fn small(ms: u32) -> Frame {
     plain(ms).shrink()
 }
-const COMPACTING: &[Frame] = &[
+const SHRINKING: &[Frame] = &[
     alarmed(500).look(0, -1),
     alarmed(100).shrink(),
     alarmed(100),
     alarmed(100).shrink(),
     alarmed(100),
-    alarmed(100).shrink(),
-    alarmed(100),
-    small(700),
+    small(200).eyes(Eyes::Wide).mouth(Mouth::O),
+];
+const COMPACTING: &[Frame] = &[
+    small(2400),
     small(100).eyes(Eyes::Blink),
-    small(600).look(-1, 0),
-    small(600).look(1, 0),
-    small(100).eyes(Eyes::Happy),
-    f(100).eyes(Eyes::Happy),
-    small(100).eyes(Eyes::Happy),
-    f(100).eyes(Eyes::Happy),
-    f(300).eyes(Eyes::Happy).lift().props(&[Prop::Sparkle(0)]),
-    f(900).eyes(Eyes::Happy).props(&[Prop::Sparkle(1)]),
+    small(1500).look(-1, 0),
+    small(1200),
+    small(1500).look(1, 0),
+    small(100).eyes(Eyes::Blink),
+    small(1800),
 ];
 
 const BANG_ASK: &[Prop] = &[Prop::Bang, Prop::Ask];
@@ -1407,7 +1407,7 @@ impl Anim {
             Anim::Egg | Anim::Rocking => (&[], IDLE),
             Anim::Waking => (WAKING, IDLE),
             Anim::Ready => (READY, IDLE),
-            Anim::Compacting => (&[], COMPACTING),
+            Anim::Compacting => (SHRINKING, COMPACTING),
             Anim::Asking => (&[], ASKING),
             Anim::Plan => (&[], PLAN),
             Anim::SignIn => (&[], SIGN_IN),
@@ -1916,27 +1916,29 @@ const SMALL_LAPTOP: Laptop = Laptop {
     code: &[(0, 3), (1, 2), (1, 1)],
 };
 
+/// Tight against the body (T-1575), its hand on the body's edge, so the
+/// stage fits the wide rail's 34 columns.
 const MEDIUM_LAPTOP: Laptop = Laptop {
-    screen: (22, 5, 30, 12),
-    deck: &[(21, 31, 13, Role::Bezel), (20, 32, 14, Role::Deep)],
+    screen: (21, 5, 27, 12),
+    deck: &[(20, 27, 13, Role::Bezel), (19, 27, 14, Role::Deep)],
     up: &[
+        (19, 11, Role::Hi),
         (20, 11, Role::Hi),
         (21, 11, Role::Hi),
-        (22, 11, Role::Hi),
+        (19, 12, Role::Body),
         (20, 12, Role::Body),
-        (21, 12, Role::Body),
-        (22, 12, Role::Shade),
+        (21, 12, Role::Shade),
     ],
     down: &[
+        (19, 12, Role::Hi),
         (20, 12, Role::Hi),
         (21, 12, Role::Hi),
-        (22, 12, Role::Hi),
+        (19, 13, Role::Body),
         (20, 13, Role::Body),
-        (21, 13, Role::Body),
-        (22, 13, Role::Shade),
+        (21, 13, Role::Shade),
     ],
-    key: (23, 13),
-    pad: 13,
+    key: (22, 13),
+    pad: 8,
     rows: 3,
     code: &[(0, 4), (1, 3), (1, 2)],
 };
@@ -2019,21 +2021,14 @@ const SMALL_CLOUD: Cloud = Cloud {
     pad: 10,
 };
 
+/// Beside the head, clear of the right stem (T-1575).
 const MEDIUM_CLOUD: Cloud = Cloud {
-    trail: &[(18, 5, 1), (20, 3, 2)],
-    rows: &[
-        "..###..###..",
-        ".##########.",
-        "############",
-        "############",
-        "############",
-        ".##########.",
-        "...###.##...",
-    ],
-    at: (23, 0),
-    dots: [(2, 3), (5, 3), (8, 3)],
+    trail: &[],
+    rows: &[".###..###.", "##########", "##########", "##########", "##########", ".###.####."],
+    at: (18, 0),
+    dots: [(2, 2), (5, 2), (8, 2)],
     dot: 2,
-    pad: 15,
+    pad: 8,
 };
 
 fn cloud(size: Size) -> Option<&'static Cloud> {
@@ -2286,7 +2281,8 @@ fn paper(c: u8) -> Option<Role> {
 }
 
 /// A prop in the larger shin's pixels: its floor on row 15, its right side
-/// at column 19, nothing past column 34 (the wide rail's room).
+/// at column 19, tight against it and nothing past column 27, so every stage
+/// fits the wide rail (T-1575). The hand rests on the body's edge.
 fn medium_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
     match scene {
         Scene::Held(Item::Page(lit)) => {
@@ -2294,91 +2290,70 @@ fn medium_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
                 "SSSSSSS.", "SSSSSSSs", "S1111SSs", "SSSSSSSs", "S222SSSs", "SSSSSSSs", "S3333SSs",
                 "SSSSSSSs", "S44SSSSs", "SSSSSSSs", ".sssssss",
             ];
-            pattern(put, &PAGE, (23, 2), |c| match c {
+            pattern(put, &PAGE, (20, 2), |c| match c {
                 b'1'..=b'3' if c - b'0' == lit => Some(Role::Calm),
                 b'1'..=b'4' => Some(Role::Dim),
                 c => paper(c),
             });
-            big_hand(put, 20, 7);
+            big_hand(put, 17, 7);
         }
         Scene::Held(Item::Key) => {
-            const KEY: [&str; 5] =
-                ["HHHH.......", "H..HHHHHHHH", "H..Hsssssss", "HHHH...s.s.", ".......s.s."];
-            pattern(put, &KEY, (23, 6), paper);
-            big_hand(put, 20, 7);
+            const KEY: [&str; 5] = ["HHHH....", "H..HHHHH", "H..Hssss", "HHHH.s.s", ".....s.s"];
+            pattern(put, &KEY, (20, 6), paper);
+            big_hand(put, 17, 7);
         }
         Scene::Held(Item::Envelope) => {
-            const ENVELOPE: [&str; 6] = [
-                "SdSSSSSSdS",
-                "SSdSSSSdSS",
-                "SSSddddSSS",
-                "SSSSSSSSSS",
-                "SSSSSSSSSS",
-                "ssssssssss",
-            ];
-            pattern(put, &ENVELOPE, (23, 5), paper);
-            big_hand(put, 20, 7);
+            const ENVELOPE: [&str; 6] =
+                ["SdSSSSdS", "SSdSSdSS", "SSSddSSS", "SSSSSSSS", "SSSSSSSS", "ssssssss"];
+            pattern(put, &ENVELOPE, (20, 5), paper);
+            big_hand(put, 17, 7);
         }
         Scene::Held(Item::Lens(dx)) => {
             const LENS: [&str; 6] = ["HHHHHH", "HgwwwS", "HwwwwS", "HwwwwS", "HwwwwS", "SSSSSS"];
-            pattern(put, &LENS, (24 + dx, 1), |c| match c {
+            pattern(put, &LENS, (21 + dx, 1), |c| match c {
                 b'H' => Some(Role::Hi),
                 b'S' => Some(Role::Shade),
                 b'g' => Some(Role::Glint),
                 b'w' => Some(Role::Drop),
                 _ => None,
             });
-            put(23 + dx, 7, Role::Bezel);
-            put(22 + dx, 7, Role::Bezel);
-            if dx > 0 {
-                // The arm reaching out after it.
-                put(20, 8, Role::Hi);
-                put(20, 9, Role::Shade);
-            }
-            big_hand(put, 20 + dx, 8);
+            put(20 + dx, 7, Role::Bezel);
+            put(19 + dx, 8, Role::Bezel);
+            big_hand(put, 17 + dx, 8);
         }
         Scene::Helper { t, typing, note } => {
-            // A small shin of its own on the floor, its laptop at its right.
-            const HELPER: [&str; 7] =
-                ["#..#..#", "#..#..#", "#######", "#o###o#", "#######", "#######", ".#####."];
-            lit_sprite(put, &HELPER, (22, 9));
-            for y in 9..=13 {
-                for x in 30..=34 {
-                    let edge = y == 9 || y == 13 || x == 30 || x == 34;
+            // A small shin of its own on the floor, its small laptop at its right.
+            lit_sprite(put, &TINY, (20, 11));
+            for y in 11..=13 {
+                for x in 25..=27 {
+                    let edge = y == 11 || y == 13 || x == 25 || x == 27;
                     put(x, y, if edge { Role::Bezel } else { Role::Screen });
                 }
             }
-            fill(put, 29..=34, 14..=14, Role::Bezel);
-            fill(put, 29..=34, 15..=15, Role::Deep);
-            if typing {
-                for &(x, y) in
-                    [(31, 10), (32, 10), (33, 10), (31, 12)].iter().take(usize::from(t % 5))
-                {
-                    put(x, y, Role::Add);
-                }
-                put(29, if t % 2 == 1 { 13 } else { 12 }, Role::Hi);
+            fill(put, 25..=27, 14..=14, Role::Bezel);
+            fill(put, 25..=27, 15..=15, Role::Deep);
+            if typing && t % 2 == 1 {
+                put(26, 12, Role::Add);
             }
             if let Some(held) = note {
-                // A note four pixels square over the helper's head: held out
+                // A note three pixels square over the helper's head: held out
                 // in the hand, then let go a pixel on, to the helper.
-                let x = if held > 0 { 23 } else { 24 };
-                fill(put, x..=x + 3, 3..=5, Role::Shell);
-                fill(put, x..=x + 3, 6..=6, Role::ShellShade);
-                put(x + 1, 4, Role::Dim);
-                put(x + 2, 4, Role::Dim);
+                let x = if held > 0 { 20 } else { 21 };
+                fill(put, x..=x + 2, 6..=8, Role::Shell);
+                put(x + 1, 7, Role::Dim);
                 if held > 0 {
-                    big_hand(put, 20, 4);
+                    big_hand(put, 17, 6);
                 }
             }
         }
         Scene::Hourglass { n, falling, tap } => {
             const GLASS: [&str; 10] = [
-                "FFFFFFF", ".gTTTg.", ".gTTTg.", "..gTg..", "...N...", "...N...", "..gBg..",
-                ".gBBBg.", ".gBBBg.", "FFFFFFF",
+                "FFFFF", "gTTTg", "gTTTg", ".gTg.", "..N..", "..N..", ".gBg.", "gBBBg", "gBBBg",
+                "FFFFF",
             ];
             // The top drains from its surface; the bottom fills from the floor.
-            const TOPS: [(i16, i16); 7] = [(2, 1), (4, 1), (3, 1), (2, 2), (4, 2), (3, 2), (3, 3)];
-            const BOTS: [(i16, i16); 7] = [(3, 8), (2, 8), (4, 8), (3, 7), (2, 7), (4, 7), (3, 6)];
+            const TOPS: [(i16, i16); 7] = [(1, 1), (3, 1), (2, 1), (1, 2), (3, 2), (2, 2), (2, 3)];
+            const BOTS: [(i16, i16); 7] = [(2, 8), (1, 8), (3, 8), (2, 7), (1, 7), (3, 7), (2, 6)];
             let k = (usize::from(n.min(4)) * TOPS.len()).div_ceil(4);
             for (y, row) in GLASS.iter().enumerate() {
                 for (x, c) in row.bytes().enumerate() {
@@ -2392,7 +2367,7 @@ fn medium_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
                         _ => None,
                     };
                     if let Some(role) = role {
-                        put(24 + at.0, 6 + at.1, role);
+                        put(23 + at.0, 6 + at.1, role);
                     }
                 }
             }
@@ -2757,6 +2732,9 @@ mod tests {
                         assert_eq!(off.px, on.px, "{size:?} {anim:?}: a shrunk crown");
                         continue;
                     }
+                    // The shin alone, for the pixels that are its and not a
+                    // scene's: the larger shin's cloud stands by its stems.
+                    let alone = compose(size, &Frame { scene: None, ..*fr }, pad);
                     let mut tinted = 0;
                     for (i, (was, is)) in off.px.iter().zip(&on.px).enumerate() {
                         let (x, y) = (i as i16 % on.w, i as i16 / on.w);
@@ -2771,8 +2749,8 @@ mod tests {
                             tinted += 1;
                         }
                         // Every stem pixel up there wears it; a scene's own
-                        // pixels stand right of the arms' furthest lean.
-                        if y < rows && x < b.w + 2 {
+                        // pixels do not.
+                        if y < rows && x < b.w + 2 && alone.px[i].is_some_and(Role::lit_body) {
                             assert!(!is.is_some_and(Role::lit_body), "{size:?} {anim:?} ({x},{y})");
                         }
                     }
@@ -2897,16 +2875,18 @@ mod tests {
     }
 
     /// A compaction (T-1575, "like a shrinking mario animation"): the shin
-    /// opens and closes at its own size and flickers through a size
-    /// smaller, which stands centred on the same floor.
+    /// opens at its own size and flickers down a size once, then stays a
+    /// size smaller, centred on the same floor, for as long as it lasts.
     #[test]
-    fn compacting_shrinks_the_shin_and_grows_it_back() {
+    fn compacting_shrinks_the_shin_once_and_keeps_it_small() {
         for size in [Size::Small, Size::Medium] {
             let b = Body::get(size);
+            let (intro, cycle) = Anim::Compacting.timeline(size);
+            assert!(!intro[0].shrink && intro[intro.len() - 1].shrink, "{size:?}: it shrinks");
+            let flips = intro.windows(2).filter(|w| w[0].shrink != w[1].shrink).count();
+            assert!(flips >= 4, "{size:?}: it flickers ({flips})");
+            assert!(cycle.iter().all(|fr| fr.shrink), "{size:?}: and stays small");
             let cycle = frames(size, Anim::Compacting);
-            assert!(!cycle[0].shrink && !cycle[cycle.len() - 1].shrink, "{size:?}: its own size");
-            let flips = cycle.windows(2).filter(|w| w[0].shrink != w[1].shrink).count();
-            assert!(flips >= 6, "{size:?}: it flickers ({flips})");
             let smaller = match size {
                 Size::Medium => Body::get(Size::Small).w,
                 _ => TINY[0].len() as i16,
@@ -2932,7 +2912,8 @@ mod tests {
     }
 
     /// The larger shin's props (T-1575): every one is drawn at its size,
-    /// beside it, on its floor, and every stage fits the wide rail.
+    /// tight against it, on its floor, and every stage fits the wide rail's
+    /// 34 columns.
     #[test]
     fn the_larger_shin_holds_its_own_props_within_the_wide_rail() {
         let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
@@ -2946,12 +2927,15 @@ mod tests {
                 let mut px = Vec::new();
                 draw_prop(Size::Medium, scene, &mut |x, y, _| px.push((x, y)));
                 assert!(px.len() >= 20, "{anim:?}: drawn at its size ({})", px.len());
+                // Tight against it: the hand on the body's edge, the thing
+                // beside it, nothing past column 27.
                 let inside =
-                    |&(x, y): &(i16, i16)| (b.w..=34).contains(&x) && (0..b.h).contains(&y);
+                    |&(x, y): &(i16, i16)| (b.w - 3..=27).contains(&x) && (0..b.h).contains(&y);
                 assert!(px.iter().all(inside), "{anim:?}: {px:?}");
+                assert!(px.iter().any(|&(x, _)| x >= b.w), "{anim:?}: beside it");
             }
             let st = stage_for(Size::Medium, anim, 0, false, Crown::Off, &theme).expect("drawn");
-            assert!(st.cols < 41, "{anim:?}: {} columns past the wide rail", st.cols);
+            assert!(st.cols < 33, "{anim:?}: {} columns past the wide rail", st.cols);
         }
     }
 
