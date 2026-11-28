@@ -92,7 +92,7 @@ fn digest_view(view: &str, docs: &[Option<LoadedDoc>; 2]) -> String {
 }
 
 fn disk_rev(bytes: &[u8], disk_bytes: u64) -> u64 {
-    fnv1a(bytes.iter().copied().chain(disk_bytes.to_le_bytes())).max(1)
+    mesimon_core::crowndoc::disk_rev(bytes, disk_bytes)
 }
 
 /// `path` opened for reading when it is a regular file, both by its name
@@ -483,10 +483,7 @@ fn stage(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<Option<(P
             return Ok(None);
         }
     }
-    let mut disk = text.to_string();
-    if !disk.ends_with('\n') {
-        disk.push('\n');
-    }
+    let disk = mesimon_core::crowndoc::with_final_newline(text);
     let written_rev = disk_rev(disk.as_bytes(), disk.len() as u64);
     let mode = match scope {
         CrownScope::Global => store::PRIVATE,
@@ -905,6 +902,38 @@ mod tests {
         assert!(matches!(created, Response::Err { .. }), "{created:?}");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Mine\nKeep it.\n");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A file of the staged body reports `crowndoc::written_rev`; a longer
+    /// one whose 32 KiB readback is the same text does not (T-1557).
+    #[test]
+    fn a_capped_readback_never_passes_for_the_bytes_staged() {
+        let (base, paths) = temp_paths("capped-rev");
+        let path = paths.global_crown_file().unwrap();
+        let body = "x".repeat(NOTE_MAX_BYTES - 1);
+        let want = mesimon_core::crowndoc::written_rev(&body);
+        let mut s = Sampler::default();
+        match s.create(&paths, CrownScope::Global, body.clone()).0 {
+            Response::CrownDocWritten { meta: Some(meta), .. } => assert_eq!(meta.rev, want),
+            other => panic!("{other:?}"),
+        }
+        match s.read(&paths, CrownScope::Global).0 {
+            Response::CrownDoc { meta, text } => {
+                assert_eq!(meta.rev, want);
+                assert_eq!(text, body);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Another's file: the same 32,767 bytes, then two newlines, not one.
+        std::fs::write(&path, format!("{body}\n\n")).unwrap();
+        match s.read(&paths, CrownScope::Global).0 {
+            Response::CrownDoc { meta, text } => {
+                assert_eq!(text, body, "the capped readback is the same text");
+                assert_ne!(meta.rev, want, "the revision tells them apart");
+            }
+            other => panic!("{other:?}"),
+        }
         let _ = std::fs::remove_dir_all(base);
     }
 

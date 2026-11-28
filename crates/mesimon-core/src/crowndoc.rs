@@ -77,6 +77,32 @@ true here and nowhere else.";
 /// board ghost offers the full [`STARTER_TEXT`] (T-1557).
 pub const BOARD_NO_GLOBAL: &str = "With no global playbook yet, the starter below is the full one.";
 
+/// The file the daemon writes for a non-blank, already sanitized body:
+/// one final newline added unless it ends in one (T-1557). Trailing spaces
+/// and extra blank lines are the file's.
+pub fn with_final_newline(text: &str) -> String {
+    let mut disk = text.to_string();
+    if !disk.is_empty() && !disk.ends_with('\n') {
+        disk.push('\n');
+    }
+    disk
+}
+
+/// A `CROWN.md` revision: FNV-1a over the file's bytes, then its length
+/// (T-1515). The daemon reports it for every read and write.
+pub fn disk_rev(bytes: &[u8], len: u64) -> u64 {
+    crate::text::fnv1a(bytes.iter().copied().chain(len.to_le_bytes())).max(1)
+}
+
+/// The revision of the file a create or write of `body` puts on disk
+/// (T-1557): what a reread must report for the file to be that body. A
+/// readback's text is capped at 32 KiB, so only the revision tells two
+/// long files apart.
+pub fn written_rev(body: &str) -> u64 {
+    let disk = with_final_newline(&crate::board::sanitize_note(body));
+    disk_rev(disk.as_bytes(), disk.len() as u64)
+}
+
 pub const DEFAULT: CrownTemplate =
     CrownTemplate { id: "default", label: "Default", text: STARTER_TEXT };
 

@@ -1680,11 +1680,7 @@ pub(crate) enum Created {
 /// sanitized, one final newline added unless it ends in one. Trailing
 /// spaces and extra blank lines are the file's.
 pub(crate) fn crown_disk_text(body: &str) -> String {
-    let mut disk = mesimon_core::board::sanitize_note(body);
-    if !disk.is_empty() && !disk.ends_with('\n') {
-        disk.push('\n');
-    }
-    disk
+    mesimon_core::crowndoc::with_final_newline(&mesimon_core::board::sanitize_note(body))
 }
 
 /// Two submitted bodies that write the same file.
@@ -1692,11 +1688,11 @@ pub(crate) fn same_crown_body(a: &str, b: &str) -> bool {
     crown_disk_text(a) == crown_disk_text(b)
 }
 
-/// Whether `read`, a `ReadCrownDoc` answer (the file less one final
-/// newline, `crowndocs::load_one`), is the file `sent` writes.
-pub(crate) fn read_is_crown_body(read: &str, sent: &str) -> bool {
-    let disk = mesimon_core::board::sanitize_note(&crown_disk_text(sent));
-    disk.strip_suffix('\n').unwrap_or(&disk) == read
+/// Whether a read's revision is the file `sent` writes (T-1557): the
+/// daemon's revision of the exact bytes staged, never the readback's text,
+/// which is capped at 32 KiB.
+pub(crate) fn rev_is_crown_body(rev: u64, sent: &str) -> bool {
+    rev == mesimon_core::crowndoc::written_rev(sent)
 }
 
 /// The page and row before a move, and the hand row being left with its
@@ -11148,6 +11144,13 @@ impl App {
                 Mode::CrownPlaybook { scope, .. } => self.crown_doc_on_disk(scope),
                 _ => false,
             },
+            crown_playbook_unread: match self.mode {
+                Mode::CrownPlaybook { scope, .. } => matches!(
+                    self.crown_doc_disk_probe.get(&scope),
+                    Some(CrownDiskProbe::Unread(_))
+                ),
+                _ => false,
+            },
             crown_offer_scrolls: matches!(self.mode, Mode::CrownPlaybook { .. })
                 && self.crown_playbook_max_scroll.get() > 0,
             crown_offer_from_settings: matches!(
@@ -18117,6 +18120,15 @@ impl App {
         if self.crown_doc_on_disk(scope) {
             return Ok(());
         }
+        // The frame said `could not read`, not the starter (T-1557): this
+        // press reads again and draws what it found; only a later press on
+        // the drawn starter saves it.
+        if matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Unread(_))) {
+            if self.resolve_crown_ghost(scope) == GhostDisk::Absent {
+                self.status = format!("{} is absent ∙ enter saves the starter shown", scope.rail_label());
+            }
+            return Ok(());
+        }
         self.create_starter_crown_doc(scope, from_settings)
     }
 
@@ -18243,7 +18255,7 @@ impl App {
         let sent = self.crown_create_uncertain.take()?;
         let label = sent.scope.rail_label();
         let settled = match self.resolve_crown_ghost(sent.scope) {
-            GhostDisk::Active { rev, text } if read_is_crown_body(&text, &sent.body) => {
+            GhostDisk::Active { rev, .. } if rev_is_crown_body(rev, &sent.body) => {
                 Settled::Ours(rev)
             }
             GhostDisk::Active { .. } => {
@@ -21365,6 +21377,8 @@ pub(crate) mod test_support {
         /// Another client's `CROWN.md` body, written just before the next
         /// `CreateCrownDoc` lands (T-1557).
         pub compete_on_create: Option<String>,
+        /// `ReadCrownDoc` answers the daemon's 32 KiB capped readback (T-1557).
+        pub cap_readback: bool,
     }
 
     /// The fake daemon's fresh ticket: always `T-999` at the bottom of the column.
@@ -21686,7 +21700,18 @@ pub(crate) mod test_support {
                 Command::ReadCrownDoc { scope } => {
                     let meta = self.crown_docs.iter().find(|m| m.scope == scope).cloned();
                     return Ok(match (meta, self.crown_doc_bodies.get(&scope)) {
-                        (Some(meta), Some(text)) => Response::CrownDoc { meta, text: text.clone() },
+                        // The daemon's readback: less one final newline, and
+                        // capped at 32 KiB where a test asks
+                        // (`crowndocs::load_one`).
+                        (Some(meta), Some(text)) => {
+                            let view = if self.cap_readback {
+                                mesimon_core::board::sanitize_note(text)
+                            } else {
+                                text.clone()
+                            };
+                            let text = view.strip_suffix('\n').unwrap_or(&view).to_string();
+                            Response::CrownDoc { meta, text }
+                        }
                         (None, Some(raw)) if raw.len() > mesimon_core::board::NOTE_MAX_BYTES => {
                             Response::Err {
                                 message: format!(
@@ -21708,9 +21733,11 @@ pub(crate) mod test_support {
                 }
                 Command::CreateCrownDoc { scope, text } => {
                     if let Some(theirs) = self.compete_on_create.take() {
+                        let rev =
+                            mesimon_core::crowndoc::disk_rev(theirs.as_bytes(), theirs.len() as u64);
                         self.crown_docs.push(mesimon_core::command::CrownDocMeta {
                             scope,
-                            rev: 7,
+                            rev,
                             modified_ms: Some(1_000_000),
                         });
                         self.crown_docs.sort_by_key(|d| d.scope);
@@ -21734,7 +21761,7 @@ pub(crate) mod test_support {
                         }
                         let meta = mesimon_core::command::CrownDocMeta {
                             scope,
-                            rev: 1,
+                            rev: mesimon_core::crowndoc::written_rev(&text),
                             modified_ms: Some(1_000_000),
                         };
                         self.crown_docs.push(meta.clone());
@@ -22507,6 +22534,7 @@ pub(crate) mod test_support {
                 fail_crown_reads: 0,
                 lose_create_reply: false,
                 compete_on_create: None,
+                cap_readback: false,
             };
             App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
                 .expect("fake transport snapshot")
@@ -22574,6 +22602,7 @@ pub(crate) mod test_support {
                 fail_crown_reads: 0,
                 lose_create_reply: false,
                 compete_on_create: None,
+                cap_readback: false,
             };
             tune(&mut fake);
             let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
@@ -22844,6 +22873,7 @@ mod tests {
             fail_crown_reads: 0,
             lose_create_reply: false,
             compete_on_create: None,
+            cap_readback: false,
         };
         App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot")
@@ -24739,6 +24769,7 @@ mod tests {
             fail_crown_reads: 0,
             lose_create_reply: false,
             compete_on_create: None,
+            cap_readback: false,
         };
         let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -24812,6 +24843,7 @@ mod tests {
             fail_crown_reads: 0,
             lose_create_reply: false,
             compete_on_create: None,
+            cap_readback: false,
         };
         let app = App::new(Box::new(fake), dir.clone(), theme()).expect("fake transport snapshot");
         (app, sent, dir)
@@ -33310,6 +33342,7 @@ mod tests {
             fail_crown_reads: 0,
             lose_create_reply: false,
             compete_on_create: None,
+            cap_readback: false,
         };
         let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -36135,6 +36168,7 @@ mod tests {
                 fail_crown_reads: 0,
                 lose_create_reply: false,
                 compete_on_create: None,
+                cap_readback: false,
             };
             let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
                 .expect("fake transport snapshot");
@@ -37765,6 +37799,7 @@ mod tests {
             fail_crown_reads: 0,
             lose_create_reply: false,
             compete_on_create: None,
+            cap_readback: false,
         };
         let mut app = App::new(Box::new(fake), dir.clone(), theme()).unwrap();
         let mut team = super::joined_team_fixture();

@@ -53713,3 +53713,30 @@ Verification:
   creates)
 
 Each fails with its fix removed. Also `cargo ut` and `cargo build --workspace`.
+
+### Round 5 cold review (T-1557, 2026-11-29)
+
+- **Step 2 `enter` on an unread frame only reads.** After a read with no answer, `enter` in
+  `View or edit playbook…` read the path and saved on the same press, before the starter was
+  ever drawn. `accept_crown_playbook` now only reads again on a `CrownDiskProbe::Unread` frame
+  (hint `retry`, `Ctx::crown_playbook_unread`), and the next press saves the starter it drew.
+  Step 1's Add keeps its explicit read-then-create.
+- **A lost create's reread is judged by revision.** It was judged by the readback text, which
+  is capped at 32 KiB. A competing file of 32,767 `x` then `\n\n` reads back the same as ours
+  (32,767 `x` then `\n`). The reread now compares the reported `rev` with
+  `crowndoc::written_rev(body)`: the daemon's FNV-1a over the exact staged bytes plus their
+  length.
+  - That rule (`with_final_newline`, `disk_rev`) moved from the daemon into `mesimon-core`, and
+    the daemon calls it, so the two sides cannot drift.
+  - The test fake now reports these revisions and answers reads less one final newline, capped
+    when `cap_readback` is set. One T-1554 assertion moved from rev `1` to `written_rev(STARTER_TEXT)`.
+
+Verification:
+- `crowndocs::tests::a_capped_readback_never_passes_for_the_bytes_staged`
+- `the_playbooks_enter_on_an_unread_frame_only_reads` (0 creates on the retry, 1 on the separate
+  save)
+- `a_capped_competing_file_is_never_called_saved`
+- the rev-based `a_crown_body_matches_by_the_daemons_final_newline_rule`
+
+The TUI pair each fail with their fix removed. Also `cargo ut`, `crown_rules_e2e::` (6) and
+`cargo build --workspace`.

@@ -2007,6 +2007,9 @@ pub struct Ctx {
     pub crown_offer_from_settings: bool,
     /// `Mode::CrownPlaybook` is waiting for a refreshed active `CROWN.md` body (T-1554).
     pub crown_playbook_loading: bool,
+    /// `Mode::CrownPlaybook`'s last read got no answer: `enter` reads again
+    /// and draws what it found, and saves nothing (T-1557).
+    pub crown_playbook_unread: bool,
     /// The editor is on a note that exists, of a ticket with more than one
     /// (T-440): `tab` walks to the next.
     pub editor_cycles: bool,
@@ -5041,7 +5044,7 @@ static CROWN_PLAYBOOK: &[Binding] = &[
         keys: &[Key::Enter],
         verb: Verb::Act,
         show: "enter",
-        hint: |_| "save",
+        hint: |c| if c.crown_playbook_unread { "retry" } else { "save" },
         avail: |c| !c.crown_offer_exists,
         class: Class::Plain,
         group: Group::Sessions,

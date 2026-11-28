@@ -19807,7 +19807,12 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     );
     assert_eq!(
         accept_app.crown_docs,
-        vec![CrownDocMeta { scope: CrownScope::Global, rev: 1, modified_ms: Some(1_000_000) }]
+        // The fake reports the daemon's revision of the staged bytes (T-1557).
+        vec![CrownDocMeta {
+            scope: CrownScope::Global,
+            rev: mesimon_core::crowndoc::written_rev(STARTER_TEXT),
+            modified_ms: Some(1_000_000)
+        }]
     );
     assert!(
         accept_sent.borrow().iter().any(|c| c.contains("CreateCrownDoc") && c.contains("Global")),
@@ -20730,7 +20735,8 @@ fn an_editor_create_whose_reply_is_lost_saves_on_one_create() {
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
     let write = sent.borrow().iter().find(|c| c.starts_with("WriteCrownDoc")).cloned();
     let write = write.expect("the moved-on draft is written");
-    assert!(write.contains("ZQ") && write.contains("expected_rev: Some(1)"), "{write}");
+    let rev = mesimon_core::crowndoc::written_rev(STARTER_TEXT);
+    assert!(write.contains("ZQ") && write.contains(&format!("expected_rev: Some({rev})")), "{write}");
 
     // The reconnect's snapshot settles it first: the editor learns the
     // revision, and the next `^s` has nothing to send.
@@ -20739,7 +20745,9 @@ fn an_editor_create_whose_reply_is_lost_saves_on_one_create() {
     ctrl_s(&mut app);
     app.refresh().unwrap();
     match &app.mode {
-        Mode::Editor(ed) => assert_eq!(ed.opened_rev, Some(1)),
+        Mode::Editor(ed) => {
+            assert_eq!(ed.opened_rev, Some(mesimon_core::crowndoc::written_rev(STARTER_TEXT)))
+        }
         other => panic!("{other:?}"),
     }
     ctrl_s(&mut app);
@@ -20766,20 +20774,26 @@ fn an_editor_create_whose_reply_is_lost_saves_on_one_create() {
 /// the file's, never trimmed into a match.
 #[test]
 fn a_crown_body_matches_by_the_daemons_final_newline_rule() {
-    use crate::app::{read_is_crown_body, same_crown_body};
+    use crate::app::{rev_is_crown_body, same_crown_body};
     use mesimon_core::command::CrownScope;
-    use mesimon_core::crowndoc::STARTER_TEXT;
-    assert!(read_is_crown_body("body", "body"));
-    assert!(read_is_crown_body("body", "body\n"), "one final newline is the rule's");
-    assert!(!read_is_crown_body("body\n", "body"));
+    use mesimon_core::crowndoc::{disk_rev, STARTER_TEXT};
+    // A reread is the body sent only when its revision is the daemon's
+    // revision of the exact bytes that body stages.
+    let file = |bytes: &str| disk_rev(bytes.as_bytes(), bytes.len() as u64);
+    assert!(rev_is_crown_body(file("body\n"), "body"));
+    assert!(rev_is_crown_body(file("body\n"), "body\n"), "one final newline is the rule's");
     // Trailing spaces.
-    assert!(read_is_crown_body("body  ", "body  "));
-    assert!(!read_is_crown_body("body", "body  "));
-    assert!(!read_is_crown_body("body  ", "body"));
-    // Extra blank lines: the file keeps them, the read drops one newline.
-    assert!(read_is_crown_body("body\n\n", "body\n\n\n"));
-    assert!(!read_is_crown_body("body", "body\n\n"));
-    assert!(!read_is_crown_body("body\n\n", "body"));
+    assert!(rev_is_crown_body(file("body  \n"), "body  "));
+    assert!(!rev_is_crown_body(file("body\n"), "body  "));
+    assert!(!rev_is_crown_body(file("body  \n"), "body"));
+    // Extra blank lines are the file's.
+    assert!(rev_is_crown_body(file("body\n\n"), "body\n\n"));
+    assert!(!rev_is_crown_body(file("body\n\n"), "body"));
+    assert!(!rev_is_crown_body(file("body\n"), "body\n\n"));
+    // At the 32 KiB cap the readbacks match; the revisions do not.
+    let long = "x".repeat(mesimon_core::board::NOTE_MAX_BYTES - 1);
+    assert!(rev_is_crown_body(file(&format!("{long}\n")), &long));
+    assert!(!rev_is_crown_body(file(&format!("{long}\n\n")), &long));
     assert!(same_crown_body("a", "a\n"));
     assert!(!same_crown_body("a ", "a"));
     assert!(!same_crown_body("a\n\n", "a"));
@@ -20800,8 +20814,10 @@ fn a_crown_body_matches_by_the_daemons_final_newline_rule() {
         );
         assert!(matches!(app.mode, Mode::CrownOffer { .. }));
         assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+        // Their file is what stays: its readback, less one final newline.
         let kept = app.crown_doc_bodies.get(&CrownScope::Global).and_then(|n| n.text.clone());
-        assert_eq!(kept.as_deref(), Some(theirs.as_str()));
+        let view = theirs.strip_suffix('\n').unwrap_or(&theirs);
+        assert_eq!(kept.as_deref(), Some(view));
     }
 }
 
@@ -20842,4 +20858,62 @@ fn an_unanswered_read_is_never_taken_for_an_existing_file() {
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
     assert_eq!(app.mode, Mode::Normal);
     assert!(app.status.contains("global CROWN.md saved"), "{}", app.status);
+}
+
+/// Step 2 (`View or edit playbook…`) on a read with no answer: `enter`
+/// reads again and draws the starter it can now show; only the next press
+/// saves it (T-1557).
+#[test]
+fn the_playbooks_enter_on_an_unread_frame_only_reads() {
+    use mesimon_core::command::CrownScope;
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.fail_crown_reads = 1;
+    });
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    press(&mut app, 'j');
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::CrownPlaybook { scope: CrownScope::Global, .. }));
+    assert!(app.ctx().crown_playbook_unread);
+    app.status.clear();
+    let frame = render(&app, 120, 30);
+    assert!(frame.iter().any(|l| l.contains("could not read global CROWN.md")), "{frame:#?}");
+    assert!(frame.iter().any(|l| l.contains("enter retry")), "{frame:#?}");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0, "the retry only reads");
+    assert!(matches!(app.mode, Mode::CrownPlaybook { .. }), "{:?}", app.mode);
+    assert_eq!(app.status, "global CROWN.md is absent ∙ enter saves the starter shown");
+    app.status.clear();
+    let frame = render(&app, 120, 30);
+    assert!(frame.iter().any(|l| l.contains("Own the outcome")), "the starter is drawn: {frame:#?}");
+    assert!(frame.iter().any(|l| l.contains("enter save")), "{frame:#?}");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(app.mode, Mode::Normal);
+}
+
+/// At the 32 KiB cap, another's file reads back as the very text sent; the
+/// revision, not the text, keeps it from being called saved (T-1557).
+#[test]
+fn a_capped_competing_file_is_never_called_saved() {
+    use mesimon_core::command::CrownScope;
+    let long = "x".repeat(mesimon_core::board::NOTE_MAX_BYTES - 1);
+    let mut b = fixture_tagged();
+    b.crown = Some(ulid_n(1));
+    let theirs = format!("{long}\n\n");
+    let (mut app, sent) = App::for_test_with(b, graphite(), |fake| {
+        fake.compete_on_create = Some(theirs.clone());
+        fake.lose_create_reply = true;
+        fake.cap_readback = true;
+    });
+    app.open_page(ulid_n(1));
+    app.open_crown_doc_editor_full(Some(ulid_n(1)), CrownScope::Global, false, Some(long.clone()), None)
+        .unwrap();
+    app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    let read = app.crown_doc_bodies.get(&CrownScope::Global).and_then(|n| n.text.clone());
+    assert_eq!(read.as_deref(), Some(long.as_str()), "the capped readback is the text sent");
+    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert!(matches!(app.mode, Mode::Editor(_)), "the draft stays: {:?}", app.mode);
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(count(&sent, "WriteCrownDoc"), 0);
 }
