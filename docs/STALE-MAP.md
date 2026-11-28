@@ -53400,3 +53400,12 @@ can outlive the process. Waiting on the socket alone can return too early. Delet
 the lockfile can let two daemons flock different inodes, so the probe opens the
 existing file read-only. A TUI connection can spawn or restart a daemon, so the
 command uses a one-shot request on the selected board's private socket.
+## Staged agy detach hook names its session (T-1561, 2026-11-28)
+The `client-attached` hook on a staged `msmn-init-*` session is `detach-client -s =<stage>`.
+`client-attached` is queued on tmux's global queue, so a bare `detach-client` resolves its
+client by newest activity across every session and can detach an operator attached
+elsewhere. This is distinct from T-1560 (unread attach PTY stalls). The regression test
+holds the hook at a `wait-for` barrier while the operator types, then asserts only the
+staged client detaches; it fails against bare `detach-client` on tmux 3.6a and 3.8 and
+passes with the named target on both. Refuted: a test with no barrier, which passed with
+either hook because the staged client was the newest anyway.
