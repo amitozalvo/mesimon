@@ -53378,3 +53378,11 @@ a written note.
 **Owed.** A live Claude Code publish's `PostToolUse` shape is from a transcript, not a captured
 hook frame; which files agy 1.5 marks user-facing beyond its plan and walkthrough; an existing note
 is not withdrawn when its file later turns private. Codex publishes nothing.
+
+## Prepare stable v0.1.0-beta.24 (T-1580, 2026-11-28)
+
+The stable notes cover the whole interval from v0.1.0-beta.23, including
+the unstable build's schema changes and the subsequent board import, stacked
+columns, artifact notes, mascot settings and crown delivery cues. The offline
+lock update changed only the seven workspace versions. Warm-tree all-target
+Clippy passed with the lint fixes committed separately before the bump.

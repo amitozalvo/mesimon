@@ -10,6 +10,94 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.24 — 2026-11-28
+
+### Upgrade
+
+- **Existing boards remain readable.** Tickets with open or recently closed
+  hands use ticket schema 8. An existing raise for you becomes an open hand.
+  Staged agy startups use session schema 4, and staged and in-flight prompts
+  use queue schemas up to 7. Older builds leave newer-schema files intact.
+- Board and session records also store workspace defaults, tier details,
+  crown ask counts, Codex side-chat activity and artifact revisions. Stacked
+  columns and mascot detail use optional settings.
+
+### Added
+
+- **Start a board like another one you have open.** Choose **Like another
+  board** in Setup, or **Settings › Behaviour › Import** on an existing board.
+  Choose which columns, tags and settings to copy. Mesimon tells you if a
+  column change would leave an existing ticket without a column.
+- **Two columns can share one space on the board.** In column settings,
+  choose **Stack** to put a column under its left neighbour. The pair shares
+  its width and folds together.
+- **Each question raised for you has its own place under Needs You.** Select
+  a hand to read it beside the conversation that raised it. Press `X` to
+  lower that hand, or choose **Lower** in paired Remote Control. It stays
+  open across turns until you lower it, its agent withdraws it, or the ticket
+  is archived.
+- **Ticket Notes collect published Claude pages and agy artifacts meant for
+  you.** Press Enter on a note to open the page or local file. In Remote
+  Control, **Open page** opens a published page in the browser. Later
+  revisions preserve your edits to a note.
+- **Crowns can use a global and a board-specific `CROWN.md`.** Edit either
+  from the crowned ticket's Notes. When both are absent, crowning offers an
+  editable starter. Open it again under **Settings › Crown › Playbook**.
+- **A crown can approve a single agy artifact plan or send it back** when
+  supervising a worker it started. Multiple artifacts stay in agy for review.
+  The ticket preview shows agy's task checklist and live thought summaries.
+  Working cards also show the current thought.
+- **Press `Ctrl+R` to choose a tier before launch**, including while creating
+  a ticket. The board and ticket composer show the selection.
+- **Remote Control can keep a plugged-in host awake** for 15 minutes after
+  interactive use. Enable **Awake on Remote Control** in Behaviour settings.
+
+### Changed
+
+- **Enter on a card opens its ticket page by default.** Choose **Agent**
+  under **Settings › Behaviour › Enter on a card** to open the agent directly.
+  Space always opens the ticket page.
+- **Crown lightning marks delivery.** A ticket page shows a count of crown
+  messages waiting for its agent. The crown's page also counts news waiting
+  to wake it. The bolt strikes when the message reaches its destination.
+- **The ticket mascot throws and receives lightning.** On wide pages it
+  grows large enough to show its props for reading, checking and delegating.
+  During compaction it shrinks and grows back. **Settings › Appearance ›
+  Mascot** selects high or low detail. Small pages use the small mascot.
+- **Crowns show launch tiers and the number of asks sent to each worker.**
+  An unstarted ticket that inherited a worktree default uses the checkout
+  when crowned. An explicit workspace choice is kept.
+- **Remote Control loads cards first on large boards.** Opening a ticket
+  loads its worktree details and live words. Column headings stay visible as
+  you scroll, and relay sign-in carries across open boards.
+- **Cost estimates include newer Claude, GPT and Gemini models.** Codex
+  totals follow rollout continuations. agy cost includes nested subagents,
+  while context usage follows the lead session.
+
+### Fixed
+
+- **Codex side chats keep the ticket's main conversation, preview, cost
+  history and resume target intact.** Active side chats hold the checkout
+  while they work. Waking a seat that needs hook review shows a trust
+  prompt on the card. Mesimon board tools use the ticket's tool tier
+  without a second per-tool Codex prompt.
+- **Claude child-agent events keep their own identity.** A child's prompt,
+  compaction or task stop preserves the lead conversation and pending
+  permission dialogs. Account, credential and rate-limit failures appear
+  with the corresponding action on the card.
+- **Queued asks survive background wakes and daemon handovers.** Linked-board
+  asks arrive in send order, and an unconfirmed delivery stays visible.
+  Workers monitoring a task or finishing a requested Codex `/compact` keep
+  their work from being reported as complete prematurely.
+- **Fresh agy sessions wait for the composer and board tools before the
+  first prompt.** Quota stops appear as usage limits. A single artifact
+  plan stays available for review across a handover.
+- **Creating a ticket keeps the card selected while it saves.** A failed
+  save restores the draft. Editing an ask or receiving a queued prompt
+  keeps the ticket preview fitted.
+- **The transcript command picker keeps shell variables with the commands
+  that use them.** Copying the selection includes the assignment.
+
 ## v0.1.0-beta.23.unstable.1 — 2026-11-28
 
 ### Upgrade
