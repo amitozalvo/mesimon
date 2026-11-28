@@ -82,14 +82,30 @@ pub fn preview_path(paths: &crate::paths::Paths, id: uuid::Uuid) -> PathBuf {
 
 /// Input readiness is independent of the configurable status line. Require
 /// the native text cursor in the composer; menus hide it, and tmux copy mode
-/// has no application cursor. Structured idle observation gates delivery too.
+/// has no application cursor. Reject Codex's pre-onboarding `loading` splash
+/// (`>_ OpenAI Codex …` / `loading`), which draws an empty composer row with
+/// an active cursor milliseconds before `Hooks need review` or folder trust
+/// replaces the screen (T-1564). Structured idle observation gates delivery too.
 pub fn input_ready(screen: &mesimon_backend_tmux::InputScreen) -> bool {
     let Some((x, y)) = screen.cursor else { return false };
     let Some(above) = screen.lines.get(..=y) else { return false };
     let Some(prompt) = prompt_row(above, '›') else { return false };
     // Wrapped/multiline input keeps the composer's two-column indentation.
     // Nothing below the cursor (including any status line) participates.
-    x >= 2 && above[prompt + 1..].iter().all(|line| line.is_empty() || line.starts_with("  "))
+    x >= 2
+        && !loading_splash(&above[..prompt])
+        && above[prompt + 1..].iter().all(|line| line.is_empty() || line.starts_with("  "))
+}
+
+/// Codex 0.171's startup splash draws `>_ OpenAI Codex …` with `loading`
+/// directly underneath before `config/read` and `hooks/list` finish (T-1564);
+/// once the session is up, that subtitle becomes the working directory.
+fn loading_splash(above_prompt: &[String]) -> bool {
+    let Some(banner) = above_prompt.iter().position(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    above_prompt[banner].trim_start().starts_with(">_ OpenAI Codex")
+        && above_prompt.get(banner + 1).is_some_and(|sub| sub.trim() == "loading")
 }
 
 /// The last composer row with this marker (alone or before a space) in `above`,
@@ -295,7 +311,18 @@ pub fn startup_attention(
     let folder_trust =
         screen.lines.iter().any(|line| line.trim_start().starts_with("Trust this folder?"))
             && text.contains("Trust and continue");
-    if folder_trust || text.contains("Hooks need review") || text.contains("Do you trust") {
+    let hook_review =
+        (screen.lines.iter().any(|line| line.trim_start().starts_with("Hooks need review"))
+            && (text.contains("Review hooks")
+                || text.contains("Trust all and continue")
+                || text.contains("Continue without trusting")))
+            || (screen.lines.iter().any(|line| line.trim() == "Hooks")
+                && text.contains("Lifecycle hooks from config")
+                && (text.contains("hooks need review")
+                    || text.contains("t trust all")
+                    || text.contains("esc close")))
+            || text.contains("Press t to trust all;");
+    if folder_trust || hook_review || text.contains("Do you trust") {
         Some(Reason::Trust)
     } else if text.contains("Sign in with ChatGPT") || text.contains("Sign in with an API key") {
         Some(Reason::Auth)
@@ -1315,13 +1342,57 @@ mod input_tests {
     #[test]
     fn startup_trust_recognizes_current_and_older_native_dialogs() {
         use mesimon_core::board::Reason;
+        // Exact Codex 0.171 `Hooks need review` startup prompt captured on T-1493 / T-1564.
+        let hooks_need_review = "\
+  Hooks need review
+  2 hooks are new or changed.
+  Hooks can run outside the sandbox after you trust them.
+
+
+› 1. Review hooks
+  2. Trust all and continue
+  3. Continue without trusting (hooks won't run)
+
+  enter confirm · esc skip";
+        // Selecting `1. Review hooks` opens the `/hooks` inspector panel before closing to composer.
+        let hooks_panel_untrusted = "\
+  >_ OpenAI Codex (v0.171.0)
+     /repo/worktree
+
+  Hooks
+  Lifecycle hooks from config and enabled plugins.
+
+  ⚠ 2 hooks need review before they can run.
+
+  Event                 Installed   Active      Review      Description
+
+› PreToolUse            1           0           1           Before a tool executes
+  SessionStart          1           0           1           When a new session starts
+
+  t trust all · enter review · esc close";
+        let hooks_panel_trusted = "\
+  >_ OpenAI Codex (v0.171.0)
+     /repo/worktree
+
+  Hooks
+  Lifecycle hooks from config and enabled plugins.
+
+  Event                 Installed   Active      Description
+
+› PreToolUse            1           1           Before a tool executes
+
+  enter details · esc close";
         for dialog in [
             "/repo/worktree\n  Trust this folder?\n› 1. Trust and continue\n  2. Quit",
             "  Trust this folder? Codex can read, edit, and run files here, subject to\n  your permission settings.\n› 1. Trust and continue\n  2. Quit",
             "Do you trust the contents of this directory?\n› 1. Yes, proceed",
             "Hooks need review\n1. Review hooks\n2. Trust all and continue",
+            hooks_need_review,
+            hooks_panel_untrusted,
+            hooks_panel_trusted,
+            "Hooks\nPress t to trust all; esc to close",
         ] {
-            assert_eq!(startup_attention(&screen(dialog, None)), Some(Reason::Trust));
+            assert_eq!(startup_attention(&screen(dialog, None)), Some(Reason::Trust), "{dialog}");
             let composer = format!("{dialog}\n› ");
             assert_eq!(
                 startup_attention(&screen(&composer, Some((2, composer.lines().count() - 1)))),
@@ -1329,12 +1400,23 @@ mod input_tests {
                 "a live composer wins over historical dialog text"
             );
         }
+        // Codex 0.171's pre-onboarding `loading` splash places an active cursor on `› Ask Codex…`
+        // ~50 ms before `Hooks need review` replaces the screen (T-1564): never ready yet, while
+        // the real banner with its working directory is.
+        let loading = "\n  >_ OpenAI Codex (v0.171.0)\n     loading\n\n› Ask Codex to do anything\n\n  ? for shortcuts";
+        assert!(!input_ready(&screen(loading, Some((2, 4)))));
+        assert_eq!(startup_attention(&screen(loading, Some((2, 4)))), None);
+        let loaded = loading.replace("     loading", "     /repo/worktree");
+        assert!(input_ready(&screen(&loaded, Some((2, 4)))));
+
         for text in [
             "The question was: Trust this folder?",
             "Trust this folder?\nAn explanation without the native choices",
+            "The prompt was: Hooks need review",
+            "Hooks need review\nAn explanation without the native choices",
             "Select a model\n› 1. Continue",
         ] {
-            assert_eq!(startup_attention(&screen(text, None)), None);
+            assert_eq!(startup_attention(&screen(text, None)), None, "{text}");
         }
         assert_eq!(startup_attention(&screen("Sign in with ChatGPT", None)), Some(Reason::Auth));
     }

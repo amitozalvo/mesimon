@@ -1640,6 +1640,124 @@ fn resumed_codex_reports_native_trust_without_fresh_prefill_and_recovers_to_idle
     );
 }
 
+/// T-1564: waking a sleeping crown-started Codex worker whose startup shows
+/// Codex 0.171's `loading` splash (`cursor = [2, 4]`) and then `"Hooks need
+/// review"` while the runtime is still `Spawning` (`publish: false`) must flag
+/// `TRUST` (`needs_you`) immediately instead of stalling in `starting`, emit no
+/// crown wake on `Trust`, keep a queued crown ask held until the person
+/// confirms, and then transition cleanly to `Idle` -> `Running` to drain the ask.
+#[test]
+fn woken_codex_hooks_need_review_after_loading_splash_flags_trust_and_drains_queued_crown_ask() {
+    let Some(h) = Fixture::boot("provider-wake-hooks-review") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let crown_ticket = ticket(&mut c, "crown coordinator", None);
+    let crown_id = c.spawn_claude(crown_ticket);
+    h.codex_ready(&mut c, crown_id);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_ticket }), Response::Ok));
+
+    let worker_ticket = ticket(&mut c, "research worker", None);
+    assert!(matches!(c.crown_start(crown_id, "T-2", "worktree"), Response::AgentStarted { .. }));
+    wait_until(Duration::from_secs(15), "worker seat spawned", || {
+        c.board().live_agent(worker_ticket).is_some()
+    });
+    let worker_id = c.board().live_agent(worker_ticket).unwrap().id;
+    h.codex_ready(&mut c, worker_id);
+    // Finish the initial brief turn so the worker can sleep cleanly with a thread id.
+    wait_until(Duration::from_secs(10), "initial brief submitted", || submits(&h, worker_id) == 1);
+    h.control(
+        worker_id,
+        json!({"state":{"state":"idle","stop_reason":"end_turn"},"turn_id":"turn-1"}),
+    );
+    c.await_state(worker_id, "initial turn ended", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+    assert!(matches!(c.request(Command::SleepSession { id: worker_id }), Response::Ok));
+    wait_until(Duration::from_secs(10), "Codex worker stopped before wake", || {
+        !session(&mut c, worker_id).codex_stopping
+            && session(&mut c, worker_id).state == SessionState::Sleeping
+    });
+    // Clear any prior crown wake delivery state on the crown seat.
+    let _ = std::fs::remove_file(h.owner.dir.join(format!("{crown_id}.input")));
+
+    // Stage Codex 0.171's `loading` splash with active composer cursor and `publish: false`
+    // (runtime snapshot stays `Spawning`, before `thread/resume` completes).
+    std::fs::write(
+        h.owner.dir.join("initial-screen.json"),
+        serde_json::to_vec(&json!({
+            "screen": "\r\n  >_ OpenAI Codex (v0.171.0)\r\n     loading\r\n\r\n› Ask Codex to do anything\r\n\r\n  ? for shortcuts",
+            "cursor": [2, 4]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    h.control(worker_id, json!({"publish": false}));
+
+    // Wake the worker via crown `ask_agent`, queueing the follow-up words.
+    assert!(matches!(
+        c.crown_ask(
+            crown_id,
+            "T-2",
+            "check hooks review",
+            mesimon_core::command::Deliver::Idle,
+            None,
+        ),
+        Response::AgentAsked { .. }
+    ));
+    wait_until(Duration::from_secs(15), "worker woken into Spawning", || {
+        session(&mut c, worker_id).state == SessionState::Spawning
+    });
+    // Let the startup sampler observe the `loading` splash frame first.
+    std::thread::sleep(Duration::from_millis(1200));
+
+    // Codex replaces the splash with `"Hooks need review"` while still before `thread/resume`.
+    h.control(
+        worker_id,
+        json!({
+            "publish": false,
+            "screen": "  Hooks need review\r\n  2 hooks are new or changed.\r\n  Hooks can run outside the sandbox after you trust them.\r\n› 1. Review hooks\r\n  2. Trust all and continue\r\n  3. Continue without trusting (hooks won't run)\r\n  enter confirm · esc skip",
+            "cursor": null
+        }),
+    );
+    c.await_state(worker_id, "Hooks need review flagged as Trust", |state| {
+        *state == SessionState::RequiresAction { reason: mesimon_core::board::Reason::Trust }
+    });
+    let view = c.agent_read(crown_id, "T-2").expect("get_ticket on trust");
+    assert_eq!(view.state.as_ref().map(|s| s.state.as_str()), Some("needs-you"));
+    assert_eq!(view.needs_you.as_ref().map(|n| n.reason.as_str()), Some("trust"));
+    assert!(c.board().needs_you_tickets(0).contains(&worker_ticket));
+    assert!(
+        !h.owner.dir.join(format!("{worker_id}.input")).exists()
+            || !std::fs::read_to_string(h.owner.dir.join(format!("{worker_id}.input")))
+                .unwrap_or_default()
+                .contains("check hooks review"),
+        "queued ask must not be pasted into Hooks need review"
+    );
+    assert!(
+        !std::fs::read_to_string(h.owner.dir.join(format!("{crown_id}.input")))
+            .unwrap_or_default()
+            .contains("trust"),
+        "Reason::Trust stays person-only and sends no trust wake to the crown"
+    );
+
+    // Person confirms `"2. Trust all and continue"`: thread resumes to idle composer,
+    // session leaves Trust, and the queued crown ask drains cleanly into a running turn.
+    h.control(
+        worker_id,
+        json!({
+            "publish": true,
+            "state": {"state": "idle", "stop_reason": "unknown"},
+            "screen": "  >_ OpenAI Codex (v0.171.0)\r\n     /repo\r\n\r\n› Ask Codex to do anything\r\n\r\n  GPT-6.2-Astra default · /repo",
+            "cursor": [2, 3]
+        }),
+    );
+    c.await_state(worker_id, "queued ask drains into Running after trust confirmed", |state| {
+        *state == SessionState::Running
+    });
+    let sent = std::fs::read_to_string(h.owner.dir.join(format!("{worker_id}.input"))).unwrap();
+    assert_eq!(sent.matches("check hooks review").count(), 1, "{sent}");
+}
+
 #[test]
 fn uncertain_cleanup_requires_new_human_acknowledgement_and_retains_old_evidence() {
     let Some(h) = Fixture::boot_with_spawn_failure("provideruncertainresume", true) else { return };
