@@ -291,9 +291,18 @@ pub(crate) fn touched_note(
     // witness with none (its sample failed, or an older build's entry) has
     // nothing to check against, and publishes only on fresh evidence: a
     // sidecar that says, now, that the file is meant for the person.
-    if !witnessed.is_empty() && revision(&file).as_deref() != Some(witnessed) {
+    let stamp = if witnessed.is_empty() {
+        // Unbound: the revision the sidecar is about to vouch for, sampled
+        // first, is the one the read is held to.
+        match revision(&file) {
+            Some(now) => now,
+            None => return AgyRead::Retry,
+        }
+    } else if revision(&file).as_deref() == Some(witnessed) {
+        witnessed.to_owned()
+    } else {
         return AgyRead::Retry;
-    }
+    };
     match sidecar_read(brain, lead, name) {
         Sidecar::Unreadable => return AgyRead::Retry,
         Sidecar::Meta(meta) if classify(&meta) != Class::Public => return AgyRead::Gone,
@@ -307,7 +316,6 @@ pub(crate) fn touched_note(
         }
     });
     let read = (|| {
-        let stamp = if witnessed.is_empty() { revision(&file)? } else { witnessed.to_owned() };
         if revision(&file)? != stamp {
             return None;
         }

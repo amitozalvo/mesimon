@@ -604,4 +604,17 @@ fn an_unbound_witness_publishes_only_on_a_fresh_sidecar() {
     assert!(matches!(artifacts::touched_note(&brain, A, "w.md", "", &[]), AgyRead::Body(_)));
     std::fs::write(dir.join("w.md.metadata.json"), r#"{"userFacing": false}"#).unwrap();
     assert_eq!(artifacts::touched_note(&brain, A, "w.md", "", &[]), AgyRead::Gone);
+    // The sidecar vouches for the revision sampled before it was read: an
+    // edit and a private flip after it are a retry, never private text.
+    std::fs::write(dir.join("w.md.metadata.json"), r#"{"userFacing": true}"#).unwrap();
+    let (file, side) = (dir.join("w.md"), dir.join("w.md.metadata.json"));
+    artifacts::BEFORE_READ.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(&file, "# PRIVATE, now").unwrap();
+            std::fs::write(&side, r#"{"userFacing": false}"#).unwrap();
+        }));
+    });
+    let found = artifacts::touched_note(&brain, A, "w.md", "", &[]);
+    artifacts::BEFORE_READ.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(found, AgyRead::Retry);
 }

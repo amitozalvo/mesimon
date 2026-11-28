@@ -80,10 +80,34 @@ pub fn redact_host_paths(text: &str, roots: &[&str]) -> String {
         let web = rest.get(..8).is_some_and(|h| h.eq_ignore_ascii_case("https://"))
             || rest.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("http://"));
         if web {
-            let end = rest
-                .find(|ch: char| ch.is_whitespace() || ENDS.contains(&ch))
-                .unwrap_or(rest.len());
-            let url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '_', '~']);
+            // The address runs to a space, `<`, `>`, `"`, a backtick or a
+            // bracket it did not open; `*`, `'` and `_` inside it are its
+            // own. Only what ends it can be emphasis or punctuation.
+            let (mut parens, mut squares) = (0usize, 0usize);
+            let mut end = rest.len();
+            for (i, ch) in rest.char_indices() {
+                let stop = match ch {
+                    _ if ch.is_whitespace() => true,
+                    '<' | '>' | '"' | '`' => true,
+                    '(' => {
+                        parens += 1;
+                        false
+                    }
+                    '[' => {
+                        squares += 1;
+                        false
+                    }
+                    ')' => parens.checked_sub(1).map(|p| parens = p).is_none(),
+                    ']' => squares.checked_sub(1).map(|s| squares = s).is_none(),
+                    _ => false,
+                };
+                if stop {
+                    end = i;
+                    break;
+                }
+            }
+            let url =
+                rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '~', '\'']);
             out.push_str(url);
             prev = url.chars().last();
             rest = &rest[url.len()..];
@@ -226,6 +250,9 @@ mod tests {
             "**/clear** and _/review_",
             "**https://claude.ai/artifact/abc/x**",
             "**https://docs.test/guide/_/api/v1**",
+            "[API](https://docs.test/releases/*/api/v1)",
+            "https://docs.test/O'Brien/_/api/v1",
+            "(see https://en.test/wiki/A_(b)/c_d/e) and **/clear**",
             "see _https://docs.test/a/_b_/c_ and (http://h/x/_/y).",
             "HTTPS://Docs.Test/_/a/b",
             "https://claude.ai/artifact/abc/x and http://h/a/b",
