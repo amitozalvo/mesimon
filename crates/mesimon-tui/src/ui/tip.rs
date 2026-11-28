@@ -139,7 +139,7 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
                 return None;
             }
             let (x0, x1, n) = pointed(&marks.keys, (px, py))?;
-            let key = format!("{}{n}", mesimon_core::board::KEY_PREFIX);
+            let key = crate::rich::ticket_key(n)?;
             let ticket = app.board.ticket_by_key(&key).map(|t| t.id)?;
             if Some(ticket) == area.ticket {
                 return None;
@@ -249,7 +249,9 @@ fn place(area: Rect, a: Anchor, title: &str, meta: &str, walked: bool) -> Option
     for rows in shapes {
         let h = rows.len() as u16 + 2;
         let words = rows.iter().map(|(t, _)| t.width()).max().unwrap_or(0) as u16;
-        let w = (words + 4).max(KEYS.width() as u16 + 6).min(max_w);
+        // Room for ` enter open ` in the bottom edge on every box, a rule
+        // cell clear of each corner (`keys_at`), whichever way it hangs.
+        let w = (words + 4).max(KEYS.width() as u16 + 7).min(max_w);
         let below = if h <= below_room {
             true
         } else if h <= above_room {
@@ -550,6 +552,16 @@ mod tests {
         // Unwalked the box keeps its own width.
         let plain = place(area, a, "T", "TODO for 2d", false).unwrap();
         assert!(plain.rect.width <= tip.rect.width);
+    }
+
+    /// Below its key the notch is in the top edge; a short title's box
+    /// still has the room for its keys (round 2).
+    #[test]
+    fn a_walked_tip_below_has_room_for_its_keys() {
+        let area = Rect { x: 0, y: 0, width: 120, height: 20 };
+        let tip = place(area, anchor_at(30, 32, 2), "T", "TODO for 2d", true).unwrap();
+        assert!(tip.below);
+        assert!(keys_at(tip.rect.x, tip.rect.width, None).is_some(), "{tip:?}");
     }
 
     #[test]

@@ -53860,6 +53860,19 @@ moved. `cargo ut --no-fail-fast` failed the daemon's `working_relay_survives_des
 under the suite's load, as round 0's did; it passed alone three times and the diff touches no
 daemon file: a rerun, not a repair, and a load-sensitive test worth its own ticket.
 
+**Round 2.** The mark spells an interned key (`rich::ticket_key`), the finder's own spelling,
+not a parsed number: `T-01` is not T-1 and `T-65536` tips. A shell fence's rows (and an untagged
+fence's command rows) carry no ticket marks: their keys are the command's arguments. A wide
+letter's tail cells are its mark's too (`[界](T-2)` tips from both cells). Each marked
+occurrence has its own `Emph::occ`, so the blank between `T-1 T-1` is no one's and each tips
+over itself, while one label's words still share theirs. Every box has room for ` enter open `
+(`KEYS + 7`), below its key too. The grey ramp's floor is 232: Green's, Rosé's and Ice's 233
+steps to it, not to the cube's white 231. Tests: `the_mark_carries_the_key_as_spelled`,
+`a_key_in_a_command_hangs_no_tip` (a text fence as the control),
+`both_cells_of_a_wide_label_hang_the_tip`, `adjacent_occurrences_stay_apart` (hover and walk),
+`a_short_titles_walked_tip_below_keeps_its_keys`, `a_dark_256_colour_ground_steps_to_the_ramps_floor`,
+`tip::tests::a_walked_tip_below_has_room_for_its_keys`.
+
 **Refuted / not built.** A one-row tip (revision 2): it read as one more line of the
 conversation. Holding the archive on every page and reader so archived keys tip there too
 (B2's suggestion): one archive read per snapshot and a change to what `^n` walks; the

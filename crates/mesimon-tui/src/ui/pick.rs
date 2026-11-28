@@ -14,6 +14,7 @@
 use ratatui::layout::Position;
 use ratatui::style::{Color, Modifier};
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::theme::Theme;
@@ -47,9 +48,15 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
             if cell.underline_color == crate::rich::PICK_MARK || key.is_some() {
                 cell.modifier.remove(Modifier::UNDERLINED);
                 cell.underline_color = Color::Reset;
-                match key {
-                    Some(n) => keys.push((Position { x, y }, n)),
-                    None => picked.push(Position { x, y }),
+                // A wide letter's cells past its own are the letter's too
+                // (T-1576 review: `[界](T-2)`'s right half hung nothing).
+                let span = cell.symbol().width().max(1) as u16;
+                for dx in 0..span.min(area.right() - x) {
+                    let at = Position { x: x + dx, y };
+                    match key {
+                        Some(n) => keys.push((at, n)),
+                        None => picked.push(at),
+                    }
                 }
             }
         }

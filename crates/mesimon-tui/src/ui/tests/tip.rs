@@ -483,3 +483,106 @@ fn a_256_colour_cube_ground_casts_a_shadow() {
         }
     }
 }
+
+/// Round 2, first: the mark carries the key as the link finder spelled it.
+/// `T-01` is not T-1's key (the walk does not resolve it), and a key past
+/// any 16-bit number still tips.
+#[test]
+fn the_mark_carries_the_key_as_spelled() {
+    let (app, path) = app_saying("tip-zero", "See T-01 here, then T-1 there.");
+    assert!(!shows_tip(&point(&app, "T-01 here", 1)), "T-01 is not T-1");
+    assert!(shows_tip(&point(&app, "T-1 there", 1)), "the control: T-1 tips");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+
+    let (mut app, path) = app_saying("tip-big", "See T-65536 here.");
+    std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(2)).unwrap().short_key =
+        "T-65536".into();
+    let lines = point(&app, "T-65536 here", 2);
+    assert!(lines.join("\n").contains("│ Keymap validator"), "{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 2, second: a shell fence's rows are commands; a key in one is the
+/// command's argument and hangs no tip. The same row in a text fence does.
+#[test]
+fn a_key_in_a_command_hangs_no_tip() {
+    let (app, path) = app_saying("tip-bash", "Run this:\n\n```bash\necho T-1 done\n```");
+    assert!(!shows_tip(&point(&app, "T-1 done", 0)), "a command's argument");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    let (app, path) = app_saying("tip-text", "Read this:\n\n```text\nsee T-1 done\n```");
+    assert!(shows_tip(&point(&app, "T-1 done", 0)), "the control: a text fence's key tips");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 2, third: both cells of a wide label letter are the link's.
+#[test]
+fn both_cells_of_a_wide_label_hang_the_tip() {
+    let (app, path) = app_saying("tip-wide", "See [界](T-2) for it.");
+    for off in [0, 1] {
+        let lines = point(&app, "界", off);
+        assert!(
+            lines.join("\n").contains("│ Keymap validator"),
+            "cell {off}:\n{}",
+            lines.join("\n")
+        );
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 2, fourth: two occurrences side by side stay two; the blank
+/// between them is no one's, and each hangs its tip over itself.
+#[test]
+fn adjacent_occurrences_stay_apart() {
+    let (mut app, path) = app_saying("tip-adjacent", "Then T-1 T-1 again.");
+    assert!(!shows_tip(&point(&app, "T-1 T-1", 3)), "the blank between them");
+    let buf = {
+        let lines = render(&app, 120, 30);
+        let (x, y) = spot(&lines, "T-1 T-1");
+        app.pointer.set(Some((x + 5, y)));
+        let buf = cells(&app, 120, 30);
+        assert_eq!(
+            buf[(x + 5, y + 1)].symbol(),
+            "┴",
+            "over the second:\n{}",
+            lines_of(&buf).join("\n")
+        );
+        buf
+    };
+    let _ = buf;
+    app.pointer.set(None);
+    let _ = cells(&app, 120, 30);
+    next_link(&mut app);
+    let buf = risen(&mut app, 120, 30);
+    let lines = lines_of(&buf);
+    let (x, y) = spot(&lines, "T-1 T-1");
+    assert_eq!(buf[(x + 1, y + 1)].symbol(), "┴", "walked, over the first:\n{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 2, fifth: a short title's walked box hung below keeps ` enter open `
+/// in its lower edge.
+#[test]
+fn a_short_titles_walked_tip_below_keeps_its_keys() {
+    let (mut app, path) = app_saying("tip-short", "The walk came from T-1, measured since.");
+    std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(1)).unwrap().title = "T".into();
+    let _ = cells(&app, 120, 30);
+    next_link(&mut app);
+    let lines = lines_of(&risen(&mut app, 120, 30));
+    let (_, ky) = spot(&lines, "T-1,");
+    let text = lines.join("\n");
+    assert!(lines[ky as usize + 2].contains("│ T "), "the short title:\n{text}");
+    assert!(lines[ky as usize + 4].contains("╰─ enter open ──╯"), "the lower edge:\n{text}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Round 2, sixth: a dark 256-colour ground at the ramp's second step (233:
+/// Green, Rosé, Ice) steps to its floor, 232, never to the cube's white.
+#[test]
+fn a_dark_256_colour_ground_steps_to_the_ramps_floor() {
+    use ratatui::style::Color;
+    for flavor in [Flavor::Green, Flavor::Rose, Flavor::Ice] {
+        let theme = Theme::new(flavor, Profile::Ansi256);
+        assert_eq!(theme.bg, Some(Color::Indexed(233)), "{flavor:?}");
+        assert_eq!(theme.tip_shadow(), Some(Color::Indexed(232)), "{flavor:?}");
+    }
+}

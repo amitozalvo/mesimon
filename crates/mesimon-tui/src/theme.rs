@@ -1472,7 +1472,9 @@ pub(crate) const TIP_RISE_MS: u64 = LINK_ACK_UP_MS;
 /// and the sixteen terminal colours, have no darker step the theme knows.
 fn shadow_256(n: u8) -> Option<Color> {
     match n {
-        233..=255 => Some(Color::Indexed(n - 2)),
+        // The ramp's floor is 232: 233 steps to it, never to 231, the
+        // cube's white (T-1576 review).
+        233..=255 => Some(Color::Indexed((n - 2).max(232))),
         232 => None,
         17..=231 => {
             let c = n - 16;

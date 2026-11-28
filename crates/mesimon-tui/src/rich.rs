@@ -289,11 +289,21 @@ struct Emph {
     url: bool,
     /// Only the transcript's explicitly selected target.
     selected: bool,
-    /// The ticket key this run is a link to, by number (T-1576): what the
-    /// link finder resolved it to before wrapping, so a ticket key's tip
-    /// under the pointer reads the link, never the letters (`[T-1](T-2)`
-    /// is T-2's; `界T-1` is no key).
+    /// The ticket key this run is a link to (T-1576), as the link finder
+    /// spelled it, interned (`ticket_key`): resolved before wrapping, so a
+    /// ticket key's tip under the pointer reads the link, never the letters
+    /// (`[T-1](T-2)` is T-2's; `界T-1` is no key; `T-01` is `T-01`).
     ticket: Option<u16>,
+    /// Which occurrence of a marked target this run is part of (T-1576):
+    /// the words of one link share it, so the blank between them is the
+    /// link's; two occurrences side by side do not, so theirs is no one's.
+    occ: u32,
+}
+
+/// A fresh occurrence for a marked target's runs.
+fn fresh_occ() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed).max(1)
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -693,12 +703,13 @@ fn target_runs(text: &str, emph: Emph, selected: Option<&mesimon_core::links::Fo
         // The selected target, else a ticket key (T-1576): split out and
         // marked, each with what the link finder read it as.
         let mark = match found.iter().find(|link| Some(&link.target) == selected) {
-            Some(link) => Some((link.target.spelling(), Emph { selected: true, ..emph })),
+            Some(link) => {
+                Some((link.target.spelling(), Emph { selected: true, occ: fresh_occ(), ..emph }))
+            }
             None => match found.as_slice() {
                 [link] => match &link.target {
-                    Found::Ticket(key) => {
-                        ticket_number(key).map(|n| (key.clone(), Emph { ticket: Some(n), ..emph }))
-                    }
+                    Found::Ticket(key) => intern_key(key)
+                        .map(|n| (key.clone(), Emph { ticket: Some(n), occ: fresh_occ(), ..emph })),
                     _ => None,
                 },
                 _ => None,
@@ -1042,18 +1053,23 @@ fn link(
     // The label is the link to the url's target (T-1576): a ticket there
     // marks the label as that ticket's, whatever the label says.
     let ticket = match mesimon_core::links::classify_target(&url) {
-        Some(mesimon_core::links::Found::Ticket(key)) if !marked => ticket_number(&key),
+        Some(mesimon_core::links::Found::Ticket(key)) if !marked => intern_key(&key),
         _ => None,
     };
+    let occ = if marked || ticket.is_some() { fresh_occ() } else { 0 };
     let mut runs: Vec<Run> = inline(&label, None)
         .into_iter()
-        .map(|r| Run { text: r.text, emph: Emph { em: true, selected: marked, ticket, ..r.emph } })
+        .map(|r| Run {
+            text: r.text,
+            emph: Emph { em: true, selected: marked, ticket, occ, ..r.emph },
+        })
         .collect();
     if !url.is_empty() && url != label.trim() {
         let mut e = emph;
         e.url = true;
         e.selected = marked;
         e.ticket = ticket;
+        e.occ = occ;
         runs.push(Run { text: format!(" {url}"), emph: e });
     }
     Some((runs, end + 1))
@@ -1116,14 +1132,14 @@ pub(crate) fn is_picked(style: Style) -> bool {
 /// The mark every ticket key's cells carry out of the renderer (T-1576),
 /// read off the finished frame by `ui::pick` like `PICK_MARK` and stripped
 /// there: an underline whose colour, in a band no theme holds (red channel
-/// 2), spells the key's number. What the pointer rests on is the link the
-/// finder resolved, as `^n` walks it.
+/// 2), spells the interned key (`ticket_key`). What the pointer rests on is
+/// the link the finder resolved, as `^n` walks it.
 pub(crate) fn ticket_marked(style: Style, n: u16) -> Style {
     let [hi, lo] = n.to_be_bytes();
     style.add_modifier(Modifier::UNDERLINED).underline_color(ratatui::style::Color::Rgb(2, hi, lo))
 }
 
-/// The key number a ticket mark spells, if `color` is one.
+/// The interned key a ticket mark spells, if `color` is one.
 pub(crate) fn ticket_mark_of(color: ratatui::style::Color) -> Option<u16> {
     match color {
         ratatui::style::Color::Rgb(2, hi, lo) => Some(u16::from_be_bytes([hi, lo])),
@@ -1131,9 +1147,32 @@ pub(crate) fn ticket_mark_of(color: ratatui::style::Color) -> Option<u16> {
     }
 }
 
-/// A key's number, where it is a key the mark can spell.
-fn ticket_number(key: &str) -> Option<u16> {
-    key.strip_prefix(mesimon_core::board::KEY_PREFIX)?.parse().ok()
+/// The keys the marks spell, exactly as the link finder read them (T-1576
+/// review: a parsed number turned `T-01` into `T-1` and could not hold
+/// `T-65536`). A key is interned once for the process; past 65,536
+/// distinct keys a new one carries no mark.
+fn keys() -> &'static std::sync::Mutex<(Vec<String>, std::collections::HashMap<String, u16>)> {
+    static KEYS: std::sync::OnceLock<
+        std::sync::Mutex<(Vec<String>, std::collections::HashMap<String, u16>)>,
+    > = std::sync::OnceLock::new();
+    KEYS.get_or_init(Default::default)
+}
+
+fn intern_key(key: &str) -> Option<u16> {
+    let mut held = keys().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(n) = held.1.get(key) {
+        return Some(*n);
+    }
+    let n = u16::try_from(held.0.len()).ok()?;
+    held.0.push(key.to_string());
+    held.1.insert(key.to_string(), n);
+    Some(n)
+}
+
+/// The key interned as `n`.
+pub(crate) fn ticket_key(n: u16) -> Option<String> {
+    let held = keys().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    held.0.get(usize::from(n)).cloned()
 }
 
 /// The mark on the selected open ask's heading words (T-1479: who raised it
@@ -1501,12 +1540,15 @@ impl Out<'_> {
         for (i, r) in rows.iter().enumerate() {
             let command = marked.iter().any(|at| at.contains(&i));
             let held_row = is_shell(info) || held.iter().any(|(_, at)| at.contains(&i));
-            let selected = if held_row { None } else { self.selected };
             let row = |style: Style| {
                 if command {
                     command_row(r, inner, style, loose)
+                } else if held_row {
+                    // A command's row is the command's (T-1141): a key in
+                    // its arguments is no link, and wears no mark (T-1576).
+                    vec![Span::styled(crate::text::truncate(r, inner), style)]
                 } else {
-                    literal(r, inner, style, selected)
+                    literal(r, inner, style, self.selected)
                 }
             };
             let spans = match self.paint.code_bg {
