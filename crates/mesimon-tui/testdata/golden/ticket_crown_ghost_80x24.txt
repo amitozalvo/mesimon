@@ -1,0 +1,24 @@
+ TICKET (T-1)   mesimon › kanban-tui
+
+ ♛ Decay treatments
+  FTR  ∙ TODO for >1y ∙ created >1y ago ∙ on claude ∙ ^r next
+
+
+  SESSIONS                                                                   0
+
+  + agent session
+
+
+  NOTES                                                                      0
+
+  ♛ global CROWN.md                                                   none yet
+  ♛ board CROWN.md                                                    none yet
+  N new note
+
+
+
+
+
+
+
+ jk select row ∙ enter edit starter ∙ shift+enter start + ask agent      ? keys

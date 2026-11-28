@@ -1,0 +1,30 @@
+ TICKET (T-1)   mesimon › kanban-tui
+
+ ♛ Decay treatments
+  FTR  ∙ TODO for >1y ∙ created >1y ago ∙ on claude ∙ ^r next
+
+
+  BOARD CROWN.MD ∙ .mesimon/CROWN.md                                                       SESSIONS                  0
+
+   No board playbook yet.                                                                  + agent session
+
+   This one holds this repository's own crown conventions: its workflow, review and
+   merge preferences, read after the global playbook. Use it for what is true here and     NOTES                     0
+   nowhere else.
+                                                                                           ♛ global CROWN.md       >1y
+   BOARD STUB                                                                              ♛ board CROWN.md   none yet
+                                                                                           N new note
+   Board crown instructions
+
+   • Workflow & conventions:
+   • Review & merge preferences:
+
+
+
+                                                                                               ▄▀▀▀▀▄
+                                                                                              ██▀███▀█
+                                                                                             ██████████
+                                                                                             ▀█████▀███
+                                                                                              ▀▀▀█▀▀▀▀
+
+ jk select row ∙ enter add starter ∙ shift+enter start + ask agent ∙ shift+tab own worktree ∙ r rename           ? keys

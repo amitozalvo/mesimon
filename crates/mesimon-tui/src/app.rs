@@ -1602,7 +1602,29 @@ pub enum RailRow<'a> {
     Hand(usize),
     /// A user-authored `CROWN.md` file above `notes` on a crowned ticket (T-1515).
     CrownDoc(&'a mesimon_core::command::CrownDocMeta),
+    /// A missing global or board `CROWN.md` on the crowned ticket (T-1557):
+    /// a quiet row whose preview says what the file is for, and whose keys
+    /// add the starter or open it in the editor first.
+    CrownGhost(mesimon_core::command::CrownScope),
     Note(&'a NoteMeta),
+}
+
+/// One `♛` row at the top of a crowned ticket's notes (T-1557): a file on
+/// disk, or the ghost of a missing one, in `CrownScope::ALL` order.
+#[derive(Debug, Clone, Copy)]
+pub enum CrownRow<'a> {
+    Doc(&'a mesimon_core::command::CrownDocMeta),
+    Ghost(mesimon_core::command::CrownScope),
+}
+
+/// What `ReadCrownDoc` says is at a ghost row's path right now (T-1557):
+/// the one answer a ghost's keys act on, read when the key is pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GhostDisk {
+    Absent,
+    Empty,
+    Active,
+    Blocked(String),
 }
 
 /// The page and row before a move, and the hand row being left with its
@@ -2257,6 +2279,9 @@ pub struct App {
     /// pre-existing empty regular file or oversize/non-regular path, T-1554).
     pub(crate) crown_doc_disk_probe:
         std::collections::HashMap<mesimon_core::command::CrownScope, CrownDiskProbe>,
+    /// The ghost `CROWN.md` row this visit already probed (T-1557): its
+    /// preview reads the disk once per entry to the row, never per tick.
+    pub(crate) ghost_visit: Option<(ulid::Ulid, mesimon_core::command::CrownScope)>,
     /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
     /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
@@ -3223,6 +3248,7 @@ impl App {
             crown_docs: snap.crown_docs,
             crown_doc_bodies: std::collections::HashMap::new(),
             crown_doc_disk_probe: std::collections::HashMap::new(),
+            ghost_visit: None,
             crown_offer_skipped_session: false,
             crown_playbook_max_scroll: std::cell::Cell::new(0),
             link_strikes: Vec::new(),
@@ -3437,6 +3463,11 @@ impl App {
     /// pane has, under the board's own floor.
     pub(crate) fn is_practice(&self) -> bool {
         self.practice
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_practice(&mut self, on: bool) {
+        self.practice = on;
     }
 
     /// The title of the card under the cursor, for the tour's checks.
@@ -5540,6 +5571,15 @@ impl App {
         }
     }
 
+    /// Draw-side write of the ticket page's two-zone breakpoint
+    /// (`Ctx::crown_ghost_previewed`, T-1557): the cached `Ctx` goes when it
+    /// changed, so a ghost row's `enter` hint and its action read one width.
+    pub(crate) fn set_page_zone(&self, two: bool) {
+        if self.page_zone.replace(two) != two {
+            self.ctx_dirty();
+        }
+    }
+
     /// Draw-side write of the diff screen's breakpoint (`Ctx::two_pane`).
     pub(crate) fn set_diff_two_pane(&self, two: bool) {
         if self.diff_two_pane.replace(two) != two {
@@ -7463,6 +7503,22 @@ impl App {
                 changed |= self.want_crown_doc(scope, rev);
             }
         }
+        // A ghost `CROWN.md` row reads its path once per visit (T-1557), so
+        // its preview can say an empty or unreadable file is there; leaving
+        // the row, the ticket or the page ends the visit.
+        let ghost = match (self.rail_row(), &self.screen) {
+            (Some(RailRow::CrownGhost(scope)), Screen::Ticket { ticket, .. }) => {
+                Some((*ticket, scope))
+            }
+            _ => None,
+        };
+        if ghost != self.ghost_visit {
+            self.ghost_visit = ghost;
+            if let Some((_, scope)) = ghost {
+                let _ = self.resolve_crown_ghost(scope);
+                changed = true;
+            }
+        }
         let Screen::Ticket { ticket, .. } = self.screen else {
             return changed;
         };
@@ -7530,6 +7586,32 @@ impl App {
         } else {
             &[]
         }
+    }
+
+    /// The `♛` rows on `ticket`'s page (T-1557), global then board: each
+    /// file present, else its ghost. Only while `ticket` wears the crown.
+    /// A file shows to everyone who sees the page, a team viewer included
+    /// (read-only); a ghost offers a write, so never to a viewer or on the
+    /// practice board.
+    pub fn ticket_crown_rows(&self, ticket: ulid::Ulid) -> Vec<CrownRow<'_>> {
+        let docs = self.ticket_crown_docs(ticket);
+        if !self.board.is_crowned(ticket) {
+            return Vec::new();
+        }
+        let ghosts = !self.is_practice() && !self.team_viewer();
+        mesimon_core::command::CrownScope::ALL
+            .into_iter()
+            .filter_map(|scope| match docs.iter().find(|m| m.scope == scope) {
+                Some(m) => Some(CrownRow::Doc(m)),
+                None => ghosts.then_some(CrownRow::Ghost(scope)),
+            })
+            .collect()
+    }
+
+    /// This client watches a shared board as a viewer (T-334). Read off the
+    /// team state, never through `ctx()`, which reads the rail.
+    pub(crate) fn team_viewer(&self) -> bool {
+        self.team.board.as_ref().is_some_and(|b| b.role == "viewer")
     }
 
     /// A `CROWN.md` file's body, if fetched and at `meta.rev` (T-1515).
@@ -7913,7 +7995,11 @@ impl App {
             RailRow::Session(s) => (s.kind == SessionKind::Bash && s.state.has_pane())
                 .then_some(TailKey::Session(s.id)),
             RailRow::Terminal(t) => t.ticket.map(TailKey::Terminal),
-            RailRow::NewAgent | RailRow::Hand(_) | RailRow::CrownDoc(_) | RailRow::Note(_) => None,
+            RailRow::NewAgent
+            | RailRow::Hand(_)
+            | RailRow::CrownDoc(_)
+            | RailRow::CrownGhost(_)
+            | RailRow::Note(_) => None,
         }
     }
 
@@ -7935,7 +8021,7 @@ impl App {
     /// exactly this and the rail step stores it, so neither reads the
     /// other's last frame.
     pub(crate) fn rail_window(&self, ticket: ulid::Ulid, rail_idx: usize) -> usize {
-        let notes = self.ticket_crown_docs(ticket).len()
+        let notes = self.ticket_crown_rows(ticket).len()
             + self.board.ticket(ticket).map_or(0, |t| t.notes.len());
         let start = self.rail_rows(ticket).len().saturating_sub(notes);
         let cursor = rail_idx.checked_sub(start).filter(|c| *c < notes);
@@ -7961,7 +8047,8 @@ impl App {
             | RailRow::Terminal(_)
             | RailRow::Session(_)
             | RailRow::Hand(_)
-            | RailRow::CrownDoc(_) => None,
+            | RailRow::CrownDoc(_)
+            | RailRow::CrownGhost(_) => None,
         }
     }
 
@@ -8013,6 +8100,13 @@ impl App {
     fn selected_crown_doc(&self) -> Option<mesimon_core::command::CrownScope> {
         match self.rail_row()? {
             RailRow::CrownDoc(c) => Some(c.scope),
+            _ => None,
+        }
+    }
+
+    fn selected_crown_ghost(&self) -> Option<mesimon_core::command::CrownScope> {
+        match self.rail_row()? {
+            RailRow::CrownGhost(s) => Some(s),
             _ => None,
         }
     }
@@ -10615,6 +10709,8 @@ impl App {
             sel_note_file: matches!(row, Some(RailRow::Note(n))
                 if n.artifact.as_ref().and_then(|a| a.opens.agy_file()).is_some()),
             sel_crown_doc: matches!(row, Some(RailRow::CrownDoc(_))),
+            sel_crown_ghost: matches!(row, Some(RailRow::CrownGhost(_))),
+            crown_ghost_previewed: self.page_zone.get(),
             // A start parked behind its worktree (T-1156) has had its press:
             // the row's Enter waits for the agent the launch is making.
             sel_new_agent: matches!(row, Some(RailRow::NewAgent)) && !launching,
@@ -10964,7 +11060,7 @@ impl App {
             team_sync: self.team.board.as_ref().map(|b| b.sync.state.clone()).unwrap_or_default(),
             sharing_enter_word: "",
             content_only: self.content_only(),
-            team_viewer: self.team.board.as_ref().is_some_and(|b| b.role == "viewer"),
+            team_viewer: self.team_viewer(),
             team_owner_name: self
                 .team
                 .board
@@ -11714,7 +11810,9 @@ impl App {
             }
             Verb::NoteEdit | Verb::Describe => {
                 if let Some(ticket) = self.subject() {
-                    if let Some(scope) = self.selected_crown_doc() {
+                    if let Some(scope) = self.selected_crown_ghost() {
+                        self.act_crown_ghost(ticket, scope, true)?;
+                    } else if let Some(scope) = self.selected_crown_doc() {
                         self.open_crown_doc_editor(ticket, scope, false)?;
                     } else {
                         let note = self.selected_note().or_else(|| {
@@ -13453,6 +13551,7 @@ impl App {
             | RailRow::Terminal(_)
             | RailRow::Hand(_)
             | RailRow::CrownDoc(_)
+            | RailRow::CrownGhost(_)
             | RailRow::Note(_) => None,
         }
     }
@@ -13847,8 +13946,14 @@ impl App {
             },
             Scope::Ticket => {
                 if let Screen::Ticket { ticket, .. } = self.screen {
+                    if let Some(scope) = self.selected_crown_ghost() {
+                        // The starter is added as shown only where the
+                        // page's zone is showing it (T-1557).
+                        let edit = !self.page_zone.get();
+                        return self.act_crown_ghost(ticket, scope, edit);
+                    }
                     if let Some(scope) = self.selected_crown_doc() {
-                        let viewer = self.ctx().team_viewer;
+                        let viewer = self.team_viewer();
                         return self.open_crown_doc_editor(ticket, scope, viewer);
                     }
                     if let Some(note) = self.selected_note() {
@@ -17590,11 +17695,24 @@ impl App {
             self.want_crown_doc(scope, meta.rev);
             return;
         }
+        let _ = self.resolve_crown_ghost(scope);
+    }
+
+    /// What is at `scope`'s path now, by a `ReadCrownDoc` sent this moment
+    /// (T-1557), recorded where the preview and the editor read it: an empty
+    /// or refused file in `crown_doc_disk_probe`, a body in
+    /// `crown_doc_bodies`. A transport failure is reported and recorded
+    /// nowhere, so the next read tries again.
+    pub(crate) fn resolve_crown_ghost(
+        &mut self,
+        scope: mesimon_core::command::CrownScope,
+    ) -> GhostDisk {
         match self.client.request(Command::ReadCrownDoc { scope }) {
             Ok(Response::CrownDoc { meta, text }) => {
                 let clean = crate::peek::sanitize(&text);
                 if clean.trim().is_empty() {
                     self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Empty);
+                    GhostDisk::Empty
                 } else {
                     self.crown_doc_disk_probe.remove(&scope);
                     self.crown_doc_bodies.insert(
@@ -17602,15 +17720,56 @@ impl App {
                         NoteText { rev: meta.rev, text: Some(clean), tried: Instant::now() },
                     );
                     let _ = self.refresh_soon();
+                    GhostDisk::Active
                 }
             }
             Ok(Response::Err { message }) if message.ends_with("is absent") => {
                 self.crown_doc_disk_probe.remove(&scope);
+                GhostDisk::Absent
             }
             Ok(Response::Err { message }) => {
-                self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Blocked(message));
+                self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Blocked(message.clone()));
+                GhostDisk::Blocked(message)
             }
-            _ => {}
+            Ok(_) | Err(_) => GhostDisk::Blocked(format!("could not read {}", scope.rail_label())),
+        }
+    }
+
+    /// A ghost `CROWN.md` row's key (T-1557), acting only on what the disk
+    /// says this moment. `edit` opens the starter in the editor (`n`, and
+    /// `enter` where the page shows no preview), where only `^s` writes;
+    /// otherwise `enter` adds the starter the preview is showing.
+    fn act_crown_ghost(
+        &mut self,
+        ticket: ulid::Ulid,
+        scope: mesimon_core::command::CrownScope,
+        edit: bool,
+    ) -> Result<()> {
+        let label = scope.rail_label();
+        match (self.resolve_crown_ghost(scope), edit) {
+            (GhostDisk::Absent, false) => {
+                if self.create_crown_starter(scope)? {
+                    self.status = format!("{label} added");
+                }
+                Ok(())
+            }
+            (GhostDisk::Absent | GhostDisk::Empty, true) => {
+                let seed = self.starter_text_for(scope).to_string();
+                self.open_crown_doc_editor_full(Some(ticket), scope, false, Some(seed), None)
+            }
+            (GhostDisk::Empty, false) => {
+                self.status = format!("an empty {label} is on disk ∙ n fills it");
+                Ok(())
+            }
+            (GhostDisk::Active, true) => self.open_crown_doc_editor(ticket, scope, false),
+            (GhostDisk::Active, false) => {
+                self.status = format!("{label} already exists ∙ enter edits it");
+                Ok(())
+            }
+            (GhostDisk::Blocked(why), _) => {
+                self.status = format!("{why} ∙ enter retries");
+                Ok(())
+            }
         }
     }
 
@@ -17788,6 +17947,16 @@ impl App {
         scope: mesimon_core::command::CrownScope,
         from_settings: bool,
     ) -> Result<()> {
+        if self.create_crown_starter(scope)? {
+            self.finish_crown_playbook_save(scope, from_settings);
+        }
+        Ok(())
+    }
+
+    /// `CreateCrownDoc` with `scope`'s starter (T-1554, T-1557): true once
+    /// written. A refusal (the file appeared, an older daemon) is the status,
+    /// and nothing else is tried: a create never falls back to a write.
+    fn create_crown_starter(&mut self, scope: mesimon_core::command::CrownScope) -> Result<bool> {
         let text = self.starter_text_for(scope).to_string();
         match self.client.request(Command::CreateCrownDoc { scope, text })? {
             Response::CrownDocWritten { .. } => {
@@ -17796,16 +17965,16 @@ impl App {
                 self.crown_doc_bodies.remove(&scope);
                 self.crown_doc_disk_probe.remove(&scope);
                 self.refresh_soon()?;
-                self.finish_crown_playbook_save(scope, from_settings);
+                Ok(true)
             }
             Response::Err { message } => {
                 let _ = self.refresh_soon();
                 self.ensure_crown_doc_loaded(scope);
                 self.status = message;
+                Ok(false)
             }
-            _ => {}
+            _ => Ok(false),
         }
-        Ok(())
     }
 
     fn write_crown_doc(
@@ -19873,7 +20042,10 @@ impl App {
         if self.new_agent_row(ticket) {
             rows.push(RailRow::NewAgent);
         }
-        rows.extend(self.ticket_crown_docs(ticket).iter().map(RailRow::CrownDoc));
+        rows.extend(self.ticket_crown_rows(ticket).into_iter().map(|c| match c {
+            CrownRow::Doc(m) => RailRow::CrownDoc(m),
+            CrownRow::Ghost(s) => RailRow::CrownGhost(s),
+        }));
         if let Some(t) = self.board.ticket(ticket) {
             rows.extend(t.notes.iter().map(RailRow::Note));
         }
@@ -19960,6 +20132,9 @@ impl App {
             RailRow::Session(s) => RailKey::Session(s.id),
             RailRow::Hand(_) => RailKey::Hand(self.rail_hand()?.0.id),
             RailRow::CrownDoc(c) => RailKey::CrownDoc(c.scope),
+            // One key for a scope's row, ghost or file, so the cursor stays
+            // on it as the ghost turns real (T-1557).
+            RailRow::CrownGhost(s) => RailKey::CrownDoc(s),
             RailRow::Note(n) => RailKey::Note(n.id),
             RailRow::NewAgent | RailRow::Terminal(_) => return None,
         })
@@ -19973,6 +20148,7 @@ impl App {
             (RailRow::Session(s), RailKey::Session(id)) => s.id == *id,
             (RailRow::Hand(i), RailKey::Hand(id)) => hands.get(*i).is_some_and(|h| h.id == *id),
             (RailRow::CrownDoc(c), RailKey::CrownDoc(s)) => c.scope == *s,
+            (RailRow::CrownGhost(g), RailKey::CrownDoc(s)) => g == s,
             (RailRow::Note(n), RailKey::Note(id)) => n.id == *id,
             _ => false,
         });

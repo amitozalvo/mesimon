@@ -10,11 +10,11 @@
     nothing said yet ∙ the │ This ticket can now coordinate other tickets across            │ bash                 >1y
                            │ the board as you.                                              │sleep
                            │                                                                │
-                           │ Add a starter playbook so it delegates, reviews,               │
+                           │ Add a starter playbook so it delegates, reviews,               │TES                     0
                            │ and escalates well.                                            │
-                           │                                                                │
-                           │ › Add default CROWN.md (recommended)               all boards  │
-                           │   View or edit playbook…                        inspect first  │
+                           │                                                                │global CROWN.md  none yet
+                           │ › Add default CROWN.md (recommended)               all boards  │board CROWN.md   none yet
+                           │   View or edit playbook…                        inspect first  │new note
                            │   Skip for now                               basic rules only  │
                            │   Don't ask again                            basic rules only  │
                            │                                                                │

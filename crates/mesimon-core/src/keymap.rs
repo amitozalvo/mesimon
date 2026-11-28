@@ -1983,6 +1983,12 @@ pub struct Ctx {
     pub editor_crown_doc: bool,
     /// The ticket page's rail cursor is on a `♛ CROWN.md` row (T-1515).
     pub sel_crown_doc: bool,
+    /// The rail cursor is on a ghost `CROWN.md` row: a missing global or
+    /// board playbook on the crowned ticket (T-1557).
+    pub sel_crown_ghost: bool,
+    /// The page's reading zone shows the ghost's starter, so `enter` adds it
+    /// as shown; without it `enter` opens it in the editor first (T-1557).
+    pub crown_ghost_previewed: bool,
     /// `PrefKey::CrownOffer` resolved value (T-1554).
     pub crown_offer: bool,
     /// Summary word for present `CROWN.md` files in Settings › Crown › Playbook:
@@ -3522,6 +3528,10 @@ static TICKET: &[Binding] = &[
                 "enter again confirms"
             } else if c.sel_new_agent {
                 "start agent"
+            } else if c.sel_crown_ghost && c.crown_ghost_previewed {
+                "add starter"
+            } else if c.sel_crown_ghost {
+                "edit starter"
             } else if c.sel_crown_doc && c.team_viewer {
                 "read"
             } else if c.sel_crown_doc {
@@ -3549,7 +3559,12 @@ static TICKET: &[Binding] = &[
             }
         },
         avail: |c| {
-            c.sel_session || c.sel_note || c.sel_crown_doc || c.sel_new_agent || c.sel_terminal
+            c.sel_session
+                || c.sel_note
+                || c.sel_crown_doc
+                || c.sel_crown_ghost
+                || c.sel_new_agent
+                || c.sel_terminal
         },
         class: Class::Plain,
         group: Group::Sessions,
@@ -3844,7 +3859,9 @@ static TICKET: &[Binding] = &[
         // described ticket is the common case once this exists. `describe`
         // is true either way — the editor opens on what is there.
         hint: |c| {
-            if c.sel_crown_doc {
+            if c.sel_crown_ghost {
+                "edit first"
+            } else if c.sel_crown_doc {
                 "edit"
             } else if c.sel_note {
                 "edit note"

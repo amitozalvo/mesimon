@@ -57,6 +57,26 @@ pub const BOARD_STUB_TEXT: &str = "\
 - **Workflow & conventions:**
 - **Review & merge preferences:**";
 
+/// What a missing global `CROWN.md` is for, read in the preview zone beside
+/// its ghost row on the crowned ticket's page (T-1557). Board facts only:
+/// `mcp::crown_view_with` composes both files into the crown's rules.
+pub const GLOBAL_ABOUT: &str = "\
+CROWN.md is where you tell a crown how to coordinate: how it plans, \
+delegates, reviews, and when it asks you. This one applies on every board on \
+this machine, and a board's own CROWN.md adds to it. Mesimon puts it in the \
+crown's board rules, so habits written once carry to every crowned ticket and \
+you stay hands-off.";
+
+/// What a missing board `.mesimon/CROWN.md` is for (T-1557).
+pub const BOARD_ABOUT: &str = "\
+This one holds this repository's own crown conventions: its workflow, review \
+and merge preferences, read after the global playbook. Use it for what is \
+true here and nowhere else.";
+
+/// Added under [`BOARD_ABOUT`] while no global `CROWN.md` exists, when the
+/// board ghost offers the full [`STARTER_TEXT`] (T-1557).
+pub const BOARD_NO_GLOBAL: &str = "With no global playbook yet, the starter below is the full one.";
+
 pub const DEFAULT: CrownTemplate =
     CrownTemplate { id: "default", label: "Default", text: STARTER_TEXT };
 
@@ -100,6 +120,13 @@ mod tests {
             "raise_hand",
         ] {
             assert!(STARTER_TEXT.contains(required), "starter lost `{required}`");
+        }
+        for (name, about) in
+            [("global", GLOBAL_ABOUT), ("board", BOARD_ABOUT), ("no global", BOARD_NO_GLOBAL)]
+        {
+            assert!(!about.is_empty() && !about.ends_with('\n'), "{name} about");
+            assert!(!about.contains('\n'), "{name} about is one paragraph the zone wraps");
+            assert_eq!(scrub_lines(about), about, "{name} about must be scrub-clean");
         }
         for required in ["Workflow & conventions", "Review & merge preferences"] {
             assert!(BOARD_STUB_TEXT.contains(required), "board stub lost `{required}`");

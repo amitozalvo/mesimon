@@ -559,7 +559,10 @@ dialog (`Add default CROWN.md (recommended)`, `View or edit playbook…` to insp
 `♛ CROWN PLAYBOOK` first, `Skip for now`, or `Don't ask again`; `b` switches between all boards
 and this board). Present `CROWN.md` files appear as `♛` rows at the top of the crowned ticket's
 notes (`enter` or `n` edits; saving blank twice deletes), and **Settings › Crown › Playbook**
-opens or creates either file at any time.
+opens or creates either file at any time. A missing one stands there as a quiet `none yet` row
+that says what the file is for: `n` opens its starter in the editor (`ctrl-s` saves it, `esc`
+leaves nothing behind), and `enter` adds it as shown where the page is wide enough to show it
+(narrower, `enter` opens the editor too).
 
 ![Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another](../assets/demo/crown.gif)
 

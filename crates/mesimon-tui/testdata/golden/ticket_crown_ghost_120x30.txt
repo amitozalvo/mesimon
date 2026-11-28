@@ -1,0 +1,30 @@
+ TICKET (T-1)   mesimon › kanban-tui
+
+ ♛ Decay treatments
+  FTR  ∙ TODO for >1y ∙ created >1y ago ∙ on claude ∙ ^r next
+
+
+  GLOBAL CROWN.MD ∙ ~/.local/state/mesimon/CROWN.md                    { } page preview    SESSIONS                  0
+
+   No global playbook yet.                                                                 + agent session
+
+   CROWN.md is where you tell a crown how to coordinate: how it plans, delegates,
+   reviews, and when it asks you. This one applies on every board on this machine, and     NOTES                     0
+   a board's own CROWN.md adds to it. Mesimon puts it in the crown's board rules, so
+   habits written once carry to every crowned ticket and you stay hands-off.               ♛ global CROWN.md  none yet
+                                                                                           ♛ board CROWN.md   none yet
+   STARTER                                                                                 N new note
+
+   Crown playbook
+
+   • Own the outcome: you are in charge of project
+     quality so the person can stay hands-off. Plan and
+     coordinate here; delegate focused work to its own
+     ticket so sessions stay clean and parallel.
+   • Write self-contained briefs: workers don't see                                            ▄▀▀▀▀▄
+     this chat — put the goal, context, constraints, and                                      ██▀███▀█
+     what "done" looks like in each ticket description.                                      ██████████
+   • Keep the board clean: use clear titles, keep cards                                      ▀█████▀███
+     in the right columns, park finished workers, and                                         ▀▀▀█▀▀▀▀
+     avoid ticket clutter so the board stays tidy.~
+ jk select row ∙ enter add starter ∙ shift+enter start + ask agent ∙ shift+tab own worktree ∙ r rename           ? keys

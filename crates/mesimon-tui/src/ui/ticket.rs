@@ -79,6 +79,9 @@ const DESC_MAX_ROWS: usize = 8;
 enum DocView<'a> {
     Note { meta: &'a NoteMeta, text: Option<&'a str>, description: bool },
     Crown { meta: &'a mesimon_core::command::CrownDocMeta, text: Option<&'a str> },
+    /// A missing `CROWN.md` (T-1557): what the file is for, then the
+    /// starter its ghost row's `enter` adds.
+    CrownGhost { scope: mesimon_core::command::CrownScope },
 }
 
 /// Who a note's author string names, in the page's own words: a person at
@@ -684,8 +687,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // had, so the space comes back on the LEFT and the row under the cursor
     // does not move as the cursor walks into the notes.
     let two_zone = area.width >= TWO_ZONE_MIN_W;
-    app.page_zone.set(two_zone);
-    let reading_note = two_zone && matches!(row, Some(RailRow::Note(_) | RailRow::CrownDoc(_)));
+    app.set_page_zone(two_zone);
+    let reading_note = two_zone
+        && matches!(row, Some(RailRow::Note(_) | RailRow::CrownDoc(_) | RailRow::CrownGhost(_)));
     let body_rows = (area.height as usize).saturating_sub(7 + wt_row as usize);
     // `tab` folds the description to its first row (T-1302), one choice
     // for every ticket: the cut's `~` says there is more, and the row goes
@@ -983,6 +987,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             Some(RailRow::CrownDoc(c)) => {
                 Some(DocView::Crown { meta: c, text: app.crown_doc_text(c) })
             }
+            Some(RailRow::CrownGhost(scope)) => Some(DocView::CrownGhost { scope }),
             _ => None,
         };
         let peek = sel.and_then(|s| app.peek_cache.displayed(s));
@@ -1535,6 +1540,52 @@ fn draw_preview(
                 let budget = (area.height as usize).saturating_sub(lines.len());
                 let width = (area.width as usize).saturating_sub(3);
                 let key = crown_doc_key(meta);
+                let rows = rendered(app, key, width, || text, Newline::Break);
+                lines.extend(margin(window(app, Some(key), &rows, budget, width, false)));
+            }
+        }
+    } else if let Some(DocView::CrownGhost { scope }) = doc_view {
+        use mesimon_core::command::CrownScope;
+        use mesimon_core::crowndoc;
+        word = Some(scope.heading());
+        sub = Some(scope.display_path());
+        lines.push(Line::default());
+        lines.push(Line::default());
+        let width = (area.width as usize).saturating_sub(GUTTER.len() + 1);
+        let (intro, mut about) = match scope {
+            CrownScope::Global => ("No global playbook yet.", crowndoc::GLOBAL_ABOUT.to_string()),
+            CrownScope::Board => ("No board playbook yet.", crowndoc::BOARD_ABOUT.to_string()),
+        };
+        if scope == CrownScope::Board && !app.crown_doc_exists(CrownScope::Global) {
+            about.push(' ');
+            about.push_str(crowndoc::BOARD_NO_GLOBAL);
+        }
+        lines.push(Line::from(Span::styled(format!("{GUTTER}{intro}"), theme.base())));
+        lines.push(Line::default());
+        for row in crate::peek::wrap(&about, width, usize::MAX) {
+            lines.push(Line::from(Span::styled(format!("{GUTTER}{row}"), theme.dim1())));
+        }
+        lines.push(Line::default());
+        match app.crown_doc_disk_probe.get(&scope) {
+            Some(crate::app::CrownDiskProbe::Empty) => lines.push(Line::from(Span::styled(
+                format!("{GUTTER}An empty {} is on disk ∙ n fills it with the starter", scope.rail_label()),
+                theme.dim2(),
+            ))),
+            Some(crate::app::CrownDiskProbe::Blocked(why)) => lines.push(Line::from(Span::styled(
+                format!("{GUTTER}{why} ∙ enter retries"),
+                theme.dim2(),
+            ))),
+            None => {
+                let text = app.starter_text_for(scope);
+                let label =
+                    if text == crowndoc::BOARD_STUB_TEXT { "BOARD STUB" } else { "STARTER" };
+                lines.push(Line::from(Span::styled(
+                    format!("{GUTTER}{label}"),
+                    theme.dim2().add_modifier(Modifier::BOLD),
+                )));
+                lines.push(Line::default());
+                let budget = (area.height as usize).saturating_sub(lines.len());
+                let key = crate::text::hash64((4u8, scope, text.len()));
                 let rows = rendered(app, key, width, || text, Newline::Break);
                 lines.extend(margin(window(app, Some(key), &rows, budget, width, false)));
             }
@@ -4098,9 +4149,9 @@ fn draw_rail(
     let theme = &app.theme;
     let tier = theme.glyph_tier();
     let rail = app.rail_sessions(ticket_id);
-    let crown_docs = app.ticket_crown_docs(ticket_id);
+    let crown_rows = app.ticket_crown_rows(ticket_id);
     let notes: &[NoteMeta] = app.board.ticket(ticket_id).map(|t| t.notes.as_slice()).unwrap_or(&[]);
-    let has_notes = !crown_docs.is_empty() || !notes.is_empty();
+    let has_notes = !crown_rows.is_empty() || !notes.is_empty();
     let w = area.width as usize;
     // `rail_rows` is the hands (phase 1), the sessions, the terminal, the
     // offer, then the notes, and THAT is what `rail_idx` counts — so every
@@ -4427,7 +4478,7 @@ fn draw_rail(
         // under the heading says what is above it once the window has left
         // the top, and the window's last row what is below, as a board
         // column's cues do; the `N` trailer is the list's last line.
-        let doc_len = crown_docs.len() + notes.len();
+        let doc_len = crown_rows.len() + notes.len();
         let tail = trailer(&[keymap::Verb::NoteNew]);
         let rows = (area.height as usize).saturating_sub(lines.len() + 1);
         app.rail_measure.set((rows, tail.len()));
@@ -4447,7 +4498,31 @@ fn draw_rail(
             if selected {
                 cursor_at = Some(lines.len());
             }
-            if let Some(c) = crown_docs.get(idx) {
+            if let Some(crate::app::CrownRow::Ghost(scope)) = crown_rows.get(idx) {
+                // A missing playbook (T-1557): quiet, never the crown's tint,
+                // which says the file exists. Selected, weight is the cue a
+                // profile without a painted surface still shows.
+                let right = "none yet";
+                let budget = w.saturating_sub(4 + right.width() + 1);
+                let name = truncate(scope.rail_label(), budget);
+                let quiet = theme.dim2();
+                let name_style = if selected {
+                    Style::default().fg(theme.sel.dim1).add_modifier(Modifier::BOLD)
+                } else {
+                    quiet
+                };
+                let mark_part = format!(" {} ", glyphs::crown(tier));
+                let used: usize = mark_part.width() + name.width() + right.width() + 1;
+                let spans = vec![
+                    Span::styled(mark_part, quiet),
+                    Span::styled(name, name_style),
+                    Span::raw(" ".repeat(w.saturating_sub(used))),
+                    Span::styled(right, quiet),
+                ];
+                lines.push(Line::from(spans).style(row_style));
+                continue;
+            }
+            if let Some(crate::app::CrownRow::Doc(c)) = crown_rows.get(idx) {
                 let age = c.modified_ms.map(|ms| age_slot(now, ms, false)).unwrap_or_default();
                 let budget = w.saturating_sub(4 + age.width() + usize::from(!age.is_empty()));
                 let name = truncate(c.scope.rail_label(), budget);
@@ -4479,7 +4554,7 @@ fn draw_rail(
                 lines.push(Line::from(spans).style(row_style));
                 continue;
             }
-            let j = idx - crown_docs.len();
+            let j = idx - crown_rows.len();
             let n = &notes[j];
             let who = author_word(&n.edited_by, app);
             let age = created_at_epoch_ms(&n.edited_at)

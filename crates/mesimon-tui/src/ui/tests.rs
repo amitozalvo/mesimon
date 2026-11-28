@@ -20045,3 +20045,394 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     assert!(!practice_verbs.contains(&mesimon_core::keymap::Verb::CrownPlaybook));
     assert!(!practice_verbs.contains(&mesimon_core::keymap::Verb::CrownOfferPref));
 }
+
+// ---- ghost CROWN.md rows on the crowned ticket's page (T-1557) ---------
+
+/// A crowned `ulid_n(1)` and a fake daemon holding `docs` (scope, body).
+fn crown_ghost_app(
+    docs: &[(mesimon_core::command::CrownScope, &str)],
+    unlisted: &[(mesimon_core::command::CrownScope, &str)],
+    theme: Theme,
+) -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+    use mesimon_core::command::CrownDocMeta;
+    let mut b = fixture_tagged();
+    b.crown = Some(ulid_n(1));
+    let docs: Vec<_> = docs.iter().map(|(s, t)| (*s, t.to_string())).collect();
+    let unlisted: Vec<_> = unlisted.iter().map(|(s, t)| (*s, t.to_string())).collect();
+    let (mut app, sent) = App::for_test_with(b, theme, move |fake| {
+        for (scope, text) in docs {
+            fake.crown_docs.push(CrownDocMeta { scope, rev: 1, modified_ms: Some(1_000_000) });
+            fake.crown_doc_bodies.insert(scope, text);
+        }
+        for (scope, text) in unlisted {
+            fake.crown_doc_bodies.insert(scope, text);
+        }
+    });
+    app.rich_keys = true;
+    app.open_page(ulid_n(1));
+    (app, sent)
+}
+
+fn graphite() -> Theme {
+    Theme::new(Flavor::Graphite, Profile::TrueColor)
+}
+
+/// The cursor onto the scope's `♛` row (ghost or file).
+fn on_crown_row(app: &mut App, scope: mesimon_core::command::CrownScope) -> usize {
+    let at = app
+        .rail_rows(ulid_n(1))
+        .iter()
+        .position(|r| match r {
+            crate::app::RailRow::CrownGhost(s) => *s == scope,
+            crate::app::RailRow::CrownDoc(c) => c.scope == scope,
+            _ => false,
+        })
+        .expect("a crown row for the scope");
+    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: at };
+    at
+}
+
+fn count(sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>, what: &str) -> usize {
+    sent.borrow().iter().filter(|c| c.starts_with(what)).count()
+}
+
+#[test]
+fn crown_ghost_rows_stand_for_missing_files_only_where_a_write_is_offered() {
+    use crate::app::RailRow;
+    use mesimon_core::command::CrownScope;
+    // Neither file: two ghosts, global first, before the notes.
+    let (app, _) = crown_ghost_app(&[], &[], graphite());
+    let kinds: Vec<_> = app
+        .rail_rows(ulid_n(1))
+        .into_iter()
+        .filter_map(|r| match r {
+            RailRow::CrownGhost(s) => Some((false, s)),
+            RailRow::CrownDoc(c) => Some((true, c.scope)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, vec![(false, CrownScope::Global), (false, CrownScope::Board)]);
+    // Board only: the global ghost stays above the real board row.
+    let (app, _) = crown_ghost_app(&[(CrownScope::Board, "# Board")], &[], graphite());
+    let kinds: Vec<_> = app
+        .rail_rows(ulid_n(1))
+        .into_iter()
+        .filter_map(|r| match r {
+            RailRow::CrownGhost(s) => Some((false, s)),
+            RailRow::CrownDoc(c) => Some((true, c.scope)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, vec![(false, CrownScope::Global), (true, CrownScope::Board)]);
+    // An uncrowned ticket on the same board: nothing.
+    assert!(!app
+        .rail_rows(ulid_n(2))
+        .iter()
+        .any(|r| matches!(r, RailRow::CrownGhost(_) | RailRow::CrownDoc(_))));
+    // The practice board: no ghost.
+    let (mut app, _) = crown_ghost_app(&[], &[], graphite());
+    app.set_practice(true);
+    assert!(!app.rail_rows(ulid_n(1)).iter().any(|r| matches!(r, RailRow::CrownGhost(_))));
+    // A viewer: the real global row stays readable, the board ghost is not drawn.
+    let (mut app, sent) =
+        crown_ghost_app(&[(CrownScope::Global, "# Global\nShared rules.")], &[], graphite());
+    app.team = crate::app::joined_team_fixture();
+    if let Some(b) = app.team.board.as_mut() {
+        b.role = "viewer".into();
+    }
+    let rows = app.rail_rows(ulid_n(1));
+    assert!(rows.iter().any(|r| matches!(r, RailRow::CrownDoc(c) if c.scope == CrownScope::Global)));
+    assert!(!rows.iter().any(|r| matches!(r, RailRow::CrownGhost(_))));
+    drop(rows);
+    on_crown_row(&mut app, CrownScope::Global);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    match &app.mode {
+        Mode::Editor(ed) => assert!(ed.reading, "a viewer reads CROWN.md"),
+        other => panic!("viewer's enter should read: {other:?}"),
+    }
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0);
+}
+
+#[test]
+fn crown_ghost_enter_adds_the_shown_starter_only_when_the_disk_says_absent() {
+    use mesimon_core::command::CrownScope;
+    use mesimon_core::crowndoc::{BOARD_STUB_TEXT, STARTER_TEXT};
+    // Wide: the first key reads the disk, then creates the starter as shown.
+    let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Global);
+    let wide = render(&app, 120, 30);
+    assert!(wide.iter().any(|l| l.contains("GLOBAL CROWN.MD")), "{wide:#?}");
+    assert!(wide.iter().any(|l| l.contains("No global playbook yet.")), "{wide:#?}");
+    assert!(wide.last().unwrap().contains("enter add starter"), "{:?}", wide.last());
+    assert_eq!(
+        mesimon_core::keymap::hint_for(mesimon_core::keymap::Scope::Ticket, mesimon_core::keymap::Verb::NoteEdit, &app.ctx()),
+        Some(("n", "edit first"))
+    );
+    let at = sent.borrow().len();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    let after: Vec<String> = sent.borrow()[at..].to_vec();
+    let read = after.iter().position(|c| c.starts_with("ReadCrownDoc")).expect("read first");
+    let create = after.iter().position(|c| c.starts_with("CreateCrownDoc")).expect("created");
+    assert!(read < create, "{after:#?}");
+    assert!(after[create].contains("Global"), "{}", after[create]);
+    assert!(after[create].contains(&format!("{:?}", STARTER_TEXT)), "{}", after[create]);
+    assert_eq!(app.status, "global CROWN.md added");
+    assert_eq!(app.mode, Mode::Normal);
+    // The row turned real in place: the cursor is on the global file.
+    app.refresh().unwrap();
+    assert!(matches!(app.rail_row(), Some(crate::app::RailRow::CrownDoc(c)) if c.scope == CrownScope::Global));
+
+    // Global present, board ghost: the stub, not the starter again.
+    let (mut app, sent) = crown_ghost_app(&[(CrownScope::Global, "# Global")], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Board);
+    let wide = render(&app, 120, 30);
+    assert!(wide.iter().any(|l| l.contains("BOARD STUB")), "{wide:#?}");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    let create = sent.borrow().iter().find(|c| c.starts_with("CreateCrownDoc")).cloned();
+    let create = create.expect("board stub created");
+    assert!(create.contains(&format!("{:?}", BOARD_STUB_TEXT)), "{create}");
+    assert!(!create.contains("Own the outcome"), "{create}");
+
+    // Created since the last snapshot: the read sees it, and nothing is written.
+    let (mut app, sent) = crown_ghost_app(&[(CrownScope::Global, "# Mine")], &[], graphite());
+    app.crown_docs.clear();
+    on_crown_row(&mut app, CrownScope::Global);
+    render(&app, 120, 30);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0);
+    assert_eq!(count(&sent, "WriteCrownDoc"), 0);
+    assert_eq!(app.status, "global CROWN.md already exists ∙ enter edits it");
+}
+
+#[test]
+fn crown_ghost_edits_first_where_no_preview_and_esc_writes_nothing() {
+    use mesimon_core::command::CrownScope;
+    use mesimon_core::crowndoc::STARTER_TEXT;
+    for (w, h, key) in [(80, 24, KeyCode::Enter), (120, 30, KeyCode::Char('n'))] {
+        let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
+        let at = on_crown_row(&mut app, CrownScope::Global);
+        let frame = render(&app, w, h);
+        if w < 107 {
+            assert!(frame.last().unwrap().contains("enter edit starter"), "{:?}", frame.last());
+        }
+        app.handle_key(key, KeyModifiers::NONE).unwrap();
+        match &app.mode {
+            Mode::Editor(ed) => {
+                assert!(matches!(
+                    ed.purpose,
+                    crate::app::EditorPurpose::CrownDoc {
+                        ticket: Some(t),
+                        scope: CrownScope::Global,
+                        from_playbook: None
+                    } if t == ulid_n(1)
+                ));
+                assert!(ed.seeded);
+                assert_eq!(ed.opened_rev, None);
+                assert_eq!(ed.body.as_str(), STARTER_TEXT);
+            }
+            other => panic!("{w}x{h}: seeded editor expected, got {other:?}"),
+        }
+        // Esc on the clean seed: back to the page, cursor kept, nothing written.
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Normal, "{w}x{h}");
+        assert_eq!(app.screen, Screen::Ticket { ticket: ulid_n(1), rail_idx: at });
+        assert_eq!(count(&sent, "CreateCrownDoc") + count(&sent, "WriteCrownDoc"), 0);
+        // Again, and `^s` creates it.
+        app.handle_key(key, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(count(&sent, "CreateCrownDoc"), 1, "{w}x{h}: {:#?}", sent.borrow());
+        assert_eq!(app.mode, Mode::Normal);
+    }
+    // Uncrowned while the seeded editor is open: `^s` writes nothing.
+    let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Board);
+    render(&app, 120, 30);
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::Editor(_)));
+    app.board_mut().crown = None;
+    app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.status, "ticket is no longer crowned");
+    assert_eq!(count(&sent, "CreateCrownDoc") + count(&sent, "WriteCrownDoc"), 0);
+}
+
+#[test]
+fn crown_ghost_acts_on_an_empty_or_unreadable_file_as_the_disk_says() {
+    use mesimon_core::command::CrownScope;
+    for (w, h) in [(120, 30), (80, 24)] {
+        // An empty regular file: enter refuses, `n` seeds it with its real rev.
+        let (mut app, sent) = crown_ghost_app(&[], &[(CrownScope::Global, "  \n")], graphite());
+        on_crown_row(&mut app, CrownScope::Global);
+        render(&app, w, h);
+        if w >= 107 {
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.status, "an empty global CROWN.md is on disk ∙ n fills it");
+            assert_eq!(app.mode, Mode::Normal);
+            let wide = render(&app, w, h);
+            assert!(wide.iter().any(|l| l.contains("An empty global CROWN.md is on disk")));
+        }
+        app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
+        match &app.mode {
+            Mode::Editor(ed) => {
+                assert!(ed.opened_rev.is_some(), "{w}x{h}: the empty file's rev");
+                assert!(ed.seeded);
+            }
+            other => panic!("{w}x{h}: {other:?}"),
+        }
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(count(&sent, "CreateCrownDoc"), 0, "{w}x{h}");
+        let write = sent.borrow().iter().find(|c| c.starts_with("WriteCrownDoc")).cloned();
+        assert!(write.is_some_and(|c| c.contains("ticket: Some")), "{w}x{h}");
+
+        // A path the daemon refuses to read: the reason, and never an editor.
+        let big = "x".repeat(mesimon_core::board::NOTE_MAX_BYTES + 64);
+        let (mut app, sent) = crown_ghost_app(&[], &[(CrownScope::Board, &big)], graphite());
+        on_crown_row(&mut app, CrownScope::Board);
+        render(&app, w, h);
+        for key in [KeyCode::Enter, KeyCode::Char('n')] {
+            app.handle_key(key, KeyModifiers::NONE).unwrap();
+            assert!(app.status.ends_with("∙ enter retries"), "{w}x{h}: {}", app.status);
+            assert_eq!(app.mode, Mode::Normal, "{w}x{h} {key:?}");
+        }
+        assert_eq!(count(&sent, "CreateCrownDoc") + count(&sent, "WriteCrownDoc"), 0);
+    }
+}
+
+#[test]
+fn crown_ghost_reads_its_path_once_per_visit() {
+    use mesimon_core::command::CrownScope;
+    let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Global);
+    for _ in 0..5 {
+        app.poll_notes();
+    }
+    assert_eq!(count(&sent, "ReadCrownDoc"), 1, "{:#?}", sent.borrow());
+    // Off the row and back: a new visit reads again.
+    on_crown_row(&mut app, CrownScope::Board);
+    app.poll_notes();
+    on_crown_row(&mut app, CrownScope::Global);
+    app.poll_notes();
+    app.poll_notes();
+    assert_eq!(count(&sent, "ReadCrownDoc"), 3, "{:#?}", sent.borrow());
+    // Leaving the page ends the visit too.
+    app.screen = Screen::Board;
+    app.poll_notes();
+    app.open_page(ulid_n(1));
+    on_crown_row(&mut app, CrownScope::Global);
+    app.poll_notes();
+    assert_eq!(count(&sent, "ReadCrownDoc"), 4);
+}
+
+#[test]
+fn crown_ghosts_scroll_with_the_notes_and_keep_the_cursor_drawn() {
+    let mut b = fixture_tagged();
+    b.crown = Some(ulid_n(1));
+    if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(1)) {
+        for i in 0..10u128 {
+            t.notes.push(note_meta(500 + i, &format!("note number {i}"), "local"));
+        }
+    }
+    let (mut app, _) = App::for_test_with(b, graphite(), |fake| {
+        for i in 0..10u128 {
+            fake.notes.insert(ulid_n(500 + i), format!("note number {i}\n\nbody"));
+        }
+    });
+    app.open_page(ulid_n(1));
+    let rows = app.rail_rows(ulid_n(1)).len();
+    let first = on_crown_row(&mut app, mesimon_core::command::CrownScope::Global);
+    let label = |app: &App| -> String {
+        match app.rail_row() {
+            Some(crate::app::RailRow::CrownGhost(s)) => s.rail_label().to_string(),
+            Some(crate::app::RailRow::Note(n)) if n.id == ulid_n(500) => "description".into(),
+            Some(crate::app::RailRow::Note(n)) => n.name.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    // A short page: the rail has room for a few note rows only.
+    let (w, h) = (120, 22);
+    let frame = render(&app, w, h);
+    let hdr = frame.iter().find(|l| l.contains("NOTES")).expect("NOTES");
+    assert!(hdr.trim_end().ends_with("10"), "the count is regular notes only: {hdr}");
+    for idx in first..rows {
+        app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: idx };
+        let frame = render(&app, w, h);
+        let want = label(&app);
+        assert!(frame.iter().any(|l| l.contains(&want)), "row {idx} `{want}` offscreen: {frame:#?}");
+    }
+    for idx in (first..rows).rev() {
+        app.handle_key(KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
+        let _ = idx;
+        let frame = render(&app, w, h);
+        if let Screen::Ticket { rail_idx, .. } = app.screen {
+            if rail_idx < first {
+                break;
+            }
+        }
+        let want = label(&app);
+        assert!(frame.iter().any(|l| l.contains(&want)), "`{want}` offscreen walking up: {frame:#?}");
+    }
+}
+
+#[test]
+fn crown_ghost_rows_stay_quiet_on_every_profile() {
+    use mesimon_core::command::CrownScope;
+    let profiles = [
+        (Flavor::Graphite, Profile::TrueColor),
+        (Flavor::Graphite, Profile::Mono),
+        (Flavor::Graphite, Profile::Ansi8),
+        (Flavor::Chalk, Profile::Ansi256),
+    ];
+    for (flavor, profile) in profiles {
+        let theme = Theme::new(flavor, profile);
+        let (mut app, _) = crown_ghost_app(&[], &[], theme);
+        on_crown_row(&mut app, CrownScope::Global);
+        let buf = cells(&app, 120, 30);
+        let lines = lines_of(&buf);
+        let row_of = |label: &str| lines.iter().position(|l| l.contains(label)).expect(label);
+        let (sel_y, rest_y) = (row_of("global CROWN.md"), row_of("board CROWN.md"));
+        let x_of = |y: usize, label: &str| {
+            let at = lines[y].find(label).unwrap();
+            lines[y][..at].width() as u16
+        };
+        // Where attn collapses to the terminal default (mono), every quiet
+        // cell shares it; the check bites wherever attn is a colour.
+        let attn = app.theme.attn;
+        if attn != Color::Reset {
+            for y in [sel_y, rest_y] {
+                for x in 0..120u16 {
+                    let fg = buf[(x, y as u16)].fg;
+                    assert_ne!(fg, attn, "{flavor:?}/{profile:?} attn at {x},{y}");
+                }
+            }
+        }
+        let sel = &buf[(x_of(sel_y, "global"), sel_y as u16)];
+        let rest = &buf[(x_of(rest_y, "board"), rest_y as u16)];
+        assert!(!rest.modifier.contains(Modifier::BOLD), "{flavor:?}/{profile:?}");
+        assert!(sel.modifier.contains(Modifier::BOLD), "{flavor:?}/{profile:?}: weight cue");
+        match profile {
+            Profile::TrueColor => {
+                assert_eq!(sel.bg, app.theme.selected_bg.unwrap());
+                let tint = app.theme.crown_text().fg.unwrap();
+                assert_ne!(rest.fg, tint, "a ghost never wears the crown's tint");
+            }
+            Profile::Mono | Profile::Ansi8 => {
+                assert!(sel.modifier.contains(Modifier::REVERSED), "{profile:?}");
+            }
+            _ => {
+                assert!(app.theme.selected_bg.is_none(), "light-256 paints no surface");
+                assert!(!sel.modifier.contains(Modifier::REVERSED));
+            }
+        }
+    }
+}
+
+#[test]
+fn golden_ticket_crown_ghosts() {
+    use mesimon_core::command::CrownScope;
+    let (mut app, _) = crown_ghost_app(&[], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Global);
+    golden("ticket_crown_ghost_120x30", &render(&app, 120, 30));
+    golden("ticket_crown_ghost_80x24", &render(&app, 80, 24));
+    let (mut app, _) = crown_ghost_app(&[(CrownScope::Global, "# Global")], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Board);
+    golden("ticket_crown_ghost_board_120x30", &render(&app, 120, 30));
+}

@@ -53568,3 +53568,38 @@ The throw (`THROW`) keeps its proud ending.
 The testing animation (`TESTING`, T-1467) loses its 1.2 s smile after the green bar ("and also
 the long smile of test animation end"): the bar fills, turns green with a 0.4 s smile, and starts
 again.
+## Ghost CROWN.md rows on the crowned ticket's page (T-1557, 2026-11-28)
+
+A crowned ticket's NOTES now lists a missing global or board `CROWN.md` as a quiet
+`♛ … CROWN.md  none yet` row (`RailRow::CrownGhost`, from `App::ticket_crown_rows` in
+`CrownScope::ALL` order, so a ghost turns real in place and `RailKey::CrownDoc(scope)` keeps the
+cursor on it). The reading zone (≥107 columns) says what the file is for
+(`crowndoc::GLOBAL_ABOUT` / `BOARD_ABOUT` / `BOARD_NO_GLOBAL`) above the starter or board stub
+that `enter` adds. `n` opens that text in the editor with `from_playbook: None`, so `esc` and
+`^s` return to the page. Every key acts on a synchronous `ReadCrownDoc` taken at the press
+(`resolve_crown_ghost`), never on the cached probe. Absent creates or seeds. An empty file seeds
+with its real rev and saves through `WriteCrownDoc { ticket }`. A file that appeared since the
+snapshot is opened, never overwritten. Anything else shows the reason and `enter retries`, with
+no editor. The preview probes once per visit to the row (`ghost_visit`). Ghosts are dim2 with no
+crown tint. Selected, they carry `sel.dim1` + bold, the one cue Light-256 has without a painted
+surface. No wire, daemon, MCP or Mesophon change.
+
+Refuted:
+
+- `enter` adds at every width: below `TWO_ZONE_MIN_W` nothing previews the bytes, and hover
+  selects a rail row, so a first click would write a file unseen. Narrow `enter` opens the seeded
+  editor instead. `App::set_page_zone` drops the frame's cached `Ctx` so the hint and the action
+  read the same width; `page_zone.set` alone left the footer one frame stale.
+- Gating the whole crown-row list on team viewer: a viewer lost the real, read-only global row.
+  Only ghost synthesis is gated, through `App::team_viewer()` read off the team state, never
+  `ctx()`.
+- Leaving `rail_window` counting `crown_docs`: with two ghosts and a scrolled list, the
+  selected note drew offscreen (`crown_ghosts_scroll_with_the_notes_and_keep_the_cursor_drawn`
+  fails on that count).
+
+Verification: `cargo test -p mesimon-tui --lib crown_ghost` (8), the remint of
+`ticket_crowned_120x30`, `ticket_shell_close_requested_120x30`, `crown_offer_120x30` and
+`crown_playbook_120x30` (crowned pages: only their NOTES block moved), the new `ticket_crown_ghost_{120x30,board_120x30,80x24}`, `cargo ut`,
+`cargo build --workspace`, `git diff --check`. Not covered by a test: a transport error at the
+press (the fake has no failing transport) and the narrow click (it is `point_rail` → `enter`,
+the path the narrow test drives).
