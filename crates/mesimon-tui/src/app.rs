@@ -1635,9 +1635,52 @@ pub(crate) enum GhostDrawn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GhostDisk {
     Absent,
-    Empty,
-    Active,
+    /// An empty regular file, at its revision.
+    Empty { rev: u64 },
+    /// A file with `text`, as the daemon read it, at its revision.
+    Active { rev: u64, text: String },
     Blocked(String),
+}
+
+/// A `CreateCrownDoc` whose reply was lost (T-1557): it may have landed.
+/// The body it carried tells this client's file from another's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UncertainCreate {
+    pub scope: mesimon_core::command::CrownScope,
+    pub body: String,
+}
+
+/// What a lost create's reread found (`App::settle_crown_create`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// The file holds the body the lost create sent: it landed.
+    Ours(u64),
+    /// A file with other text: someone else's, never this client's to claim.
+    Theirs,
+    /// An empty file, at its revision.
+    Empty(u64),
+    /// Nothing there: the create never landed.
+    Absent,
+}
+
+/// Where a create left the file (`App::create_crown_doc_text`, T-1557).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Created {
+    /// The file holds a body this client sent, at `rev`; `this` when it is
+    /// the very body of this call.
+    Ours { rev: u64, this: bool },
+    /// A file is there that this client cannot claim: other text, or empty
+    /// (at `empty_rev`). Nothing was overwritten; the status says so.
+    Exists { empty_rev: Option<u64> },
+    /// Refused, or the answer is still lost; the status says which.
+    Not,
+}
+
+/// Two `CROWN.md` bodies as the daemon stores them: sanitized, trailing
+/// whitespace aside.
+fn same_crown_body(a: &str, b: &str) -> bool {
+    let norm = |s: &str| mesimon_core::board::sanitize_note(s).trim_end().to_string();
+    norm(a) == norm(b)
 }
 
 /// The page and row before a move, and the hand row being left with its
@@ -2300,7 +2343,7 @@ pub struct App {
     /// A `CreateCrownDoc` whose reply was lost (T-1557): it may have landed.
     /// Until a read settles it, every road that would create in this scope
     /// reads instead.
-    pub(crate) crown_create_uncertain: Option<mesimon_core::command::CrownScope>,
+    pub(crate) crown_create_uncertain: Option<UncertainCreate>,
     /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
     /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
@@ -5146,11 +5189,33 @@ impl App {
         self.crown_doc_disk_probe.retain(|s, _| !self.crown_docs.iter().any(|m| m.scope == *s));
         // A create whose reply was lost shows up on the snapshot (T-1557):
         // it landed, and the offer that sent it has nothing left to add.
-        if let Some(scope) = self.crown_create_uncertain {
-            if self.crown_docs.iter().any(|m| m.scope == scope) {
-                self.crown_create_uncertain = None;
-                if matches!(self.mode, Mode::CrownOffer { scope: s, .. } if s == scope) {
-                    self.finish_crown_playbook_save(scope, false);
+        // Only a reread that finds the body sent calls it saved; another's
+        // file is said to exist, and the offer's Add stands down for any
+        // scope with a file (`act_crown_offer`).
+        if let Some(sent) = self.crown_create_uncertain.clone() {
+            if self.crown_docs.iter().any(|m| m.scope == sent.scope) {
+                let settled = self.settle_crown_create();
+                match (&mut self.mode, settled) {
+                    (Mode::CrownOffer { .. }, Some(Settled::Ours(_))) => {
+                        self.finish_crown_playbook_save(sent.scope, false);
+                    }
+                    // The editor that sent it learns the file's revision, so
+                    // its next `^s` writes on it instead of creating again;
+                    // its draft is never touched.
+                    (Mode::Editor(ed), Some(Settled::Ours(rev) | Settled::Empty(rev))) => {
+                        if matches!(ed.purpose, EditorPurpose::CrownDoc { scope, .. } if scope == sent.scope)
+                            && ed.opened_rev.is_none()
+                        {
+                            ed.opened_rev = Some(rev);
+                            if matches!(settled, Some(Settled::Ours(_)))
+                                && same_crown_body(ed.body.as_str(), &sent.body)
+                            {
+                                ed.saved();
+                                self.status = "saved".into();
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -17696,7 +17761,9 @@ impl App {
     /// Whether a `CROWN.md` entry is present at `scope` on disk (active
     /// non-empty doc, empty regular file, or oversize/non-regular path).
     pub fn crown_doc_on_disk(&self, scope: mesimon_core::command::CrownScope) -> bool {
-        self.crown_doc_exists(scope) || self.crown_doc_disk_probe.contains_key(&scope)
+        self.crown_doc_exists(scope)
+            || self.crown_doc_disk_probe.contains_key(&scope)
+            || self.crown_doc_bodies.get(&scope).is_some_and(|n| n.text.is_some())
     }
 
     pub fn crown_playbook_word(&self) -> &'static str {
@@ -17768,7 +17835,7 @@ impl App {
                 let clean = crate::peek::sanitize(&text);
                 if clean.trim().is_empty() {
                     self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Empty);
-                    GhostDisk::Empty
+                    GhostDisk::Empty { rev: meta.rev }
                 } else {
                     self.crown_doc_disk_probe.remove(&scope);
                     self.crown_doc_bodies.insert(
@@ -17776,7 +17843,7 @@ impl App {
                         NoteText { rev: meta.rev, text: Some(clean), tried: Instant::now() },
                     );
                     let _ = self.refresh_soon();
-                    GhostDisk::Active
+                    GhostDisk::Active { rev: meta.rev, text }
                 }
             }
             Ok(Response::Err { message }) if message.ends_with("is absent") => {
@@ -17829,12 +17896,12 @@ impl App {
                 }
                 Ok(())
             }
-            GhostDisk::Absent | GhostDisk::Empty => {
+            GhostDisk::Absent | GhostDisk::Empty { .. } => {
                 let seed = self.starter_text_for(scope).to_string();
                 self.open_crown_doc_editor_full(Some(ticket), scope, false, Some(seed), None)
             }
-            GhostDisk::Active if edit => self.open_crown_doc_editor(ticket, scope, false),
-            GhostDisk::Active => {
+            GhostDisk::Active { .. } if edit => self.open_crown_doc_editor(ticket, scope, false),
+            GhostDisk::Active { .. } => {
                 self.status = format!("{label} already exists ∙ enter edits it");
                 Ok(())
             }
@@ -17919,6 +17986,16 @@ impl App {
             return Ok(());
         };
         match idx.min(3) {
+            // Add stands down for a scope the board knows has a file, the
+            // snapshot's or a read's, whichever scope was selected when it
+            // arrived (T-1557). A scope whose create is uncertain goes on to
+            // settle it, which only reads.
+            0 if self.crown_doc_on_disk(scope)
+                && self.crown_create_uncertain.as_ref().is_none_or(|u| u.scope != scope) =>
+            {
+                self.status =
+                    format!("{} already exists ∙ View or edit playbook… opens it", scope.rail_label());
+            }
             0 => self.create_starter_crown_doc(scope, false)?,
             1 => {
                 self.ensure_crown_doc_loaded(scope);
@@ -18026,70 +18103,119 @@ impl App {
         Ok(())
     }
 
-    /// `CreateCrownDoc` with `text` (T-1554, T-1557): true once the file is
-    /// there. A refusal (the file appeared, an older daemon) is the status,
-    /// and nothing else is tried: a create never falls back to a write. A
-    /// reply lost on the wire takes the board's outage road and leaves the
-    /// scope uncertain (`crown_create_uncertain`): until a read settles it,
-    /// this reads instead of creating again.
+    /// The starter roads' create (T-1554, T-1557): true only once the file
+    /// holds this very text.
     fn create_crown_starter(
         &mut self,
         scope: mesimon_core::command::CrownScope,
         text: &str,
     ) -> bool {
-        if self.crown_create_uncertain == Some(scope) {
-            return self.settle_crown_create(scope);
+        matches!(self.create_crown_doc_text(scope, text), Created::Ours { this: true, .. })
+    }
+
+    /// Every road's `CreateCrownDoc` (the `^o` offer, the playbook, a ghost
+    /// row, the editor's first `^s`; T-1557), one state machine:
+    ///
+    /// - A refusal (the file appeared, an older daemon) is the status, and
+    ///   nothing else is tried: a create never falls back to a write.
+    /// - A reply lost on the wire takes the board's outage road and leaves the
+    ///   scope uncertain, with the body sent (`crown_create_uncertain`).
+    /// - While uncertain, a create in that scope reads first: the file holds
+    ///   the body sent, the create landed; other text or an empty file is not
+    ///   this client's, and nothing is written; absent, this create is sent;
+    ///   no answer, it stays uncertain.
+    pub(crate) fn create_crown_doc_text(
+        &mut self,
+        scope: mesimon_core::command::CrownScope,
+        text: &str,
+    ) -> Created {
+        if let Some(sent) = self.crown_create_uncertain.clone().filter(|u| u.scope == scope) {
+            match self.settle_crown_create() {
+                Some(Settled::Absent) => {}
+                Some(settled) => return Self::created_from(settled, &sent.body, text),
+                None => return Created::Not,
+            }
+        } else if self.crown_doc_exists(scope)
+            || self.crown_doc_bodies.get(&scope).is_some_and(|n| n.text.is_some())
+        {
+            // A file the board already read is there: a create could only be
+            // refused, so none is sent.
+            self.status =
+                format!("{} already exists ∙ nothing was overwritten", scope.rail_label());
+            return Created::Exists { empty_rev: None };
         }
         let sent = Command::CreateCrownDoc { scope, text: text.to_string() };
         match self.client.request(sent) {
-            Ok(Response::CrownDocWritten { .. }) => {
+            Ok(Response::CrownDocWritten { meta, .. }) => {
                 // Drop any cached body so Step 2 / ticket preview always reads
                 // actual disk contents for the resulting `rev`.
                 self.crown_doc_bodies.remove(&scope);
                 self.crown_doc_disk_probe.remove(&scope);
                 let _ = self.refresh_soon();
-                true
+                Created::Ours { rev: meta.map_or(0, |m| m.rev), this: true }
             }
             Ok(Response::Err { message }) => {
                 let _ = self.refresh_soon();
                 self.ensure_crown_doc_loaded(scope);
                 self.status = message;
-                false
+                Created::Not
             }
-            Ok(_) => false,
+            Ok(_) => Created::Not,
             Err(e) => {
                 let _ = self.answer(Err(e));
-                self.crown_create_uncertain = Some(scope);
-                self.settle_crown_create(scope)
+                self.crown_create_uncertain =
+                    Some(UncertainCreate { scope, body: text.to_string() });
+                match self.settle_crown_create() {
+                    Some(Settled::Absent) => {
+                        self.status = format!("{} was not added ∙ try again", scope.rail_label());
+                        Created::Not
+                    }
+                    Some(settled) => Self::created_from(settled, text, text),
+                    None => Created::Not,
+                }
             }
         }
     }
 
-    /// Reads the path of a create whose reply was lost (T-1557): there, the
-    /// create landed; absent, it did not, and the next press may create; no
-    /// answer (still dialing), it stays uncertain for the next press.
-    fn settle_crown_create(&mut self, scope: mesimon_core::command::CrownScope) -> bool {
-        let label = scope.rail_label();
-        match self.resolve_crown_ghost(scope) {
-            GhostDisk::Active => {
-                self.crown_create_uncertain = None;
-                true
-            }
-            GhostDisk::Absent => {
-                self.crown_create_uncertain = None;
-                self.status = format!("{label} was not added ∙ enter adds it");
-                false
-            }
-            GhostDisk::Empty => {
-                self.crown_create_uncertain = None;
-                self.status = format!("an empty {label} is on disk ∙ n fills it");
-                false
-            }
-            GhostDisk::Blocked(_) => {
-                self.status = format!("the reply to {label}'s create was lost ∙ enter checks again");
-                false
-            }
+    fn created_from(settled: Settled, sent: &str, this: &str) -> Created {
+        match settled {
+            Settled::Ours(rev) => Created::Ours { rev, this: same_crown_body(sent, this) },
+            Settled::Theirs => Created::Exists { empty_rev: None },
+            Settled::Empty(rev) => Created::Exists { empty_rev: Some(rev) },
+            Settled::Absent => Created::Not,
         }
+    }
+
+    /// Reads the path of the create whose reply was lost (T-1557), and says
+    /// what it found; `None` while there is still no answer. Only a file
+    /// holding the body sent is reported as this client's.
+    fn settle_crown_create(&mut self) -> Option<Settled> {
+        // Taken while it is read: the read's own snapshot must not settle it
+        // a second time underneath this one.
+        let sent = self.crown_create_uncertain.take()?;
+        let label = sent.scope.rail_label();
+        let settled = match self.resolve_crown_ghost(sent.scope) {
+            GhostDisk::Active { rev, text } if same_crown_body(&text, &sent.body) => {
+                Settled::Ours(rev)
+            }
+            GhostDisk::Active { .. } => {
+                self.status =
+                    format!("{label} already exists with other text ∙ nothing was overwritten");
+                Settled::Theirs
+            }
+            GhostDisk::Empty { rev } => {
+                self.status = format!("an empty {label} is on disk ∙ nothing was overwritten");
+                Settled::Empty(rev)
+            }
+            GhostDisk::Absent => Settled::Absent,
+            GhostDisk::Blocked(_) => {
+                self.status =
+                    format!("the reply to {label}'s create was lost ∙ press again to check");
+                self.crown_create_uncertain = Some(sent);
+                return None;
+            }
+        };
+        Some(settled)
     }
 
     fn write_crown_doc(
@@ -18099,16 +18225,37 @@ impl App {
         ticket: Option<ulid::Ulid>,
         body: String,
     ) -> Result<bool> {
-        let was_create = ed.opened_rev.is_none();
-        let cmd = if was_create {
-            Command::CreateCrownDoc { scope, text: body.clone() }
-        } else {
-            Command::WriteCrownDoc {
-                scope,
-                text: body.clone(),
-                expected_rev: ed.opened_rev,
-                ticket,
+        if ed.opened_rev.is_none() {
+            // A first save creates, through the one create state machine: a
+            // lost reply leaves the draft open, and the next `^s` reads
+            // before it sends anything (T-1557).
+            match self.create_crown_doc_text(scope, &body) {
+                Created::Ours { rev, this: true } => {
+                    ed.saved();
+                    ed.opened_rev = Some(rev);
+                    self.crown_doc_disk_probe.remove(&scope);
+                    self.crown_doc_bodies.remove(&scope);
+                    self.refresh()?;
+                    self.status = "saved".into();
+                    return Ok(true);
+                }
+                // An earlier save landed, and the draft has moved on since:
+                // this one saves over it, on its revision.
+                Created::Ours { rev, this: false } => ed.opened_rev = Some(rev),
+                // An empty file is there: the next `^s` saves over it, on its
+                // revision; the draft stays.
+                Created::Exists { empty_rev: Some(rev) } => {
+                    ed.opened_rev = Some(rev);
+                    return Ok(false);
+                }
+                Created::Exists { empty_rev: None } | Created::Not => return Ok(false),
             }
+        }
+        let cmd = Command::WriteCrownDoc {
+            scope,
+            text: body.clone(),
+            expected_rev: ed.opened_rev,
+            ticket,
         };
         match self.req(cmd) {
             Response::CrownDocWritten { meta: Some(meta), .. } => {
@@ -21165,8 +21312,11 @@ pub(crate) mod test_support {
         pub crown_doc_bodies: std::collections::HashMap<mesimon_core::command::CrownScope, String>,
         /// How many of the next `ReadCrownDoc`s fail on the wire (T-1557).
         pub fail_crown_reads: usize,
-        /// The next `CreateCrownDoc` lands, and its reply is lost (T-1557).
+        /// The next `CreateCrownDoc` is answered, and its reply is lost (T-1557).
         pub lose_create_reply: bool,
+        /// Another client's `CROWN.md` body, written just before the next
+        /// `CreateCrownDoc` lands (T-1557).
+        pub compete_on_create: Option<String>,
     }
 
     /// The fake daemon's fresh ticket: always `T-999` at the bottom of the column.
@@ -21509,36 +21659,46 @@ pub(crate) mod test_support {
                     });
                 }
                 Command::CreateCrownDoc { scope, text } => {
-                    let text = mesimon_core::board::sanitize_note(&text);
-                    if text.trim().is_empty() {
-                        return Ok(Response::Err { message: "nothing to save".into() });
-                    }
-                    if self.crown_docs.iter().any(|m| m.scope == scope)
-                        || self.crown_doc_bodies.contains_key(&scope)
-                    {
-                        return Ok(Response::Err {
-                            message: format!(
-                                "{} already exists on disk; reopen before saving",
-                                scope.rail_label()
-                            ),
+                    if let Some(theirs) = self.compete_on_create.take() {
+                        self.crown_docs.push(mesimon_core::command::CrownDocMeta {
+                            scope,
+                            rev: 7,
+                            modified_ms: Some(1_000_000),
                         });
+                        self.crown_docs.sort_by_key(|d| d.scope);
+                        self.crown_doc_bodies.insert(scope, theirs);
                     }
-                    let meta = mesimon_core::command::CrownDocMeta {
-                        scope,
-                        rev: 1,
-                        modified_ms: Some(1_000_000),
+                    let lose = std::mem::take(&mut self.lose_create_reply);
+                    let text = mesimon_core::board::sanitize_note(&text);
+                    let answer = 'answer: {
+                        if text.trim().is_empty() {
+                            break 'answer Response::Err { message: "nothing to save".into() };
+                        }
+                        if self.crown_docs.iter().any(|m| m.scope == scope)
+                            || self.crown_doc_bodies.contains_key(&scope)
+                        {
+                            break 'answer Response::Err {
+                                message: format!(
+                                    "{} already exists on disk; reopen before saving",
+                                    scope.rail_label()
+                                ),
+                            };
+                        }
+                        let meta = mesimon_core::command::CrownDocMeta {
+                            scope,
+                            rev: 1,
+                            modified_ms: Some(1_000_000),
+                        };
+                        self.crown_docs.push(meta.clone());
+                        self.crown_docs.sort_by_key(|d| d.scope);
+                        self.crown_doc_bodies.insert(scope, text);
+                        Response::CrownDocWritten { scope, deleted: false, meta: Some(meta) }
                     };
-                    self.crown_docs.push(meta.clone());
-                    self.crown_docs.sort_by_key(|d| d.scope);
-                    self.crown_doc_bodies.insert(scope, text);
-                    if std::mem::take(&mut self.lose_create_reply) {
+                    if lose {
+                        // Answered on the daemon, lost on the wire.
                         anyhow::bail!("connection reset");
                     }
-                    return Ok(Response::CrownDocWritten {
-                        scope,
-                        deleted: false,
-                        meta: Some(meta),
-                    });
+                    return Ok(answer);
                 }
                 Command::WriteCrownDoc { scope, text, expected_rev, ticket } => {
                     if let Some(id) = ticket {
@@ -22298,6 +22458,7 @@ pub(crate) mod test_support {
                 crown_doc_bodies: std::collections::HashMap::new(),
                 fail_crown_reads: 0,
                 lose_create_reply: false,
+                compete_on_create: None,
             };
             App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
                 .expect("fake transport snapshot")
@@ -22364,6 +22525,7 @@ pub(crate) mod test_support {
                 crown_doc_bodies: std::collections::HashMap::new(),
                 fail_crown_reads: 0,
                 lose_create_reply: false,
+                compete_on_create: None,
             };
             tune(&mut fake);
             let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
@@ -22633,6 +22795,7 @@ mod tests {
             crown_doc_bodies: std::collections::HashMap::new(),
             fail_crown_reads: 0,
             lose_create_reply: false,
+            compete_on_create: None,
         };
         App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot")
@@ -24527,6 +24690,7 @@ mod tests {
             crown_doc_bodies: std::collections::HashMap::new(),
             fail_crown_reads: 0,
             lose_create_reply: false,
+            compete_on_create: None,
         };
         let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -24599,6 +24763,7 @@ mod tests {
             crown_doc_bodies: std::collections::HashMap::new(),
             fail_crown_reads: 0,
             lose_create_reply: false,
+            compete_on_create: None,
         };
         let app = App::new(Box::new(fake), dir.clone(), theme()).expect("fake transport snapshot");
         (app, sent, dir)
@@ -33096,6 +33261,7 @@ mod tests {
             crown_doc_bodies: std::collections::HashMap::new(),
             fail_crown_reads: 0,
             lose_create_reply: false,
+            compete_on_create: None,
         };
         let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -35920,6 +36086,7 @@ mod tests {
                 crown_doc_bodies: std::collections::HashMap::new(),
                 fail_crown_reads: 0,
                 lose_create_reply: false,
+                compete_on_create: None,
             };
             let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
                 .expect("fake transport snapshot");
@@ -37549,6 +37716,7 @@ mod tests {
             crown_doc_bodies: std::collections::HashMap::new(),
             fail_crown_reads: 0,
             lose_create_reply: false,
+            compete_on_create: None,
         };
         let mut app = App::new(Box::new(fake), dir.clone(), theme()).unwrap();
         let mut team = super::joined_team_fixture();

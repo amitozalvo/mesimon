@@ -53659,3 +53659,36 @@ Verification:
 - `the_crown_offer_survives_a_lost_create_reply_without_a_second_create`
 
 Each fails with its fix removed. Also `cargo ut` and `crown_rules_e2e::`.
+
+### Round 3 cold review (T-1557, 2026-11-29)
+
+One state machine now carries every `CreateCrownDoc`: the `^o` offer, the playbook, a ghost row,
+and the editor's first `^s` (`App::create_crown_doc_text`).
+
+- A lost reply records `UncertainCreate { scope, body }`.
+- While it is set, a create in that scope reads first (`settle_crown_create`):
+  - **the body sent is there:** the create landed (`Created::Ours`). The editor recovers
+    `opened_rev`, and a draft that moved on since is written on that revision.
+  - **other text, or an empty file:** it is never claimed as saved. The status says a file
+    exists and that nothing was overwritten, and the draft stays.
+  - **absent:** this create is sent.
+  - **no answer:** it stays uncertain.
+- Settling takes the state out while it reads: the read's own snapshot would otherwise settle
+  it again underneath, which recursed in the test transport.
+- A snapshot that knows the scope settles it the same way. The offer finishes only on our body,
+  and an open editor learns the revision.
+- The offer's Add stands down for any scope the board knows has a file: on the snapshot, or a
+  body it read (`crown_doc_on_disk` now counts read bodies). This holds whichever scope was
+  selected when that knowledge arrived; an uncertain scope still settles, which only reads.
+- A create for a scope already known to hold a file is not sent at all.
+
+Refuted: calling any file found after a lost reply "saved". That reported another client's
+file as ours, and a snapshot carries no body to tell them apart.
+
+Verification:
+- `the_crown_offer_add_stands_down_for_a_scope_the_snapshot_knows` (`b` switches, 1 create)
+- `a_lost_create_over_another_clients_file_is_never_called_saved` (status and the surviving text)
+- `an_editor_create_whose_reply_is_lost_saves_on_one_create` (two `^s`, 1 create; moved-on
+  draft; snapshot first; another's file)
+
+Each fails with its piece removed. Also `cargo ut` and `cargo build --workspace`.

@@ -20551,9 +20551,9 @@ fn the_crown_offer_survives_a_lost_create_reply_without_a_second_create() {
     assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).expect("a lost reply stays in the board");
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
-    assert_eq!(app.crown_create_uncertain, Some(CrownScope::Global));
+    assert_eq!(app.crown_create_uncertain.as_ref().map(|u| u.scope), Some(CrownScope::Global));
     assert!(matches!(app.mode, Mode::CrownOffer { .. }), "{:?}", app.mode);
-    assert_eq!(app.status, "the reply to global CROWN.md's create was lost ∙ enter checks again");
+    assert_eq!(app.status, "the reply to global CROWN.md's create was lost ∙ press again to check");
     // Reconnected: the second Enter reads, finds the file, and retires the
     // offer, with no second create.
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -20575,4 +20575,188 @@ fn the_crown_offer_survives_a_lost_create_reply_without_a_second_create() {
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(app.crown_create_uncertain, None);
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+}
+
+/// `^o` with a lost Global create: `b` to Board, a snapshot that knows the
+/// Global file (its reread still failing), `b` back: Add never sends again.
+#[test]
+fn the_crown_offer_add_stands_down_for_a_scope_the_snapshot_knows() {
+    use mesimon_core::command::CrownScope;
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.lose_create_reply = true;
+        fake.fail_crown_reads = 3;
+    });
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    // Board's Add is its own file's; Global's is what stands down.
+    press(&mut app, 'b');
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Board });
+    app.refresh().unwrap();
+    assert!(app.crown_doc_exists(CrownScope::Global), "the snapshot knows the file");
+    assert!(matches!(app.mode, Mode::CrownOffer { scope: CrownScope::Board, .. }));
+    press(&mut app, 'b');
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
+    // Still dialing: Enter reads, and sends nothing.
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1, "{:#?}", sent.borrow());
+    assert_eq!(app.status, "the reply to global CROWN.md's create was lost ∙ press again to check");
+    // Reconnected: the read finds the body sent, and the offer is saved.
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1, "{:#?}", sent.borrow());
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.status.contains("global CROWN.md saved"), "{}", app.status);
+
+    // Settled as another's file while Board was selected: Global's Add,
+    // back on it, stands down for good.
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.compete_on_create = Some("# Theirs".into());
+        fake.lose_create_reply = true;
+        fake.fail_crown_reads = 1;
+    });
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    press(&mut app, 'b');
+    app.refresh().unwrap();
+    assert!(matches!(app.mode, Mode::CrownOffer { scope: CrownScope::Board, .. }));
+    press(&mut app, 'b');
+    for _ in 0..2 {
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(count(&sent, "CreateCrownDoc"), 1, "{:#?}", sent.borrow());
+    }
+    assert_eq!(app.status, "global CROWN.md already exists ∙ View or edit playbook… opens it");
+}
+
+/// Another client's file lands first and our create's refusal is lost:
+/// the offer never calls it saved, and their text is what stays.
+#[test]
+fn a_lost_create_over_another_clients_file_is_never_called_saved() {
+    use mesimon_core::command::CrownScope;
+    const THEIRS: &str = "# Theirs\nKeep me.";
+    // The reread right after the lost reply finds their text.
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.compete_on_create = Some(THEIRS.into());
+        fake.lose_create_reply = true;
+    });
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert!(matches!(app.mode, Mode::CrownOffer { .. }), "not finished as saved: {:?}", app.mode);
+    assert_eq!(app.crown_create_uncertain, None);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(count(&sent, "WriteCrownDoc"), 0);
+    app.refresh().unwrap();
+    let kept = app.crown_doc_bodies.get(&CrownScope::Global).and_then(|n| n.text.clone());
+    assert_eq!(kept.as_deref(), Some(THEIRS), "their text survives");
+
+    // The snapshot sees the file first, its body unconfirmed until the reread.
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.compete_on_create = Some(THEIRS.into());
+        fake.lose_create_reply = true;
+        fake.fail_crown_reads = 1;
+    });
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    app.refresh().unwrap();
+    assert!(!app.status.contains("saved"), "{}", app.status);
+    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert!(matches!(app.mode, Mode::CrownOffer { .. }), "{:?}", app.mode);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+}
+
+/// The editor's first `^s` creates; its reply is lost and the reread is
+/// still dialing. The draft stays, and the next `^s` reconciles on one
+/// create: saved, or written over on the recovered revision when the draft
+/// moved on, or refused when the file is another's.
+#[test]
+fn an_editor_create_whose_reply_is_lost_saves_on_one_create() {
+    use mesimon_core::command::CrownScope;
+    use mesimon_core::crowndoc::STARTER_TEXT;
+    let crowned = || {
+        let mut b = fixture_tagged();
+        b.crown = Some(ulid_n(1));
+        b
+    };
+    let open = |app: &mut App| {
+        app.open_page(ulid_n(1));
+        app.open_crown_doc_editor_full(
+            Some(ulid_n(1)),
+            CrownScope::Global,
+            false,
+            Some(STARTER_TEXT.into()),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(app.mode, Mode::Editor(_)));
+    };
+    let ctrl_s = |app: &mut App| app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+    let draft = |app: &App| match &app.mode {
+        Mode::Editor(ed) => Some(ed.body.as_str().to_string()),
+        _ => None,
+    };
+    let lost = |fake: &mut crate::app::test_support::FakeTransport| {
+        fake.lose_create_reply = true;
+        fake.fail_crown_reads = 1;
+    };
+
+    // Two saves, one create: the second reads and finds the body sent.
+    let (mut app, sent) = App::for_test_with(crowned(), graphite(), lost);
+    open(&mut app);
+    ctrl_s(&mut app);
+    assert_eq!(draft(&app).as_deref(), Some(STARTER_TEXT), "the draft stays open");
+    assert_eq!(app.status, "the reply to global CROWN.md's create was lost ∙ press again to check");
+    ctrl_s(&mut app);
+    assert_eq!(app.mode, Mode::Normal, "{}", app.status);
+    assert_eq!(app.status, "saved");
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(count(&sent, "WriteCrownDoc"), 0);
+
+    // The draft moved on after the lost save: one create, then one write on
+    // the recovered revision.
+    let (mut app, sent) = App::for_test_with(crowned(), graphite(), lost);
+    open(&mut app);
+    ctrl_s(&mut app);
+    for c in "ZQ".chars() {
+        press(&mut app, c);
+    }
+    ctrl_s(&mut app);
+    assert_eq!(app.status, "saved");
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    let write = sent.borrow().iter().find(|c| c.starts_with("WriteCrownDoc")).cloned();
+    let write = write.expect("the moved-on draft is written");
+    assert!(write.contains("ZQ") && write.contains("expected_rev: Some(1)"), "{write}");
+
+    // The reconnect's snapshot settles it first: the editor learns the
+    // revision, and the next `^s` has nothing to send.
+    let (mut app, sent) = App::for_test_with(crowned(), graphite(), lost);
+    open(&mut app);
+    ctrl_s(&mut app);
+    app.refresh().unwrap();
+    match &app.mode {
+        Mode::Editor(ed) => assert_eq!(ed.opened_rev, Some(1)),
+        other => panic!("{other:?}"),
+    }
+    ctrl_s(&mut app);
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(count(&sent, "WriteCrownDoc"), 0);
+
+    // Another's file: refused, the draft kept, nothing overwritten.
+    let (mut app, sent) = App::for_test_with(crowned(), graphite(), |fake| {
+        fake.compete_on_create = Some("# Theirs".into());
+        fake.lose_create_reply = true;
+    });
+    open(&mut app);
+    ctrl_s(&mut app);
+    assert_eq!(app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten");
+    assert_eq!(draft(&app).as_deref(), Some(STARTER_TEXT));
+    ctrl_s(&mut app);
+    assert_eq!(draft(&app).as_deref(), Some(STARTER_TEXT));
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(count(&sent, "WriteCrownDoc"), 0);
 }
