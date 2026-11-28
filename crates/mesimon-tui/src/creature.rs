@@ -16,7 +16,6 @@ use mesimon_core::step::StepKind;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
 
 use crate::theme::{CreatureInk, Theme};
 
@@ -61,13 +60,21 @@ pub(crate) const CROWN_STEP_MS: u64 = 200;
 /// How long the crown takes to drain off every row it can tint: the
 /// longest `Crown::Going` a shin draws.
 pub(crate) const CROWN_OFF_MS: u64 = CROWN_STEP_MS * 4;
-/// How long the crown flashes when its agent acts on another ticket.
-pub(crate) const CROWN_ACT_MS: u64 = CROWN_STEP_MS * 3;
+/// How long the shin throws the crown's lightning when its agent acts on
+/// another ticket (T-1575): the wind-up, the throw, the pride after.
+pub(crate) const CROWN_ACT_MS: u64 = beats_ms(THROW);
+/// How long the shin winds up before the bolt leaves it: the page draws a
+/// bolt from the shin this much after the touch (`strike::draw_page`).
+pub(crate) const CHARGE_MS: u64 = beats_ms(CHARGE);
+/// How long a bolt that lands on the shin plays on it, counted from the
+/// touch: the look up while the leader runs, the jolt, the grin after.
+pub(crate) const CROWN_STRUCK_MS: u64 = beats_ms(STRUCK);
 
 /// The crown on the shin (T-1186): while its ticket wears the crown, the
 /// top of its stems is in the crown's tint. It fills in from the top as the
 /// crown comes on, with a smile and a sparkle; drains back up as it comes
-/// off; and flashes as the crown's lightning leaves the shin.
+/// off; winds up and throws the crown's lightning as it leaves the shin, and
+/// takes the jolt of one that lands on it (T-1575).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Crown {
     #[default]
@@ -77,8 +84,11 @@ pub(crate) enum Crown {
     Coming(u64),
     /// Uncrowned `ms` ago.
     Going(u64),
-    /// The crown acted on another ticket `ms` ago.
+    /// The crown acted on another ticket, or sent words to another board,
+    /// `ms` ago: the shin throws the bolt.
     Acting(u64),
+    /// Words from another board struck the shin `ms` ago.
+    Struck(u64),
 }
 
 /// What a crown does to one frame: rows tinted from the top, whether they
@@ -102,11 +112,20 @@ impl Crown {
                 Gild { rows, cheer: step(ms) >= full, ..Gild::default() }
             }
             Crown::Going(ms) => Gild { rows: (full - 1 - step(ms)).max(0), ..Gild::default() },
-            Crown::Acting(ms) => Gild {
+            Crown::Acting(_) | Crown::Struck(_) => Gild {
                 rows: full,
-                flash: ms < CROWN_ACT_MS && step(ms) % 2 == 0,
+                flash: self.beat().is_some_and(|b| b.jolt.flash),
                 ..Gild::default()
             },
+        }
+    }
+
+    /// The jolt's beat now, while one plays.
+    fn beat(self) -> Option<&'static Beat> {
+        match self {
+            Crown::Acting(ms) => beat_at(THROW, ms),
+            Crown::Struck(ms) => beat_at(STRUCK, ms),
+            _ => None,
         }
     }
 }
@@ -213,6 +232,9 @@ pub(crate) enum Eyes {
     /// A solid eye cannot look anywhere, so this is the one face with whites.
     UpRight,
     UpLeft,
+    /// Squeezed shut, `> <`, as it winds up to throw the crown's lightning
+    /// (T-1575): the left eye's pattern, mirrored for the right.
+    Squeeze,
 }
 
 impl Eyes {
@@ -254,6 +276,20 @@ fn eye(size: Size, e: Eyes) -> &'static [&'static str] {
         (Size::Large, Eyes::X) => &["o..o", ".oo.", ".oo.", "o..o"],
         (Size::Large, Eyes::UpRight) => &["**oo", "**oo", "****", "****"],
         (Size::Large, Eyes::UpLeft) => &["oo**", "oo**", "****", "****"],
+        (Size::Small, Eyes::Squeeze) => &["o.", ".o"],
+        (Size::Medium, Eyes::Squeeze) => &["o..", ".oo", "o.."],
+        (Size::Large, Eyes::Squeeze) => &["oo..", "..oo", "oo.."],
+    }
+}
+
+/// The right eye: the left's own pattern but where it faces in, as the
+/// squeezed `>` becomes a `<`.
+fn right_eye(size: Size, e: Eyes) -> &'static [&'static str] {
+    match (size, e) {
+        (Size::Small, Eyes::Squeeze) => &[".o", "o."],
+        (Size::Medium, Eyes::Squeeze) => &["..o", "oo.", "..o"],
+        (Size::Large, Eyes::Squeeze) => &["..oo", "oo..", "..oo"],
+        _ => eye(size, e),
     }
 }
 
@@ -275,6 +311,9 @@ fn mouth(size: Size, m: Mouth) -> &'static [&'static str] {
         (Size::Small, Mouth::O) => &["oo", "oo"],
         (Size::Small, Mouth::Hmm) => &[".o"],
         (Size::Small, _) => &["oo"],
+        // The larger shin's smile is a small V (T-1575, the person: "the
+        // smile can be a little less cringe"); the large one's is the icons'.
+        (Size::Medium, Mouth::Smile) => &["o.o", ".o."],
         (_, Mouth::Smile) => &["o..o", ".oo."],
         (_, Mouth::Flat) => &["....", ".oo."],
         (_, Mouth::O) => &[".oo.", ".oo."],
@@ -301,8 +340,6 @@ enum Prop {
     Light,
     /// The sweat drop, by rung down its path.
     Drop(usize),
-    /// A sparkle over the pressed pile, a compaction done (T-1467).
-    Tidy,
 }
 
 /// What stands beside the body and widens the stage for it: the laptop the
@@ -314,8 +351,6 @@ enum Scene {
     Laptop { line: u8, chars: u8, press: bool },
     /// The thought cloud with its first n dots filled in.
     Cloud(u8),
-    /// Pages piling up and pressed into a block: a compaction.
-    Pile(Pile),
     /// Something held out in the hand.
     Held(Item),
     /// A helper typing at its own laptop (`t` keys in), or waiting for work
@@ -346,6 +381,9 @@ pub(crate) struct Frame {
     tilt: i16,
     /// Squeezed down a pixel: the arms sink into the body's first row.
     squash: bool,
+    /// Drawn a size smaller on the same floor (T-1575): the compaction's
+    /// shrink. The smallest shrinks to `TINY`.
+    shrink: bool,
     faded: bool,
     blush: bool,
     props: &'static [Prop],
@@ -363,6 +401,7 @@ const fn f(ms: u32) -> Frame {
         wig: 0,
         tilt: 0,
         squash: false,
+        shrink: false,
         faded: false,
         blush: true,
         props: &[],
@@ -396,6 +435,9 @@ impl Frame {
     const fn squash(self) -> Self {
         Frame { squash: true, ..self }
     }
+    const fn shrink(self) -> Self {
+        Frame { shrink: true, ..self }
+    }
     const fn props(self, props: &'static [Prop]) -> Self {
         Frame { props, ..self }
     }
@@ -406,6 +448,143 @@ impl Frame {
         Frame { scene: Some(scene), ..self }
     }
 }
+// -- the crown's lightning on the shin (T-1575) ----------------------------------
+
+/// What a bolt does to the shin over its pose: the person asked for it
+/// "pikachu like … cute and funny". Every effect is in the crown's inks or
+/// the bolt's white (`Role::CrownFlash`), never `attn`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Jolt {
+    /// A beat plays: the hands leave the keys and the thought cloud pops.
+    on: bool,
+    /// The cheeks lit in the bolt's white.
+    spark: bool,
+    /// Sparks beside the cheeks, in one of two patterns that alternate.
+    crackle: u8,
+    /// The whole body flashes the bolt's white.
+    zap: bool,
+    /// The body shaken a pixel sideways.
+    jit: i16,
+    /// The crowned stems flash.
+    flash: bool,
+    /// Smoke over the stems, by rung.
+    puff: u8,
+}
+
+/// One beat of a jolt: the face and arms it puts over the pose, for `fr.ms`.
+#[derive(Debug, Clone, Copy)]
+struct Beat {
+    fr: Frame,
+    jolt: Jolt,
+}
+
+const fn beat(fr: Frame) -> Beat {
+    Beat {
+        fr,
+        jolt: Jolt {
+            on: true,
+            spark: false,
+            crackle: 0,
+            zap: false,
+            jit: 0,
+            flash: false,
+            puff: 0,
+        },
+    }
+}
+
+impl Beat {
+    const fn spark(self) -> Self {
+        Beat { jolt: Jolt { spark: true, ..self.jolt }, ..self }
+    }
+    const fn crackle(self, n: u8) -> Self {
+        Beat { jolt: Jolt { crackle: n, ..self.jolt }, ..self }
+    }
+    const fn zap(self, jit: i16) -> Self {
+        Beat { jolt: Jolt { zap: true, jit, ..self.jolt }, ..self }
+    }
+    const fn jit(self, jit: i16) -> Self {
+        Beat { jolt: Jolt { jit, ..self.jolt }, ..self }
+    }
+    const fn flash(self) -> Self {
+        Beat { jolt: Jolt { flash: true, ..self.jolt }, ..self }
+    }
+    const fn puff(self, n: u8) -> Self {
+        Beat { jolt: Jolt { puff: n, ..self.jolt }, ..self }
+    }
+
+    /// The beat over `pose`: its face and arms; the pose's props, its fade
+    /// and its scene stay, but for a thought cloud, which the jolt pops.
+    fn over(&self, pose: &Frame) -> Frame {
+        let scene = pose.scene.filter(|s| !matches!(s, Scene::Cloud(_)));
+        Frame { props: pose.props, scene, faded: pose.faded, ms: pose.ms, ..self.fr }
+    }
+}
+
+const fn squeeze(ms: u32) -> Frame {
+    f(ms).eyes(Eyes::Squeeze).mouth(Mouth::Flat).squash()
+}
+const fn yell(ms: u32) -> Frame {
+    f(ms).eyes(Eyes::Squeeze).mouth(Mouth::O).lift().wig(1)
+}
+const fn jolted(ms: u32) -> Frame {
+    alarmed(ms).wig(1)
+}
+/// The wind-up: eyes squeezed shut, crouched, the cheeks crackling.
+const CHARGE: &[Beat] = &[
+    beat(squeeze(100)).spark().crackle(1),
+    beat(squeeze(100)).crackle(2),
+    beat(squeeze(100).mouth(Mouth::Grin)).spark().crackle(1),
+];
+/// The wind-up, then the throw as the bolt leaves (`CHARGE_MS` in): a hop
+/// and a yell, the stems spread and flashing; then proud, a puff of smoke.
+const THROW: &[Beat] = &[
+    CHARGE[0],
+    CHARGE[1],
+    CHARGE[2],
+    beat(yell(100)).spark().crackle(2).flash(),
+    beat(yell(100)).spark().crackle(1),
+    beat(yell(100)).spark().crackle(2).flash(),
+    beat(f(200).eyes(Eyes::Happy)).spark().crackle(1),
+    beat(f(300).eyes(Eyes::Happy)).puff(1),
+];
+/// A bolt landing on the shin: it looks up while the leader runs, flashes
+/// white twice as it shakes with its stems on end, a puff of smoke, then
+/// grins with its cheeks crackling and hops, as if it liked it.
+const STRUCK: &[Beat] = &[
+    beat(alarmed(200).look(0, -1)),
+    beat(alarmed(100).look(0, -1)),
+    beat(jolted(100)).zap(1),
+    beat(jolted(100)).jit(-1),
+    beat(jolted(100)).zap(1),
+    beat(jolted(100)).jit(-1),
+    beat(f(300).eyes(Eyes::Blink).mouth(Mouth::Flat).wig(1)).puff(1),
+    beat(f(300).eyes(Eyes::Happy)).spark().crackle(1).puff(2),
+    beat(f(200).eyes(Eyes::Happy).lift()).crackle(2),
+    beat(f(400).eyes(Eyes::Happy)).spark(),
+];
+const fn beats_ms(beats: &[Beat]) -> u64 {
+    let mut ms = 0;
+    let mut i = 0;
+    while i < beats.len() {
+        ms += beats[i].fr.ms as u64;
+        i += 1;
+    }
+    ms
+}
+/// The beat `ms` into `beats`, asking the redraw clock for the next one.
+fn beat_at(beats: &'static [Beat], ms: u64) -> Option<&'static Beat> {
+    let mut t = ms;
+    for b in beats {
+        if t < u64::from(b.fr.ms) {
+            crate::frame_clock::after_ms(u64::from(b.fr.ms) - t);
+            return Some(b);
+        }
+        t -= u64::from(b.fr.ms);
+    }
+    None
+}
+
 /// A pose for the intro (T-869), which plays its own clock: a face, where
 /// it looks, and whether the right arm waves and the cheeks show.
 pub(crate) const fn pose(eyes: Eyes, mouth: Mouth, look: i16, wave: bool, blush: bool) -> Frame {
@@ -595,36 +774,31 @@ const UNKNOWN: &[Frame] = &[
 
 // -- T-1467: what else the shin can tell apart --------------------------------------
 
-/// A pile of `sheets` loose pages, or pressed to `pressed`, the hand on it
-/// at `palm`; eyes on the pile.
-const fn piled(ms: u32, sheets: u8, pressed: u8, palm: u8) -> Frame {
-    f(ms).look(1, 0).scene(Scene::Pile(Pile { sheets, pressed, palm }))
+/// A compaction (T-1467), as the person asked (T-1575): "like a shrinking
+/// mario animation of the mascot itself". It notices, flickers between its
+/// size and a smaller one and is small; looks round, blinks; flickers back
+/// to its size and hops with a sparkle, the conversation summed up.
+const fn small(ms: u32) -> Frame {
+    plain(ms).shrink()
 }
-/// A press: eyes squeezed shut, the arms sunk a pixel, the hand on the
-/// pile pressed down to `top`.
-const fn pressing(ms: u32, top: u8) -> Frame {
-    f(ms).eyes(Eyes::Closed).mouth(Mouth::Flat).squash().scene(Scene::Pile(Pile {
-        sheets: 0,
-        pressed: top,
-        palm: top,
-    }))
-}
-/// A compaction: loose pages land beside it one by one; it lays its hand on
-/// the pile and presses twice, eyes squeezed shut, until the pages are one
-/// neat block; a sparkle over it and a quiet smile.
 const COMPACTING: &[Frame] = &[
-    piled(500, 1, 0, 0),
-    piled(500, 2, 0, 0),
-    piled(700, 3, 0, 0),
-    piled(100, 3, 0, 0).eyes(Eyes::Blink),
-    piled(500, 3, 0, 5).mouth(Mouth::Flat),
-    pressing(600, 6),
-    piled(300, 0, 6, 6).mouth(Mouth::Flat),
-    pressing(700, 8),
-    piled(400, 0, 8, 8).mouth(Mouth::Flat),
-    piled(500, 0, 8, 0).look(0, 0).eyes(Eyes::Happy).props(&[Prop::Tidy]),
-    piled(1500, 0, 8, 0).look(0, 0).eyes(Eyes::Happy),
-    piled(400, 0, 8, 0),
+    alarmed(500).look(0, -1),
+    alarmed(100).shrink(),
+    alarmed(100),
+    alarmed(100).shrink(),
+    alarmed(100),
+    alarmed(100).shrink(),
+    alarmed(100),
+    small(700),
+    small(100).eyes(Eyes::Blink),
+    small(600).look(-1, 0),
+    small(600).look(1, 0),
+    small(100).eyes(Eyes::Happy),
+    f(100).eyes(Eyes::Happy),
+    small(100).eyes(Eyes::Happy),
+    f(100).eyes(Eyes::Happy),
+    f(300).eyes(Eyes::Happy).lift().props(&[Prop::Sparkle(0)]),
+    f(900).eyes(Eyes::Happy).props(&[Prop::Sparkle(1)]),
 ];
 
 const BANG_ASK: &[Prop] = &[Prop::Bang, Prop::Ask];
@@ -821,15 +995,54 @@ const EGG: &[&str] = &[
     ".###s####.",
     "..######..",
 ];
-/// The egg's left column on the small body.
-const EGG_X: i16 = 1;
-/// The crack's row in each of the egg's columns: a zigzag over rows four
-/// and five, the top piece above it and the bottom piece below.
-const fn crack_row(x: i16) -> i16 {
-    if x % 2 == 1 {
-        4
-    } else {
-        5
+/// The larger shin's egg (T-1575), on its sixteen rows and centred on its
+/// twenty columns.
+const BIG_EGG: &[&str] = &[
+    "......####......",
+    "....########....",
+    "...##########...",
+    "..###s########..",
+    "..############..",
+    ".##########s###.",
+    ".##############.",
+    "################",
+    "#####s##########",
+    "################",
+    "################",
+    "############s###",
+    "################",
+    ".##############.",
+    "..############..",
+    "....########....",
+];
+
+/// One size's egg: its pixels, its left column on the body, and the row the
+/// crack zigzags down from (it runs over that row and the next).
+struct Egg {
+    rows: &'static [&'static str],
+    x: i16,
+    crack: i16,
+}
+
+impl Egg {
+    fn of(size: Size) -> Option<&'static Egg> {
+        const SMALL: Egg = Egg { rows: EGG, x: 1, crack: 4 };
+        const MEDIUM: Egg = Egg { rows: BIG_EGG, x: 2, crack: 6 };
+        match size {
+            Size::Small => Some(&SMALL),
+            Size::Medium => Some(&MEDIUM),
+            Size::Large => None,
+        }
+    }
+
+    fn w(&self) -> i16 {
+        self.rows[0].len() as i16
+    }
+
+    /// The crack's row in column `x`: the top piece above it and the bottom
+    /// piece below.
+    fn crack_row(&self, x: i16) -> i16 {
+        self.crack + i16::from(x % 2 == 0)
     }
 }
 
@@ -881,11 +1094,9 @@ fn shell_ms(beats: &[(u32, EggBeat)]) -> u64 {
 }
 /// The egg's beat `ms` into `anim` at `size`, or `None` where the shin's
 /// own poses play: past the hatch, in every other animation, and at a size
-/// with no egg (only the rail's small shin hatches).
+/// with no egg (the large one, which never hatches).
 fn egg_beat(size: Size, anim: Anim, ms: u64) -> Option<EggBeat> {
-    if size != Size::Small {
-        return None;
-    }
+    Egg::of(size)?;
     let (beats, mut t) = match anim {
         Anim::Egg => return Some(EggBeat::Whole { rock: 0, lift: false, crack: 0 }),
         Anim::Rocking => (ROCKING, ms % shell_ms(ROCKING)),
@@ -902,9 +1113,9 @@ fn egg_beat(size: Size, anim: Anim, ms: u64) -> Option<EggBeat> {
     None
 }
 /// How far into `anim` the shin's poses start: past the hatch on a waking
-/// small shin, at once everywhere else.
+/// shin with an egg, at once everywhere else.
 fn poses_from(size: Size, anim: Anim) -> u64 {
-    if size == Size::Small && anim == Anim::Waking {
+    if Egg::of(size).is_some() && anim == Anim::Waking {
         shell_ms(HATCH)
     } else {
         0
@@ -931,11 +1142,11 @@ impl Shards {
     }
 
     /// The egg's pixels `keep` picks, moved by `(dx, dy)`.
-    fn place(&mut self, keep: &dyn Fn(i16, i16) -> bool, (dx, dy): (i16, i16)) {
-        for (y, row) in EGG.iter().enumerate() {
+    fn place(&mut self, egg: &Egg, keep: &dyn Fn(i16, i16) -> bool, (dx, dy): (i16, i16)) {
+        for (y, row) in egg.rows.iter().enumerate() {
             for (x, c) in row.bytes().enumerate() {
                 let (x, y) = (x as i16, y as i16);
-                let (sx, sy) = (x + EGG_X + dx, y + dy);
+                let (sx, sy) = (x + egg.x + dx, y + dy);
                 if c == b'.' || !keep(x, y) || sx < 0 || sx >= self.w || sy < -self.rise {
                     continue;
                 }
@@ -982,13 +1193,17 @@ fn egg_stage(size: Size, beat: EggBeat, ink: &CreatureInk, block_gaps: bool) -> 
         }
     };
     let mut shards = Shards::new(w, h, rise);
+    let Some(egg) = Egg::of(size) else { unreachable!("egg_beat: a size with an egg") };
     match beat {
         EggBeat::Whole { rock, lift, crack } => {
             let dy = -i16::from(lift);
-            let (from, to) = (5 - crack / 2, 4 + (crack + 1) / 2);
-            let open = |x: i16, y: i16| y == crack_row(x) && (from..=to).contains(&x);
-            shards.place(&|x, y| y <= 4 && !open(x, y), (rock, dy));
-            shards.place(&|x, y| y > 4 && !open(x, y), (0, dy));
+            // The beats count the crack on the small egg's ten columns.
+            let crack = crack * egg.w() / 10;
+            let mid = egg.w() / 2;
+            let (from, to) = (mid - crack / 2, mid - 1 + (crack + 1) / 2);
+            let open = |x: i16, y: i16| y == egg.crack_row(x) && (from..=to).contains(&x);
+            shards.place(egg, &|x, y| y <= egg.crack && !open(x, y), (rock, dy));
+            shards.place(egg, &|x, y| y > egg.crack && !open(x, y), (0, dy));
         }
         EggBeat::Hatched { top, bottom, lift } => {
             let pic = compose(size, &Frame { lift, ..drowsy(100, Eyes::Closed, Mouth::None) }, 0);
@@ -1000,10 +1215,10 @@ fn egg_stage(size: Size, beat: EggBeat, ink: &CreatureInk, block_gaps: bool) -> 
                 }
             }
             if let Some(off) = top {
-                shards.place(&|x, y| y < crack_row(x), off);
+                shards.place(egg, &|x, y| y < egg.crack_row(x), off);
             }
             if let Some(dy) = bottom {
-                shards.place(&|x, y| y > crack_row(x), (0, dy));
+                shards.place(egg, &|x, y| y > egg.crack_row(x), (0, dy));
             }
         }
     }
@@ -1255,8 +1470,13 @@ pub(crate) enum Role {
     CrownHi,
     Crown,
     CrownDeep,
-    /// Every stem pixel in the crown, as its lightning leaves the shin.
+    /// Every stem pixel in the crown, as its lightning leaves the shin; the
+    /// cheeks and the sparks of a jolt (T-1575).
     CrownFlash,
+    /// The body as a bolt strikes it (T-1575): the bolt's white, and its
+    /// shaded edge.
+    Zap,
+    ZapShade,
     /// The egg's shell (T-1252): its lit edge, its face, its shaded edge
     /// and speckles.
     ShellHi,
@@ -1268,6 +1488,11 @@ impl Role {
     /// The body's own four values, which `light` gives a solid pixel.
     fn lit_body(self) -> bool {
         matches!(self, Role::Hi | Role::Body | Role::Shade | Role::Deep)
+    }
+
+    /// The crown's own inks on the stems.
+    fn crowned(self) -> bool {
+        matches!(self, Role::CrownHi | Role::Crown | Role::CrownDeep | Role::CrownFlash)
     }
 
     pub(crate) fn ink(self, ink: &CreatureInk) -> Color {
@@ -1292,6 +1517,8 @@ impl Role {
             Role::Crown => ink.crown.map_or(ink.body, |c| c.tint),
             Role::CrownDeep => ink.crown.map_or(ink.shade, |c| c.shade),
             Role::CrownFlash => ink.crown.map_or(ink.glint, |c| c.flash),
+            Role::Zap => ink.crown.map_or(ink.glint, |c| c.flash),
+            Role::ZapShade => ink.crown.map_or(ink.hi, |c| c.lit),
             Role::ShellHi => ink.shell.lit,
             Role::Shell => ink.shell.face,
             Role::ShellShade => ink.shell.shade,
@@ -1338,16 +1565,27 @@ fn scene_pad(size: Size, fr: &Frame) -> Option<i16> {
         scene => {
             // As wide as its rightmost pixel, against this size's side.
             let mut right = 0;
-            draw_prop(scene, &mut |x, _, _| right = right.max(x + 1));
-            Some(right - Body::get(Size::Small).w)
+            draw_prop(size, scene, &mut |x, _, _| right = right.max(x + 1));
+            Some((right - Body::get(size).w).max(0))
         }
     }
 }
 
-/// A T-1467 prop in the small shin's pixels.
-fn draw_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
+/// A T-1467 prop beside the shin, in its own size's pixels (the larger
+/// shin's were drawn for it in T-1575); the large one, which never acts,
+/// draws none.
+fn draw_prop(size: Size, scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
+    match size {
+        Size::Small => small_prop(scene, put),
+        Size::Medium => medium_prop(scene, put),
+        Size::Large => {}
+    }
+}
+
+/// A prop in the small shin's pixels: its floor on row 9, its right side
+/// at column 11.
+fn small_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
     match scene {
-        Scene::Pile(pile) => pile.draw(put),
         Scene::Held(item) => item.draw(put),
         Scene::Helper { t, typing, note } => {
             helper(put, t, typing);
@@ -1430,6 +1668,14 @@ pub(crate) fn compose(size: Size, fr: &Frame, pad: i16) -> Picture {
 /// (T-1186), before the props and the scene: the status light still lights
 /// over it, and a cloud or a laptop beside the shin keeps its own inks.
 fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
+    compose_jolted(size, fr, pad, gild, Jolt::default())
+}
+
+/// `compose_crowned` with a bolt's jolt over it (T-1575).
+fn compose_jolted(size: Size, fr: &Frame, pad: i16, gild: Gild, jolt: Jolt) -> Picture {
+    if fr.shrink {
+        return shrunk(size, fr, pad);
+    }
     let b = Body::get(size);
     let (bw, h) = (b.w, b.h);
     let w = bw + pad;
@@ -1476,15 +1722,16 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
             }
         }
     };
-    for &(x, y) in &b.eyes {
-        stamp(&mut grid, eye(size, fr.eyes), x + fr.look.0, y + fr.look.1);
+    for (k, &(x, y)) in b.eyes.iter().enumerate() {
+        let pat = if k == 0 { eye(size, fr.eyes) } else { right_eye(size, fr.eyes) };
+        stamp(&mut grid, pat, x + fr.look.0, y + fr.look.1);
     }
     stamp(&mut grid, mouth(size, fr.mouth), b.mouth.0, b.mouth.1);
     if fr.blush {
         for &(x, y) in &b.blush {
             for i in (0..size.blush_w()).filter_map(|dx| idx(x + dx, y)) {
                 if grid[i] == Some(Role::Body) {
-                    grid[i] = Some(Role::Blush);
+                    grid[i] = Some(if jolt.spark { Role::CrownFlash } else { Role::Blush });
                 }
             }
         }
@@ -1499,6 +1746,18 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
             Some(Role::Shade | Role::Deep) => Some(Role::CrownDeep),
             other => other,
         };
+    }
+    if jolt.zap {
+        for cell in px.iter_mut() {
+            *cell = match *cell {
+                Some(Role::Shade | Role::Deep | Role::CrownDeep) => Some(Role::ZapShade),
+                Some(r) if r.lit_body() || r.crowned() || r == Role::Blush => Some(Role::Zap),
+                other => other,
+            };
+        }
+    }
+    if jolt.jit != 0 {
+        shift(&mut px, w, 0..=h - 1, |_| true, jolt.jit);
     }
 
     let mut marks = Vec::new();
@@ -1526,13 +1785,30 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
                     px[i] = Some(Role::Calm);
                 }
             }
-            Prop::Tidy => mark((bw + 2, b.h / 2 - 2), '✦', Role::Calm),
             Prop::Drop(i) => {
                 let at = b.drops.get(i).or(b.drops.last()).and_then(|&(x, y)| idx(x, y));
                 if let Some(i) = at.filter(|&i| px[i].is_none()) {
                     px[i] = Some(Role::Drop);
                 }
             }
+        }
+    }
+    // The bolt's sparks beside the cheeks, and its smoke over the stems.
+    if jolt.crackle > 0 {
+        let row = b.blush.first().map_or(b.h / 4, |&(_, y)| y / 2);
+        let (l, r) = if jolt.crackle == 1 { ('⠢', '⠔') } else { ('⠔', '⠢') };
+        mark((-1, row), l, Role::CrownFlash);
+        mark((bw, row), r, Role::CrownFlash);
+        if jolt.crackle == 2 {
+            mark((-1, row - 1), '⠂', Role::Crown);
+            mark((bw, row + 1), '⠐', Role::Crown);
+        }
+    }
+    if jolt.puff > 0 {
+        let col = bw / 2 + if jolt.puff == 1 { -1 } else { 1 };
+        mark((col, -1), '∽', Role::Dim);
+        if jolt.puff == 2 {
+            mark((col - 3, -1), '~', Role::Dim);
         }
     }
     // The crown landing: a sparkle either side of its head, in its tint.
@@ -1549,7 +1825,7 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
     match fr.scene {
         Some(Scene::Laptop { line, chars, press }) => {
             if let Some(l) = laptop(size) {
-                l.draw(line as usize, i16::from(chars), press, &mut put);
+                l.draw(line as usize, i16::from(chars), press, !jolt.on, &mut put);
             }
         }
         Some(Scene::Cloud(dots)) => {
@@ -1558,14 +1834,57 @@ fn compose_crowned(size: Size, fr: &Frame, pad: i16, gild: Gild) -> Picture {
             }
         }
         Some(Scene::Screen(screen)) => screen.draw(size, &mut put),
-        Some(scene) => {
-            let (dx, dy) = prop_at(size);
-            let mut put = |x: i16, y: i16, role: Role| put(x + dx, y + dy, role);
-            draw_prop(scene, &mut put);
-        }
+        Some(scene) => draw_prop(size, scene, &mut put),
         None => {}
     }
     Picture { w, h, px, lift: fr.lift, marks }
+}
+
+/// The smallest shin, for the small one's shrink: three stems over two eyes.
+const TINY: [&str; 5] = ["#.#.#", "#####", "#o#o#", "#####", ".###."];
+
+/// A frame drawn a size smaller (T-1575), centred on the body's columns and
+/// standing on its floor, in a picture the body's own size: the stage does
+/// not move. Its face is the frame's; the crown, the props and the scene
+/// stay off until it grows back.
+fn shrunk(size: Size, fr: &Frame, pad: i16) -> Picture {
+    let b = Body::get(size);
+    let (w, h) = (b.w + pad, b.h);
+    let grown = Frame { shrink: false, lift: false, props: &[], scene: None, ..*fr };
+    let sub = match size {
+        Size::Large => compose(Size::Medium, &grown, 0),
+        Size::Medium => compose(Size::Small, &grown, 0),
+        Size::Small => {
+            let (tw, th) = (TINY[0].len() as i16, TINY.len() as i16);
+            let shut = matches!(fr.eyes, Eyes::Blink | Eyes::Closed | Eyes::Happy | Eyes::Squeeze);
+            let grid: Vec<Option<Role>> = TINY
+                .iter()
+                .flat_map(|r| r.bytes())
+                .map(|c| match c {
+                    b'.' => None,
+                    b'o' if !shut => Some(Role::Eye),
+                    _ => Some(Role::Body),
+                })
+                .collect();
+            let mut px = light(&grid, tw, th, 1);
+            for (p, g) in px.iter_mut().zip(&grid) {
+                if *g == Some(Role::Eye) {
+                    *p = Some(Role::Eye);
+                }
+            }
+            Picture { w: tw, h: th, px, lift: false, marks: Vec::new() }
+        }
+    };
+    let (ox, oy) = ((b.w - sub.w) / 2, h - sub.h);
+    let mut px = vec![None; (w * h) as usize];
+    for y in 0..sub.h {
+        for x in 0..sub.w {
+            if let Some(role) = sub.px[(y * sub.w + x) as usize] {
+                px[((y + oy) * w + x + ox) as usize] = Some(role);
+            }
+        }
+    }
+    Picture { w, h, px, lift: fr.lift, marks: Vec::new() }
 }
 
 // -- the scenes -----------------------------------------------------------------
@@ -1633,7 +1952,14 @@ fn laptop(size: Size) -> Option<&'static Laptop> {
 impl Laptop {
     /// The screen with line `line` being typed, `chars` of it so far: the
     /// lines before it quiet above, it in `calm`, the cursor after it.
-    fn draw(&self, line: usize, chars: i16, press: bool, put: &mut impl FnMut(i16, i16, Role)) {
+    fn draw(
+        &self,
+        line: usize,
+        chars: i16,
+        press: bool,
+        hands: bool,
+        put: &mut impl FnMut(i16, i16, Role),
+    ) {
         let (x0, y0, x1, y1) = self.screen;
         for y in y0..=y1 {
             for x in x0..=x1 {
@@ -1659,6 +1985,9 @@ impl Laptop {
             for x in from..=to {
                 put(x, y, role);
             }
+        }
+        if !hands {
+            return;
         }
         for &(x, y, role) in if press { self.down } else { self.up } {
             put(x, y, role);
@@ -1744,16 +2073,6 @@ impl Cloud {
 
 // -- the props (T-1467) -----------------------------------------------------------
 
-/// A pile of pages being compacted: `sheets` loose ones landed (of three,
-/// a little askew), or, once `pressed` (the top row, 6 or 8), squeezed into
-/// a block that tall; `palm`, the top row the hand lies flat on, or 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Pile {
-    sheets: u8,
-    pressed: u8,
-    palm: u8,
-}
-
 /// Something held out in the hand toward the reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
@@ -1772,15 +2091,6 @@ enum Screen {
     Output { step: u8, cursor: bool },
     /// A test run's bar, `filled` of four, green once `passed`.
     Bar { filled: u8, passed: bool },
-}
-
-/// The props in the small shin's own pixels, its floor on row 9 and its
-/// right side at column 11. A bigger shin draws them the same size against
-/// its own side and floor (`prop_at`).
-fn prop_at(size: Size) -> (i16, i16) {
-    let b = Body::get(size);
-    let small = Body::get(Size::Small);
-    (b.w - small.w, b.h - small.h)
 }
 
 fn fill(
@@ -1802,35 +2112,6 @@ fn hand(put: &mut impl FnMut(i16, i16, Role), x: i16, y: i16) {
     fill(put, x..=x + 1, y..=y, Role::Hi);
     put(x, y + 1, Role::Body);
     put(x + 1, y + 1, Role::Shade);
-}
-
-/// The loose sheets as (row, first column, last column): askew, each with a
-/// shaded right end.
-const SHEETS: [(i16, i16, i16); 3] = [(9, 13, 17), (7, 14, 18), (5, 13, 17)];
-
-impl Pile {
-    fn draw(&self, put: &mut impl FnMut(i16, i16, Role)) {
-        if self.pressed == 0 {
-            for &(y, from, to) in SHEETS.iter().take(usize::from(self.sheets)) {
-                fill(put, from..=to - 1, y..=y, Role::ShellHi);
-                put(to, y, Role::ShellShade);
-            }
-        } else {
-            // Pages pressed together, face and edge in turn down to the floor.
-            for y in i16::from(self.pressed)..=9 {
-                let face = (9 - y) % 2 == 1;
-                fill(put, 13..=17, y..=y, if face { Role::ShellHi } else { Role::ShellShade });
-            }
-        }
-        if self.palm > 0 {
-            // The arm out of the body's side to a palm three wide on the pile.
-            let top = i16::from(self.palm);
-            fill(put, 12..=14, top - 1..=top - 1, Role::Hi);
-            fill(put, 15..=17, top - 2..=top - 2, Role::Hi);
-            fill(put, 15..=16, top - 1..=top - 1, Role::Body);
-            put(17, top - 1, Role::Shade);
-        }
-    }
 }
 
 impl Item {
@@ -1966,6 +2247,187 @@ fn hourglass(put: &mut impl FnMut(i16, i16, Role), n: u8, falling: bool, tap: bo
     hand(put, 12, if tap { 8 } else { 7 });
 }
 
+// -- the larger shin's props (T-1575) ---------------------------------------------
+
+/// A pattern's pixels from (x0, y0), each byte to a role or nothing.
+fn pattern(
+    put: &mut impl FnMut(i16, i16, Role),
+    rows: &[&str],
+    (x0, y0): (i16, i16),
+    role: impl Fn(u8) -> Option<Role>,
+) {
+    for (y, row) in rows.iter().enumerate() {
+        for (x, c) in row.bytes().enumerate() {
+            if let Some(r) = role(c) {
+                put(x0 + x as i16, y0 + y as i16, r);
+            }
+        }
+    }
+}
+
+/// The larger shin's hand: three pixels wide out of its right side, as the
+/// laptop's is.
+fn big_hand(put: &mut impl FnMut(i16, i16, Role), x: i16, y: i16) {
+    fill(put, x..=x + 2, y..=y, Role::Hi);
+    fill(put, x..=x + 1, y + 1..=y + 1, Role::Body);
+    put(x + 2, y + 1, Role::Shade);
+}
+
+/// The paper and ink of a held thing: `S` its face, `s` its shaded edge,
+/// `H` its lit face, `d` a quiet line.
+fn paper(c: u8) -> Option<Role> {
+    match c {
+        b'S' => Some(Role::Shell),
+        b's' => Some(Role::ShellShade),
+        b'H' => Some(Role::ShellHi),
+        b'd' => Some(Role::Dim),
+        _ => None,
+    }
+}
+
+/// A prop in the larger shin's pixels: its floor on row 15, its right side
+/// at column 19, nothing past column 34 (the wide rail's room).
+fn medium_prop(scene: Scene, put: &mut impl FnMut(i16, i16, Role)) {
+    match scene {
+        Scene::Held(Item::Page(lit)) => {
+            const PAGE: [&str; 11] = [
+                "SSSSSSS.", "SSSSSSSs", "S1111SSs", "SSSSSSSs", "S222SSSs", "SSSSSSSs", "S3333SSs",
+                "SSSSSSSs", "S44SSSSs", "SSSSSSSs", ".sssssss",
+            ];
+            pattern(put, &PAGE, (23, 2), |c| match c {
+                b'1'..=b'3' if c - b'0' == lit => Some(Role::Calm),
+                b'1'..=b'4' => Some(Role::Dim),
+                c => paper(c),
+            });
+            big_hand(put, 20, 7);
+        }
+        Scene::Held(Item::Key) => {
+            const KEY: [&str; 5] =
+                ["HHHH.......", "H..HHHHHHHH", "H..Hsssssss", "HHHH...s.s.", ".......s.s."];
+            pattern(put, &KEY, (23, 6), paper);
+            big_hand(put, 20, 7);
+        }
+        Scene::Held(Item::Envelope) => {
+            const ENVELOPE: [&str; 6] = [
+                "SdSSSSSSdS",
+                "SSdSSSSdSS",
+                "SSSddddSSS",
+                "SSSSSSSSSS",
+                "SSSSSSSSSS",
+                "ssssssssss",
+            ];
+            pattern(put, &ENVELOPE, (23, 5), paper);
+            big_hand(put, 20, 7);
+        }
+        Scene::Held(Item::Lens(dx)) => {
+            const LENS: [&str; 6] = ["HHHHHH", "HgwwwS", "HwwwwS", "HwwwwS", "HwwwwS", "SSSSSS"];
+            pattern(put, &LENS, (24 + dx, 1), |c| match c {
+                b'H' => Some(Role::Hi),
+                b'S' => Some(Role::Shade),
+                b'g' => Some(Role::Glint),
+                b'w' => Some(Role::Drop),
+                _ => None,
+            });
+            put(23 + dx, 7, Role::Bezel);
+            put(22 + dx, 7, Role::Bezel);
+            if dx > 0 {
+                // The arm reaching out after it.
+                put(20, 8, Role::Hi);
+                put(20, 9, Role::Shade);
+            }
+            big_hand(put, 20 + dx, 8);
+        }
+        Scene::Helper { t, typing, note } => {
+            // A small shin of its own on the floor, its laptop at its right.
+            const HELPER: [&str; 7] =
+                ["#..#..#", "#..#..#", "#######", "#o###o#", "#######", "#######", ".#####."];
+            lit_sprite(put, &HELPER, (22, 9));
+            for y in 9..=13 {
+                for x in 30..=34 {
+                    let edge = y == 9 || y == 13 || x == 30 || x == 34;
+                    put(x, y, if edge { Role::Bezel } else { Role::Screen });
+                }
+            }
+            fill(put, 29..=34, 14..=14, Role::Bezel);
+            fill(put, 29..=34, 15..=15, Role::Deep);
+            if typing {
+                for &(x, y) in
+                    [(31, 10), (32, 10), (33, 10), (31, 12)].iter().take(usize::from(t % 5))
+                {
+                    put(x, y, Role::Add);
+                }
+                put(29, if t % 2 == 1 { 13 } else { 12 }, Role::Hi);
+            }
+            if let Some(held) = note {
+                // A note four pixels square over the helper's head: held out
+                // in the hand, then let go a pixel on, to the helper.
+                let x = if held > 0 { 23 } else { 24 };
+                fill(put, x..=x + 3, 3..=5, Role::Shell);
+                fill(put, x..=x + 3, 6..=6, Role::ShellShade);
+                put(x + 1, 4, Role::Dim);
+                put(x + 2, 4, Role::Dim);
+                if held > 0 {
+                    big_hand(put, 20, 4);
+                }
+            }
+        }
+        Scene::Hourglass { n, falling, tap } => {
+            const GLASS: [&str; 10] = [
+                "FFFFFFF", ".gTTTg.", ".gTTTg.", "..gTg..", "...N...", "...N...", "..gBg..",
+                ".gBBBg.", ".gBBBg.", "FFFFFFF",
+            ];
+            // The top drains from its surface; the bottom fills from the floor.
+            const TOPS: [(i16, i16); 7] = [(2, 1), (4, 1), (3, 1), (2, 2), (4, 2), (3, 2), (3, 3)];
+            const BOTS: [(i16, i16); 7] = [(3, 8), (2, 8), (4, 8), (3, 7), (2, 7), (4, 7), (3, 6)];
+            let k = (usize::from(n.min(4)) * TOPS.len()).div_ceil(4);
+            for (y, row) in GLASS.iter().enumerate() {
+                for (x, c) in row.bytes().enumerate() {
+                    let at = (x as i16, y as i16);
+                    let role = match c {
+                        b'F' => Some(Role::Bezel),
+                        b'g' => Some(Role::Dim),
+                        b'N' => Some(if falling { Role::ShellHi } else { Role::Dim }),
+                        b'T' => TOPS[k..].contains(&at).then_some(Role::ShellHi),
+                        b'B' => BOTS[..k].contains(&at).then_some(Role::ShellHi),
+                        _ => None,
+                    };
+                    if let Some(role) = role {
+                        put(24 + at.0, 6 + at.1, role);
+                    }
+                }
+            }
+            big_hand(put, 20, if tap { 14 } else { 13 });
+        }
+        Scene::Laptop { .. } | Scene::Cloud(_) | Scene::Screen(_) => {}
+    }
+}
+
+/// A sprite of `#` lit as the body is, `o` its eyes.
+fn lit_sprite(put: &mut impl FnMut(i16, i16, Role), rows: &[&str], (x0, y0): (i16, i16)) {
+    let solid = |x: i16, y: i16| {
+        x >= 0
+            && y >= 0
+            && rows
+                .get(y as usize)
+                .and_then(|r| r.as_bytes().get(x as usize))
+                .is_some_and(|c| *c != b'.')
+    };
+    for (y, row) in rows.iter().enumerate() {
+        for (x, c) in row.bytes().enumerate() {
+            let (x, y) = (x as i16, y as i16);
+            let role = match c {
+                b'.' => continue,
+                b'o' => Role::Eye,
+                _ if !solid(x, y + 1) => Role::Deep,
+                _ if !solid(x, y - 1) || !solid(x - 1, y) => Role::Hi,
+                _ if !solid(x + 1, y) => Role::Shade,
+                _ => Role::Body,
+            };
+            put(x0 + x, y0 + y, role);
+        }
+    }
+}
+
 impl Screen {
     fn draw(&self, size: Size, put: &mut impl FnMut(i16, i16, Role)) {
         let Some(l) = laptop(size) else { return };
@@ -2068,6 +2530,11 @@ pub(crate) fn stage_for(
     // The waking shin's poses start where its hatch ends.
     let ms = ms.saturating_sub(poses_from(size, anim));
     let mut frame = *frame_at(size, anim, ms);
+    // A bolt leaving or landing on the shin puts its beat over the pose.
+    let beat = crown.beat();
+    if let Some(b) = beat {
+        frame = b.over(&frame);
+    }
     let ink = theme.creature_ink(frame.faded)?;
     let gild = if ink.crown.is_some() { crown.gild(size) } else { Gild::default() };
     // The crown landing: open eyes turn happy and the mouth grins; a shin
@@ -2079,7 +2546,8 @@ pub(crate) fn stage_for(
     if blink && frame.eyes.shut_by_a_click() {
         frame.eyes = Eyes::Blink;
     }
-    let pic = compose_crowned(size, &frame, anim_pad(size, anim), gild);
+    let jolt = beat.map(|b| b.jolt).unwrap_or_default();
+    let pic = compose_jolted(size, &frame, anim_pad(size, anim), gild, jolt);
     let mut st = stage(&pic, &ink, theme.block_gaps);
     st.body = Body::get(size).w as u16;
     Some(st)
@@ -2188,26 +2656,27 @@ impl Stage {
 
     /// Row `r` as a line, `pad` columns in. Trailing empty cells are left
     /// off, so the line is no wider than what it draws.
-    pub(crate) fn line(&self, r: u16, pad: usize) -> Line<'static> {
+    #[cfg(test)]
+    pub(crate) fn line(&self, r: u16, pad: usize) -> ratatui::text::Line<'static> {
         let row = self.row(r);
         let Some(last) = row.iter().rposition(Option::is_some) else {
-            return Line::default();
+            return ratatui::text::Line::default();
         };
-        let mut spans = vec![Span::raw(" ".repeat(pad))];
+        let mut spans = vec![ratatui::text::Span::raw(" ".repeat(pad))];
         let mut gap = 0;
         for cell in &row[..=last] {
             match cell {
                 None => gap += 1,
                 Some((ch, style)) => {
                     if gap > 0 {
-                        spans.push(Span::raw(" ".repeat(gap)));
+                        spans.push(ratatui::text::Span::raw(" ".repeat(gap)));
                         gap = 0;
                     }
-                    spans.push(Span::styled(ch.to_string(), *style));
+                    spans.push(ratatui::text::Span::styled(ch.to_string(), *style));
                 }
             }
         }
-        Line::from(spans)
+        ratatui::text::Line::from(spans)
     }
 
     /// Paint the stage with its top-left cell at (x, y), inside `clip`. A
@@ -2283,6 +2752,11 @@ mod tests {
                 for fr in frames(size, anim) {
                     let off = compose(size, fr, pad);
                     let on = compose_crowned(size, fr, pad, Crown::On.gild(size));
+                    if fr.shrink {
+                        // Shrunk, the shin has lost its crown until it grows.
+                        assert_eq!(off.px, on.px, "{size:?} {anim:?}: a shrunk crown");
+                        continue;
+                    }
                     let mut tinted = 0;
                     for (i, (was, is)) in off.px.iter().zip(&on.px).enumerate() {
                         let (x, y) = (i as i16 % on.w, i as i16 / on.w);
@@ -2336,11 +2810,169 @@ mod tests {
             assert!(going[0] < full, "{size:?}: it leaves at once");
             assert!(going.windows(2).all(|w| w[0] >= w[1]), "{size:?}: it drains");
             assert_eq!(going.last(), Some(&0), "{size:?}: off before CROWN_OFF_MS");
+            // The stems flash as the bolt leaves, after the wind-up (T-1575).
             let flash = |ms| Crown::Acting(ms).gild(size);
-            assert!(flash(0).flash && !flash(CROWN_STEP_MS).flash, "{size:?}: it flashes");
-            assert!(flash(2 * CROWN_STEP_MS).flash, "{size:?}: twice");
+            assert!(!flash(0).flash && flash(CHARGE_MS).flash, "{size:?}: it flashes on the throw");
+            assert!(
+                !flash(CHARGE_MS + 100).flash && flash(CHARGE_MS + 200).flash,
+                "{size:?}: twice"
+            );
+            assert!(flash(0).rows == full, "{size:?}: worn throughout");
             assert_eq!(flash(CROWN_ACT_MS), Crown::On.gild(size), "{size:?}: then is worn");
+            let struck = |ms| Crown::Struck(ms).gild(size);
+            assert!((0..CROWN_STRUCK_MS).step_by(100).all(|ms| struck(ms).rows == full));
+            assert_eq!(struck(CROWN_STRUCK_MS), Crown::On.gild(size), "{size:?}: then is worn");
         }
+    }
+
+    /// The crown's lightning on the shin (T-1575): the wind-up squeezes the
+    /// eyes `> <` and sparks the cheeks in the bolt's white, the stems flash
+    /// as the bolt leaves, a bolt landing flashes the body white; no beat
+    /// adds `attn`, and no beat changes the stage's size, so nothing beside
+    /// the shin moves; once over, the crown is simply worn.
+    #[test]
+    fn the_crown_s_lightning_jolts_the_shin_in_place() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let white = theme.creature_ink(false).and_then(|i| i.crown).expect("tinted").flash;
+        let lit =
+            |st: &Stage| st.cells.iter().flatten().filter(|(_, s)| s.fg == Some(white)).count();
+        let braille = |st: &Stage| {
+            st.cells.iter().flatten().filter(|(c, _)| ('\u{2801}'..='\u{28FF}').contains(c)).count()
+        };
+        // The needs-you "!" is the pose's own, and a crouch may uncover it.
+        let attn = |st: &Stage| {
+            st.cells.iter().flatten().filter(|(c, s)| s.fg == Some(theme.attn) && *c != '!').count()
+        };
+        for size in [Size::Small, Size::Medium] {
+            let b = Body::get(size);
+            let pic = compose(size, &f(100).eyes(Eyes::Squeeze), 0);
+            let pat = eye(size, Eyes::Squeeze);
+            let (w, h) = (pat[0].len() as i16, pat.len() as i16);
+            let eye_at = |x: i16, y: i16| pic.px[(y * pic.w + x) as usize] == Some(Role::Eye);
+            let ((lx, ly), (rx, ry)) = (b.eyes[0], b.eyes[1]);
+            for (dx, dy) in (0..w).flat_map(|dx| (0..h).map(move |dy| (dx, dy))) {
+                assert_eq!(
+                    eye_at(lx + dx, ly + dy),
+                    eye_at(rx + w - 1 - dx, ry + dy),
+                    "{size:?}: > <"
+                );
+            }
+            for anim in Anim::ALL {
+                let worn = stage_for(size, anim, 0, false, Crown::On, &theme).expect("drawn");
+                let beats: [(fn(u64) -> Crown, u64); 2] =
+                    [(Crown::Acting, CROWN_ACT_MS), (Crown::Struck, CROWN_STRUCK_MS)];
+                for (crown, end) in beats {
+                    for ms in (0..end).step_by(100) {
+                        let st = stage_for(size, anim, 0, false, crown(ms), &theme).expect("drawn");
+                        assert_eq!(
+                            (st.cols, st.rows),
+                            (worn.cols, worn.rows),
+                            "{size:?} {anim:?} {ms}"
+                        );
+                        assert!(attn(&st) <= attn(&worn), "{size:?} {anim:?} {ms}: attn");
+                    }
+                    let after = stage_for(size, anim, 0, false, crown(end), &theme).expect("drawn");
+                    assert_eq!(after.cells, worn.cells, "{size:?} {anim:?}: then worn");
+                }
+            }
+            let at = |crown| stage_for(size, Anim::Idle, 0, false, crown, &theme).expect("drawn");
+            let worn = at(Crown::On);
+            assert_eq!(braille(&worn), 0);
+            assert!(braille(&at(Crown::Acting(0))) >= 2, "{size:?}: the cheeks crackle");
+            assert!(lit(&at(Crown::Acting(0))) > lit(&worn), "{size:?}: in the bolt's white");
+            assert!(
+                lit(&at(Crown::Acting(CHARGE_MS))) > lit(&at(Crown::Acting(0))),
+                "{size:?}: the stems flash as the bolt leaves"
+            );
+            let zapped = |ms| beat_at(STRUCK, ms).is_some_and(|b| b.jolt.zap);
+            let leader = crate::strike::LEADER_MS;
+            assert!((0..leader).step_by(10).all(|ms| !zapped(ms)), "not hit before it lands");
+            assert!(zapped(leader + 60), "hit as it lands");
+            let body = b.solid.iter().filter(|s| **s).count() / 2;
+            assert!(
+                lit(&at(Crown::Struck(crate::strike::LEADER_MS + 60))) * 2 > body,
+                "{size:?}: the body flashes white as the bolt lands"
+            );
+        }
+    }
+
+    /// A compaction (T-1575, "like a shrinking mario animation"): the shin
+    /// opens and closes at its own size and flickers through a size
+    /// smaller, which stands centred on the same floor.
+    #[test]
+    fn compacting_shrinks_the_shin_and_grows_it_back() {
+        for size in [Size::Small, Size::Medium] {
+            let b = Body::get(size);
+            let cycle = frames(size, Anim::Compacting);
+            assert!(!cycle[0].shrink && !cycle[cycle.len() - 1].shrink, "{size:?}: its own size");
+            let flips = cycle.windows(2).filter(|w| w[0].shrink != w[1].shrink).count();
+            assert!(flips >= 6, "{size:?}: it flickers ({flips})");
+            let smaller = match size {
+                Size::Medium => Body::get(Size::Small).w,
+                _ => TINY[0].len() as i16,
+            };
+            let pad = anim_pad(size, Anim::Compacting);
+            for fr in cycle.iter().filter(|fr| fr.shrink) {
+                let pic = compose(size, fr, pad);
+                let solid: Vec<(i16, i16)> = (0..pic.h)
+                    .flat_map(|y| (0..pic.w).map(move |x| (x, y)))
+                    .filter(|&(x, y)| pic.px[(y * pic.w + x) as usize].is_some())
+                    .collect();
+                let (x0, x1) = (solid.iter().map(|p| p.0).min(), solid.iter().map(|p| p.0).max());
+                let (Some(x0), Some(x1)) = (x0, x1) else { panic!("{size:?}: drawn") };
+                assert!(x1 - x0 < smaller, "{size:?}: a size smaller");
+                assert!((x0 - (b.w - 1 - x1)).abs() <= 1, "{size:?}: centred ({x0}..{x1})");
+                assert_eq!(
+                    solid.iter().map(|p| p.1).max(),
+                    Some(b.h - 1),
+                    "{size:?}: on its floor"
+                );
+            }
+        }
+    }
+
+    /// The larger shin's props (T-1575): every one is drawn at its size,
+    /// beside it, on its floor, and every stage fits the wide rail.
+    #[test]
+    fn the_larger_shin_holds_its_own_props_within_the_wide_rail() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let b = Body::get(Size::Medium);
+        for anim in Anim::ALL {
+            for fr in frames(Size::Medium, anim) {
+                let Some(scene) = fr.scene else { continue };
+                if matches!(scene, Scene::Laptop { .. } | Scene::Cloud(_) | Scene::Screen(_)) {
+                    continue;
+                }
+                let mut px = Vec::new();
+                draw_prop(Size::Medium, scene, &mut |x, y, _| px.push((x, y)));
+                assert!(px.len() >= 20, "{anim:?}: drawn at its size ({})", px.len());
+                let inside =
+                    |&(x, y): &(i16, i16)| (b.w..=34).contains(&x) && (0..b.h).contains(&y);
+                assert!(px.iter().all(inside), "{anim:?}: {px:?}");
+            }
+            let st = stage_for(Size::Medium, anim, 0, false, Crown::Off, &theme).expect("drawn");
+            assert!(st.cols < 41, "{anim:?}: {} columns past the wide rail", st.cols);
+        }
+    }
+
+    /// The larger shin hatches from an egg of its own size (T-1575), on its
+    /// stage, then plays its poses.
+    #[test]
+    fn the_larger_shin_hatches_from_its_own_egg() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let idle =
+            stage_for(Size::Medium, Anim::Idle, 0, false, Crown::Off, &theme).expect("drawn");
+        for (anim, ms) in
+            [(Anim::Egg, 0), (Anim::Rocking, 1_300), (Anim::Waking, 700), (Anim::Waking, 1_600)]
+        {
+            assert!(egg_beat(Size::Medium, anim, ms).is_some(), "{anim:?} {ms}");
+            let st = stage_for(Size::Medium, anim, ms, false, Crown::Off, &theme).expect("drawn");
+            assert_eq!((st.cols, st.rows), (idle.cols, idle.rows), "{anim:?} {ms}");
+            let shell = st.cells.iter().flatten().count();
+            assert!(shell > 60, "{anim:?} {ms}: the larger egg ({shell} cells)");
+        }
+        assert!(egg_beat(Size::Medium, Anim::Waking, shell_ms(HATCH)).is_none(), "then the poses");
+        assert!(egg_beat(Size::Large, Anim::Egg, 0).is_none(), "the large shin never hatches");
     }
 
     /// The crown in a theme (T-1186): the crown's own tint where the theme
@@ -2454,7 +3086,10 @@ mod tests {
                     let pic = compose(size, fr, pad);
                     let solid = pic.px.iter().filter(|p| p.is_some()).count();
                     let body = b.solid.iter().filter(|s| **s).count();
-                    assert!(solid + 4 >= body, "{size:?} {anim:?}: the arms lost pixels");
+                    assert!(
+                        solid + 4 >= body || fr.shrink,
+                        "{size:?} {anim:?}: the arms lost pixels"
+                    );
                     for m in &pic.marks {
                         assert!(
                             m.col >= -(LEFT as i16)

@@ -52983,3 +52983,62 @@ an open crown turn, no completion wake); redirecting a stored side-chat target t
 `/<session-flags>/config.toml:<event>:<group>:<handler>` in `~/.codex/config.toml`, hashing the
 whole command text, the mesimon binary's path included. Two daemons on different mesimon binaries
 replace each other's one trusted hash, so the prompt returns per binary, never per worktree.
+
+## The shin throws and takes the crown's lightning, and grows on a wide page (T-1575, 2026-11-28, the author: "pikachu like animation when mascot receiving / emitting lightning … to make it cute and funny"; then, of the larger shin: "what would it take to change the ticket page such that the larger mascot would be able to be rendered", "go 1 and maybe combine 2 for objects besides the mascot on it's animation", "the smile can be a little less cringe", "compacting can be like a shrinking mario animation of the mascot itself", "go with recommendations")
+
+Proposed as two simulations, the lightning (https://claude.ai/artifact/JvedMrNzYecfRUEcbmm7sx) and the
+wide page with every state at the larger size (https://claude.ai/artifact/TZr77MdaJkfkM477cTDgdL);
+the author took every recommendation and picked the smile from four drawn faces.
+
+**The lightning** (`creature::Crown::Acting` / `Struck`, `THROW`, `STRUCK`, `Jolt`). Only where the
+page's bolt touches the shin: the crowned ticket's page. A bolt that leaves it (an act on another
+ticket, an ask to another board: a `strike` from the ticket, a `LinkStrike` up) plays `THROW`: eyes
+squeezed `> <` (`Eyes::Squeeze`, the right eye mirrored by `right_eye`), crouched (`squash`), the
+cheeks and braille sparks beside them in the bolt's white (`Role::CrownFlash`) for `CHARGE_MS`
+(300), then a hop and a yell with the stems spread and flashing, then proud, a puff of smoke.
+`strike::draw_page` starts a bolt that leaves the shin `CHARGE_MS` late; the board's own bolts and
+landings are not delayed. Words that come from another board (`LinkStrike` down) play `STRUCK`:
+it looks up while the leader runs (300 ms, the frame that first draws the landed bolt), flashes
+the bolt's white twice (`Role::Zap`, `ZapShade`) shaking a pixel either way with its stems on end,
+a puff, then grins with crackling cheeks and hops. `App::shin_crown` picks the newest of the two;
+`App::shin_jolting` keeps the fast frames for the whole beat. A beat puts its face and arms over
+the pose (`Beat::over`): the pose's props, fade and scene stay, a thought cloud pops and the hands
+leave the keys (`Laptop::draw`'s `hands`). Off with `crown_lightning` and in mono, as the bolt is.
+
+**The wide page** (`ui/ticket.rs::rail_w`). From `WIDE_PAGE_MIN_W` (150) columns the rail is
+`WIDE_RAIL_W` (42) wide and its shin is `Size::Medium` (9 rows, at most 39 columns with a prop);
+where the rail's rows leave it no room the small one stands there, so the size changes only as
+sessions or notes come and go, never with the cursor. The zone and the agent's own screen in it
+keep 105 columns there. The zone's own larger shin (`creature_rows`) is gone: it drew only before
+an agent's first words when the rail was too full for the small one (the goldens
+`ticket_description_120x30` and two others had it; the proposal called it unseen, wrongly), and
+the shin now has one place. Mono keeps the wordmark (`wordmark_rows`).
+
+**Drawn again for the larger shin** (`medium_prop`, `BIG_EGG`): the page, key, envelope,
+magnifier, the helper and its laptop, the note it is handed, the hourglass, and the egg with its
+hatch (`Egg::of`, the crack scaled from the small egg's ten columns). The laptop, the screen and
+the cloud had theirs. `draw_prop` takes the size; `prop_at` (small props pinned to a bigger
+body's side) is gone. The large shin draws no prop and has no egg.
+
+**Compacting is the shrink** (`Frame::shrink`, `shrunk`, `TINY`): it notices, flickers between its
+size and the next smaller three times, stands small and looks round, flickers back and hops with
+a sparkle. The medium shin shrinks to the small body, the small one to `TINY`; centred, on the
+same floor, crownless until it grows. The pile, its press and `Prop::Tidy` are gone.
+
+**The medium smile** is a three-pixel V (`mouth`): the larger shin, the opening animation, the
+README logo, the notification icons and Mesophon's home-screen icons, all the engine's goldens
+(reminted and inspected). Mesophon's own drawn shin (`web/mesophon/shin.js`) keeps its smile.
+
+**Tests:** `creature` `the_crown_s_lightning_jolts_the_shin_in_place` (mirrored eyes, sparks, the
+flash on the throw, the zap as it lands, no added `attn`, the stage never resized),
+`compacting_shrinks_the_shin_and_grows_it_back`,
+`the_larger_shin_holds_its_own_props_within_the_wide_rail`,
+`the_larger_shin_hatches_from_its_own_egg`, `the_crown_fills_down_drains_up_and_flashes` (the
+throw's flash, the hit's worn crown); `ui` `the_shin_throws_the_bolt_and_takes_a_reply_s_jolt`,
+`a_wide_page_widens_the_rail_and_its_shin_grows`; the bolt tests now wait out the wind-up.
+**Refuted:** the frazzled ending after a hit (it would look hurt at every reply) and a worker's
+shin flinching at the crown's touch (it would jump at every move a busy crown makes), both the
+author's to take later. **Owed:** a CHANGELOG line at the next bump — **Added:** on a wide
+terminal the ticket page's mascot is the larger one, with all its props; it winds up and throws
+the crown's lightning, and gets a jolt when a reply from another board strikes it. **Changed:**
+compacting shows the mascot shrinking and growing back, and the larger mascot's smile is smaller.

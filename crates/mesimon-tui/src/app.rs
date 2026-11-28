@@ -3632,6 +3632,7 @@ impl App {
             || self.uncrowned_at.is_some_and(|(id, _)| self.uncrowning_ms(id).is_some())
             || self.striking()
             || self.link_striking()
+            || self.shin_jolting()
             || self.link_ack_ms().is_some()
             || self.gliding()
             || self.view_shifting()
@@ -4201,10 +4202,12 @@ impl App {
     }
 
     /// The crown on `ticket`'s shin (T-1186): worn by the holder's, filling
-    /// in through the crowning, flashing as the crown's lightning leaves it
-    /// for another ticket, and draining off the ticket it just left.
+    /// in through the crowning, draining off the ticket it just left. Where
+    /// the page's lightning touches the shin (T-1575) it throws the bolt
+    /// that leaves it, for another ticket or for words to another board,
+    /// and takes the jolt of words that come from one; the newest wins.
     pub(crate) fn shin_crown(&self, ticket: ulid::Ulid) -> crate::creature::Crown {
-        use crate::creature::{Crown, CROWN_ACT_MS};
+        use crate::creature::{Crown, CROWN_ACT_MS, CROWN_STRUCK_MS};
         if !self.board.is_crowned(ticket) {
             return self.uncrowning_ms(ticket).map_or(Crown::Off, Crown::Going);
         }
@@ -4212,13 +4215,40 @@ impl App {
             return Crown::Coming(ms);
         }
         let now = (self.now)();
-        self.strikes
+        let thrown = self
+            .strikes
             .iter()
             .filter(|s| s.from == Some(ticket) && s.target != ticket)
-            .map(|s| now.saturating_sub(s.seen))
+            .map(|s| s.seen)
+            .chain(self.link_strikes.iter().filter(|s| s.up).map(|s| s.seen))
+            .map(|seen| now.saturating_sub(seen))
             .filter(|&ms| ms < CROWN_ACT_MS)
             .min()
-            .map_or(Crown::On, Crown::Acting)
+            .map(Crown::Acting);
+        let struck = self
+            .link_strikes
+            .iter()
+            .filter(|s| !s.up)
+            .map(|s| now.saturating_sub(s.seen))
+            .filter(|&ms| ms < CROWN_STRUCK_MS)
+            .min()
+            .map(Crown::Struck);
+        let age = |c: &Crown| match *c {
+            Crown::Acting(ms) | Crown::Struck(ms) => ms,
+            _ => u64::MAX,
+        };
+        thrown.into_iter().chain(struck).min_by_key(age).unwrap_or(Crown::On)
+    }
+
+    /// The crowned ticket's shin plays a bolt's jolt (T-1575): the page's
+    /// fast frames run for all of it, the wind-up and the grin after the
+    /// bolt included.
+    fn shin_jolting(&self) -> bool {
+        use crate::creature::Crown;
+        self.motion()
+            && self.ticket_page().is_some_and(|id| {
+                matches!(self.shin_crown(id), Crown::Acting(_) | Crown::Struck(_))
+            })
     }
 
     /// A chord refused to act on `ticket`: shake it (T-423). The status line

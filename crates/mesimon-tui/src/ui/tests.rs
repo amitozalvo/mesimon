@@ -16387,7 +16387,8 @@ fn the_crown_s_own_bolt_leaves_the_shin() {
     acts.truncate(1);
     app.crown_acts.set(acts);
     let _ = app.poll_page_transcript();
-    let at = mesimon_core::clock::now_ms() - 300;
+    let at = mesimon_core::clock::now_ms() - 300 - crate::creature::CHARGE_MS;
+    // The shin winds up first (T-1575): the bolt leaves it after the charge.
     app.strikes.push(crate::strike::Strike {
         target: ulid_n(1),
         from: Some(ulid_n(3)),
@@ -16468,8 +16469,8 @@ fn the_crown_s_words_across_boards_strike_between_the_shin_and_the_header() {
         board: "relay".into(),
         up: true,
         crown: Some(ulid_n(3)),
-        at_ms: now - 300,
-        seen: now - 300,
+        at_ms: now - 300 - crate::creature::CHARGE_MS,
+        seen: now - 300 - crate::creature::CHARGE_MS,
     });
     let lines = render(&app, 120, 30);
     assert!(lines[0].trim_end().ends_with("↯ sent ask to relay"), "{}", lines[0]);
@@ -17620,6 +17621,83 @@ fn the_crowned_ticket_s_shin_wears_the_crown() {
     std::fs::remove_file(&path).ok();
 }
 
+/// The crown's lightning on the crowned page's shin (T-1575): a bolt that
+/// leaves it (an act on another ticket, an ask to another board) plays the
+/// throw, a reply from another board the jolt, the newest of them winning,
+/// on the fast frames and with the shin standing where it stood; then the
+/// crown is simply worn.
+#[test]
+fn the_shin_throws_the_bolt_and_takes_a_reply_s_jolt() {
+    use crate::creature::{Crown, CROWN_ACT_MS, CROWN_STRUCK_MS};
+    let (mut app, path) = app_live("tshin-jolt", false);
+    let t3 = ulid_n(3);
+    app.board_mut().crown = Some(t3);
+    let rect = |app: &App| {
+        app.creature_clock.set(None);
+        let _ = cells(app, 120, 30);
+        app.mascot.borrow().as_ref().map(|d| d.rect).expect("the shin on the rail")
+    };
+    let worn = rect(&app);
+    let now = mesimon_core::clock::now_ms();
+    let link = |up: bool, ago: u64| crate::strike::LinkStrike {
+        board: "relay".into(),
+        up,
+        crown: Some(t3),
+        at_ms: now - ago,
+        seen: now - ago,
+    };
+    app.link_strikes = vec![link(true, 0)];
+    assert!(matches!(app.shin_crown(t3), Crown::Acting(_)), "an ask that leaves throws");
+    assert!(app.animating(), "on the fast frames");
+    for ago in (0..CROWN_STRUCK_MS).step_by(100) {
+        app.link_strikes = vec![link(false, ago)];
+        assert!(matches!(app.shin_crown(t3), Crown::Struck(_)), "a reply strikes it at {ago}");
+        assert_eq!(rect(&app), worn, "the shin stands where it stood at {ago}");
+    }
+    app.link_strikes = vec![link(false, 500), link(true, 100)];
+    assert!(matches!(app.shin_crown(t3), Crown::Acting(ms) if ms < 500), "the newest wins");
+    app.link_strikes = vec![link(false, CROWN_STRUCK_MS), link(true, CROWN_ACT_MS)];
+    assert_eq!(app.shin_crown(t3), Crown::On, "then the crown is worn");
+    std::fs::remove_file(&path).ok();
+}
+
+/// A wide page (T-1575): from 150 columns the rail widens and its shin is
+/// the larger one; where the rail's rows leave the larger no room the small
+/// one stands there; the zone never draws one of its own.
+#[test]
+fn a_wide_page_widens_the_rail_and_its_shin_grows() {
+    use super::ticket::{RAIL_W, WIDE_PAGE_MIN_W, WIDE_RAIL_W};
+    let (app, path) = app_live("tshin-wide", false);
+    let shin = |w: u16, h: u16| {
+        app.creature_clock.set(None);
+        let _ = cells(&app, w, h);
+        app.mascot.borrow().as_ref().map(|d| d.rect)
+    };
+    let narrow = shin(WIDE_PAGE_MIN_W - 1, 40).expect("a shin");
+    assert_eq!(narrow.height, 6, "the small one under {WIDE_PAGE_MIN_W} columns");
+    assert!(narrow.x >= WIDE_PAGE_MIN_W - 1 - RAIL_W, "on the rail: {narrow:?}");
+    let wide = shin(WIDE_PAGE_MIN_W, 40).expect("a shin");
+    assert_eq!(wide.height, 9, "the larger one from {WIDE_PAGE_MIN_W}");
+    assert!(
+        (WIDE_PAGE_MIN_W - WIDE_RAIL_W..WIDE_PAGE_MIN_W - RAIL_W).contains(&wide.x),
+        "on the wider rail: {wide:?}"
+    );
+    let heights: Vec<Option<u16>> =
+        (14..=40).map(|h| shin(WIDE_PAGE_MIN_W, h).map(|r| r.height)).collect();
+    assert!(heights.contains(&Some(6)), "a short page keeps the small one: {heights:?}");
+    let first = heights.iter().position(|h| *h == Some(9)).expect("the larger one");
+    assert!(
+        heights[first..].iter().all(|h| *h == Some(9)),
+        "and taller pages the larger: {heights:?}"
+    );
+    for h in 14..=40 {
+        if let Some(r) = shin(WIDE_PAGE_MIN_W, h) {
+            assert!(r.x >= WIDE_PAGE_MIN_W - WIDE_RAIL_W, "never in the zone at {h}: {r:?}");
+        }
+    }
+    std::fs::remove_file(&path).ok();
+}
+
 /// The agent's box on the page (T-1156): closed, a picture of it — hyphen
 /// rules gone out toward the page ground, the key that opens it as a key
 /// cap on its top rule, no prompt mark, what the session runs on along its
@@ -18644,7 +18722,7 @@ fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws
         let (width, height) = size;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| super::draw(f, app)).unwrap();
-        let pane_size = Some((width - 33, height - 9));
+        let pane_size = Some((width - super::ticket::rail_w(width) - 3, height - 9));
         assert_eq!(app.live_size.get(), pane_size);
         assert_eq!(app.live.as_ref().unwrap().wished(), pane_size);
         let backend = terminal.backend();
@@ -18673,7 +18751,7 @@ fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws
         let col = 4 + expected.rsplit('\n').next().unwrap().len() as u16;
         assert_eq!(backend.cursor_position(), (col, last as u16).into());
     };
-    let size = (158, 37);
+    let size = (170, 37);
     frame(&app, size, None);
     app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
     frame(&app, size, Some(""));
@@ -18735,7 +18813,7 @@ fn a_queued_ask_keeps_the_preview_fit_through_agy_redraws() {
         for (boxed, height) in [(true, 37), (false, 37), (true, 37), (false, 37), (true, 39)] {
             let pane = if boxed { composer.as_str() } else { status };
             agy_capture(&mut app, pane, boxed.then_some((2, 1)));
-            let lines = render(&app, 158, height);
+            let lines = render(&app, 170, height);
             let preview = lines.iter().position(|l| l.contains("PREVIEW")).unwrap();
             let indicators: Vec<_> =
                 lines.iter().enumerate().filter(|(_, l)| l.contains("queued ∙")).collect();
@@ -18751,7 +18829,7 @@ fn a_queued_ask_keeps_the_preview_fit_through_agy_redraws() {
         assert_eq!(geometry[..4], [geometry[0]; 4], "workspace row: {has_workspace}");
         assert_eq!(geometry[4], (top, (width, height + 2)), "a real resize");
         app.pending.clear();
-        let lines = render(&app, 158, 39);
+        let lines = render(&app, 170, 39);
         assert!(!lines.iter().any(|l| l.contains("queued ∙") || l.contains("next CSV step")));
     }
 }
@@ -18774,7 +18852,7 @@ fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
         }
         pane.push(&footer);
         agy_capture(&mut app, &pane.join("\n"), Some((2, 1)));
-        let lines = render(&app, 158, 37);
+        let lines = render(&app, 170, 37);
         let words = lines.iter().position(|l| l.contains("next CSV step")).unwrap();
         assert_eq!(lines.iter().filter(|l| l.contains("Agent(research:")).count(), count);
         for (i, agent) in agents[..count].iter().enumerate() {
@@ -18795,7 +18873,7 @@ fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
         let last = words.lines().last().unwrap_or("");
         let cursor_y = words.lines().count().max(1) as u16;
         agy_capture(&mut app, &pane, Some(((2 + last.trim_start().len()) as u16, cursor_y)));
-        let lines = render(&app, 158, 37);
+        let lines = render(&app, 170, 37);
         let held = !words.is_empty();
         assert_eq!(app.frame_ctx().ticket_box_held, held);
         assert_eq!(lines.iter().any(|l| l.contains("next CSV step")), !held);

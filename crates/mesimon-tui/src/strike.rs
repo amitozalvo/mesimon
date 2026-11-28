@@ -44,6 +44,7 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::creature::CHARGE_MS;
 use crate::theme::{LandKind, Theme, CROWN_FLASH_MS, CROWN_LIT_MS, LAND_FADE_MS, LAND_SWEEP_MS};
 
 /// The leader's run from the crown to the card. The touch lands at its end.
@@ -718,14 +719,15 @@ fn newest_crown_head(buf: &Buffer, zone: Rect, theme: &Theme) -> Option<(u16, u1
 /// a worker's page from the header's word to the crown's newest row in the
 /// conversation; on the crown's own from the shin to that row for an act on
 /// another ticket, and between the shin and the header's word for words
-/// across boards — up for words that left, down for words that came.
+/// across boards — up for words that left, down for words that came. A bolt
+/// that leaves the shin waits `CHARGE_MS` while the shin winds up (T-1575).
 pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect) {
     if !app.motion() {
         return;
     }
     let now = (app.now)();
     // Nothing lit, the common frame: no word, shin or crown row is looked for.
-    let lit = |seen: u64| now.saturating_sub(seen) < BOLT_MS;
+    let lit = |seen: u64| now.saturating_sub(seen) < BOLT_MS + CHARGE_MS;
     let crowned = app.board.crown == Some(ticket);
     if !app.strikes.iter().any(|s| lit(s.seen))
         && !(crowned && app.link_strikes.iter().any(|s| lit(s.seen)))
@@ -740,15 +742,19 @@ pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect
     let row = newest_crown_head(f.buffer_mut(), zone, theme);
     let foot = (zone.x + 3, zone.bottom().saturating_sub(1));
     let mut bolts: Vec<(Vec<Dot>, u64)> = Vec::new();
+    // The bolt's clock: from the touch, or from the end of the shin's
+    // wind-up for a bolt that leaves it; `None` before it starts or once over.
+    let clock = |seen: u64, wind_up: bool| {
+        let t = now.saturating_sub(seen).checked_sub(if wind_up { CHARGE_MS } else { 0 })?;
+        (t < BOLT_MS).then_some(t)
+    };
     for s in &app.strikes {
-        let t = now.saturating_sub(s.seen);
-        if t >= BOLT_MS {
-            continue;
-        }
         let from_crown = s.from.is_some_and(|f| f != ticket);
-        let ends = match (s.target == ticket && from_crown, s.from == Some(ticket)) {
+        let from_shin = s.from == Some(ticket) && s.target != ticket;
+        let Some(t) = clock(s.seen, from_shin) else { continue };
+        let ends = match (s.target == ticket && from_crown, from_shin) {
             (true, _) => label.map(|l| (l, row.unwrap_or(foot))),
-            (false, true) if s.target != ticket => shin.map(|m| (m, row.unwrap_or(foot))),
+            (false, true) => shin.map(|m| (m, row.unwrap_or(foot))),
             _ => None,
         };
         if let Some((a, b)) = ends.filter(|(a, b)| a != b) {
@@ -757,9 +763,9 @@ pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect
     }
     if crowned {
         for s in &app.link_strikes {
-            let t = now.saturating_sub(s.seen);
             let (Some(l), Some(m)) = (label, shin) else { continue };
-            if t >= BOLT_MS || l == m {
+            let Some(t) = clock(s.seen, s.up) else { continue };
+            if l == m {
                 continue;
             }
             let stops = if s.up { [m, l] } else { [l, m] };

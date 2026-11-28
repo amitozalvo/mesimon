@@ -38,6 +38,22 @@ use super::chrome;
 /// M3.5 has no PTY pane on this screen yet, so the left zone is what yields).
 pub(super) const TWO_ZONE_MIN_W: u16 = 107;
 pub(super) const RAIL_W: u16 = 30;
+/// From this width the rail widens to `WIDE_RAIL_W` and its shin is the
+/// larger one (T-1575): the zone, and the agent's own screen in it, keep
+/// 105 columns, wider than the 80 most tools lay out for.
+pub(super) const WIDE_PAGE_MIN_W: u16 = 150;
+pub(super) const WIDE_RAIL_W: u16 = 42;
+
+/// The rail's width on a page `width` wide. A fact of the terminal, never of
+/// what the rail holds, so the rail and its shin keep still as rows come
+/// and go under the cursor.
+pub(super) fn rail_w(width: u16) -> u16 {
+    if width >= WIDE_PAGE_MIN_W {
+        WIDE_RAIL_W
+    } else {
+        RAIL_W
+    }
+}
 /// The workspace row's branch name keeps at least this many cells against
 /// the merge state beside it: enough for ` ⎇ msmn/T-163~`, so a narrow
 /// terminal still names where the ticket's code lives.
@@ -888,7 +904,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     };
     // The field's rows at the width they will be drawn at: the zone's in the
     // two-zone layout, the page's where the rail is the screen.
-    let field_w = if two_zone { area.width - RAIL_W - 3 } else { area.width.saturating_sub(2) };
+    let field_w =
+        if two_zone { area.width - rail_w(area.width) - 3 } else { area.width.saturating_sub(2) };
     let field = ask.map(|(buf, queued, immediately, accept_plan, plan, tier)| {
         let ctx = CardCtx {
             theme,
@@ -992,15 +1009,15 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         // A hand the board keeps no record of its asker for (phase 1): that
         // hand alone, never another session's words.
         let alone = asked.as_ref().filter(|_| asker.is_none());
-        let left_w = area.width - RAIL_W - 3; // 1 pad + 2-cell divider gap
-                                              // The content keeps the rows over the field: a zone that overflows
-                                              // is cut at the field, not under it.
-                                              // With the live window at the zone's foot (T-1143) the field hangs
-                                              // under the reply, above the pane's rows: the zone keeps its whole
-                                              // height and leaves the field's rows between the two.
-                                              // The launch (T-1156): this frame's view of it, drawn by the zone and
-                                              // acted out by the rail's shin. Asked every frame, so each step is
-                                              // stamped the frame it is first seen.
+        let left_w = area.width - rail_w(area.width) - 3; // 1 pad + 2-cell divider gap
+                                                          // The content keeps the rows over the field: a zone that overflows
+                                                          // is cut at the field, not under it.
+                                                          // With the live window at the zone's foot (T-1143) the field hangs
+                                                          // under the reply, above the pane's rows: the zone keeps its whole
+                                                          // height and leaves the field's rows between the two.
+                                                          // The launch (T-1156): this frame's view of it, drawn by the zone and
+                                                          // acted out by the rail's shin. Asked every frame, so each step is
+                                                          // stamped the frame it is first seen.
         let launch = app.launch(ticket_id);
         // The seat and a launch keep a closed box at the zone's foot
         // (T-1156), which the ask field opens in place, as the live window's.
@@ -1027,7 +1044,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let rail = Rect {
             x: area.x + left_w + 3,
             y: rail_y,
-            width: RAIL_W.saturating_sub(1),
+            width: rail_w(area.width).saturating_sub(1),
             height: rail_h,
         };
         // The page's one shin (T-1143), on the rail's foot whatever row the
@@ -1067,12 +1084,21 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             }
             None => None,
         };
-        let shin = shin_act
-            .and_then(|(anim, key)| {
-                let crown = app.shin_crown(ticket_id);
-                rail_shin(app, rail, (body_y + body_h).saturating_sub(1), anim, key, crown)
+        // The larger shin on a wide rail (T-1575), the small one where the
+        // rail's rows leave the larger no room or the rail is narrow.
+        let sizes: &[Size] = if rail.width + 1 >= WIDE_RAIL_W {
+            &[Size::Medium, Size::Small]
+        } else {
+            &[Size::Small]
+        };
+        let shin = shin_act.and_then(|(anim, key)| {
+            let crown = app.shin_crown(ticket_id);
+            let floor = (body_y + body_h).saturating_sub(1);
+            sizes.iter().find_map(|&size| {
+                rail_shin(app, rail, floor, size, anim, key, crown)
+                    .filter(|(_, _, y)| rail.y + rail_used + 2 <= *y)
             })
-            .filter(|(_, _, y)| rail.y + rail_used + 2 <= *y);
+        });
         let zone = Rect { x: area.x + 1, y: body_y, width: left_w, height: content_h };
         page_zone = Some(zone);
         let (used, composer) = draw_preview(
@@ -2304,9 +2330,8 @@ fn quiet_session(
     // The rail's shin, where it stands (T-1143), is that creature: the zone
     // draws no second one.
     let mut lines = if rec.kind.is_agent() && !shin_on_rail {
-        let crown = app.shin_crown(rec.ticket);
         let anim = agent_anim(rec, peek, mesimon_core::clock::now_ms());
-        creature_rows(app, area, block_w, text.len(), anim, rec.id, crown)
+        wordmark_rows(app, area, block_w, text.len(), anim)
     } else {
         vec![Line::default()]
     };
@@ -2858,57 +2883,39 @@ const HELD_WORDS: &str = "held ∙ words in its box ∙ enter finishes them in t
 /// How far the closed box's rules go toward the page ground.
 const FOOT_FADE: f32 = 0.55;
 
-/// The rows from the heading down to the words: the shin acting out `anim`,
-/// centred over the block with its props, then a breathing row (T-451). The
-/// heading, the whole stage, that row and ALL text are reserved before the
-/// art is admitted; a short or narrow preview gives the space back to its
-/// sentences and keeps one blank row. Mono draws no picture: the wordmark
-/// stands where the old mark stood (the invitation and a session not yet
-/// spoken to), and elsewhere nothing does.
-fn creature_rows(
+/// The rows from the heading down to the words in mono, which draws no
+/// picture: the wordmark stands where the old mark stood (the invitation and
+/// a session not yet spoken to), then a breathing row; elsewhere, and on a
+/// short or narrow preview, one blank row. The heading, the mark, that row
+/// and ALL text are reserved before the mark is admitted. A theme that draws
+/// pictures has its one shin on the rail (T-1143): until T-1575 the zone
+/// drew a larger one before an agent's first words where the rail was too
+/// full for the small one.
+fn wordmark_rows(
     app: &App,
     area: Rect,
     block_w: usize,
     text_h: usize,
     anim: Anim,
-    subject: impl std::hash::Hash,
-    crown: creature::Crown,
 ) -> Vec<Line<'static>> {
     let blank = vec![Line::default()];
-    let ms = app.creature_ms(crate::text::hash64((subject, anim)));
-    let blink = app.shin_blinking();
-    let Some(stage) = creature::stage_for(Size::Medium, anim, ms, blink, crown, &app.theme) else {
-        let word = "mesimon";
-        if !anim.unspoken()
-            || (area.height as usize) < 2 + 1 + 1 + text_h
-            || (area.width as usize) < word.len() + 6
-        {
-            return blank;
-        }
-        let pad = block_w.max(word.len()).saturating_sub(word.len()) / 2;
-        return vec![
-            Line::default(),
-            Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(word, app.theme.dim1())]),
-            Line::default(),
-        ];
-    };
-    let (cols, rows) = (stage.cols as usize, stage.rows as usize);
-    if (area.height as usize) < 1 + rows + 1 + text_h || (area.width as usize) < cols + 2 {
+    let word = "mesimon";
+    if app.theme.creature_ink(false).is_some()
+        || !anim.unspoken()
+        || (area.height as usize) < 2 + 1 + 1 + text_h
+        || (area.width as usize) < word.len() + 6
+    {
         return blank;
     }
-    // Centre the body, not the stage: its props and its scene hang off to
-    // the right.
-    let body_w = stage.body as usize;
-    let x = ((block_w.max(body_w) - body_w) / 2).saturating_sub(creature::LEFT as usize);
-    let drawn = stage.drawn(area.x + x as u16, area.y + 1);
-    app.hits.borrow_mut().record(drawn.rect, crate::mouse::Target::Shin);
-    *app.mascot.borrow_mut() = Some(drawn);
-    let mut lines: Vec<Line<'static>> = (0..stage.rows).map(|r| stage.line(r, x)).collect();
-    lines.push(Line::default());
-    lines
+    let pad = block_w.max(word.len()).saturating_sub(word.len()) / 2;
+    vec![
+        Line::default(),
+        Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(word, app.theme.dim1())]),
+        Line::default(),
+    ]
 }
 
-/// The small shin on the rail's foot (T-1143): at the rail's left, its
+/// The shin on the rail's foot (T-1143), `size` the rail's (T-1575): at the rail's left, its
 /// feet on `floor` — the one spot on the page that never moves, whatever
 /// the cursor, the pane or the conversation does. `None` in mono, for a
 /// shell, and on a page too short to keep the rail's heading and a row
@@ -2918,12 +2925,13 @@ fn rail_shin(
     app: &App,
     rail: Rect,
     floor: u16,
+    size: Size,
     anim: Anim,
     key: u64,
     crown: creature::Crown,
 ) -> Option<(creature::Stage, u16, u16)> {
     let ms = app.creature_ms(crate::text::hash64((key, anim)));
-    let stage = creature::stage_for(Size::Small, anim, ms, app.shin_blinking(), crown, &app.theme)?;
+    let stage = creature::stage_for(size, anim, ms, app.shin_blinking(), crown, &app.theme)?;
     let y = floor.checked_sub(stage.rows)?;
     (y >= rail.y + 4 && stage.cols < rail.width).then_some((stage, rail.x + 1, y))
 }
