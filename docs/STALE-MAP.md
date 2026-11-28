@@ -53944,6 +53944,7 @@ passed in the next full run: a rerun, not a repair.
 
 **Owed:** a CHANGELOG line at the next bump. **Added:** Walking to a ticket's key with ^n or
 resting the mouse on it shows that ticket's title and column in a small box under the key.
+
 ## Codex board delivery targets the selected thread (T-1574)
 
 Stock Codex 0.172.0 can focus a full-width side chat below 100 columns or via
@@ -53967,3 +53968,18 @@ Enter into the side composer. Another capture cannot close that window.
 Semantic RPC delivery avoids both writes. Retained native widget keys
 require the main view and a fresh client-activity check when side history
 exists. Those keys still share the terminal's first-keystroke window.
+
+### Cold review follow-up (T-1574)
+
+Exact start receipts preserve the crown ask's authorship and leave its
+worker's raised hand open. Bound prose can steer the foreground turn
+while a narrow side chat is already focused. Board-authored steers and
+shell commands still need a verified main composer.
+
+A timed-out board RPC used to fence the idle audit indefinitely. Remove
+its request and steer entries at settlement. Board refusal leaves native
+mutation evidence intact. Shell and settings RPCs fence their own thread
+without treating an idle shell as a task turn. Stop, park, kill,
+observation loss and foreground changes discard stale dispatch state
+before it can settle into a different seat or thread. Experimental
+clients at 0.172.0 and newer use a 125 ms idle mailbox poll.

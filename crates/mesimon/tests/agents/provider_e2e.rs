@@ -1673,6 +1673,30 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
     wait_until(Duration::from_secs(8), "bound steer settled", || {
         !session(&mut c, id).pending_submit
     });
+    // This command is admitted with the narrow side chat already on screen.
+    paint("side-before-steady-steer", true, true, Some(&turn));
+    assert!(matches!(steer(&mut c, ticket, "BOUND_STEADY_SIDE"), Response::Ok));
+    wait_until(Duration::from_secs(8), "steady side steer reached the bound turn", || {
+        std::fs::read_to_string(&rpc).is_ok_and(|seen| seen.contains("BOUND_STEADY_SIDE"))
+            && !session(&mut c, id).pending_submit
+    });
+    h.control(
+        id,
+        json!({
+            "screen":"Codex main\r\nApproval required\r\n› 1. Yes, proceed\r\n  2. Decline",
+            "cursor":null,"barrier":"main-dialog-before-steer","bound_input":true,
+            "has_side_chats":true,"consume_rpc":true,"state":{"state":"running"},"turn_id":turn,
+        }),
+    );
+    wait_until(Duration::from_secs(8), "main dialog painted", || {
+        std::fs::read_to_string(&paints).is_ok_and(|seen| seen == "main-dialog-before-steer")
+    });
+    match steer(&mut c, ticket, "BLOCKED_BY_MAIN_DIALOG") {
+        Response::Err { message } => {
+            assert_eq!(message, mesimon_core::command::ANSWER_IN_PANE_FIRST)
+        }
+        other => panic!("main dialog did not block the steer: {other:?}"),
+    }
     paint("main-before-idle-shell", false, false, None);
     c.await_state(id, "idle again", |s| matches!(s, SessionState::Idle { .. }));
     let before_column = c.board().ticket(ticket).unwrap().column.clone();
@@ -1689,10 +1713,11 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
     assert_eq!(c.board().ticket(ticket).unwrap().column, before_column);
     let input = std::fs::read_to_string(rpc).unwrap();
     let entries: Vec<Value> = input.lines().map(|row| serde_json::from_str(row).unwrap()).collect();
-    assert_eq!(entries.len(), 3, "{input}");
+    assert_eq!(entries.len(), 4, "{input}");
     assert_eq!(entries[0]["action"]["Start"]["text"], "BOUND_START");
     assert_eq!(entries[1]["action"]["Steer"]["turn"], turn);
-    assert_eq!(entries[2]["action"]["Shell"]["command"], "pwd");
+    assert_eq!(entries[2]["action"]["Steer"], json!({"turn":turn,"text":"BOUND_STEADY_SIDE"}));
+    assert_eq!(entries[3]["action"]["Shell"]["command"], "pwd");
     for entry in entries {
         assert_eq!(entry["thread"], rec.codex_thread_id.as_deref().unwrap());
     }
@@ -1701,6 +1726,63 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
         "bound start, steer and shell wrote zero terminal bytes and left the side draft alone"
     );
     assert!(!h.owner.dir.join(format!("{id}.side-input")).exists());
+}
+
+#[test]
+fn a_bound_codex_crown_ask_settles_as_board_authored_and_keeps_the_hand() {
+    let Some(h) = Fixture::boot("provider-bound-crown-ask") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let crown_ticket = ticket(&mut c, "crown coordinator", None);
+    let crown_id = c.spawn_claude(crown_ticket);
+    h.codex_ready(&mut c, crown_id);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_ticket }), Response::Ok));
+    h.control(crown_id, json!({"state":{"state":"running"},"turn_id":"crown-active"}));
+    c.await_state(crown_id, "crown stays in its own turn", |s| *s == SessionState::Running);
+
+    let worker = ticket(&mut c, "worker with an open hand", None);
+    assert!(matches!(c.crown_start(crown_id, "T-2", "worktree"), Response::AgentStarted { .. }));
+    wait_until(Duration::from_secs(15), "worker seat spawned", || {
+        c.board().live_agent(worker).is_some()
+    });
+    let id = c.board().live_agent(worker).unwrap().id;
+    h.codex_ready(&mut c, id);
+    wait_until(Duration::from_secs(10), "initial brief submitted", || submits(&h, id) == 1);
+    h.control(id, json!({"state":{"state":"running"},"turn_id":"initial-turn"}));
+    c.await_state(id, "initial brief started", |s| *s == SessionState::Running);
+    h.control(
+        id,
+        json!({
+            "state":{"state":"idle","stop_reason":"end_turn"},
+            "bound_input":true,"consume_rpc":true
+        }),
+    );
+    c.await_state(id, "bound worker becomes idle", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+
+    assert!(matches!(
+        c.send(
+            Principal::Agent { session: id },
+            Command::AgentRaiseHand { reason: "Which checkout should I use?".into() }
+        ),
+        Response::AgentRaised { .. }
+    ));
+    let raised = c.board().ticket(worker).unwrap().raised.clone().unwrap();
+    let before = submits(&h, id);
+    let words = "check the status of the working tree";
+    let answer = c.crown_ask(crown_id, "T-2", words, mesimon_core::command::Deliver::Idle, None);
+    assert!(matches!(answer, Response::AgentAsked { .. }), "{answer:?}");
+    c.await_state(id, "crown ask started a bound turn", |s| *s == SessionState::Running);
+    let rec = session(&mut c, id);
+    assert!(!rec.pending_submit);
+    assert_eq!(submits(&h, id), before);
+    let rpc = std::fs::read_to_string(h.owner.dir.join(format!("{id}.rpc"))).unwrap();
+    let request: Value = serde_json::from_str(rpc.trim()).unwrap();
+    assert_eq!(request["action"]["Start"]["text"], words);
+    assert_eq!(request["thread"], rec.codex_thread_id.unwrap());
+    assert_eq!(c.agent_read(crown_id, "T-2").unwrap().asked.unwrap().status, "handed");
+    assert_eq!(c.board().ticket(worker).unwrap().raised.as_ref(), Some(&raised));
 }
 
 #[test]

@@ -5857,6 +5857,7 @@ impl Daemon {
                 }
                 self.codex_ready.remove(&id);
                 self.codex_modes.remove(&id);
+                dirty |= self.abandon_codex_dispatch(at, id);
                 // A new runtime gets a bounded startup grace, but holds the
                 // checkout throughout it. Lost evidence never means done.
                 let rec = &self.board.sessions[at];
@@ -5885,8 +5886,16 @@ impl Daemon {
             if snapshot.sequence < rec.codex_observed_seq {
                 continue;
             }
-            self.observe_codex_target(id, &snapshot);
-            dirty |= self.codex_receipt(id, &snapshot);
+            let switched = rec.codex_thread_id.is_some()
+                && snapshot.thread_id.is_some()
+                && snapshot.thread_id != rec.codex_thread_id;
+            let stopping = snapshot.stopped || rec.codex_stopping;
+            if stopping || switched {
+                dirty |= self.abandon_codex_dispatch(at, id);
+            }
+            if !stopping {
+                self.observe_codex_target(id, &snapshot);
+            }
             let plan = snapshot.plan_key.clone().zip(snapshot.plan.clone());
             asks.push((id, snapshot.request.take(), plan));
             // A new thread or a compaction is a context the crown's rules
@@ -5972,7 +5981,7 @@ impl Daemon {
                 rec.codex_thread_before_first_turn = snapshot.thread_before_first_turn;
                 dirty = true;
             }
-            if let Some(history) = snapshot.history_path {
+            if let Some(history) = snapshot.history_path.take() {
                 if rec.transcript_path.as_ref() != Some(&history) {
                     rec.transcript_path = Some(history);
                     self.cost_due = true;
@@ -6040,6 +6049,8 @@ impl Daemon {
                 dirty |= std::mem::take(&mut rec.compacting);
                 continue;
             }
+            dirty |= self.codex_receipt(id, &snapshot);
+            let rec = &mut self.board.sessions[at];
             let screen_gated_wait = matches!(
                 rec.state,
                 SessionState::RequiresAction {
@@ -24349,6 +24360,8 @@ impl Daemon {
         rec.pending_submit = false;
         rec.pending_prefill = false;
         rec.codex_submit_sent = false;
+        codex_input::clear_dispatch(rec);
+        self.codex_bound.remove(&id);
         self.owed.remove(&id);
         self.codex_input_due.remove(&id);
         self.codex_ready.remove(&id);
@@ -25276,6 +25289,8 @@ impl Daemon {
                 rec.pending_prefill = false;
                 rec.codex_submit_sent = false;
                 rec.codex_pending_seq = None;
+                codex_input::clear_dispatch(rec);
+                self.codex_bound.remove(&id);
                 self.owed.remove(&id);
                 self.codex_input_due.remove(&id);
                 self.codex_ready.remove(&id);
@@ -26991,6 +27006,116 @@ mod queued_person_push_tests {
             value[key] = field.clone();
         }
         vec![(session, Some(serde_json::from_value(value).unwrap()))]
+    }
+
+    fn pending_codex_dispatch(d: &mut Daemon, id: uuid::Uuid) -> uuid::Uuid {
+        let delivery = uuid::Uuid::new_v4();
+        let rec = &mut d.board.sessions[0];
+        rec.codex_thread_id = Some("main".into());
+        rec.codex_dispatch = Some(delivery);
+        rec.codex_dispatch_since = now_ms();
+        rec.codex_dispatch_start = true;
+        rec.codex_dispatch_turn = Some("old-dispatch-turn".into());
+        rec.codex_plan_required = true;
+        rec.pending_submit = true;
+        d.codex_bound.insert(
+            id,
+            codex_input::Seat {
+                thread: "main".into(),
+                generation: 1,
+                ..codex_input::Seat::default()
+            },
+        );
+        delivery
+    }
+
+    fn assert_codex_dispatch_cleared(d: &Daemon, id: uuid::Uuid) {
+        let rec = d.board.session(id).unwrap();
+        assert!(rec.codex_dispatch.is_none());
+        assert_eq!(rec.codex_dispatch_since, 0);
+        assert!(!rec.codex_dispatch_start);
+        assert!(rec.codex_dispatch_turn.is_none());
+        assert!(!rec.codex_plan_required);
+        assert!(!rec.pending_submit);
+    }
+
+    #[test]
+    fn codex_kill_park_and_missing_observation_clear_pending_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, _, _rx) = codex_review_seat(dir.path());
+        pending_codex_dispatch(&mut d, id);
+        d.on_codex_snapshots(vec![(id, None)]);
+        assert_codex_dispatch_cleared(&d, id);
+        assert!(!d.codex_bound.contains_key(&id));
+        assert!(d.board.session(id).unwrap().observation_hold);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, _, _rx) = codex_review_seat(dir.path());
+        pending_codex_dispatch(&mut d, id);
+        d.park_record(id, now_ms(), Park::Deliberate);
+        assert_codex_dispatch_cleared(&d, id);
+        assert!(!d.codex_bound.contains_key(&id));
+        assert_eq!(d.board.session(id).unwrap().state, SessionState::Sleeping);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, _, _rx) = codex_review_seat(dir.path());
+        pending_codex_dispatch(&mut d, id);
+        assert!(matches!(d.kill_session(id), Response::Ok));
+        assert_codex_dispatch_cleared(&d, id);
+        assert!(!d.codex_bound.contains_key(&id));
+        assert_eq!(
+            d.board.session(id).unwrap().state,
+            SessionState::Exited { reason: ExitReason::Killed }
+        );
+    }
+
+    #[test]
+    fn codex_stopping_and_stopped_snapshots_ignore_late_dispatch_receipts() {
+        for stopped in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, id, _, _rx) = codex_review_seat(dir.path());
+            let delivery = pending_codex_dispatch(&mut d, id);
+            d.board.sessions[0].codex_stopping = !stopped;
+            d.on_codex_snapshots(codex_snap(
+                id,
+                2,
+                &SessionState::Running,
+                serde_json::json!({
+                    "thread_id":"main", "stopped":stopped, "bound_input":true,
+                    "receipt":{"id":delivery,"outcome":{"ShellCompleted":{"item":"late-shell"}}}
+                }),
+            ));
+            assert_codex_dispatch_cleared(&d, id);
+            assert!(!d.codex_bound.contains_key(&id));
+            d.feed.flush().unwrap();
+            let log = std::fs::read_to_string(d.paths.activity_log()).unwrap_or_default();
+            assert!(!log.contains("shell_sent"), "stopped={stopped}: {log}");
+        }
+    }
+
+    #[test]
+    fn codex_foreground_switch_discards_old_dispatch_and_plan_requirement() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, _, _rx) = codex_review_seat(dir.path());
+        let delivery = pending_codex_dispatch(&mut d, id);
+        let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
+        d.on_codex_snapshots(codex_snap(
+            id,
+            2,
+            &idle,
+            serde_json::json!({
+                "thread_id":"next", "turn_id":null, "bound_input":true,
+                "receipt":{"id":delivery,"outcome":{"Started":{
+                    "turn":"stale-turn","client_message":delivery
+                }}}
+            }),
+        ));
+        assert_codex_dispatch_cleared(&d, id);
+        let rec = d.board.session(id).unwrap();
+        assert_eq!(rec.codex_thread_id.as_deref(), Some("next"));
+        assert!(rec.codex_turn_id.is_none());
+        assert!(!rec.codex_submit_sent);
+        assert_eq!(d.codex_input_seat(id).unwrap().thread, "next");
     }
 
     #[test]

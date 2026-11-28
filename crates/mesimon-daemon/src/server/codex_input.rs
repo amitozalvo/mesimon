@@ -17,7 +17,43 @@ pub(super) struct Seat {
     pub native_send: bool,
 }
 
+fn has_dispatch(rec: &SessionRecord) -> bool {
+    rec.codex_dispatch.is_some()
+        || rec.codex_dispatch_start
+        || rec.codex_dispatch_since != 0
+        || rec.codex_dispatch_turn.is_some()
+        || rec.codex_plan_required
+}
+
+pub(super) fn clear_dispatch(rec: &mut SessionRecord) {
+    if !has_dispatch(rec) {
+        return;
+    }
+    rec.codex_dispatch = None;
+    rec.codex_dispatch_start = false;
+    rec.codex_dispatch_since = 0;
+    rec.codex_dispatch_turn = None;
+    rec.codex_plan_required = false;
+    rec.pending_submit = false;
+    rec.codex_submit_sent = false;
+    rec.codex_board_submit = false;
+    rec.codex_plan_owed = false;
+}
+
 impl Daemon {
+    pub(super) fn abandon_codex_dispatch(&mut self, at: usize, id: uuid::Uuid) -> bool {
+        self.codex_bound.remove(&id);
+        if !has_dispatch(&self.board.sessions[at]) {
+            return false;
+        }
+        clear_dispatch(&mut self.board.sessions[at]);
+        self.owed.remove(&id);
+        self.codex_input_due.remove(&id);
+        self.control_cancel(id);
+        self.control_codex_answer_result(id, false);
+        true
+    }
+
     pub(super) fn codex_input_seat(&self, id: uuid::Uuid) -> Option<&Seat> {
         let rec = self.board.session(id)?;
         self.codex_bound.get(&id).filter(|seat| Some(seat.generation) == rec.codex_generation)
@@ -79,6 +115,12 @@ impl Daemon {
         let dismissed_plan = rec.codex_plan_dismissed_turn.clone();
         rec.codex_dispatch = Some(delivery);
         rec.codex_dispatch_start = matches!(action, Input::Start { .. });
+        if rec.codex_dispatch_start {
+            // The relay can correlate this start to the crown's exact ask.
+            if let Some(owed) = self.owed.get_mut(&id).filter(|owed| owed.ask.is_some()) {
+                owed.ack.board_authored = true;
+            }
+        }
         rec.codex_dispatch_since = now_ms();
         if !plan && !answer {
             rec.pending_submit = true;
@@ -137,9 +179,7 @@ impl Daemon {
             return self.finish_codex_dispatch(id, outstanding, r.outcome.clone());
         }
         let runtime_has_it = s.receipt.as_ref().is_some_and(|r| r.id == outstanding);
-        if s.stopped
-            || (!runtime_has_it && now_ms().saturating_sub(rec.codex_dispatch_since) >= 30_000)
-        {
+        if !runtime_has_it && now_ms().saturating_sub(rec.codex_dispatch_since) >= 30_000 {
             return self.finish_codex_dispatch(id, outstanding, Outcome::Unknown);
         }
         false
@@ -152,6 +192,7 @@ impl Daemon {
         outcome: Outcome,
     ) -> bool {
         let card_answer = self.control_has_codex_answer(id);
+        let board_authored = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
         let Some(rec) = self
             .board
             .sessions
@@ -170,8 +211,11 @@ impl Daemon {
             Outcome::Started { turn, client_message } if client_message == delivery && start => {
                 rec.codex_dispatch_turn = Some(turn);
                 rec.codex_submit_sent = true;
+                rec.codex_board_submit = board_authored;
                 rec.pending_prefill = false;
-                self.wake_entered(id);
+                if self.crown_wake_owed(id) {
+                    self.wake_entered(id);
+                }
                 self.control_submitted(id);
             }
             Outcome::Steered => {

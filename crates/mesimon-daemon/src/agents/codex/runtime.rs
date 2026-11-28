@@ -39,6 +39,7 @@ const _: () = assert!(MTIME_HEARTBEAT.as_millis() as u64 * 5 <= super::Snapshot:
 // Older daemons read heartbeat_ms from JSON and time it out after five seconds.
 const JSON_HEARTBEAT: Duration = Duration::from_secs(1);
 const DESCENDANT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const BOARD_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(125);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
 
 struct Signals {
@@ -849,7 +850,13 @@ fn relay_connected(
         if native_drained && upstream_drained {
             // A full batch can leave complete frames inside tungstenite even
             // when the kernel buffers are empty. Only park after WouldBlock.
-            wait_for_relay(fds, deadline.min(next_sample))?;
+            let deadline = deadline.min(next_sample);
+            let deadline = if observation.snapshot.bound_input {
+                deadline.min(Instant::now() + BOARD_INPUT_POLL_INTERVAL)
+            } else {
+                deadline
+            };
+            wait_for_relay(fds, deadline)?;
         }
     }
 }
@@ -909,6 +916,13 @@ enum Role {
     Neutral,
 }
 
+struct InFlight {
+    role: Role,
+    // Shell and settings RPCs still enter the target's ledger and fence
+    // audits, but their replies are not evidence of a new task turn.
+    task: bool,
+}
+
 /// A thread result that is a side chat: an attached fork of another
 /// conversation (`attachedToThreadId`, an experimental field the native TUI
 /// receives), or the TUI's own side-chat source (Codex 0.171 and 0.172,
@@ -959,7 +973,7 @@ struct Observation {
     /// Unanswered native requests by role. A `Foreground` one is a mutation
     /// of the seat; a `Side` or `Unresolved` one holds the checkout as side
     /// work.
-    native_requests: BTreeMap<String, Role>,
+    native_requests: BTreeMap<String, InFlight>,
     /// Side chats this runtime has seen (T-1571), bounded by
     /// `MAX_SIDE_THREADS`. Never in `owned_threads`, never the seat.
     side_threads: BTreeSet<String>,
@@ -1095,6 +1109,10 @@ impl Observation {
     }
 
     fn outgoing(&mut self, frame: &Value) -> Result<()> {
+        self.record_outgoing(frame, false)
+    }
+
+    fn record_outgoing(&mut self, frame: &Value, board: bool) -> Result<()> {
         // Native input is part of continuity too. An audit which raced a
         // forwarded turn/approval must not release the checkout before its
         // server-side effects become observable.
@@ -1106,11 +1124,12 @@ impl Observation {
             if self.native_requests.len() >= 1024 {
                 bail!("too many pending native Codex requests");
             }
-            self.native_requests.insert(id.to_string(), role);
+            let task = !matches!(method, "thread/shellCommand" | "thread/settings/update");
+            self.native_requests.insert(id.to_string(), InFlight { role, task });
             match role {
-                Role::Foreground => self.mutation_unobserved = true,
+                Role::Foreground if task && !board => self.mutation_unobserved = true,
                 Role::Side | Role::Unresolved => self.side_unobserved = true,
-                Role::Neutral => {}
+                _ => {}
             }
             if method == "turn/steer"
                 && params["threadId"].as_str().is_some()
@@ -1162,7 +1181,7 @@ impl Observation {
     }
 
     /// What a native request concerns (T-1571). Only mutations hold: a turn
-    /// method, a selection, a compaction or a review.
+    /// method, a selection, a compaction, a review, shell input or settings.
     fn request_role(&self, method: &str, params: &Value) -> Role {
         let thread = params["threadId"].as_str();
         if params["ephemeral"] == true || thread.is_some_and(|t| self.system_threads.contains(t)) {
@@ -1175,6 +1194,8 @@ impl Observation {
                     | "thread/resume"
                     | "thread/fork"
                     | "thread/compact/start"
+                    | "thread/shellCommand"
+                    | "thread/settings/update"
                     | "review/start"
             );
         if !mutation {
@@ -1548,7 +1569,7 @@ impl Observation {
             || self
                 .native_requests
                 .values()
-                .any(|role| matches!(role, Role::Side | Role::Unresolved))
+                .any(|req| matches!(req.role, Role::Side | Role::Unresolved))
             || !self.side_work.values().all(Ledger::can_reconcile_work)
     }
 
@@ -1627,7 +1648,7 @@ impl Observation {
         self.needs_audit
             || self.mutation_unobserved
             || !self.retired.is_empty()
-            || self.native_requests.values().any(|role| *role == Role::Foreground)
+            || self.native_requests.values().any(|req| req.role == Role::Foreground && req.task)
     }
 
     fn apply_transport_hold(&mut self) {
@@ -1640,6 +1661,9 @@ impl Observation {
             ) {
                 self.snapshot.state = SessionState::Running;
             }
+        }
+        if self.native_requests.values().any(|req| req.role == Role::Foreground && !req.task) {
+            self.snapshot.observation_hold = true;
         }
         // Side work holds the checkout on its own field (T-1571). The seat's
         // state moves only for a completion it has not published yet: that
@@ -3946,7 +3970,7 @@ else:
         observer
             .outgoing(&json!({"id":2,"method":"thread/fork","params":{"threadId":"main"}}))
             .unwrap();
-        assert!(observer.native_requests.values().any(|role| *role == Role::Foreground));
+        assert!(observer.native_requests.values().any(|req| req.role == Role::Foreground));
         answer(
             &mut observer,
             2,
@@ -4033,7 +4057,7 @@ else:
             observer
                 .outgoing(&json!({"id":9,"method":"thread/fork","params":{"threadId":"b"}}))
                 .unwrap();
-            assert!(observer.native_requests.values().any(|role| *role == Role::Unresolved));
+            assert!(observer.native_requests.values().any(|req| req.role == Role::Unresolved));
             let result = if attached {
                 side_result("c")
             } else {

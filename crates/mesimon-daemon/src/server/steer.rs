@@ -137,6 +137,17 @@ impl Daemon {
         std::thread::spawn(move || {
             let outcome = (|| {
                 let pane = target(&backend, &sid, key.as_deref())?;
+                if job.bound.is_some() && !ack.board_authored && !road::is_shell(&words) {
+                    let screen = backend
+                        .capture_input_screen(&pane)
+                        .map_err(|e| format!("could not deliver: {e}"))?;
+                    if codex::dialog_shown(&screen) {
+                        return Err(mesimon_core::command::ANSWER_IN_PANE_FIRST.into());
+                    }
+                    // The relay checks the current turn and open requests.
+                    // Plain prose never needs to take the visible composer.
+                    return check(&tx, id, receipt);
+                }
                 let sight = codex::steer_sight(|i| {
                     if i > 0 {
                         std::thread::sleep(Duration::from_millis(codex::STEER_READ_GAP_MS));

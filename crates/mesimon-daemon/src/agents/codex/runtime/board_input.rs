@@ -75,6 +75,21 @@ impl Active {
     }
 }
 
+fn supports_bound_input(params: &Value) -> bool {
+    fn version_tuple(version: &str) -> Option<(u32, u32, u32)> {
+        let mut parts = version.split(['-', '+']).next()?.split('.');
+        let version =
+            (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        parts.next().is_none().then_some(version)
+    }
+
+    params["capabilities"]["experimentalApi"] == true
+        && params["clientInfo"]["version"]
+            .as_str()
+            .and_then(version_tuple)
+            .is_some_and(|version| version >= (0, 172, 0))
+}
+
 impl BoardInput {
     pub(super) fn native(
         &mut self,
@@ -82,9 +97,7 @@ impl BoardInput {
         observation: &mut Observation,
     ) -> Result<bool> {
         if msg["method"] == "initialize" {
-            // This is the stock protocol exercised in the native fixture.
-            observation.snapshot.bound_input = msg["params"]["clientInfo"]["version"] == "0.172.0"
-                && msg["params"]["capabilities"]["experimentalApi"] == true;
+            observation.snapshot.bound_input = supports_bound_input(&msg["params"]);
         }
         if !observation.snapshot.bound_input {
             return Ok(true);
@@ -203,7 +216,7 @@ impl BoardInput {
         };
         observation.snapshot.receipt = Some(Receipt { id, outcome });
         if let Ok(frame) = &frame {
-            observation.outgoing(frame)?;
+            observation.record_outgoing(frame, true)?;
             self.active = Some(active);
         }
         observation.publish(config)?;
@@ -242,7 +255,7 @@ impl BoardInput {
                 && !observation.snapshot.observation_hold)
                 || dismisses_this_plan);
         let running = ledger.state() == &SessionState::Running
-            && !observation.native_requests.values().any(|role| *role == Role::Foreground);
+            && !observation.native_requests.values().any(|req| req.role == Role::Foreground);
         let text_params = |text: &str| {
             json!({
                 "threadId": r.thread,
@@ -275,7 +288,7 @@ impl BoardInput {
                     && !observation
                         .native_requests
                         .values()
-                        .any(|role| *role == Role::Foreground)
+                        .any(|req| req.role == Role::Foreground)
                     && match turn {
                         Some(turn) => running && ledger.turn_id() == Some(turn),
                         None => idle,
@@ -402,11 +415,6 @@ impl BoardInput {
             observation.before_server_forward(config, msg.clone())?;
         }
         if let Some(outcome) = self.receipt_for(msg) {
-            if matches!(outcome, Outcome::Refused | Outcome::Unsupported)
-                && !observation.native_requests.values().any(|role| *role == Role::Foreground)
-            {
-                observation.mutation_unobserved = false;
-            }
             let refresh = observation
                 .ledger
                 .as_mut()
@@ -499,6 +507,9 @@ impl BoardInput {
 
     fn finish(&mut self, observation: &mut Observation, outcome: Outcome) {
         let Some(active) = self.active.take() else { return };
+        let key = json!(active.wire_id()).to_string();
+        observation.native_requests.remove(&key);
+        observation.steers.remove(&key);
         observation.snapshot.receipt = Some(Receipt { id: active.request.id, outcome });
     }
 
@@ -679,14 +690,193 @@ fn answer_result(frame: &Value, answer: &Answer) -> Option<Value> {
 mod tests {
     use super::*;
 
+    fn runtime_config(dir: &std::path::Path) -> RuntimeConfig {
+        RuntimeConfig {
+            snapshot_path: dir.join("snapshot.json"),
+            preview_path: dir.join("preview.json"),
+            ..super::super::tests::config()
+        }
+    }
+
+    fn stage(
+        input: &mut BoardInput,
+        observation: &mut Observation,
+        action: Action,
+        method: &str,
+    ) -> String {
+        observation.snapshot.bound_input = true;
+        let active = Active::new(Request {
+            id: uuid::Uuid::new_v4(),
+            session: observation.snapshot.session,
+            generation: observation.snapshot.generation,
+            thread: "main".into(),
+            expires: 0,
+            dismissed_plan: None,
+            action,
+        });
+        let id = active.wire_id();
+        observation
+            .record_outgoing(&json!({"id":id,"method":method,"params":{"threadId":"main"}}), true)
+            .unwrap();
+        input.active = Some(active);
+        id
+    }
+
+    #[test]
+    fn codex_bound_input_accepts_newer_capable_clients() {
+        let supports = |version, experimental| {
+            supports_bound_input(&json!({
+                "clientInfo":{"version":version},"capabilities":{"experimentalApi":experimental}
+            }))
+        };
+        for version in ["0.172.0", "0.172.1", "0.173.0", "1.0.0"] {
+            assert!(supports(version, true), "{version}");
+        }
+        for version in ["0.171.99", "0.172", "invalid"] {
+            assert!(!supports(version, true), "{version}");
+        }
+        assert!(!supports("0.172.0", false));
+    }
+
+    #[test]
+    fn codex_board_steer_timeout_releases_its_rpc_and_allows_idle_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = runtime_config(dir.path());
+        let mut observation = super::super::tests::selected();
+        let mut input = BoardInput::default();
+        let id = stage(
+            &mut input,
+            &mut observation,
+            Action::Steer { turn: "turn".into(), text: "steer".into() },
+            "turn/steer",
+        );
+        let key = json!(id).to_string();
+        assert!(observation.native_requests.contains_key(&key));
+        assert!(observation.steers.contains(&key));
+        observation
+            .outgoing(&json!({"id":7,"method":"thread/read","params":{"threadId":"main"}}))
+            .unwrap();
+
+        input.active.as_mut().unwrap().started -= Duration::from_secs(16);
+        assert!(input.next(&config, &mut observation).unwrap().is_none());
+        assert_eq!(observation.snapshot.receipt.as_ref().unwrap().outcome, Outcome::Unknown);
+        assert!(!observation.native_requests.contains_key(&key));
+        assert!(observation.native_requests.contains_key("7"));
+        assert!(!observation.steers.contains(&key));
+        assert!(observation.needs_audit);
+
+        observation.incoming(&config, json!({"id":7,"result":{}})).unwrap();
+        assert!(observation.apply_audit(
+            &config,
+            Audit {
+                revision: observation.revision,
+                threads: BTreeMap::from([(
+                    "main".into(),
+                    json!({
+                        "id":"main", "status":{"type":"idle"}, "turns":[]
+                    })
+                )]),
+            }
+        ));
+        assert!(!observation.needs_audit);
+        assert!(!observation.snapshot.observation_hold);
+        assert!(!input
+            .server(
+                &config,
+                &mut observation,
+                &mut json!({
+                    "id":id,"result":{"turnId":"turn"}
+                })
+            )
+            .unwrap());
+        assert_eq!(observation.snapshot.steers, 0);
+    }
+
+    #[test]
+    fn codex_board_rejection_preserves_unobserved_native_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = runtime_config(dir.path());
+        for (code, outcome) in [(-32600, Outcome::Refused), (-32601, Outcome::Unsupported)] {
+            for native_pending in [false, true] {
+                let mut observation = super::super::tests::selected();
+                if native_pending {
+                    observation
+                        .outgoing(&json!({
+                            "id":"native","method":"turn/start","params":{"threadId":"main"}
+                        }))
+                        .unwrap();
+                    observation.incoming(&config, json!({"id":"native","result":{}})).unwrap();
+                }
+                assert_eq!(observation.mutation_unobserved, native_pending);
+                assert!(observation.native_requests.is_empty());
+                let mut input = BoardInput::default();
+                let id = stage(
+                    &mut input,
+                    &mut observation,
+                    Action::Steer { turn: "turn".into(), text: "steer".into() },
+                    "turn/steer",
+                );
+                assert!(!input
+                    .server(
+                        &config,
+                        &mut observation,
+                        &mut json!({
+                            "id":id,"error":{"code":code}
+                        })
+                    )
+                    .unwrap());
+                assert_eq!(observation.snapshot.receipt.as_ref().unwrap().outcome, outcome);
+                assert_eq!(observation.mutation_unobserved, native_pending);
+                assert_eq!(observation.snapshot.observation_hold, native_pending);
+            }
+        }
+    }
+
+    #[test]
+    fn codex_shell_and_settings_fence_their_target_without_opening_a_task() {
+        let config = super::super::tests::config();
+        for method in ["thread/shellCommand", "thread/settings/update"] {
+            let mut observation = super::super::tests::selected();
+            observation.remember_side("side").unwrap();
+            let idle = observation.snapshot.state.clone();
+            observation
+                .outgoing(&json!({"id":7,"method":method,"params":{"threadId":"main"}}))
+                .unwrap();
+            observation.apply_transport_hold();
+            assert!(observation.native_requests["7"].role == Role::Foreground);
+            assert!(observation.snapshot.observation_hold);
+            assert_eq!(observation.snapshot.state, idle);
+            assert!(!observation.mutation_unobserved);
+            assert!(!observation.apply_audit(
+                &config,
+                Audit {
+                    revision: observation.revision,
+                    threads: BTreeMap::from([(
+                        "main".into(),
+                        json!({
+                            "id":"main","status":{"type":"idle"},"turns":[]
+                        })
+                    )]),
+                }
+            ));
+            observation.incoming(&config, json!({"id":7,"result":{}})).unwrap();
+            assert!(!observation.snapshot.observation_hold);
+
+            observation
+                .outgoing(&json!({"id":8,"method":method,"params":{"threadId":"side"}}))
+                .unwrap();
+            observation.apply_transport_hold();
+            assert!(observation.native_requests["8"].role == Role::Side);
+            assert!(observation.snapshot.side_work_hold);
+            assert!(!observation.snapshot.observation_hold);
+            assert_eq!(observation.snapshot.state, idle);
+        }
+    }
+
     #[test]
     fn codex_board_answers_keep_wire_ids_and_arbitrate_native_duplicates() {
         let dir = tempfile::tempdir().unwrap();
-        let config = RuntimeConfig {
-            snapshot_path: dir.path().join("snapshot.json"),
-            preview_path: dir.path().join("preview.json"),
-            ..super::super::tests::config()
-        };
+        let config = runtime_config(dir.path());
         let mut observation = super::super::tests::selected();
         let mut input = BoardInput::default();
         let mut init = json!({"method":"initialize","id":1,"params":{
