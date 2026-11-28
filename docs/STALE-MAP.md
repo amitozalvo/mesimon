@@ -53632,3 +53632,30 @@ a_revision_check_rereads_a_file_whose_stamp_did_not_move}`, and
 `crown_ghost_{retry_shows_the_starter_before_any_add, without_room_for_the_starter_opens_the_editor,
 survives_a_lost_create_reply_and_a_failed_read}`. Each fails with its fix removed (mutation
 checked). Also `cargo ut` and `crown_rules_e2e::` (6).
+
+### Round 2 cold review (T-1557, 2026-11-29)
+
+1. **A read that gets no answer is recorded as a refusal.** When the press's read failed on the
+   wire, it recorded nothing, so the next frame drew the starter and a retry `enter` created the
+   file. `resolve_crown_ghost` now records `CrownDiskProbe::Blocked` for an unexpected reply or a
+   failed wire, so the preview offers a retry. A successful read must be drawn before a separate
+   press adds the file.
+2. **An explicit `ReadCrownDoc` forces a fresh read of its scope.** A `chmod` moves none of
+   `FileStamp`'s fields, so a warm `Sampler` answered a mode-000 file from its cache.
+   `Sampler::read` now uses `refresh_inner(.., Some(scope))`, and the tick keeps its stamps.
+3. **A lost `CreateCrownDoc` reply leaves its scope uncertain.** It left the `^o` offer able to
+   create again. `App::crown_create_uncertain` holds the scope until a read settles it
+   (`settle_crown_create`):
+   - present: the create landed, and the offer finishes;
+   - absent: the next press may create;
+   - no answer: it stays uncertain.
+   Every create road checks it first, and a snapshot showing the file retires an open `^o`
+   offer for that scope.
+
+Verification:
+- `crowndocs::tests::an_explicit_read_after_chmod_000_on_a_warm_sampler_is_refused`
+- `crown_ghost_survives_a_lost_create_reply_and_a_failed_read`, now through recovery (0 creates
+  on the retry, 1 on the separate press)
+- `the_crown_offer_survives_a_lost_create_reply_without_a_second_create`
+
+Each fails with its fix removed. Also `cargo ut` and `crown_rules_e2e::`.

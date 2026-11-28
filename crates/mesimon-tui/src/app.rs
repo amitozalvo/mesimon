@@ -2297,6 +2297,10 @@ pub struct App {
     pub(crate) ghost_visit: Option<(ulid::Ulid, mesimon_core::command::CrownScope)>,
     /// What the reading zone last drew for the selected ghost row (T-1557).
     pub(crate) ghost_drawn: std::cell::Cell<Option<GhostDrawn>>,
+    /// A `CreateCrownDoc` whose reply was lost (T-1557): it may have landed.
+    /// Until a read settles it, every road that would create in this scope
+    /// reads instead.
+    pub(crate) crown_create_uncertain: Option<mesimon_core::command::CrownScope>,
     /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
     /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
@@ -3265,6 +3269,7 @@ impl App {
             crown_doc_disk_probe: std::collections::HashMap::new(),
             ghost_visit: None,
             ghost_drawn: std::cell::Cell::new(None),
+            crown_create_uncertain: None,
             crown_offer_skipped_session: false,
             crown_playbook_max_scroll: std::cell::Cell::new(0),
             link_strikes: Vec::new(),
@@ -5139,6 +5144,16 @@ impl App {
         self.crown_docs = crown_docs;
         self.crown_doc_bodies.retain(|s, _| self.crown_docs.iter().any(|m| m.scope == *s));
         self.crown_doc_disk_probe.retain(|s, _| !self.crown_docs.iter().any(|m| m.scope == *s));
+        // A create whose reply was lost shows up on the snapshot (T-1557):
+        // it landed, and the offer that sent it has nothing left to add.
+        if let Some(scope) = self.crown_create_uncertain {
+            if self.crown_docs.iter().any(|m| m.scope == scope) {
+                self.crown_create_uncertain = None;
+                if matches!(self.mode, Mode::CrownOffer { scope: s, .. } if s == scope) {
+                    self.finish_crown_playbook_save(scope, false);
+                }
+            }
+        }
         if let Mode::CrownPlaybook { scope, .. } = self.mode {
             self.ensure_crown_doc_loaded(scope);
         }
@@ -17742,8 +17757,8 @@ impl App {
     /// What is at `scope`'s path now, by a `ReadCrownDoc` sent this moment
     /// (T-1557), recorded where the preview and the editor read it: an empty
     /// or refused file in `crown_doc_disk_probe`, a body in
-    /// `crown_doc_bodies`. A transport failure is reported and recorded
-    /// nowhere, so the next read tries again.
+    /// `crown_doc_bodies`. No answer (the wire failed) is recorded as a
+    /// refusal too: the ghost's next `enter` reads again before any add.
     pub(crate) fn resolve_crown_ghost(
         &mut self,
         scope: mesimon_core::command::CrownScope,
@@ -17772,11 +17787,17 @@ impl App {
                 self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Blocked(message.clone()));
                 GhostDisk::Blocked(message)
             }
-            Ok(_) => GhostDisk::Blocked(format!("could not read {}", scope.rail_label())),
-            Err(e) => {
-                // The board's own outage road: status and reconnect cadence.
-                let _ = self.answer(Err(e));
-                GhostDisk::Blocked(format!("could not read {}", scope.rail_label()))
+            other => {
+                // No answer about the path (an unexpected reply, or the wire
+                // failing: the board's own outage road, status and reconnect
+                // cadence). Recorded as a refusal, so the preview stops
+                // offering an add until a read succeeds and is drawn.
+                if let Err(e) = other {
+                    let _ = self.answer(Err(e));
+                }
+                let why = format!("could not read {}", scope.rail_label());
+                self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Blocked(why.clone()));
+                GhostDisk::Blocked(why)
             }
         }
     }
@@ -18005,16 +18026,20 @@ impl App {
         Ok(())
     }
 
-    /// `CreateCrownDoc` with `text` (T-1554, T-1557): true once written. A
-    /// refusal (the file appeared, an older daemon) is the status, and
-    /// nothing else is tried: a create never falls back to a write. A reply
-    /// lost on the wire takes the board's outage road, and the path is read
-    /// again, so a create that did land is not offered a second time.
+    /// `CreateCrownDoc` with `text` (T-1554, T-1557): true once the file is
+    /// there. A refusal (the file appeared, an older daemon) is the status,
+    /// and nothing else is tried: a create never falls back to a write. A
+    /// reply lost on the wire takes the board's outage road and leaves the
+    /// scope uncertain (`crown_create_uncertain`): until a read settles it,
+    /// this reads instead of creating again.
     fn create_crown_starter(
         &mut self,
         scope: mesimon_core::command::CrownScope,
         text: &str,
     ) -> bool {
+        if self.crown_create_uncertain == Some(scope) {
+            return self.settle_crown_create(scope);
+        }
         let sent = Command::CreateCrownDoc { scope, text: text.to_string() };
         match self.client.request(sent) {
             Ok(Response::CrownDocWritten { .. }) => {
@@ -18034,10 +18059,34 @@ impl App {
             Ok(_) => false,
             Err(e) => {
                 let _ = self.answer(Err(e));
-                if self.resolve_crown_ghost(scope) == GhostDisk::Active {
-                    self.status =
-                        format!("{} is on disk ∙ the reply to its create was lost", scope.rail_label());
-                }
+                self.crown_create_uncertain = Some(scope);
+                self.settle_crown_create(scope)
+            }
+        }
+    }
+
+    /// Reads the path of a create whose reply was lost (T-1557): there, the
+    /// create landed; absent, it did not, and the next press may create; no
+    /// answer (still dialing), it stays uncertain for the next press.
+    fn settle_crown_create(&mut self, scope: mesimon_core::command::CrownScope) -> bool {
+        let label = scope.rail_label();
+        match self.resolve_crown_ghost(scope) {
+            GhostDisk::Active => {
+                self.crown_create_uncertain = None;
+                true
+            }
+            GhostDisk::Absent => {
+                self.crown_create_uncertain = None;
+                self.status = format!("{label} was not added ∙ enter adds it");
+                false
+            }
+            GhostDisk::Empty => {
+                self.crown_create_uncertain = None;
+                self.status = format!("an empty {label} is on disk ∙ n fills it");
+                false
+            }
+            GhostDisk::Blocked(_) => {
+                self.status = format!("the reply to {label}'s create was lost ∙ enter checks again");
                 false
             }
         }

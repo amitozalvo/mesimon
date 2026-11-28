@@ -211,7 +211,10 @@ impl Sampler {
     /// via `WriteCrownDoc` while oversize (`> 32 KiB`) and non-regular files
     /// are refused with a clear message.
     pub fn read(&mut self, paths: &Paths, scope: CrownScope) -> (Response, Refresh) {
-        let refresh = self.refresh(paths);
+        // An explicit read opens the file afresh (T-1557): a `chmod` moves
+        // none of `FileStamp`'s fields, so the stamp alone would answer with
+        // bytes the daemon can no longer read. The tick keeps its stamps.
+        let refresh = self.refresh_inner(paths, Some(scope));
         let response = match &self.docs[idx(scope)] {
             Some(doc) if doc.empty && doc.exceeds_editor_limit() => Response::Err {
                 message: format!(
@@ -902,6 +905,36 @@ mod tests {
         assert!(matches!(created, Response::Err { .. }), "{created:?}");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Mine\nKeep it.\n");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A warm read, then `chmod 000`: the stamp did not move, and the next
+    /// explicit read on the same sampler is still refused (T-1557).
+    #[test]
+    fn an_explicit_read_after_chmod_000_on_a_warm_sampler_is_refused() {
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads a mode-000 file
+        }
+        let (base, paths) = temp_paths("warm-chmod");
+        let path = paths.global_crown_file().unwrap();
+        std::fs::write(&path, "    ").unwrap();
+        let mut s = Sampler::default();
+        match s.read(&paths, CrownScope::Global).0 {
+            Response::CrownDoc { text, .. } => assert!(text.is_empty()),
+            other => panic!("{other:?}"),
+        }
+        let before = FileStamp::of_regular(&path);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(before, FileStamp::of_regular(&path), "chmod moves no stamp field");
+        s.refresh(&paths); // the tick: stamps only
+        let answer = s.read(&paths, CrownScope::Global).0;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        match answer {
+            Response::Err { message } => {
+                assert!(message.starts_with("could not read global CROWN.md"), "{message}")
+            }
+            other => panic!("a warm sampler answered a mode-000 file with {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(base);
     }
 

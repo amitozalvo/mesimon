@@ -20501,7 +20501,9 @@ fn crown_ghost_survives_a_lost_create_reply_and_a_failed_read() {
     let create = log.iter().position(|c| c.starts_with("CreateCrownDoc")).expect("sent");
     assert!(log[create..].iter().any(|c| c.starts_with("ReadCrownDoc")), "{log:#?}");
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
-    assert_eq!(app.status, "global CROWN.md is on disk ∙ the reply to its create was lost");
+    // The reread found the file: the create landed.
+    assert_eq!(app.status, "global CROWN.md added");
+    assert_eq!(app.crown_create_uncertain, None);
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(app.screen, Screen::Ticket { ticket: ulid_n(1), rail_idx: at });
     // A second press reads first and finds the file: no second create.
@@ -20519,4 +20521,58 @@ fn crown_ghost_survives_a_lost_create_reply_and_a_failed_read() {
     assert_eq!(count(&sent, "CreateCrownDoc"), 0);
     assert_eq!(app.status, "could not read global CROWN.md ∙ enter retries");
     assert_eq!(app.mode, Mode::Normal);
+    // Reconnected, the file absent: the preview offers a retry, not an add.
+    app.status.clear();
+    let frame = render(&app, 120, 30);
+    assert!(frame.last().unwrap().contains("enter retry"), "{:?}", frame.last());
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0, "the retry only reads");
+    assert_eq!(app.status, "global CROWN.md is absent now ∙ enter adds the starter shown");
+    // The successful read drawn: a separate press adds it, once.
+    app.status.clear();
+    let frame = render(&app, 120, 30);
+    assert!(frame.last().unwrap().contains("enter add starter"), "{:?}", frame.last());
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+}
+
+#[test]
+fn the_crown_offer_survives_a_lost_create_reply_without_a_second_create() {
+    use mesimon_core::command::CrownScope;
+    // `^o`, Add default: the create lands, its reply is lost, and the
+    // reread right after it is still dialing.
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.lose_create_reply = true;
+        fake.fail_crown_reads = 1;
+    });
+    app.rich_keys = true;
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).expect("a lost reply stays in the board");
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(app.crown_create_uncertain, Some(CrownScope::Global));
+    assert!(matches!(app.mode, Mode::CrownOffer { .. }), "{:?}", app.mode);
+    assert_eq!(app.status, "the reply to global CROWN.md's create was lost ∙ enter checks again");
+    // Reconnected: the second Enter reads, finds the file, and retires the
+    // offer, with no second create.
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1, "{:#?}", sent.borrow());
+    assert_eq!(app.crown_create_uncertain, None);
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.status.contains("global CROWN.md saved"), "{}", app.status);
+
+    // Or the snapshot shows the file first: the offer retires on its own.
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.lose_create_reply = true;
+        fake.fail_crown_reads = 1;
+    });
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::CrownOffer { .. }));
+    app.refresh().unwrap();
+    assert_eq!(app.mode, Mode::Normal);
+    assert_eq!(app.crown_create_uncertain, None);
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
 }
