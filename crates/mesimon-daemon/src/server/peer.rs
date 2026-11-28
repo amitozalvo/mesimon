@@ -87,6 +87,9 @@ pub(super) struct Outgoing {
 #[derive(Debug, Clone)]
 pub(super) struct FromBoard {
     pub(super) name: String,
+    /// The asking board's root, which the header's touch names as the
+    /// words go in (T-1486).
+    pub(super) path: String,
     pub(super) words: String,
     /// The words answer an ask this board's crown made there (T-1162).
     pub(super) reply: bool,
@@ -541,7 +544,8 @@ impl Daemon {
                 &[("board", &from_name), ("key", &crown_key), ("title", &title), ("text", &text)],
             )
         };
-        let from_board = FromBoard { name: from_name.clone(), words: text.clone(), reply };
+        let from_board =
+            FromBoard { name: from_name.clone(), path: from.clone(), words: text.clone(), reply };
         if let Err(message) = self.park_peer_ask(crown, seat, words, from_board) {
             return Response::Err { message };
         }
@@ -588,12 +592,9 @@ impl Daemon {
             }
         }
         // The road the words took, known once they went or stayed.
+        // The header lights when the words go in (`board_ask_sent`), not
+        // here: words still queued are counted on the crown's page (T-1486).
         self.feed.board_outcome("peer", "board_ask_received", Some(crown), road.word());
-        self.board_touched(
-            &from,
-            if reply { TouchAction::GotReply } else { TouchAction::Received },
-            None,
-        );
         if reply {
             self.asks_out.remove(&from);
         } else {

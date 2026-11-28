@@ -199,6 +199,7 @@ fn each_template_follows_its_authors_hand_rule() {
                     d.board.crown = Some(ticket);
                     d.queued[0].from_board = Some(peer::FromBoard {
                         name: "peer".into(),
+                        path: "/peer".into(),
                         words: text.into(),
                         reply: kind == AgentPrompt::BoardReply,
                     });

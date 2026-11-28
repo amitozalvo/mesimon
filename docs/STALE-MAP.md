@@ -53092,3 +53092,34 @@ frame, so nothing is pushed. **Tests:** `shin_detail_defaults_high_and_round_tri
 `the_mascot_setting_keeps_the_small_shin_on_a_wide_page`; the Settings goldens gained the row.
 **Owed:** a CHANGELOG line at the next bump, with T-1575's: **Added:** Settings › Appearance ›
 Mascot picks the larger, more detailed mascot (the default) or the small one everywhere.
+## The crown's queued words wait as +N on their ticket's page; the bolt fires on delivery (T-1486, 2026-11-28, the author: "if it's queued, the lightning bolt happens but it's actually queued and didn't really take an effect … when it's actually sending, show a lightning bolt from there to the destination")
+
+Frames: https://claude.ai/artifact/Q6FTXzzxjp32L5DRxM6KA1. **What was wrong.** `ask_agent` lit
+`asked` the moment its words were parked, whatever the road: a queued or held ask struck the
+worker's card and page as if it had gone in, and the delivery's own `sent` looked the same. A
+linked board's words lit B's header (`Received` / `GotReply`) on arrival in B's queue, and their
+delivery at the crown's idle lit nothing.
+
+**What was built.** The ask's act is still recorded at once (`crown_act`, no touch); the touch
+is made where the words go in: `drain_queue` and `send_queued_ask` (the board's own send, the
+crown's `now` and a person's `^y` alike) mark `sent`, or `woke it` (`WOKE_IT`, `delivered_word`)
+for a `Wake` seat. `record_crown_act` skips `woke it` as it skips `sent`. A peer's touch moved
+from `peer_ask` to `board_ask_sent`, which needs the asking board's root (`FromBoard.path`).
+`Pending.from_board` (serde default) names the linked board on a queued row; `strike::page_label`,
+unlit, falls to `waiting_label`: `♛ T-1 +N` for a crown's words queued on this ticket, `↯ relay
++N` (no name when several boards) for words queued on this board's crown. Only arrivals: the
+author's call, "it's gone from the crown, not to the crown", so the crown's page never counts its
+own words waiting at workers, and the sending board's `Sent` bolt stays where it was. Held words
+count like any other (the author: whatever is simpler; the `^y` road is not settled). The bolt
+leaves from the same right-aligned corner, so the delivery strikes from where the words waited.
+
+**Known gap.** agy's staged queue (`dispatch_staged_queue` → `confirm_staged_queue`) does no crown
+bookkeeping and so lights nothing on delivery; before this it lit only the queue-time `asked`.
+Mesophon's ticket page does not show the count. **Tests:** `ui` `the_crown_s_queued_words_wait_
+in_the_header_and_strike_as_they_go_in`, `the_crown_s_page_counts_words_still_to_arrive_from_
+other_boards`; golden `ticket_held_120x30` gains `♛ T-544 +1`; e2e assertions in `crown_e2e`
+(held and queued asks light nothing, `^y` lights `sent`, words that wake W light `woke it`) and
+`boardlink_e2e::second_ask_board_queues_in_fifo_order…` (rows name the board, `Received` only
+after `^y`). **Owed:** a CHANGELOG line at the next bump — **Changed:** the crown's lightning
+strikes when its words reach an agent, not when they are queued; a ticket page shows how many of
+the crown's messages are still waiting for it in its top right corner.

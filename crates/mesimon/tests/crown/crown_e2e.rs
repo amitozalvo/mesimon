@@ -929,7 +929,9 @@ fn the_crown_lets_one_agent_edit_the_others() {
     assert_eq!(p[0].by.as_deref(), Some(ka.as_str()), "the card names the author");
     assert_eq!(p[0].text.as_deref(), Some("mesimon-probe-62 commit it"));
     assert!(p[0].waits_on.is_empty(), "it waits on a person, not the checkout: {p:?}");
-    assert_eq!(c.crown_touches().iter().find(|t| t.ticket == b).unwrap().action, "asked");
+    // Held words light nothing (T-1486): the bolt waits for them to go in.
+    let lit = c.crown_touches().into_iter().find(|t| t.ticket == b).map(|t| t.action);
+    assert!(!matches!(lit.as_deref(), Some("asked" | "sent")), "{lit:?}");
     // The drain runs on the tick and at every settle; a held ask is not its.
     absence_window(1500);
     assert!(!landed("mesimon-probe-62"), "held words must not reach the pane on their own");
@@ -1002,6 +1004,8 @@ fn the_crown_lets_one_agent_edit_the_others() {
     wait_until(std::time::Duration::from_secs(10), "the sent words to land", || {
         landed("mesimon-probe-66 now go")
     });
+    // The person's send is the words going in: the card lights (T-1486).
+    assert_eq!(c.crown_touches().iter().find(|t| t.ticket == b).unwrap().action, "sent");
     // The by-hand send is a paste of mesimon's own and owes its ack like
     // every other (T-244): the card says `sending` until Claude takes it.
     let p = pending_of(&mut c, Some(b));
@@ -5224,7 +5228,9 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     let r = row(&mut c, w).expect("queued on W's card");
     assert!(r.sends && r.by.as_deref() == Some(c.key_of(a).as_str()), "{r:?}");
     assert_eq!(r.waits_on, vec![kw.clone()], "it waits on W's own turn: {r:?}");
-    assert_eq!(touch_on(&mut c, w).as_deref(), Some("asked"));
+    // Queued words light nothing (T-1486); the card lights as they go in.
+    let lit = touch_on(&mut c, w);
+    assert!(!matches!(lit.as_deref(), Some("asked" | "sent")), "{lit:?}");
     settle();
     assert!(!landed("mesimon-probe-94"), "a working agent is not interrupted");
     stop(&mut c, ws);
@@ -5369,7 +5375,8 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
         c.board().live_agent(w).is_some_and(|s| s.state != SessionState::Sleeping)
     });
     assert!(row(&mut c, w).is_none(), "{:?}", pending_of(&mut c, Some(w)));
-    assert_eq!(touch_on(&mut c, w).as_deref(), Some("sent"));
+    // The words were W's wake: the card says they woke it (T-1486).
+    assert_eq!(touch_on(&mut c, w).as_deref(), Some("woke it"));
     hook_send(&hook_sock, &ws.to_string(), "SessionStart", r#"{"source":"resume"}"#);
     wait_until(std::time::Duration::from_secs(15), "the parked words to land", || {
         landed("mesimon-probe-97 wake for this")
@@ -7601,7 +7608,10 @@ fn the_crown_reads_a_worker_s_question_and_cannot_talk_over_it() {
         Response::AgentAsked { .. } => {}
         other => panic!("ask_agent after the answer: {other:?}"),
     }
-    assert!(asked_touch(&mut c));
+    // Taken, and queued behind the running turn: its card counts it, and
+    // the bolt waits for the words to go in (T-1486).
+    assert!(pending_of(&mut c, Some(w)).iter().any(|p| p.by.is_some()), "queued on W");
+    assert!(!asked_touch(&mut c));
 }
 
 /// The crown answers a worker's question where the person lets it (T-569).

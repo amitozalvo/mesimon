@@ -680,20 +680,43 @@ fn draw_spine_landings(buf: &mut Buffer, app: &App, spots: &Spots, area: Rect, n
 /// The ticket page's word for the bolt (T-1162), right of its header row
 /// while it is lit: on a worker's page, which crown did what to it
 /// (`♛ T-1 moved`); on the crown's own, what its words did across boards
-/// (`↯ sent ask to relay`). The bolt leaves from it or lands on it.
+/// (`↯ sent ask to relay`). The bolt leaves from it or lands on it. Unlit,
+/// it counts the words still queued to arrive here (`waiting_label`), so
+/// the bolt that fires as they go in leaves from where they waited.
 pub(crate) fn page_label(app: &App, ticket: ulid::Ulid, now: u64) -> Option<String> {
     let tier = app.theme.glyph_tier();
     let crowned = app.board.crown == Some(ticket);
     if let Some(lit) = app.link_lit().filter(|l| crowned && !l.refused) {
         return Some(format!("{} {}", crate::glyphs::bolt(tier), lit.words));
     }
-    let s = app
+    let lit = app
         .strikes
         .iter()
         .rev()
-        .find(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket) && !s.over(now))?;
-    let key = s.from.and_then(|f| app.board.ticket(f)).map(|t| t.short_key.clone())?;
-    Some(format!("{} {key} {}", crate::glyphs::crown(tier), s.action))
+        .find(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket) && !s.over(now));
+    if let Some(s) = lit {
+        if let Some(key) = s.from.and_then(|f| app.board.ticket(f)).map(|t| t.short_key.clone()) {
+            return Some(format!("{} {key} {}", crate::glyphs::crown(tier), s.action));
+        }
+    }
+    waiting_label(app, ticket)
+}
+
+/// Words a crown sent that wait in `ticket`'s queue (T-1486): the crown's
+/// own, `♛ T-1 +1` on a worker's page, or a linked board's crown's, `↯
+/// relay +2` on this board's crown. Only arrivals: the words this ticket's
+/// agent sent elsewhere have left it, and are counted where they wait.
+fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<String> {
+    let tier = app.theme.glyph_tier();
+    let rows = app.pending.iter().filter(|p| p.ticket == ticket && p.is_queued_ask());
+    let crowns: Vec<&str> = rows.clone().filter_map(|p| p.by.as_deref()).collect();
+    if let Some(key) = crowns.first() {
+        return Some(format!("{} {key} +{}", crate::glyphs::crown(tier), crowns.len()));
+    }
+    let boards: Vec<&str> = rows.filter_map(|p| p.from_board.as_deref()).collect();
+    let first = boards.first()?;
+    let name = if boards.iter().all(|b| b == first) { format!(" {first}") } else { String::new() };
+    Some(format!("{}{name} +{}", crate::glyphs::bolt(tier), boards.len()))
 }
 
 /// Where `page_label` stands on the header row: right-aligned, a cell in.

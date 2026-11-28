@@ -423,11 +423,22 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
     assert_eq!(queued.len(), 2, "both asks remain parked on B's crown: {queued:?}");
     assert!(queued[0].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-first"));
     assert!(queued[1].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-second"));
+    // Words still to arrive (T-1486): each row names the asking board, and
+    // B's header lights nothing until they go in.
+    let a_name =
+        mesimon_core::boardlink::board_name(&a.repo.canonicalize().unwrap().to_string_lossy());
+    assert!(queued.iter().all(|p| p.from_board.as_deref() == Some(a_name.as_str())), "{queued:?}");
+    assert!(
+        !touches_of(&mut cb).iter().any(|t| t.action == TouchAction::Received),
+        "{:?}",
+        touches_of(&mut cb)
+    );
 
     assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "first ask to land in B's pane", || {
         landed("mesimon-fifo-1513-first")
     });
+    assert!(touches_of(&mut cb).iter().any(|t| t.action == TouchAction::Received), "lit as sent");
     assert!(!landed("mesimon-fifo-1513-second"), "second ask still held");
     hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
     b.end_turn(&mut cb, sb);

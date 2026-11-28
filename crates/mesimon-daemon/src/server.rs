@@ -147,6 +147,19 @@ const CROWN_TOUCH_MS: u64 = 10_000;
 /// phone is glanced at, not watched, so it says what the crown did for the
 /// hour Now keeps a stopped agent (T-560). One per ticket, in memory.
 const CROWN_TOUCH_KEPT_MS: u64 = 3_600_000;
+
+/// The card's word when the crown's queued words woke a parked agent
+/// (T-1486); `sent` when they went into a pane.
+const WOKE_IT: &str = "woke it";
+
+/// The word the crown's queued words light their card with as they go in.
+fn delivered_word(seat: &QueuedSeat) -> &'static str {
+    if matches!(seat, QueuedSeat::Wake(_)) {
+        WOKE_IT
+    } else {
+        "sent"
+    }
+}
 const GATE_SESSION: &str = "msmn-gate";
 
 /// Who a park is for (T-874). A deliberate one is somebody dealing with the
@@ -10505,7 +10518,10 @@ impl Daemon {
                     Some(target),
                     road.word(),
                 );
-                self.crown_mark_with(
+                // The act is the record; the bolt waits for the words to go
+                // in (T-1486): a queued or held ask lights nothing, and its
+                // ticket's page counts it instead.
+                self.crown_act(
                     ticket,
                     target,
                     "asked",
@@ -10536,11 +10552,10 @@ impl Daemon {
                             ask,
                             &beside,
                         );
-                        self.crown_mark(ticket, target, "sent");
                     }
-                    // An idle agent takes the words now, its touch turning
-                    // to `sent`; a busy one when its turn ends, as a
-                    // person's queued ask would.
+                    // An idle agent takes the words now, and the card lights
+                    // `sent`; a busy one when its turn ends, as a person's
+                    // queued ask would.
                     AskRoad::Queued => {
                         self.drain_queue();
                     }
@@ -11753,9 +11768,18 @@ impl Daemon {
         self.record_crown_act(own, target, action, now, extra);
     }
 
+    /// The act alone, with no touch (T-1486): the crown's ask parked in a
+    /// queue is on the record, and its bolt waits for the words to go in.
+    fn crown_act(&mut self, own: ulid::Ulid, target: ulid::Ulid, action: &str, extra: ActExtra) {
+        if target != own {
+            self.record_crown_act(own, target, action, mesimon_core::clock::now_ms(), extra);
+        }
+    }
+
     /// The touch, kept for the ticket page's conversation (T-1162). `sent`
-    /// is the `asked` already kept going out, and `woke` the bolt of a
-    /// worker's news, which the wake's own act says; neither is a line.
+    /// and `woke it` are the `asked` already kept going out (T-1486), and
+    /// `woke` the bolt of a worker's news, which the wake's own act says;
+    /// none is a line.
     fn record_crown_act(
         &mut self,
         crown: ulid::Ulid,
@@ -11764,7 +11788,7 @@ impl Daemon {
         at_ms: u64,
         extra: ActExtra,
     ) {
-        if matches!(word, "sent" | "woke") {
+        if matches!(word, "sent" | WOKE_IT | "woke") {
             return;
         }
         let ActExtra { word: told, detail, previous_title, words } = extra;
@@ -11845,6 +11869,11 @@ impl Daemon {
         self.crown_said(crown, &format!("{}: {}", fb.name, fb.words));
         let word = if fb.reply { BOARD_REPLIED } else { BOARD_ASKED };
         self.crown_heard_road(crown, word, &fb.name, words);
+        // The header's name lights as the words go in (T-1486), not as they
+        // reach the queue.
+        use mesimon_core::command::TouchAction;
+        let touch = if fb.reply { TouchAction::GotReply } else { TouchAction::Received };
+        self.board_touched(&fb.path, touch, None);
     }
 
     /// The crown's prompt reached it (T-1162): the turn answers the words
@@ -14798,6 +14827,7 @@ impl Daemon {
                 plan: q.plan,
                 deliver: q.deliver,
                 person: self.queued_person_word(q).map(str::to_string),
+                from_board: q.from_board.as_ref().map(|f| f.name.clone()),
             })
             .collect();
         for o in self.owed.values() {
@@ -14816,6 +14846,7 @@ impl Daemon {
                     plan: false,
                     deliver: Deliver::Idle,
                     person: None,
+                    from_board: None,
                 });
             }
         }
@@ -14871,6 +14902,7 @@ impl Daemon {
                 plan: false,
                 deliver: Deliver::Idle,
                 person: None,
+                from_board: None,
             });
         }
         // What the train will do once its gate is clear — said before it
@@ -14904,6 +14936,7 @@ impl Daemon {
                     plan: false,
                     deliver: Deliver::Idle,
                     person: None,
+                    from_board: None,
                 });
             }
             for t in plan.rebase {
@@ -14921,6 +14954,7 @@ impl Daemon {
                     plan: false,
                     deliver: Deliver::Idle,
                     person: None,
+                    from_board: None,
                 });
             }
             // What the train does once a worker's own turn ends (T-822):
@@ -14950,6 +14984,7 @@ impl Daemon {
                     plan: false,
                     deliver: Deliver::Idle,
                     person: None,
+                    from_board: None,
                 });
             }
         }
@@ -19460,6 +19495,7 @@ impl Daemon {
                 continue;
             }
             let (seat_id, working) = self.ask_seat(&seat);
+            let went = delivered_word(&seat);
             // A pane's paste is owed an ack, so the checkout is held by its
             // `owed` entry until it lands (`Ack::QUEUED`: the card says
             // `queued ∙ sending`). A wake and a start hold it through their
@@ -19515,7 +19551,7 @@ impl Daemon {
                     }
                     let ask = self.crown_ask_sent_id(ticket);
                     self.feed.board_ask("agent", "ask_agent_sent", Some(ticket), None, ask, &[]);
-                    self.crown_mark(crown, ticket, "sent");
+                    self.crown_mark(crown, ticket, went);
                     if let Some(words) = &words {
                         self.crown_said(ticket, words);
                     }
@@ -20152,6 +20188,7 @@ impl Daemon {
         let words = q.by.map(|_| q.text.clone());
         let heard = q.from_board.as_ref().map(|_| mesimon_core::crownact::words_key(&q.text));
         let (seat_id, working) = self.ask_seat(&q.seat);
+        let went = delivered_word(&q.seat);
         let ack = q.ack(Ack::QUEUED);
         let response = self.deliver_queued_ask(ticket, q.seat, q.text, ack, q.plan, immediately);
         // A person at the pane (T-958): no key went in, so the entry goes
@@ -20182,6 +20219,11 @@ impl Daemon {
             }
             if let (Some(words), false) = (words, matches!(response, Response::Err { .. })) {
                 self.crown_said(ticket, &words);
+            }
+            // The bolt, now that the words went in (T-1486): on the crown's
+            // say-so or a person's `^y` alike.
+            if let (Some(crown), false) = (q.by, matches!(response, Response::Err { .. })) {
+                self.crown_mark(crown, ticket, went);
             }
         }
         // A linked board's words a person sent (T-733): the card says whose.

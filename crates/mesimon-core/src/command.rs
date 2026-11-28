@@ -3956,6 +3956,11 @@ pub struct Pending {
     /// older daemon parses as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,
+    /// The linked board whose crown's words these are (T-733), by name:
+    /// the crown's page counts them as words still to arrive (T-1486).
+    /// Absent from an older daemon parses as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_board: Option<String>,
 }
 
 impl Pending {

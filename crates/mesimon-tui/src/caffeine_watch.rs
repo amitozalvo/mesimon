@@ -318,6 +318,7 @@ mod tests {
             plan: false,
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
+            from_board: None,
         }
     }
 

@@ -4924,6 +4924,7 @@ fn golden_queued_start_open_120() {
         held: None,
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
+        from_board: None,
     }];
     app.cursor_col = 0;
     app.cursor_row = Some(0);
@@ -4947,6 +4948,7 @@ fn pending_ask(ticket: u128, waits_on: &[&str]) -> mesimon_core::command::Pendin
         held: None,
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
+        from_board: None,
     }
 }
 
@@ -5309,6 +5311,7 @@ fn golden_train_120() {
             held: None,
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
+            from_board: None,
         },
         mesimon_core::command::Pending {
             ticket: ulid_n(6),
@@ -5324,6 +5327,7 @@ fn golden_train_120() {
             held: None,
             deliver: mesimon_core::command::Deliver::Idle,
             person: None,
+            from_board: None,
         },
     ];
     app.cursor_col = 2;
@@ -5378,6 +5382,7 @@ fn golden_train_blocked_120() {
         held: None,
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
+        from_board: None,
     }];
     app.cursor_col = 2;
     app.cursor_row = Some(0);
@@ -5902,6 +5907,7 @@ fn golden_train_manual_120() {
         held: None,
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
+        from_board: None,
     };
     app.pending = vec![candidate.clone()];
     app.cursor_col = 2;
@@ -6050,6 +6056,7 @@ fn test_an_emptied_queued_ask_says_enter_drops() {
         held: None,
         deliver: mesimon_core::command::Deliver::Idle,
         person: None,
+        from_board: None,
     }];
     ask_field_on(&mut app, ulid_n(3), "", true, false);
     // The narrowest board there is: every column at MIN_COL.
@@ -16375,6 +16382,76 @@ fn the_crown_s_bolt_runs_from_the_header_to_the_worker_s_shin() {
     app.strikes.clear();
     let lines = render(&app, 120, 30);
     assert!(!lines[0].contains("T-1 moved"), "{}", lines[0]);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// The crown's words still queued at a worker (T-1486): the worker's page
+/// counts them in the header's corner, in the crown's tint, and nothing
+/// strikes until they go in; then the bolt leaves from that corner.
+#[test]
+fn the_crown_s_queued_words_wait_in_the_header_and_strike_as_they_go_in() {
+    let (mut app, path) = app_crowned_worker("tcrown-waiting");
+    app.now = || 1_000_000;
+    app.pending = vec![mesimon_core::command::Pending {
+        by: Some("T-1".into()),
+        sends: true,
+        ..pending_ask(3, &["T-3"])
+    }];
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].trim_end().ends_with("♛ T-1 +1"), "the corner counts: {}", lines[0]);
+    let buf = cells(&app, 120, 30);
+    let x = lines[0].chars().count() as u16 - "♛ T-1 +1".chars().count() as u16;
+    assert_eq!(Some(buf[(x + 2, 0)].fg), app.theme.crown_text().fg, "in the crown's tint");
+    assert!(bolt_cells(&mut app, &buf).is_empty(), "queued words strike nothing");
+    // Words the person queued are theirs, and words of another ticket's
+    // are not this page's.
+    app.pending = vec![
+        pending_ask(3, &["T-3"]),
+        mesimon_core::command::Pending { by: Some("T-1".into()), ..pending_ask(2, &[]) },
+    ];
+    let lines = render(&app, 120, 30);
+    assert!(!lines[0].contains('+'), "nothing of the crown's waits here: {}", lines[0]);
+    // They went in: the queue's row is gone and the touch strikes.
+    app.pending.clear();
+    let at = (app.now)() - 300;
+    app.strikes.push(crate::strike::Strike {
+        target: ulid_n(3),
+        from: Some(ulid_n(1)),
+        action: "sent".into(),
+        at_ms: at,
+        seen: at,
+        was: None,
+    });
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].trim_end().ends_with("♛ T-1 sent"), "{}", lines[0]);
+    let buf = cells(&app, 120, 30);
+    let bolt = bolt_cells(&mut app, &buf);
+    assert!(bolt.iter().any(|&(_, y)| y <= 2), "from the corner: {bolt:?}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// A linked board's words queued for this board's crown (T-1486): its page
+/// counts them by board, and words its own agent sent elsewhere, which
+/// have left it, are counted only where they wait.
+#[test]
+fn the_crown_s_page_counts_words_still_to_arrive_from_other_boards() {
+    let (mut app, path) = app_crowned_worker("tcrown-arrivals");
+    app.board_mut().crown = Some(ulid_n(3));
+    let from = |board: &str| mesimon_core::command::Pending {
+        from_board: Some(board.into()),
+        sends: true,
+        ..pending_ask(3, &["T-3"])
+    };
+    let outgoing = mesimon_core::command::Pending { by: Some("T-3".into()), ..pending_ask(1, &[]) };
+    app.pending = vec![from("relay"), from("relay"), outgoing.clone()];
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].trim_end().ends_with("↯ relay +2"), "{}", lines[0]);
+    app.pending = vec![from("relay"), from("site")];
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].trim_end().ends_with("↯ +2"), "two boards, no one name: {}", lines[0]);
+    app.pending = vec![outgoing];
+    let lines = render(&app, 120, 30);
+    assert!(!lines[0].contains('+'), "outgoing words are not this page's: {}", lines[0]);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
