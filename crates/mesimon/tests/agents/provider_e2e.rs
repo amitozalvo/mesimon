@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use mesimon_core::board::{
-    AgentProvider, SessionKind, SessionRecord, SessionState, StopReason, WorkspaceStrategy,
+    AgentProvider, ExitReason, SessionKind, SessionRecord, SessionState, StopReason,
+    WorkspaceStrategy, CODEX_RESUME_FAILED,
 };
 use mesimon_core::command::{AgentTicketView, Command, PendingAction, Response};
 use mesimon_core::Principal;
@@ -404,6 +405,124 @@ fn parked_codex_before_first_turn_wakes_working_on_its_brief() {
 }
 
 #[test]
+fn parked_codex_after_switching_from_a_resumed_thread_wakes_fresh() {
+    let Some(h) = Fixture::boot("codex_switched_wake") else { return };
+    initial(&h, json!({"deferred_rollout":true}));
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let ticket = ticket(&mut c, "wake after selecting a new thread", None);
+    let id = c.spawn_claude(ticket);
+    h.codex_ready(&mut c, id);
+    let original = c.record(id);
+    let original_history = PathBuf::from(original.transcript_path.unwrap());
+    std::fs::write(&original_history, "{}\n").unwrap();
+    assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+    wait_until(Duration::from_secs(10), "original park cleanup", || !c.record(id).codex_stopping);
+    let exact = c.request(Command::ResumeSession { id, confirm: false });
+    assert!(matches!(exact, Response::Spawned { fresh: false, .. }), "{exact:?}");
+    h.codex_ready(&mut c, id);
+    assert_eq!(c.record(id).codex_thread_id, original.codex_thread_id);
+    assert_eq!(c.record(id).codex_thread_before_first_turn, Some(false));
+
+    let unused = "unpersisted-thread";
+    h.control(id, json!({"select_thread":unused}));
+    wait_until(Duration::from_secs(10), "the new thread without a rollout", || {
+        let rec = c.record(id);
+        rec.codex_thread_id.as_deref() == Some(unused)
+            && rec.transcript_path.is_some_and(|p| !PathBuf::from(p).exists())
+    });
+    assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+    wait_until(Duration::from_secs(10), "switched park cleanup", || !c.record(id).codex_stopping);
+    let wake = c.request(Command::WakeSession { id });
+    assert!(matches!(wake, Response::Spawned { fresh: true, .. }), "{wake:?}");
+    c.await_state(id, "first turn after switched wake", |s| *s == SessionState::Running);
+    assert_ne!(c.record(id).codex_thread_id.as_deref(), Some(unused));
+    assert!(original_history.is_file());
+    assert_eq!(submits(&h, id), 1);
+}
+
+#[test]
+fn failed_empty_codex_selection_can_retry_on_the_same_seat() {
+    let Some(h) = Fixture::boot("codex_retry_empty") else { return };
+    initial(&h, json!({"deferred_rollout":true}));
+    let mut c = h.client();
+    let crown = ticket(&mut c, "coordinate", None);
+    let reader = c.spawn_claude(crown);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    h.claude_idle(&mut c, reader);
+    select(&mut c, AgentProvider::Codex);
+
+    for crown_retry in [false, true] {
+        let (ticket, id) = if crown_retry {
+            let t = ticket(&mut c, "retry the crown's empty conversation", None);
+            let key = c.key_of(t);
+            let started = c.crown_start(reader, &key, "worktree");
+            assert!(matches!(started, Response::AgentStarted { .. }), "{started:?}");
+            wait_until(Duration::from_secs(10), "crown's seat starts", || {
+                c.board().sessions.iter().any(|s| s.ticket == t)
+            });
+            let id = c.board().sessions.iter().find(|s| s.ticket == t).unwrap().id;
+            c.await_state(id, "crown's first turn", |s| *s == SessionState::Running);
+            let turn = c.record(id).codex_turn_id.unwrap();
+            h.control(
+                id,
+                json!({"state":{"state":"idle","stop_reason":"end_turn"},"turn_id":turn}),
+            );
+            c.await_state(id, "crown's first turn ends", |s| {
+                *s == (SessionState::Idle { stop_reason: StopReason::EndTurn })
+            });
+            assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+            wait_until(Duration::from_secs(10), "original park cleanup", || {
+                !c.record(id).codex_stopping
+            });
+            h.control(id, json!({}));
+            let exact = c.request(Command::ResumeSession { id, confirm: false });
+            assert!(matches!(exact, Response::Spawned { fresh: false, .. }), "{exact:?}");
+            h.codex_ready(&mut c, id);
+            h.control(id, json!({"select_thread":"crown-unpersisted-thread"}));
+            wait_until(Duration::from_secs(10), "crown's empty thread", || {
+                c.record(id).codex_thread_id.as_deref() == Some("crown-unpersisted-thread")
+            });
+            (t, id)
+        } else {
+            let (t, id, _, _) = cut(&mut c, "retry an empty conversation");
+            h.codex_ready(&mut c, id);
+            (t, id)
+        };
+        let unused = c.record(id).codex_thread_id.unwrap();
+        assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+        wait_until(Duration::from_secs(10), "park cleanup", || !c.record(id).codex_stopping);
+        // Force the exact attempt an older daemon made for this empty thread.
+        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
+        let mut snapshot: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        snapshot["launch_phase"] = json!("unknown");
+        mesimon_daemon::agents::codex::write_json(&path, &snapshot).unwrap();
+        let exact = c.request(Command::ResumeSession { id, confirm: false });
+        assert!(matches!(exact, Response::Spawned { fresh: false, .. }), "{exact:?}");
+        c.await_state(id, "failed exact resume", |s| {
+            *s == (SessionState::Exited { reason: ExitReason::Crashed })
+        });
+        wait_until(Duration::from_secs(10), "failed resume cleanup", || {
+            !c.record(id).codex_stopping
+        });
+        assert_eq!(c.record(id).detail.as_deref(), Some(CODEX_RESUME_FAILED));
+
+        if crown_retry {
+            let key = c.key_of(ticket);
+            let started = c.crown_start(reader, &key, "worktree");
+            assert!(matches!(started, Response::AgentStarted { .. }), "{started:?}");
+        } else {
+            let resumed = c.request(Command::ResumeSession { id, confirm: false });
+            assert!(matches!(resumed, Response::Spawned { fresh: true, .. }), "{resumed:?}");
+        }
+        c.await_state(id, "first turn on recovered seat", |s| *s == SessionState::Running);
+        assert_ne!(c.record(id).codex_thread_id.as_deref(), Some(unused.as_str()));
+        assert!(c.record(id).detail.is_none());
+        assert_eq!(submits(&h, id), 1);
+    }
+}
+
+#[test]
 fn parked_codex_with_a_turn_reports_failed_thread_selection() {
     let Some(h) = Fixture::boot("codex_failed_selection") else { return };
     initial(&h, json!({"deferred_rollout":true}));
@@ -437,6 +556,11 @@ fn parked_codex_with_a_turn_reports_failed_thread_selection() {
     wait_until(Duration::from_secs(10), "failed resume cleanup", || !c.record(id).codex_stopping);
     let state = c.agent_read(reader, &key).unwrap().state.unwrap();
     assert_eq!(state.exited.as_deref(), Some("resume failed ∙ no thread selected"));
+    let retry = c.request(Command::ResumeSession { id, confirm: false });
+    assert!(matches!(retry, Response::Spawned { fresh: false, .. }), "{retry:?}");
+    c.await_state(id, "failed retry keeps the old thread", |s| {
+        *s == (SessionState::Exited { reason: ExitReason::Crashed })
+    });
 }
 
 /// A column's timer applies to Codex too, but an idle-looking observation

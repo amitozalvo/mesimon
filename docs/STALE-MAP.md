@@ -53409,3 +53409,28 @@ holds the hook at a `wait-for` barrier while the operator types, then asserts on
 staged client detaches; it fails against bare `detach-client` on tmux 3.6a and 3.8 and
 passes with the named target on both. Refuted: a test with no barrier, which passed with
 either hook because the staged client was the newest anyway.
+## Wake an empty Codex thread selected after resume (T-1581, 2026-11-28)
+
+After a cold resume, `/new` can select another thread and announce its
+rollout before writing it. The launch configuration still names the previous
+thread. A verified stop of the empty thread now allows the next wake to open
+a fresh conversation on the same seat and submit the ticket brief. An
+exited crash with the specific selection-failed detail can use the same
+recovery when its stopped generation never selected the requested thread
+and the recorded rollout is absent.
+
+The runtime-wide turn count is the wrong test for a new thread in a pane
+that previously worked. The runtime now records whether the foreground
+thread came from `thread/start` with no rollout and has seen no turn. The
+daemon carries that evidence across a failed selection. Older observations
+require zero observed turns in both the snapshot and record. Saved or
+adopted history and observed turns keep exact resume. A generic crash or an
+unverified stop supplies insufficient recovery evidence.
+
+The two regression paths returned another exact resume on the baseline.
+The daemon fixtures pass for wake, manual retry, crown retry and exact retry
+after loss of a rollout with prior work. The affected hooks run passed all
+382 integration tests. The native rig exercised exact
+resume, `/new`, park and fresh wake on Codex CLI 0.172.0 with GPT-6.2 Astra
+at medium effort. The original rollout remained on disk and the replacement
+thread completed the ticket brief.

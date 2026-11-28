@@ -823,6 +823,10 @@ pub struct Snapshot {
     #[serde(default)]
     pub mtime_heartbeat: bool,
     pub thread_id: Option<String>,
+    /// The foreground thread came from thread/start and has seen no turn
+    /// or saved rollout. Absent before selection and on older runtimes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_before_first_turn: Option<bool>,
     #[serde(default)]
     pub launch_phase: LaunchPhase,
     pub turn_id: Option<String>,
@@ -945,6 +949,7 @@ impl Snapshot {
             heartbeat_ms: _,
             mtime_heartbeat,
             thread_id,
+            thread_before_first_turn,
             launch_phase,
             turn_id,
             turn_number,
@@ -973,6 +978,7 @@ impl Snapshot {
             && sequence == &other.sequence
             && mtime_heartbeat == &other.mtime_heartbeat
             && thread_id == &other.thread_id
+            && thread_before_first_turn == &other.thread_before_first_turn
             && launch_phase == &other.launch_phase
             && turn_id == &other.turn_id
             && turn_number == &other.turn_number
@@ -1928,6 +1934,7 @@ mod tests {
             heartbeat_ms: 1_000 * sequence,
             mtime_heartbeat: false,
             thread_id: None,
+            thread_before_first_turn: None,
             launch_phase: LaunchPhase::default(),
             turn_id: None,
             state: SessionState::Idle { stop_reason: mesimon_core::board::StopReason::Unknown },

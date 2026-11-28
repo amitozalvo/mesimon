@@ -467,6 +467,10 @@ pub struct SessionRecord {
     /// board identity. Never replace this with a thread-tree session ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_thread_id: Option<String>,
+    /// Whether the selected thread was created fresh and has seen no turn.
+    /// Keep that evidence when a later exact launch fails before selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_thread_before_first_turn: Option<bool>,
     /// agy's conversation id (T-1225), learned from its hooks and its title
     /// feed: agy mints it at the first prompt and takes none at launch, so a
     /// record without one hosts no conversation to resume.
@@ -892,6 +896,7 @@ impl SessionRecord {
             road: crate::road::Road::Hooks,
             native: false,
             codex_thread_id: None,
+            codex_thread_before_first_turn: None,
             agy_conversation_id: None,
             agy_plan_request: None,
             agy_artifact: AgyArtifact::Unseen,

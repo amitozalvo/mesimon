@@ -37,7 +37,7 @@ if initial.get('deferred_rollout'):
     if config['resume'] and not Path(history).exists():
         path.write_text(json.dumps(dict(session=config['session'],generation=config['generation'],
             sequence=1,heartbeat_ms=time.time_ns()//1000000,launch_phase='selection_pending',
-            thread_id=None,turn_id=None,state={'state':'unknown','reason':'observation_lost'},
+            thread_id=None,turn_id=None,turn_number=0,state={'state':'unknown','reason':'observation_lost'},
             observation_hold=True,history_path=None,stopped=True)))
         sys.exit(0)
 if initial.get('history_owner'):
@@ -54,6 +54,10 @@ while not stopping:
     try: instruction=json.loads(control.read_text())
     except (FileNotFoundError,ValueError): instruction={}
     if instruction!=prior:
+        if instruction.get('select_thread') and config['resume'] == thread and history:
+            thread=instruction['select_thread']
+            history=str(root/(thread+'.jsonl'))
+            turn=None; rollout_written=False
         if 'state' in instruction: state=instruction['state']
         if 'turn_id' in instruction: turn=instruction['turn_id']
         if 'screen' in instruction and instruction.get('hide_ms'):

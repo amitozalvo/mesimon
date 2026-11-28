@@ -5947,10 +5947,21 @@ impl Daemon {
             // Keep identity, path and turn evidence together, including a
             // last selection the daemon first sees in the stopped snapshot.
             if snapshot.thread_id.is_some() && snapshot.thread_id != rec.codex_thread_id {
-                rec.codex_thread_id = snapshot.thread_id.take();
+                rec.codex_thread_id.clone_from(&snapshot.thread_id);
+                rec.codex_thread_before_first_turn = None;
                 rec.title = None;
                 rec.transcript_path = None;
                 rec.codex_turn_id = None;
+                rec.codex_failed_turn = None;
+                rec.codex_plan_dismissed_turn = None;
+                rec.agent_plan_key = None;
+                dirty = true;
+            }
+            if snapshot.thread_id.is_some()
+                && snapshot.thread_before_first_turn.is_some()
+                && rec.codex_thread_before_first_turn != snapshot.thread_before_first_turn
+            {
+                rec.codex_thread_before_first_turn = snapshot.thread_before_first_turn;
                 dirty = true;
             }
             if let Some(history) = snapshot.history_path {
@@ -5987,6 +5998,13 @@ impl Daemon {
             }
             if snapshot.stopped {
                 self.cost_due |= snapshot.sequence > rec.codex_observed_seq;
+                if snapshot.thread_id.is_some() {
+                    let turns = snapshot.turn_number.unwrap_or_default();
+                    if turns > rec.codex_turn_number {
+                        rec.codex_turn_number = turns;
+                        dirty = true;
+                    }
+                }
                 if let Some(turn) = snapshot.turn_id {
                     dirty |= rec.codex_turn_id.as_ref() != Some(&turn);
                     rec.codex_turn_id = Some(turn);
@@ -6084,7 +6102,11 @@ impl Daemon {
                 self.cost_due = true;
             }
             rec.codex_pending_seq = Some(snapshot.sequence);
-            rec.codex_turn_number = snapshot.turn_number.unwrap_or_default();
+            if snapshot.thread_id.is_some()
+                || snapshot.launch_phase != crate::agents::codex::LaunchPhase::SelectionPending
+            {
+                rec.codex_turn_number = snapshot.turn_number.unwrap_or_default();
+            }
             let turn = snapshot.turn_id.clone().unwrap_or_default();
             let observed = snapshot.state.clone();
             if let Some(turn) = snapshot.turn_id {
@@ -24610,6 +24632,11 @@ impl Daemon {
         // this — "the conversation this record hosts is not its own uuid" —
         // and the in-app `/resume` relearn writes it the same way.
         let first_codex_turn = crate::agents::codex::parked_before_first_turn(&self.paths, &rec);
+        // Selection can fail before the next runtime reads an existing
+        // rollout. Remember the saved history across that failed attempt.
+        let had_codex_rollout = rec.kind == SessionKind::Codex
+            && !first_codex_turn
+            && rec.transcript_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file());
         let fresh = (first_codex_turn
             || adapter.capabilities().resume
                 == crate::agents::ResumePolicy::FreshWhenHistoryMissing
@@ -24719,6 +24746,12 @@ impl Daemon {
             rec.codex_stopping = false;
             if rec.kind == SessionKind::Codex {
                 rec.codex_thread_id = if first_codex_turn { None } else { resumed_thread };
+                if first_codex_turn {
+                    rec.codex_thread_before_first_turn = None;
+                    rec.codex_turn_number = 0;
+                } else if had_codex_rollout {
+                    rec.codex_thread_before_first_turn = Some(false);
+                }
                 rec.observation_hold = true;
                 // A wake in plan mode types `/plan` first (T-847), as a start does.
                 rec.codex_plan_owed = plan;

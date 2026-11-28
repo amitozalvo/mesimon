@@ -440,6 +440,7 @@ mod tests {
             heartbeat_ms: 1_000,
             mtime_heartbeat: false,
             thread_id: record.codex_thread_id.clone(),
+            thread_before_first_turn: Some(false),
             turn_id: Some("turn".into()),
             state: record.state.clone(),
             observation_hold: false,

@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use mesimon_core::board::{SessionKind, SessionRecord};
+use mesimon_core::board::{
+    ExitReason, Provenance, SessionKind, SessionRecord, SessionState, CODEX_RESUME_FAILED,
+};
 
 use super::{RuntimeConfig, Snapshot};
 use crate::paths::Paths;
@@ -97,12 +99,18 @@ pub fn failed_resume_selection(paths: &Paths, record: &SessionRecord) -> bool {
         })
 }
 
-/// A selected thread can announce where its first rollout will be written
-/// and then stop without ever creating it. A previous unsuccessful exact
-/// wake leaves that identity and path on the record alone.
+pub(super) fn rollout_missing(path: &str) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// A thread can announce its rollout path and stop before creating it.
+/// An unsuccessful exact wake leaves that identity and path on the record.
 pub fn parked_before_first_turn(paths: &Paths, record: &SessionRecord) -> bool {
+    let sleeping = record.state == SessionState::Sleeping;
+    let failed = record.state == (SessionState::Exited { reason: ExitReason::Crashed })
+        && record.detail.as_deref() == Some(CODEX_RESUME_FAILED);
     if record.kind != SessionKind::Codex
-        || record.state != mesimon_core::board::SessionState::Sleeping
+        || !(sleeping || failed)
         || record.codex_stopping
         || record.codex_turn_id.is_some()
         || record.codex_failed_turn.is_some()
@@ -119,16 +127,28 @@ pub fn parked_before_first_turn(paths: &Paths, record: &SessionRecord) -> bool {
         return false;
     }
     let Ok((_, config, snapshot)) = evidence(paths, record) else { return false };
-    let selected = config.resume.is_none()
+    // Adopted conversations already had a rollout before Mesimon observed
+    // them. They need positive evidence of a later fresh thread.
+    let legacy_empty = snapshot.turn_number == Some(0)
+        && record.codex_turn_number == 0
+        && record.provenance != Provenance::Adopted;
+    // Older runtimes only report a runtime-wide count. Newer ones can
+    // prove the selected thread is empty after work on a different thread.
+    let selected = sleeping
+        && config.resume.as_deref() != Some(thread)
         && snapshot.launch_phase == super::LaunchPhase::Selected
         && snapshot.thread_id.as_ref() == Some(thread)
-        && snapshot.history_path.as_ref() == Some(path);
-    let failed_selection =
-        resume_pending(&config, &snapshot, thread) && snapshot.history_path.is_none();
+        && snapshot.history_path.as_ref() == Some(path)
+        && snapshot.thread_before_first_turn.unwrap_or(legacy_empty);
+    let failed_selection = resume_pending(&config, &snapshot, thread)
+        && snapshot.history_path.is_none()
+        && snapshot.turn_number == Some(0)
+        && (record.codex_thread_before_first_turn == Some(true) || legacy_empty);
     snapshot.stopped
         && snapshot.turn_id.is_none()
+        && record.codex_thread_before_first_turn != Some(false)
         && (selected || failed_selection)
-        && matches!(Path::new(path).try_exists(), Ok(false))
+        && rollout_missing(path)
 }
 
 /// The same evidence, minus a snapshot that is simply GONE (T-405). The
@@ -539,18 +559,75 @@ mod tests {
         .unwrap();
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
         assert!(parked_before_first_turn(&paths, &record));
+        record.state = SessionState::Exited { reason: ExitReason::Crashed };
+        assert!(!parked_before_first_turn(&paths, &record));
+        record.detail = Some(CODEX_RESUME_FAILED.into());
+        assert!(parked_before_first_turn(&paths, &record));
         record.codex_turn_id = Some("already worked".into());
         assert!(!parked_before_first_turn(&paths, &record));
         record.codex_turn_id = None;
         record.codex_failed_turn = Some("old failure".into());
         assert!(!parked_before_first_turn(&paths, &record));
         record.codex_failed_turn = None;
+        record.codex_turn_number = 1;
+        assert!(!parked_before_first_turn(&paths, &record));
+        record.codex_thread_before_first_turn = Some(true);
+        assert!(parked_before_first_turn(&paths, &record));
+        record.codex_turn_number = 0;
+        record.codex_thread_before_first_turn = Some(false);
+        assert!(!parked_before_first_turn(&paths, &record));
+        record.codex_thread_before_first_turn = None;
+        record.provenance = Provenance::Adopted;
+        assert!(!parked_before_first_turn(&paths, &record));
+        record.provenance = Provenance::Spawned;
+        snapshot.history_path = record.transcript_path.clone();
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        assert!(!parked_before_first_turn(&paths, &record));
+        snapshot.history_path = None;
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
         std::fs::write(rollout, "{}").unwrap();
         assert!(!parked_before_first_turn(&paths, &record));
     }
 
+    #[test]
+    fn a_resumed_pane_can_park_a_different_unstarted_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut record, mut config, mut snapshot) = fixture_records(dir.path());
+        record.transcript_path = Some(dir.path().join("new.jsonl").display().to_string());
+        record.codex_thread_id = Some("new".into());
+        config.resume = Some("previous".into());
+        snapshot.stopped = true;
+        snapshot.launch_phase = super::super::LaunchPhase::Selected;
+        snapshot.thread_id = record.codex_thread_id.clone();
+        snapshot.history_path = record.transcript_path.clone();
+        let config_path = paths.hooks_dir().join(format!("{}.codex.json", record.id));
+        super::super::write_json(&config_path, &config).unwrap();
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        assert!(parked_before_first_turn(&paths, &record));
+
+        snapshot.turn_number = Some(1);
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        assert!(!parked_before_first_turn(&paths, &record));
+
+        snapshot.thread_before_first_turn = Some(true);
+        record.codex_turn_number = 1;
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        assert!(parked_before_first_turn(&paths, &record));
+
+        snapshot.thread_before_first_turn = Some(false);
+        snapshot.turn_number = Some(0);
+        record.codex_turn_number = 0;
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        assert!(!parked_before_first_turn(&paths, &record));
+
+        snapshot.thread_before_first_turn = None;
+        config.resume = record.codex_thread_id.clone();
+        super::super::write_json(&config_path, &config).unwrap();
+        super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
+        assert!(!parked_before_first_turn(&paths, &record));
+    }
+
     fn fixture_records(root: &Path) -> (Paths, SessionRecord, RuntimeConfig, Snapshot) {
-        use mesimon_core::board::SessionState;
         let paths = Paths {
             repo_root: "/repo".into(),
             proj16: "fixture".into(),
@@ -591,6 +668,7 @@ mod tests {
             heartbeat_ms: 0,
             mtime_heartbeat: false,
             thread_id: None,
+            thread_before_first_turn: None,
             turn_id: None,
             state: SessionState::Sleeping,
             observation_hold: true,

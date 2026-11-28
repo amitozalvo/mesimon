@@ -30,7 +30,7 @@ state = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(state)
 Inconclusive = state.Inconclusive
 HOOK_COMMAND = '"$MESIMON_LIFECYCLE_PYTHON" -B "$MESIMON_LIFECYCLE_SCRIPT" hook'
-BUDGETS = {"stop": 1, "compact": 2, "identity": 2, "question": 3}
+BUDGETS = {"stop": 1, "compact": 2, "identity": 2, "new-after-resume": 2, "question": 3}
 MAX_FILE = 16 * 1024 * 1024
 
 
@@ -214,6 +214,10 @@ class Verification(state.Verification):
             raise Inconclusive("strict lifecycle user-turn budget reached")
         super().ask(sid, prompt)
 
+    def reserve_turn(self):
+        if self.calls >= BUDGETS[self.args.case]:
+            raise Inconclusive("strict lifecycle user-turn budget reached")
+
     def slash(self, sid, command):
         session, _, screen = self.observe(sid)
         if session["state"]["state"] != "idle" or session.get("pending_submit"):
@@ -341,6 +345,45 @@ class Verification(state.Verification):
             raise AssertionError("native identity selection created a competing Mesimon agent seat")
         self.mark(assertion="native new resume and fork retain one Mesimon seat and owned environment", passed=True, original=original, fresh=fresh, fork=fork)
 
+    def new_after_resume(self):
+        marker = "MESIMON_EMPTY_THREAD_WAKE"
+        sid = self.start(f"Reply exactly {marker}. Do not use tools.")
+        original, _, _ = self.completed(sid, marker)
+        original_thread = self.select_expected(sid)
+        original_history = Path(original["transcript_path"])
+
+        def park():
+            self.request("sleep_session", id=sid)
+            self.wait(sid, "the pane and native runtime are parked", lambda s,t,p:
+                      s["state"]["state"] == "sleeping" and not s.get("codex_stopping"), consent=False)
+
+        park()
+        exact = self.request("resume_session", id=sid, confirm=False)
+        if exact.get("resp") != "spawned" or exact.get("fresh"):
+            raise AssertionError(f"the original conversation requires an exact resume: {exact}")
+        self.wait(sid, "exact resumed thread is idle", lambda s,t,p:
+                  s.get("codex_thread_id") == original_thread and s["state"]["state"] == "idle"
+                  and not s.get("observation_hold"))
+        self.slash(sid, "/new")
+        empty, _, _ = self.wait(sid, "native /new selected a different idle thread", lambda s,t,p:
+                               s.get("codex_thread_id") not in (None, original_thread)
+                               and s["state"]["state"] == "idle" and not s.get("observation_hold"))
+        empty_thread = empty["codex_thread_id"]
+        empty_history = empty.get("transcript_path")
+        if not empty_history or Path(empty_history).exists() or empty.get("codex_turn_id"):
+            raise Inconclusive("native /new did not expose an announced, unwritten rollout")
+        park()
+        self.reserve_turn()
+        self.calls += 1
+        wake = self.request("wake_session", id=sid)
+        if wake.get("resp") != "spawned" or not wake.get("fresh"):
+            raise AssertionError(f"the unwritten thread requires a fresh wake: {wake}")
+        recovered, _, _ = self.completed(sid, marker)
+        if recovered["codex_thread_id"] in (original_thread, empty_thread) or not original_history.is_file():
+            raise AssertionError("the fresh wake must select a new thread and preserve the original rollout")
+        self.select_expected(sid)
+        self.mark(assertion="fresh wake after native /new submitted the ticket brief on the same seat", passed=True)
+
     def carried(self, sid):
         """The request the runtime's snapshot carries for `sid` (T-846), or None."""
         path = self.runtime / ("cdx-" + sid.replace("-", "")[:16] + ".json")
@@ -444,7 +487,7 @@ class Verification(state.Verification):
         self.mark(assertion="the crown's answer completed the native turn and the snapshot dropped the request", passed=True)
 
     def run(self):
-        getattr(self, self.args.case)()
+        getattr(self, self.args.case.replace("-", "_"))()
 
     def collect(self):
         hook_log = self.guard.root / "lifecycle-hooks.jsonl"

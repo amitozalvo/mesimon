@@ -974,6 +974,7 @@ impl Observation {
                 heartbeat_ms: 0,
                 mtime_heartbeat: config.mtime_heartbeat,
                 thread_id: None,
+                thread_before_first_turn: None,
                 launch_phase: if config.resume.is_none() {
                     LaunchPhase::BeforeSelection
                 } else {
@@ -1338,6 +1339,14 @@ impl Observation {
         if let Some(path) = thread["path"].as_str() {
             self.snapshot.history_path = Some(path.into());
         }
+        self.snapshot.thread_before_first_turn = Some(
+            selection.method == "thread/start"
+                && self
+                    .snapshot
+                    .history_path
+                    .as_deref()
+                    .is_none_or(super::recovery::rollout_missing),
+        );
         self.snapshot.title = thread["name"].as_str().map(|name| bound_text(name.into(), 512));
         let existing = self.ledger.take().or_else(|| self.retired.remove(id));
         let retained = existing.is_some();
@@ -1497,6 +1506,9 @@ impl Observation {
     fn apply(&mut self, update: Update) {
         self.snapshot.state = update.state;
         self.snapshot.observation_hold = update.observation_hold;
+        if self.ledger.as_ref().is_some_and(|ledger| ledger.last_turn.is_some()) {
+            self.snapshot.thread_before_first_turn = Some(false);
+        }
         if let Some(turn) = &update.turn_id {
             if self.last_counted_turn.as_ref() != Some(turn) {
                 self.snapshot.turn_number =
@@ -3144,6 +3156,41 @@ else:
         assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
         assert!(!observer.snapshot.observation_hold);
     }
+
+    #[test]
+    fn a_new_foreground_thread_has_its_own_first_turn_evidence() {
+        let config = RuntimeConfig { resume: Some("old".into()), ..config() };
+        let mut observer = Observation::new(&config);
+        observer
+            .outgoing(&json!({"id":1,"method":"thread/resume","params":{"threadId":"old"}}))
+            .unwrap();
+        observer
+            .incoming(
+                &config,
+                json!({"id":1,"result":{"thread":{
+            "id":"old","status":{"type":"idle"},"turns":[{"id":"past","status":"completed"}]}}}),
+            )
+            .unwrap();
+        assert_eq!(observer.snapshot.thread_before_first_turn, Some(false));
+        event(&mut observer, "old", "turn/started", json!({"turn":{"id":"old-generation-turn"}}));
+        assert_eq!(observer.snapshot.turn_number, Some(1));
+
+        observer.outgoing(&json!({"id":2,"method":"thread/start","params":{}})).unwrap();
+        observer
+            .incoming(
+                &config,
+                json!({"id":2,"result":{"thread":{
+            "id":"new","status":{"type":"idle"},"turns":[]}}}),
+            )
+            .unwrap();
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("new"));
+        assert_eq!(observer.snapshot.thread_before_first_turn, Some(true));
+        assert_eq!(observer.snapshot.turn_number, Some(1));
+        event(&mut observer, "new", "turn/started", json!({"turn":{"id":"new-generation-turn"}}));
+        assert_eq!(observer.snapshot.thread_before_first_turn, Some(false));
+        assert_eq!(observer.snapshot.turn_number, Some(2));
+    }
+
     #[test]
     fn heartbeat_and_preview_do_not_repeat_terminal_evidence() {
         let mut observation = Observation::new(&config());
