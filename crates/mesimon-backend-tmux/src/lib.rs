@@ -554,10 +554,12 @@ impl TmuxBackend {
                     "-t",
                     &t,
                     "client-attached",
-                    "detach-client",
                 ]
                 .map(str::to_owned),
             );
+            // Explicit target: the hook runs on the global queue, where a bare
+            // `detach-client` picks the newest-active client of any session (T-1561).
+            args.push(format!("detach-client -s ={sid16}"));
             // A process can exit before the registry opens. Its ordinary
             // pane-died hook still names the durable session and exact pane.
             if let Some(hook) = &self.pane_died_cmd {
@@ -1754,6 +1756,62 @@ finally:
                 .any(|pane| pane.session_name == "keys" && !pane.pane_dead));
             be.kill_server().unwrap();
         }
+    }
+
+    /// T-1561: a staged session's `client-attached` hook detaches the staged
+    /// session's own client by name, never whichever client the global queue
+    /// finds newest: an operator attached to another session stays attached.
+    #[test]
+    fn staged_attach_hook_detaches_only_the_staged_session() {
+        const CLIENT: &str = r#"
+import fcntl, os, pty, select, struct, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ['TERM'] = 'xterm-256color'
+    os.environ.pop('TMUX', None)
+    os.execvp(sys.argv[2], sys.argv[2:])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+deadline = time.time() + float(sys.argv[1])
+while time.time() < deadline:
+    if select.select([fd], [], [], 0.05)[0]:
+        try:
+            if not os.read(fd, 65536): break
+        except OSError: break
+    got, _ = os.waitpid(pid, os.WNOHANG)
+    if got: sys.exit(0)
+os.kill(pid, 15)
+os.waitpid(pid, 0)
+"#;
+        let f = fixture("backend-stage-detach", "t.sock");
+        let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let sleep: Vec<String> = vec!["sleep".into(), "60".into()];
+        be.spawn("other", &f.dir, &sleep).unwrap();
+        be.spawn_named("msmn-init-x", &f.dir, &sleep, Some(("token", "public"))).unwrap();
+        let hooks = be.run(&["show-hooks", "-t", "=msmn-init-x:"]).unwrap();
+        assert!(hooks.contains("detach-client -s =msmn-init-x"), "{hooks}");
+        let attach = |name: &str, secs: &str| {
+            let mut argv = vec!["python3".into(), "-c".into(), CLIENT.into(), secs.into()];
+            argv.extend(be.attach_argv(name));
+            f.spawn(argv, Default::default())
+        };
+        let wait = |name: &str, want: bool| {
+            for _ in 0..100 {
+                if be.has_clients(name).unwrap() == want {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("{name}: clients attached never became {want}");
+        };
+        let operator = attach("other", "8");
+        wait("other", true);
+        let staged = attach("msmn-init-x", "8");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        wait("msmn-init-x", false);
+        assert!(be.has_clients("other").unwrap(), "the operator's client stays");
+        let _ = staged.join();
+        let _ = operator.join();
+        be.kill_server().unwrap();
     }
 
     #[test]
