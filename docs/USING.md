@@ -561,8 +561,8 @@ and this board). Present `CROWN.md` files appear as `♛` rows at the top of the
 notes (`enter` or `n` edits; saving blank twice deletes), and **Settings › Crown › Playbook**
 opens or creates either file at any time. A missing one stands there as a quiet `none yet` row
 that says what the file is for: `n` opens its starter in the editor (`ctrl-s` saves it, `esc`
-leaves nothing behind), and `enter` adds it as shown where the page is wide enough to show it
-(narrower, `enter` opens the editor too).
+leaves nothing behind), and `enter` adds it as shown where the page has room to show it
+(elsewhere, `enter` opens the editor too).
 
 ![Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another](../assets/demo/crown.gif)
 

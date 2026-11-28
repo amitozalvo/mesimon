@@ -1617,6 +1617,19 @@ pub enum CrownRow<'a> {
     Ghost(mesimon_core::command::CrownScope),
 }
 
+/// What the last frame's reading zone drew for a ghost `CROWN.md` row
+/// (T-1557). `enter` adds a starter only as it was drawn: the scope and the
+/// very text, with its first rows on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GhostDrawn {
+    /// `scope`'s starter `text`, its first rows in the zone.
+    Starter(mesimon_core::command::CrownScope, &'static str),
+    /// The preview with no starter on it: an empty file, or no room.
+    Bare(mesimon_core::command::CrownScope),
+    /// The preview showed the daemon's refusal: `enter` reads again.
+    Refused(mesimon_core::command::CrownScope),
+}
+
 /// What `ReadCrownDoc` says is at a ghost row's path right now (T-1557):
 /// the one answer a ghost's keys act on, read when the key is pressed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2282,6 +2295,8 @@ pub struct App {
     /// The ghost `CROWN.md` row this visit already probed (T-1557): its
     /// preview reads the disk once per entry to the row, never per tick.
     pub(crate) ghost_visit: Option<(ulid::Ulid, mesimon_core::command::CrownScope)>,
+    /// What the reading zone last drew for the selected ghost row (T-1557).
+    pub(crate) ghost_drawn: std::cell::Cell<Option<GhostDrawn>>,
     /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
     /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
@@ -3249,6 +3264,7 @@ impl App {
             crown_doc_bodies: std::collections::HashMap::new(),
             crown_doc_disk_probe: std::collections::HashMap::new(),
             ghost_visit: None,
+            ghost_drawn: std::cell::Cell::new(None),
             crown_offer_skipped_session: false,
             crown_playbook_max_scroll: std::cell::Cell::new(0),
             link_strikes: Vec::new(),
@@ -5571,12 +5587,39 @@ impl App {
         }
     }
 
-    /// Draw-side write of the ticket page's two-zone breakpoint
-    /// (`Ctx::crown_ghost_previewed`, T-1557): the cached `Ctx` goes when it
-    /// changed, so a ghost row's `enter` hint and its action read one width.
-    pub(crate) fn set_page_zone(&self, two: bool) {
-        if self.page_zone.replace(two) != two {
+    /// Draw-side write of what the zone drew for a ghost row (T-1557). The
+    /// cached `Ctx` goes when the ghost's hints read differently now, so the
+    /// footer drawn after the zone names what `enter` will do.
+    pub(crate) fn set_ghost_drawn(&self, drawn: Option<GhostDrawn>) {
+        if self.ghost_drawn.replace(drawn) != drawn
+            && self.frame_ctx.borrow().as_ref().is_some_and(|c| {
+                (c.crown_ghost_previewed, c.crown_ghost_refused) != self.ghost_hints()
+            })
+        {
             self.ctx_dirty();
+        }
+    }
+
+    /// The starter `enter` would add for `scope`'s ghost: the one the last
+    /// frame drew, while it is still the one `scope` would get (T-1557).
+    fn ghost_shown(&self, scope: mesimon_core::command::CrownScope) -> Option<&'static str> {
+        match self.ghost_drawn.get() {
+            Some(GhostDrawn::Starter(s, text)) if s == scope && text == self.starter_text_for(s) => {
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+
+    /// `(Ctx::crown_ghost_previewed, Ctx::crown_ghost_refused)` for the
+    /// selected row.
+    fn ghost_hints(&self) -> (bool, bool) {
+        match self.selected_crown_ghost() {
+            Some(scope) => (
+                self.ghost_shown(scope).is_some(),
+                self.ghost_drawn.get() == Some(GhostDrawn::Refused(scope)),
+            ),
+            None => (false, false),
         }
     }
 
@@ -10710,7 +10753,8 @@ impl App {
                 if n.artifact.as_ref().and_then(|a| a.opens.agy_file()).is_some()),
             sel_crown_doc: matches!(row, Some(RailRow::CrownDoc(_))),
             sel_crown_ghost: matches!(row, Some(RailRow::CrownGhost(_))),
-            crown_ghost_previewed: self.page_zone.get(),
+            crown_ghost_previewed: self.ghost_hints().0,
+            crown_ghost_refused: self.ghost_hints().1,
             // A start parked behind its worktree (T-1156) has had its press:
             // the row's Enter waits for the agent the launch is making.
             sel_new_agent: matches!(row, Some(RailRow::NewAgent)) && !launching,
@@ -13947,10 +13991,7 @@ impl App {
             Scope::Ticket => {
                 if let Screen::Ticket { ticket, .. } = self.screen {
                     if let Some(scope) = self.selected_crown_ghost() {
-                        // The starter is added as shown only where the
-                        // page's zone is showing it (T-1557).
-                        let edit = !self.page_zone.get();
-                        return self.act_crown_ghost(ticket, scope, edit);
+                        return self.act_crown_ghost(ticket, scope, false);
                     }
                     if let Some(scope) = self.selected_crown_doc() {
                         let viewer = self.team_viewer();
@@ -17731,14 +17772,20 @@ impl App {
                 self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Blocked(message.clone()));
                 GhostDisk::Blocked(message)
             }
-            Ok(_) | Err(_) => GhostDisk::Blocked(format!("could not read {}", scope.rail_label())),
+            Ok(_) => GhostDisk::Blocked(format!("could not read {}", scope.rail_label())),
+            Err(e) => {
+                // The board's own outage road: status and reconnect cadence.
+                let _ = self.answer(Err(e));
+                GhostDisk::Blocked(format!("could not read {}", scope.rail_label()))
+            }
         }
     }
 
     /// A ghost `CROWN.md` row's key (T-1557), acting only on what the disk
-    /// says this moment. `edit` opens the starter in the editor (`n`, and
-    /// `enter` where the page shows no preview), where only `^s` writes;
-    /// otherwise `enter` adds the starter the preview is showing.
+    /// says this moment. `enter` adds the starter only as the last frame drew
+    /// it (`ghost_shown`): after a refusal it reads again and shows what it
+    /// found, and where no starter was on screen it opens the editor, as `n`
+    /// (`edit`) always does. In the editor only `^s` writes.
     fn act_crown_ghost(
         &mut self,
         ticket: ulid::Ulid,
@@ -17746,27 +17793,31 @@ impl App {
         edit: bool,
     ) -> Result<()> {
         let label = scope.rail_label();
-        match (self.resolve_crown_ghost(scope), edit) {
-            (GhostDisk::Absent, false) => {
-                if self.create_crown_starter(scope)? {
-                    self.status = format!("{label} added");
+        let shown = self.ghost_shown(scope);
+        let retry = self.ghost_drawn.get() == Some(GhostDrawn::Refused(scope));
+        match self.resolve_crown_ghost(scope) {
+            GhostDisk::Absent if !edit && retry => {
+                self.status = format!("{label} is absent now ∙ enter adds the starter shown");
+                Ok(())
+            }
+            GhostDisk::Absent if !edit && shown.is_some() => {
+                if let Some(text) = shown {
+                    if self.create_crown_starter(scope, text) {
+                        self.status = format!("{label} added");
+                    }
                 }
                 Ok(())
             }
-            (GhostDisk::Absent | GhostDisk::Empty, true) => {
+            GhostDisk::Absent | GhostDisk::Empty => {
                 let seed = self.starter_text_for(scope).to_string();
                 self.open_crown_doc_editor_full(Some(ticket), scope, false, Some(seed), None)
             }
-            (GhostDisk::Empty, false) => {
-                self.status = format!("an empty {label} is on disk ∙ n fills it");
-                Ok(())
-            }
-            (GhostDisk::Active, true) => self.open_crown_doc_editor(ticket, scope, false),
-            (GhostDisk::Active, false) => {
+            GhostDisk::Active if edit => self.open_crown_doc_editor(ticket, scope, false),
+            GhostDisk::Active => {
                 self.status = format!("{label} already exists ∙ enter edits it");
                 Ok(())
             }
-            (GhostDisk::Blocked(why), _) => {
+            GhostDisk::Blocked(why) => {
                 self.status = format!("{why} ∙ enter retries");
                 Ok(())
             }
@@ -17947,33 +17998,48 @@ impl App {
         scope: mesimon_core::command::CrownScope,
         from_settings: bool,
     ) -> Result<()> {
-        if self.create_crown_starter(scope)? {
+        let text = self.starter_text_for(scope);
+        if self.create_crown_starter(scope, text) {
             self.finish_crown_playbook_save(scope, from_settings);
         }
         Ok(())
     }
 
-    /// `CreateCrownDoc` with `scope`'s starter (T-1554, T-1557): true once
-    /// written. A refusal (the file appeared, an older daemon) is the status,
-    /// and nothing else is tried: a create never falls back to a write.
-    fn create_crown_starter(&mut self, scope: mesimon_core::command::CrownScope) -> Result<bool> {
-        let text = self.starter_text_for(scope).to_string();
-        match self.client.request(Command::CreateCrownDoc { scope, text })? {
-            Response::CrownDocWritten { .. } => {
+    /// `CreateCrownDoc` with `text` (T-1554, T-1557): true once written. A
+    /// refusal (the file appeared, an older daemon) is the status, and
+    /// nothing else is tried: a create never falls back to a write. A reply
+    /// lost on the wire takes the board's outage road, and the path is read
+    /// again, so a create that did land is not offered a second time.
+    fn create_crown_starter(
+        &mut self,
+        scope: mesimon_core::command::CrownScope,
+        text: &str,
+    ) -> bool {
+        let sent = Command::CreateCrownDoc { scope, text: text.to_string() };
+        match self.client.request(sent) {
+            Ok(Response::CrownDocWritten { .. }) => {
                 // Drop any cached body so Step 2 / ticket preview always reads
                 // actual disk contents for the resulting `rev`.
                 self.crown_doc_bodies.remove(&scope);
                 self.crown_doc_disk_probe.remove(&scope);
-                self.refresh_soon()?;
-                Ok(true)
+                let _ = self.refresh_soon();
+                true
             }
-            Response::Err { message } => {
+            Ok(Response::Err { message }) => {
                 let _ = self.refresh_soon();
                 self.ensure_crown_doc_loaded(scope);
                 self.status = message;
-                Ok(false)
+                false
             }
-            _ => Ok(false),
+            Ok(_) => false,
+            Err(e) => {
+                let _ = self.answer(Err(e));
+                if self.resolve_crown_ghost(scope) == GhostDisk::Active {
+                    self.status =
+                        format!("{} is on disk ∙ the reply to its create was lost", scope.rail_label());
+                }
+                false
+            }
         }
     }
 
@@ -21048,6 +21114,10 @@ pub(crate) mod test_support {
         pub board_touches: Vec<mesimon_core::command::BoardTouch>,
         pub crown_docs: Vec<mesimon_core::command::CrownDocMeta>,
         pub crown_doc_bodies: std::collections::HashMap<mesimon_core::command::CrownScope, String>,
+        /// How many of the next `ReadCrownDoc`s fail on the wire (T-1557).
+        pub fail_crown_reads: usize,
+        /// The next `CreateCrownDoc` lands, and its reply is lost (T-1557).
+        pub lose_create_reply: bool,
     }
 
     /// The fake daemon's fresh ticket: always `T-999` at the bottom of the column.
@@ -21362,6 +21432,10 @@ pub(crate) mod test_support {
                     self.board.crown = None;
                     return Ok(Response::Ok);
                 }
+                Command::ReadCrownDoc { .. } if self.fail_crown_reads > 0 => {
+                    self.fail_crown_reads -= 1;
+                    anyhow::bail!("connection reset");
+                }
                 Command::ReadCrownDoc { scope } => {
                     let meta = self.crown_docs.iter().find(|m| m.scope == scope).cloned();
                     return Ok(match (meta, self.crown_doc_bodies.get(&scope)) {
@@ -21408,6 +21482,9 @@ pub(crate) mod test_support {
                     self.crown_docs.push(meta.clone());
                     self.crown_docs.sort_by_key(|d| d.scope);
                     self.crown_doc_bodies.insert(scope, text);
+                    if std::mem::take(&mut self.lose_create_reply) {
+                        anyhow::bail!("connection reset");
+                    }
                     return Ok(Response::CrownDocWritten {
                         scope,
                         deleted: false,
@@ -22170,6 +22247,8 @@ pub(crate) mod test_support {
                 board_touches: Vec::new(),
                 crown_docs: Vec::new(),
                 crown_doc_bodies: std::collections::HashMap::new(),
+                fail_crown_reads: 0,
+                lose_create_reply: false,
             };
             App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
                 .expect("fake transport snapshot")
@@ -22234,6 +22313,8 @@ pub(crate) mod test_support {
                 board_touches: Vec::new(),
                 crown_docs: Vec::new(),
                 crown_doc_bodies: std::collections::HashMap::new(),
+                fail_crown_reads: 0,
+                lose_create_reply: false,
             };
             tune(&mut fake);
             let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
@@ -22501,6 +22582,8 @@ mod tests {
             board_touches: Vec::new(),
             crown_docs: Vec::new(),
             crown_doc_bodies: std::collections::HashMap::new(),
+            fail_crown_reads: 0,
+            lose_create_reply: false,
         };
         App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot")
@@ -24393,6 +24476,8 @@ mod tests {
             board_touches: Vec::new(),
             crown_docs: Vec::new(),
             crown_doc_bodies: std::collections::HashMap::new(),
+            fail_crown_reads: 0,
+            lose_create_reply: false,
         };
         let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -24463,6 +24548,8 @@ mod tests {
             board_touches: Vec::new(),
             crown_docs: Vec::new(),
             crown_doc_bodies: std::collections::HashMap::new(),
+            fail_crown_reads: 0,
+            lose_create_reply: false,
         };
         let app = App::new(Box::new(fake), dir.clone(), theme()).expect("fake transport snapshot");
         (app, sent, dir)
@@ -32958,6 +33045,8 @@ mod tests {
             board_touches: Vec::new(),
             crown_docs: Vec::new(),
             crown_doc_bodies: std::collections::HashMap::new(),
+            fail_crown_reads: 0,
+            lose_create_reply: false,
         };
         let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
             .expect("fake transport snapshot");
@@ -35780,6 +35869,8 @@ mod tests {
                 board_touches: Vec::new(),
                 crown_docs: Vec::new(),
                 crown_doc_bodies: std::collections::HashMap::new(),
+                fail_crown_reads: 0,
+                lose_create_reply: false,
             };
             let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme())
                 .expect("fake transport snapshot");
@@ -37407,6 +37498,8 @@ mod tests {
             board_touches: Vec::new(),
             crown_docs: Vec::new(),
             crown_doc_bodies: std::collections::HashMap::new(),
+            fail_crown_reads: 0,
+            lose_create_reply: false,
         };
         let mut app = App::new(Box::new(fake), dir.clone(), theme()).unwrap();
         let mut team = super::joined_team_fixture();

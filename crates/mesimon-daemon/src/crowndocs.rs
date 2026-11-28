@@ -221,18 +221,31 @@ impl Sampler {
                 ),
             },
             Some(doc) => Response::CrownDoc { meta: doc.meta.clone(), text: doc.text.clone() },
-            None => match paths
-                .crown_file_for(scope)
-                .and_then(|p| std::fs::symlink_metadata(&p).ok().map(|md| (p, md)))
-            {
-                Some((p, md)) if !md.file_type().is_file() => Response::Err {
+            // `is absent` is the one answer a client may create on, so it is
+            // reserved for a path that is not there (T-1557): a regular file
+            // the daemon cannot open (mode 000, a read error) is refused.
+            None => match paths.crown_file_for(scope).map(|p| (std::fs::symlink_metadata(&p), p)) {
+                None => Response::Err { message: "global state directory unavailable".into() },
+                Some((Err(e), _)) if e.kind() == ErrorKind::NotFound => {
+                    Response::Err { message: format!("{} is absent", scope.rail_label()) }
+                }
+                Some((Ok(md), p)) if !md.file_type().is_file() => Response::Err {
                     message: format!(
                         "{} is not a regular file; edit or remove {} directly on disk",
                         scope.rail_label(),
                         p.display()
                     ),
                 },
-                _ => Response::Err { message: format!("{} is absent", scope.rail_label()) },
+                Some((Ok(_), p)) => Response::Err {
+                    message: format!(
+                        "could not read {}; check {}'s permissions",
+                        scope.rail_label(),
+                        p.display()
+                    ),
+                },
+                Some((Err(e), _)) => Response::Err {
+                    message: format!("could not read {}: {e}", scope.rail_label()),
+                },
             },
         };
         (response, refresh)
@@ -312,7 +325,14 @@ impl Sampler {
         text: String,
         expected_rev: Option<u64>,
     ) -> (Response, Refresh) {
-        let pre = self.refresh(paths);
+        // A revision check reads the file afresh (T-1557): an in-place edit
+        // of the same length that keeps its mtime keeps the stamp, and the
+        // stamp alone would compare `expected_rev` with the bytes cached
+        // before it.
+        let pre = match expected_rev {
+            Some(_) => self.refresh_inner(paths, Some(scope)),
+            None => self.refresh(paths),
+        };
         let Some(path) = paths.crown_file_for(scope) else {
             return (Response::Err { message: "global state directory unavailable".into() }, pre);
         };
@@ -849,6 +869,73 @@ mod tests {
             "invalid UTF-8 bytes must not be classified as empty"
         );
 
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// `is absent` is the one read answer a client creates on (T-1557): an
+    /// unreadable regular file is refused instead, and `create` never
+    /// replaces it.
+    #[test]
+    fn an_unreadable_regular_file_is_refused_never_absent() {
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads a mode-000 file
+        }
+        let (base, paths) = temp_paths("unreadable");
+        let path = paths.global_crown_file().unwrap();
+        let mut s = Sampler::default();
+        match s.read(&paths, CrownScope::Global).0 {
+            Response::Err { message } => assert_eq!(message, "global CROWN.md is absent"),
+            other => panic!("{other:?}"),
+        }
+        std::fs::write(&path, "# Mine\nKeep it.\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut s = Sampler::default();
+        let answer = s.read(&paths, CrownScope::Global).0;
+        match &answer {
+            Response::Err { message } => {
+                assert!(!message.ends_with("is absent"), "{message}");
+                assert!(message.starts_with("could not read global CROWN.md"), "{message}");
+            }
+            other => panic!("unreadable file read as {other:?}"),
+        }
+        let (created, _) = s.create(&paths, CrownScope::Global, "clobber".into());
+        assert!(matches!(created, Response::Err { .. }), "{created:?}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Mine\nKeep it.\n");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// An in-place edit that keeps the length and the mtime keeps the
+    /// stamp; a save on the revision read before it still refuses, and the
+    /// bytes written in between survive (T-1557).
+    #[test]
+    fn a_revision_check_rereads_a_file_whose_stamp_did_not_move() {
+        let (base, paths) = temp_paths("same-stamp");
+        let path = paths.global_crown_file().unwrap();
+        std::fs::write(&path, "    ").unwrap();
+        let mut s = Sampler::default();
+        let rev = match s.read(&paths, CrownScope::Global).0 {
+            Response::CrownDoc { meta, text } => {
+                assert!(text.is_empty());
+                meta.rev
+            }
+            other => panic!("{other:?}"),
+        };
+        let before = std::fs::metadata(&path).unwrap();
+        {
+            let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.write_all(b"real").unwrap();
+            f.set_modified(before.modified().unwrap()).unwrap();
+        }
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(FileStamp::from_metadata(&before), FileStamp::from_metadata(&after));
+        let (answer, _) =
+            s.write(&paths, CrownScope::Global, "# Starter".into(), Some(rev));
+        assert!(
+            matches!(&answer, Response::Err { message } if message.contains("changed on disk")),
+            "{answer:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "real");
         let _ = std::fs::remove_dir_all(base);
     }
 }

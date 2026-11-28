@@ -37,6 +37,9 @@ use super::chrome;
 /// Below this width the rail IS the screen (06 §6.5 band model, simplified:
 /// M3.5 has no PTY pane on this screen yet, so the left zone is what yields).
 pub(super) const TWO_ZONE_MIN_W: u16 = 107;
+/// The starter rows a ghost `CROWN.md` preview must have on screen before
+/// `enter` adds it as shown (T-1557): its title and first item.
+const GHOST_STARTER_MIN_ROWS: usize = 3;
 pub(super) const RAIL_W: u16 = 30;
 /// From this width the rail widens to `WIDE_RAIL_W` and its shin is the
 /// larger one (T-1575): the zone, and the agent's own screen in it, keep 84
@@ -687,7 +690,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // had, so the space comes back on the LEFT and the row under the cursor
     // does not move as the cursor walks into the notes.
     let two_zone = area.width >= TWO_ZONE_MIN_W;
-    app.set_page_zone(two_zone);
+    app.page_zone.set(two_zone);
+    // What the zone draws for a ghost row is this frame's to say (T-1557):
+    // nothing until its branch below draws it.
+    app.set_ghost_drawn(None);
     let reading_note = two_zone
         && matches!(row, Some(RailRow::Note(_) | RailRow::CrownDoc(_) | RailRow::CrownGhost(_)));
     let body_rows = (area.height as usize).saturating_sub(7 + wt_row as usize);
@@ -1566,15 +1572,24 @@ fn draw_preview(
             lines.push(Line::from(Span::styled(format!("{GUTTER}{row}"), theme.dim1())));
         }
         lines.push(Line::default());
-        match app.crown_doc_disk_probe.get(&scope) {
-            Some(crate::app::CrownDiskProbe::Empty) => lines.push(Line::from(Span::styled(
-                format!("{GUTTER}An empty {} is on disk ∙ n fills it with the starter", scope.rail_label()),
-                theme.dim2(),
-            ))),
-            Some(crate::app::CrownDiskProbe::Blocked(why)) => lines.push(Line::from(Span::styled(
-                format!("{GUTTER}{why} ∙ enter retries"),
-                theme.dim2(),
-            ))),
+        let drawn = match app.crown_doc_disk_probe.get(&scope) {
+            Some(crate::app::CrownDiskProbe::Empty) => {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "{GUTTER}An empty {} is on disk ∙ n fills it with the starter",
+                        scope.rail_label()
+                    ),
+                    theme.dim2(),
+                )));
+                crate::app::GhostDrawn::Bare(scope)
+            }
+            Some(crate::app::CrownDiskProbe::Blocked(why)) => {
+                lines.push(Line::from(Span::styled(
+                    format!("{GUTTER}{why} ∙ enter retries"),
+                    theme.dim2(),
+                )));
+                crate::app::GhostDrawn::Refused(scope)
+            }
             None => {
                 let text = app.starter_text_for(scope);
                 let label =
@@ -1587,9 +1602,20 @@ fn draw_preview(
                 let budget = (area.height as usize).saturating_sub(lines.len());
                 let key = crate::text::hash64((4u8, scope, text.len()));
                 let rows = rendered(app, key, width, || text, Newline::Break);
-                lines.extend(margin(window(app, Some(key), &rows, budget, width, false)));
+                let shown = window(app, Some(key), &rows, budget, width, false);
+                // `enter` adds what is on screen (PROMISES: created only if
+                // you accept one): with no room for the starter's first
+                // rows, it opens the editor instead.
+                let room = shown.len() >= rows.len().min(GHOST_STARTER_MIN_ROWS);
+                lines.extend(margin(shown));
+                if room {
+                    crate::app::GhostDrawn::Starter(scope, text)
+                } else {
+                    crate::app::GhostDrawn::Bare(scope)
+                }
             }
-        }
+        };
+        app.set_ghost_drawn(Some(drawn));
     } else if let Some(l) = launch.filter(|_| record.map_or(seat.is_some(), launch::booting)) {
         // The launch (T-1156): from the press to the agent's box, what the
         // board is doing, step by step, with its seconds — in place of the

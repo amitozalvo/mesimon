@@ -1986,9 +1986,12 @@ pub struct Ctx {
     /// The rail cursor is on a ghost `CROWN.md` row: a missing global or
     /// board playbook on the crowned ticket (T-1557).
     pub sel_crown_ghost: bool,
-    /// The page's reading zone shows the ghost's starter, so `enter` adds it
-    /// as shown; without it `enter` opens it in the editor first (T-1557).
+    /// The last frame's reading zone drew the ghost's starter, so `enter`
+    /// adds it as shown; otherwise `enter` opens it in the editor (T-1557).
     pub crown_ghost_previewed: bool,
+    /// The ghost's preview shows the daemon's refusal: `enter` reads the
+    /// path again, and a starter it can then add is shown first (T-1557).
+    pub crown_ghost_refused: bool,
     /// `PrefKey::CrownOffer` resolved value (T-1554).
     pub crown_offer: bool,
     /// Summary word for present `CROWN.md` files in Settings › Crown › Playbook:
@@ -3530,6 +3533,8 @@ static TICKET: &[Binding] = &[
                 "start agent"
             } else if c.sel_crown_ghost && c.crown_ghost_previewed {
                 "add starter"
+            } else if c.sel_crown_ghost && c.crown_ghost_refused {
+                "retry"
             } else if c.sel_crown_ghost {
                 "edit starter"
             } else if c.sel_crown_doc && c.team_viewer {

@@ -53603,3 +53603,32 @@ Verification: `cargo test -p mesimon-tui --lib crown_ghost` (8), the remint of
 `cargo build --workspace`, `git diff --check`. Not covered by a test: a transport error at the
 press (the fake has no failing transport) and the narrow click (it is `point_rail` → `enter`,
 the path the narrow test drives).
+
+### Round 1 cold review (T-1557, 2026-11-29)
+
+1. **`enter` now adds only the starter the frame drew.** Retry and short heights could
+   blind-add. `App::ghost_drawn` (`GhostDrawn::{Starter, Bare, Refused}`) is set by the zone's
+   draw before the footer (`set_ghost_drawn` drops the cached `Ctx`). The `page_zone` breakpoint
+   decides nothing here any more.
+   - `enter` creates only when the frame drew `Starter(scope, text)` with at least
+     `GHOST_STARTER_MIN_ROWS` (3) rows on screen, and `text` is still what the scope would get.
+   - A retry from `Refused` reads the path and shows what it found. A separate press adds it.
+   - With no room (120×20), an empty file, or no zone, `enter` opens the seeded editor.
+2. **An unreadable regular file reads as refused, never as absent.** A mode-000 file read as
+   absent. `Sampler::read` now reserves `is absent` for `ErrorKind::NotFound`. A regular file it
+   cannot open answers `could not read …; check …'s permissions`.
+3. **`WriteCrownDoc` with `expected_rev` rereads the file.** An in-place edit that keeps the
+   length and the mtime kept the `FileStamp`, so the empty-file editor overwrote it. The write
+   now forces a fresh bounded read of that scope (`refresh_inner(.., Some(scope))`) before
+   comparing.
+4. **A lost `CreateCrownDoc` reply no longer leaves the TUI.** The create's `?` escaped the
+   event loop. A transport error now takes `App::answer` (outage status, reconnect cadence),
+   then `create_crown_starter` reads the path again: a create that landed says so, and is not
+   offered a second time. A failed read at the press is a retry. The T-1554 starter path shares
+   this.
+
+Verification: `crowndocs::tests::{an_unreadable_regular_file_is_refused_never_absent,
+a_revision_check_rereads_a_file_whose_stamp_did_not_move}`, and
+`crown_ghost_{retry_shows_the_starter_before_any_add, without_room_for_the_starter_opens_the_editor,
+survives_a_lost_create_reply_and_a_failed_read}`. Each fails with its fix removed (mutation
+checked). Also `cargo ut` and `crown_rules_e2e::` (6).

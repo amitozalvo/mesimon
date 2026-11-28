@@ -20259,16 +20259,19 @@ fn crown_ghost_edits_first_where_no_preview_and_esc_writes_nothing() {
 fn crown_ghost_acts_on_an_empty_or_unreadable_file_as_the_disk_says() {
     use mesimon_core::command::CrownScope;
     for (w, h) in [(120, 30), (80, 24)] {
-        // An empty regular file: enter refuses, `n` seeds it with its real rev.
+        // An empty regular file: no starter is drawn over it, so `enter`
+        // opens the editor too, seeded with the file's real rev.
         let (mut app, sent) = crown_ghost_app(&[], &[(CrownScope::Global, "  \n")], graphite());
         on_crown_row(&mut app, CrownScope::Global);
         render(&app, w, h);
         if w >= 107 {
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-            assert_eq!(app.status, "an empty global CROWN.md is on disk ∙ n fills it");
-            assert_eq!(app.mode, Mode::Normal);
+            assert!(matches!(app.mode, Mode::Editor(_)), "{:?}", app.mode);
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
             let wide = render(&app, w, h);
             assert!(wide.iter().any(|l| l.contains("An empty global CROWN.md is on disk")));
+            assert!(wide.last().unwrap().contains("enter edit starter"), "{:?}", wide.last());
+            assert_eq!(count(&sent, "CreateCrownDoc") + count(&sent, "WriteCrownDoc"), 0);
         }
         app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
         match &app.mode {
@@ -20435,4 +20438,85 @@ fn golden_ticket_crown_ghosts() {
     let (mut app, _) = crown_ghost_app(&[(CrownScope::Global, "# Global")], &[], graphite());
     on_crown_row(&mut app, CrownScope::Board);
     golden("ticket_crown_ghost_board_120x30", &render(&app, 120, 30));
+}
+
+#[test]
+fn crown_ghost_retry_shows_the_starter_before_any_add() {
+    use mesimon_core::command::CrownScope;
+    // The preview showed a refusal; the path is gone by the press.
+    let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Global);
+    app.crown_doc_disk_probe.insert(
+        CrownScope::Global,
+        crate::app::CrownDiskProbe::Blocked("global CROWN.md is not a regular file".into()),
+    );
+    let frame = render(&app, 120, 30);
+    assert!(frame.last().unwrap().contains("enter retry"), "{:?}", frame.last());
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0, "a retry never writes on the same press");
+    assert_eq!(app.status, "global CROWN.md is absent now ∙ enter adds the starter shown");
+    // The next frame shows the starter, and only then does `enter` add it.
+    app.status.clear();
+    let frame = render(&app, 120, 30);
+    assert!(frame.iter().any(|l| l.contains("STARTER")), "{frame:#?}");
+    assert!(frame.last().unwrap().contains("enter add starter"), "{:?}", frame.last());
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+}
+
+#[test]
+fn crown_ghost_without_room_for_the_starter_opens_the_editor() {
+    use mesimon_core::command::CrownScope;
+    let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
+    on_crown_row(&mut app, CrownScope::Global);
+    // Wide enough for the zone, too short for the starter's first rows.
+    let frame = render(&app, 120, 20);
+    assert!(frame.iter().any(|l| l.contains("No global playbook yet.")), "{frame:#?}");
+    assert!(
+        matches!(app.ghost_drawn.get(), Some(crate::app::GhostDrawn::Bare(CrownScope::Global))),
+        "{:?}\n{frame:#?}",
+        app.ghost_drawn.get()
+    );
+    assert!(frame.last().unwrap().contains("enter edit starter"), "{:?}", frame.last());
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::Editor(_)), "{:?}", app.mode);
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0);
+}
+
+#[test]
+fn crown_ghost_survives_a_lost_create_reply_and_a_failed_read() {
+    use mesimon_core::command::CrownScope;
+    // The create lands and its reply is lost: the page stays, the path is
+    // read again, and the status says the file is there.
+    let mut b = fixture_tagged();
+    b.crown = Some(ulid_n(1));
+    let (mut app, sent) = App::for_test_with(b.clone(), graphite(), |fake| {
+        fake.lose_create_reply = true;
+    });
+    app.open_page(ulid_n(1));
+    let at = on_crown_row(&mut app, CrownScope::Global);
+    render(&app, 120, 30);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).expect("a lost reply stays in the board");
+    let log = sent.borrow().clone();
+    let create = log.iter().position(|c| c.starts_with("CreateCrownDoc")).expect("sent");
+    assert!(log[create..].iter().any(|c| c.starts_with("ReadCrownDoc")), "{log:#?}");
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(app.status, "global CROWN.md is on disk ∙ the reply to its create was lost");
+    assert_eq!(app.mode, Mode::Normal);
+    assert_eq!(app.screen, Screen::Ticket { ticket: ulid_n(1), rail_idx: at });
+    // A second press reads first and finds the file: no second create.
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+
+    // The read before any create fails on the wire: no create, a retry.
+    let (mut app, sent) = App::for_test_with(b, graphite(), |fake| {
+        fake.fail_crown_reads = 1;
+    });
+    app.open_page(ulid_n(1));
+    on_crown_row(&mut app, CrownScope::Global);
+    render(&app, 120, 30);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).expect("a failed read stays in the board");
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0);
+    assert_eq!(app.status, "could not read global CROWN.md ∙ enter retries");
+    assert_eq!(app.mode, Mode::Normal);
 }
