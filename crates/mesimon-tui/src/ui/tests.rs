@@ -17740,6 +17740,26 @@ fn a_wide_page_widens_the_rail_and_its_shin_grows() {
     std::fs::remove_file(&path).ok();
 }
 
+/// The Mascot setting (T-1575): low-res keeps the small shin and the
+/// narrow rail on a wide page; high-res, the default, gives the larger one.
+#[test]
+fn the_mascot_setting_keeps_the_small_shin_on_a_wide_page() {
+    use super::ticket::{RAIL_W, WIDE_PAGE_MIN_W};
+    let (mut app, path) = app_live("tshin-detail", false);
+    let shin = |app: &App| {
+        app.creature_clock.set(None);
+        let _ = cells(app, WIDE_PAGE_MIN_W + 20, 40);
+        app.mascot.borrow().as_ref().map(|d| d.rect).expect("a shin")
+    };
+    assert!(app.prefs.shin_detail, "high-res by default");
+    assert_eq!(shin(&app).height, 9, "the larger one");
+    app.seed_pref(|p| p.shin_detail = false);
+    let small = shin(&app);
+    assert_eq!(small.height, 6, "the small one");
+    assert!(small.x >= WIDE_PAGE_MIN_W + 20 - RAIL_W, "on the narrow rail: {small:?}");
+    std::fs::remove_file(&path).ok();
+}
+
 /// The agent's box on the page (T-1156): closed, a picture of it — hyphen
 /// rules gone out toward the page ground, the key that opens it as a key
 /// cap on its top rule, no prompt mark, what the session runs on along its
@@ -18764,7 +18784,7 @@ fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws
         let (width, height) = size;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| super::draw(f, app)).unwrap();
-        let pane_size = Some((width - super::ticket::rail_w(width) - 3, height - 9));
+        let pane_size = Some((width - super::ticket::rail_w(width, true) - 3, height - 9));
         assert_eq!(app.live_size.get(), pane_size);
         assert_eq!(app.live.as_ref().unwrap().wished(), pane_size);
         let backend = terminal.backend();

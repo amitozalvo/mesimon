@@ -53081,3 +53081,14 @@ row with no throw; the board view has no shin. **Tests:**
 `a_wake_strikes_the_crown_s_shin_from_the_header`,
 `the_crown_s_bolt_runs_from_the_header_to_the_worker_s_shin` (was `…_to_its_row`),
 `the_crown_s_lightning_jolts_the_shin_in_place` (`Hit` too), `forge_news_strikes_the_crown`.
+
+## Settings › Appearance › Mascot: high-res or low-res (T-1575, 2026-11-28, the author: "add appearance setting for shin animation resolution, default the high res one. fallback to lower res anyway on small terminals")
+
+`PrefKey::ShinDetail` (`shin_detail`, machine-only: it is about the terminal), on by default,
+the row `Mascot` (`high-res` / `low-res`) under Crown's actions. High-res is the larger shin as
+before: from `WIDE_PAGE_MIN_W` columns with room under the rail's rows, else the small one. Low-res
+keeps the small shin and the 30-column rail everywhere (`rail_w(width, detail)`). Read every
+frame, so nothing is pushed. **Tests:** `shin_detail_defaults_high_and_round_trips`,
+`the_mascot_setting_keeps_the_small_shin_on_a_wide_page`; the Settings goldens gained the row.
+**Owed:** a CHANGELOG line at the next bump, with T-1575's: **Added:** Settings › Appearance ›
+Mascot picks the larger, more detailed mascot (the default) or the small one everywhere.

@@ -4,6 +4,7 @@
   │  Board view               ● columns     ○ table      │
   │  Status line              ○ top         ● bottom     │
   │  Crown's actions          ● lightning   ○ still      │
+  │  Mascot                   ● high-res    ○ low-res    │
   │  Card moves               ● animated    ○ instant    │
   │  Replies on cards         cursor                     │
   │  Column widths            ○ off                      │
@@ -11,7 +12,6 @@
   │  New replies              ● on                       │
   │  Pull requests on cards   always                     │
   │  Card corner              ● age         ○ cost       │
-  │                                                      │
   │                                                      │
   │                                                      │
   │                                                      │

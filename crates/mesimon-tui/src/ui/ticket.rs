@@ -51,8 +51,10 @@ pub(super) const WIDE_RAIL_W: u16 = 34;
 /// The rail's width on a page `width` wide. A fact of the terminal, never of
 /// what the rail holds, so the rail and its shin keep still as rows come
 /// and go under the cursor.
-pub(super) fn rail_w(width: u16) -> u16 {
-    if width >= WIDE_PAGE_MIN_W {
+/// `detail`: the person's Mascot setting (T-1575), off for the small one
+/// everywhere.
+pub(super) fn rail_w(width: u16, detail: bool) -> u16 {
+    if detail && width >= WIDE_PAGE_MIN_W {
         WIDE_RAIL_W
     } else {
         RAIL_W
@@ -908,8 +910,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     };
     // The field's rows at the width they will be drawn at: the zone's in the
     // two-zone layout, the page's where the rail is the screen.
-    let field_w =
-        if two_zone { area.width - rail_w(area.width) - 3 } else { area.width.saturating_sub(2) };
+    let field_w = if two_zone {
+        area.width - rail_w(area.width, app.prefs.shin_detail) - 3
+    } else {
+        area.width.saturating_sub(2)
+    };
     let field = ask.map(|(buf, queued, immediately, accept_plan, plan, tier)| {
         let ctx = CardCtx {
             theme,
@@ -1013,15 +1018,15 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         // A hand the board keeps no record of its asker for (phase 1): that
         // hand alone, never another session's words.
         let alone = asked.as_ref().filter(|_| asker.is_none());
-        let left_w = area.width - rail_w(area.width) - 3; // 1 pad + 2-cell divider gap
-                                                          // The content keeps the rows over the field: a zone that overflows
-                                                          // is cut at the field, not under it.
-                                                          // With the live window at the zone's foot (T-1143) the field hangs
-                                                          // under the reply, above the pane's rows: the zone keeps its whole
-                                                          // height and leaves the field's rows between the two.
-                                                          // The launch (T-1156): this frame's view of it, drawn by the zone and
-                                                          // acted out by the rail's shin. Asked every frame, so each step is
-                                                          // stamped the frame it is first seen.
+        let left_w = area.width - rail_w(area.width, app.prefs.shin_detail) - 3; // 1 pad + 2-cell divider gap
+                                                                                 // The content keeps the rows over the field: a zone that overflows
+                                                                                 // is cut at the field, not under it.
+                                                                                 // With the live window at the zone's foot (T-1143) the field hangs
+                                                                                 // under the reply, above the pane's rows: the zone keeps its whole
+                                                                                 // height and leaves the field's rows between the two.
+                                                                                 // The launch (T-1156): this frame's view of it, drawn by the zone and
+                                                                                 // acted out by the rail's shin. Asked every frame, so each step is
+                                                                                 // stamped the frame it is first seen.
         let launch = app.launch(ticket_id);
         // The seat and a launch keep a closed box at the zone's foot
         // (T-1156), which the ask field opens in place, as the live window's.
@@ -1048,7 +1053,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let rail = Rect {
             x: area.x + left_w + 3,
             y: rail_y,
-            width: rail_w(area.width).saturating_sub(1),
+            width: rail_w(area.width, app.prefs.shin_detail).saturating_sub(1),
             height: rail_h,
         };
         // The page's one shin (T-1143), on the rail's foot whatever row the

@@ -12,14 +12,14 @@
       │                      Board view               ● columns     ○ table                                      │
       │  Agents              Status line              ○ top         ● bottom                                     │
       │                      Crown's actions          ● lightning   ○ still                                      │
-      │  Crown               Card moves               ● animated    ○ instant                                    │
-      │                      Replies on cards         ● cursor      ○ all       ○ off                            │
-      │  Terminal            Column widths            ○ off                                                      │
-      │                      Summary on cards         ● full        ○ hover     ○ none                           │
-      │  Usage               New replies              ● on                                                       │
-      │                      Pull requests on cards   ● always      ○ news      ○ off                            │
-      │  About               Card corner              ● age         ○ cost                                       │
-      │                                                                                                          │
+      │  Crown               Mascot                   ● high-res    ○ low-res                                    │
+      │                      Card moves               ● animated    ○ instant                                    │
+      │  Terminal            Replies on cards         ● cursor      ○ all       ○ off                            │
+      │                      Column widths            ○ off                                                      │
+      │  Usage               Summary on cards         ● full        ○ hover     ○ none                           │
+      │                      New replies              ● on                                                       │
+      │  About               Pull requests on cards   ● always      ○ news      ○ off                            │
+      │                      Card corner              ● age         ○ cost                                       │
       │                                                                                                          │
       │                                                                                                          │
       │                                                                                                          │

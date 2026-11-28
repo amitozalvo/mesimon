@@ -4,6 +4,7 @@
   │  Board view               columns         inherited  │
   │  Status line              bottom            machine  │
   │  Crown's actions          lightning         machine  │
+  │  Mascot                   high-res          machine  │
   │  Card moves               animated          machine  │
   │  Replies on cards         cursor            machine  │
   │  Column widths            ○ off             machine  │
@@ -11,7 +12,6 @@
   │  New replies              ● on              machine  │
   │  Pull requests on cards   always            machine  │
   │  Card corner              age               machine  │
-  │                                                      │
   │                                                      │
   │                                                      │
   │                                                      │

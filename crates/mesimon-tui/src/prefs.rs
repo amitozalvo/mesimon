@@ -469,6 +469,10 @@ pub(crate) struct Prefs {
     /// crowned agent without opening its pane. Per machine — motion on a
     /// screen is about the person watching it, not about a repo.
     pub crown_lightning: bool,
+    /// The ticket page's shin in its larger drawing where the terminal has
+    /// room for it (T-1575). ON by default; off keeps the small one and the
+    /// narrow rail. Per machine: it is about the terminal.
+    pub shin_detail: bool,
     /// A card moved by anything but this board's own keys plays its move
     /// (T-817): out where it was, a trail, in where it went, then a bold
     /// glyph until the cursor rests on it. ON by default; per machine,
@@ -566,6 +570,7 @@ impl Default for Prefs {
             peek: PeekLevel::Cursor,
             crown_offer: true,
             crown_lightning: true,
+            shin_detail: true,
             card_moves: true,
             page_description: true,
             column_widths: false,
@@ -627,6 +632,7 @@ const NOTIFY_SOUND_DONE_KEY: &str = PrefKey::NotifySoundDone.name();
 const PEEK_KEY: &str = PrefKey::Peek.name();
 const CROWN_OFFER_KEY: &str = PrefKey::CrownOffer.name();
 const CROWN_LIGHTNING_KEY: &str = PrefKey::CrownLightning.name();
+const SHIN_DETAIL_KEY: &str = PrefKey::ShinDetail.name();
 const CARD_MOVES_KEY: &str = PrefKey::CardMoves.name();
 const PAGE_DESCRIPTION_KEY: &str = PrefKey::PageDescription.name();
 const COLUMN_WIDTHS_KEY: &str = PrefKey::ColumnWidths.name();
@@ -879,6 +885,7 @@ impl Prefs {
             PrefKey::Peek => self.peek.key(),
             PrefKey::CrownOffer => onoff(self.crown_offer),
             PrefKey::CrownLightning => onoff(self.crown_lightning),
+            PrefKey::ShinDetail => onoff(self.shin_detail),
             PrefKey::CardMoves => onoff(self.card_moves),
             PrefKey::PageDescription => onoff(self.page_description),
             PrefKey::ColumnWidths => onoff(self.column_widths),
@@ -962,6 +969,7 @@ impl Prefs {
         doc.insert(NOTIFY_WORDS_KEY.into(), Value::from(self.notify_words));
         doc.insert(CROWN_OFFER_KEY.into(), Value::from(self.crown_offer));
         doc.insert(CROWN_LIGHTNING_KEY.into(), Value::from(self.crown_lightning));
+        doc.insert(SHIN_DETAIL_KEY.into(), Value::from(self.shin_detail));
         doc.insert(CARD_MOVES_KEY.into(), Value::from(self.card_moves));
         doc.insert(PAGE_DESCRIPTION_KEY.into(), Value::from(self.page_description));
         doc.insert(COLUMN_WIDTHS_KEY.into(), Value::from(self.column_widths));
@@ -1493,6 +1501,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
     let notify_dock_bounce = flag(NOTIFY_DOCK_BOUNCE_KEY, false);
     let crown_offer = flag(CROWN_OFFER_KEY, true);
     let crown_lightning = flag(CROWN_LIGHTNING_KEY, true);
+    let shin_detail = flag(SHIN_DETAIL_KEY, true);
     let card_moves = flag(CARD_MOVES_KEY, true);
     let page_description = flag(PAGE_DESCRIPTION_KEY, true);
     let column_widths = flag(COLUMN_WIDTHS_KEY, false);
@@ -1604,6 +1613,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
         peek,
         crown_offer,
         crown_lightning,
+        shin_detail,
         card_moves,
         page_description,
         column_widths,
@@ -2240,6 +2250,25 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["crown_lightning"], false);
         assert!(!PrefKey::CrownLightning.board_overridable());
+    }
+
+    /// The shin's detail (T-1575): absent is the larger drawing, the small
+    /// one round-trips, and a board cannot take it: it is about the terminal.
+    #[test]
+    fn shin_detail_defaults_high_and_round_trips() {
+        let p = scratch("shin-detail");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, r#"{"schema_version":1,"dark":"blue","light":"chalk"}"#).unwrap();
+        let mut l = load(&p);
+        assert!(l.prefs.shin_detail, "absent is the default: the larger one");
+        assert_eq!(l.prefs.word(PrefKey::ShinDetail), "on");
+        l.prefs.shin_detail = false;
+        save(&p, &l.prefs).unwrap();
+        let l = load(&p);
+        assert!(!l.prefs.shin_detail);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["shin_detail"], false);
+        assert!(!PrefKey::ShinDetail.board_overridable());
     }
 
     /// Card moves (T-817): absent is on, an off round-trips, and a board

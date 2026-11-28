@@ -88,6 +88,12 @@ pub enum PrefKey {
     /// default; off keeps the board still and the card's word alone says
     /// what the crown did.
     CrownLightning,
+    /// The ticket page's shin in its larger drawing where the terminal has
+    /// room for it (T-1575, "appearance setting for shin animation
+    /// resolution, default the high res one"). On by default; off keeps the
+    /// small one and the narrow rail everywhere. The machine's alone: it is
+    /// about the terminal.
+    ShinDetail,
     /// A card that moves by anything but this board's own keys plays its
     /// move (T-817): it fades out where it was, a trail runs through the
     /// gaps, it fades in where it went and its glyph is bold until the
@@ -157,7 +163,7 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    pub const ALL: [PrefKey; 54] = [
+    pub const ALL: [PrefKey; 55] = [
         PrefKey::Dark,
         PrefKey::Light,
         PrefKey::Theme,
@@ -192,6 +198,7 @@ impl PrefKey {
         PrefKey::Peek,
         PrefKey::CrownOffer,
         PrefKey::CrownLightning,
+        PrefKey::ShinDetail,
         PrefKey::CardMoves,
         PrefKey::ColumnWidths,
         PrefKey::CursorGrow,
@@ -251,6 +258,7 @@ impl PrefKey {
             PrefKey::Peek => "peek",
             PrefKey::CrownOffer => "crown_offer",
             PrefKey::CrownLightning => "crown_lightning",
+            PrefKey::ShinDetail => "shin_detail",
             PrefKey::CardMoves => "card_moves",
             PrefKey::ColumnWidths => "column_widths",
             PrefKey::CursorGrow => "cursor_grow",
@@ -307,6 +315,7 @@ impl PrefKey {
                 | PrefKey::WeekStart
                 | PrefKey::Peek
                 | PrefKey::CrownLightning
+                | PrefKey::ShinDetail
                 | PrefKey::CardMoves
                 | PrefKey::ColumnWidths
                 | PrefKey::CursorGrow
@@ -371,6 +380,7 @@ impl PrefKey {
             PrefKey::NewReplies => "new replies on cards",
             PrefKey::CrownOffer => "crown starter offer",
             PrefKey::CrownLightning => "crown lightning",
+            PrefKey::ShinDetail => "mascot detail",
             PrefKey::CardMoves => "card moves",
             PrefKey::ColumnWidths => "column widths",
             PrefKey::CursorGrow => "cursor column grows",
@@ -457,6 +467,7 @@ mod tests {
                 PrefKey::NotifyVia,
                 PrefKey::Peek,
                 PrefKey::CrownLightning,
+                PrefKey::ShinDetail,
                 PrefKey::CardMoves,
                 PrefKey::ColumnWidths,
                 PrefKey::CursorGrow,

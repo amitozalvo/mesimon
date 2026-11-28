@@ -595,6 +595,9 @@ pub enum Verb {
     /// The crown's actions strike their tickets with a bolt (T-544): a
     /// switch on the Appearance list, on by default, per machine.
     CrownLightning,
+    /// The ticket page's shin in its larger drawing where there is room
+    /// (T-1575): a switch on the Appearance list, on by default, per machine.
+    ShinDetail,
     /// A card moved by anything but this board's own keys plays its move
     /// (T-817): a switch on the Appearance list, on by default, per machine.
     CardMoves,
@@ -1423,6 +1426,8 @@ pub struct Ctx {
     pub theme_os_barred: bool,
     /// The crown's actions strike their tickets with a bolt (T-544).
     pub crown_lightning: bool,
+    /// The ticket page's shin may be the larger one (T-1575).
+    pub shin_detail: bool,
     /// A moved card plays its move (T-817).
     pub card_moves: bool,
     /// Column widths are on (T-1135): the `Width` rows and the cursor grow.
@@ -5688,6 +5693,21 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
+    // The shin's detail (T-1575): the larger drawing by default, where the
+    // terminal has room; the small one on a small terminal either way.
+    MenuItem {
+        verb: Verb::ShinDetail,
+        label: |_| "Mascot".into(),
+        detail: |c| {
+            if c.shin_detail {
+                "the larger one where the terminal has room".into()
+            } else {
+                "the small one, and the sessions column at its narrowest".into()
+            }
+        },
+        avail: always,
+        key: "",
+    },
     // A card's move (T-817), by automove, an agent, the merge train, a phone
     // or a teammate: on by default, since an instant move is easy to miss.
     // This board's own keys never play one; the cursor rides those.
@@ -6834,6 +6854,7 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
             Verb::BoardView,
             Verb::StatusLine,
             Verb::CrownLightning,
+            Verb::ShinDetail,
             Verb::CardMoves,
             Verb::Peek,
             Verb::ColumnWidths,
@@ -6980,6 +7001,7 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
     Some(match verb {
         Verb::StatusLine => pick(&["top", "bottom"], !c.status_top),
         Verb::CrownLightning => pick(&["lightning", "still"], !c.crown_lightning),
+        Verb::ShinDetail => pick(&["high-res", "low-res"], !c.shin_detail),
         Verb::CardMoves => pick(&["animated", "instant"], !c.card_moves),
         Verb::Peek => choice(&["cursor", "all", "off"], or(c.peek_word, "cursor")),
         Verb::ColumnWidths => Value::Switch(c.column_widths),
@@ -7115,6 +7137,7 @@ pub fn pref_key(verb: Verb) -> Option<PrefKey> {
         Verb::StatusLine => PrefKey::StatusTop,
         Verb::CrownOfferPref => PrefKey::CrownOffer,
         Verb::CrownLightning => PrefKey::CrownLightning,
+        Verb::ShinDetail => PrefKey::ShinDetail,
         Verb::CardMoves => PrefKey::CardMoves,
         Verb::ColumnWidths => PrefKey::ColumnWidths,
         Verb::CursorGrow => PrefKey::CursorGrow,
@@ -12098,6 +12121,7 @@ mod tests {
                     Verb::BoardView,
                     Verb::StatusLine,
                     Verb::CrownLightning,
+                    Verb::ShinDetail,
                     Verb::CardMoves,
                     Verb::Peek,
                     Verb::ColumnWidths,
@@ -13039,6 +13063,7 @@ mod tests {
             Verb::BoardView,
             Verb::StatusLine,
             Verb::CrownLightning,
+            Verb::ShinDetail,
             Verb::CardMoves,
             Verb::Peek,
             Verb::ColumnWidths,

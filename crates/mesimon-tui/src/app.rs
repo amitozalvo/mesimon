@@ -10328,6 +10328,7 @@ impl App {
             theme_light: self.prefs.light.name(),
             theme_os_barred: self.appearance_barred,
             crown_lightning: self.prefs.crown_lightning,
+            shin_detail: self.prefs.shin_detail,
             card_moves: self.prefs.card_moves,
             column_widths: self.prefs.column_widths,
             cursor_grow: self.prefs.cursor_grow,
@@ -12201,6 +12202,16 @@ impl App {
                     "the crown's actions hold still ∙ the card still says what was done"
                 };
                 self.set_pref(word, |p| p.crown_lightning = on);
+            }
+            // T-1575. Read on every frame; nothing to push.
+            Verb::ShinDetail => {
+                let on = !self.prefs.shin_detail;
+                let word = if on {
+                    "the larger mascot where the terminal has room"
+                } else {
+                    "the small mascot everywhere"
+                };
+                self.set_pref(word, |p| p.shin_detail = on);
             }
             // T-817. Read on every frame; nothing to push.
             Verb::CardMoves => {
