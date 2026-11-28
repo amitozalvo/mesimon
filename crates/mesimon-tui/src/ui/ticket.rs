@@ -55,15 +55,8 @@ const DESC_MAX_ROWS: usize = 8;
 /// heading spelling it would put the same words in the row under it, which is
 /// the duplication this ticket is about at one surface's scale.
 enum DocView<'a> {
-    Note {
-        meta: &'a NoteMeta,
-        text: Option<&'a str>,
-        description: bool,
-    },
-    Crown {
-        meta: &'a mesimon_core::command::CrownDocMeta,
-        text: Option<&'a str>,
-    },
+    Note { meta: &'a NoteMeta, text: Option<&'a str>, description: bool },
+    Crown { meta: &'a mesimon_core::command::CrownDocMeta, text: Option<&'a str> },
 }
 
 /// Who a note's author string names, in the page's own words: a person at
@@ -1388,8 +1381,8 @@ fn draw_preview(
         let mut used = word.width();
         let mut spans = vec![Span::styled(word, theme.dim1().add_modifier(Modifier::BOLD))];
         if let Some(sub) = sub {
-            let room = (area.width as usize)
-                .saturating_sub(used + keys_w + usize::from(keys_w > 0) + 4);
+            let room =
+                (area.width as usize).saturating_sub(used + keys_w + usize::from(keys_w > 0) + 4);
             if room >= 4 {
                 let sub = format!(" ∙ {}", truncate(sub, room));
                 used += sub.width();
@@ -4441,8 +4434,11 @@ fn draw_rail(
                 let name = truncate(c.scope.rail_label(), budget);
                 let mark = glyphs::crown(tier);
                 let cs = theme.crown_text();
-                let mark_style =
-                    if selected && theme.paints_tags() { cs.add_modifier(Modifier::BOLD) } else { cs };
+                let mark_style = if selected && theme.paints_tags() {
+                    cs.add_modifier(Modifier::BOLD)
+                } else {
+                    cs
+                };
                 let name_style = if selected && theme.paints_tags() {
                     cs.add_modifier(Modifier::BOLD)
                 } else if selected {

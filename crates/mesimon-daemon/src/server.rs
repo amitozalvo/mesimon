@@ -1823,11 +1823,7 @@ pub fn run(paths: Paths) -> Result<()> {
             s.compacting = false;
         }
     }
-    let machines = board
-        .sessions
-        .iter()
-        .map(|s| (s.id, restore_session_machine(s, now)))
-        .collect();
+    let machines = board.sessions.iter().map(|s| (s.id, restore_session_machine(s, now))).collect();
     let feed = FeedWriter::open(&paths.activity_log())?;
     let modroad = bridge::ModRoad::start(&paths);
     let git_fetch_every = crate::gitstatus::fetch_every_resolved(&paths);
@@ -9739,16 +9735,10 @@ impl Daemon {
         let tools_off = !self.board.mcp_tools
             || self.agent_tools_for(crown_ticket) == mesimon_core::board::AgentTools::Off;
         let has_user_docs = self.crown_docs.has_docs();
-        let rules = if is_err || tools_off {
-            mcp::crown_view()
-        } else {
-            self.crown_docs.crown_view()
-        };
-        let told = if tools_off || (is_err && has_user_docs) {
-            None
-        } else {
-            Some((session, generation))
-        };
+        let rules =
+            if is_err || tools_off { mcp::crown_view() } else { self.crown_docs.crown_view() };
+        let told =
+            if tools_off || (is_err && has_user_docs) { None } else { Some((session, generation)) };
         if let Response::AgentTicket { ticket } = &mut resp {
             if ticket.crowned == Some(true) {
                 ticket.crown = Some(rules);
@@ -28597,19 +28587,12 @@ mod crown_checkout_tests {
         dismissed.claude_session_id = Some(uuid::Uuid::from_u128(503));
         d.board.sessions.push(shell);
         d.board.sessions.push(dismissed);
-        assert!(matches!(
-            d.set_ticket_tier(empty, Some("01TEST1535".into()), true),
-            Response::Ok
-        ));
+        assert!(matches!(d.set_ticket_tier(empty, Some("01TEST1535".into()), true), Response::Ok));
         assert_eq!(d.board.ticket(empty).unwrap().tier.as_deref(), Some("01TEST1535"));
 
         // 2. Archived ticket is refused by `only_if_empty: true`.
-        d.board.ticket_mut(empty).unwrap().archived = Some(Archived {
-            at: "@1".into(),
-            by: "local".into(),
-            until: None,
-            needs_you: false,
-        });
+        d.board.ticket_mut(empty).unwrap().archived =
+            Some(Archived { at: "@1".into(), by: "local".into(), until: None, needs_you: false });
         assert!(matches!(
             d.set_ticket_tier(empty, Some("claude".into()), true),
             Response::Err { .. }
@@ -28618,10 +28601,9 @@ mod crown_checkout_tests {
         d.board.ticket_mut(empty).unwrap().archived = None;
 
         // 3. Active worktree start (`Queued` or `Provisioning`) is refused by `only_if_empty: true`.
-        for status in [
-            crate::worktree::BindingStatus::Queued,
-            crate::worktree::BindingStatus::Provisioning,
-        ] {
+        for status in
+            [crate::worktree::BindingStatus::Queued, crate::worktree::BindingStatus::Provisioning]
+        {
             d.worktrees.insert(
                 empty,
                 crate::worktree::Binding {
@@ -28636,7 +28618,10 @@ mod crown_checkout_tests {
                 },
             );
             assert!(
-                matches!(d.set_ticket_tier(empty, Some("claude".into()), true), Response::Err { .. }),
+                matches!(
+                    d.set_ticket_tier(empty, Some("claude".into()), true),
+                    Response::Err { .. }
+                ),
                 "worktree status {status:?} must refuse only_if_empty"
             );
         }
@@ -28665,7 +28650,10 @@ mod crown_checkout_tests {
             d.board.sessions.retain(|s| s.id != uuid::Uuid::from_u128(600));
             d.board.sessions.push(rec);
             assert!(
-                matches!(d.set_ticket_tier(empty, Some("01TEST1535".into()), true), Response::Err { .. }),
+                matches!(
+                    d.set_ticket_tier(empty, Some("01TEST1535".into()), true),
+                    Response::Err { .. }
+                ),
                 "state={state:?} stopping={stopping}"
             );
             assert_eq!(d.board.ticket(empty).unwrap().tier, None);
@@ -28687,10 +28675,7 @@ mod crown_checkout_tests {
         );
         live.pane_key = Some("%88".into());
         d.board.sessions.push(live);
-        assert!(matches!(
-            d.set_ticket_tier(empty, Some("01TEST1535".into()), false),
-            Response::Ok
-        ));
+        assert!(matches!(d.set_ticket_tier(empty, Some("01TEST1535".into()), false), Response::Ok));
         assert_eq!(d.board.ticket(empty).unwrap().tier.as_deref(), Some("01TEST1535"));
         assert!(d.board.sessions.iter().any(|s| s.id == uuid::Uuid::from_u128(602) && s.tier_owed));
     }

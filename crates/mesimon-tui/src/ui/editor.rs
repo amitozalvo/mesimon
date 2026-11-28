@@ -571,11 +571,8 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
                 parts.push(Span::styled(heading(app, ed), dim2));
             }
             parts.push(Span::styled(scope.display_path().to_string(), dim1));
-            if let Some(ms) = app
-                .crown_docs
-                .iter()
-                .find(|m| m.scope == *scope)
-                .and_then(|m| m.modified_ms)
+            if let Some(ms) =
+                app.crown_docs.iter().find(|m| m.scope == *scope).and_then(|m| m.modified_ms)
             {
                 parts.push(Span::styled(format!("edited {}", age_ago(now, ms)), dim2));
             }
@@ -733,7 +730,9 @@ fn body_hint(app: &App, ed: &Editor) -> &'static str {
         // grown field does not read as an ordinary ask (user 2026-09-23:
         // "not to distract the user from the actual thing that's going to
         // happen").
-        EditorPurpose::Ask { target: AskTarget::Ticket(_), review: Some(r), .. } if r.is_reject() => {
+        EditorPurpose::Ask { target: AskTarget::Ticket(_), review: Some(r), .. }
+            if r.is_reject() =>
+        {
             return "send plan back ∙ tell agy what to change"
         }
         EditorPurpose::Ask { target: AskTarget::Ticket(_), accept_plan: true, .. } => {

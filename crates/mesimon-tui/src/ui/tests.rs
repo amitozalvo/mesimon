@@ -10444,10 +10444,8 @@ fn test_no_drawn_structure() {
         sweep(&arch),
         {
             let mut offer = app_graphite(fixture(false));
-            offer.mode = Mode::CrownOffer {
-                idx: 0,
-                scope: mesimon_core::command::CrownScope::Global,
-            };
+            offer.mode =
+                Mode::CrownOffer { idx: 0, scope: mesimon_core::command::CrownScope::Global };
             let lines = sweep(&offer);
             assert!(
                 lines.iter().any(|l| l.contains("CROWN")),
@@ -13937,7 +13935,9 @@ fn compose_and_unstarted_note_context_rows_show_tier_and_ctrl_r() {
     }
     let loaded_modal = render(&app, 120, 30);
     assert!(
-        loaded_modal.iter().any(|r| r.contains("IN PROGRESS ∙ ⎇ worktree ∙ plan mode ∙ sixteen-chr-tier")),
+        loaded_modal
+            .iter()
+            .any(|r| r.contains("IN PROGRESS ∙ ⎇ worktree ∙ plan mode ∙ sixteen-chr-tier")),
         "16-char tier unclipped in compose modal: {loaded_modal:#?}"
     );
     app.mode = Mode::Normal;
@@ -18166,10 +18166,8 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     // 1. Board card preview while working: shows newest thought in quiet ink, no spoke mark.
     app.scan_spoke();
     assert!(!app.spoke_unseen(ulid_n(3)), "intermediate thoughts never light the spoke mark");
-    let peek = app
-        .peek_cache
-        .peek_for(SessionKind::Agy, &path.to_string_lossy())
-        .expect("agy preview");
+    let peek =
+        app.peek_cache.peek_for(SessionKind::Agy, &path.to_string_lossy()).expect("agy preview");
     assert!(peek.thought && peek.reply_key.is_none());
     assert!(peek.card.as_deref().unwrap().contains("U+2514"));
 
@@ -18946,17 +18944,15 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
         CrownDocMeta { scope: CrownScope::Global, rev: 1, modified_ms: Some(1_000_000) },
         CrownDocMeta { scope: CrownScope::Board, rev: 1, modified_ms: Some(1_000_000) },
     ];
-    let (mut app, sent) = App::for_test_with(
-        b.clone(),
-        Theme::new(Flavor::Graphite, Profile::TrueColor),
-        |fake| {
+    let (mut app, sent) =
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |fake| {
             fake.crown_docs = docs.clone();
-            fake.crown_doc_bodies.insert(CrownScope::Global, "# Global\nPrefer small diffs.".into());
+            fake.crown_doc_bodies
+                .insert(CrownScope::Global, "# Global\nPrefer small diffs.".into());
             fake.crown_doc_bodies.insert(CrownScope::Board, "# Board\nRun cargo ut.".into());
             fake.notes.insert(ulid_n(90), "Initial brief\n\nBody text.".into());
             fake.notes.insert(ulid_n(91), "Follow-up\n\nSecond note.".into());
-        },
-    );
+        });
     app.rich_keys = true;
 
     // Uncrowned ticket on the same board never shows CROWN.md rows.
@@ -18973,7 +18969,9 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     let rail = app.rail_rows(ulid_n(3));
     let global_idx = rail
         .iter()
-        .position(|r| matches!(r, crate::app::RailRow::CrownDoc(c) if c.scope == CrownScope::Global))
+        .position(
+            |r| matches!(r, crate::app::RailRow::CrownDoc(c) if c.scope == CrownScope::Global),
+        )
         .expect("global CROWN.md on rail");
     let board_idx = rail
         .iter()
@@ -19021,16 +19019,21 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
             fake.crown_docs = docs.clone();
             fake.crown_doc_bodies.insert(CrownScope::Global, "# Global".into());
             fake.crown_doc_bodies.insert(CrownScope::Board, "# Board".into());
-        },
-    );
+        });
         a.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: global_idx };
         a.poll_notes();
         let c = cells(&a, 120, 30);
         for y in 0..30 {
             for x in 0..120 {
                 let cell = &c[(x, y)];
-                let banned = Modifier::ITALIC | Modifier::SLOW_BLINK | Modifier::RAPID_BLINK | Modifier::CROSSED_OUT;
-                assert!(!cell.modifier.intersects(banned), "banned SGR at ({x},{y}) on {flavor:?}/{profile:?}");
+                let banned = Modifier::ITALIC
+                    | Modifier::SLOW_BLINK
+                    | Modifier::RAPID_BLINK
+                    | Modifier::CROSSED_OUT;
+                assert!(
+                    !cell.modifier.intersects(banned),
+                    "banned SGR at ({x},{y}) on {flavor:?}/{profile:?}"
+                );
                 if profile == Profile::TrueColor {
                     assert_ne!(cell.fg, attn, "calm crowned page must not spend attn at ({x},{y})");
                 }
@@ -19051,7 +19054,10 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     );
     empty_app.open_page(ulid_n(1));
     let empty_lines = render(&empty_app, 120, 30);
-    let hdr = empty_lines.iter().position(|l| l.contains("NOTES")).expect("NOTES shown with 0 regular notes");
+    let hdr = empty_lines
+        .iter()
+        .position(|l| l.contains("NOTES"))
+        .expect("NOTES shown with 0 regular notes");
     assert!(empty_lines[hdr].trim_end().ends_with(" 0"), "{:?}", empty_lines[hdr]);
     assert!(empty_lines.iter().any(|l| l.contains("♛ global CROWN.md")), "{empty_lines:#?}");
 
@@ -19060,7 +19066,10 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     app.open_crown_doc_editor(ulid_n(3), CrownScope::Global, true).unwrap();
     let r0 = render(&app, 120, 30);
     assert!(r0.iter().any(|l| l.contains("GLOBAL CROWN.MD")), "{r0:#?}");
-    assert!(!r0.iter().any(|l| l.contains("/4") || l.contains("/2")), "no X/Y on CrownDoc: {r0:#?}");
+    assert!(
+        !r0.iter().any(|l| l.contains("/4") || l.contains("/2")),
+        "no X/Y on CrownDoc: {r0:#?}"
+    );
     app.handle_key(KeyCode::Char('}'), KeyModifiers::NONE).unwrap();
     let r1 = render(&app, 120, 30);
     assert!(r1.iter().any(|l| l.contains("BOARD CROWN.MD")), "{r1:#?}");
@@ -19072,7 +19081,10 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     assert!(r3.iter().any(|l| l.contains("NOTE 2/2")), "{r3:#?}");
     app.handle_key(KeyCode::Char('}'), KeyModifiers::NONE).unwrap();
     let r4 = render(&app, 120, 30);
-    assert!(r4.iter().any(|l| l.contains("GLOBAL CROWN.MD")), "wraps back to global CROWN.md: {r4:#?}");
+    assert!(
+        r4.iter().any(|l| l.contains("GLOBAL CROWN.MD")),
+        "wraps back to global CROWN.md: {r4:#?}"
+    );
     app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
 
     // Enter on `♛ board CROWN.md` opens Scope::Editor; `^s` saves; blank + double-`^s` deletes.
@@ -19080,7 +19092,11 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     let ed_lines = render(&app, 120, 30);
     assert!(ed_lines.iter().any(|l| l.contains(".mesimon/CROWN.md")), "{ed_lines:#?}");
-    assert!(!ed_lines.last().unwrap().contains("^S"), "no save+ask on CrownDoc: {:?}", ed_lines.last());
+    assert!(
+        !ed_lines.last().unwrap().contains("^S"),
+        "no save+ask on CrownDoc: {:?}",
+        ed_lines.last()
+    );
     app.handle_key(KeyCode::Char('!'), KeyModifiers::NONE).unwrap();
     app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(app.mode, Mode::Normal);
@@ -19110,10 +19126,8 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     // save without closing, and uncrowning while open refuses saving / closes cleanly.
     let mut guard_board = b.clone();
     guard_board.crown = Some(ulid_n(3));
-    let (mut g_app, _) = App::for_test_with(
-        guard_board,
-        Theme::new(Flavor::Graphite, Profile::TrueColor),
-        |fake| {
+    let (mut g_app, _) =
+        App::for_test_with(guard_board, Theme::new(Flavor::Graphite, Profile::TrueColor), |fake| {
             fake.crown_docs = docs.clone();
             fake.crown_doc_bodies
                 .insert(CrownScope::Global, "x".repeat(mesimon_core::board::NOTE_MAX_BYTES + 64));
@@ -19173,7 +19187,9 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     let step1_wide = render(&app, 120, 30);
     assert!(step1_wide.iter().any(|l| l.contains("♛ CROWN ")), "{step1_wide:#?}");
     assert!(
-        step1_wide.iter().any(|l| l.contains("Add default CROWN.md (recommended)") && l.contains("all boards")),
+        step1_wide
+            .iter()
+            .any(|l| l.contains("Add default CROWN.md (recommended)") && l.contains("all boards")),
         "{step1_wide:#?}"
     );
     assert!(
@@ -19221,19 +19237,25 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     let row1_narrow = render(&app, 60, 20);
     assert!(
-        row1_narrow.iter().any(|l| l.contains("Read the starter playbook or edit it before saving")),
+        row1_narrow
+            .iter()
+            .any(|l| l.contains("Read the starter playbook or edit it before saving")),
         "{row1_narrow:#?}"
     );
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     let row2_narrow = render(&app, 60, 20);
     assert!(
-        row2_narrow.iter().any(|l| l.contains("Without a playbook, crown only gets basic board rules")),
+        row2_narrow
+            .iter()
+            .any(|l| l.contains("Without a playbook, crown only gets basic board rules")),
         "{row2_narrow:#?}"
     );
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     let row3_narrow = render(&app, 60, 20);
     assert!(
-        row3_narrow.iter().any(|l| l.contains("Won't offer again ∙ Settings › Crown adds one anytime")),
+        row3_narrow
+            .iter()
+            .any(|l| l.contains("Won't offer again ∙ Settings › Crown adds one anytime")),
         "{row3_narrow:#?}"
     );
 
@@ -19252,7 +19274,9 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     let step2_wide = render(&app, 120, 30);
     assert!(step2_wide.iter().any(|l| l.contains("♛ CROWN PLAYBOOK")), "{step2_wide:#?}");
     assert!(
-        step2_wide.iter().any(|l| l.contains("Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards")),
+        step2_wide
+            .iter()
+            .any(|l| l.contains("Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards")),
         "{step2_wide:#?}"
     );
     assert!(
@@ -19403,10 +19427,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(app.board.crown, Some(ulid_n(3)));
-    assert_eq!(
-        app.status,
-        "T-3 wears the crown without a playbook ∙ Settings › Crown adds one"
-    );
+    assert_eq!(app.status, "T-3 wears the crown without a playbook ∙ Settings › Crown adds one");
     app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
     app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(app.mode, Mode::Normal, "session skip prevents repeat modal nag");
@@ -19471,15 +19492,12 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
 
     // Blocker 4: external revision bump while Step 2 is open shows loading state (never
     // `STARTER_TEXT`) until `poll_notes()` fetches the updated `ReadCrownDoc`.
-    let (mut stale_app, _) = App::for_test_with(
-        b.clone(),
-        Theme::new(Flavor::Graphite, Profile::TrueColor),
-        |fake| {
+    let (mut stale_app, _) =
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |fake| {
             fake.crown_docs =
                 vec![CrownDocMeta { scope: CrownScope::Global, rev: 1, modified_ms: Some(1_000) }];
             fake.crown_doc_bodies.insert(CrownScope::Global, "# Old v1".into());
-        },
-    );
+        });
     stale_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
     stale_app.mode = Mode::Settings { idx: playbook_row };
     stale_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -19511,15 +19529,12 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     // Round 2 cleanup: pre-existing empty regular `CROWN.md` on disk is never
     // overwritten by `CreateCrownDoc`, while `Playbook` reads and edits it via
     // `WriteCrownDoc` with its real `rev` (and refuses oversize >32 KiB empty files).
-    let (mut empty_app, empty_sent) = App::for_test_with(
-        b.clone(),
-        Theme::new(Flavor::Graphite, Profile::TrueColor),
-        |fake| {
+    let (mut empty_app, empty_sent) =
+        App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |fake| {
             fake.crown_doc_bodies.insert(CrownScope::Global, "   \n".into());
             fake.crown_doc_bodies
                 .insert(CrownScope::Board, " ".repeat(mesimon_core::board::NOTE_MAX_BYTES + 64));
-        },
-    );
+        });
     empty_app.settings_section = mesimon_core::keymap::SettingsSection::Crown;
     empty_app.mode = Mode::Settings { idx: playbook_row };
     empty_app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -19578,7 +19593,10 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         "T-3 wears the crown ∙ global CROWN.md saved ∙ edit on its ticket page"
     );
     assert!(
-        untouched_sent.borrow().iter().any(|c| c.contains("CreateCrownDoc") && c.contains("Global")),
+        untouched_sent
+            .borrow()
+            .iter()
+            .any(|c| c.contains("CreateCrownDoc") && c.contains("Global")),
         "untouched Global starter must create file on ^s: {:?}",
         untouched_sent.borrow()
     );
@@ -19597,10 +19615,9 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     assert_eq!(untouched_app.mode, Mode::Settings { idx: playbook_row });
     assert_eq!(untouched_app.status, "board CROWN.md saved");
     assert!(
-        untouched_sent
-            .borrow()
-            .iter()
-            .any(|c| c.contains("CreateCrownDoc") && c.contains("Board") && c.contains("Workflow & conventions")),
+        untouched_sent.borrow().iter().any(|c| c.contains("CreateCrownDoc")
+            && c.contains("Board")
+            && c.contains("Workflow & conventions")),
         "untouched Board stub must create file on ^s: {:?}",
         untouched_sent.borrow()
     );
@@ -19661,10 +19678,8 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         settings_section: mesimon_core::keymap::SettingsSection::Crown,
         ..Default::default()
     };
-    let practice_verbs: Vec<_> = mesimon_core::keymap::settings_items(&practice_ctx)
-        .into_iter()
-        .map(|m| m.verb)
-        .collect();
+    let practice_verbs: Vec<_> =
+        mesimon_core::keymap::settings_items(&practice_ctx).into_iter().map(|m| m.verb).collect();
     assert!(!practice_verbs.contains(&mesimon_core::keymap::Verb::CrownPlaybook));
     assert!(!practice_verbs.contains(&mesimon_core::keymap::Verb::CrownOfferPref));
 }

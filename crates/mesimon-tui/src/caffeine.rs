@@ -13,11 +13,8 @@ pub use mesimon_daemon::caffeine::{find, is_wsl, power_source, Caffeine, Hold, R
 pub fn doctor_line() -> String {
     let loaded = crate::prefs::load_home().prefs;
     let agents_word = if loaded.keep_awake { "on" } else { "off" };
-    let remote_word = if loaded.keep_awake_remote {
-        "on (AC power, 15 min after remote use)"
-    } else {
-        "off"
-    };
+    let remote_word =
+        if loaded.keep_awake_remote { "on (AC power, 15 min after remote use)" } else { "off" };
     let prefs_summary = if !loaded.keep_awake && !loaded.keep_awake_remote {
         "off (Settings turns it on)".to_string()
     } else {

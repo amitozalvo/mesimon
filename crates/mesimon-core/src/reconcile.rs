@@ -50,7 +50,9 @@ pub fn restored_state(link: &Link, record: &SessionRecord) -> SessionState {
         && record.agy_review_count > 0
         && matches!(
             record.state,
-            SessionState::Unknown { reason: UnknownReason::NoSignal | UnknownReason::DaemonRestarted }
+            SessionState::Unknown {
+                reason: UnknownReason::NoSignal | UnknownReason::DaemonRestarted
+            }
         )
     {
         return SessionState::RequiresAction { reason: Reason::Plan };

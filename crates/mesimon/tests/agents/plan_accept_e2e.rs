@@ -2280,10 +2280,7 @@ fn crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note() {
         c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
         Response::Ok
     ));
-    assert!(matches!(
-        c.request(Command::SetMcpTools { on: true }),
-        Response::Ok
-    ));
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
 
     let crown_t = c.create_ticket("Crown");
     assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));

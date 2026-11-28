@@ -4314,9 +4314,8 @@ impl Board {
     /// predicate, so the field never offers a stop the daemon refuses nor
     /// hides one it would take.
     pub fn send_now_seat(&self, ticket: ulid::Ulid) -> Option<&SessionRecord> {
-        self.pane_target(ticket).filter(|s| {
-            s.kind.provider().is_some_and(|p| p.has_send_now()) && !s.agy_pane_review()
-        })
+        self.pane_target(ticket)
+            .filter(|s| s.kind.provider().is_some_and(|p| p.has_send_now()) && !s.agy_pane_review())
     }
 
     /// The record of session `id`, in any state.

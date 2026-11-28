@@ -2962,7 +2962,11 @@ static BOARD: &[Binding] = &[
         show: "^r",
         hint: |_| "tier",
         avail: |c| {
-            c.has_ticket && !c.ticket_archived && c.empty_seat && !c.ticket_launching && c.tier_cycle
+            c.has_ticket
+                && !c.ticket_archived
+                && c.empty_seat
+                && !c.ticket_launching
+                && c.tier_cycle
         },
         class: Class::Plain,
         group: Group::Sessions,
@@ -3723,7 +3727,11 @@ static TICKET: &[Binding] = &[
         show: "^r",
         hint: |_| "tier",
         avail: |c| {
-            c.has_ticket && !c.ticket_archived && c.empty_seat && !c.ticket_launching && c.tier_cycle
+            c.has_ticket
+                && !c.ticket_archived
+                && c.empty_seat
+                && !c.ticket_launching
+                && c.tier_cycle
         },
         class: Class::Plain,
         group: Group::Sessions,
@@ -10029,8 +10037,16 @@ mod tests {
             ..Default::default()
         };
         for scope in [Scope::Board, Scope::Ticket] {
-            assert_eq!(resolve(scope, Key::Ctrl('R'), &unstarted), Some(Verb::TierPrev), "{scope:?}");
-            assert_eq!(resolve(scope, Key::Ctrl('r'), &unstarted), Some(Verb::TierNext), "{scope:?}");
+            assert_eq!(
+                resolve(scope, Key::Ctrl('R'), &unstarted),
+                Some(Verb::TierPrev),
+                "{scope:?}"
+            );
+            assert_eq!(
+                resolve(scope, Key::Ctrl('r'), &unstarted),
+                Some(Verb::TierNext),
+                "{scope:?}"
+            );
             let legacy = Ctx { rich_keys: false, ..unstarted.clone() };
             assert_eq!(resolve(scope, Key::Ctrl('R'), &legacy), None, "{scope:?}");
             assert_eq!(resolve(scope, Key::Ctrl('r'), &legacy), Some(Verb::TierNext), "{scope:?}");

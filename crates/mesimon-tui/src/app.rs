@@ -1470,9 +1470,7 @@ impl EditorPurpose {
             EditorPurpose::Ask { .. } => mesimon_core::command::PROMPT_MAX_BYTES,
             EditorPurpose::Compose { .. }
             | EditorPurpose::Note { .. }
-            | EditorPurpose::CrownDoc { .. } => {
-                mesimon_core::board::NOTE_MAX_BYTES
-            }
+            | EditorPurpose::CrownDoc { .. } => mesimon_core::board::NOTE_MAX_BYTES,
         }
     }
 }
@@ -4957,10 +4955,8 @@ impl App {
         self.links = links;
         self.absorb_board_touches(board_touches);
         self.crown_docs = crown_docs;
-        self.crown_doc_bodies
-            .retain(|s, _| self.crown_docs.iter().any(|m| m.scope == *s));
-        self.crown_doc_disk_probe
-            .retain(|s, _| !self.crown_docs.iter().any(|m| m.scope == *s));
+        self.crown_doc_bodies.retain(|s, _| self.crown_docs.iter().any(|m| m.scope == *s));
+        self.crown_doc_disk_probe.retain(|s, _| !self.crown_docs.iter().any(|m| m.scope == *s));
         if let Mode::CrownPlaybook { scope, .. } = self.mode {
             self.ensure_crown_doc_loaded(scope);
         }
@@ -7330,10 +7326,7 @@ impl App {
 
     /// The `CROWN.md` rows visible on `ticket`'s page (T-1515): only while
     /// `ticket` wears the crown.
-    pub fn ticket_crown_docs(
-        &self,
-        ticket: ulid::Ulid,
-    ) -> &[mesimon_core::command::CrownDocMeta] {
+    pub fn ticket_crown_docs(&self, ticket: ulid::Ulid) -> &[mesimon_core::command::CrownDocMeta] {
         if self.board.is_crowned(ticket) {
             &self.crown_docs
         } else {
@@ -8792,8 +8785,7 @@ impl App {
     /// Whether the awake chip is currently lit (either the TUI's working-agent
     /// hold or the daemon's AC-gated Remote Control hold is active).
     pub(crate) fn awake_chip_lit(&self) -> bool {
-        self.caffeinated
-            || self.control.awake == Some(mesimon_core::mesophon::RemoteAwake::Holding)
+        self.caffeinated || self.control.awake == Some(mesimon_core::mesophon::RemoteAwake::Holding)
     }
 
     /// Synchronize the preference and display the observer's actual hold.
@@ -8931,9 +8923,9 @@ impl App {
             Mode::Input { purpose: InputPurpose::Prompt { review: Some(r), .. }, .. } => {
                 r.mode == PlanReviewMode::Reject
             }
-            Mode::Editor(Editor { purpose: EditorPurpose::Ask { review: Some(r), .. }, .. }) => {
-                r.mode == PlanReviewMode::Reject
-            }
+            Mode::Editor(Editor {
+                purpose: EditorPurpose::Ask { review: Some(r), .. }, ..
+            }) => r.mode == PlanReviewMode::Reject,
             _ => false,
         }
     }
@@ -10463,9 +10455,10 @@ impl App {
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
                 Mode::Input { purpose: InputPurpose::Prompt { review: Some(_), .. }, .. }
-                | Mode::Editor(Editor { purpose: EditorPurpose::Ask { review: Some(_), .. }, .. }) => {
-                    false
-                }
+                | Mode::Editor(Editor {
+                    purpose: EditorPurpose::Ask { review: Some(_), .. },
+                    ..
+                }) => false,
                 Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
                 | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. }) => {
                     match target {
@@ -13479,11 +13472,8 @@ impl App {
             Scope::Board => self.board_enter(),
             Scope::Header => match self.header_chip {
                 HeaderChip::Awake if self.awake_chip_present() => {
-                    let target = if self.prefs.keep_awake {
-                        Verb::KeepAwake
-                    } else {
-                        Verb::KeepAwakeRemote
-                    };
+                    let target =
+                        if self.prefs.keep_awake { Verb::KeepAwake } else { Verb::KeepAwakeRemote };
                     self.return_to_settings(target);
                     Ok(())
                 }
@@ -15694,7 +15684,9 @@ impl App {
                 }
                 // In the ask field the same key cycles the DELIVERY: now, or
                 // parked until the checkout is quiet (2026-09-04).
-                InputPurpose::Prompt { review, target, queued, immediately, accept_plan, .. } => {
+                InputPurpose::Prompt {
+                    review, target, queued, immediately, accept_plan, ..
+                } => {
                     let target = target.clone();
                     self.cycle_ask_mode_review(&target, review, queued, immediately, accept_plan)
                 }
@@ -16236,7 +16228,13 @@ impl App {
                 EditorPurpose::Ask { review, target, queued, immediately, accept_plan, .. } => {
                     let target = target.clone();
                     if review.is_some() {
-                        self.cycle_ask_mode_review(&target, review, queued, immediately, accept_plan)
+                        self.cycle_ask_mode_review(
+                            &target,
+                            review,
+                            queued,
+                            immediately,
+                            accept_plan,
+                        )
                     } else {
                         self.cycle_delivery(&target, queued, immediately)
                     }
@@ -16446,8 +16444,7 @@ impl App {
         }
         if matches!(
             &ed.purpose,
-            EditorPurpose::Compose { tier: Some(_), .. }
-                | EditorPurpose::Ask { tier: Some(_), .. }
+            EditorPurpose::Compose { tier: Some(_), .. } | EditorPurpose::Ask { tier: Some(_), .. }
         ) {
             self.status.clear();
         }
@@ -16965,8 +16962,7 @@ impl App {
                     }
                     if !ed.delete_armed {
                         ed.delete_armed = true;
-                        self.status =
-                            format!("empty ∙ ^s again deletes {}", scope.rail_label());
+                        self.status = format!("empty ∙ ^s again deletes {}", scope.rail_label());
                         self.mode = Mode::Editor(ed);
                         return Ok(());
                     }
@@ -17116,7 +17112,6 @@ impl App {
         ed.opened_rev = opened_rev;
         Some(ed)
     }
-
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17260,10 +17255,8 @@ impl App {
         if self.is_practice() {
             return;
         }
-        let scope = self
-            .crown_docs
-            .first()
-            .map_or(mesimon_core::command::CrownScope::Global, |m| m.scope);
+        let scope =
+            self.crown_docs.first().map_or(mesimon_core::command::CrownScope::Global, |m| m.scope);
         self.ensure_crown_doc_loaded(scope);
         self.mode = Mode::CrownPlaybook { scope, scroll: 0, from_settings };
     }
@@ -17523,7 +17516,10 @@ impl App {
                         if text.trim().is_empty() {
                             (
                                 Some(meta.rev),
-                                TextArea::from_text(&seed_text, mesimon_core::board::NOTE_MAX_BYTES),
+                                TextArea::from_text(
+                                    &seed_text,
+                                    mesimon_core::board::NOTE_MAX_BYTES,
+                                ),
                                 true,
                             )
                         } else {
@@ -17559,11 +17555,7 @@ impl App {
                     _ => return None,
                 }
             } else {
-                (
-                    None,
-                    TextArea::from_text(&seed_text, mesimon_core::board::NOTE_MAX_BYTES),
-                    true,
-                )
+                (None, TextArea::from_text(&seed_text, mesimon_core::board::NOTE_MAX_BYTES), true)
             }
         } else {
             match self.req(Command::ReadCrownDoc { scope }) {
@@ -17571,11 +17563,7 @@ impl App {
                     let clean = crate::peek::sanitize(&text);
                     self.crown_doc_bodies.insert(
                         scope,
-                        NoteText {
-                            rev: meta.rev,
-                            text: Some(clean),
-                            tried: Instant::now(),
-                        },
+                        NoteText { rev: meta.rev, text: Some(clean), tried: Instant::now() },
                     );
                     if !read_only && text.len() > mesimon_core::board::NOTE_MAX_BYTES {
                         self.status = format!(
@@ -20862,9 +20850,9 @@ pub(crate) mod test_support {
                             .find(|m| m.scope == scope)
                             .map(|m| m.rev)
                             .or_else(|| {
-                                self.crown_doc_bodies.get(&scope).map(|raw| {
-                                    mesimon_core::text::fnv1a(raw.bytes()).max(1)
-                                })
+                                self.crown_doc_bodies
+                                    .get(&scope)
+                                    .map(|raw| mesimon_core::text::fnv1a(raw.bytes()).max(1))
                             });
                         if cur != Some(want) {
                             return Ok(Response::Err {
@@ -27654,7 +27642,10 @@ mod tests {
         assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier, None, "wrapped back to default");
         sent.borrow_mut().clear();
         app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
-        assert!(matches!(app.mode, Mode::Editor(Editor { purpose: EditorPurpose::Note { .. }, .. })));
+        assert!(matches!(
+            app.mode,
+            Mode::Editor(Editor { purpose: EditorPurpose::Note { .. }, .. })
+        ));
         ctrl_r(&mut app);
         assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
         assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier.as_deref(), Some("01QUICK"));
@@ -27682,10 +27673,18 @@ mod tests {
             sent.borrow_mut().clear();
             app.screen = Screen::Board;
             ctrl_r(&mut app);
-            assert!(!sent_contains(&sent, "SetTicketTier"), "seated board ({state:?}): {:?}", sent.borrow());
+            assert!(
+                !sent_contains(&sent, "SetTicketTier"),
+                "seated board ({state:?}): {:?}",
+                sent.borrow()
+            );
             app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
             ctrl_r(&mut app);
-            assert!(!sent_contains(&sent, "SetTicketTier"), "seated page ({state:?}): {:?}", sent.borrow());
+            assert!(
+                !sent_contains(&sent, "SetTicketTier"),
+                "seated page ({state:?}): {:?}",
+                sent.borrow()
+            );
             app.mode = Mode::Editor(Editor::new(
                 EditorPurpose::Note { ticket: ulid::Ulid(1), note: None },
                 EditBuffer::from_text("T".into(), 80),
@@ -27693,7 +27692,11 @@ mod tests {
                 Field::Body,
             ));
             ctrl_r(&mut app);
-            assert!(!sent_contains(&sent, "SetTicketTier"), "seated note ({state:?}): {:?}", sent.borrow());
+            assert!(
+                !sent_contains(&sent, "SetTicketTier"),
+                "seated note ({state:?}): {:?}",
+                sent.borrow()
+            );
             app.mode = Mode::Normal;
         }
         // Archived unstarted ticket: Note editor also blocks `^r` and `^R`.
@@ -27830,7 +27833,11 @@ mod tests {
         app.rich_keys = true;
         // Empty seat steps backward to the last tier ("deep") and persists immediately.
         ctrl_shift_r(&mut app);
-        assert!(sent_contains(&sent, "SetTicketTier") && sent_contains(&sent, "01DEEP"), "{:?}", sent.borrow());
+        assert!(
+            sent_contains(&sent, "SetTicketTier") && sent_contains(&sent, "01DEEP"),
+            "{:?}",
+            sent.borrow()
+        );
         // Seated card blocks `^R`.
         app.board_mut().sessions.push(mesimon_core::board::SessionRecord::new(
             uuid::Uuid::from_u128(10),
@@ -30377,7 +30384,11 @@ mod tests {
             }
             assert_eq!(app.mode, Mode::Normal, "grown: {grown}");
             assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
-            assert!(!sent_contains(&sent, "CreateSession"), "must not start agent: {:?}", sent.borrow());
+            assert!(
+                !sent_contains(&sent, "CreateSession"),
+                "must not start agent: {:?}",
+                sent.borrow()
+            );
             assert!(!sent_contains(&sent, "PromptSession"), "must not prompt: {:?}", sent.borrow());
             assert!(!sent_contains(&sent, "QueueAsk"), "must not queue start: {:?}", sent.borrow());
             assert!(app.empty_seat(ulid::Ulid(1)));
@@ -30441,7 +30452,11 @@ mod tests {
         );
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "SetTicketTier"), "{:?}", sent.borrow());
-        assert!(!sent_contains(&sent, "DropQueuedAsk"), "must preserve queued start: {:?}", sent.borrow());
+        assert!(
+            !sent_contains(&sent, "DropQueuedAsk"),
+            "must preserve queued start: {:?}",
+            sent.borrow()
+        );
         assert!(app.ctx().ticket_queued, "queued start stays waiting");
         assert_eq!(app.board.ticket(ulid::Ulid(1)).unwrap().tier.as_deref(), Some("01QUICK"));
         // Reopening again and pressing blank Enter with NO `^r` pick drops the queued start.
@@ -30584,7 +30599,8 @@ mod tests {
             } else {
                 app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
                 assert!(
-                    sent_contains(&sent, "ReviewPlan") && sent_contains(&sent, "accept: Some(true)")
+                    sent_contains(&sent, "ReviewPlan")
+                        && sent_contains(&sent, "accept: Some(true)")
                 );
             }
             assert!(sent_contains(&sent, "agy-plan/lead/call/design.md"), "{:?}", sent.borrow());
@@ -30734,7 +30750,11 @@ mod tests {
         // Blank Enter in `send plan back` refuses and sends nothing (never sends accept:false, "").
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert_eq!(app.status, "feedback takes words");
-        assert!(!sent_contains(&sent, "ReviewPlan") && !sent_contains(&sent, "DropQueuedAsk"), "{:?}", sent.borrow());
+        assert!(
+            !sent_contains(&sent, "ReviewPlan") && !sent_contains(&sent, "DropQueuedAsk"),
+            "{:?}",
+            sent.borrow()
+        );
         assert!(matches!(app.mode, Mode::Input { .. }));
 
         // Growing into the editor at `send plan back` also refuses blank ^s.
@@ -30743,7 +30763,11 @@ mod tests {
         sent.borrow_mut().clear();
         app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
         assert_eq!(app.status, "feedback takes words");
-        assert!(!sent_contains(&sent, "ReviewPlan") && !sent_contains(&sent, "DropQueuedAsk"), "{:?}", sent.borrow());
+        assert!(
+            !sent_contains(&sent, "ReviewPlan") && !sent_contains(&sent, "DropQueuedAsk"),
+            "{:?}",
+            sent.borrow()
+        );
         assert!(matches!(app.mode, Mode::Editor(_)));
         // Esc folds the editor back into the one-line field at `send plan back`;
         // cycling to `now` and `queued` must refuse blank Enter and NEVER drop
@@ -30755,7 +30779,11 @@ mod tests {
         sent.borrow_mut().clear();
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert_eq!(app.status, "nothing to send");
-        assert!(!sent_contains(&sent, "DropQueuedAsk") && !sent_contains(&sent, "PromptSession"), "{:?}", sent.borrow());
+        assert!(
+            !sent_contains(&sent, "DropQueuedAsk") && !sent_contains(&sent, "PromptSession"),
+            "{:?}",
+            sent.borrow()
+        );
         assert!(matches!(app.mode, Mode::Input { .. }));
 
         app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
@@ -30763,7 +30791,11 @@ mod tests {
         sent.borrow_mut().clear();
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert_eq!(app.status, "nothing to send");
-        assert!(!sent_contains(&sent, "DropQueuedAsk") && !sent_contains(&sent, "PromptSession"), "{:?}", sent.borrow());
+        assert!(
+            !sent_contains(&sent, "DropQueuedAsk") && !sent_contains(&sent, "PromptSession"),
+            "{:?}",
+            sent.borrow()
+        );
 
         // A `^r` tier-only pick on `now`/`queued` still applies the tier without dropping the queued ask.
         if let Mode::Input { purpose: InputPurpose::Prompt { tier, .. }, .. } = &mut app.mode {

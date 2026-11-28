@@ -493,10 +493,7 @@ mod tests {
         // from the board list (`Some(None) -> Some(Some(t1))`) or switching
         // tickets (`Some(Some(t1)) -> Some(Some(t2))`) is interactive.
         assert!(!is_interactive_request(&Request::Foreground { ticket: None }, None));
-        assert!(!is_interactive_request(
-            &Request::Foreground { ticket: Some("t1".into()) },
-            None
-        ));
+        assert!(!is_interactive_request(&Request::Foreground { ticket: Some("t1".into()) }, None));
         assert!(!is_interactive_request(&Request::Foreground { ticket: None }, Some(None)));
         assert!(is_interactive_request(
             &Request::Foreground { ticket: Some("t1".into()) },
@@ -691,7 +688,11 @@ mod tests {
         // Direct AC -> Battery while still engaged (no disengage in between).
         power.store(1, Ordering::Relaxed);
         wait_state(RemoteAwake::Battery);
-        assert_eq!(unsafe { libc::kill(pid1, 0) }, -1, "holder must exit when switching to battery");
+        assert_eq!(
+            unsafe { libc::kill(pid1, 0) },
+            -1,
+            "holder must exit when switching to battery"
+        );
 
         // Direct Battery -> Unknown reports PowerUnknown (not Battery).
         power.store(2, Ordering::Relaxed);

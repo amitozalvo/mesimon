@@ -452,11 +452,8 @@ impl Daemon {
                 body
             })
         };
-        let mut bodies: Vec<Reply> = crown_docs
-            .iter()
-            .chain(order)
-            .filter_map(|row| fit(&row.id))
-            .collect();
+        let mut bodies: Vec<Reply> =
+            crown_docs.iter().chain(order).filter_map(|row| fit(&row.id)).collect();
         // A description too long to ride with the list was left off it
         // (`control_notes`): it rides as a body, when it fits.
         if description.is_none() {
@@ -762,7 +759,11 @@ mod tests {
         let (build1, _) = d.shelf_plan().expect("crowned shelf plan");
         let item1 = build1.items.iter().find(|i| i.name == slot_name).expect("notes slot");
         match item1.body.as_ref().expect("built body") {
-            Shelved::Notes { notes: Reply::Notes { notes, description, crown_docs, .. }, bodies, .. } => {
+            Shelved::Notes {
+                notes: Reply::Notes { notes, description, crown_docs, .. },
+                bodies,
+                ..
+            } => {
                 assert_eq!(notes.len(), 1, "notes[0] stays regular Description");
                 assert_eq!(description.as_deref(), Some("Ticket brief"));
                 assert_eq!(crown_docs.len(), 2);

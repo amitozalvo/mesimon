@@ -3575,7 +3575,8 @@ mod tests {
             Some(CrownDocInput { path: "/state/CROWN.md", text: "Keep scopes small.\n" }),
             Some(CrownDocInput { path: "/repo/.mesimon/CROWN.md", text: "Run cargo ut.\n" }),
         );
-        let g = both.find("Global crown instructions (/state/CROWN.md):\nKeep scopes small.").unwrap();
+        let g =
+            both.find("Global crown instructions (/state/CROWN.md):\nKeep scopes small.").unwrap();
         let b = both
             .find("Board crown instructions (/repo/.mesimon/CROWN.md):\nRun cargo ut.")
             .unwrap();
@@ -3583,10 +3584,8 @@ mod tests {
 
         // Over-cap multibyte UTF-8 cuts on a char boundary and names the resolved path.
         let long = "א".repeat(CROWN_DOC_MAX_BYTES); // 8,192 bytes (2 bytes per char)
-        let capped = crown_view_with(
-            Some(CrownDocInput { path: "/state/CROWN.md", text: &long }),
-            None,
-        );
+        let capped =
+            crown_view_with(Some(CrownDocInput { path: "/state/CROWN.md", text: &long }), None);
         assert!(
             capped.contains(&format!(
                 "(/state/CROWN.md is {} bytes and this is its first {CROWN_DOC_MAX_BYTES}; read /state/CROWN.md for the rest)",
@@ -4698,10 +4697,7 @@ mod tests {
             Command::TicketSessions { ticket: t },
             Command::ArchivedTickets,
             Command::WriteNote { ticket: t, note: None, text: "x".into(), rev: None },
-            Command::CreateCrownDoc {
-                scope: crate::command::CrownScope::Global,
-                text: "x".into(),
-            },
+            Command::CreateCrownDoc { scope: crate::command::CrownScope::Global, text: "x".into() },
             Command::WriteCrownDoc {
                 scope: crate::command::CrownScope::Board,
                 text: "x".into(),

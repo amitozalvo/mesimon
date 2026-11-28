@@ -57,11 +57,8 @@ pub const BOARD_STUB_TEXT: &str = "\
 - **Workflow & conventions:**
 - **Review & merge preferences:**";
 
-pub const DEFAULT: CrownTemplate = CrownTemplate {
-    id: "default",
-    label: "Default",
-    text: STARTER_TEXT,
-};
+pub const DEFAULT: CrownTemplate =
+    CrownTemplate { id: "default", label: "Default", text: STARTER_TEXT };
 
 pub const TEMPLATES: &[CrownTemplate] = &[DEFAULT];
 

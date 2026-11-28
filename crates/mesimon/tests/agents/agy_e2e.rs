@@ -343,14 +343,20 @@ fn agy_plan_redraws_are_quiet_but_an_unseen_active_plan_wakes_the_crown() {
         hook_send(&h.paths.hook_sock(), &session, event, &body.to_string());
     };
     let review = || {
-        hook("AgyTitle", serde_json::json!({
-            "conversation_id": MINTED, "agent_state": "reviewing", "artifact_count": 2
-        }));
+        hook(
+            "AgyTitle",
+            serde_json::json!({
+                "conversation_id": MINTED, "agent_state": "reviewing", "artifact_count": 2
+            }),
+        );
     };
     let begin = || {
-        hook("AgyPreInvocation", serde_json::json!({
-            "conversationId": MINTED, "invocationNum": 0
-        }));
+        hook(
+            "AgyPreInvocation",
+            serde_json::json!({
+                "conversationId": MINTED, "invocationNum": 0
+            }),
+        );
     };
     let worker_id = worker.to_string();
     let wakes = || {
@@ -409,18 +415,16 @@ fn agy_plan_redraws_are_quiet_but_an_unseen_active_plan_wakes_the_crown() {
 
     begin();
     c.await_state(id, "next invocation", |s| *s == SessionState::Running);
-    assert!(matches!(c.request(Command::MoveTicket {
-        id: worker, column: "DONE".into(), before: None,
-    }), Response::Ok));
+    assert!(matches!(
+        c.request(Command::MoveTicket { id: worker, column: "DONE".into(), before: None }),
+        Response::Ok
+    ));
     h.restart();
     c = h.client("agy-plan-done");
     review();
     c.await_state(id, "the done card shows its plan", |s| *s == plan);
     assert_eq!(wakes(), 2);
-    assert!(matches!(
-        c.request(Command::ReclaimAll),
-        Response::Reclaimed { slept: 0, skipped: 0 }
-    ));
+    assert!(matches!(c.request(Command::ReclaimAll), Response::Reclaimed { slept: 0, skipped: 0 }));
     assert!(matches!(
         c.request(Command::SnoozeTicket {
             id: worker,
@@ -429,10 +433,7 @@ fn agy_plan_redraws_are_quiet_but_an_unseen_active_plan_wakes_the_crown() {
         }),
         Response::Err { .. }
     ));
-    assert!(matches!(
-        c.crown_sleep(crown_session, &key),
-        Response::AgentTicketUpdated { .. }
-    ));
+    assert!(matches!(c.crown_sleep(crown_session, &key), Response::AgentTicketUpdated { .. }));
     let parked = c.record(id);
     assert_eq!(parked.state, SessionState::Sleeping);
     assert_eq!(parked.agy_conversation_id.as_deref(), Some(MINTED));
@@ -3113,10 +3114,9 @@ fn an_autonomous_crown_answers_agy_questions_and_never_approvals() {
         c.crown_touches()
     );
     assert!(
-        c.record(worker_id)
-            .detail
-            .as_deref()
-            .is_some_and(|d| d.starts_with("plan sent back by ") && d.contains("Add error recovery steps.")),
+        c.record(worker_id).detail.as_deref().is_some_and(
+            |d| d.starts_with("plan sent back by ") && d.contains("Add error recovery steps.")
+        ),
         "{:?}",
         c.record(worker_id).detail
     );
@@ -3400,16 +3400,16 @@ fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes
         panic!("crown get_ticket before approve")
     };
     let req3 = view3.needs_you.unwrap().request.unwrap();
-    let approved = c.send(
-        crown,
-        Command::AgentAcceptPlan { key: worker_key, seen: view3.seen, request: req3 },
-    );
+    let approved = c
+        .send(crown, Command::AgentAcceptPlan { key: worker_key, seen: view3.seen, request: req3 });
     assert!(
         matches!(approved, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "accepted"),
         "{approved:?}"
     );
     bed.await_prompt(3, "turn", "[Approved] proposal.md");
-    c.await_state(worker_id, "worker running after crown approval", |s| *s == SessionState::Running);
+    c.await_state(worker_id, "worker running after crown approval", |s| {
+        *s == SessionState::Running
+    });
 }
 
 /// A fresh, private shared tmux server and the real board client for each case.

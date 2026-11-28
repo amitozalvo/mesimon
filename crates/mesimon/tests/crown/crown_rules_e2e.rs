@@ -687,7 +687,10 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
         }),
     );
     let refreshed = mcp.call_ok("list_board", json!({}));
-    assert_eq!(refreshed["crown_rules"], expected_v2, "live disk edit triggers content[0] re-delivery");
+    assert_eq!(
+        refreshed["crown_rules"], expected_v2,
+        "live disk edit triggers content[0] re-delivery"
+    );
     assert_eq!(listed(&mut c, sa), None);
 
     // Post-compaction refresh carries the current global + board instructions.
@@ -753,10 +756,7 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
     // (Settings › Crown › Playbook) remains ticket-independent.
     let starter = mesimon_core::crowndoc::STARTER_TEXT;
     assert!(matches!(
-        c.request(Command::CreateCrownDoc {
-            scope: CrownScope::Global,
-            text: starter.into(),
-        }),
+        c.request(Command::CreateCrownDoc { scope: CrownScope::Global, text: starter.into() }),
         Response::CrownDocWritten { scope: CrownScope::Global, deleted: false, meta: Some(_) }
     ));
     assert!(global_file.exists(), "CreateCrownDoc creates global CROWN.md");
@@ -785,10 +785,7 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
         other => panic!("ticket-scoped WriteCrownDoc must reject uncrowned ticket: {other:?}"),
     }
     let expected_starter = crown_view_with(
-        Some(CrownDocInput {
-            path: &global_file.display().to_string(),
-            text: starter,
-        }),
+        Some(CrownDocInput { path: &global_file.display().to_string(), text: starter }),
         Some(CrownDocInput {
             path: &board_file.display().to_string(),
             text: "Board rule v2: check goldens.",

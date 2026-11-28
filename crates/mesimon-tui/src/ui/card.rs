@@ -496,8 +496,7 @@ pub(super) fn render_workspace_selector(
                     Line::from(row2).style(theme.selected_row()),
                 ]
             } else {
-                let row2 =
-                    vec![Span::raw(" ".repeat(lead)), Span::styled("plan mode", dim1)];
+                let row2 = vec![Span::raw(" ".repeat(lead)), Span::styled("plan mode", dim1)];
                 let mut row3 = vec![Span::raw(" ".repeat(lead))];
                 row3.extend(ts);
                 vec![
@@ -1678,7 +1677,9 @@ pub(super) fn render(
         // summary, in the quiet register, T-1536), wrapped inside the card's
         // interior. Two rows (T-829): the gist, with the transcript one
         // focus away.
-        if let Some((words, thought)) = peek.and_then(|pk| pk.card.as_deref().map(|w| (w, pk.thought))) {
+        if let Some((words, thought)) =
+            peek.and_then(|pk| pk.card.as_deref().map(|w| (w, pk.thought)))
+        {
             let style = if thought { quiet } else { dim };
             for row in crate::peek::wrap(words, t_cells.saturating_sub(2), PEEK_ROWS) {
                 push(vec![Span::styled(format!("  {row}"), style)]);

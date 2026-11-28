@@ -24,8 +24,7 @@ use std::sync::{Arc, Mutex};
 
 /// Where WSL's PATH usually has PowerShell, for the case where interop is on
 /// but the System32 directory is not on PATH.
-pub const WSL_POWERSHELL: &str =
-    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+pub const WSL_POWERSHELL: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
 
 /// What the TUI's agent hold is called where the OS lists it (`pmset -g
 /// assertions`, `systemd-inhibit --list`).
@@ -783,7 +782,11 @@ mod tests {
         assert_eq!(remote_why("   "), "mesimon: Remote Control");
         let long = "a".repeat(200);
         let why = remote_why(&long);
-        assert!(why.len() < 128, "must fit macOS IOKit's 128-char assertion name cap: {}", why.len());
+        assert!(
+            why.len() < 128,
+            "must fit macOS IOKit's 128-char assertion name cap: {}",
+            why.len()
+        );
     }
 
     #[test]

@@ -90,7 +90,11 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
     let options: [(&str, &str); 4] = [
         ("Add default CROWN.md (recommended)", scope_right),
         (
-            if tier == Tier::Ascii { "View or edit playbook..." } else { "View or edit playbook…" },
+            if tier == Tier::Ascii {
+                "View or edit playbook..."
+            } else {
+                "View or edit playbook…"
+            },
             "inspect first",
         ),
         ("Skip for now", "basic rules only"),
@@ -100,10 +104,7 @@ fn draw_offer(f: &mut Frame, app: &App, idx: usize, scope: CrownScope) {
     let mut lines: Vec<Line<'static>> = vec![
         Line::default(),
         Line::from(Span::styled(
-            format!(
-                " {}",
-                truncate("This ticket can now coordinate other tickets across", text_w)
-            ),
+            format!(" {}", truncate("This ticket can now coordinate other tickets across", text_w)),
             theme.dim1(),
         )),
         Line::from(Span::styled(
@@ -270,8 +271,7 @@ pub(crate) fn wrap_playbook_lines(text: &str, width: usize) -> Vec<String> {
             continue;
         }
         let lead_spaces = raw.bytes().take_while(|b| *b == b' ').count();
-        let bullet_hang =
-            if !*is_fenced && raw[lead_spaces..].starts_with("- ") { 2 } else { 0 };
+        let bullet_hang = if !*is_fenced && raw[lead_spaces..].starts_with("- ") { 2 } else { 0 };
         let cont_indent = (lead_spaces + bullet_hang).min(width.saturating_sub(4));
         let cont_prefix = " ".repeat(cont_indent);
 
@@ -419,8 +419,7 @@ fn draw_playbook(f: &mut Frame, app: &App, scope: CrownScope, scroll: usize) {
         Some(bg) => theme.dim1().bg(bg),
         None => theme.dim1(),
     };
-    let blank_box_row =
-        || Line::from(vec![Span::raw("  "), Span::styled(" ".repeat(block), code)]);
+    let blank_box_row = || Line::from(vec![Span::raw("  "), Span::styled(" ".repeat(block), code)]);
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(inner_rows as usize);
     // 1 blank breathing row at top of `code_bg` box.
@@ -451,9 +450,13 @@ fn draw_playbook(f: &mut Frame, app: &App, scope: CrownScope, scroll: usize) {
 
     // Path / scope footer line directly above bottom border.
     let (lead, path_word, scope_word) = match (exists, scope) {
-        (false, CrownScope::Global) => (" Saves to ", "~/.local/state/mesimon/CROWN.md", " ∙ all boards"),
+        (false, CrownScope::Global) => {
+            (" Saves to ", "~/.local/state/mesimon/CROWN.md", " ∙ all boards")
+        }
         (false, CrownScope::Board) => (" Saves to ", ".mesimon/CROWN.md", " ∙ this board only"),
-        (true, CrownScope::Global) => (" Active: ", "~/.local/state/mesimon/CROWN.md", " ∙ all boards"),
+        (true, CrownScope::Global) => {
+            (" Active: ", "~/.local/state/mesimon/CROWN.md", " ∙ all boards")
+        }
         (true, CrownScope::Board) => (" Active: ", ".mesimon/CROWN.md", " ∙ this board only"),
     };
     let scope_word_clean = ascii_safe(tier, scope_word);

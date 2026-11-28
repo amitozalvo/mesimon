@@ -170,11 +170,7 @@ fn prefix_seal(file: &mut std::fs::File, len: u64) -> Option<u64> {
 /// missing, empty, non-regular, replaced or rewritten at the same length, or
 /// followed by any user prompt (`[Approved]`, `[Rejected]`, or plain input) or
 /// sibling feedback-requesting Markdown write.
-pub(crate) fn review_still_open(
-    path: &Path,
-    name: &str,
-    anchor: Option<TranscriptAnchor>,
-) -> bool {
+pub(crate) fn review_still_open(path: &Path, name: &str, anchor: Option<TranscriptAnchor>) -> bool {
     use rustix::fs::{open, Mode, OFlags};
     use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::fs::MetadataExt;

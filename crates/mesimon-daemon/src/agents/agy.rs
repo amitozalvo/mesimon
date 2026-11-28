@@ -1728,7 +1728,10 @@ mod tests {
         assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
         assert!(demoted.agy_candidate.is_none());
         let _ = Agy.parse_hook(
-            &frame(TITLE, json!({"conversation_id": ID, "agent_state": "idle", "artifact_count": 0})),
+            &frame(
+                TITLE,
+                json!({"conversation_id": ID, "agent_state": "idle", "artifact_count": 0}),
+            ),
             &mut rec,
         );
         assert_eq!(rec.agy_review_count, 0);

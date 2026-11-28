@@ -2936,7 +2936,10 @@ impl Daemon {
         let cause = asks_the_crown(self.board.crown_mode, seat.kind, change)?;
         // The merge gate identifies the board's done column, even if renamed.
         if cause == WakeCause::Planned
-            && matches!(change.from, SessionState::Unknown { reason: UnknownReason::DaemonRestarted })
+            && matches!(
+                change.from,
+                SessionState::Unknown { reason: UnknownReason::DaemonRestarted }
+            )
             && self
                 .board
                 .ticket(seat.ticket)

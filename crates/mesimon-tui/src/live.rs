@@ -483,8 +483,7 @@ impl Shot {
             let Some(bottom) = self.bottom_rule(i) else { return false };
             let width = |j: usize| self.rows[j].text.trim().chars().count();
             width(i - 1) == width(bottom)
-                && !(i + 1..bottom)
-                    .any(|j| self.rows[j].text.trim_start().starts_with(['▸', '●']))
+                && !(i + 1..bottom).any(|j| self.rows[j].text.trim_start().starts_with(['▸', '●']))
                 && !(is_agy_active_row(t).0 && has_agy_composer_ending_at(&self.rows, i - 1))
         })
     }
@@ -1917,12 +1916,17 @@ mod tests {
         );
         timer.cols = 120;
         timer.cursor = None;
-        assert_eq!(timer.box_holds(), Some(false), "focused active item hides cursor over placeholder");
+        assert_eq!(
+            timer.box_holds(),
+            Some(false),
+            "focused active item hides cursor over placeholder"
+        );
         assert!(!timer.agy_menu_open());
         let page = timer.for_page();
         let boxed = page.page_box().expect("timer box");
         let (view, _) = page.page_view(timer.anchor(), Some(boxed));
-        let timer_pos = view.iter().position(|&r| page.rows[r].text.contains("timer running")).unwrap();
+        let timer_pos =
+            view.iter().position(|&r| page.rows[r].text.contains("timer running")).unwrap();
         let box_pos = view.iter().position(|&r| r == boxed.0).unwrap();
         assert!(timer_pos < box_pos, "timer hoisted above the ask control");
 
@@ -2390,8 +2394,14 @@ mod tests {
         // An 80-col wrapped spinner whose continuation starts with `>= 4s` stays anchored on the spinner.
         let ge_wrap = Shot {
             rows: parse(
-                &[format!("⣿ {}", "x".repeat(78)), ">= 4s".into(), RULE.into(), "> ".into(), RULE.into()]
-                    .join("\n"),
+                &[
+                    format!("⣿ {}", "x".repeat(78)),
+                    ">= 4s".into(),
+                    RULE.into(),
+                    "> ".into(),
+                    RULE.into(),
+                ]
+                .join("\n"),
             ),
             cols: 80,
             cursor: Some((2, 3)),
@@ -2403,16 +2413,22 @@ mod tests {
         // and leaves the literal `└ Tip:` row unblanked.
         let separated = Shot {
             rows: parse(
-                &["⣿ Earlier braille line", "All checks passed.", "└ Tip: retain this receipt", RULE, "> ", RULE]
-                    .join("\n"),
+                &[
+                    "⣿ Earlier braille line",
+                    "All checks passed.",
+                    "└ Tip: retain this receipt",
+                    RULE,
+                    "> ",
+                    RULE,
+                ]
+                .join("\n"),
             ),
             cols: 80,
             cursor: Some((2, 4)),
         };
         let separated_page = separated.for_page();
         assert_eq!(
-            separated_page.rows[2].text,
-            "└ Tip: retain this receipt",
+            separated_page.rows[2].text, "└ Tip: retain this receipt",
             "short independent line stops spinner lookback from blanking literal Tip prose"
         );
         assert_eq!(separated_page.anchor(), 2);

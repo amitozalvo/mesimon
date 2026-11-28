@@ -854,9 +854,7 @@ impl Daemon {
     pub(super) fn control_agents_working(&self) -> bool {
         self.board.sessions.iter().any(|s| {
             mesimon_core::quiet::is_mid_turn(s)
-                || (s.kind.is_agent()
-                    && s.state.has_pane()
-                    && self.foregrounds.contains_key(&s.id))
+                || (s.kind.is_agent() && s.state.has_pane() && self.foregrounds.contains_key(&s.id))
         }) || !self.owed.is_empty()
     }
     fn control_drive_remote_awake(&mut self) {
@@ -1267,8 +1265,7 @@ impl Daemon {
             self.control_session_reply(peer, grant, command.id, reply, None, true);
             return;
         }
-        let prev_foreground =
-            self.control.peers.get(peer).and_then(|p| p.foreground_seen.clone());
+        let prev_foreground = self.control.peers.get(peer).and_then(|p| p.foreground_seen.clone());
         let interactive = crate::remote_awake::is_interactive_request(
             &command.request,
             prev_foreground.as_ref().map(|o| o.as_deref()),
@@ -1546,9 +1543,9 @@ impl Daemon {
         let print = interaction.then(|| interaction_print(tool, &frame.payload["tool_input"]));
         let known_plan = tool == "ExitPlanMode"
             && frame.payload["tool_use_id"].as_str().is_some_and(|call| {
-                self.board.session(id).is_some_and(|s| {
-                    s.on_plan_dialog() && s.dialog_call.as_deref() == Some(call)
-                })
+                self.board
+                    .session(id)
+                    .is_some_and(|s| s.on_plan_dialog() && s.dialog_call.as_deref() == Some(call))
             });
         let repeat = frame.event == "PermissionRequest"
             && frame.payload["tool_use_id"].is_null()
@@ -1753,7 +1750,8 @@ impl Daemon {
             api::DialogContent::Questions { .. } => Some(Reason::Question),
             api::DialogContent::Trust { .. } => None,
         };
-        let restop = reason.filter(|_| new_stop)
+        let restop = reason
+            .filter(|_| new_stop)
             .and_then(|reason| {
                 let stopped = SessionState::RequiresAction { reason };
                 self.board.sessions.iter().find(|s| s.id == id && s.state == stopped)
@@ -2892,9 +2890,7 @@ impl Daemon {
                 let event = match pending.answer {
                     DeliveryAnswer::Dialog(_)
                     | DeliveryAnswer::Revise { .. }
-                    | DeliveryAnswer::AcceptArtifactWithText { .. } => {
-                        "mesophon_dialog_answer"
-                    }
+                    | DeliveryAnswer::AcceptArtifactWithText { .. } => "mesophon_dialog_answer",
                     DeliveryAnswer::Approval { .. } => {
                         if status != "unknown" {
                             self.control.permissions.remove(&id);
@@ -3858,7 +3854,12 @@ impl Daemon {
                             q.send_on_accept = false;
                         }
                     }
-                    self.control_project(id, request, api::DialogContent::Plan { markdown }, new_stop);
+                    self.control_project(
+                        id,
+                        request,
+                        api::DialogContent::Plan { markdown },
+                        new_stop,
+                    );
                 }
             } else {
                 self.close_agy_dialog(id, DialogEdge::Closed);
@@ -4865,7 +4866,12 @@ impl Daemon {
     /// File one opened envelope, or give the answer it already had. Written
     /// while its browser was away, it lands where it can: a column the board
     /// has since lost becomes the default one, and a tag it lost is dropped.
-    fn control_filed(&mut self, grant: &Grant, id: ObjectId, body: serde_json::Value) -> (Reply, bool) {
+    fn control_filed(
+        &mut self,
+        grant: &Grant,
+        id: ObjectId,
+        body: serde_json::Value,
+    ) -> (Reply, bool) {
         let letter = api::read_letter(body);
         if let Some(api::Letter::Note(note)) = letter {
             return self.control_filed_note(grant, id, note);
@@ -5432,11 +5438,7 @@ impl Daemon {
         self.board_snapshot_for(live, true)
     }
 
-    fn board_snapshot_for(
-        &self,
-        live: bool,
-        include_crown_docs: bool,
-    ) -> (Reply, Option<usize>) {
+    fn board_snapshot_for(&self, live: bool, include_crown_docs: bool) -> (Reply, Option<usize>) {
         let columns = self.board.sorted_columns();
         let mut allowed_tags: Vec<_> = self
             .board
@@ -14465,10 +14467,7 @@ mod t1476_tests {
         };
         assert_eq!(member_notes.len(), 1);
         assert!(member_crown.is_empty());
-        assert!(matches!(
-            d.control_note(&member, &tid, "crown:global"),
-            Reply::Rejected { .. }
-        ));
+        assert!(matches!(d.control_note(&member, &tid, "crown:global"), Reply::Rejected { .. }));
     }
 }
 
@@ -14716,7 +14715,8 @@ mod t1518_tests {
             .unwrap();
             let transcript_dir = conv_dir.join(".system_generated/logs");
             std::fs::create_dir_all(&transcript_dir).unwrap();
-            let transcript_file = transcript_dir.canonicalize().unwrap().join("transcript_full.jsonl");
+            let transcript_file =
+                transcript_dir.canonicalize().unwrap().join("transcript_full.jsonl");
             std::fs::write(
                 &transcript_file,
                 format!(
@@ -14783,8 +14783,7 @@ mod t1518_tests {
             assert!(recovered.plan.as_deref().is_some_and(|p| p.contains("├── server.rs")));
 
             // FIFO at the saved note path fails closed without blocking startup recovery.
-            let saved_note_path =
-                crate::store::note_path(&d.paths, &worker_key, plan_note_id);
+            let saved_note_path = crate::store::note_path(&d.paths, &worker_key, plan_note_id);
             let saved_note_bytes = std::fs::read(&saved_note_path).unwrap();
             std::fs::remove_file(&saved_note_path).unwrap();
             let c_fifo = std::ffi::CString::new(saved_note_path.to_str().unwrap()).unwrap();
@@ -14921,7 +14920,9 @@ mod t1518_tests {
 mod t1527_remote_awake_tests {
     use super::*;
 
-    fn paired_daemon(dir: &std::path::Path) -> (Daemon, mesimon_team::crypto::DeviceKeys, Grant, String) {
+    fn paired_daemon(
+        dir: &std::path::Path,
+    ) -> (Daemon, mesimon_team::crypto::DeviceKeys, Grant, String) {
         let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir);
         let credential = mesimon_team::wire::Credential::generate();
         d.control.identity = Some(hex::encode(&credential.hash()));
@@ -15010,15 +15011,15 @@ mod t1527_remote_awake_tests {
         // Write a real transcript file so `control_transcript` takes the async
         // background-read path (returning `None` from `control_transcript`).
         let transcript_path = dir.path().join("transcript.jsonl");
-        std::fs::write(
-            &transcript_path,
-            "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n",
-        )
-        .unwrap();
+        std::fs::write(&transcript_path, "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n")
+            .unwrap();
         d.board.sessions[0].transcript_path = Some(transcript_path.to_string_lossy().into_owned());
 
         // 1. Reconnect Foreground (None -> Some(t1)) is passive.
-        d.control_command(&peer, cmd(&d, 1, api::Request::Foreground { ticket: Some(t1.to_string()) }));
+        d.control_command(
+            &peer,
+            cmd(&d, 1, api::Request::Foreground { ticket: Some(t1.to_string()) }),
+        );
         assert!(
             !d.control.remote_awake_policy.is_engaged(Instant::now()),
             "initial Foreground on connect/reconnect must not arm keep-awake"
@@ -15035,7 +15036,10 @@ mod t1527_remote_awake_tests {
         );
 
         // 3. Explicit ticket switch (Some(t1) -> Some(t2)) DOES arm.
-        d.control_command(&peer, cmd(&d, 3, api::Request::Foreground { ticket: Some(t2.to_string()) }));
+        d.control_command(
+            &peer,
+            cmd(&d, 3, api::Request::Foreground { ticket: Some(t2.to_string()) }),
+        );
         assert!(
             d.control.remote_awake_policy.is_engaged(Instant::now()),
             "switching from one known ticket to another must arm keep-awake"
@@ -15110,7 +15114,10 @@ mod t1527_remote_awake_tests {
         let retired_gen = d.control.remote_awake_generation;
         d.control.remote_awake_stop_async();
         d.on_remote_awake(retired_gen, api::RemoteAwake::Holding);
-        assert_eq!(d.control.awake, None, "retired worker generation must not overwrite awake state");
+        assert_eq!(
+            d.control.awake, None,
+            "retired worker generation must not overwrite awake state"
+        );
         d.control.remote_awake_shutdown();
     }
 

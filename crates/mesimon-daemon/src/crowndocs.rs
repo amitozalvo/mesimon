@@ -255,10 +255,7 @@ impl Sampler {
     ) -> (Response, Refresh) {
         let pre = self.refresh(paths);
         let Some(path) = paths.crown_file_for(scope) else {
-            return (
-                Response::Err { message: "global state directory unavailable".into() },
-                pre,
-            );
+            return (Response::Err { message: "global state directory unavailable".into() }, pre);
         };
         if let Some(message) = note_size_error(&text) {
             return (Response::Err { message }, pre);
@@ -311,9 +308,7 @@ impl Sampler {
                 pre,
             ),
             Err(CreateErr::Io(e)) => (
-                Response::Err {
-                    message: format!("could not write {}: {e}", scope.rail_label()),
-                },
+                Response::Err { message: format!("could not write {}: {e}", scope.rail_label()) },
                 pre,
             ),
         }
@@ -332,10 +327,7 @@ impl Sampler {
     ) -> (Response, Refresh) {
         let pre = self.refresh(paths);
         let Some(path) = paths.crown_file_for(scope) else {
-            return (
-                Response::Err { message: "global state directory unavailable".into() },
-                pre,
-            );
+            return (Response::Err { message: "global state directory unavailable".into() }, pre);
         };
         if let Ok(md) = std::fs::symlink_metadata(&path) {
             if !md.file_type().is_file() {
@@ -402,7 +394,9 @@ impl Sampler {
             Ok(rev) => rev,
             Err(e) => {
                 return (
-                    Response::Err { message: format!("could not write {}: {e}", scope.rail_label()) },
+                    Response::Err {
+                        message: format!("could not write {}: {e}", scope.rail_label()),
+                    },
                     pre,
                 );
             }
@@ -625,10 +619,8 @@ mod tests {
         let _ = s.refresh(&paths);
         let d1 = s.view_digest().to_string();
         assert_ne!(d1, digest_before);
-        same_len_tail_edit.replace_range(
-            mcp::CROWN_DOC_MAX_BYTES + 64..mcp::CROWN_DOC_MAX_BYTES + 65,
-            "b",
-        );
+        same_len_tail_edit
+            .replace_range(mcp::CROWN_DOC_MAX_BYTES + 64..mcp::CROWN_DOC_MAX_BYTES + 65, "b");
         std::fs::write(&board_path, &same_len_tail_edit).unwrap();
         let tail_refresh = s.refresh(&paths);
         assert!(tail_refresh.rules_changed, "edit past 4 KiB cap must invalidate crown_rules");
@@ -812,12 +804,8 @@ mod tests {
 
         // Competing external edit to the empty file bumps `rev`, so stale write fails closed.
         std::fs::write(&global_path, "\n").unwrap();
-        let (stale_empty, _) = s_empty.write(
-            &paths,
-            CrownScope::Global,
-            "raced edit".into(),
-            Some(empty_rev),
-        );
+        let (stale_empty, _) =
+            s_empty.write(&paths, CrownScope::Global, "raced edit".into(), Some(empty_rev));
         assert!(
             matches!(stale_empty, Response::Err { ref message } if message.contains("changed on disk")),
             "{stale_empty:?}"

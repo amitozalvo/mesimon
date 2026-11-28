@@ -294,12 +294,7 @@ pub struct FileStamp {
 impl FileStamp {
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            modified: meta.modified().ok(),
-            len: meta.len(),
-        }
+        Self { dev: meta.dev(), ino: meta.ino(), modified: meta.modified().ok(), len: meta.len() }
     }
 
     /// `None` when `path` cannot be read.

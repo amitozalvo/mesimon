@@ -385,7 +385,9 @@ mod tests {
         let with_timer = "1 artifact · /artifact to review\n──────────\n> Plan mode: research & plan only (shift+tab to cycle)\n──────────\n  ● [15:22:54] 1h 37m timer running\n──────────\n";
         assert_eq!(
             artifact_view(
-                &format!("{with_timer}~/repo\n? for shortcuts                     plan · Gemini · high"),
+                &format!(
+                    "{with_timer}~/repo\n? for shortcuts                     plan · Gemini · high"
+                ),
                 request
             ),
             Some(ArtifactView::Closed)
@@ -401,7 +403,9 @@ mod tests {
         let proposal_req = "agy-plan/conversation/call/proposal.md";
         assert_eq!(
             artifact_view(
-                &format!("{auto_box}? for shortcuts                     auto · Gemini 4 Carbon · high"),
+                &format!(
+                    "{auto_box}? for shortcuts                     auto · Gemini 4 Carbon · high"
+                ),
                 proposal_req
             ),
             Some(ArtifactView::Closed)
@@ -431,10 +435,7 @@ mod tests {
                 Some(ArtifactView::Selected)
             );
         }
-        assert_eq!(
-            artifact_view(&format!("{bare_box}esc to cancel"), proposal_req),
-            None
-        );
+        assert_eq!(artifact_view(&format!("{bare_box}esc to cancel"), proposal_req), None);
         // 80-column wrap splitting `esc` and `Done` across adjacent rows.
         assert_eq!(
             artifact_view(&panel.replace("esc Done", "esc\nDone"), request),

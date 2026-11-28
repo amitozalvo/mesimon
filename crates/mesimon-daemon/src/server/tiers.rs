@@ -203,28 +203,22 @@ impl Daemon {
                 return Response::Err { message: "no such ticket".into() };
             };
             if t.is_archived() {
-                return Response::Err {
-                    message: format!("{} is archived", t.short_key),
-                };
+                return Response::Err { message: format!("{} is archived", t.short_key) };
             }
             let has_seat = self.board.agent_or_corpse(id).is_some()
-                || self
-                    .board
-                    .sessions
-                    .iter()
-                    .any(|s| s.ticket == id && s.kind.is_agent() && (s.state.is_live() || s.codex_stopping));
-            let active_start = self
-                .pending_spawns
-                .iter()
-                .any(|p| p.ticket == id && p.kind.is_agent())
-                || self.pending_resumes.iter().any(|p| p.ticket == id)
-                || self.worktrees.get(&id).is_some_and(|w| {
-                    matches!(
-                        w.status,
-                        crate::worktree::BindingStatus::Queued
-                            | crate::worktree::BindingStatus::Provisioning
-                    )
+                || self.board.sessions.iter().any(|s| {
+                    s.ticket == id && s.kind.is_agent() && (s.state.is_live() || s.codex_stopping)
                 });
+            let active_start =
+                self.pending_spawns.iter().any(|p| p.ticket == id && p.kind.is_agent())
+                    || self.pending_resumes.iter().any(|p| p.ticket == id)
+                    || self.worktrees.get(&id).is_some_and(|w| {
+                        matches!(
+                            w.status,
+                            crate::worktree::BindingStatus::Queued
+                                | crate::worktree::BindingStatus::Provisioning
+                        )
+                    });
             if has_seat || active_start {
                 return Response::Err {
                     message: format!(
