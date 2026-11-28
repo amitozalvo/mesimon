@@ -52740,3 +52740,48 @@ Bash 3.2 with `set -u`. Its Darwin branch left that array empty. The
 configure argument array now starts with the prefix and utf8proc flags,
 and Linux appends its static-link flag. The ncurses terminfo array already
 has two arguments on Darwin and three on Linux before expansion.
+
+## The twelfth simplify pass (T-1563, 2026-11-28, stock "/simplify")
+
+A benchmark run of Claude Code's stock `/simplify` beside the custom recipe (T-1547), over the
+257 commits since the eleventh pass (`fe66e388..1ca0a185`, production code only: 160 files,
+about 45K added lines). Four reviewers, one per angle (reuse, simplification, efficiency,
+altitude), each over the whole range, then one applier. Behaviour, the wire, every state file
+and every word are unchanged, and no golden moved. HEAD had drifted from `rustfmt.toml` in 28
+files; that formatting is its own commit, so the pass's diff is the change alone (13 files,
++233 −258).
+
+**Applied.**
+- One home each. `person_hand::is_author(by, id)` (no `String` per session per hand) beside
+  `author()`, used by the TUI's asker readers, `hand_asker` and the ticket page's raised mark.
+  The page also uses `transcript::agent_word` and `raise_order` instead of its own copies.
+  `opener` re-exports the daemon's `caffeine::{is_wsl, which_on_path}` (a third copy had
+  appeared). `Daemon::save_ticket_change` is the save-and-roll-back that both
+  `with_ticket_saved` and `save_person_hands` now call. `remote_awake::read_global_pref` is
+  `pref_flag`. `plan_note_body` is `lossy_preview` over the whole text.
+  `artifacts::{PLAN_PREFIX, is_plan_request, plan_lead}` replace the `"agy-plan/"` literal at
+  nine sites.
+- Simpler shapes. CROWN.md writes stage their temporary file once (`crowndocs::stage`), and the
+  create and write tails share `Sampler::written`. `load_one` opens through `open_regular`. The
+  TUI's `NoteText::fresh` and `want_crown_doc` replace four copies of the retry rule, and
+  `crown_playbook_scrolls` is now derived from `crown_playbook_max_scroll`. The keep-awake
+  `Handle` remembers `last_sent: Option<(bool, bool)>`, and `Worker::run` releases its hold at
+  one exit. `Control::remote_awake_take` serves both stop paths. `reset_agy_seat` replaces four
+  copies of the same three calls.
+- Efficiency. A phone board builds each agent's `phone_hands` once (`phone_hand_of` reads the
+  open one from it). A phone request borrows `foreground_seen` instead of cloning it.
+
+**Deferred.**
+- `hook_frame` re-derives agy facts the parser knows: a larger agy-hook change.
+- `Request::is_read` would join two hand-kept request lists.
+- The TUI's `visit_hands` clones every hand for a count.
+- `prefs.json` is read twice every 2 s by two TUI reconcilers.
+- `control_agents_working` runs on every tick.
+- Three plan-review accessors repeat one match.
+- `crown_mid_turn` makes two passes over `queued`.
+- `Owed::track_agy_command`'s guard is repeated at both callers.
+- `cost::AGY_OPEN` duplicates `artifacts::FLAGS`.
+- `remote_awake`'s private `FileStamp` would change re-read timing.
+- `launched_in_plan`'s agy arm and `crown_agy_wakes` as a fourth store each need a test or a
+  state change.
+- `mesimon_core::hand` (1,733 lines, wired into nothing) is the person's call.

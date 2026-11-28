@@ -540,20 +540,21 @@ impl Control {
         }
     }
     pub(super) fn remote_awake_stop_async(&mut self) {
-        self.remote_awake_generation += 1;
-        self.remote_awake_policy.clear();
-        if let Some(mut handle) = self.remote_awake.take() {
+        if let Some(mut handle) = self.remote_awake_take() {
             handle.stop_async();
         }
-        self.awake = None;
     }
     pub(super) fn remote_awake_shutdown(&mut self) {
-        self.remote_awake_generation += 1;
-        self.remote_awake_policy.clear();
-        if let Some(mut handle) = self.remote_awake.take() {
+        if let Some(mut handle) = self.remote_awake_take() {
             handle.shutdown();
         }
+    }
+    /// Retire the keep-awake worker's state and hand over its handle to stop.
+    fn remote_awake_take(&mut self) -> Option<crate::remote_awake::Handle> {
+        self.remote_awake_generation += 1;
+        self.remote_awake_policy.clear();
         self.awake = None;
+        self.remote_awake.take()
     }
     pub(super) fn send(&mut self, wire: Wire) {
         if self.jobs.as_ref().is_some_and(|tx| tx.try_send(wire).is_err()) {
@@ -1265,10 +1266,13 @@ impl Daemon {
             self.control_session_reply(peer, grant, command.id, reply, None, true);
             return;
         }
-        let prev_foreground = self.control.peers.get(peer).and_then(|p| p.foreground_seen.clone());
         let interactive = crate::remote_awake::is_interactive_request(
             &command.request,
-            prev_foreground.as_ref().map(|o| o.as_deref()),
+            self.control
+                .peers
+                .get(peer)
+                .and_then(|p| p.foreground_seen.as_ref())
+                .map(|o| o.as_deref()),
         );
         if let Some(p) = self.control.peers.get_mut(peer) {
             p.high = command.id;
@@ -2028,7 +2032,9 @@ impl Daemon {
         };
         let kind = self.session_kind(id);
         let codex = codex_shapes(kind, dialog);
-        let accepts = if kind == SessionKind::Agy && dialog.request.starts_with("agy-plan/") {
+        let accepts = if kind == SessionKind::Agy
+            && crate::agents::agy::artifacts::is_plan_request(&dialog.request)
+        {
             if !self
                 .board
                 .session(id)
@@ -2375,11 +2381,7 @@ impl Daemon {
                         .is_some_and(|rec| rec.id == id && rec.started_by.is_some())
             }
         };
-        let conversation = pending
-            .request
-            .strip_prefix("agy-plan/")
-            .and_then(|r| r.split_once('/'))
-            .map(|(lead, _)| lead);
+        let conversation = crate::agents::agy::artifacts::plan_lead(&pending.request);
         let same_seat = self.board.pane_target(pending.ticket).is_some_and(|s| {
             s.id == id
                 && !s.observe_only()
@@ -2552,7 +2554,7 @@ impl Daemon {
                 (Deliverer::Crown { .. }, DeliveryAnswer::Dialog(_))
             );
             let step = match standing {
-                None if pending.request.starts_with("agy-plan/") => {
+                None if crate::agents::agy::artifacts::is_plan_request(&pending.request) => {
                     Err("artifact changed; read the current card")
                 }
                 None => Err("state_changed"),
@@ -2585,7 +2587,9 @@ impl Daemon {
             // tick is remembered for one key, so the next screen must show it.
             pending.walk.toggled = None;
             let sent = step.and_then(|step| {
-                if kind == SessionKind::Agy && pending.request.starts_with("agy-plan/") {
+                if kind == SessionKind::Agy
+                    && crate::agents::agy::artifacts::is_plan_request(&pending.request)
+                {
                     use crate::plan_dialog::ArtifactView;
                     let (view, accept) = match step {
                         DialogStep::OpenArtifacts => (ArtifactView::Closed, false),
@@ -3754,6 +3758,13 @@ impl Daemon {
         Some(api::DialogContent::Questions { questions })
     }
 
+    /// Drop the seat's pending agy call, its permission and its dialog.
+    fn reset_agy_seat(&mut self, id: uuid::Uuid) {
+        self.control.agy_calls.remove(&id);
+        self.control_cancel_permission(id);
+        self.close_agy_dialog(id, DialogEdge::Closed);
+    }
+
     /// Close a non-trust dialog projected on an agy seat with `edge` (T-1235).
     fn close_agy_dialog(&mut self, id: uuid::Uuid, edge: DialogEdge) {
         let non_trust = self
@@ -3813,9 +3824,7 @@ impl Daemon {
                     .is_some_and(|new| new != old)
             })
         {
-            self.control.agy_calls.remove(&id);
-            self.control_cancel_permission(id);
-            self.close_agy_dialog(id, DialogEdge::Closed);
+            self.reset_agy_seat(id);
         }
         if frame.event == agy::TITLE
             && frame.payload["agent_state"] == "reviewing"
@@ -3864,7 +3873,11 @@ impl Daemon {
             } else {
                 self.close_agy_dialog(id, DialogEdge::Closed);
             }
-        } else if self.control.dialogs.get(&id).is_some_and(|d| d.request.starts_with("agy-plan/"))
+        } else if self
+            .control
+            .dialogs
+            .get(&id)
+            .is_some_and(|d| crate::agents::agy::artifacts::is_plan_request(&d.request))
             && self.board.session(id).is_some_and(|s| s.agy_plan_request.is_none())
             && matches!(frame.event.as_str(), agy::POST_TOOL_USE | agy::TITLE)
         {
@@ -3949,9 +3962,7 @@ impl Daemon {
                     } else if agent_state == Some("idle")
                         && !self.board.session(id).is_some_and(|s| s.agy_background_tasks > 0)
                     {
-                        self.control.agy_calls.remove(&id);
-                        self.control_cancel_permission(id);
-                        self.close_agy_dialog(id, DialogEdge::Closed);
+                        self.reset_agy_seat(id);
                     }
                 }
             }
@@ -4003,15 +4014,11 @@ impl Daemon {
                 if frame.payload.get("fullyIdle").and_then(serde_json::Value::as_bool)
                     != Some(false)
                 {
-                    self.control.agy_calls.remove(&id);
-                    self.control_cancel_permission(id);
-                    self.close_agy_dialog(id, DialogEdge::Closed);
+                    self.reset_agy_seat(id);
                 }
             }
             agy::SESSION_START => {
-                self.control.agy_calls.remove(&id);
-                self.control_cancel_permission(id);
-                self.close_agy_dialog(id, DialogEdge::Closed);
+                self.reset_agy_seat(id);
             }
             _ => {}
         }
@@ -5704,6 +5711,7 @@ impl Daemon {
         s: &SessionRecord,
         (doing, said, live): AgentWords,
     ) -> api::Agent {
+        let hands = phone_hands(t, s);
         api::Agent {
             tier: Some(Self::launched_tier(s)),
             since: s.state_changed_at,
@@ -5751,8 +5759,8 @@ impl Daemon {
             promptable: self.control_target(&t.id.to_string(), &s.id.to_string()).is_some(),
             exit: agent_exit(s).filter(|_| !s.codex_stopping),
             card_answers: self.control_dialog_of(s).map(|d| dialog_card_answers(s.kind, d)),
-            hand: phone_hand(t, s),
-            hands: phone_hands(t, s),
+            hand: phone_hand_of(t, s, &hands),
+            hands,
         }
     }
 
@@ -6554,17 +6562,23 @@ fn agent_exit(s: &SessionRecord) -> Option<api::AgentExit> {
 /// The ticket's raised hand for a phone (T-1304), on the agent that raised
 /// it, as the ticket page reads it (`transcript::hand_of`): another agent's
 /// hand is not this conversation's.
+#[cfg(test)]
 fn phone_hand(t: &Ticket, s: &SessionRecord) -> Option<api::Hand> {
+    phone_hand_of(t, s, &phone_hands(t, s))
+}
+
+/// `hands` being `phone_hands(t, s)`.
+fn phone_hand_of(t: &Ticket, s: &SessionRecord, hands: &[api::HandRow]) -> Option<api::Hand> {
     if let Some(raised) = t.raised.as_ref() {
         if let Some(ms) = raised.ms_for(s.id) {
             return Some(api::Hand { ms, reason: mesimon_core::text::scrub_text(&raised.reason) });
         }
     }
     // An older page reads one hand: this agent's oldest open one.
-    phone_hands(t, s)
-        .into_iter()
+    hands
+        .iter()
         .find(|h| h.closed_by.is_none())
-        .map(|h| api::Hand { ms: h.ms, reason: h.reason })
+        .map(|h| api::Hand { ms: h.ms, reason: h.reason.clone() })
 }
 
 /// This agent's own hands for the person (phase 1), raise order: the open
@@ -8385,7 +8399,7 @@ fn agy_dialog_step(
     screen: &str,
     walk: &Walk,
 ) -> Result<DialogStep, Miss> {
-    if dialog.request.starts_with("agy-plan/") {
+    if crate::agents::agy::artifacts::is_plan_request(&dialog.request) {
         use crate::plan_dialog::{artifact_view, ArtifactView};
         if !agy_plan_answer(response) {
             return Err(Miss::ShapeUnrecognised);

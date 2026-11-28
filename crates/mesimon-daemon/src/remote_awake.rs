@@ -171,13 +171,7 @@ pub fn classify_state(
 /// Read the global `keep_awake_remote` boolean from `prefs.json`.
 /// Missing, unreadable, or non-boolean values read as `false` (off by default).
 pub fn read_global_pref(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|v| v.get(PrefKey::KeepAwakeRemote.name())?.as_bool())
-        .unwrap_or(false)
+    crate::server::pref_flag(path, PrefKey::KeepAwakeRemote.name()).unwrap_or(false)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,9 +198,8 @@ enum WorkerCmd {
 pub struct Handle {
     tx: Option<Sender<WorkerCmd>>,
     thread: Option<JoinHandle<()>>,
-    sent_initial: bool,
-    last_paired: bool,
-    last_engaged: bool,
+    /// The `(paired, engaged)` last sent, none before the first.
+    last_sent: Option<(bool, bool)>,
 }
 
 impl Handle {
@@ -263,17 +256,15 @@ impl Handle {
             })
             .ok();
         let tx = thread.as_ref().map(|_| tx);
-        Self { tx, thread, sent_initial: false, last_paired: false, last_engaged: false }
+        Self { tx, thread, last_sent: None }
     }
 
     /// Non-blocking state update for the worker thread.
     pub fn update(&mut self, paired: bool, engaged: bool) {
-        if self.sent_initial && self.last_paired == paired && self.last_engaged == engaged {
+        if self.last_sent == Some((paired, engaged)) {
             return;
         }
-        self.sent_initial = true;
-        self.last_paired = paired;
-        self.last_engaged = engaged;
+        self.last_sent = Some((paired, engaged));
         if let Some(tx) = &self.tx {
             let _ = tx.send(WorkerCmd::Update { paired, engaged });
         }
@@ -337,34 +328,25 @@ where
     P: Fn() -> PowerSource,
     F: Fn(RemoteAwake),
 {
+    /// Runs until a `Shutdown`, a dropped handle or a pass that stops, then
+    /// releases the hold.
     fn run(&mut self, rx: &Receiver<WorkerCmd>) {
-        loop {
-            if !self.drain(rx) {
-                self.keeper.drive(false);
-                return;
-            }
+        while self.drain(rx) {
             let beat = match self.pass(rx) {
                 PassOutcome::Active => self.beat_active,
                 PassOutcome::Idle => self.beat_idle,
-                PassOutcome::Stop => {
-                    self.keeper.drive(false);
-                    return;
-                }
+                PassOutcome::Stop => break,
             };
-            match rx.recv_timeout(beat) {
-                Ok(cmd) => {
-                    if !self.apply_cmd(cmd) {
-                        self.keeper.drive(false);
-                        return;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.keeper.drive(false);
-                    return;
-                }
+            let go = match rx.recv_timeout(beat) {
+                Ok(cmd) => self.apply_cmd(cmd),
+                Err(RecvTimeoutError::Timeout) => true,
+                Err(RecvTimeoutError::Disconnected) => false,
+            };
+            if !go {
+                break;
             }
         }
+        self.keeper.drive(false);
     }
 
     fn drain(&mut self, rx: &Receiver<WorkerCmd>) -> bool {

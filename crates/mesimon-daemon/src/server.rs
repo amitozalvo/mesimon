@@ -3635,7 +3635,7 @@ fn rebase_first() -> &'static str {
 /// One boolean key of a `prefs.json` (T-613): `None` where the file, the
 /// key or the type is not there, so the next file is asked. The TUI owns
 /// the file; this reads one flag of it at the moment the daemon decides.
-fn pref_flag(path: &std::path::Path, key: &str) -> Option<bool> {
+pub(crate) fn pref_flag(path: &std::path::Path, key: &str) -> Option<bool> {
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str::<serde_json::Value>(&text).ok()?.get(key)?.as_bool()
 }
@@ -15603,7 +15603,20 @@ impl Daemon {
     /// stays as it was and nothing is broadcast (phase 1: no success the
     /// next restart would not find).
     fn with_ticket_saved(&mut self, id: ulid::Ulid, f: impl FnOnce(&mut Ticket)) -> Response {
-        let Some(t) = self.board.ticket_mut(id) else { return no_such_ticket() };
+        match self.save_ticket_change(id, f) {
+            Ok(()) => Response::Ok,
+            Err(message) => Response::Err { message },
+        }
+    }
+
+    /// Change a ticket, save and broadcast once. A save that fails leaves
+    /// memory as it was and says why.
+    fn save_ticket_change(
+        &mut self,
+        id: ulid::Ulid,
+        f: impl FnOnce(&mut Ticket),
+    ) -> Result<(), String> {
+        let Some(t) = self.board.ticket_mut(id) else { return Err("no such ticket".into()) };
         let before = t.clone();
         f(t);
         let t = t.clone();
@@ -15611,10 +15624,10 @@ impl Daemon {
             if let Some(t) = self.board.ticket_mut(id) {
                 *t = before;
             }
-            return Response::Err { message: format!("the ticket could not be saved: {e}") };
+            return Err(format!("the ticket could not be saved: {e}"));
         }
         self.broadcast();
-        Response::Ok
+        Ok(())
     }
 
     fn with_ticket(&mut self, id: ulid::Ulid, f: impl FnOnce(&mut Ticket)) -> Response {

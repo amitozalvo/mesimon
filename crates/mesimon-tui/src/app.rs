@@ -1793,6 +1793,13 @@ pub struct NoteText {
     tried: Instant,
 }
 
+impl NoteText {
+    /// Holds `rev`'s body, or failed fetching it less than `NOTE_RETRY` ago.
+    fn fresh(&self, rev: u64) -> bool {
+        self.rev == rev && (self.text.is_some() || self.tried.elapsed() < NOTE_RETRY)
+    }
+}
+
 /// A prompt field's position in the ask history while `↑`/`↓` walk it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryWalk {
@@ -2233,9 +2240,8 @@ pub struct App {
     /// `esc` or `Skip for now` in `Mode::CrownOffer` silenced the automatic
     /// offer for the rest of this TUI session (T-1554).
     pub(crate) crown_offer_skipped_session: bool,
-    /// Whether the wrapped preview in `Mode::CrownPlaybook` overflowed on its
-    /// last draw, and its max scroll offset (T-1554).
-    pub(crate) crown_playbook_scrolls: std::cell::Cell<bool>,
+    /// The wrapped preview's max scroll offset in `Mode::CrownPlaybook` on its
+    /// last draw; above zero when it overflowed (T-1554).
     pub(crate) crown_playbook_max_scroll: std::cell::Cell<usize>,
     /// Bolts between the crown's card and a linked board's name (T-733).
     pub(crate) link_strikes: Vec<crate::strike::LinkStrike>,
@@ -3182,7 +3188,6 @@ impl App {
             crown_doc_bodies: std::collections::HashMap::new(),
             crown_doc_disk_probe: std::collections::HashMap::new(),
             crown_offer_skipped_session: false,
-            crown_playbook_scrolls: std::cell::Cell::new(false),
             crown_playbook_max_scroll: std::cell::Cell::new(0),
             link_strikes: Vec::new(),
             link_lit: None,
@@ -7248,12 +7253,7 @@ impl App {
         if let Mode::CrownPlaybook { scope, .. } = self.mode {
             if let Some(c) = self.crown_docs.iter().find(|m| m.scope == scope) {
                 let rev = c.rev;
-                let fresh = self.crown_doc_bodies.get(&scope).is_some_and(|n| {
-                    n.rev == rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
-                });
-                if !fresh {
-                    changed |= self.poll_crown_doc(scope, rev);
-                }
+                changed |= self.want_crown_doc(scope, rev);
             }
         }
         let Screen::Ticket { ticket, .. } = self.screen else {
@@ -7271,20 +7271,11 @@ impl App {
             }
         }
         if let Some(RailRow::CrownDoc(c)) = self.rail_row() {
-            let scope = c.scope;
-            let rev = c.rev;
-            let fresh = self.crown_doc_bodies.get(&scope).is_some_and(|n| {
-                n.rev == rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
-            });
-            if !fresh {
-                changed |= self.poll_crown_doc(scope, rev);
-            }
+            let (scope, rev) = (c.scope, c.rev);
+            changed |= self.want_crown_doc(scope, rev);
         }
         for (id, rev) in wanted {
-            let fresh = self.notes.get(&id).is_some_and(|n| {
-                n.rev == rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
-            });
-            if fresh {
+            if self.notes.get(&id).is_some_and(|n| n.fresh(rev)) {
                 continue;
             }
             changed |= self.poll_note(ticket, id, rev);
@@ -7342,19 +7333,25 @@ impl App {
             .and_then(|n| n.text.as_deref())
     }
 
+    /// Fetches the scope's CROWN.md body unless `rev`'s is held or was just
+    /// refused; true when a body arrived.
+    fn want_crown_doc(&mut self, scope: mesimon_core::command::CrownScope, rev: u64) -> bool {
+        if self.crown_doc_bodies.get(&scope).is_some_and(|n| n.fresh(rev)) {
+            return false;
+        }
+        self.poll_crown_doc(scope, rev)
+    }
+
     fn poll_crown_doc(&mut self, scope: mesimon_core::command::CrownScope, rev: u64) -> bool {
-        let got = match self.client.request(Command::ReadCrownDoc { scope }) {
-            Ok(Response::CrownDoc { meta, text }) => {
-                let text = crate::peek::sanitize(&text);
-                self.crown_doc_bodies.insert(
-                    scope,
-                    NoteText { rev: meta.rev, text: Some(text), tried: Instant::now() },
-                );
-                return true;
-            }
-            _ => None,
-        };
-        self.crown_doc_bodies.insert(scope, NoteText { rev, text: got, tried: Instant::now() });
+        if let Ok(Response::CrownDoc { meta, text }) =
+            self.client.request(Command::ReadCrownDoc { scope })
+        {
+            let text = crate::peek::sanitize(&text);
+            self.crown_doc_bodies
+                .insert(scope, NoteText { rev: meta.rev, text: Some(text), tried: Instant::now() });
+            return true;
+        }
+        self.crown_doc_bodies.insert(scope, NoteText { rev, text: None, tried: Instant::now() });
         false
     }
 
@@ -9725,8 +9722,10 @@ impl App {
         ticket: ulid::Ulid,
         row: &VisitHand,
     ) -> Option<&'a mesimon_core::board::SessionRecord> {
-        let id = row.by.strip_prefix("agent:")?;
-        self.board.sessions.iter().find(|s| s.ticket == ticket && s.id.to_string() == id)
+        self.board
+            .sessions
+            .iter()
+            .find(|s| s.ticket == ticket && mesimon_core::person_hand::is_author(&row.by, s.id))
     }
 
     /// The hand the page is reading (phase 1): the one whose NEEDS YOU row
@@ -10630,7 +10629,7 @@ impl App {
                 _ => false,
             },
             crown_offer_scrolls: matches!(self.mode, Mode::CrownPlaybook { .. })
-                && self.crown_playbook_scrolls.get(),
+                && self.crown_playbook_max_scroll.get() > 0,
             crown_offer_from_settings: matches!(
                 self.mode,
                 Mode::CrownPlaybook { from_settings: true, .. }
@@ -10807,8 +10806,8 @@ impl App {
         let before = self.rail_before();
         let done = self.handle_key_phase1(code, mods);
         if !matches!(code, KeyCode::Char('X')) {
-            if let HandShown::Drawn(_) = self.hand_shown.get_mut() {
-                self.hand_shown.set(HandShown::Drawn(None));
+            if let HandShown::Drawn(shown) = self.hand_shown.get_mut() {
+                *shown = None;
             }
         }
         self.rail_after(before);
@@ -17189,12 +17188,7 @@ impl App {
     fn ensure_crown_doc_loaded(&mut self, scope: mesimon_core::command::CrownScope) {
         if let Some(meta) = self.crown_docs.iter().find(|m| m.scope == scope).cloned() {
             self.crown_doc_disk_probe.remove(&scope);
-            let fresh = self.crown_doc_bodies.get(&scope).is_some_and(|n| {
-                n.rev == meta.rev && (n.text.is_some() || n.tried.elapsed() < NOTE_RETRY)
-            });
-            if !fresh {
-                self.poll_crown_doc(scope, meta.rev);
-            }
+            self.want_crown_doc(scope, meta.rev);
             return;
         }
         match self.client.request(Command::ReadCrownDoc { scope }) {

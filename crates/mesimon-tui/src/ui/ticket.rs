@@ -3551,10 +3551,14 @@ fn standalone_hands(
     let raised = app.board.ticket(rec.ticket).and_then(|t| t.raised.as_ref());
     let newest = crate::transcript::orphans_holder(&app.board, rec.ticket);
     let asker_here = |by: &str| {
-        app.board.sessions.iter().any(|s| s.ticket == rec.ticket && format!("agent:{}", s.id) == by)
+        app.board
+            .sessions
+            .iter()
+            .any(|s| s.ticket == rec.ticket && mesimon_core::person_hand::is_author(by, s.id))
     };
     if let Some(r) = raised.filter(|r| {
-        r.by == format!("agent:{}", rec.id) || (newest == Some(rec.id) && !asker_here(&r.by))
+        mesimon_core::person_hand::is_author(&r.by, rec.id)
+            || (newest == Some(rec.id) && !asker_here(&r.by))
     }) {
         let mark = crate::transcript::PersonHand {
             id: String::new(),
@@ -3562,16 +3566,19 @@ fn standalone_hands(
             reason: r.reason.clone(),
             closed: None,
         };
-        fn order(h: &crate::transcript::PersonHand) -> (u64, bool, &str) {
-            mesimon_core::person_hand::raise_order(h.ms, &h.id)
-        }
-        let at =
-            hands.hands.iter().position(|h| order(h) > order(&mark)).unwrap_or(hands.hands.len());
+        let order = crate::transcript::raise_order(&mark);
+        let at = hands
+            .hands
+            .iter()
+            .position(|h| crate::transcript::raise_order(h) > order)
+            .unwrap_or(hands.hands.len());
         // The mark's asker as recorded: nobody where no author is recorded,
         // another agent on the board by its kind, else this seat.
         let asker = match crate::transcript::asker_of(&app.board, &r.by) {
             _ if r.by.is_empty() => crate::transcript::Asker::Unknown,
-            other @ crate::transcript::Asker::Other(_) if r.by != format!("agent:{}", rec.id) => {
+            other @ crate::transcript::Asker::Other(_)
+                if !mesimon_core::person_hand::is_author(&r.by, rec.id) =>
+            {
                 other
             }
             _ => crate::transcript::Asker::Own,
@@ -3603,11 +3610,7 @@ pub(super) fn who_word(
     room: usize,
 ) -> String {
     use mesimon_core::mesophon::RowKind;
-    let agent = match kind {
-        SessionKind::Codex => "codex",
-        SessionKind::Agy => "agy",
-        SessionKind::Claude | SessionKind::Bash => "claude",
-    };
+    let agent = crate::transcript::agent_word(kind);
     if let Some(c) = &m.crown {
         let tier = theme.glyph_tier();
         let mark = if c.road { crate::glyphs::bolt(tier) } else { crate::glyphs::crown(tier) };

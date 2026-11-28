@@ -385,7 +385,6 @@ fn draw_playbook(f: &mut Frame, app: &App, scope: CrownScope, scroll: usize) {
     let inner_rows = (chrome_rows + take) as u16;
 
     let max_scroll = total.saturating_sub(take);
-    app.crown_playbook_scrolls.set(max_scroll > 0);
     app.crown_playbook_max_scroll.set(max_scroll);
     app.ctx_dirty();
 

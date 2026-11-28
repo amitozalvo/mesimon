@@ -220,21 +220,10 @@ impl Daemon {
         ticket: ulid::Ulid,
         hands: PersonHands,
     ) -> Result<(), String> {
-        let Some(t) = self.board.ticket_mut(ticket) else {
-            return Err("no such ticket".into());
-        };
-        let before = t.clone();
-        t.open_hands = hands.open_hands;
-        t.closed_hands = hands.closed_hands;
-        let saved = t.clone();
-        if let Err(e) = store::save_ticket(&self.paths, &saved) {
-            if let Some(t) = self.board.ticket_mut(ticket) {
-                *t = before;
-            }
-            return Err(format!("the ticket could not be saved: {e}"));
-        }
-        self.broadcast();
-        Ok(())
+        self.save_ticket_change(ticket, |t| {
+            t.open_hands = hands.open_hands;
+            t.closed_hands = hands.closed_hands;
+        })
     }
 
     /// A v7 `[raised]` left on a ticket the crown does not claim becomes one

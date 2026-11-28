@@ -110,20 +110,11 @@ fn revision(file: &File) -> Option<String> {
 /// footer when cut, while the dialog projection keeps the full Markdown for
 /// `get_ticket` and `phone_dialog` just like Claude's `ExitPlanMode`.
 pub(crate) fn plan_note_body(raw: &str) -> String {
-    use mesimon_core::{
-        board::{sanitize_note, NOTE_MAX_BYTES},
-        text::cap_bytes,
-    };
-    let size = raw.len();
-    let mut text = sanitize_note(cap_bytes(raw, NOTE_MAX_BYTES));
-    if size > NOTE_MAX_BYTES {
-        let marker = format!("\n\n[Preview truncated · full artifact: {size} bytes]");
-        text.truncate(cap_bytes(&text, NOTE_MAX_BYTES - marker.len()).len());
-        text.push_str(&marker);
-    }
-    text
+    lossy_preview(raw.as_bytes(), raw.len() as u64)
 }
 
+/// The note preview of an artifact's first bytes: a character cut by the
+/// cap is dropped whole, other invalid UTF-8 is replaced.
 fn lossy_preview(bytes: &[u8], total_size: u64) -> String {
     use mesimon_core::{
         board::{sanitize_note, NOTE_MAX_BYTES},
@@ -177,8 +168,22 @@ fn read_artifact(file: &File) -> Option<(String, Option<String>)> {
     }
 }
 
+/// The prefix of an agy plan review's request id:
+/// `agy-plan/<lead>/<nonce>[@<anchor>]:<stamp>/<name>`.
+pub(crate) const PLAN_PREFIX: &str = "agy-plan/";
+
+/// Whether a dialog's request id names an agy plan review.
+pub(crate) fn is_plan_request(request: &str) -> bool {
+    request.starts_with(PLAN_PREFIX)
+}
+
+/// The lead conversation a plan review's request id names.
+pub(crate) fn plan_lead(request: &str) -> Option<&str> {
+    request.strip_prefix(PLAN_PREFIX)?.split_once('/').map(|(lead, _)| lead)
+}
+
 pub(crate) fn parts(request: &str) -> Option<(&str, &str, &str)> {
-    let rest = request.strip_prefix("agy-plan/")?;
+    let rest = request.strip_prefix(PLAN_PREFIX)?;
     let (lead, rest) = rest.split_once('/')?;
     let (version, name) = rest.split_once('/')?;
     let (_, stamp) = version.split_once(':')?;
@@ -186,7 +191,7 @@ pub(crate) fn parts(request: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn transcript_anchor(request: &str) -> Option<super::history::TranscriptAnchor> {
-    let rest = request.strip_prefix("agy-plan/")?;
+    let rest = request.strip_prefix(PLAN_PREFIX)?;
     let (_, rest) = rest.split_once('/')?;
     let (version, _) = rest.split_once('/')?;
     let (head, _) = version.split_once(':')?;
@@ -250,8 +255,8 @@ pub(super) fn observe(
                 .as_deref()
                 .and_then(|p| super::history::TranscriptAnchor::capture(Path::new(p)));
             match anchor {
-                Some(a) => format!("agy-plan/{lead}/{nonce}@{}:{stamp}/{name}", a.encode()),
-                None => format!("agy-plan/{lead}/{nonce}:{stamp}/{name}"),
+                Some(a) => format!("{PLAN_PREFIX}{lead}/{nonce}@{}:{stamp}/{name}", a.encode()),
+                None => format!("{PLAN_PREFIX}{lead}/{nonce}:{stamp}/{name}"),
             }
         });
         Some((request, markdown))

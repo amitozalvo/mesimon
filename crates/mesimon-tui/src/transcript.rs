@@ -203,7 +203,7 @@ impl From<Vec<PersonHand>> for BoardHands {
 
 /// The asker an author names on `board`: its session's kind, else nobody.
 pub(crate) fn asker_of(board: &mesimon_core::board::Board, by: &str) -> Asker {
-    match board.sessions.iter().find(|s| format!("agent:{}", s.id) == by) {
+    match board.sessions.iter().find(|s| mesimon_core::person_hand::is_author(by, s.id)) {
         Some(s) => Asker::Other(agent_word(s.kind)),
         None => Asker::Unknown,
     }
@@ -220,7 +220,7 @@ pub(crate) fn person_hands_of(
     asker: &'static str,
 ) -> BoardHands {
     let Some(t) = board.ticket(ticket) else { return BoardHands::default() };
-    let by = format!("agent:{session}");
+    let by = mesimon_core::person_hand::author(session);
     // A hand whose asker has no conversation on this ticket's rail (a
     // legacy hand with no author, a session gone or dismissed) is the
     // holder's to show, so the page still carries it, under its own asker.
@@ -269,7 +269,7 @@ pub(crate) fn person_hands_of(
     BoardHands { hands, askers }
 }
 
-fn raise_order(h: &PersonHand) -> (u64, bool, &str) {
+pub(crate) fn raise_order(h: &PersonHand) -> (u64, bool, &str) {
     mesimon_core::person_hand::raise_order(h.ms, &h.id)
 }
 
@@ -530,10 +530,9 @@ pub(crate) fn asker_on_rail(
     ticket: ulid::Ulid,
     asker: &str,
 ) -> bool {
-    board
-        .sessions
-        .iter()
-        .any(|s| s.ticket == ticket && format!("agent:{}", s.id) == asker && on_rail(board, s))
+    board.sessions.iter().any(|s| {
+        s.ticket == ticket && mesimon_core::person_hand::is_author(asker, s.id) && on_rail(board, s)
+    })
 }
 
 /// The conversation that shows a ticket's hands whose asker is not on its

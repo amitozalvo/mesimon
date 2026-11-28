@@ -84,6 +84,12 @@ pub fn author(asker: Uuid) -> String {
     format!("agent:{asker}")
 }
 
+/// Whether `by` is `author(asker)`, compared without building it.
+pub fn is_author(by: &str, asker: Uuid) -> bool {
+    by.strip_prefix("agent:")
+        .is_some_and(|id| id == asker.hyphenated().encode_lower(&mut Uuid::encode_buffer()))
+}
+
 impl PersonHands {
     /// The open hand with this id.
     pub fn open(&self, id: &str) -> Option<&OpenHand> {

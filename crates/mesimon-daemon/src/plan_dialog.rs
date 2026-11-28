@@ -140,7 +140,8 @@ pub(crate) fn artifact_view(screen: &str, request: &str) -> Option<ArtifactView>
         agy_active_items_end, agy_panel_under, has_agy_composer_ending_at, is_agy_active_row,
         is_agy_placeholder, is_rule,
     };
-    let name = request.strip_prefix("agy-plan/")?.rsplit_once('/')?.1;
+    let name =
+        request.strip_prefix(crate::agents::agy::artifacts::PLAN_PREFIX)?.rsplit_once('/')?.1;
     let raw: Vec<&str> = screen.lines().collect();
     let lines: Vec<_> = raw.iter().map(|s| s.trim()).collect();
     let prompt = (2..lines.len().saturating_sub(1)).rev().find(|&p| {

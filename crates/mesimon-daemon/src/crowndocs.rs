@@ -95,29 +95,24 @@ fn disk_rev(bytes: &[u8], disk_bytes: u64) -> u64 {
     fnv1a(bytes.iter().copied().chain(disk_bytes.to_le_bytes())).max(1)
 }
 
-fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Option<LoadedDoc>) {
-    let Some(path) = path else {
-        return (None, None);
-    };
-    let Ok(link_md) = std::fs::symlink_metadata(&path) else {
-        return (None, None);
-    };
-    if !link_md.file_type().is_file() {
-        return (None, None);
-    }
-    let Ok(file) = std::fs::OpenOptions::new()
+/// `path` opened for reading when it is a regular file, both by its name
+/// and by the descriptor opened without following a symlink.
+fn open_regular(path: PathBuf) -> Option<(PathBuf, std::fs::File, std::fs::Metadata)> {
+    let regular = |md: &std::fs::Metadata| md.file_type().is_file();
+    std::fs::symlink_metadata(&path).ok().filter(regular)?;
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&path)
-    else {
+        .ok()?;
+    let fd_md = file.metadata().ok().filter(regular)?;
+    Some((path, file, fd_md))
+}
+
+fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Option<LoadedDoc>) {
+    let Some((path, file, fd_md)) = path.and_then(open_regular) else {
         return (None, None);
     };
-    let Ok(fd_md) = file.metadata() else {
-        return (None, None);
-    };
-    if !fd_md.file_type().is_file() {
-        return (None, None);
-    }
     let stamp = Some(FileStamp::from_metadata(&fd_md));
     let disk_bytes = fd_md.len();
     let mut bytes = Vec::new();
@@ -276,15 +271,7 @@ impl Sampler {
             );
         }
         match create_file_no_replace(scope, &path, &sanitized) {
-            Ok(written_rev) => {
-                let post = self.refresh_inner(paths, Some(scope));
-                let modified_ms = self.docs[idx(scope)].as_ref().and_then(|d| d.meta.modified_ms);
-                let meta = Some(CrownDocMeta { scope, rev: written_rev, modified_ms });
-                (
-                    Response::CrownDocWritten { scope, deleted: false, meta },
-                    merge_refresh(pre, post),
-                )
-            }
+            Ok(written_rev) => self.written(paths, scope, written_rev, pre),
             Err(CreateErr::AlreadyExists) => {
                 let post = self.refresh_inner(paths, Some(scope));
                 (
@@ -401,6 +388,17 @@ impl Sampler {
                 );
             }
         };
+        self.written(paths, scope, written_rev, pre)
+    }
+
+    /// The answer to a write that put `written_rev` on disk, after rereading it.
+    fn written(
+        &mut self,
+        paths: &Paths,
+        scope: CrownScope,
+        written_rev: u64,
+        pre: Refresh,
+    ) -> (Response, Refresh) {
         let post = self.refresh_inner(paths, Some(scope));
         let modified_ms = self.docs[idx(scope)].as_ref().and_then(|d| d.meta.modified_ms);
         let meta = Some(CrownDocMeta { scope, rev: written_rev, modified_ms });
@@ -448,7 +446,10 @@ impl From<anyhow::Error> for CreateErr {
     }
 }
 
-fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<u64, CreateErr> {
+/// Writes `text`, newline-terminated, to a fresh temporary file beside
+/// `path` in the scope's mode, synced: its path and the rev it will read
+/// as. `None` when `path` exists and is not a regular file.
+fn stage(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<Option<(PathBuf, u64)>> {
     let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
     match scope {
         CrownScope::Global => own_private_dir(parent)?,
@@ -456,7 +457,7 @@ fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<
     }
     if let Ok(md) = std::fs::symlink_metadata(path) {
         if !md.file_type().is_file() {
-            return Err(CreateErr::NotRegular);
+            return Ok(None);
         }
     }
     let mut disk = text.to_string();
@@ -469,7 +470,7 @@ fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<
         CrownScope::Board => store::SHARED,
     };
     let temporary = parent.join(format!(".CROWN.{}.{}.tmp", std::process::id(), ulid::Ulid::new()));
-    let result = (|| -> Result<u64, CreateErr> {
+    let staged = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -478,52 +479,35 @@ fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<
             .open(&temporary)?;
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.write_all(disk.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-
-        // Publish ONLY to an absent path: `link(2)` never follows a symlink at
-        // `path` and never replaces an existing entry (empty or non-empty).
-        match std::fs::hard_link(&temporary, path) {
-            Ok(()) => Ok(written_rev),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(CreateErr::AlreadyExists),
-            Err(e) => Err(e.into()),
-        }
+        file.sync_all()
     })();
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e.into());
+    }
+    Ok(Some((temporary, written_rev)))
+}
+
+fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<u64, CreateErr> {
+    let Some((temporary, written_rev)) = stage(scope, path, text)? else {
+        return Err(CreateErr::NotRegular);
+    };
+    // Publish ONLY to an absent path: `link(2)` never follows a symlink at
+    // `path` and never replaces an existing entry (empty or non-empty).
+    let result = match std::fs::hard_link(&temporary, path) {
+        Ok(()) => Ok(written_rev),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(CreateErr::AlreadyExists),
+        Err(e) => Err(e.into()),
+    };
     let _ = std::fs::remove_file(&temporary);
     result
 }
 
 fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<u64> {
-    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
-    match scope {
-        CrownScope::Global => own_private_dir(parent)?,
-        CrownScope::Board => std::fs::create_dir_all(parent)?,
-    }
-    if let Ok(md) = std::fs::symlink_metadata(path) {
-        if !md.file_type().is_file() {
-            anyhow::bail!("{} is not a regular file", path.display());
-        }
-    }
-    let mut disk = text.to_string();
-    if !disk.ends_with('\n') {
-        disk.push('\n');
-    }
-    let written_rev = disk_rev(disk.as_bytes(), disk.len() as u64);
-    let mode = match scope {
-        CrownScope::Global => store::PRIVATE,
-        CrownScope::Board => store::SHARED,
+    let Some((temporary, written_rev)) = stage(scope, path, text)? else {
+        anyhow::bail!("{} is not a regular file", path.display());
     };
-    let temporary = parent.join(format!(".CROWN.{}.{}.tmp", std::process::id(), ulid::Ulid::new()));
     let result = (|| -> anyhow::Result<u64> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&temporary)?;
-        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        file.write_all(disk.as_bytes())?;
-        file.sync_all()?;
         if let Ok(md) = std::fs::symlink_metadata(path) {
             if !md.file_type().is_file() {
                 anyhow::bail!("{} is not a regular file", path.display());
