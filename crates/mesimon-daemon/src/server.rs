@@ -24694,6 +24694,9 @@ impl Daemon {
         if enforce_floor && rec.kind == SessionKind::Codex && rec.observation_hold {
             return Err("Codex observation has not proved this session quiet".into());
         }
+        if enforce_floor && rec.kind == SessionKind::Codex && rec.codex_side_work {
+            return Err("a Codex side chat in this pane is still working".into());
+        }
         let age = now.saturating_sub(rec.state_changed_at.unwrap_or(now));
         if enforce_floor && age < sleep_min_age_ms() {
             return Err("too young — never sleep within 60s".into());
@@ -26551,6 +26554,40 @@ mod queued_person_push_tests {
         d.on_codex_snapshots(codex_snap(session, 3, &plan, serde_json::json!({})));
         assert!(!d.board.session(session).unwrap().codex_side_work);
         assert!(d.accept_holders(&cwd).is_empty(), "the side chat is quiet: the plan may go");
+    }
+
+    /// T-1571: a Codex side chat's work keeps its seat out of the column's
+    /// automatic sleep and the bulk reclaim sweep; once its runtime's audit
+    /// clears it, the seat is due for both again.
+    #[test]
+    fn codex_side_work_keeps_its_seat_from_auto_sleep_and_reclaim() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, _ticket, _rx) = codex_review_seat(dir.path());
+        let review = d.board.columns.iter_mut().find(|c| c.name == "REVIEW").unwrap();
+        review.settings.sleep_after_minutes = 1;
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let rec = &mut d.board.sessions[0];
+        rec.state_changed_at = Some(now_ms() - 10 * 60_000);
+        rec.confidence = Confidence::High;
+        let later = now_ms() + 60_000;
+        let due =
+            |d: &Daemon| d.board.idle_park_due(d.board.session(session).unwrap(), later, 60_000);
+        let reclaim = |d: &Daemon| d.sleep_eligible(d.board.session(session).unwrap(), later, true);
+        assert!(due(&d).is_some(), "fixture: a quiet seat is due");
+        assert!(reclaim(&d).is_ok(), "fixture: and reclaimable");
+        d.on_codex_snapshots(codex_snap(
+            session,
+            2,
+            &end,
+            serde_json::json!({"side_work_hold": true}),
+        ));
+        d.board.sessions[0].state_changed_at = Some(now_ms() - 10 * 60_000);
+        assert!(due(&d).is_none(), "no automatic sleep under a working side chat");
+        assert!(reclaim(&d).unwrap_err().contains("side chat"));
+        d.on_codex_snapshots(codex_snap(session, 3, &end, serde_json::json!({})));
+        d.board.sessions[0].state_changed_at = Some(now_ms() - 10 * 60_000);
+        assert!(due(&d).is_some(), "due again once the side work is audited quiet");
+        assert!(reclaim(&d).is_ok());
     }
 
     /// T-1571: a launch that resumed a side chat its seat had stored says so

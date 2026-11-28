@@ -1136,7 +1136,13 @@ impl Observation {
             return Role::Neutral;
         }
         if thread.is_some_and(|t| self.side_threads.contains(t)) {
-            return Role::Side;
+            // A plain fork of a side chat may stand on its own: its result
+            // decides, as a reopen's does.
+            return if method == "thread/fork" && params["attachToSource"] != true {
+                Role::Unresolved
+            } else {
+                Role::Side
+            };
         }
         match method {
             "thread/fork" if params["attachToSource"] == true => Role::Side,
@@ -1281,13 +1287,14 @@ impl Observation {
         if side && !exact_launch {
             return self.remember_side(id);
         }
+        self.adopt(config, selection, thread, id)?;
         if side {
             self.snapshot.resumed_side_parent = Some(bound_text(
                 thread["attachedToThreadId"].as_str().unwrap_or_default().into(),
                 512,
             ));
         }
-        self.adopt(config, selection, thread, id)
+        Ok(())
     }
 
     /// The seat's conversation is now `id`.
@@ -1317,6 +1324,9 @@ impl Observation {
             self.snapshot.plan_key = None;
             self.snapshot.collaboration_mode = None;
             self.snapshot.history_path = None;
+            // What a launch said of its stored conversation is no longer
+            // this seat's once it moves on (T-1571).
+            self.snapshot.resumed_side_parent = None;
         }
         self.snapshot.thread_id = Some(id.into());
         self.selection_unconfirmed = false;
@@ -1622,7 +1632,10 @@ impl Observation {
             || !self.native_requests.is_empty()
             || !ledger.audit_may_release()
             || !self.retired.values().all(Ledger::can_reconcile_work)
-            || !self.side_work.values().all(Ledger::can_reconcile_work)
+            // As the seat's own ledger: a side turn the server closed over a
+            // stale local item is the idle audit's to release; an ask still
+            // open on a person is not.
+            || !self.side_work.values().all(Ledger::audit_may_release)
         {
             return Ok(changed);
         }
@@ -1648,7 +1661,7 @@ impl Observation {
         if audit.revision != self.revision
             || !self.native_requests.is_empty()
             || !self.retired.values().all(Ledger::can_reconcile_work)
-            || !self.side_work.values().all(Ledger::can_reconcile_work)
+            || !self.side_work.values().all(Ledger::audit_may_release)
         {
             return false;
         }
@@ -3712,5 +3725,92 @@ else:
         assert_eq!(observer.snapshot.thread_id.as_deref(), Some("fork"));
         assert!(observer.retired.contains_key("main"));
         assert!(observer.side_threads.is_empty());
+    }
+
+    /// A side turn the server closed over a command whose completion never
+    /// reached this connection (T-1493's replay of the seat's stale-item
+    /// case on a side chat): a complete fresh audit releases it as it
+    /// releases the seat's; an approval still open on a person does not.
+    #[test]
+    fn a_closed_side_turn_over_a_stale_item_is_released_but_an_open_ask_is_not() {
+        for ask in [false, true] {
+            let mut observer = finished_with_side();
+            event(&mut observer, "b", "turn/started", json!({"turn":{"id":"side-turn"}}));
+            event(
+                &mut observer,
+                "b",
+                "item/started",
+                json!({"turnId":"side-turn",
+                    "item":{"id":"exec-1","type":"commandExecution","status":"inProgress"}}),
+            );
+            if ask {
+                observer
+                    .incoming(
+                        &config(),
+                        json!({"id":"side-ask","method":"item/commandExecution/requestApproval",
+                            "params":{"threadId":"b","turnId":"side-turn","itemId":"exec-1",
+                                "command":"rm -rf build"}}),
+                    )
+                    .unwrap();
+            }
+            event(
+                &mut observer,
+                "b",
+                "turn/completed",
+                json!({"turn":{"id":"side-turn","status":"completed","items":[]}}),
+            );
+            observer.apply_transport_hold();
+            assert!(observer.snapshot.side_work_hold);
+            let released = observer.apply_audit(&config(), idle_audit(&observer, &["main", "b"]));
+            observer.apply_transport_hold();
+            assert_eq!(released, !ask, "ask {ask}");
+            assert_eq!(observer.snapshot.side_work_hold, ask, "ask {ask}");
+            assert_eq!(observer.snapshot.state, end_turn());
+        }
+    }
+
+    #[test]
+    fn a_later_foreground_switch_forgets_the_resumed_side_parent() {
+        let config = RuntimeConfig { resume: Some("b".into()), ..config() };
+        let mut observer = Observation::new(&config);
+        observer
+            .outgoing(&json!({"id":1,"method":"thread/resume","params":{"threadId":"b"}}))
+            .unwrap();
+        observer.incoming(&config, json!({"id":1,"result":{"thread":side_result("b")}})).unwrap();
+        assert_eq!(observer.snapshot.resumed_side_parent.as_deref(), Some("main"));
+        observer
+            .outgoing(&json!({"id":2,"method":"thread/resume","params":{"threadId":"main"}}))
+            .unwrap();
+        observer
+            .incoming(
+                &config,
+                json!({"id":2,"result":{"thread":{"id":"main","status":{"type":"idle"},"turns":[]}}}),
+            )
+            .unwrap();
+        assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
+        assert_eq!(observer.snapshot.resumed_side_parent, None, "re-pointed: nothing to tell");
+    }
+
+    /// A plain fork taken from a side chat is decided by its result: a
+    /// standalone conversation is no side chat; an attached one still is.
+    #[test]
+    fn a_plain_fork_of_a_side_chat_is_decided_by_its_result() {
+        for attached in [false, true] {
+            let mut observer = finished_with_side();
+            observer
+                .outgoing(&json!({"id":9,"method":"thread/fork","params":{"threadId":"b"}}))
+                .unwrap();
+            assert!(observer.native_requests.values().any(|role| *role == Role::Unresolved));
+            let result = if attached {
+                side_result("c")
+            } else {
+                json!({"id":"c","status":{"type":"idle"},"turns":[],"forkedFromId":"b",
+                    "threadSource":"user"})
+            };
+            answer(&mut observer, 9, result).unwrap();
+            assert_eq!(observer.side_threads.contains("c"), attached, "attached {attached}");
+            let seat = if attached { "main" } else { "c" };
+            assert_eq!(observer.snapshot.thread_id.as_deref(), Some(seat), "attached {attached}");
+        }
     }
 }

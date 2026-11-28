@@ -1006,6 +1006,8 @@ impl SessionRecord {
             && self.confidence == Confidence::High
             && (self.kind != SessionKind::Codex
                 || (!self.observation_hold
+                    // A side chat in the pane may be writing (T-1571).
+                    && !self.codex_side_work
                     && !self.codex_stopping
                     && !self.codex_submit_sent
                     && self.codex_pending_seq.is_none()))
@@ -4870,12 +4872,13 @@ mod tests {
             shell.kind = SessionKind::Bash;
             assert!(!shell.autosleep_due(90_000, 60_000));
             if kind == SessionKind::Codex {
-                for flag in 0..4 {
+                for flag in 0..5 {
                     let mut held = rec.clone();
                     match flag {
                         0 => held.observation_hold = true,
                         1 => held.codex_stopping = true,
                         2 => held.codex_submit_sent = true,
+                        3 => held.codex_side_work = true,
                         _ => held.codex_pending_seq = Some(1),
                     }
                     assert!(!held.autosleep_due(90_000, 60_000), "Codex hold {flag}");

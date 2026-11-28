@@ -928,6 +928,7 @@ dependencies = [
  "toml",
  "tungstenite",
  "ulid",
+ "unicode-segmentation",
  "unicode-width",
  "uuid",
 ]

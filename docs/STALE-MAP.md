@@ -52945,6 +52945,18 @@ is model text, not a sandbox), so its work must hold the checkout.
 - **Startup probe**: `Sign in with an API key` was dropped (no version from 0.153.4 to 0.172
   draws it). `Do you trust` stays for 0.153.4 (`CODEX_TESTED_VERSION`).
 
+**Review round 2 (T-1493's cold read).** Codex plan and dialog keys read the seat's side only:
+`plan_dialog::codex_at_default` crops before it reads the heading and the selected row, and
+Mesophon's Codex question and approval walks crop the captured screen first (a sidebar's
+`Yes, implement this plan` on the row the seat's cursor marks had picked No). The column's
+automatic sleep (`SessionRecord::park_clock_due`) and the bulk reclaim floor (`sleep_eligible`)
+refuse a seat with `codex_side_work`. A side turn the server closed over a stale local item is
+released by a complete idle audit, as the seat's own is (`Ledger::audit_may_release`); an ask
+open on a person still holds. The split is measured in grapheme clusters (an emoji joined by ZWJ
+is two cells), a divider stands at least 20 cells in with something drawn right of it, so a box's
+own borders are none. `resumed_side_parent` clears when the seat moves to another conversation,
+and a plain fork of a side chat is decided by its result.
+
 **Deferred to its own ticket, after live 0.172.0 captures:** a side chat focused without a
 divider (narrow pane, zoomed sidebar), proving main focus with the sidebar hidden, and a person's
 focus flip between the board's paste and its Enter. **Refuted:** holding board delivery while any

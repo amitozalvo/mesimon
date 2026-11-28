@@ -85,34 +85,52 @@ pub fn preview_path(paths: &crate::paths::Paths, id: uuid::Uuid) -> PathBuf {
 /// 0.171 and 0.172), the sidebar to its right.
 const SPLIT_DIVIDER: char = '\u{2502}';
 
-/// The display cells at which `line` draws the divider, zero-based. A wide
-/// character takes two cells and a combining one none, as the terminal
-/// lays them out.
-fn divider_cells(line: &str) -> Vec<usize> {
-    use unicode_width::UnicodeWidthChar;
+/// The narrowest seat side a workspace split leaves (T-1571). A `│` nearer
+/// the left edge than this, a box's own left border at cell 0 above all, is
+/// no divider.
+const MIN_SPLIT_SIDE: usize = 20;
+
+/// `line` as the terminal lays it out: each grapheme cluster with the display
+/// cell it starts at and the cells it takes. A wide character or an emoji
+/// sequence joined by ZWJ is one cluster of two cells; a combining mark adds
+/// none to its base.
+fn line_cells(line: &str) -> Vec<(usize, &str, usize)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
     let mut cell = 0;
-    let mut cells = Vec::new();
-    for c in line.chars() {
-        if c == SPLIT_DIVIDER {
-            cells.push(cell);
-        }
-        cell += c.width().unwrap_or(0);
-    }
-    cells
+    line.graphemes(true)
+        .map(|g| {
+            let width = g.width();
+            let at = cell;
+            cell += width;
+            (at, g, width)
+        })
+        .collect()
+}
+
+/// The cells at which `line` draws a divider that could split the pane: at
+/// least `MIN_SPLIT_SIDE` cells from the left edge.
+fn divider_cells(line: &str) -> Vec<usize> {
+    line_cells(line)
+        .into_iter()
+        .filter(|(at, g, _)| *at >= MIN_SPLIT_SIDE && g.starts_with(SPLIT_DIVIDER))
+        .map(|(at, _, _)| at)
+        .collect()
+}
+
+/// Whether `line` draws anything right of cell `split`.
+fn drawn_after(line: &str, split: usize) -> bool {
+    line_cells(line).into_iter().any(|(at, g, _)| at > split && !g.trim().is_empty())
 }
 
 /// `line` up to display cell `end`, trailing blanks trimmed.
 fn left_of(line: &str, end: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
-    let mut cell = 0;
     let mut out = String::new();
-    for c in line.chars() {
-        let width = c.width().unwrap_or(0);
-        if cell + width > end || (width == 0 && cell >= end) {
+    for (at, g, width) in line_cells(line) {
+        if at + width > end || at >= end {
             break;
         }
-        out.push(c);
-        cell += width;
+        out.push_str(g);
     }
     out.truncate(out.trim_end().len());
     out
@@ -124,7 +142,9 @@ fn left_of(line: &str, end: usize) -> String {
 /// row. With the divider settled at cell `c`, the view is every row cropped
 /// left of `c`, and `None` when the cursor stands at or right of it: the
 /// keyboard is the sidebar's, and nothing read here may answer for the
-/// seat. Every row drawing a divider with no column shared by all (a drag
+/// seat. A divider is at least `MIN_SPLIT_SIDE` cells in, shared by every
+/// row, with something drawn right of it; a box's borders are none. Every
+/// row drawing a possible divider with no column shared by all (a drag
 /// moving it) is a split that cannot be placed: `None`. A screen with a row
 /// that draws none is not split.
 pub fn main_view(
@@ -143,7 +163,16 @@ pub fn main_view(
         });
     }
     let Some(shared) = shared else { return Some(Cow::Borrowed(screen)) };
-    let split = *shared.iter().min()?;
+    if shared.is_empty() {
+        return None;
+    }
+    let Some(split) = shared
+        .into_iter()
+        .filter(|&cell| screen.lines.iter().any(|line| drawn_after(line, cell)))
+        .min()
+    else {
+        return Some(Cow::Borrowed(screen));
+    };
     if screen.cursor.is_some_and(|(x, _)| x >= split) {
         return None;
     }
@@ -1433,6 +1462,34 @@ mod input_tests {
         let table = screen("| a │ b |\n| 1 │ 2 |\n\n› hello\n\n  ? for shortcuts", Some((7, 3)));
         assert!(input_ready(&table));
         assert!(composer_shows(&table, "hello"));
+    }
+
+    /// T-1493's fixtures (T-1571): an emoji joined by ZWJ is one cluster of
+    /// two cells, so a split at cell 80 still places; and a box's own border
+    /// at cell 0 (and its right edge, with nothing drawn past it) is no
+    /// divider, so `Do you trust` still reads.
+    #[test]
+    fn grapheme_widths_and_box_borders_never_misplace_a_split() {
+        let zwj = split(
+            &["Review \u{1F469}\u{200D}\u{1F4BB} here", "› draft", "", "  ? for shortcuts"],
+            &["Side chat", "› side", "", ""],
+            80,
+            Some((7, 1)),
+        );
+        assert!(main_view(&zwj).is_some());
+        assert!(input_ready(&zwj));
+        assert!(composer_shows(&zwj, "draft"));
+        let bordered = InputScreen {
+            lines: vec![
+                "│ Do you trust the contents of this directory?         │".into(),
+                "│                                                      │".into(),
+                "│ › 1. Yes, continue                                   │".into(),
+                "│   2. No, quit                                        │".into(),
+            ],
+            cursor: None,
+        };
+        assert!(matches!(main_view(&bordered), Some(std::borrow::Cow::Borrowed(_))));
+        assert_eq!(startup_attention(&bordered), Some(mesimon_core::board::Reason::Trust));
     }
 
     /// The seat's dialogs, plan footer and startup screens read the seat's

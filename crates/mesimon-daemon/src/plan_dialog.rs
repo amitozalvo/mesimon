@@ -83,6 +83,13 @@ pub fn claude_at_default(lines: &[String]) -> Result<(), &'static str> {
 
 /// Codex's native `Implement this plan?` dialog, at its `Yes` row.
 pub fn codex_at_default(screen: &mesimon_backend_tmux::InputScreen) -> Result<(), &'static str> {
+    // The heading and the selected row are both read on the seat's side of
+    // a workspace split (T-1571): a sidebar's `Yes, implement this plan` on
+    // the row the seat's cursor marks must never read as its selection.
+    let Some(screen) = crate::agents::codex::main_view(screen) else {
+        return Err(NOT_RECOGNISED);
+    };
+    let screen = &*screen;
     if !crate::agents::codex::plan_dialog(screen) {
         return Err(NOT_RECOGNISED);
     }
@@ -493,5 +500,34 @@ mod tests {
         let no = "Implement this plan?\n  Yes, implement this plan\n› No, stay in Plan mode\n";
         assert_eq!(codex_at_default(&screen(no)), Err(NOT_AT_DEFAULT));
         assert_eq!(codex_at_default(&screen("› ")), Err(NOT_RECOGNISED));
+    }
+
+    /// T-1571, T-1493's fixture: the seat's dialog on the left of a workspace
+    /// split, its cursor on `No`, and the sidebar showing `Yes, implement
+    /// this plan` on that same row. Only the seat's side is read.
+    #[test]
+    fn codex_reads_its_plan_selection_on_the_seats_side_of_a_split() {
+        let row = |left: &str, right: &str| format!("{left:<60}\u{2502} {right}");
+        let no = vec![
+            row("Implement this plan?", "Side chat"),
+            row("  1. Yes, implement this plan", "Notes"),
+            row("› 2. No, stay in Plan mode", "Yes, implement this plan"),
+        ];
+        let screen = mesimon_backend_tmux::InputScreen { lines: no, cursor: None };
+        assert_eq!(codex_at_default(&screen), Err(NOT_AT_DEFAULT));
+        let yes = vec![
+            row("Implement this plan?", "Side chat"),
+            row("› 1. Yes, implement this plan", "No, stay in Plan mode"),
+            row("  2. No, stay in Plan mode", ""),
+        ];
+        let screen = mesimon_backend_tmux::InputScreen { lines: yes, cursor: None };
+        assert_eq!(codex_at_default(&screen), Ok(()));
+        let side_only = vec![
+            row("› ", "Implement this plan?"),
+            row("", "› 1. Yes, implement this plan"),
+            row("", "  2. No, stay in Plan mode"),
+        ];
+        let screen = mesimon_backend_tmux::InputScreen { lines: side_only, cursor: None };
+        assert_eq!(codex_at_default(&screen), Err(NOT_RECOGNISED), "the sidebar's dialog");
     }
 }

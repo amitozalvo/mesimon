@@ -7707,6 +7707,15 @@ fn codex_dialog_shape(dialog: &api::Dialog, screen: &str) -> bool {
     }
 }
 
+/// A captured Codex screen's seat side (T-1571): its rows cropped left of a
+/// settled workspace divider, or `None` where a split cannot be placed. Every
+/// key the board presses into a Codex dialog reads only this.
+fn codex_main_text(screen: &str) -> Option<String> {
+    let screen = input_screen(screen);
+    let view = crate::agents::codex::main_view(&screen)?;
+    Some(view.lines.join("\n"))
+}
+
 /// A captured screen as the backend's `InputScreen`, without a cursor: the
 /// plan-dialog check wants the lines alone.
 fn input_screen(screen: &str) -> mesimon_backend_tmux::InputScreen {
@@ -7726,6 +7735,8 @@ fn codex_dialog_step(
     response: &api::DialogAnswer,
     screen: &str,
 ) -> Result<DialogStep, Miss> {
+    let main = codex_main_text(screen).ok_or(Miss::ShapeUnrecognised)?;
+    let screen = main.as_str();
     let plan = dialog_plan(dialog, response).ok_or(Miss::ShapeUnrecognised)?;
     if !codex_takes(dialog, response) || !codex_dialog_shape(dialog, screen) {
         return Err(Miss::ShapeUnrecognised);
@@ -7774,6 +7785,8 @@ fn codex_approval_step(
     allow: bool,
     projection: &api::Permission,
 ) -> Result<DialogStep, Miss> {
+    let main = codex_main_text(screen).ok_or(Miss::ShapeUnrecognised)?;
+    let screen = main.as_str();
     if !screen.lines().any(|l| l.contains("Press enter to confirm")) {
         return Err(Miss::ShapeUnrecognised);
     }
