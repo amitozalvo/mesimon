@@ -303,11 +303,11 @@ impl App {
     /// before creating the ticket.
     pub(crate) fn compose_tier_word(&self, pick: Option<&str>) -> Option<String> {
         let book = self.tiers();
-        if book.cycle(None).len() > 1 {
-            Some(pick.map(|id| self.tier_name(id)).unwrap_or_else(|| book.default_tier().name))
-        } else {
-            self.field_tier_word(None, pick)
+        let default = book.default_tier();
+        if let Some(id) = pick.filter(|&id| id != default.id) {
+            return Some(self.tier_name(id));
         }
+        (book.cycle(None).len() > 1).then_some(default.name)
     }
 
     /// Whether a person made any tier: until they do, the board does not

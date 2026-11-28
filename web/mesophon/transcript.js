@@ -177,9 +177,7 @@ export function withHand(rows, hand) {
   if (Array.isArray(hand)) return withHands(rows, hand);
   let newest = -1;
   const out = rows.map((row, i) => {
-    const step = rows[i - 1];
-    if (row.kind !== "reply" || step?.kind !== "tool" || step.at !== row.at || !isRaiseHand(stepParts(step.text).name))
-      return row;
+    if (!isHandReason(rows, i)) return row;
     newest = i;
     return { ...row, kind: "hand", up: false };
   });
@@ -216,12 +214,9 @@ const MATCH_BEFORE_MS = 5000;
 const MATCH_AFTER_MS = 120000;
 function withHands(rows, hands) {
   const sorted = [...hands].sort((a, b) => a.ms - b.ms || legacyFirst(a.id, b.id));
-  const out = rows.map((row, i) => {
-    const step = rows[i - 1];
-    if (row.kind !== "reply" || step?.kind !== "tool" || step.at !== row.at || !isRaiseHand(stepParts(step.text).name))
-      return row;
-    return { ...row, kind: "hand", up: false, call: true };
-  });
+  const out = rows.map((row, i) =>
+    isHandReason(rows, i) ? { ...row, kind: "hand", up: false, call: true } : row,
+  );
   const calls = out.flatMap((row, i) => (row.call ? [i] : []));
   const near = (c, h) => {
     const row = out[calls[c]], hand = sorted[h];

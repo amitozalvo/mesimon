@@ -317,22 +317,20 @@ fn thought_of(v: &Value) -> Option<String> {
     if !is_step(v, "MODEL", "PLANNER_RESPONSE") || reply_of(v).is_some() {
         return None;
     }
-    let mut last = None;
-    let mut cur: Vec<&str> = Vec::new();
-    for line in v["thinking"].as_str()?.lines() {
-        if line.trim().is_empty() {
-            if !cur.is_empty() {
-                last = Some(cur.join("\n"));
-                cur.clear();
-            }
-        } else {
-            cur.push(line.trim_end());
-        }
+    let mut para: Vec<&str> = v["thinking"]
+        .as_str()?
+        .lines()
+        .rev()
+        .skip_while(|l| l.trim().is_empty())
+        .take_while(|l| !l.trim().is_empty())
+        .map(str::trim_end)
+        .collect();
+    if para.is_empty() {
+        return None;
     }
-    if !cur.is_empty() {
-        last = Some(cur.join("\n"));
-    }
-    last.map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
+    para.reverse();
+    para[0] = para[0].trim_start();
+    Some(para.join("\n"))
 }
 
 fn calls_of(v: &Value) -> &[Value] {
@@ -390,50 +388,39 @@ fn step_key(v: &Value) -> u64 {
     u64::from_le_bytes(hash.finalize()[..8].try_into().expect("hash length"))
 }
 
-#[derive(Default)]
-struct Tail {
-    reply: Option<String>,
-    thought: Option<String>,
-    prompt: Option<String>,
-    key: Option<u64>,
-    said_ms: Option<u64>,
-    activity: Option<AgentActivity>,
-    /// The kind of `activity`'s call (T-1467).
-    step: Option<mesimon_core::step::StepKind>,
-}
-
 /// Walk `text`'s steps from the newest: the newest tool call is what the
 /// agent is doing, and the walk ends at its newest words, intermediate
 /// thought summary, or the person's prompt, whichever is later.
-fn walk(text: &str) -> Tail {
-    let mut tail = Tail::default();
+fn walk(text: &str) -> AgentPreview {
+    let mut out = AgentPreview::default();
     for line in text.lines().rev() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if tail.activity.is_none() {
+        if out.activity.is_none() {
             if let Some(call) = calls_of(&v).last() {
-                tail.activity = Some(AgentActivity::Tool(tool_label(call)));
-                tail.step = mesimon_core::step::of_agy_call(call);
+                out.activity = Some(AgentActivity::Tool(tool_label(call)));
+                out.step = mesimon_core::step::of_agy_call(call);
             }
         }
         if let Some(words) = reply_of(&v) {
-            tail.reply = Some(words.to_string());
-            tail.key = Some(step_key(&v));
-            tail.said_ms = step_ms(&v);
-            return tail;
+            out.text = Some(words.to_string());
+            out.reply_key = Some(step_key(&v));
+            out.said_ms = step_ms(&v);
+            return out;
         }
         if let Some(words) = thought_of(&v) {
-            tail.thought = Some(words);
-            tail.said_ms = step_ms(&v);
-            return tail;
+            out.text = Some(words);
+            out.said_ms = step_ms(&v);
+            out.thought = true;
+            return out;
         }
         if let Some(words) = prompt_of(&v) {
-            tail.prompt = Some(words);
-            tail.said_ms = step_ms(&v);
-            tail.activity.get_or_insert(AgentActivity::Thinking);
-            return tail;
+            out.text = Some(format!("> {words}"));
+            out.said_ms = step_ms(&v);
+            out.activity.get_or_insert(AgentActivity::Thinking);
+            return out;
         }
     }
-    tail
+    out
 }
 
 /// The card's words: the newest reply, else an intermediate thought summary,
@@ -454,7 +441,7 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
         let (sealed, appended) = buf.split_at_checked((mark.at - from) as usize)?;
         if seal(sealed) == mark.seal {
             let (text, whole) = whole_lines(appended, false);
-            let mut preview = walk(&text).preview();
+            let mut preview = walk(&text);
             if preview.text.is_none() {
                 preview = AgentPreview {
                     step: if preview.activity.is_some() {
@@ -474,27 +461,13 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
         let from = len.saturating_sub(window);
         let buf = read_bytes(path, from, len)?;
         let (text, whole) = whole_lines(&buf, from > 0);
-        let preview = walk(&text).preview();
+        let preview = walk(&text);
         if preview.text.is_some() || from == 0 || window == TAIL_BYTES_MAX {
             let at = from + whole;
             return Some(PreviewRead { preview, settled: Some(settle(&buf, from, at)) });
         }
     }
     None
-}
-
-impl Tail {
-    fn preview(self) -> AgentPreview {
-        let thought = self.reply.is_none() && self.thought.is_some();
-        AgentPreview {
-            text: self.reply.or(self.thought).or_else(|| self.prompt.map(|p| format!("> {p}"))),
-            activity: self.activity,
-            reply_key: self.key,
-            said_ms: self.said_ms,
-            step: self.step,
-            thought,
-        }
-    }
 }
 
 /// Chat folds a "Write <file>" label into its count of written files. A

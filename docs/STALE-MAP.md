@@ -52785,3 +52785,34 @@ files; that formatting is its own commit, so the pass's diff is the change alone
 - `launched_in_plan`'s agy arm and `crown_agy_wakes` as a fourth store each need a test or a
   state change.
 - `mesimon_core::hand` (1,733 lines, wired into nothing) is the person's call.
+
+## Custom /simplify pass over 35053b4c..ce825dcd (T-1547, 2026-11-28)
+
+Complementing T-1563 over the nine-ticket window `35053b4c..ce825dcd` (60 source and test files,
++5,239 −806), three read-only reviewers (reuse, quality, efficiency) fanned out in parallel and
+produced eight disjoint, behaviour-preserving cleanups across 11 files, keeping wire shapes,
+persisted schemas and goldens unchanged:
+
+- **Reuse.** `Ctx::unstarted`, `unstarted_tier_avail` and `editor_tier_avail` replace seven copies
+  of `!ticket_archived && empty_seat && !ticket_launching` across `BOARD`, `TICKET`, `EDITOR` and
+  `editor::context_line`. `Daemon::set_ticket_tier` drops its duplicate inline `sessions` scan
+  behind `Board::agent_or_corpse` (`holds_agent_seat`). `Shot::anchor` shares `Shot::for_page`'s
+  `agy_checklist_top(p - 1).unwrap_or(p - 1)` slot fallback and drops single-use
+  `agy_checklist_context`. `web/mesophon/transcript.js` reuses `isHandReason` in `withHand` and
+  `withHands`.
+- **Quality.** `agy::history::thought_of` walks `.lines().rev()` to collect only the trailing
+  non-empty paragraph in one `String` allocation, and `walk` builds `AgentPreview` directly without
+  the intermediate `Tail` struct. `Daemon::settle_owed` gates `pane_of` on `pasted &&
+  kind == SessionKind::Agy` and reads `awaits_agy_command` off the mutable `Owed` entry without a
+  second map lookup.
+- **Efficiency.** `Daemon::fit_board` and `control_ticket_detail` restore T-688's measure-only-on-
+  trim invariant by returning `bool` from `compact_hands`, `compact_workspace`, `compact_queue` and
+  the `short_board_plan` closure, and `ticket_detail_stamp` streams `serde_json::to_writer` into
+  `text::fnv1a_step` without a `Vec<u8>` buffer. `Store.currentTicket` caches `{ card, merged }` on
+  `ticketDetail` per card reference, and `App::compose_tier_word` / `editor::context_line` drop
+  duplicate `Book` lookups.
+
+**Skipped.**
+- Replacing `ticket.clone()` in `mesophon::trim_permissions` with manual five-field state rollback:
+  it runs only on the cold `> 64 KiB` board-overflow path after five earlier compaction stages, and
+  manual rollback adds fragility over a ten-line clone-and-compare.

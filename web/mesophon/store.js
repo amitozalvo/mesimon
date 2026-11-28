@@ -577,8 +577,12 @@ export class Store {
   get currentTicket() {
     const card = this.board?.current;
     const detail = this.ticketDetail;
-    return this.live && card?.detail_omitted && detail && detail.board === this.active?.pin.board &&
-      detail.key === ticketDetailKey(card) ? withTicketDetail(card, detail.ticket) : card;
+    if (!this.live || !card?.detail_omitted || detail?.board !== this.active?.pin.board) return card;
+    if (detail.card !== card) {
+      detail.card = card;
+      detail.merged = detail.key === ticketDetailKey(card) ? withTicketDetail(card, detail.ticket) : card;
+    }
+    return detail.merged;
   }
   get canLoadTicketDetail() {
     return this.live && !!this.connection?.features?.includes("ticket_detail");

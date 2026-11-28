@@ -531,21 +531,20 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
                 parts.push(ws);
                 // Unstarted ticket tier (T-1535), mirroring workspace: shown
                 // on a non-archived empty seat so `^r` is visible while editing its brief.
-                if !cx.ticket_archived
-                    && cx.empty_seat
-                    && !cx.ticket_launching
-                    && (cx.tier_cycle
-                        || app.tiers().of_ticket(*ticket).id != app.tiers().default_tier().id)
-                {
-                    let mut tier_part = vec![Span::styled(app.ticket_tier_name(*ticket), dim1)];
-                    if let Some(b) = mesimon_core::keymap::binding_for(
-                        mesimon_core::keymap::Scope::Editor,
-                        mesimon_core::keymap::Verb::TierNext,
-                        &cx,
-                    ) {
-                        tier_part.push(Span::styled(format!("  {}", b.show), dim2));
+                if cx.unstarted() {
+                    let book = app.tiers();
+                    let want = book.of_ticket(*ticket);
+                    if cx.tier_cycle || want.id != book.default_tier().id {
+                        let mut tier_part = vec![Span::styled(want.name, dim1)];
+                        if let Some(b) = mesimon_core::keymap::binding_for(
+                            mesimon_core::keymap::Scope::Editor,
+                            mesimon_core::keymap::Verb::TierNext,
+                            &cx,
+                        ) {
+                            tier_part.push(Span::styled(format!("  {}", b.show), dim2));
+                        }
+                        parts.push(tier_part);
                     }
-                    parts.push(tier_part);
                 }
             }
             if let Some(m) = meta {

@@ -5521,10 +5521,16 @@ impl Daemon {
         let mut bytes = measure(reply)?;
         let Reply::Board { tickets, .. } = reply else { return Some(bytes) };
         if bytes > BOARD_WORDS_BUDGET {
+            let mut trimmed = false;
             for agent in tickets.iter_mut().flat_map(card_agents) {
-                (agent.doing, agent.said, agent.live) = (None, None, None);
+                if agent.doing.is_some() || agent.said.is_some() || agent.live.is_some() {
+                    (agent.doing, agent.said, agent.live) = (None, None, None);
+                    trimmed = true;
+                }
             }
-            bytes = measure(reply)?;
+            if trimmed {
+                bytes = measure(reply)?;
+            }
         }
         if bytes > BOARD_WORDS_BUDGET {
             let Reply::Board { archived, .. } = reply else { unreachable!() };
@@ -5534,31 +5540,31 @@ impl Daemon {
             }
         }
         if bytes > BOARD_MAX_BYTES {
-            bytes = trim_cards(reply, compact_hands)?;
+            bytes = trim_cards(reply, bytes, compact_hands)?;
         }
         if bytes > BOARD_MAX_BYTES {
-            bytes = trim_cards(reply, |t| {
-                if compact_workspaces.contains(t.column.as_str()) {
-                    compact_workspace(t);
-                }
+            bytes = trim_cards(reply, bytes, |t| {
+                compact_workspaces.contains(t.column.as_str()) && compact_workspace(t)
             })?;
         }
         if bytes > BOARD_MAX_BYTES {
-            bytes = trim_cards(reply, compact_queue)?;
+            bytes = trim_cards(reply, bytes, compact_queue)?;
         }
         if bytes > BOARD_MAX_BYTES {
-            bytes = trim_cards(reply, |t| {
+            bytes = trim_cards(reply, bytes, |t| {
                 let plan = t.agent.as_ref().and_then(|a| self.short_board_plan(a));
                 let stopped_plan = t.stopped.as_ref().and_then(|a| self.short_board_plan(a));
-                if plan.is_some() || stopped_plan.is_some() {
-                    mark_detail_omitted(t);
-                    if let (Some(a), Some(dialog)) = (&mut t.agent, plan) {
-                        a.dialog = Some(dialog);
-                    }
-                    if let (Some(a), Some(dialog)) = (&mut t.stopped, stopped_plan) {
-                        a.dialog = Some(dialog);
-                    }
+                if plan.is_none() && stopped_plan.is_none() {
+                    return false;
                 }
+                mark_detail_omitted(t);
+                if let (Some(a), Some(dialog)) = (&mut t.agent, plan) {
+                    a.dialog = Some(dialog);
+                }
+                if let (Some(a), Some(dialog)) = (&mut t.stopped, stopped_plan) {
+                    a.dialog = Some(dialog);
+                }
+                true
             })?;
         }
         let Reply::Board { tickets, omitted, .. } = reply else { unreachable!() };
@@ -5634,9 +5640,9 @@ impl Daemon {
         if bytes.is_some_and(|n| n > BOARD_MAX_BYTES) {
             // Prioritize the full interaction over history and queued words.
             let Reply::TicketDetail { ticket } = &mut reply else { unreachable!() };
-            compact_hands(ticket);
-            compact_queue(ticket);
-            bytes = measure(&reply);
+            if compact_hands(ticket) | compact_queue(ticket) {
+                bytes = measure(&reply);
+            }
         }
         if let Some(mut size) = bytes {
             if size > BOARD_MAX_BYTES {
@@ -8889,16 +8895,37 @@ fn card_agents(ticket: &mut api::Ticket) -> impl Iterator<Item = &mut api::Agent
     ticket.agent.iter_mut().chain(&mut ticket.stopped)
 }
 
-fn trim_cards(reply: &mut Reply, trim: impl FnMut(&mut api::Ticket)) -> Option<usize> {
+fn trim_cards(
+    reply: &mut Reply,
+    bytes: usize,
+    mut trim: impl FnMut(&mut api::Ticket) -> bool,
+) -> Option<usize> {
+    let mut trimmed = false;
     if let Reply::Board { tickets, .. } = reply {
-        tickets.iter_mut().for_each(trim);
+        for t in tickets {
+            trimmed |= trim(t);
+        }
     }
-    measure(reply)
+    if trimmed {
+        measure(reply)
+    } else {
+        Some(bytes)
+    }
 }
 
 /// Hash the details that can be loaded separately, without live words or
 /// metadata that stays on the card. The detail reply carries the same stamp.
 fn ticket_detail_stamp(ticket: &api::Ticket) -> Option<String> {
+    struct Hash(u64);
+    impl std::io::Write for Hash {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = mesimon_core::text::fnv1a_step(self.0, buf.iter().copied());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
     let agents: Vec<_> = ticket
         .agent
         .iter()
@@ -8916,9 +8943,10 @@ fn ticket_detail_stamp(ticket: &api::Ticket) -> Option<String> {
             )
         })
         .collect();
-    let bytes =
-        serde_json::to_vec(&(&ticket.column, &ticket.workspace, &ticket.queued, agents)).ok()?;
-    Some(format!("{:016x}", mesimon_core::text::fnv1a(bytes)))
+    let mut hash = Hash(mesimon_core::text::FNV1A_INIT);
+    serde_json::to_writer(&mut hash, &(&ticket.column, &ticket.workspace, &ticket.queued, agents))
+        .ok()?;
+    Some(format!("{:016x}", hash.0))
 }
 
 fn mark_detail_omitted(ticket: &mut api::Ticket) {
@@ -8928,9 +8956,11 @@ fn mark_detail_omitted(ticket: &mut api::Ticket) {
     ticket.detail_omitted = true;
 }
 
-fn compact_hands(ticket: &mut api::Ticket) {
+fn compact_hands(ticket: &mut api::Ticket) -> bool {
+    let mut changed = false;
     if card_agents(ticket).any(|a| a.hands.iter().any(|h| h.closed_by.is_some())) {
         mark_detail_omitted(ticket);
+        changed = true;
     }
     for agent in card_agents(ticket) {
         agent.hands.retain(|h| h.closed_by.is_none());
@@ -8939,28 +8969,34 @@ fn compact_hands(ticket: &mut api::Ticket) {
             agent.hands.iter().any(|h| h.ms == legacy.ms && h.reason == legacy.reason)
         }) {
             agent.hand = None;
+            changed = true;
         }
     }
+    changed
 }
 
-fn compact_workspace(ticket: &mut api::Ticket) {
-    let Some(workspace) = &ticket.workspace else { return };
+fn compact_workspace(ticket: &mut api::Ticket) -> bool {
+    let Some(workspace) = &ticket.workspace else { return false };
     if !workspace.branch.is_empty() || workspace.detail.is_some() || workspace.ahead != 0 {
         mark_detail_omitted(ticket);
         let workspace = ticket.workspace.as_mut().expect("workspace checked before stamping");
         workspace.branch.clear();
         workspace.detail = None;
         workspace.ahead = 0;
+        return true;
     }
+    false
 }
 
-fn compact_queue(ticket: &mut api::Ticket) {
+fn compact_queue(ticket: &mut api::Ticket) -> bool {
     if ticket.queued.as_ref().is_some_and(|text| text.len() > BOARD_QUEUED_BYTES) {
         // An older page uses these words to recover an uncertain send.
         // An incomplete copy would become a different prompt on retry.
         mark_detail_omitted(ticket);
         ticket.queued = None;
+        return true;
     }
+    false
 }
 
 fn omit_permission(agent: &mut api::Agent) {

@@ -2084,6 +2084,12 @@ impl Ctx {
     pub fn shift_enter(&self) -> bool {
         self.rich_keys || self.legacy_shift_enter
     }
+
+    /// Live (non-archived) subject ticket with an empty seat and no launch
+    /// parked (`T-1535`).
+    pub fn unstarted(&self) -> bool {
+        !self.ticket_archived && self.empty_seat && !self.ticket_launching
+    }
 }
 
 /// The four `_word` fields are the hint's text when the verb is live, and
@@ -2300,6 +2306,17 @@ fn workspace_hint(c: &Ctx) -> &'static str {
     } else {
         "own worktree"
     }
+}
+
+fn unstarted_tier_avail(c: &Ctx) -> bool {
+    c.has_ticket && c.unstarted() && c.tier_cycle
+}
+
+fn editor_tier_avail(c: &Ctx) -> bool {
+    c.editing
+        && !c.editor_crown_doc
+        && (c.editor_composing || c.editor_asking || c.unstarted())
+        && c.tier_cycle
 }
 
 const fn always(_: &Ctx) -> bool {
@@ -2961,13 +2978,7 @@ static BOARD: &[Binding] = &[
         verb: Verb::TierNext,
         show: "^r",
         hint: |_| "tier",
-        avail: |c| {
-            c.has_ticket
-                && !c.ticket_archived
-                && c.empty_seat
-                && !c.ticket_launching
-                && c.tier_cycle
-        },
+        avail: unstarted_tier_avail,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -2981,14 +2992,7 @@ static BOARD: &[Binding] = &[
         verb: Verb::TierPrev,
         show: "^R",
         hint: |_| "tier back",
-        avail: |c| {
-            c.has_ticket
-                && !c.ticket_archived
-                && c.empty_seat
-                && !c.ticket_launching
-                && c.tier_cycle
-                && c.rich_keys
-        },
+        avail: |c| unstarted_tier_avail(c) && c.rich_keys,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -3726,13 +3730,7 @@ static TICKET: &[Binding] = &[
         verb: Verb::TierNext,
         show: "^r",
         hint: |_| "tier",
-        avail: |c| {
-            c.has_ticket
-                && !c.ticket_archived
-                && c.empty_seat
-                && !c.ticket_launching
-                && c.tier_cycle
-        },
+        avail: unstarted_tier_avail,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -3746,14 +3744,7 @@ static TICKET: &[Binding] = &[
         verb: Verb::TierPrev,
         show: "^R",
         hint: |_| "tier back",
-        avail: |c| {
-            c.has_ticket
-                && !c.ticket_archived
-                && c.empty_seat
-                && !c.ticket_launching
-                && c.tier_cycle
-                && c.rich_keys
-        },
+        avail: |c| unstarted_tier_avail(c) && c.rich_keys,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -9085,14 +9076,7 @@ static EDITOR: &[Binding] = &[
         verb: Verb::TierNext,
         show: "^r",
         hint: |_| "tier",
-        avail: |c| {
-            c.editing
-                && !c.editor_crown_doc
-                && (c.editor_composing
-                    || c.editor_asking
-                    || (!c.ticket_archived && c.empty_seat && !c.ticket_launching))
-                && c.tier_cycle
-        },
+        avail: editor_tier_avail,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: false,
@@ -9104,15 +9088,7 @@ static EDITOR: &[Binding] = &[
         verb: Verb::TierPrev,
         show: "^R",
         hint: |_| "tier back",
-        avail: |c| {
-            c.editing
-                && !c.editor_crown_doc
-                && (c.editor_composing
-                    || c.editor_asking
-                    || (!c.ticket_archived && c.empty_seat && !c.ticket_launching))
-                && c.tier_cycle
-                && c.rich_keys
-        },
+        avail: |c| editor_tier_avail(c) && c.rich_keys,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: false,

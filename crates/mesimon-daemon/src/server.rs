@@ -9069,8 +9069,10 @@ impl Daemon {
                         // takes its receipt from the empty box (T-876, T-894).
                         // agy crown maintenance waits for its native receipt.
                         if road::is_command(&text) {
-                            let pane =
-                                (kind == SessionKind::Agy).then(|| self.pane_of(id)).flatten();
+                            let pane = (pasted && kind == SessionKind::Agy)
+                                .then(|| self.pane_of(id))
+                                .flatten();
+                            let mut awaits_agy = false;
                             if let Some(owed) = self.owed.get_mut(&id) {
                                 owed.screen_acked = true;
                                 owed.screen_after = now_ms();
@@ -9082,9 +9084,10 @@ impl Daemon {
                                         owed.expires = Some(now + INFLIGHT_MS);
                                     }
                                 }
+                                awaits_agy = owed.awaits_agy_command();
                             }
                             self.feed.board("daemon", sent_word(&text), Some(ticket));
-                            if self.owed.get(&id).is_some_and(Owed::awaits_agy_command) {
+                            if awaits_agy {
                                 changed = true;
                                 continue;
                             }

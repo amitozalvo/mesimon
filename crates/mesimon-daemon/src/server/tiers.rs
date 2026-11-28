@@ -205,10 +205,7 @@ impl Daemon {
             if t.is_archived() {
                 return Response::Err { message: format!("{} is archived", t.short_key) };
             }
-            let has_seat = self.board.agent_or_corpse(id).is_some()
-                || self.board.sessions.iter().any(|s| {
-                    s.ticket == id && s.kind.is_agent() && (s.state.is_live() || s.codex_stopping)
-                });
+            let has_seat = self.board.agent_or_corpse(id).is_some();
             let active_start =
                 self.pending_spawns.iter().any(|p| p.ticket == id && p.kind.is_agent())
                     || self.pending_resumes.iter().any(|p| p.ticket == id)

@@ -126,12 +126,10 @@ impl Shot {
     pub(crate) fn anchor(&self) -> usize {
         if let Some(p) = self.boxed_prompt() {
             if self.rows[p].text.starts_with('>') {
-                if let Some(checklist) = self.agy_checklist_top(p - 1) {
-                    return self.agy_checklist_context(checklist);
-                }
-                if let Some(spinner) = self.agy_spinner_above(p - 1) {
-                    return spinner.start;
-                }
+                let slot = self.agy_checklist_top(p - 1).unwrap_or(p - 1);
+                return self
+                    .agy_spinner_above(slot)
+                    .map_or_else(|| slot.saturating_sub(CONTEXT_ROWS), |rows| rows.start);
             }
             return (p - 1).saturating_sub(CONTEXT_ROWS);
         }
@@ -150,11 +148,6 @@ impl Shot {
 
     fn agy_checklist_top(&self, top: usize) -> Option<usize> {
         spinner::checklist_top(&self.rows, usize::from(self.cols), top)
-    }
-
-    fn agy_checklist_context(&self, checklist: usize) -> usize {
-        self.agy_spinner_above(checklist)
-            .map_or_else(|| checklist.saturating_sub(CONTEXT_ROWS), |rows| rows.start)
     }
 
     fn agy_spinner_above(&self, below: usize) -> Option<std::ops::Range<usize>> {

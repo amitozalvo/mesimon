@@ -128,13 +128,19 @@ pub fn nonblank(s: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
+/// Initial 64-bit FNV-1a offset basis.
+pub const FNV1A_INIT: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// Fold `bytes` into an in-progress 64-bit FNV-1a `hash`.
+pub fn fnv1a_step(hash: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(hash, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// FNV-1a over `bytes`, 64 bits. Stable across builds and platforms, which
 /// a key that is persisted or compared between two processes needs; no
 /// secret is kept by it.
 pub fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
-    bytes
-        .into_iter()
-        .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    fnv1a_step(FNV1A_INIT, bytes)
 }
 
 #[cfg(test)]
