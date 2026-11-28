@@ -267,9 +267,24 @@ pub fn census(root: &Path) -> Vec<String> {
         };
         children.push((name, mark));
     }
-    let submodules =
-        read_manifest(&root.join(".gitmodules")).map(|t| submodule_paths(&t)).unwrap_or_default();
+    let submodules = match read_manifest(&root.join(".gitmodules")) {
+        Manifest::Absent => Vec::new(),
+        Manifest::Text(text) => submodule_paths(&text),
+        // A manifest that is there and cannot be read as one (past the
+        // bound, a pipe, a link) may declare any child a submodule: none is
+        // listed as a repository of its own (T-1532, round 4).
+        Manifest::Unverified => return Vec::new(),
+    };
     nested_repos(children.iter().map(|(n, m)| (n.as_str(), *m)), &submodules)
+}
+
+/// A `.gitmodules`, as the census can read it.
+enum Manifest {
+    /// None there: no child is a submodule.
+    Absent,
+    Text(String),
+    /// There, but not a regular file within the bound, or unreadable.
+    Unverified,
 }
 
 /// The most of a `.gitmodules` the census reads: a manifest is lines of
@@ -279,22 +294,29 @@ const MANIFEST_MAX_BYTES: u64 = 256 << 10;
 /// `.gitmodules`' text when it is a regular file no larger than
 /// [`MANIFEST_MAX_BYTES`], opened without waiting on a writer and without
 /// following a link (T-1532, round 3): a pipe there must never hold the
-/// census, nor whoever asked it.
-fn read_manifest(path: &Path) -> Option<String> {
+/// census, nor whoever asked it. One that is there and is not that is
+/// `Unverified`, never read as absent (round 4).
+fn read_manifest(path: &Path) -> Manifest {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
+    let file = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MANIFEST_MAX_BYTES {
-        return None;
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Manifest::Absent,
+        Err(_) => return Manifest::Unverified,
+    };
+    match file.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() <= MANIFEST_MAX_BYTES => {}
+        _ => return Manifest::Unverified,
     }
     let mut text = String::new();
-    file.take(MANIFEST_MAX_BYTES).read_to_string(&mut text).ok()?;
-    Some(text)
+    match file.take(MANIFEST_MAX_BYTES).read_to_string(&mut text) {
+        Ok(_) => Manifest::Text(text),
+        Err(_) => Manifest::Unverified,
+    }
 }
 
 /// The porcelain v2 `--branch -z` stream, distilled. Headers are `# key value`
@@ -572,6 +594,24 @@ pub fn fetch_every(value: Option<&str>) -> Duration {
 mod tests {
     use super::*;
 
+    /// T-1532, round 4: a `.gitmodules` past the census's bound still
+    /// declares its submodules, so none of them is listed as a repository
+    /// of its own; a manifest within it excludes exactly the paths it names.
+    #[test]
+    fn an_oversized_gitmodules_lists_no_submodule_as_a_repository() {
+        let dir = std::env::temp_dir().join(format!("msmn-census-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("vendor/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("leg/.git")).unwrap();
+        let declared = "[submodule \"vendor\"]\n\tpath = vendor\n\turl = ../vendor\n";
+        std::fs::write(dir.join(".gitmodules"), declared).unwrap();
+        assert_eq!(census(&dir), ["leg"], "a manifest in bounds excludes vendor");
+        let padding = format!("# {}\n", "x".repeat(MANIFEST_MAX_BYTES as usize));
+        std::fs::write(dir.join(".gitmodules"), format!("{declared}{padding}")).unwrap();
+        assert!(!census(&dir).contains(&"vendor".to_string()), "{:?}", census(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// T-1532, round 3: a pipe where `.gitmodules` should be never holds the
     /// census, which Setup's probe and the daemon both ask.
     #[test]
@@ -589,7 +629,7 @@ mod tests {
         });
         let found =
             rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the census returned");
-        assert_eq!(found, ["leg"]);
+        assert!(found.is_empty(), "a manifest it cannot read may declare leg: {found:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
     use std::process::Command;
