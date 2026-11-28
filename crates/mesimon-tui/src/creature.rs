@@ -87,8 +87,11 @@ pub(crate) enum Crown {
     /// The crown acted on another ticket, or sent words to another board,
     /// `ms` ago: the shin throws the bolt.
     Acting(u64),
-    /// Words from another board struck the shin `ms` ago.
+    /// A wake or words from another board struck the crown's shin `ms` ago.
     Struck(u64),
+    /// The crown's bolt struck a worker's shin `ms` ago: the jolt, with no
+    /// crown on its stems.
+    Hit(u64),
 }
 
 /// What a crown does to one frame: rows tinted from the top, whether they
@@ -117,6 +120,7 @@ impl Crown {
                 flash: self.beat().is_some_and(|b| b.jolt.flash),
                 ..Gild::default()
             },
+            Crown::Hit(_) => Gild::default(),
         }
     }
 
@@ -124,7 +128,7 @@ impl Crown {
     fn beat(self) -> Option<&'static Beat> {
         match self {
             Crown::Acting(ms) => beat_at(THROW, ms),
-            Crown::Struck(ms) => beat_at(STRUCK, ms),
+            Crown::Struck(ms) | Crown::Hit(ms) => beat_at(STRUCK, ms),
             _ => None,
         }
     }
@@ -2836,10 +2840,14 @@ mod tests {
                 );
             }
             for anim in Anim::ALL {
-                let worn = stage_for(size, anim, 0, false, Crown::On, &theme).expect("drawn");
-                let beats: [(fn(u64) -> Crown, u64); 2] =
-                    [(Crown::Acting, CROWN_ACT_MS), (Crown::Struck, CROWN_STRUCK_MS)];
-                for (crown, end) in beats {
+                let beats: [(fn(u64) -> Crown, u64, Crown); 3] = [
+                    (Crown::Acting, CROWN_ACT_MS, Crown::On),
+                    (Crown::Struck, CROWN_STRUCK_MS, Crown::On),
+                    // A worker's shin, struck by the crown: no crown on it.
+                    (Crown::Hit, CROWN_STRUCK_MS, Crown::Off),
+                ];
+                for (crown, end, after) in beats {
+                    let worn = stage_for(size, anim, 0, false, after, &theme).expect("drawn");
                     for ms in (0..end).step_by(100) {
                         let st = stage_for(size, anim, 0, false, crown(ms), &theme).expect("drawn");
                         assert_eq!(

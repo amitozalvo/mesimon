@@ -720,7 +720,10 @@ fn newest_crown_head(buf: &Buffer, zone: Rect, theme: &Theme) -> Option<(u16, u1
 /// conversation; on the crown's own from the shin to that row for an act on
 /// another ticket, and between the shin and the header's word for words
 /// across boards — up for words that left, down for words that came. A bolt
-/// that leaves the shin waits `CHARGE_MS` while the shin winds up (T-1575).
+/// that leaves the shin waits `CHARGE_MS` while the shin winds up; a bolt
+/// that comes to the page lands on its shin from the header's word: the
+/// crown's touch on a worker's page, a wake (a worker's news, the forge's)
+/// on the crown's own, as words from another board do (T-1575).
 pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect) {
     if !app.motion() {
         return;
@@ -742,6 +745,8 @@ pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect
     let row = newest_crown_head(f.buffer_mut(), zone, theme);
     let foot = (zone.x + 3, zone.bottom().saturating_sub(1));
     let mut bolts: Vec<(Vec<Dot>, u64)> = Vec::new();
+    // Whether a bolt lands on the crown's row, which it is then not drawn on.
+    let mut on_row = false;
     // The bolt's clock: from the touch, or from the end of the shin's
     // wind-up for a bolt that leaves it; `None` before it starts or once over.
     let clock = |seen: u64, wind_up: bool| {
@@ -753,10 +758,11 @@ pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect
         let from_shin = s.from == Some(ticket) && s.target != ticket;
         let Some(t) = clock(s.seen, from_shin) else { continue };
         let ends = match (s.target == ticket && from_crown, from_shin) {
-            (true, _) => label.map(|l| (l, row.unwrap_or(foot))),
+            (true, _) => label.zip(shin),
             (false, true) => shin.map(|m| (m, row.unwrap_or(foot))),
             _ => None,
         };
+        on_row |= ends.is_some() && from_shin;
         if let Some((a, b)) = ends.filter(|(a, b)| a != b) {
             bolts.push((bolt(s.seed(), &[a, b], header.y), t));
         }
@@ -777,7 +783,8 @@ pub(crate) fn draw_page(f: &mut Frame, app: &App, ticket: ulid::Ulid, zone: Rect
     }
     // Never over the word it leaves from, nor the row it lands on.
     let skip = |x: u16, y: u16| {
-        label.is_some_and(|(lx, ly)| y == ly && x >= lx) || row.is_some_and(|(_, ry)| y == ry)
+        label.is_some_and(|(lx, ly)| y == ly && x >= lx)
+            || (on_row && row.is_some_and(|(_, ry)| y == ry))
     };
     paint(f.buffer_mut(), screen, theme, &bolts, &skip);
 }

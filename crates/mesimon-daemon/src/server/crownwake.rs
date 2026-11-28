@@ -6541,6 +6541,18 @@ pub(in crate::server) mod tests {
         assert_eq!(owed_for(&b.d, w).map(|o| o.cause), Some(WakeCause::Delivered));
     }
 
+    /// Forge news strikes the crown (T-1575): its wake marks a `woke` touch
+    /// from the worker on the crown, the bolt the crown's page lands on its
+    /// shin, as a worker's own news does.
+    #[test]
+    fn forge_news_strikes_the_crown() {
+        let mut b = watched_bed("forge-strike", None);
+        let w = b.worker;
+        assert!(b.d.hear_forge(vec![forge_news(w, "pipeline passed #43", false)]));
+        let touch = b.d.crown_touches.get(&b.crown).expect("a touch on the crown");
+        assert_eq!((touch.action.as_str(), touch.from), ("woke", Some(w)));
+    }
+
     /// A wake the crown's box held, submitted down the mod with a window
     /// still open, on `session`'s pane `pane`.
     fn in_box(

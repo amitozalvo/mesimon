@@ -53063,3 +53063,21 @@ state that follows draws it at its size. The 5 s loop of shrinking and growing w
 "disruptive" one. **Tests:** `compacting_shrinks_the_shin_once_and_keeps_it_small`,
 `the_larger_shin_holds_its_own_props_within_the_wide_rail` (columns 17..27, stage under 33),
 `the_crown_tints_the_stems_top_and_nothing_else` now tells the cloud's pixels from the stems'.
+
+## Every bolt that comes to a ticket page lands on its shin (T-1575, 2026-11-28, the author: "are you sure zap reaches the shin? I just witnessed it not happening in simbly board"; then "yes, will it also cover all zaps coming *from* the crown?", "on the worker bolt should land on the mascot, and zap it as well. also forge zaps should work as well")
+
+**Seen (simbly, 19:25):** T-808's wake drew its bolt from the header's word to the crown's newest
+row in the conversation (T-1162's road), and the shin, which only took a reply from another board,
+did nothing. The binary was current (its inode the build's): a gap of the design, not a stale build.
+
+**Now** (`strike::draw_page`): a bolt that comes to the page runs from the header's word to the
+page's shin, which plays `STRUCK`. On the crown's own page that is a wake (`woke`, the touch a
+worker's news marks, the forge's included: `enter_wake` marks every wake, proven by
+`forge_news_strikes_the_crown`), as words from another board were; on a worker's page the crown's
+touch on that ticket, its shin uncrowned (`Crown::Hit`, no gild). Bolts that leave the crown's
+shin are as they were: every act on another ticket and every ask to another board throws.
+**Owed reading:** the worker's own news bolt on its page still leaves its shin for the crown's
+row with no throw; the board view has no shin. **Tests:**
+`a_wake_strikes_the_crown_s_shin_from_the_header`,
+`the_crown_s_bolt_runs_from_the_header_to_the_worker_s_shin` (was `…_to_its_row`),
+`the_crown_s_lightning_jolts_the_shin_in_place` (`Hit` too), `forge_news_strikes_the_crown`.

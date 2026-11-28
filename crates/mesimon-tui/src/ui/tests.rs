@@ -16341,9 +16341,9 @@ fn narrow_transcripts_wrap_both_rename_titles_literally() {
 
 /// The crown's bolt on a worker's page (T-1162): its touch lights the
 /// header's word, which crown did what, and the bolt runs from that word
-/// down to the crown's newest row in the conversation.
+/// down to the worker's shin, which takes the jolt (T-1575).
 #[test]
-fn the_crown_s_bolt_runs_from_the_header_to_its_row() {
+fn the_crown_s_bolt_runs_from_the_header_to_the_worker_s_shin() {
     let (mut app, path) = app_crowned_worker("tcrown-bolt");
     app.now = || 1_000_000;
     let at = (app.now)() - 300;
@@ -16362,10 +16362,15 @@ fn the_crown_s_bolt_runs_from_the_header_to_its_row() {
     let x = lines[0].chars().count() as u16 - "♛ T-1 moved".chars().count() as u16;
     assert_eq!(Some(buf[(x + 2, 0)].fg), tint, "in the crown's tint");
     let bolt = bolt_cells(&mut app, &buf);
-    let row = lines.iter().rposition(|l| l.contains("♛ crown asked")).expect("the newest row");
+    let shin = app.mascot.borrow().as_ref().map(|d| d.rect).expect("the shin");
     assert!(!bolt.is_empty(), "a bolt: {lines:#?}");
-    assert!(bolt.iter().all(|&(_, y)| usize::from(y) <= row), "down to its row: {bolt:?}");
     assert!(bolt.iter().any(|&(_, y)| y <= 2), "from the header: {bolt:?}");
+    assert!(bolt.iter().any(|&(_, y)| y + 2 >= shin.y), "down to the shin: {bolt:?} {shin:?}");
+    assert!(bolt.iter().all(|&(x, _)| x >= 60), "not into the conversation: {bolt:?}");
+    assert!(
+        matches!(app.shin_crown(ulid_n(3)), crate::creature::Crown::Hit(_)),
+        "the worker's shin takes the jolt"
+    );
     // Its beat over, the word goes and nothing is drawn.
     app.strikes.clear();
     let lines = render(&app, 120, 30);
@@ -16494,6 +16499,43 @@ fn the_crown_s_words_across_boards_strike_between_the_shin_and_the_header() {
     app.board_mut().crown = Some(ulid_n(1));
     let lines = render(&app, 120, 30);
     assert!(!lines[0].contains("relay"), "{}", lines[0]);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// A wake on the crown's own page (T-1575): a worker's news (the forge's
+/// rides the same wake) strikes the crown's shin, from the header's word
+/// down to it, and the shin takes the jolt. The crown's row in the
+/// conversation is not where it lands.
+#[test]
+fn a_wake_strikes_the_crown_s_shin_from_the_header() {
+    use crate::creature::Crown;
+    let (mut app, path) = app_crowned_worker("tcrown-wake");
+    let (t1, t3) = (ulid_n(1), ulid_n(3));
+    app.board_mut().crown = Some(t3);
+    let at = mesimon_core::clock::now_ms() - 300;
+    app.strikes.push(crate::strike::Strike {
+        target: t3,
+        from: Some(t1),
+        action: "woke".into(),
+        at_ms: at,
+        seen: at,
+        was: None,
+    });
+    assert!(matches!(app.shin_crown(t3), Crown::Struck(_)), "the wake strikes the shin");
+    let lines = render(&app, 120, 30);
+    assert!(lines[0].contains("♛ T-1 woke"), "the header names it: {}", lines[0]);
+    let buf = cells(&app, 120, 30);
+    let shin = app.mascot.borrow().as_ref().map(|d| d.rect).expect("the shin");
+    let bolt = bolt_cells(&mut app, &buf);
+    assert!(!bolt.is_empty(), "a bolt: {lines:#?}");
+    assert!(bolt.iter().all(|&(x, _)| x >= 60), "between the word and the shin: {bolt:?}");
+    assert!(bolt.iter().any(|&(_, y)| y < shin.y / 2), "from the header: {bolt:?}");
+    assert!(bolt.iter().any(|&(_, y)| y + 2 >= shin.y), "down to the shin: {bolt:?} {shin:?}");
+    // The crown's touch on a worker jolts the worker's shin, uncrowned.
+    app.strikes[0].target = t1;
+    app.strikes[0].from = Some(t3);
+    assert!(matches!(app.shin_crown(t1), Crown::Hit(_)), "the worker takes it");
+    assert!(matches!(app.shin_crown(t3), Crown::Acting(_)), "as the crown's shin throws it");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 

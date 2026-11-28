@@ -4205,16 +4205,29 @@ impl App {
     /// in through the crowning, draining off the ticket it just left. Where
     /// the page's lightning touches the shin (T-1575) it throws the bolt
     /// that leaves it, for another ticket or for words to another board,
-    /// and takes the jolt of words that come from one; the newest wins.
+    /// and takes the jolt of a wake (a worker's news, the forge's) and of
+    /// words that come from another board; the newest wins. A worker's
+    /// shin takes the jolt of the crown's touch on its ticket.
     pub(crate) fn shin_crown(&self, ticket: ulid::Ulid) -> crate::creature::Crown {
         use crate::creature::{Crown, CROWN_ACT_MS, CROWN_STRUCK_MS};
+        let now = (self.now)();
         if !self.board.is_crowned(ticket) {
-            return self.uncrowning_ms(ticket).map_or(Crown::Off, Crown::Going);
+            if let Some(ms) = self.uncrowning_ms(ticket) {
+                return Crown::Going(ms);
+            }
+            // The crown's touch strikes a worker's shin (T-1575).
+            return self
+                .strikes
+                .iter()
+                .filter(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket))
+                .map(|s| now.saturating_sub(s.seen))
+                .filter(|&ms| ms < CROWN_STRUCK_MS)
+                .min()
+                .map_or(Crown::Off, Crown::Hit);
         }
         if let Some(ms) = self.crowning_ms(ticket) {
             return Crown::Coming(ms);
         }
-        let now = (self.now)();
         let thrown = self
             .strikes
             .iter()
@@ -4226,10 +4239,12 @@ impl App {
             .min()
             .map(Crown::Acting);
         let struck = self
-            .link_strikes
+            .strikes
             .iter()
-            .filter(|s| !s.up)
-            .map(|s| now.saturating_sub(s.seen))
+            .filter(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket))
+            .map(|s| s.seen)
+            .chain(self.link_strikes.iter().filter(|s| !s.up).map(|s| s.seen))
+            .map(|seen| now.saturating_sub(seen))
             .filter(|&ms| ms < CROWN_STRUCK_MS)
             .min()
             .map(Crown::Struck);
@@ -4247,7 +4262,7 @@ impl App {
         use crate::creature::Crown;
         self.motion()
             && self.ticket_page().is_some_and(|id| {
-                matches!(self.shin_crown(id), Crown::Acting(_) | Crown::Struck(_))
+                matches!(self.shin_crown(id), Crown::Acting(_) | Crown::Struck(_) | Crown::Hit(_))
             })
     }
 
