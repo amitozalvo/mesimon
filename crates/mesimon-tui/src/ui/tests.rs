@@ -9886,7 +9886,8 @@ fn ask_field_on(app: &mut App, on: ulid::Ulid, text: &str, queued: bool, immedia
 fn golden_ticket_rail_artifact_notes_120() {
     use mesimon_core::board::{NoteArtifact, NoteOpens};
     let mut b = fixture(false);
-    let mark = |opens| Some(NoteArtifact { rev: 1, digest: "d".into(), seq: None, opens });
+    let mark =
+        |opens| Some(NoteArtifact { rev: 1, digest: "d".into(), seq: None, intent: None, opens });
     if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)) {
         t.notes.push(note_meta(300, "Artifact integration", "local"));
         let mut page = note_meta(301, "Proposal page", "agent:0000");

@@ -7305,11 +7305,17 @@ impl Daemon {
             }
         }
         // The agy artifacts a turn's edge owes notes for (T-1410), and at
-        // a turn's end any still owed from a read that could not finish.
-        let retry = frame.event == crate::agents::agy::STOP
-            && self.board.session(id).is_some_and(|s| !s.agy_pending.is_empty());
+        // the lead conversation's own `Stop` (never a child's) any still
+        // owed from a read that could not finish.
+        let lead_stop = frame.event == crate::agents::agy::STOP
+            && self.board.session(id).is_some_and(|s| {
+                crate::agents::agy::frame_conversation(&frame)
+                    .is_none_or(|c| s.agy_conversation_id.as_deref() == Some(c))
+            });
+        let retry = lead_stop
+            && self.board.session(id).is_some_and(|s| s.agy_pending.iter().any(|p| p.attempts > 0));
         if !observation.agy_artifacts.is_empty() || retry {
-            self.read_agy_artifacts(id);
+            self.read_agy_artifacts(id, lead_stop);
         }
         // An approved plan is the agent's note on the ticket.
         if let Some(plan) = observation.plan {
@@ -18218,7 +18224,41 @@ impl Daemon {
             }
             (existing, false) => {
                 let id = existing.unwrap_or_else(ulid::Ulid::new);
-                let previous = existing.and_then(|id| store::read_note(&self.paths, &key, id).ok());
+                // The body a failed save puts back. A listed note whose body
+                // cannot be read is refused before anything is replaced: its
+                // words could not be put back. One with no body file has
+                // nothing to keep, and a failed save removes the new one.
+                let previous = match existing.map(|id| store::read_note(&self.paths, &key, id)) {
+                    None => None,
+                    Some(Ok(old)) => Some(old),
+                    Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Some(Err(e)) => {
+                        return Response::Err { message: format!("could not read the note: {e}") };
+                    }
+                };
+                let digest = mesimon_core::artifact::digest(&text);
+                // A revision of a note the board keeps for an artifact says
+                // so in the ticket's file before its body is written (the
+                // mark's `intent`), so a crash between the two leaves a body
+                // the next publish knows for its own.
+                if mark.is_some() {
+                    let intending = self.board.ticket(ticket).and_then(|t| {
+                        let mut staged = t.clone();
+                        let n = staged.notes.iter_mut().find(|n| n.id == id)?;
+                        n.artifact.as_mut()?.intent = Some(digest.clone());
+                        Some(staged)
+                    });
+                    if let Some(staged) = intending {
+                        if let Err(e) = store::save_ticket(&self.paths, &staged) {
+                            return Response::Err {
+                                message: format!("could not save the note: {e}"),
+                            };
+                        }
+                        if let Some(t) = self.board.ticket_mut(ticket) {
+                            *t = staged;
+                        }
+                    }
+                }
                 if let Err(e) = store::save_note(&self.paths, &key, id, &text) {
                     return Response::Err { message: format!("could not write the note: {e}") };
                 }
@@ -18226,8 +18266,9 @@ impl Daemon {
                 let marked = |rev: u64| {
                     mark.clone().map(|(opens, seq)| mesimon_core::board::NoteArtifact {
                         rev,
-                        digest: mesimon_core::artifact::digest(&text),
+                        digest: digest.clone(),
                         seq,
+                        intent: None,
                         opens,
                     })
                 };
@@ -18256,11 +18297,17 @@ impl Daemon {
                     }),
                 }
                 if let Err(e) = store::save_ticket(&self.paths, &staged) {
-                    let _ = match previous {
+                    let restored = match previous {
                         Some(old) => store::save_note(&self.paths, &key, id, &old),
                         None => store::delete_note(&self.paths, &key, id),
                     };
-                    return Response::Err { message: format!("could not save the note: {e}") };
+                    let message = match restored {
+                        Ok(()) => format!("could not save the note: {e}"),
+                        Err(r) => format!(
+                            "could not save the note: {e}; its old text could not be put back: {r}"
+                        ),
+                    };
+                    return Response::Err { message };
                 }
                 if let Some(t) = self.board.ticket_mut(ticket) {
                     *t = staged;

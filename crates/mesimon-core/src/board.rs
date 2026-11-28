@@ -2429,6 +2429,12 @@ pub struct NoteArtifact {
     /// nothing, so a late frame never rolls a page's note back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    /// The digest of a revision the board began and has not finished: set
+    /// in the ticket's file before the body is written, cleared when the
+    /// write lands. A crash between the two leaves the new body under the
+    /// old metadata, and this says it is the board's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
     pub opens: NoteOpens,
 }
 
@@ -2490,6 +2496,11 @@ pub struct AgyTouched {
     /// under the read); dropped at [`AGY_READ_ATTEMPTS`].
     #[serde(default)]
     pub attempts: u8,
+    /// The file's revision when this write was witnessed (device, inode,
+    /// size and times): a read finding other bytes there is not this
+    /// write's, and publishes nothing under it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rev: String,
 }
 
 impl AgyTouched {

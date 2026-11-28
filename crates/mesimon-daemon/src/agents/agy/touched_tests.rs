@@ -75,7 +75,7 @@ fn brain_with(root: &Path, lead: &str) -> PathBuf {
 }
 
 fn read(brain: &Path, lead: &str, name: &str) -> AgyRead {
-    artifacts::touched_note(brain, lead, name, &[])
+    artifacts::touched_note(brain, lead, name, "", &[])
 }
 
 fn body(found: AgyRead) -> String {
@@ -298,6 +298,7 @@ fn the_owed_lists_survive_a_restart() {
         name: name.into(),
         witness,
         attempts: 0,
+        rev: String::new(),
     };
     rec.agy_touched = vec![entry("a.md", 2)];
     rec.agy_pending = vec![entry("b.md", 1)];
@@ -331,6 +332,14 @@ fn the_lists_are_bounded() {
             Agy.parse_hook(&stop(), &mut rec);
         }
         assert_eq!(rec.agy_pending.len(), AGY_PENDING_MAX, "the waiting list is bounded too");
+        // Nothing owed was let go to make room: the first two turns' entries
+        // are owed still, and the third's waits on `agy_touched`.
+        assert!(rec
+            .agy_pending
+            .iter()
+            .all(|p| p.name.starts_with("a0-") || p.name.starts_with("a1-")));
+        assert_eq!(rec.agy_touched.len(), mesimon_core::board::AGY_TOUCHED_MAX);
+        assert!(rec.agy_touched.iter().all(|p| p.name.starts_with("a2-")));
         assert!(rec.agy_classified.len() <= mesimon_core::board::AGY_CLASSIFIED_MAX);
     });
 }
@@ -353,7 +362,7 @@ fn a_touched_note_is_the_artifact_and_its_basename() {
         /Users/a/.ssh/config, see `/private/tmp/agy/notes.md`.\n";
     std::fs::write(dir.join("changes.md"), host).unwrap();
     let roots = vec!["/Users/a/code/mesimon".to_string()];
-    let shared = body(artifacts::touched_note(&brain, A, "changes.md", &roots));
+    let shared = body(artifacts::touched_note(&brain, A, "changes.md", "", &roots));
     assert_eq!(
         shared,
         "# Changes\n\nEdited [x.rs](src/x.rs) and config, see `notes.md`.\n\n---\n\nagy artifact: changes.md\n"
@@ -494,4 +503,63 @@ fn a_private_copy_refuses_a_linked_folder() {
     symlink(&outside, state.join("open").join(A)).unwrap();
     assert!(artifacts::private_copy(&brain, A, "walkthrough.md", &state.join("open")).is_err());
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing written through the lead");
+}
+
+/// A witness binds the file's revision as its write left it: a read finding
+/// other bytes there (a later write whose hook has not come) publishes
+/// nothing under it; the same bytes read fine.
+#[test]
+fn a_witness_binds_the_files_revision() {
+    let root = tempfile::tempdir().unwrap();
+    with_test_home(root.path(), || {
+        let dir = brain_with(root.path(), A);
+        let brain = root.path().join("brain");
+        let mut rec = record();
+        std::fs::write(dir.join("w.md"), "# first").unwrap();
+        Agy.parse_hook(&post(&dir, A, "w.md", meant(false)), &mut rec);
+        let rev = rec.agy_touched[0].rev.clone();
+        assert!(!rev.is_empty(), "the revision is sampled at the witness");
+        assert!(matches!(artifacts::touched_note(&brain, A, "w.md", &rev, &[]), AgyRead::Body(_)));
+        std::fs::write(dir.join("w.md"), "# a later, longer write").unwrap();
+        assert_eq!(artifacts::touched_note(&brain, A, "w.md", &rev, &[]), AgyRead::Retry);
+    });
+}
+
+/// The next witnessed write of a file supersedes an owed read of it at
+/// once, before any Stop.
+#[test]
+fn a_next_write_supersedes_an_owed_read_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    with_test_home(root.path(), || {
+        let dir = brain_with(root.path(), A);
+        let mut rec = record();
+        std::fs::write(dir.join("w.md"), "# one").unwrap();
+        Agy.parse_hook(&post(&dir, A, "w.md", meant(false)), &mut rec);
+        Agy.parse_hook(&stop(), &mut rec);
+        assert_eq!(rec.agy_pending.len(), 1);
+        std::fs::write(dir.join("w.md"), "# two").unwrap();
+        Agy.parse_hook(&post(&dir, A, "w.md", meant(false)), &mut rec);
+        assert!(rec.agy_pending.is_empty(), "the older owed read is withdrawn now");
+        assert_eq!(files(&rec.agy_touched), vec![file(A, "w.md")]);
+    });
+}
+
+/// A file that cannot be opened for now (permissions, I/O) is a retry, not
+/// gone; one that is not there, or is a link, is gone.
+#[test]
+fn a_file_the_filesystem_refuses_for_now_is_a_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = brain_with(root.path(), A);
+    let brain = root.path().join("brain");
+    std::fs::write(dir.join("w.md"), "# w").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = read(&brain, A, "w.md");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(locked, AgyRead::Retry);
+    std::fs::set_permissions(dir.join("w.md"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = read(&brain, A, "w.md");
+    std::fs::set_permissions(dir.join("w.md"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(unreadable, AgyRead::Retry);
+    assert!(matches!(read(&brain, A, "w.md"), AgyRead::Body(_)));
+    assert_eq!(read(&brain, A, "missing.md"), AgyRead::Gone);
 }

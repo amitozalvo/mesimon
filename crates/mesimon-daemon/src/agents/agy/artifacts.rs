@@ -143,17 +143,54 @@ pub(super) fn witnessed(frame: &HookFrame, record: &SessionRecord) -> Option<Wit
     Some(Witness { name: name.into(), class })
 }
 
+/// An artifact file, walked from agy's home by descriptor with no link
+/// followed (T-1410), or why not: `NOENT`, `LOOP`, `NOTDIR` and `INVAL` say
+/// it is not there to read (gone, a link, not a file, not a safe name);
+/// any other error is the filesystem's for now.
+fn open_artifact(brain: &Path, lead: &str, name: &str) -> Result<File, rustix::io::Errno> {
+    use rustix::io::Errno;
+    let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
+    let lead = conversation_id(lead).ok_or(Errno::INVAL)?;
+    if !mesimon_core::artifact::valid_md_name(name) {
+        return Err(Errno::INVAL);
+    }
+    let (Some(home), Some(leaf)) = (brain.parent(), brain.file_name()) else {
+        return Err(Errno::INVAL);
+    };
+    let home = open(home.canonicalize().map_err(io)?, FLAGS | OFlags::DIRECTORY, Mode::empty())?;
+    let brain = openat(&home, leaf, FLAGS | OFlags::DIRECTORY, Mode::empty())?;
+    let dir = openat(&brain, lead, FLAGS | OFlags::DIRECTORY, Mode::empty())?;
+    let file = File::from(openat(&dir, name, FLAGS, Mode::empty())?);
+    match file.metadata() {
+        Ok(m) if m.is_file() => Ok(file),
+        Ok(_) => Err(Errno::NOENT),
+        Err(e) => Err(io(e)),
+    }
+}
+
+/// The file's revision as a witness binds it; empty when it cannot be read.
+fn witnessed_revision(brain: &Path, lead: &str, name: &str) -> String {
+    open_artifact(brain, lead, name).ok().and_then(|f| revision(&f)).unwrap_or_default()
+}
+
 /// Apply one witnessed write of `w` in conversation `lead` to the seat
 /// (T-1410). Public: the file's classification is public and this write is
-/// owed a note, under a fresh witness number that supersedes any earlier
-/// one of the same file. Plan or private: the classification says so, and
-/// every earlier witness of the file, this turn's or owed, is withdrawn (a
-/// read out for one comes back to nothing). Unknown: a file last classified
-/// public is owed again for its new text; any other is left as it was.
-/// True when the record changed.
+/// owed a note, under a fresh witness number and the file's revision now,
+/// which supersede any earlier witness of it at once, an owed one included
+/// (a read out for it comes back to nothing). Plan or private: the
+/// classification says so, and every earlier witness of the file is
+/// withdrawn the same way. Unknown: a file last classified public is owed
+/// again for its new text; any other is left as it was. True when the
+/// record changed.
 pub(super) fn note_witness(rec: &mut SessionRecord, lead: &str, w: &Witness) -> bool {
     use mesimon_core::board::{AgyClassified, AGY_CLASSIFIED_MAX, AGY_TOUCHED_MAX};
-    let entry = AgyTouched { lead: lead.into(), name: w.name.clone(), witness: 0, attempts: 0 };
+    let entry = AgyTouched {
+        lead: lead.into(),
+        name: w.name.clone(),
+        witness: 0,
+        attempts: 0,
+        rev: String::new(),
+    };
     let was_public =
         rec.agy_classified.iter().find(|c| c.lead == lead && c.name == w.name).map(|c| c.public);
     let classify = |rec: &mut SessionRecord, public: bool| {
@@ -181,26 +218,35 @@ pub(super) fn note_witness(rec: &mut SessionRecord, lead: &str, w: &Witness) -> 
     }
     rec.agy_witness += 1;
     rec.agy_touched.retain(|t| !t.same_file(&entry));
+    rec.agy_pending.retain(|t| !t.same_file(&entry));
     if rec.agy_touched.len() < AGY_TOUCHED_MAX {
-        rec.agy_touched.push(AgyTouched { witness: rec.agy_witness, ..entry });
+        let rev = witnessed_revision(&home().join("brain"), lead, &w.name);
+        rec.agy_touched.push(AgyTouched { witness: rec.agy_witness, rev, ..entry });
     }
     true
 }
 
 /// This turn's witnesses, now owed (T-1410): moved onto the seat's durable
-/// pending list, each replacing an older witness of its file there, the
-/// list bounded by [`mesimon_core::board::AGY_PENDING_MAX`] (the oldest let
-/// go). The moved entries are returned.
-pub(super) fn owe_touched(rec: &mut SessionRecord) -> Vec<AgyTouched> {
-    let taken = std::mem::take(&mut rec.agy_touched);
-    for entry in &taken {
-        rec.agy_pending.retain(|p| !p.same_file(entry));
-        rec.agy_pending.push(entry.clone());
+/// pending list, each replacing an older witness of its file there. The
+/// list holds [`mesimon_core::board::AGY_PENDING_MAX`]; an owed entry is
+/// never let go to make room, so what does not fit stays on `agy_touched`
+/// for a later edge. The moved entries are returned.
+pub(crate) fn owe_touched(rec: &mut SessionRecord) -> Vec<AgyTouched> {
+    let mut moved = Vec::new();
+    let mut kept = Vec::new();
+    for entry in std::mem::take(&mut rec.agy_touched) {
+        if let Some(at) = rec.agy_pending.iter().position(|p| p.same_file(&entry)) {
+            rec.agy_pending[at] = entry.clone();
+            moved.push(entry);
+        } else if rec.agy_pending.len() < mesimon_core::board::AGY_PENDING_MAX {
+            rec.agy_pending.push(entry.clone());
+            moved.push(entry);
+        } else {
+            kept.push(entry);
+        }
     }
-    while rec.agy_pending.len() > mesimon_core::board::AGY_PENDING_MAX {
-        rec.agy_pending.remove(0);
-    }
-    taken
+    rec.agy_touched = kept;
+    moved
 }
 
 /// What a worker's read of an owed artifact found (T-1410).
@@ -212,8 +258,9 @@ pub enum AgyRead {
     /// Nothing to write, now or later: the file is gone, a link, empty, or
     /// its sidecar now says it is not for the person or asks for feedback.
     Gone,
-    /// Try again at the next edge: the sidecar cannot be read, or the file
-    /// changed while it was read.
+    /// Try again at the next edge: the file or its sidecar cannot be read
+    /// for now (permissions, I/O), or the file holds other bytes than the
+    /// write this read is for (its revision moved since the witness).
     Retry,
 }
 
@@ -223,14 +270,25 @@ pub enum AgyRead {
 /// is read again: missing is the witness's word, unreadable is a retry),
 /// its bounded preview with every host path out of it (`roots` written
 /// relative, any other as its last component) and the basename footer.
-pub(crate) fn touched_note(brain: &Path, lead: &str, name: &str, roots: &[String]) -> AgyRead {
+/// `witnessed` is the file's revision the witness bound (empty: none was
+/// sampled); a file at another revision is not that write's bytes.
+pub(crate) fn touched_note(
+    brain: &Path,
+    lead: &str,
+    name: &str,
+    witnessed: &str,
+    roots: &[String],
+) -> AgyRead {
     use mesimon_core::{artifact, board::NOTE_MAX_BYTES};
-    if !artifact::valid_lead(lead) || !artifact::valid_md_name(name) {
-        return AgyRead::Gone;
-    }
-    let Some(file) = conversation(brain, lead).and_then(|dir| regular(&dir, name)) else {
-        return AgyRead::Gone;
+    use rustix::io::Errno;
+    let file = match open_artifact(brain, lead, name) {
+        Ok(file) => file,
+        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::INVAL) => return AgyRead::Gone,
+        Err(_) => return AgyRead::Retry,
     };
+    if !witnessed.is_empty() && revision(&file).as_deref() != Some(witnessed) {
+        return AgyRead::Retry;
+    }
     match sidecar_read(brain, lead, name) {
         Sidecar::Unreadable => return AgyRead::Retry,
         Sidecar::Meta(meta) if classify(&meta) != Class::Public => return AgyRead::Gone,

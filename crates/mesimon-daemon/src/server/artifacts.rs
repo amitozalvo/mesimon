@@ -131,23 +131,34 @@ impl Daemon {
                 return Outcome::Unchanged;
             }
         }
-        let own =
-            marks().find(|(n, a)| a.rev == n.rev).map(|(n, a)| (n.id, n.rev, a.digest.clone()));
+        // The highest sequence known stays the mark's, through a publish
+        // that carries none, so a later late frame is still refused.
+        let keep = seq.max(newest);
+        // Every note still holding the board's mark (its `rev` the note's)
+        // is a candidate; the board's own is the one whose stored body is
+        // the board's words: the mark's digest, an unfinished revision's
+        // intent, or these very words. A candidate whose body changed any
+        // other way is passed over, and so never answers a later publish.
+        let candidates: Vec<(ulid::Ulid, u64, String, Option<String>)> = marks()
+            .filter(|(n, a)| a.rev == n.rev)
+            .map(|(n, a)| (n.id, n.rev, a.digest.clone(), a.intent.clone()))
+            .collect();
         let short_key = t.short_key.clone();
-        let (note, rev) = match own {
-            None => (None, None),
-            Some((id, rev, written)) => {
-                let stored = crate::store::read_note(&self.paths, &short_key, id)
-                    .ok()
-                    .map(|text| mesimon_core::artifact::digest(&text));
-                match stored {
-                    Some(now) if now == digest && written == digest => return Outcome::Unchanged,
-                    Some(now) if now == written || now == digest => (Some(id), Some(rev)),
-                    _ => (None, None),
-                }
+        let mut own = None;
+        for (id, rev, written, intent) in candidates {
+            let stored = crate::store::read_note(&self.paths, &short_key, id)
+                .ok()
+                .map(|text| mesimon_core::artifact::digest(&text));
+            let Some(now) = stored else { continue };
+            if now == digest && written == digest {
+                return Outcome::Unchanged;
             }
-        };
-        match self.write_note_marked(ticket, note, body, rev, &by, Some((opens, seq))) {
+            if own.is_none() && (now == written || now == digest || intent.as_ref() == Some(&now)) {
+                own = Some((id, rev));
+            }
+        }
+        let (note, rev) = own.map_or((None, None), |(id, rev)| (Some(id), Some(rev)));
+        match self.write_note_marked(ticket, note, body, rev, &by, Some((opens, keep))) {
             Response::NoteWritten { note: Some(_) } => {
                 self.feed.board(by.actor(), "artifact_note", Some(ticket));
                 Outcome::Written
@@ -163,15 +174,20 @@ impl Daemon {
     /// `agy_pending`), off the writer: one worker per seat at a time. A read
     /// is not owed less for being out; only its answer, once written,
     /// acknowledges it.
-    pub(super) fn read_agy_artifacts(&mut self, session: uuid::Uuid) {
+    ///
+    /// `retry` (a lead conversation's `Stop`, the daemon's start) reads the
+    /// entries an earlier read could not finish too; otherwise only fresh
+    /// ones are read, so new work spends no older entry's attempts.
+    pub(super) fn read_agy_artifacts(&mut self, session: uuid::Uuid, retry: bool) {
         let Some(rec) = self.board.session(session) else { return };
-        if rec.kind != SessionKind::Agy
-            || rec.agy_pending.is_empty()
-            || self.agy_reads.contains(&session)
-        {
+        if rec.kind != SessionKind::Agy || self.agy_reads.contains(&session) {
             return;
         }
-        let owed = rec.agy_pending.clone();
+        let owed: Vec<AgyTouched> =
+            rec.agy_pending.iter().filter(|p| retry || p.attempts == 0).cloned().collect();
+        if owed.is_empty() {
+            return;
+        }
         let roots = self.path_roots(session);
         self.agy_reads.insert(session);
         // Resolved here, on the writer: the worker reads exactly this folder.
@@ -184,6 +200,7 @@ impl Daemon {
                         &brain,
                         &entry.lead,
                         &entry.name,
+                        &entry.rev,
                         &roots,
                     );
                     (entry, found)
@@ -194,17 +211,26 @@ impl Daemon {
     }
 
     /// Every agy seat's owed notes, read again at the daemon's start: a
-    /// handover or a crash with a read out loses none.
+    /// handover or a crash with a read out loses none. A seat's witnesses
+    /// still on `agy_touched` are owed first: the last daemon may have
+    /// stopped after a turn's `Stop` and before that edge's session save
+    /// landed, and a seat left idle has no later edge to take them at.
     pub(super) fn resume_agy_artifact_reads(&mut self) {
-        let owed: Vec<uuid::Uuid> = self
-            .board
-            .sessions
-            .iter()
-            .filter(|s| s.kind == SessionKind::Agy && !s.agy_pending.is_empty())
-            .map(|s| s.id)
-            .collect();
-        for id in owed {
-            self.read_agy_artifacts(id);
+        let mut owed = Vec::new();
+        for rec in &mut self.board.sessions {
+            if rec.kind != SessionKind::Agy {
+                continue;
+            }
+            let moved = crate::agents::agy::artifacts::owe_touched(rec);
+            if !rec.agy_pending.is_empty() {
+                owed.push((rec.id, !moved.is_empty()));
+            }
+        }
+        if owed.iter().any(|(_, moved)| *moved) {
+            self.persist_sessions();
+        }
+        for (id, _) in owed {
+            self.read_agy_artifacts(id, true);
         }
     }
 
@@ -266,11 +292,14 @@ impl Daemon {
         self.persist_sessions();
         let fresh = self.board.session(session).is_some_and(|s| {
             s.agy_pending.iter().any(|p| {
-                !asked.iter().any(|(l, n, w)| *l == p.lead && *n == p.name && *w == p.witness)
+                p.attempts == 0
+                    && !asked
+                        .iter()
+                        .any(|(l, n, w)| *l == p.lead && *n == p.name && *w == p.witness)
             })
         });
         if fresh {
-            self.read_agy_artifacts(session);
+            self.read_agy_artifacts(session, false);
         }
     }
 }

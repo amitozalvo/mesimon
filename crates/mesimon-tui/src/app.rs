@@ -25201,6 +25201,7 @@ mod tests {
             rev: 1,
             digest: "d".into(),
             seq: None,
+            intent: None,
             opens,
         });
         let at = app

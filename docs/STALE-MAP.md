@@ -53331,24 +53331,35 @@ number (`SessionRecord::agy_witness`) on `agy_touched`; plan or private withdraw
 witness of it, this turn's and owed; unknown re-owes a file last classified public
 (`agy_classified`, bounded). At every `Stop` (a review-held one too), the next turn's first call and
 a `/clear`/`/resume` switch, `agy_touched` moves onto the durable `agy_pending`, each entry under its
-own lead, bounded at 32; it is acknowledged only once its note is written or its file found gone,
-resumed at the daemon's start, and let go after three reads that could not finish. A worker reads
+own lead, bounded at 32 (what does not fit waits on `agy_touched`; nothing owed is let go to make
+room); it is acknowledged only once its note is written or its file found gone, resumed at the
+daemon's start (with any `agy_touched` a crash before the edge's session save left), and let go
+after three reads that could not finish, retried only at the lead conversation's `Stop` and at a
+start, never when fresh work comes. Each witness binds the file's revision at `PostToolUse`, and
+the next witnessed write of the file withdraws an owed read of it at once; a read finding another
+revision publishes nothing (a later write's bytes, its hook not yet come). A file missing, a link
+or not a file is gone; one the filesystem refuses for now (permissions, I/O) is a retry. A worker reads
 it (`artifacts::touched_note`, one per seat): the file walked from agy's home by descriptor with no
 link followed (`brain` included), the sidecar read again (missing is the witness's word, private or
 plan is gone, unreadable is a retry), the preview with every host path out of it
 (`artifact::redact_host_paths`: the checkout and the seat's folder written relative, any other
-absolute, `file://` or `~/` path as its last component) and the footer `agy artifact: <name>`. An
+absolute, `file://` or `~/` path as its last component, Markdown emphasis around it kept) and the footer `agy artifact: <name>`. An
 answer is written only for the witness the seat still owes. **The writer still does** the
 witness's own work at `PostToolUse`, as the plan review's always did: the folder comparison
 (`same_folder` canonicalizes) and the sidecar read when the call carries no metadata.
 **One note per artifact.** `NoteMeta::artifact` (`rev`, `digest`, `seq`, `opens`: `Page{url}` or
-`AgyFile{lead,name}`, validated when read). Every note write is one durable commit
-(`write_note_marked`): the body, then the ticket's file staged on a copy; a save that fails puts the
-old body back or removes the new one, is the write's error, and broadcasts nothing. A publish older
-than the newest `seq` writes nothing. The note the board last wrote is revised only while its stored
-body is the board's (the mark's digest, or these very words: a write a crash cut before its
-metadata); a body changed any other way keeps its id and words and the publish is a new note, as a
-person's edit or a deletion makes one. A write from anyone else keeps the mark and never sets one; a
+`AgyFile{lead,name}`, validated when read). Every note write that saves a body is one durable
+commit (`write_note_marked`; a blank text that deletes a note still removes its body file, then
+saves the ticket): a listed note whose body cannot be read is refused before anything is replaced; a
+revision of a note the board keeps saves the mark's `intent` (the new body's digest) first; then the
+body, then the ticket's file staged on a copy; a save that fails puts the old body back or removes
+the new one, is the write's error (with the restore's, should that fail too), and broadcasts
+nothing. A publish older than the highest `seq` the artifact's notes know writes nothing, and a
+publish carrying none keeps that highest. Every note still holding the board's mark is a
+candidate, and the board's own is the one whose stored body is the board's words (the mark's
+digest, an unfinished `intent`, or these very words); a body changed any other way keeps its id and
+words, is passed over from then on, and the publish is a new note, as a person's edit or a
+deletion makes one. A write from anyone else keeps the mark and never sets one; a
 duplicate and a content transfer drop it.
 **Opening.** The rail marks `↗` (page) and `▤` (file); Enter says `open page`/`open file` and
 opens, `n` still edits. A file opens as a private 0400 copy made from the checked descriptor

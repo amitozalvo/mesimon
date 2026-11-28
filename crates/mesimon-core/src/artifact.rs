@@ -62,10 +62,12 @@ pub fn agy_footer(name: &str) -> String {
 /// seat's worktree) is written relative to it; any other absolute path, a
 /// `file://` address or a `~/` path, as its last component. A path is a word
 /// that starts with `/` (two components or more, so `/clear` stays) or `~/`,
-/// at the start of the text or after a space or an opening bracket or quote;
-/// an address's own path (`https://host/a/b`) is never one.
+/// at the start of the text or after a space, an opening bracket or quote, or
+/// Markdown emphasis (`**`, `_`, `~~`), whose closing marks and any trailing
+/// punctuation stay outside it; an address's own path (`https://host/a/b`)
+/// is never one.
 pub fn redact_host_paths(text: &str, roots: &[&str]) -> String {
-    const OPENS: &[char] = &['(', '[', '<', '`', '"', '\'', '=', '{'];
+    const OPENS: &[char] = &['(', '[', '<', '`', '"', '\'', '=', '{', '*', '_', '~'];
     const ENDS: &[char] = &[')', ']', '>', '`', '"', '\'', '<', '|', '*', '}'];
     let mut roots: Vec<&str> =
         roots.iter().map(|r| r.trim_end_matches('/')).filter(|r| r.len() > 1).collect();
@@ -80,12 +82,13 @@ pub fn redact_host_paths(text: &str, roots: &[&str]) -> String {
             _ => (0, rest),
         };
         let starts = boundary
-            && ((body.starts_with('/') && !body.starts_with("//")) || body.starts_with("~/"));
+            && ((body.starts_with('/') && !body.starts_with("//"))
+                || (body.starts_with("~/") && prev != Some('~')));
         if starts {
             let end = body
                 .find(|ch: char| ch.is_whitespace() || ENDS.contains(&ch))
                 .unwrap_or(body.len());
-            let word = body[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            let word = body[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '~']);
             let components =
                 word.trim_start_matches(['~', '/']).split('/').filter(|p| !p.is_empty()).count();
             let host = lead > 0 || word.starts_with("~/") || components >= 2;
@@ -197,12 +200,18 @@ mod tests {
             ("![p](file:///private/tmp/x/shot.png)", "![p](shot.png)"),
             ("\"/Users/a/code/mesimon\"", "\"mesimon\""),
             ("/Users/b/x/y\n/opt/z/w", "y\nw"),
+            ("**/Users/alice/private/report.md**", "**report.md**"),
+            ("_/Users/alice/private/report.md_,", "_report.md_,"),
+            ("~~/Users/alice/old/plan.md~~", "~~plan.md~~"),
+            ("***~/notes/a.md***!", "***a.md***!"),
         ];
         for (raw, want) in cases {
             assert_eq!(redact_host_paths(raw, &roots), want, "{raw:?}");
         }
         for kept in [
             "run /clear first",
+            "**/clear** and _/review_",
+            "**https://claude.ai/artifact/abc/x**",
             "https://claude.ai/artifact/abc/x and http://h/a/b",
             "and/or 1/2 a / b",
             "//cdn.example/x/y",
@@ -236,7 +245,13 @@ mod tests {
             created_by: "agent:x".into(),
             edited_at: "@1".into(),
             edited_by: "agent:x".into(),
-            artifact: Some(NoteArtifact { rev: 3, digest: "d".into(), seq: None, opens }),
+            artifact: Some(NoteArtifact {
+                rev: 3,
+                digest: "d".into(),
+                seq: None,
+                intent: None,
+                opens,
+            }),
         };
         #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
         struct Holder {
