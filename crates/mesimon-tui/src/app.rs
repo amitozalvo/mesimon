@@ -1676,11 +1676,27 @@ pub(crate) enum Created {
     Not,
 }
 
-/// Two `CROWN.md` bodies as the daemon stores them: sanitized, trailing
-/// whitespace aside.
-fn same_crown_body(a: &str, b: &str) -> bool {
-    let norm = |s: &str| mesimon_core::board::sanitize_note(s).trim_end().to_string();
-    norm(a) == norm(b)
+/// A `CROWN.md` body as the daemon writes it (`crowndocs::stage`):
+/// sanitized, one final newline added unless it ends in one. Trailing
+/// spaces and extra blank lines are the file's.
+pub(crate) fn crown_disk_text(body: &str) -> String {
+    let mut disk = mesimon_core::board::sanitize_note(body);
+    if !disk.is_empty() && !disk.ends_with('\n') {
+        disk.push('\n');
+    }
+    disk
+}
+
+/// Two submitted bodies that write the same file.
+pub(crate) fn same_crown_body(a: &str, b: &str) -> bool {
+    crown_disk_text(a) == crown_disk_text(b)
+}
+
+/// Whether `read`, a `ReadCrownDoc` answer (the file less one final
+/// newline, `crowndocs::load_one`), is the file `sent` writes.
+pub(crate) fn read_is_crown_body(read: &str, sent: &str) -> bool {
+    let disk = mesimon_core::board::sanitize_note(&crown_disk_text(sent));
+    disk.strip_suffix('\n').unwrap_or(&disk) == read
 }
 
 /// The page and row before a move, and the hand row being left with its
@@ -17741,7 +17757,11 @@ impl App {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CrownDiskProbe {
     Empty,
+    /// The daemon refused the path (not a regular file, unreadable).
     Blocked(String),
+    /// No answer about the path (T-1557): the read failed on the wire. The
+    /// preview offers a retry, and nothing is assumed about what is there.
+    Unread(String),
 }
 
 /// What `Mode::CrownPlaybook` renders for the selected scope (T-1554).
@@ -17762,7 +17782,10 @@ impl App {
     /// non-empty doc, empty regular file, or oversize/non-regular path).
     pub fn crown_doc_on_disk(&self, scope: mesimon_core::command::CrownScope) -> bool {
         self.crown_doc_exists(scope)
-            || self.crown_doc_disk_probe.contains_key(&scope)
+            || matches!(
+                self.crown_doc_disk_probe.get(&scope),
+                Some(CrownDiskProbe::Empty | CrownDiskProbe::Blocked(_))
+            )
             || self.crown_doc_bodies.get(&scope).is_some_and(|n| n.text.is_some())
     }
 
@@ -17807,7 +17830,9 @@ impl App {
             Some(CrownDiskProbe::Empty) => {
                 PlaybookPreview::Active("(empty CROWN.md ∙ press e to edit)")
             }
-            Some(CrownDiskProbe::Blocked(err)) => PlaybookPreview::Error(err.as_str()),
+            Some(CrownDiskProbe::Blocked(err) | CrownDiskProbe::Unread(err)) => {
+                PlaybookPreview::Error(err.as_str())
+            }
             None => PlaybookPreview::Starter(self.starter_text_for(scope)),
         }
     }
@@ -17857,13 +17882,14 @@ impl App {
             other => {
                 // No answer about the path (an unexpected reply, or the wire
                 // failing: the board's own outage road, status and reconnect
-                // cadence). Recorded as a refusal, so the preview stops
-                // offering an add until a read succeeds and is drawn.
+                // cadence). Recorded as unread, so the preview stops offering
+                // an add until a read succeeds and is drawn, and nothing takes
+                // it for a file that is there.
                 if let Err(e) = other {
                     let _ = self.answer(Err(e));
                 }
                 let why = format!("could not read {}", scope.rail_label());
-                self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Blocked(why.clone()));
+                self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Unread(why.clone()));
                 GhostDisk::Blocked(why)
             }
         }
@@ -18070,7 +18096,10 @@ impl App {
             return Ok(());
         }
         let seed = (!self.crown_doc_exists(scope)
-            && !matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Blocked(_))))
+            && !matches!(
+                self.crown_doc_disk_probe.get(&scope),
+                Some(CrownDiskProbe::Blocked(_) | CrownDiskProbe::Unread(_))
+            ))
         .then(|| self.starter_text_for(scope).to_string());
         let prev = self.mode.clone();
         self.mode = Mode::Normal;
@@ -18143,6 +18172,25 @@ impl App {
             self.status =
                 format!("{} already exists ∙ nothing was overwritten", scope.rail_label());
             return Created::Exists { empty_rev: None };
+        } else if matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Unread(_))) {
+            // The last read got no answer: read again, and create only on an
+            // answer that the path is absent.
+            let label = scope.rail_label();
+            match self.resolve_crown_ghost(scope) {
+                GhostDisk::Absent => {}
+                GhostDisk::Active { .. } => {
+                    self.status = format!("{label} already exists ∙ nothing was overwritten");
+                    return Created::Exists { empty_rev: None };
+                }
+                GhostDisk::Empty { rev } => {
+                    self.status = format!("an empty {label} is on disk ∙ nothing was overwritten");
+                    return Created::Exists { empty_rev: Some(rev) };
+                }
+                GhostDisk::Blocked(why) => {
+                    self.status = format!("{why} ∙ try again");
+                    return Created::Not;
+                }
+            }
         }
         let sent = Command::CreateCrownDoc { scope, text: text.to_string() };
         match self.client.request(sent) {
@@ -18195,7 +18243,7 @@ impl App {
         let sent = self.crown_create_uncertain.take()?;
         let label = sent.scope.rail_label();
         let settled = match self.resolve_crown_ghost(sent.scope) {
-            GhostDisk::Active { rev, text } if same_crown_body(&text, &sent.body) => {
+            GhostDisk::Active { rev, text } if read_is_crown_body(&text, &sent.body) => {
                 Settled::Ours(rev)
             }
             GhostDisk::Active { .. } => {

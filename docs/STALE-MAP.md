@@ -53692,3 +53692,24 @@ Verification:
   draft; snapshot first; another's file)
 
 Each fails with its piece removed. Also `cargo ut` and `cargo build --workspace`.
+
+### Round 4 cold review (T-1557, 2026-11-29)
+
+- **Body matching follows the daemon's own final-newline rule.** `same_crown_body` trimmed all
+  trailing whitespace, so a file differing only in trailing spaces or extra blank lines could
+  match ours. A submitted body is now compared as the daemon writes it (`crown_disk_text`):
+  sanitized, one `\n` added unless it already ends in one. A read is compared with the file
+  less one final newline (`read_is_crown_body`).
+- **A read with no answer is `CrownDiskProbe::Unread`, never presence.** It previously
+  recorded `Blocked`, which `crown_doc_on_disk` counted as a file, so `^o` Add said "already
+  exists" after reconnecting to an absent path. `Unread` still draws a retry, but nothing takes
+  it for a file. A create in an unread scope reads again first, and sends only on an answer that
+  the path is absent.
+
+Verification:
+- `a_crown_body_matches_by_the_daemons_final_newline_rule` (trailing-space and extra-blank-line
+  controls, plus competing files that differ only at their end)
+- `an_unanswered_read_is_never_taken_for_an_existing_file` (a failed read only, zero prior
+  creates)
+
+Each fails with its fix removed. Also `cargo ut` and `cargo build --workspace`.

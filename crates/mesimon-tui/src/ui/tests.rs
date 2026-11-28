@@ -20760,3 +20760,86 @@ fn an_editor_create_whose_reply_is_lost_saves_on_one_create() {
     assert_eq!(count(&sent, "CreateCrownDoc"), 1);
     assert_eq!(count(&sent, "WriteCrownDoc"), 0);
 }
+
+/// The daemon's own final-newline rule decides what "the body sent" is
+/// (`crowndocs::stage`, T-1557): trailing spaces and extra blank lines are
+/// the file's, never trimmed into a match.
+#[test]
+fn a_crown_body_matches_by_the_daemons_final_newline_rule() {
+    use crate::app::{read_is_crown_body, same_crown_body};
+    use mesimon_core::command::CrownScope;
+    use mesimon_core::crowndoc::STARTER_TEXT;
+    assert!(read_is_crown_body("body", "body"));
+    assert!(read_is_crown_body("body", "body\n"), "one final newline is the rule's");
+    assert!(!read_is_crown_body("body\n", "body"));
+    // Trailing spaces.
+    assert!(read_is_crown_body("body  ", "body  "));
+    assert!(!read_is_crown_body("body", "body  "));
+    assert!(!read_is_crown_body("body  ", "body"));
+    // Extra blank lines: the file keeps them, the read drops one newline.
+    assert!(read_is_crown_body("body\n\n", "body\n\n\n"));
+    assert!(!read_is_crown_body("body", "body\n\n"));
+    assert!(!read_is_crown_body("body\n\n", "body"));
+    assert!(same_crown_body("a", "a\n"));
+    assert!(!same_crown_body("a ", "a"));
+    assert!(!same_crown_body("a\n\n", "a"));
+
+    // Another's file that differs from the starter only at its end is
+    // theirs, never saved as ours.
+    for theirs in [format!("{STARTER_TEXT}  "), format!("{STARTER_TEXT}\n\n")] {
+        let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+            fake.compete_on_create = Some(theirs.clone());
+            fake.lose_create_reply = true;
+        });
+        app.open_page(ulid_n(3));
+        app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(
+            app.status, "global CROWN.md already exists with other text ∙ nothing was overwritten",
+            "{theirs:?}"
+        );
+        assert!(matches!(app.mode, Mode::CrownOffer { .. }));
+        assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+        let kept = app.crown_doc_bodies.get(&CrownScope::Global).and_then(|n| n.text.clone());
+        assert_eq!(kept.as_deref(), Some(theirs.as_str()));
+    }
+}
+
+/// Only a read failed, no create ever sent: Playbook's read gets no answer,
+/// `esc` back to the offer, the reconnect's snapshot has no Global file. Add
+/// reads again and adds; it never says the file exists.
+#[test]
+fn an_unanswered_read_is_never_taken_for_an_existing_file() {
+    use mesimon_core::command::CrownScope;
+    let (mut app, sent) = App::for_test_with(fixture_tagged(), graphite(), |fake| {
+        fake.fail_crown_reads = 1;
+    });
+    app.open_page(ulid_n(3));
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+    press(&mut app, 'j');
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 1, scope: CrownScope::Global });
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::CrownPlaybook { .. }), "{:?}", app.mode);
+    let reads = count(&sent, "ReadCrownDoc");
+    assert!(reads >= 1, "the playbook's read was sent");
+    assert!(!app.crown_doc_on_disk(CrownScope::Global), "an unanswered read is not a file");
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 1, scope: CrownScope::Global });
+    app.refresh().unwrap();
+    assert!(!app.crown_doc_exists(CrownScope::Global));
+    press(&mut app, 'k');
+    assert_eq!(app.mode, Mode::CrownOffer { idx: 0, scope: CrownScope::Global });
+    assert_eq!(count(&sent, "CreateCrownDoc"), 0);
+    app.status.clear();
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(!app.status.contains("already exists"), "{}", app.status);
+    let log = sent.borrow().clone();
+    let create = log.iter().position(|c| c.starts_with("CreateCrownDoc")).expect("Add adds");
+    assert!(
+        log[..create].iter().filter(|c| c.starts_with("ReadCrownDoc")).count() > reads,
+        "Add read again before it created: {log:#?}"
+    );
+    assert_eq!(count(&sent, "CreateCrownDoc"), 1);
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.status.contains("global CROWN.md saved"), "{}", app.status);
+}

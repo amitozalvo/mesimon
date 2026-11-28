@@ -1583,7 +1583,9 @@ fn draw_preview(
                 )));
                 crate::app::GhostDrawn::Bare(scope)
             }
-            Some(crate::app::CrownDiskProbe::Blocked(why)) => {
+            Some(
+                crate::app::CrownDiskProbe::Blocked(why) | crate::app::CrownDiskProbe::Unread(why),
+            ) => {
                 lines.push(Line::from(Span::styled(
                     format!("{GUTTER}{why} ∙ enter retries"),
                     theme.dim2(),
