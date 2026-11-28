@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 SPEC = importlib.util.spec_from_file_location("release_watch", Path(__file__).with_name("release-watch.py"))
 watch = importlib.util.module_from_spec(SPEC)
@@ -181,6 +182,104 @@ class ReleaseTests(unittest.TestCase):
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_first_capture_reads_without_writes_and_mark_publishes_a_loadable_checkpoint(self):
+        f = fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / "absent"
+            pointer = data / "release-watch.json"
+            with patch.object(watch, "DATA", data), patch.object(watch, "STATE", pointer), \
+                    patch.object(watch, "installed_versions", return_value=f["versions"]), \
+                    patch.object(watch, "run"), patch.object(watch, "protocol", return_value=f["protocol"]), \
+                    patch.object(watch, "fetch", side_effect=f["responses"].__getitem__), \
+                    contextlib.redirect_stdout(io.StringIO()) as output, \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(watch.main([]), 0)
+                self.assertFalse(data.exists())
+                self.assertIn("Captured 1 TypeScript files for the initial baseline.", output.getvalue())
+                self.assertNotIn("Compared 0", output.getvalue())
+                self.assertNotIn("existing snapshots", errors.getvalue())
+
+                data.mkdir()
+                orphan = data / ("a" * 64 + ".json")
+                orphan.write_text("old snapshot")
+                self.assertEqual(watch.main(["--mark-read"]), 0)
+                self.assertIn("existing snapshots left in place", errors.getvalue())
+                self.assertEqual(orphan.read_text(), "old snapshot")
+                state, snapshot = watch.load_checkpoint(pointer, data)
+                self.assertEqual(snapshot["versions"], f["versions"])
+                self.assertEqual(snapshot["protocol"], f["protocol"])
+
+                (data / state["snapshot"]).unlink()
+                saved = pointer.read_bytes()
+                self.assertEqual(watch.main(["--mark-read"]), 1)
+                self.assertEqual(pointer.read_bytes(), saved)
+                pointer.write_text("{")
+                self.assertEqual(watch.main(["--mark-read"]), 1)
+                self.assertEqual(pointer.read_text(), "{")
+
+    def test_initial_agy_anchor_distinguishes_missing_release_from_fetch_failure(self):
+        f = fixture()
+        f["versions"]["agy"] = "1.5.99"
+        prefix = f"https://api.github.com/repos/{watch.REPOS['agy']}/releases/tags/"
+        tags = []
+        for status in (404, 403, 500):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                tags.clear()
+                data = Path(directory)
+                pointer = data / "release-watch.json"
+                legacy = {p: f["versions"][p] for p in ("claude", "codex")}
+                watch.mark_read(pointer, data, legacy, f["protocol"], f["before"]["surfaces"])
+                saved = {p.name: p.read_bytes() for p in data.iterdir()}
+
+                def fetch(url):
+                    if url.startswith(prefix):
+                        tags.append(url.removeprefix(prefix))
+                        raise HTTPError(url, status, "release lookup", None, None)
+                    return f["responses"][url]
+
+                with patch.object(watch, "DATA", data), patch.object(watch, "STATE", pointer), \
+                        patch.object(watch, "installed_versions", return_value=f["versions"]), \
+                        patch.object(watch, "run"), patch.object(watch, "protocol", return_value=f["protocol"]), \
+                        patch.object(watch, "fetch", side_effect=fetch), \
+                        contextlib.redirect_stdout(io.StringIO()) as output, \
+                        contextlib.redirect_stderr(io.StringIO()) as errors:
+                    if status == 404:
+                        self.assertEqual(watch.main([]), 0)
+                        self.assertIn("Installed agy release is unpublished", output.getvalue())
+                        tags.clear()
+                    self.assertEqual(watch.main(["--mark-read"]), 1)
+                    self.assertEqual({p.name: p.read_bytes() for p in data.iterdir()}, saved)
+                    self.assertEqual(tags, ["1.5.99", "v1.5.99"] if status == 404 else ["1.5.99"])
+                    self.assertIn("unpublished installed release" if status == 404
+                                  else f"HTTP Error {status}", errors.getvalue())
+
+    def test_initial_agy_accepts_published_prefixed_tag_and_skips_draft(self):
+        f = fixture()
+        f["versions"]["agy"] = "1.5.99"
+        prefix = f"https://api.github.com/repos/{watch.REPOS['agy']}/releases/tags/"
+        f["responses"][prefix + "1.5.99"] = json.dumps({
+            "tag_name": "1.5.99", "draft": True, "prerelease": False,
+        })
+        f["responses"][prefix + "v1.5.99"] = json.dumps({
+            "tag_name": "v1.5.99", "draft": False, "prerelease": False,
+            "html_url": "https://example.test/1.5.99", "body": "Release-only first baseline.",
+        })
+        state = {provider: f["versions"][provider] for provider in ("claude", "codex")}
+        state = {provider: {"version": value, "read_at": "2026-01-01"}
+                 for provider, value in state.items()}
+        result = watch.collect(state, f["responses"].__getitem__, f["versions"], f["protocol"])
+        self.assertEqual(result["unpublished"], {})
+        self.assertIn("Release-only first baseline.", watch.digest(state, f["before"], result))
+
+    def test_capture_flag_conflicts_exit_without_dispatch(self):
+        for flag in ("--dry-run", "--mark-read"):
+            with self.subTest(flag=flag), patch.object(watch.subprocess, "run") as run, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    watch.main(["--capture", flag])
+                self.assertNotEqual(caught.exception.code, 0)
+                run.assert_not_called()
+
     def test_normal_run_does_not_write_and_mark_read_checkpoints_complete_capture(self):
         f = fixture()
         for args in ([], ['--mark-read']):

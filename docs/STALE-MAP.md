@@ -52865,3 +52865,24 @@ diagnostic and persists the evidence needed to skip native transcript re-reading
 A classless native failure still gets the bounded T-659 recovery. Child
 StopFailure has no lead signal. Keep the full workspace suite on the crown's
 post-merge ask.
+
+## Bootstrap release-watch and reject conflicting capture modes (T-1572, 2026-11-28)
+
+Both the ordinary digest and `--mark-read` previously attempted to load the
+checkpoint before reaching capture, so a fresh state directory could never
+create its first pointer. Only a missing pointer starts a baseline. Orphaned
+hash-named snapshots are reported and left in place. A missing referenced
+snapshot, malformed JSON, bad hash or inconsistent version still fails.
+
+An initial agy capture, including a legacy checkpoint without agy, checks the
+exact installed version against the changelog or a published release under
+either supported tag spelling. Only HTTP 404 means a tag is absent. Explicit
+marking still checks for an unpublished install before writing the snapshot
+and pointer. The digest identifies the initial protocol capture by its file
+count. Argument validation rejects `--capture` with either `--dry-run` or
+`--mark-read` before the live runner can start.
+
+The 29 offline tests passed. Against 2fbf9272 the new fixture tests failed on
+the absent pointer, all three HTTP status controls, the release-only first
+baseline and both capture flag conflicts. Tests use temporary checkpoints and
+synthetic upstream responses.

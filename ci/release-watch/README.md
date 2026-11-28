@@ -1,11 +1,16 @@
 # Release watch
 
-Run `python3 -B ci/release-watch.py` when either installed harness changes. Read the
+Run `python3 -B ci/release-watch.py` when an installed harness changes. Read the
 Markdown digest, then run it with `--mark-read` to acknowledge the installed versions.
-The crown files the research ticket; this script only reads upstream and prints.
-It starts no agent session, installs nothing, and changes no harness configuration.
+The crown files the research ticket. The digest reads upstream and reports the
+installed versions without starting a session or changing harness configuration.
 
-`--mark-read` is the only persistent write:
+A missing checkpoint pointer starts a first capture. The digest labels the initial
+baseline and reports any existing snapshots. An explicit `--mark-read` records the
+new baseline after the installed versions and upstream publication checks pass.
+An existing pointer with a missing or invalid snapshot fails validation.
+
+For the digest, `--mark-read` is the only persistent write:
 `~/.local/state/mesimon/release-watch/release-watch.json` holds each provider's version and `read_at` date, plus the filename of a SHA-256-addressed
 snapshot in that same state directory. That JSON snapshot contains the exact
 generated TypeScript files and published API references. The snapshot is written before the cursor is atomically
@@ -51,6 +56,9 @@ A keyword match is a research lead; review the **Other** section too.
 cannot mark anything read. The fixture is deliberately synthetic, independent of
 installed binaries, dates, saved checkpoints, and network access. Run the offline
 unit suite with `python3 -B ci/release_watch_test.py`.
+
+`--capture` runs the live pane capture separately. The CLI rejects its combination
+with either `--dry-run` or `--mark-read`.
 
 `--claude-decls` runs a separate, network-free installed-binary comparison (Python
 3.14's `compression.zstd`). After reviewing, add `--mark-read` to save its text,

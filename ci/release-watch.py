@@ -51,6 +51,7 @@ WATCHED = (
     "clientusermessageid", "prompt", "dialog", "plan", "tmux", "monitor", "sandbox",
 )
 VERSION = re.compile(r"(?:rust-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?")
+SNAPSHOT_NAME = re.compile(r"[0-9a-f]{64}\.json")
 
 
 def version(text):
@@ -118,6 +119,22 @@ def release_tags(provider, value):
 
 def release_tag(provider, value):
     return release_tags(provider, value)[0]
+
+
+def published_agy_release(installed, get):
+    for tag in release_tags("agy", installed):
+        url = f"https://api.github.com/repos/{REPOS['agy']}/releases/tags/{tag}"
+        try:
+            row = json.loads(get(url))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            continue
+        if not isinstance(row, dict) or row.get("tag_name") != tag:
+            raise ValueError(f"Expected the release for {tag} from {url}")
+        if row.get("draft") is False and ("-" in installed or row.get("prerelease") is False):
+            return row
+    return None
 
 
 def releases(provider, last, installed, get=fetch, known=(), allow_unpublished_install=False):
@@ -212,7 +229,11 @@ def changes(before, after, prefix):
 
 
 def load_checkpoint(state_path, data):
-    state = json.loads(state_path.read_text())
+    try:
+        pointer = state_path.read_text()
+    except FileNotFoundError:
+        return {}, {"protocol": {}, "surfaces": {}}
+    state = json.loads(pointer)
     present = [p for p in REPOS if p in state]
     for provider in REQUIRED_PROVIDERS:
         if provider not in state:
@@ -221,7 +242,7 @@ def load_checkpoint(state_path, data):
         version(state[provider]["version"])
         date.fromisoformat(state[provider]["read_at"])
     name = state["snapshot"]
-    if not re.fullmatch(r"[0-9a-f]{64}\.json", name):
+    if not SNAPSHOT_NAME.fullmatch(name):
         raise ValueError("Invalid snapshot name")
     raw = (data / name).read_bytes()
     if hashlib.sha256(raw).hexdigest() + ".json" != name:
@@ -267,6 +288,12 @@ def collect(state, get, versions, files):
             changelogs[provider] = {}
     notes = {}
     unpublished = {}
+    agy_baseline_release = None
+    agy = versions.get("agy")
+    if agy is not None and "agy" not in state and agy not in changelogs["agy"]:
+        agy_baseline_release = published_agy_release(agy, get)
+        if agy_baseline_release is None:
+            unpublished["agy"] = agy
     for p in REPOS:
         if p not in versions or p not in state:
             notes[p] = None
@@ -304,6 +331,7 @@ def collect(state, get, versions, files):
         "changelogs": changelogs,
         "changelog": changelogs["claude"],
         "unpublished": unpublished,
+        "agy_baseline_release": agy_baseline_release,
     }
 
 
@@ -317,12 +345,17 @@ def digest(state, before, current, dry=False):
             out += [
                 f"## {provider}: first capture → {installed}",
                 "",
-                "No last-read checkpoint for this provider yet (agy updates itself in the background at every launch); `--mark-read` records this baseline.",
+                "Initial baseline capture. No earlier review is recorded for this provider.",
                 "",
             ]
+            if provider in unpublished:
+                out += ["Installed agy release is unpublished. `--mark-read` waits for upstream publication.", ""]
             body = changelogs.get(provider, {}).get(installed)
             if body:
                 out += [f"### {installed} ([CHANGELOG.md]({CHANGELOGS[provider]}))", "", grouped(body)]
+            elif provider == "agy" and (row := current.get("agy_baseline_release")):
+                out += [f"### {installed} ([Release notes]({row['html_url']}))", "",
+                        grouped(row.get("body") or "No release body published.")]
             continue
         out += [f"## {provider}: {state[provider]['version']} → {installed}", "",
                 f"Last read: {state[provider]['read_at']}", ""]
@@ -355,10 +388,13 @@ def digest(state, before, current, dry=False):
                 "agy updates itself in the background at every launch; `--mark-read` waits until upstream publishes this version.",
                 "",
             ]
-    diff = changes(before["protocol"], current["protocol"], "codex")
-    out += ["## Codex app-server protocol", "", "`codex app-server generate-ts --out <temporary directory>` (default surface, as in T-934).", "",
-            f"Compared {len(before['protocol'])} → {len(current['protocol'])} TypeScript files.", "",
-            fenced(diff, "diff") if diff else "No protocol changes.", ""]
+    out += ["## Codex app-server protocol", "", "`codex app-server generate-ts --out <temporary directory>` (default surface, as in T-934).", ""]
+    if "codex" not in state:
+        out += [f"Captured {len(current['protocol'])} TypeScript files for the initial baseline.", ""]
+    else:
+        diff = changes(before["protocol"], current["protocol"], "codex")
+        out += [f"Compared {len(before['protocol'])} → {len(current['protocol'])} TypeScript files.", "",
+                fenced(diff, "diff") if diff else "No protocol changes.", ""]
     out += ["## Published plugin / hooks API surfaces", "",
             "Moving upstream references; changes here are not necessarily shipped in the installed versions.", ""]
     for name, body in current["surfaces"].items():
@@ -438,6 +474,8 @@ def main(argv=None):
     parser.add_argument("--claude-decls", action="store_true", help="separate offline installed-Claude declaration comparison (Python 3.14)")
     parser.add_argument("--capture", action="store_true", help="capture the installed CLIs' screens and check the ticket page reads them (ci/pane-capture.py; two tiny Haiku turns)")
     args = parser.parse_args(argv)
+    if args.capture and (args.dry_run or args.mark_read):
+        parser.error("--capture cannot be combined with --dry-run or --mark-read")
     try:
         if args.claude_decls:
             return declarations_step(args)
@@ -449,6 +487,11 @@ def main(argv=None):
             current = collect(state, fixture["responses"].__getitem__, fixture["versions"], fixture["protocol"])
         else:
             state, before = load_checkpoint(STATE, DATA)
+            if not state and any(
+                SNAPSHOT_NAME.fullmatch(path.name) and path.is_file() for path in DATA.glob("*.json")
+            ):
+                print("release-watch: checkpoint pointer missing; existing snapshots left in place",
+                      file=sys.stderr)
             versions = installed_versions()
             with tempfile.TemporaryDirectory(prefix="mesimon-release-watch-") as directory:
                 run(["codex", "app-server", "generate-ts", "--out", directory])
