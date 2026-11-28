@@ -903,7 +903,9 @@ const READING: &[Frame] =
 const fn bar(ms: u32, filled: u8, passed: bool) -> Frame {
     f(ms).look(1, 0).mouth(Mouth::Flat).scene(Scene::Screen(Screen::Bar { filled, passed }))
 }
-/// Tests running: the bar fills, then turns green and the shin smiles.
+/// Tests running: the bar fills, then turns green and the shin smiles a
+/// moment. Its long smile after that is cut (T-1575, the author: "and also
+/// the long smile of test animation end").
 const TESTING: &[Frame] = &[
     bar(500, 0, false),
     bar(500, 1, false),
@@ -911,7 +913,6 @@ const TESTING: &[Frame] = &[
     bar(500, 3, false),
     bar(500, 4, false),
     bar(400, 4, true).look(0, 0).eyes(Eyes::Happy).mouth(Mouth::Smile),
-    bar(1200, 4, true).look(0, 0).eyes(Eyes::Happy).mouth(Mouth::Smile),
     bar(300, 0, false),
 ];
 

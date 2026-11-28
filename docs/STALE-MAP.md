@@ -53565,3 +53565,6 @@ person's, as below).
 that lands on a shin (a wake, a reply from another board, the crown's touch on a worker) now looks
 up, flashes and shakes, and blinks under a puff of smoke, 1 s in all; the pose comes back after it.
 The throw (`THROW`) keeps its proud ending.
+The testing animation (`TESTING`, T-1467) loses its 1.2 s smile after the green bar ("and also
+the long smile of test animation end"): the bar fills, turns green with a 0.4 s smile, and starts
+again.
