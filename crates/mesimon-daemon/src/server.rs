@@ -6000,6 +6000,12 @@ impl Daemon {
             if let Some(turn) = snapshot.turn_id {
                 rec.codex_turn_id = Some(turn);
             }
+            let screen_gated_wait = matches!(
+                rec.state,
+                SessionState::RequiresAction {
+                    reason: mesimon_core::board::Reason::Trust | mesimon_core::board::Reason::Auth
+                }
+            );
             dirty = true;
             if new_turn {
                 // A turn can both start and finish during the restart gap.
@@ -6045,6 +6051,17 @@ impl Daemon {
                 }
                 SessionState::Idle { stop_reason: StopReason::Interrupted } => {
                     Signal::TurnEnded { outcome: attention::TurnOutcome::Interrupted }
+                }
+                SessionState::Idle { stop_reason: StopReason::Unknown } if screen_gated_wait => {
+                    // `Trust` and `Auth` on Codex are native screen waits (`probe_codex_startup`):
+                    // choosing `1. Review hooks` resumes the thread to `Idle { Unknown }` while
+                    // `/hooks` is still open (including after `t trust all` clears the pending
+                    // review banner before `esc close`), so only the composer's return clears it.
+                    if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                        rec.codex_observed_seq = snapshot.sequence;
+                        rec.codex_pending_seq = None;
+                    }
+                    continue;
                 }
                 SessionState::Idle { .. } => Signal::Ready,
                 SessionState::RequiresAction { reason } => Signal::Attention { reason },
@@ -6315,14 +6332,15 @@ impl Daemon {
                 continue;
             }
             let Some(screen) = screens.get(&sid) else { continue };
-            // Record native startup completion only once structured readiness
-            // and an idle seat confirm onboarding is behind us (T-1564): an
-            // early composer frame before `Hooks need review` or folder trust
-            // must never stop startup probing while still `Spawning`.
-            if self.codex_ready.contains(&id)
-                && matches!(state, SessionState::Idle { .. })
-                && crate::agents::codex::input_ready(screen)
-            {
+            // Record native startup completion once onboarding is behind us
+            // (T-1564): an `Idle` seat with structured readiness (`codex_ready`),
+            // or a restored `Running` turn after `U` handover (where `codex_ready`
+            // is absent until the turn ends), retires 1 Hz startup probing on the
+            // first valid composer sample while keeping `Spawning` wakes eligible.
+            let past_onboarding = (self.codex_ready.contains(&id)
+                && matches!(state, SessionState::Idle { .. }))
+                || matches!(state, SessionState::Running);
+            if past_onboarding && crate::agents::codex::input_ready(screen) {
                 self.codex_native_ready.insert(id, generation);
             }
             let signal = if state
@@ -6369,6 +6387,15 @@ impl Daemon {
                     }
                 }
                 Signal::Attention { reason }
+            } else if state
+                == (SessionState::RequiresAction { reason: mesimon_core::board::Reason::Trust })
+                && crate::agents::codex::hooks_panel(screen)
+            {
+                // An already-trusted `/hooks` inspector (`esc close` alone) never
+                // enters `Reason::Trust`, while a previously observed hook review
+                // stays affirmed after `t trust all` until `esc` restores the box.
+                dirty |= self.control_drop_trust(id);
+                Signal::Attention { reason: mesimon_core::board::Reason::Trust }
             } else if self.codex_ready.contains(&id)
                 && crate::agents::codex::input_ready(screen)
                 && matches!(
@@ -28822,28 +28849,37 @@ mod crown_checkout_tests {
             None,
         );
         d.probe_codex_startup(&sample(&sid, hooks_panel), t0 + 2_500);
+        // Pressing `t` inside `/hooks` clears the pending-review banner while keeping
+        // the `/hooks` inspector open (`enter details · esc close`): `Trust` and the
+        // queued ask stay held until `esc` restores the composer.
+        let hooks_panel_after_t = inp(
+            "  Hooks\n  Lifecycle hooks from config and enabled plugins.\n\n  Event  Installed  Active\n\n› PreToolUse  1  1\n\n  enter details · esc close",
+            None,
+        );
+        d.probe_codex_startup(&sample(&sid, hooks_panel_after_t), t0 + 3_500);
         assert!(
-            d.machines.get_mut(&id).unwrap().tick(t0 + 4_000).is_none(),
-            "panel keeps Trust affirmed past SETTLE_MS"
+            d.machines.get_mut(&id).unwrap().tick(t0 + 6_000).is_none(),
+            "panel keeps Trust affirmed past SETTLE_MS even after `t trust all` before `esc close`"
         );
         assert_eq!(
             d.board.session(id).unwrap().state,
             SessionState::RequiresAction { reason: Reason::Trust }
         );
         assert_eq!(d.queued.len(), 1);
+        assert!(!d.owed.contains_key(&id));
 
-        // 4. Person confirms and closes back to the live composer: `Signal::Ready` settles to
-        //    `Idle`, drains the queued crown ask into `owed`, and marks `codex_native_ready`.
+        // 4. Person presses `esc` to close back to the live composer: `Signal::Ready`
+        //    settles to `Idle`, drains the queued crown ask into `owed`, and marks `codex_native_ready`.
         let ready_box = inp(
             "\n  >_ OpenAI Codex (v0.171.0)\n     /repo\n\n› Ask Codex to do anything\n\n  GPT-6.2-Astra default · /repo\n  ← for agents · ? for shortcuts",
             Some((2, 4)),
         );
-        d.probe_codex_startup(&sample(&sid, ready_box.clone()), t0 + 5_000);
+        d.probe_codex_startup(&sample(&sid, ready_box.clone()), t0 + 7_000);
         let settled = d
             .machines
             .get_mut(&id)
             .unwrap()
-            .tick(t0 + 5_000 + mesimon_core::attention::SETTLE_MS)
+            .tick(t0 + 7_000 + mesimon_core::attention::SETTLE_MS)
             .expect("settles to Idle after dialog closes");
         d.apply_change(id, &settled, None, Some("tick"));
         assert_eq!(
@@ -28852,7 +28888,125 @@ mod crown_checkout_tests {
         );
         assert!(d.queued.is_empty(), "queued crown ask drained on Idle");
         assert!(d.owed.contains_key(&id), "drained ask parked for Codex composer delivery");
-        d.probe_codex_startup(&sample(&sid, ready_box), t0 + 7_000);
+        d.probe_codex_startup(&sample(&sid, ready_box), t0 + 9_000);
         assert_eq!(d.codex_native_ready.get(&id), Some(&Some(42)));
+    }
+
+    /// T-1564: after `U` handover during a long `Running` Codex turn (`codex_ready`
+    /// absent and `codex_native_ready` empty), the first valid composer sample
+    /// retires 1 Hz startup probing, while a `Spawning` wake stays eligible
+    /// until `codex_ready` + `Idle` + `input_ready` AND an already-trusted
+    /// `/hooks` inspector on an `Idle` seat never raises a false `Reason::Trust`.
+    #[test]
+    fn codex_handover_running_turn_retires_startup_probing_while_spawning_wake_stays_eligible() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let t_running = ulid::Ulid::from_parts(902, 1);
+        let t_spawning = ulid::Ulid::from_parts(902, 2);
+        let t_idle = ulid::Ulid::from_parts(902, 3);
+        for (id, title) in [
+            (t_running, "running-turn"),
+            (t_spawning, "spawning-wake"),
+            (t_idle, "idle-hooks-inspector"),
+        ] {
+            d.board.tickets.push(queued_person_push_tests::worker_ticket(id, "IN PROGRESS", title));
+        }
+        let now = 20_000;
+        let mk_seat = |uid: u64, ticket: ulid::Ulid, pane: &str, state: SessionState| {
+            let id = uuid::Uuid::from_u64_pair(uid, uid);
+            let mut s = SessionRecord::new(
+                id,
+                SessionKind::Codex,
+                ticket,
+                vec!["mesimon".into(), "agent-runtime".into()],
+                d.paths.repo_root.display().to_string(),
+                state,
+            );
+            s.pane_key = Some(pane.into());
+            s.codex_generation = Some(7);
+            s.pending_prefill = false;
+            s
+        };
+        let running_seat = mk_seat(0x2001, t_running, "1:%1", SessionState::Running);
+        let spawning_seat = mk_seat(0x2002, t_spawning, "2:%2", SessionState::Spawning);
+        let idle_seat = mk_seat(
+            0x2003,
+            t_idle,
+            "3:%3",
+            SessionState::Idle { stop_reason: StopReason::EndTurn },
+        );
+        let running_id = running_seat.id;
+        let running_sid = running_seat.sid16();
+        let spawning_id = spawning_seat.id;
+        let spawning_sid = spawning_seat.sid16();
+        let idle_id = idle_seat.id;
+        let idle_sid = idle_seat.sid16();
+        d.machines
+            .insert(running_id, Machine::restore(SessionState::Running, Confidence::High, now));
+        d.machines.insert(spawning_id, Machine::new(SessionState::Spawning, now));
+        d.machines.insert(
+            idle_id,
+            Machine::restore(
+                SessionState::Idle { stop_reason: StopReason::EndTurn },
+                Confidence::High,
+                now,
+            ),
+        );
+        d.codex_ready.insert(idle_id);
+        d.board.sessions.extend([running_seat, spawning_seat, idle_seat]);
+
+        assert_eq!(d.codex_startup_candidates(true).len(), 3);
+
+        let inp = |text: &str, cursor: Option<(usize, usize)>| mesimon_backend_tmux::InputScreen {
+            lines: text.lines().map(str::to_string).collect(),
+            cursor,
+        };
+        let screens = HashMap::from([
+            (
+                running_sid,
+                inp(
+                    "• Running cargo test (14s · esc to interrupt)\n\n› Write tests for @filename\n\n  GPT-6.2-Astra default · /repo",
+                    Some((2, 2)),
+                ),
+            ),
+            (
+                spawning_sid.clone(),
+                inp(
+                    "\n  >_ OpenAI Codex (v0.171.0)\n     /repo\n\n› Ask Codex to do anything",
+                    Some((2, 4)),
+                ),
+            ),
+            (
+                idle_sid,
+                inp(
+                    "  Hooks\n  Lifecycle hooks from config and enabled plugins.\n\n  Event  Installed  Active\n\n› PreToolUse  1  1\n\n  enter details · esc close",
+                    None,
+                ),
+            ),
+        ]);
+
+        assert!(!d.probe_codex_startup(&screens, now + 1_000));
+        assert_eq!(
+            d.codex_native_ready.get(&running_id),
+            Some(&Some(7)),
+            "restored Running turn retires startup probing on first valid composer sample"
+        );
+        assert_eq!(
+            d.codex_native_ready.get(&spawning_id),
+            None,
+            "Spawning wake must not latch codex_native_ready before codex_ready + Idle"
+        );
+        assert_eq!(
+            d.board.session(idle_id).unwrap().state,
+            SessionState::Idle { stop_reason: StopReason::EndTurn },
+            "already-trusted /hooks inspector must not enter Reason::Trust after handover"
+        );
+
+        let remaining: Vec<_> =
+            d.codex_startup_candidates(true).into_iter().map(|(id, ..)| id).collect();
+        assert!(
+            !remaining.contains(&running_id) && remaining.contains(&spawning_id),
+            "Running turn retired while Spawning wake stays eligible: {remaining:?}"
+        );
     }
 }

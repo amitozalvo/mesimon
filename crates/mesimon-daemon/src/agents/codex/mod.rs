@@ -98,14 +98,22 @@ pub fn input_ready(screen: &mesimon_backend_tmux::InputScreen) -> bool {
 }
 
 /// Codex 0.171's startup splash draws `>_ OpenAI Codex …` with `loading`
-/// directly underneath before `config/read` and `hooks/list` finish (T-1564);
-/// once the session is up, that subtitle becomes the working directory.
+/// directly underneath (and optional braille mascot art) before `config/read`
+/// and `hooks/list` finish (T-1564); once the session is up, that subtitle
+/// becomes the working directory. Any conversation or content row between
+/// `loading` and the composer means the banner is quoted/historical text, not
+/// an active startup splash.
 fn loading_splash(above_prompt: &[String]) -> bool {
     let Some(banner) = above_prompt.iter().position(|line| !line.trim().is_empty()) else {
         return false;
     };
     above_prompt[banner].trim_start().starts_with(">_ OpenAI Codex")
         && above_prompt.get(banner + 1).is_some_and(|sub| sub.trim() == "loading")
+        && above_prompt.get(banner + 2..).is_some_and(|between| {
+            between.iter().all(|line| {
+                line.chars().all(|c| c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c))
+            })
+        })
 }
 
 /// The last composer row with this marker (alone or before a space) in `above`,
@@ -298,6 +306,19 @@ pub fn plan_dialog(screen: &mesimon_backend_tmux::InputScreen) -> bool {
         && !input_ready(screen)
 }
 
+/// Codex's `/hooks` inspector overlay (`Hooks` / `Lifecycle hooks from config…`
+/// / `… esc close`), whether hooks still await review or have already been
+/// trusted (`t trust all`).
+pub fn hooks_panel(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    !input_ready(screen)
+        && screen.lines.iter().any(|line| line.trim() == "Hooks")
+        && screen.lines.iter().any(|line| line.contains("Lifecycle hooks from config"))
+        && screen
+            .lines
+            .iter()
+            .any(|line| line.contains("esc close") || line.contains("esc to close"))
+}
+
 pub fn startup_attention(
     screen: &mesimon_backend_tmux::InputScreen,
 ) -> Option<mesimon_core::board::Reason> {
@@ -316,12 +337,10 @@ pub fn startup_attention(
             && (text.contains("Review hooks")
                 || text.contains("Trust all and continue")
                 || text.contains("Continue without trusting")))
-            || (screen.lines.iter().any(|line| line.trim() == "Hooks")
-                && text.contains("Lifecycle hooks from config")
+            || (hooks_panel(screen)
                 && (text.contains("hooks need review")
                     || text.contains("t trust all")
-                    || text.contains("esc close")))
-            || text.contains("Press t to trust all;");
+                    || text.contains("Press t to trust all;")));
     if folder_trust || hook_review || text.contains("Do you trust") {
         Some(Reason::Trust)
     } else if text.contains("Sign in with ChatGPT") || text.contains("Sign in with an API key") {
@@ -1389,8 +1408,7 @@ mod input_tests {
             "Hooks need review\n1. Review hooks\n2. Trust all and continue",
             hooks_need_review,
             hooks_panel_untrusted,
-            hooks_panel_trusted,
-            "Hooks\nPress t to trust all; esc to close",
+            "  Hooks\n  Lifecycle hooks from config and enabled plugins.\n\n  Press t to trust all; esc to close",
         ] {
             assert_eq!(startup_attention(&screen(dialog, None)), Some(Reason::Trust), "{dialog}");
             let composer = format!("{dialog}\n› ");
@@ -1400,20 +1418,42 @@ mod input_tests {
                 "a live composer wins over historical dialog text"
             );
         }
+        assert!(hooks_panel(&screen(hooks_panel_untrusted, None)));
+        assert!(hooks_panel(&screen(hooks_panel_trusted, None)));
+        assert_eq!(
+            startup_attention(&screen(hooks_panel_trusted, None)),
+            None,
+            "an already-trusted /hooks inspector (`esc close`, no pending review) must not enter Trust"
+        );
         // Codex 0.171's pre-onboarding `loading` splash places an active cursor on `› Ask Codex…`
         // ~50 ms before `Hooks need review` replaces the screen (T-1564): never ready yet, while
-        // the real banner with its working directory is.
+        // the real banner with its working directory OR a quoted startup capture in conversation is.
         let loading = "\n  >_ OpenAI Codex (v0.171.0)\n     loading\n\n› Ask Codex to do anything\n\n  ? for shortcuts";
         assert!(!input_ready(&screen(loading, Some((2, 4)))));
         assert_eq!(startup_attention(&screen(loading, Some((2, 4)))), None);
+        let loading_with_mascot = "\n  >_ OpenAI Codex (v0.171.0)\n     loading\n\n     ⣀⣤⣤⣤⣀⣀\n     ⠈⠙⠛⠿⠿⠿⠿⠛⠉\n\n› Ask Codex to do anything\n\n  ? for shortcuts";
+        assert!(!input_ready(&screen(loading_with_mascot, Some((2, 7)))));
         let loaded = loading.replace("     loading", "     /repo/worktree");
         assert!(input_ready(&screen(&loaded, Some((2, 4)))));
+        let quoted_loading_in_conversation = "\
+>_ OpenAI Codex (v0.171.0)
+     loading
+
+That was the startup screen.
+
+› Ask Codex to do anything";
+        assert!(
+            input_ready(&screen(quoted_loading_in_conversation, Some((2, 5)))),
+            "quoted startup capture above conversation rows must not disable a ready composer"
+        );
 
         for text in [
             "The question was: Trust this folder?",
             "Trust this folder?\nAn explanation without the native choices",
             "The prompt was: Hooks need review",
             "Hooks need review\nAn explanation without the native choices",
+            "The help used to say: Press t to trust all; today the labels differ.",
+            "Hooks\nPress t to trust all; esc to close",
             "Select a model\n› 1. Continue",
         ] {
             assert_eq!(startup_attention(&screen(text, None)), None, "{text}");
