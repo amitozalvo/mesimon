@@ -40,19 +40,27 @@ test('a classic event goes up through mesimon hook on the mod road, unchanged', 
   expect(JSON.parse(runs[0].stdin).stop_hook_active).toBe(false)
 })
 
-test('the matchers are the hook set\'s: the reason is the matched word, the rest is not relayed', async ($, on) => {
+test('classic relays known and future lead failures and leaves child failures to the child', async ($, on) => {
   mock.env(on, ENV)
   const runs = recordRuns(on)
   on('classic.SessionStart', () => ({}) as any)
   on('classic.StopFailure', () => ({}) as any)
   await $.classic.SessionStart({ source: 'resume' } as any)
   await $.classic.StopFailure({ error: 'rate_limit' } as any)
-  await $.classic.StopFailure({ error: 'a_class_this_build_never_registered' } as any)
+  for (const error of ['account_on_hold', 'verification_required', 'cloud_credential_error', 'brand_new_class']) {
+    await $.classic.StopFailure({ error } as any)
+  }
+  await $.classic.StopFailure({ error: 'rate_limit', agent_id: 'a7' } as any)
   await settle()
   expect(runs.map(r => r.argv.slice(7, 10))).toEqual([
     ['SessionStart', '--reason', 'resume'],
     ['StopFailure', '--reason', 'rate_limit'],
+    ['StopFailure', '--reason', 'account_on_hold'],
+    ['StopFailure', '--reason', 'verification_required'],
+    ['StopFailure', '--reason', 'cloud_credential_error'],
+    ['StopFailure', '--reason', 'brand_new_class'],
   ])
+  expect(JSON.parse(runs[runs.length - 1]!.stdin).error).toBe('brand_new_class')
 })
 
 test('PreToolUse is relayed for the two dialog tools only, rebuilt as the hook\'s stdin', async ($, on) => {
@@ -944,11 +952,13 @@ test('native: the classic events relay nothing, and the permission dialog is lef
   const runs = nativeSession(on)
   on('classic.Stop', () => ({}) as any)
   on('classic.SessionStart', () => ({}) as any)
+  on('classic.StopFailure', () => ({}) as any)
   on('classic.UserPromptSubmit', () => ({}) as any)
   on('classic.PermissionRequest', () => ({}) as any)
   on('classic.SessionEnd', () => ({}) as any)
   await $.classic.Stop({ stop_hook_active: false } as any)
   await $.classic.SessionStart({ source: 'startup' } as any)
+  await $.classic.StopFailure({ error: 'account_on_hold' } as any)
   await $.classic.UserPromptSubmit({ prompt: 'go' } as any)
   const r: any = await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'touch x' } } as any)
   await $.classic.SessionEnd({ reason: 'other' } as any)
@@ -1021,7 +1031,48 @@ test('native: a /clear is the SessionEnd with its reason, then at the next turn 
   expect(only(runs, 'SessionStart')[2].argv.slice(7, 10)).toEqual(['SessionStart', '--reason', 'resume'])
 })
 
-test('native: a turn\'s end is the Stop before the ModUsage; a subagent\'s is its SubagentStop by its spawn\'s type; an API error is a StopFailure with no class; an interrupt is nothing', async ($, on) => {
+test('native: child starts and queue kills leave the lead session and its Monitor alone', async ($, on) => {
+  const id = { value: 'sid-1' }
+  const runs = nativeSession(on, id)
+  on('agent.list', () => ({ value: [] }) as any)
+  on('tool.call', () => ({ result: { taskId: 'mon1', timeoutMs: 0, persistent: true } }) as any)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true } as any)
+  await $.tool.call({ tool: 'Monitor', tool_use_id: 'tm', command: 'tail -f x', description: 'watch x' } as any)
+  const text = '<task-notification><task-id>mon1</task-id><status>killed</status></task-notification>'
+  id.value = 'child-session'
+  await $.turn.start({ agentId: 'a7', text, turnId: 'child' } as any)
+  await $.session.append({
+    agentId: 'a7', door: 'queue', origin: { kind: 'task-notification' }, uuid: 'row',
+    message: { type: 'user', role: 'user', content: [{ type: 'text', text }] },
+  } as any)
+  const usage = { input_tokens: 3, output_tokens: 2, model: 'claude-sonnet-5-5' }
+  await $.turn.complete({ ...TURN, agentId: 'a7', turnId: 'child', reason: 'error', error: 'rate_limit', usage } as any)
+  await $.turn.complete({ ...TURN, turnId: 'lead' } as any)
+  await settle()
+  expect(only(runs, 'SessionStart').map(bodyOf)).toEqual([
+    { hook_event_name: 'SessionStart', source: 'startup', session_id: 'sid-1', cwd: '/repo' },
+  ])
+  expect(only(runs, 'UserPromptSubmit')).toEqual([])
+  expect(only(runs, 'StopFailure')).toEqual([])
+  expect(only(runs, 'SubagentStop').map(bodyOf)).toEqual([
+    { hook_event_name: 'SubagentStop', agent_id: 'a7' },
+  ])
+  expect(bodyOf(only(runs, 'ModUsage')[0])).toMatchObject({ agentId: 'a7', turnId: 'child', usage })
+  expect(only(runs, 'ModTasksKilled').map(bodyOf)).toEqual([{ agent_id: 'a7', task_ids: ['mon1'] }])
+  expect(bodyOf(only(runs, 'Stop')[0]).background_tasks.map((task: any) => task.id)).toEqual(['mon1'])
+
+  id.value = 'sid-1'
+  await $.turn.start({ text, turnId: 'wake' } as any)
+  await $.turn.complete({ ...TURN, turnId: 'wake' } as any)
+  await settle()
+  expect(only(runs, 'SessionStart')).toHaveLength(1)
+  expect(only(runs, 'UserPromptSubmit').map(bodyOf)).toEqual([
+    { hook_event_name: 'UserPromptSubmit', prompt: text, session_id: 'sid-1' },
+  ])
+  expect(bodyOf(only(runs, 'Stop')[1]).background_tasks).toEqual([])
+})
+
+test('native: a turn\'s end is the Stop before the ModUsage; a subagent\'s is its SubagentStop by its spawn\'s type; an API error relays its class when supplied; an interrupt is nothing', async ($, on) => {
   const runs = nativeSession(on)
   on('agent.list', () => ({ value: [] }) as any)
   on('agent.spawn', () => ({ model: 'm', agentId: 'a7' }) as any)
@@ -1030,9 +1081,11 @@ test('native: a turn\'s end is the Stop before the ModUsage; a subagent\'s is it
   await $.turn.complete({ ...TURN, turnId: 't2', agentId: 'a7' } as any)
   await $.turn.complete({ ...TURN, turnId: 't3', answer: '', reason: 'error' } as any)
   await $.turn.complete({ ...TURN, turnId: 't4', answer: '', isAborted: true, reason: 'aborted' } as any)
+  await $.turn.complete({ ...TURN, turnId: 't5', reason: 'error', error: 'brand_new_class' } as any)
   await settle()
   expect(eventsOf(runs)).toEqual([
     'SubagentStart', 'Stop', 'ModUsage', 'SubagentStop', 'ModUsage', 'StopFailure', 'ModUsage', 'ModUsage',
+    'StopFailure', 'ModUsage',
   ])
   expect(bodyOf(only(runs, 'SubagentStart')[0])).toEqual({ hook_event_name: 'SubagentStart', agent_id: 'a7', agent_type: 'Explore' })
   expect(bodyOf(only(runs, 'Stop')[0])).toEqual({ hook_event_name: 'Stop', stop_hook_active: false, background_tasks: [] })
@@ -1040,6 +1093,9 @@ test('native: a turn\'s end is the Stop before the ModUsage; a subagent\'s is it
   const failure = only(runs, 'StopFailure')[0]
   expect(failure.argv.slice(7, 10)).toEqual(['StopFailure', '--reason', 'unknown'])
   expect(bodyOf(failure)).toEqual({ hook_event_name: 'StopFailure', error: 'unknown', native: true })
+  expect(bodyOf(only(runs, 'StopFailure')[1])).toEqual({
+    hook_event_name: 'StopFailure', error: 'brand_new_class', native: true,
+  })
 })
 
 test('native: every tool call is a PreToolUse and its result a PostToolUse as it came; a refusal or a tool\'s error is the PreToolUse alone', async ($, on) => {

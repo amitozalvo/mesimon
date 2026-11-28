@@ -173,13 +173,16 @@ impl EndKind {
     }
 }
 
-/// The ten `StopFailure` matchers — the matcher IS the error class (spike S-A).
+/// The Claude API failure classes with a board interpretation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopFailureClass {
     RateLimit,
     Overloaded,
     AuthenticationFailed,
     OauthOrgNotAllowed,
+    AccountOnHold,
+    VerificationRequired,
+    CloudCredentialError,
     BillingError,
     InvalidRequest,
     ModelNotFound,
@@ -1558,6 +1561,9 @@ impl Machine {
                 StopFailureClass::Overloaded => t(S::Throttled),
                 StopFailureClass::AuthenticationFailed
                 | StopFailureClass::OauthOrgNotAllowed
+                | StopFailureClass::AccountOnHold
+                | StopFailureClass::VerificationRequired
+                | StopFailureClass::CloudCredentialError
                 | StopFailureClass::BillingError => t(S::RequiresAction { reason: Reason::Auth }),
                 StopFailureClass::InvalidRequest => {
                     t(S::Failed { reason: FailReason::InvalidRequest })

@@ -19,7 +19,7 @@ use common::*;
 
 use std::time::Duration;
 
-use mesimon_core::board::{SessionRecord, SessionState, StopReason};
+use mesimon_core::board::{FailReason, Reason, SessionRecord, SessionState, StopReason};
 use mesimon_core::command::{Command, Response};
 
 /// A stand-in for Claude Code's pane (T-894): it reads its input into
@@ -97,6 +97,67 @@ fn moves(h: &Harness, ticket: ulid::Ulid) -> Vec<String> {
         })
         .map(str::to_string)
         .collect()
+}
+
+#[test]
+fn child_compaction_and_failures_stay_off_the_lead() {
+    let Some(h) = Harness::boot("child-compact", Some(STUB)) else { return };
+    let mut client = h.client("child-compact");
+    let (_ticket, id) = seat(&h, &mut client, "child events");
+    let session = id.to_string();
+    let child = uuid::Uuid::new_v4();
+    let lead_path = h.dir.join(format!("{id}.jsonl"));
+    let child_path = h.dir.join(format!("{child}.jsonl"));
+    let send = |event, reason, body: serde_json::Value| {
+        hook_send_with(&hook_sock(&h), &session, event, reason, &body.to_string());
+    };
+    send(
+        "SessionStart",
+        Some("startup"),
+        serde_json::json!({
+            "session_id": id, "transcript_path": lead_path, "permission_mode":"default"
+        }),
+    );
+    send("UserPromptSubmit", None, serde_json::json!({"prompt":"lead turn"}));
+    client.await_state(id, "lead running", |s| *s == SessionState::Running);
+    send("PreCompact", None, serde_json::json!({"agent_id":"a7","trigger":"auto"}));
+    send(
+        "SessionStart",
+        Some("compact"),
+        serde_json::json!({
+            "agent_id":"a7", "session_id":child, "transcript_path":child_path, "permission_mode":"plan"
+        }),
+    );
+    send("PostCompact", None, serde_json::json!({"agent_id":"a7","trigger":"auto"}));
+    send("StopFailure", None, serde_json::json!({"agent_id":"a7","error":"rate_limit"}));
+    // A metadata-only lead event is the barrier after the child reports.
+    send(
+        "Notification",
+        None,
+        serde_json::json!({
+            "notification_type":"audit_barrier", "permission_mode":"acceptEdits"
+        }),
+    );
+    wait_until(Duration::from_secs(5), "the lead barrier arrived", || {
+        client.record(id).mode.as_deref() == Some("acceptEdits")
+    });
+    let record = client.record(id);
+    assert_eq!(record.state, SessionState::Running);
+    assert_eq!(record.transcript_path.as_deref(), lead_path.to_str());
+    assert_eq!(record.claude_session_id, None);
+    assert!(!record.compacting);
+
+    send("StopFailure", None, serde_json::json!({"error":"brand_new_class"}));
+    client.await_state(id, "future failure is generic", |s| {
+        *s == SessionState::Failed { reason: FailReason::Unknown }
+    });
+    assert_eq!(client.record(id).detail.as_deref(), Some("brand_new_class"));
+    send("UserPromptSubmit", None, serde_json::json!({"prompt":"retry lead"}));
+    client.await_state(id, "next lead turn", |s| *s == SessionState::Running);
+    send("StopFailure", None, serde_json::json!({"error":"verification_required"}));
+    client.await_state(id, "lead failure requires auth", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Auth }
+    });
 }
 
 #[test]

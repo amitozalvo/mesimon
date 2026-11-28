@@ -102,11 +102,14 @@ pub(crate) fn interaction_print(tool: &str, input: &serde_json::Value) -> String
 pub fn signal_with_background(frame: &HookFrame, tasks: &mut Registry) -> Option<Signal> {
     let before = tasks.liveness();
     let owner = frame.payload.get("agent_id").and_then(Value::as_str);
-    if frame.event == "SessionStart"
-        && owner.is_none()
-        && frame.reason.as_deref().or_else(|| frame.payload.get("source").and_then(Value::as_str))
-            != Some("compact")
-        || frame.event == "SessionEnd"
+    if !has_agent_id(frame)
+        && (frame.event == "SessionStart"
+            && frame
+                .reason
+                .as_deref()
+                .or_else(|| frame.payload.get("source").and_then(Value::as_str))
+                != Some("compact")
+            || frame.event == "SessionEnd")
     {
         tasks.clear();
     }
@@ -227,7 +230,7 @@ pub fn signal_with_background(frame: &HookFrame, tasks: &mut Registry) -> Option
     signal
 }
 
-/// The hook set's `StopFailure` class word → its class. The transcript's
+/// The hook payload's `StopFailure` word → its class. The transcript's
 /// error row spells the same words (`tail::api_error`, T-659).
 pub fn failure_class(word: Option<&str>) -> StopFailureClass {
     match word {
@@ -235,6 +238,9 @@ pub fn failure_class(word: Option<&str>) -> StopFailureClass {
         Some("overloaded") => StopFailureClass::Overloaded,
         Some("authentication_failed") => StopFailureClass::AuthenticationFailed,
         Some("oauth_org_not_allowed") => StopFailureClass::OauthOrgNotAllowed,
+        Some("account_on_hold") => StopFailureClass::AccountOnHold,
+        Some("verification_required") => StopFailureClass::VerificationRequired,
+        Some("cloud_credential_error") => StopFailureClass::CloudCredentialError,
         Some("billing_error") => StopFailureClass::BillingError,
         Some("invalid_request") => StopFailureClass::InvalidRequest,
         Some("model_not_found") => StopFailureClass::ModelNotFound,
@@ -244,24 +250,34 @@ pub fn failure_class(word: Option<&str>) -> StopFailureClass {
     }
 }
 
-/// A `StopFailure` that says no class and no message: the native road's
-/// (T-659), whose `turn.complete { reason: "error" }` carries neither, so
-/// the mod relays `error: "unknown"` and `native: true`. A frame that names
-/// a class — the hook set's, or a native one that somehow does — is its own
-/// word and is never re-read.
+fn failure_word(frame: &HookFrame) -> Option<&str> {
+    // Older generated settings carried the class in --reason.
+    [frame.payload["error"].as_str(), frame.reason.as_deref()].into_iter().flatten().find(|word| {
+        word.len() <= 64
+            && word.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && word.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    })
+}
+
+/// A supplied new class maps to the generic state, but is still evidence.
+pub(super) fn named_unknown_failure(frame: &HookFrame) -> bool {
+    failure_word(frame).is_some_and(|word| {
+        word != "unknown" && failure_class(Some(word)) == StopFailureClass::Unknown
+    })
+}
+
+/// A classless failure can be refined from the transcript (T-659).
 pub fn failure_unsaid(frame: &HookFrame) -> bool {
-    if frame.event != "StopFailure" {
+    if frame.event != "StopFailure" || has_agent_id(frame) {
         return false;
     }
-    let word =
-        frame.reason.as_deref().or_else(|| frame.payload.get("error").and_then(Value::as_str));
     let native = frame.payload.get("native").and_then(Value::as_bool) == Some(true);
     let message = frame
         .payload
         .get("last_assistant_message")
         .and_then(Value::as_str)
         .is_some_and(|m| !m.trim().is_empty());
-    failure_class(word) == StopFailureClass::Unknown && (native || !message)
+    failure_word(frame).is_none_or(|word| word == "unknown") && (native || !message)
 }
 
 /// The card excerpt for a failure read off the transcript: `detail_of`'s
@@ -273,7 +289,7 @@ pub fn failure_detail(text: &str) -> Option<String> {
 pub fn signal_of(frame: &HookFrame) -> Option<Signal> {
     let reason = frame.reason.as_deref();
     match frame.event.as_str() {
-        "SessionStart" => Some(Signal::SessionStart {
+        "SessionStart" if !has_agent_id(frame) => Some(Signal::SessionStart {
             source: match reason.or_else(|| frame.payload.get("source").and_then(Value::as_str)) {
                 Some("resume") => StartSource::Resume,
                 Some("clear") => StartSource::Clear,
@@ -282,7 +298,7 @@ pub fn signal_of(frame: &HookFrame) -> Option<Signal> {
                 _ => StartSource::Startup,
             },
         }),
-        "SessionEnd" => Some(Signal::SessionEnd {
+        "SessionEnd" if !has_agent_id(frame) => Some(Signal::SessionEnd {
             kind: match reason.or_else(|| frame.payload.get("reason").and_then(Value::as_str)) {
                 Some("clear") => EndKind::Clear,
                 Some("resume") => EndKind::Resume,
@@ -291,7 +307,7 @@ pub fn signal_of(frame: &HookFrame) -> Option<Signal> {
                 _ => EndKind::Other,
             },
         }),
-        "UserPromptSubmit" => Some(Signal::UserPromptSubmit),
+        "UserPromptSubmit" if !has_agent_id(frame) => Some(Signal::UserPromptSubmit),
         "PreCompact" | "PostCompact" if !has_agent_id(frame) => {
             // Missing/unknown triggers stay on the automatic continuation path.
             let manual = frame.payload.get("trigger").and_then(Value::as_str) == Some("manual");
@@ -333,13 +349,9 @@ pub fn signal_of(frame: &HookFrame) -> Option<Signal> {
         "TeammateIdle" => Some(Signal::TeammateIdle {
             name: frame.payload.get("teammate_name").and_then(Value::as_str).map(str::to_string),
         }),
-        "StopFailure" => Some(Signal::StopFailure {
-            // The matcher IS the error class (spike S-A); `error` is the
-            // payload cross-check when the argv reason is missing.
-            class: failure_class(
-                reason.or_else(|| frame.payload.get("error").and_then(Value::as_str)),
-            ),
-        }),
+        "StopFailure" if !has_agent_id(frame) => {
+            Some(Signal::StopFailure { class: failure_class(failure_word(frame)) })
+        }
         // The approval dialog for the two interaction tools IS the plan/
         // question moment — a generic Permission here would clobber the
         // sharper reason PreToolUse just set (dogfood 2026-08-30: plan
@@ -419,13 +431,13 @@ fn interaction_tool(frame: &HookFrame) -> Option<AttentionTool> {
     frame.payload.get("tool_name").and_then(Value::as_str).and_then(AttentionTool::from_name)
 }
 
-fn has_agent_id(frame: &HookFrame) -> bool {
+pub(crate) fn has_agent_id(frame: &HookFrame) -> bool {
     frame.payload.get("agent_id").is_some_and(|v| !v.is_null())
 }
 
 /// `SessionStart` is the only authoritative source of `transcript_path` (D24).
 pub fn transcript_of(frame: &HookFrame) -> Option<String> {
-    if frame.event != "SessionStart" {
+    if frame.event != "SessionStart" || has_agent_id(frame) {
         return None;
     }
     frame.payload.get("transcript_path").and_then(Value::as_str).map(str::to_string)
@@ -435,7 +447,7 @@ pub fn transcript_of(frame: &HookFrame) -> Option<String> {
 /// native road's start (T-657) carries `session_id` alone, the stem the hook
 /// set's `transcript_path` would have. `SessionStart` only, as the path is.
 pub fn identity_of(frame: &HookFrame) -> Option<uuid::Uuid> {
-    if frame.event != "SessionStart" {
+    if frame.event != "SessionStart" || has_agent_id(frame) {
         return None;
     }
     frame.payload.get("session_id").and_then(Value::as_str)?.parse().ok()
@@ -455,6 +467,9 @@ pub fn identity_of(frame: &HookFrame) -> Option<uuid::Uuid> {
 /// recorded path, and the recorded file is gone — a frame that names another
 /// session, or a copy beside a still-present original, changes nothing.
 pub fn transcript_moved(frame: &HookFrame, record: &SessionRecord) -> Option<String> {
+    if has_agent_id(frame) {
+        return None;
+    }
     let path = frame.payload.get("transcript_path").and_then(Value::as_str)?;
     let known = record.transcript_path.as_deref()?;
     if path == known {
@@ -513,12 +528,18 @@ pub fn mode_of(frame: &HookFrame) -> Option<&str> {
 pub fn detail_of(frame: &HookFrame) -> Option<String> {
     let text = match frame.event.as_str() {
         // The rendered API error string, e.g. "API Error: Rate limit reached".
-        "StopFailure" => frame
-            .payload
-            .get("last_assistant_message")
-            .and_then(Value::as_str)
-            .or_else(|| frame.payload.get("error").and_then(Value::as_str))
-            .map(str::to_string),
+        "StopFailure" if !has_agent_id(frame) => {
+            let word = failure_word(frame);
+            let message = frame.payload["last_assistant_message"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty());
+            if let (Some(word), Some(message), true) = (word, message, named_unknown_failure(frame))
+            {
+                Some(format!("{word}: {message}"))
+            } else {
+                message.or(word).map(str::to_string)
+            }
+        }
         "PermissionRequest" => {
             let tool = frame.payload.get("tool_name").and_then(Value::as_str)?;
             if tool == "ExitPlanMode" {

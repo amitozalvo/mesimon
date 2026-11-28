@@ -30,18 +30,6 @@ use mesimon_core::mesophon::PERMISSION_HOLD_SECS;
 
 const SESSION_START_SOURCES: [&str; 5] = ["startup", "resume", "clear", "compact", "fork"];
 const SESSION_END_REASONS: [&str; 5] = ["clear", "resume", "logout", "prompt_input_exit", "other"];
-const STOP_FAILURE_MATCHERS: [&str; 10] = [
-    "rate_limit",
-    "overloaded",
-    "authentication_failed",
-    "oauth_org_not_allowed",
-    "billing_error",
-    "invalid_request",
-    "model_not_found",
-    "server_error",
-    "max_output_tokens",
-    "unknown",
-];
 /// Matcherless single entries. The verbose tier (PostToolBatch,
 /// MessageDisplay, broad PreToolUse) is deliberately absent (11 §11.2.5);
 /// broad PostToolUse is the one exception — it is the permission-accept
@@ -149,7 +137,7 @@ fn gate_entry(
     })
 }
 
-/// The 36-entry set: 34 observers, the static gate, and remote human decisions.
+/// The 27-entry set: 25 observers, the static gate, and remote human decisions.
 pub fn render_settings(
     hook_bin: &Path,
     hook_sock: &Path,
@@ -175,13 +163,9 @@ pub fn render_settings(
             SESSION_END_REASONS.iter().map(|m| e("SessionEnd", Some(m), Some(m))).collect(),
         ),
     );
-    // The matcher IS the error class (spike S-A).
-    hooks.insert(
-        "StopFailure".into(),
-        Value::Array(
-            STOP_FAILURE_MATCHERS.iter().map(|m| e("StopFailure", Some(m), Some(m))).collect(),
-        ),
-    );
+    // The payload names the class. A single wildcard catches new classes
+    // without dispatching a second observer for a known one.
+    hooks.insert("StopFailure".into(), Value::Array(vec![e("StopFailure", Some("*"), None)]));
     // Two PreToolUse entries with disjoint matchers, and no broad one
     // (11 §11.2.5): the narrow observer, and the deciding gate. A tool name
     // matches at most one of them.
@@ -374,7 +358,12 @@ mod tests {
         let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         assert_eq!(ts_list("SESSION_START_SOURCES"), words(&SESSION_START_SOURCES));
         assert_eq!(ts_list("SESSION_END_REASONS"), words(&SESSION_END_REASONS));
-        assert_eq!(ts_list("STOP_FAILURE_MATCHERS"), words(&STOP_FAILURE_MATCHERS));
+        let src = crate::modroad::FILES[2].1;
+        assert!(!src.contains("STOP_FAILURE_MATCHERS"));
+        let failure = src.split("on('classic.StopFailure',").nth(1).unwrap();
+        let failure = failure.split("on('classic.PreToolUse',").next().unwrap();
+        assert!(failure.contains("failureWord(e.error)"), "relay every lead failure class");
+        assert!(!failure.contains(".includes("), "the classic relay must have no class filter");
         assert_eq!(ts_list("PRE_TOOL_USE_TOOLS").join(","), "AskUserQuestion,ExitPlanMode");
         let rendered = rendered();
         let mut events: Vec<&str> =
@@ -588,10 +577,21 @@ mod tests {
     }
 
     #[test]
-    fn thirty_six_entries() {
-        // 34 observers + the deny-only gate + the remote permission bridge.
-        assert_eq!(entries(&rendered()).len(), 36);
-        assert_eq!(observers(&rendered()).len(), 34);
+    fn twenty_seven_entries() {
+        // 25 observers + the deny-only gate + the remote permission bridge.
+        assert_eq!(entries(&rendered()).len(), 27);
+        assert_eq!(observers(&rendered()).len(), 25);
+    }
+
+    #[test]
+    fn stop_failure_uses_one_wildcard_and_reads_the_class_from_stdin() {
+        let rendered = rendered();
+        let failures = rendered["hooks"]["StopFailure"].as_array().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0]["matcher"], "*");
+        let observers = failures[0]["hooks"].as_array().unwrap();
+        assert_eq!(observers.len(), 1);
+        assert!(!observers[0]["args"].as_array().unwrap().iter().any(|arg| arg == "--reason"));
     }
 
     /// Observers and deciders have separate subcommands, not conditional stdout.

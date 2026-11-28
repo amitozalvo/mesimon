@@ -419,6 +419,10 @@ pub struct SessionRecord {
     /// (mesimon-spawned ones pass `--session-id id`, so the two coincide).
     #[serde(default)]
     pub claude_session_id: Option<uuid::Uuid>,
+    /// Claude supplied a class this build does not recognize. The generic
+    /// failed state is final and needs no transcript re-read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrecognized_claude_failure: bool,
     /// The tmux pane this record's process runs in, as `<server pid>:<pane
     /// id>` (the backend's `PANE_KEY`), set on every pane road (spawn,
     /// resume, wake, adopt). A wake reuses the session name; the pane key is
@@ -854,6 +858,7 @@ impl SessionRecord {
             confidence: Confidence::default(),
             provenance: Provenance::default(),
             claude_session_id: None,
+            unrecognized_claude_failure: false,
             pane_key: None,
             launched_at: None,
             typed_title: None,
@@ -942,6 +947,9 @@ impl SessionRecord {
     /// departure, a park, a death or a supervisor's loss as much as the
     /// machine's, goes through here.
     pub fn set_state(&mut self, state: SessionState) {
+        if state != (SessionState::Failed { reason: FailReason::Unknown }) {
+            self.unrecognized_claude_failure = false;
+        }
         if self.kind == SessionKind::Agy && (!state.has_pane() || state == SessionState::Spawning) {
             self.agy_review_count = 0;
             self.agy_artifact = AgyArtifact::Unseen;

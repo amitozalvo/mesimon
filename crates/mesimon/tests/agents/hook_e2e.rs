@@ -339,7 +339,10 @@ fn m2_attention_headless() {
             .values()
             .map(|a| a.as_array().unwrap().len())
             .sum();
-        assert_eq!(n, 36, "34 observer entries, the static gate and the paired-human decider");
+        assert_eq!(n, 27, "25 observer entries, the static gate and the paired-human decider");
+        let failures = parsed["hooks"]["StopFailure"].as_array().unwrap();
+        assert_eq!(failures.len(), 1, "one observer per failure");
+        assert_eq!(failures[0]["matcher"], "*");
         for event in ["PreCompact", "PostCompact"] {
             assert_eq!(
                 parsed["hooks"][event].as_array().unwrap().len(),

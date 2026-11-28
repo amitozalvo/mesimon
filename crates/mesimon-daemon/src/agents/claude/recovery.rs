@@ -132,6 +132,7 @@ fn parked(record: &SessionRecord) -> bool {
 
 fn failure_unread(record: &SessionRecord) -> bool {
     record.native
+        && !record.unrecognized_claude_failure
         && record.state == SessionState::Failed { reason: FailReason::Unknown }
         && record.transcript_path.is_some()
 }

@@ -174,7 +174,7 @@ impl AgentAdapter for Claude {
         } else if let Some(path) = hooks::transcript_moved(frame, record) {
             record.transcript_path = Some(path);
             result.metadata_changed = true;
-        } else {
+        } else if !hooks::has_agent_id(frame) {
             // The native road names no path (T-657): its `SessionStart`
             // carries the id, and the file is found under Claude's projects
             // root the way the census walks it (T-669). Claude Code writes
@@ -202,7 +202,7 @@ impl AgentAdapter for Claude {
             }
         }
         // The permission mode every frame names (T-1156), for the page.
-        if let Some(mode) = hooks::mode_of(frame) {
+        if let Some(mode) = hooks::mode_of(frame).filter(|_| !hooks::has_agent_id(frame)) {
             if record.mode.as_deref() != Some(mode) {
                 record.mode = Some(mode.to_string());
                 result.metadata_changed = true;
@@ -217,18 +217,21 @@ impl AgentAdapter for Claude {
             && record.background_tasks.count() != tasks;
         result.detail = hooks::detail_of(frame);
         result.plan = hooks::plan_of(frame);
-        // A native failed turn names no class (T-659): the transcript's
-        // error row does. Not flushed yet, `unknown` stands and the
-        // recovery's re-read corrects it.
+        if matches!(result.signal, Some(mesimon_core::attention::Signal::StopFailure { .. })) {
+            let named = hooks::named_unknown_failure(frame);
+            result.metadata_changed |= named != record.unrecognized_claude_failure;
+            record.unrecognized_claude_failure = named;
+        }
+        // If the failed turn names no class, the transcript's error row can
+        // supply it. If the row hasn't flushed yet, recovery re-reads it.
         if hooks::failure_unsaid(frame) {
             if let Some(error) = record
                 .transcript_path
                 .as_deref()
                 .and_then(|p| tail::api_error(std::path::Path::new(p)))
             {
-                result.signal = Some(mesimon_core::attention::Signal::StopFailure {
-                    class: hooks::failure_class(Some(&error.class)),
-                });
+                let class = hooks::failure_class(Some(&error.class));
+                result.signal = Some(mesimon_core::attention::Signal::StopFailure { class });
                 result.detail = error.text.as_deref().and_then(hooks::failure_detail);
             }
         }
@@ -529,7 +532,7 @@ mod tier_tests {
 mod failure_tests {
     use super::*;
     use mesimon_core::attention::{Signal, StopFailureClass};
-    use mesimon_core::board::{SessionKind, SessionState};
+    use mesimon_core::board::{FailReason, Reason, SessionKind, SessionState};
 
     fn stop_failure(payload: serde_json::Value, reason: &str) -> crate::ingest::HookFrame {
         let header =
@@ -673,6 +676,69 @@ mod failure_tests {
         let seen = Claude.parse_hook(&hooked, &mut record);
         assert_eq!(seen.signal, Some(Signal::StopFailure { class: StopFailureClass::RateLimit }));
         assert_eq!(seen.detail.as_deref(), Some("API Error: Rate limit reached"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_supplied_future_native_failure_stands_across_recovery() {
+        let (mut record, path) =
+            record_on(&[prompt(), tail::error_row("rate_limit", "older quota error")]);
+        record.native = true;
+        let mut frame = native();
+        frame.payload["error"] = "brand_new_class".into();
+        frame.payload["last_assistant_message"] = "x".repeat(300).into();
+        let seen = Claude.parse_hook(&frame, &mut record);
+        let mut machine = mesimon_core::attention::Machine::new(SessionState::Running, 0);
+        let state = machine.apply(&seen.signal.unwrap(), 1).unwrap().to;
+        assert_eq!(state, SessionState::Failed { reason: FailReason::Unknown });
+        let detail = seen.detail.unwrap();
+        assert!(detail.starts_with("brand_new_class: "));
+        assert_eq!(detail.chars().count(), crate::agents::DETAIL_MAX);
+        record.set_state(state);
+        record = serde_json::from_value(serde_json::to_value(record).unwrap()).unwrap();
+        record.state_changed_at = Some(1);
+        assert!(!recovery::failure_being_read(&record, 2));
+        assert!(!Claude.recovery().needs_poll(
+            &record,
+            super::super::RecoveryChannel::Transcript,
+            2
+        ));
+
+        // A subsequent classless failure still gets native recovery.
+        record.set_state(SessionState::Running);
+        std::fs::write(&path, format!("{}\n", prompt())).unwrap();
+        Claude.parse_hook(&native(), &mut record);
+        record.set_state(SessionState::Failed { reason: FailReason::Unknown });
+        assert!(recovery::failure_being_read(&record, 2));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn new_stopfailures_require_auth_and_child_failures_are_only_child_progress() {
+        let (mut record, path) = record_on(&[prompt()]);
+        for word in ["account_on_hold", "verification_required", "cloud_credential_error"] {
+            let mut frame = stop_failure(serde_json::json!({"error": word}), "unknown");
+            frame.reason = None; // The wildcard ships this shape.
+            let seen = Claude.parse_hook(&frame, &mut record);
+            let mut machine = mesimon_core::attention::Machine::new(SessionState::Running, 0);
+            let state = machine.apply(&seen.signal.unwrap(), 1).unwrap().to;
+            assert_eq!(state, SessionState::RequiresAction { reason: Reason::Auth }, "{word}");
+            assert_eq!(seen.detail.as_deref(), Some(word));
+        }
+        for error in ["rate_limit", "account_on_hold", "unknown"] {
+            let mut frame = native();
+            frame.payload["agent_id"] = "a7".into();
+            frame.payload["error"] = error.into();
+            let seen = Claude.parse_hook(&frame, &mut record);
+            assert!(seen.signal.is_none(), "{error} must not become a lead failure");
+            assert!(seen.detail.is_none());
+            assert!(seen.child.is_some(), "the child still reports progress");
+        }
+        let legacy = stop_failure(serde_json::json!({}), "rate_limit");
+        assert_eq!(
+            Claude.parse_hook(&legacy, &mut record).signal,
+            Some(Signal::StopFailure { class: StopFailureClass::RateLimit })
+        );
         let _ = std::fs::remove_file(path);
     }
 }

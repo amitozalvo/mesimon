@@ -52843,3 +52843,25 @@ through the CLI, and read local Mesophon status.
 - **Changed:** `agents::codex::input_ready` rejects Codex's actual startup `loading` splash (`>_ OpenAI Codex` header followed by `loading` with no conversation/content rows before the composer, preserving quoted startup captures in resumed conversations); `agents::codex::startup_attention` matches `"Hooks need review"` only with its native options (`Review hooks` / `Trust all and continue` / `Continue without trusting`) and enters `Reason::Trust` from `/hooks` (`agents::codex::hooks_panel`) only when an explicit pending trust action (`hooks need review` / `t trust all` / `Press t to trust all;`) is present — never on an already-trusted `esc close` inspector or standalone prose — while `Daemon::poll_codex` and `Daemon::probe_codex_startup` keep a previously observed `Reason::Trust` review held across `t trust all` until `esc` restores the composer; `Daemon::codex_startup_candidates` retains `SessionState::Spawning` (matching `claude_startup_candidate`) and `probe_codex_startup` latches `codex_native_ready` on `Running` composer samples (so `U` handover during a long turn retires 1 Hz sampling immediately) or `codex_ready && Idle` composer samples while keeping `Spawning` wakes eligible.
 - **Refuted:** Adding a crown wake on `Reason::Trust` entry (`Option B`) — `Reason::Trust` stays person-only per `PROMISES.md` and `crownwake.rs:4809` (`TRUST` flags the card immediately for the person, holds queued asks safely, and once confirmed transitions to `Idle`/`Running` to drain any queued crown ask and wake the crown at turn end); matching `esc close` alone or standalone `"Press t to trust all;"` prose (raises false `TRUST` on already-trusted `/hooks` inspectors after `U` handover or in tmux copy mode); rejecting any conversation containing a quoted `>_ OpenAI Codex` / `loading` banner above transcript rows; gating `codex_native_ready` strictly on `codex_ready && Idle` (keeps 1 Hz startup pane sampling running across an entire `Running` turn after `U` handover); and rejecting `› 1. …` inside `prompt_row` (misreads numbered user prompts in the real composer).
 - **Checks:** `cargo ut --no-fail-fast` (3,796 passed, 0 failed across workspace); `python3 -B ci/test-run.py -- cargo test -p mesimon --test agents -- provider_e2e:: codex_startup_recovery_e2e:: trust_accept_e2e::` (46/46 passed, including `woken_codex_hooks_need_review_after_loading_splash_flags_trust_and_drains_queued_crown_ask`, fixture audit clean across 47 owners); `git diff --check` clean. Post-merge full workspace suite owed on the crown's batch ask (`daemon/src/server.rs` changed outside tests).
+
+## Isolate Claude child lifecycle and carry StopFailure classes (T-1572, 2026-11-28)
+
+Claude 2.1.332's mod runner reproduced a child `turn.start` relaying its text as a
+lead prompt. A child compact-start could also replace the lead transcript and
+reset the crown's rules before adapter parsing. The native bridge now reserves
+prompt, session-switch and task-ledger updates for lead events. Child queue-kill
+reports carry their owner to the daemon. Settings and classic child lifecycle
+events leave lead identity, prompt receipts, mode and compaction alone. Child
+task progress and usage still reach their own paths, and Monitor provenance
+continues to come from the tool result's task ID.
+
+The one `StopFailure` settings registration uses `"*"` and reads the class from
+stdin. Installed Claude 2.1.332, with an isolated loopback 404 for a nonexistent
+model, invoked the generated observer once with `model_not_found`. A fixed list
+would drop newly declared classes in both settings and the classic relay.
+Account hold, verification and cloud credential failures use Auth. Rate limit
+still uses QuotaResume. An explicitly named future class leaves a bounded
+diagnostic and persists the evidence needed to skip native transcript re-reading.
+A classless native failure still gets the bounded T-659 recovery. Child
+StopFailure has no lead signal. Keep the full workspace suite on the crown's
+post-merge ask.

@@ -100,18 +100,6 @@ type Roots = { board: string; state: string; allow: string }
 // twin. The daemon's unit test holds these lists to the Rust ones.
 const SESSION_START_SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork']
 const SESSION_END_REASONS = ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']
-const STOP_FAILURE_MATCHERS = [
-  'rate_limit',
-  'overloaded',
-  'authentication_failed',
-  'oauth_org_not_allowed',
-  'billing_error',
-  'invalid_request',
-  'model_not_found',
-  'server_error',
-  'max_output_tokens',
-  'unknown',
-]
 const PRE_TOOL_USE_TOOLS = ['AskUserQuestion', 'ExitPlanMode']
 
 // ---- The native road (T-657). A task row the `Stop` lists, as the hook
@@ -958,6 +946,11 @@ export function usageBody(e: any, usage: unknown, limits?: unknown): Record<stri
   return body
 }
 
+/** Only a class word belongs in the relay's argv and activity metadata. */
+function failureWord(error: unknown): string | undefined {
+  return typeof error === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(error) ? error : undefined
+}
+
 /**
  * A turn's end, observed: its count and, for the main loop, the account's
  * windows. `$.session.usage()` is read before the hook returns, while the
@@ -978,8 +971,8 @@ async function turnComplete($: any, e: any, next: any) {
   // The native road (T-657): the hook set's frame for this turn's end comes
   // first, as `classic.Stop` came before the mod's report. A subagent's or a
   // teammate's turn is its `SubagentStop`; the main loop's is a `Stop` with
-  // the task list, or a `StopFailure` with no class when the API ended it
-  // (the transcript's tail has the words), and nothing on an interrupt, for
+  // the task list, or a `StopFailure` when the API ended it. The transcript
+  // supplies a missing class. Nothing is relayed on an interrupt, for
   // which the hook set's Stop never fires.
   if (await nativeRoad($, 'turn.complete')) {
     if (agent) {
@@ -990,7 +983,8 @@ async function turnComplete($: any, e: any, next: any) {
       if (typeof kind === 'string') body.agent_type = kind
       void relay($, 'SubagentStop', undefined, body, false)
     } else if (e?.reason === 'error') {
-      void relay($, 'StopFailure', 'unknown', { hook_event_name: 'StopFailure', error: 'unknown', native: true }, false)
+      const error = failureWord(e.error) ?? 'unknown'
+      void relay($, 'StopFailure', error, { hook_event_name: 'StopFailure', error, native: true }, false)
     } else if (e?.reason !== 'aborted') {
       let listed: unknown
       try {
@@ -1053,6 +1047,7 @@ export const register: Register = on => {
     return next(e)
   })
   on('turn.start', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
     void refreshTools($)
     if (await nativeRoad($, 'turn.start')) {
       let id: string | undefined
@@ -1133,9 +1128,15 @@ export const register: Register = on => {
   // A task the person stopped (T-1313) is told the daemon at once, on both
   // roads: its notification waits in the queue and no turn comes.
   on('session.append', async ($, e, next) => {
-    for (const id of rowNotified(e)) ledger.delete(id)
+    if (e.agentId === undefined) {
+      for (const id of rowNotified(e)) ledger.delete(id)
+    }
     const killed = rowKilled(e)
-    if (killed.length > 0) void relay($, 'ModTasksKilled', undefined, { task_ids: killed }, false)
+    if (killed.length > 0) {
+      const body: Record<string, unknown> = { task_ids: killed }
+      if (e.agentId !== undefined) body.agent_id = e.agentId
+      void relay($, 'ModTasksKilled', undefined, body, false)
+    }
     return next(e)
   })
   on('session.receive', async ($, e, next) => {
@@ -1205,8 +1206,7 @@ export const register: Register = on => {
     return next(e)
   })
   on('classic.StopFailure', async ($, e, next) => {
-    const error = (e as any).error
-    if (STOP_FAILURE_MATCHERS.includes(error)) void relayClassic($, 'StopFailure', error, e, false)
+    if (e.agent_id == null) void relayClassic($, 'StopFailure', failureWord(e.error), e, false)
     return next(e)
   })
   on('classic.PreToolUse', async ($, e, next) => {

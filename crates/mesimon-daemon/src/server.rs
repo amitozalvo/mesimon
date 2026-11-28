@@ -6777,10 +6777,11 @@ impl Daemon {
         // else is id-less, never the cache's earlier turn. Its prompt's
         // text has the same lifetime.
         self.frame_prompt = None;
-        self.frame_words = (frame.event == "UserPromptSubmit")
-            .then(|| frame.payload.get("prompt").and_then(serde_json::Value::as_str))
-            .flatten()
-            .map(str::to_string);
+        self.frame_words = (frame.event == "UserPromptSubmit"
+            && !crate::agents::claude::hooks::has_agent_id(&frame))
+        .then(|| frame.payload.get("prompt").and_then(serde_json::Value::as_str))
+        .flatten()
+        .map(str::to_string);
         self.hook_frame(frame, agy_automatic);
         self.frame_prompt = None;
         self.frame_words = None;
@@ -6818,11 +6819,15 @@ impl Daemon {
         {
             return;
         }
-        self.hear_prompt_id(id, &frame);
+        let child = crate::agents::claude::hooks::has_agent_id(&frame);
+        if !child {
+            self.hear_prompt_id(id, &frame);
+        }
         // A conversation that starts again holds none of the crown's rules
         // (T-930): a startup, a `/clear` or a compaction's new start. A
         // resume keeps the history it read them in.
-        if frame.event == "SessionStart"
+        if !child
+            && frame.event == "SessionStart"
             && frame
                 .payload
                 .get("source")
@@ -27033,6 +27038,77 @@ mod permission_release_tests {
             for event in ["PreToolUse", "PermissionRequest", "Notification", "ModUsage"] {
                 assert!(!releases_permission(&frame(event, road, json!({}))), "{event}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod claude_child_hook_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn child_hooks_keep_lead_history_prompt_mode_and_crown_ack() {
+        for road in [Road::Hooks, Road::Mod] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut daemon, _, _rx) = queued_person_push_tests::daemon(dir.path());
+            let record = &mut daemon.board.sessions[0];
+            let id = record.id;
+            let ticket = record.ticket;
+            record.road = road;
+            record.set_state(SessionState::Running);
+            daemon.board.crown = Some(ticket);
+            daemon.board.tickets.push(queued_person_push_tests::worker_ticket(
+                ticket,
+                "IN PROGRESS",
+                "crown",
+            ));
+            let lead = uuid::Uuid::new_v4();
+            let child = uuid::Uuid::new_v4();
+            let lead_path = dir.path().join(format!("{lead}.jsonl"));
+            let child_path = dir.path().join(format!("{child}.jsonl"));
+            let frame = |event: &str, payload| HookFrame {
+                session: id.to_string(),
+                event: event.into(),
+                reason: None,
+                pane: None,
+                road,
+                payload,
+            };
+            daemon.on_hook(frame(
+                "SessionStart",
+                json!({"source":"startup", "session_id":lead, "transcript_path":lead_path,
+                    "permission_mode":"default", "prompt_id":"lead-prompt"}),
+            ));
+            let generation = daemon.crown_rules.owed(id).unwrap();
+            daemon.crown_rules.acked(id, generation, now_ms());
+
+            daemon.on_hook(frame(
+                "SessionStart",
+                json!({"source":"compact", "agent_id":"a7", "session_id":child,
+                    "transcript_path":child_path, "prompt_id":"child-start"}),
+            ));
+            daemon.on_hook(frame(
+                "PreToolUse",
+                json!({"tool_name":"Read", "agent_id":"a7", "permission_mode":"plan",
+                    "prompt_id":"child-tool"}),
+            ));
+            let before_failure = daemon.board.session(id).unwrap().state.clone();
+            daemon.on_hook(frame("StopFailure", json!({"agent_id":"a7", "error":"rate_limit"})));
+            let record = daemon.board.session(id).unwrap();
+            assert_eq!(record.claude_session_id, Some(lead));
+            assert_eq!(record.transcript_path.as_deref(), lead_path.to_str());
+            assert_eq!(record.mode.as_deref(), Some("default"));
+            assert!(!record.compacting);
+            assert_eq!(record.state, before_failure);
+            assert_eq!(daemon.prompt_ids.get(&id).map(String::as_str), Some("lead-prompt"));
+            assert_eq!(daemon.crown_rules.owed(id), None);
+
+            daemon.on_hook(frame("SessionStart", json!({"source":"compact", "session_id":lead})));
+            assert!(daemon.board.session(id).unwrap().compacting);
+            assert!(daemon.crown_rules.owed(id).is_some());
+            daemon.on_hook(frame("PostCompact", json!({"trigger":"manual"})));
+            assert!(!daemon.board.session(id).unwrap().compacting);
         }
     }
 }

@@ -57,8 +57,8 @@ has the words.
 **The mod's half of that road (T-657)**: under `MESIMON_MOD_NATIVE=1` the mod's `classic.*` relays
 go silent and the same frames, by the hook set's names and shapes (`road::NATIVE_EVENTS`), are
 built from `session.*`, `turn.*`, `tool.call` and `agent.spawn`, which the security default lets
-through; the `Stop`'s task list is the one adapter in the mod, a `StopFailure` comes with
-`error: unknown` and `native: true` (the daemon reads the class off the transcript, T-659), and
+through. The mod assembles the `Stop` task list. A native `StopFailure` relays the class when
+supplied and uses `error: unknown` when the daemon needs to read the transcript (T-659).
 `PermissionRequest` is that one-entry hook set's, never a `tool.check` the mod holds.
 The hook set, `mesimon gate` and `mesimon mcp`'s server stay whole for an older Claude Code and
 Codex. The daemon talks to the mod only through `mesimon mod-bridge`'s long poll (`ModNext`),
