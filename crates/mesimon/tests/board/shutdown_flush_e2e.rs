@@ -7,7 +7,8 @@
 //! 2026-09-01, T-140 — a `Stop` one second before a `U` reload). Now both exit
 //! roads flush the pending transition through the ordinary change path first:
 //! `Command::Shutdown` (the `U` reload and the build-skew restart) in-process,
-//! and SIGTERM (`pkill -f "mesimon daemon"`) against the real binary.
+//! and SIGTERM against the real binary. `mesimon daemon stop` uses the same
+//! `Shutdown` request and waits for the runtime to clear.
 
 // Integration-test crate: `allow-unwrap-in-tests` only reaches items marked
 // #[test], not the helpers beside them, so the D26 exemption is stated here.
@@ -138,6 +139,70 @@ fn sigterm_takes_the_shutdown_road() {
 
     assert_eq!(column_on_disk(&repo, &key), "REVIEW", "the flushed EndTurn automoved");
     assert_eq!(session_state_on_disk(&paths.state_dir), "\"idle\"/\"end_turn\"");
+}
+
+#[test]
+fn daemon_stop_clears_its_board_and_is_safe_to_repeat() {
+    if !require_tmux() {
+        return;
+    }
+    let fixture = TestFixture::new("daemon-stop");
+    let repo = fixture.dir.join("repo");
+    let other_repo = fixture.dir.join("other-repo");
+    init_repo(&repo, "work.txt", "work stays here\n");
+    std::fs::create_dir(&other_repo).unwrap();
+
+    let cli = |cwd: &Path, args: &[&str]| {
+        Proc::new(env!("CARGO_BIN_EXE_mesimon"))
+            .current_dir(cwd)
+            .env("HOME", fixture.dir.join("home"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let expect = |out: std::process::Output, message: &str| {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains(message), "{out:?}");
+    };
+
+    let usage = "usage: mesimon daemon stop [--repo <path>]";
+    expect(cli(&repo, &["daemon", "stop", "--help"]), usage);
+    let unknown = cli(&repo, &["daemon", "restart"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains(usage));
+    expect(cli(&repo, &["daemon", "stop"]), "No daemon running");
+    assert!(!mesimon_daemon::Paths::for_repo(&repo).unwrap().rt_dir.exists());
+
+    let paths = fixture.paths(&repo);
+    let other_paths = fixture.paths(&other_repo);
+    let daemon = fixture.daemon(&repo);
+    let other_daemon = fixture.daemon(&other_repo);
+    let mut client = TestClient::connect(&paths.orch_sock());
+    let mut other_client = TestClient::connect(&other_paths.orch_sock());
+    let ticket = client.create_ticket("keep this ticket");
+
+    // The explicit path wins even when invoked from another running board.
+    let stop_repo = ["daemon", "stop", "--repo", repo.to_str().unwrap()];
+    expect(cli(&other_repo, &stop_repo), "Stopped daemon");
+    assert!(!paths.orch_sock().exists());
+    assert!(!paths.hook_sock().exists());
+    assert_eq!(daemon.wait().unwrap(), 0);
+    expect(cli(&other_repo, &stop_repo), "No daemon running");
+
+    std::os::unix::fs::symlink(other_paths.orch_sock(), paths.orch_sock()).unwrap();
+    let redirected = cli(&other_repo, &stop_repo);
+    assert!(!redirected.status.success());
+    assert!(String::from_utf8_lossy(&redirected.stderr).contains("is not a socket"));
+    std::fs::remove_file(paths.orch_sock()).unwrap();
+    assert!(other_daemon.try_wait().unwrap().is_none());
+    assert!(matches!(other_client.request(Command::Snapshot), Response::Board { .. }));
+
+    // A fresh daemon can acquire the same lock and read the saved board.
+    let restarted = fixture.daemon(&repo);
+    assert!(TestClient::connect(&paths.orch_sock()).board().ticket(ticket).is_some());
+    assert_eq!(std::fs::read_to_string(repo.join("work.txt")).unwrap(), "work stays here\n");
+    expect(cli(&repo, &["daemon", "stop"]), "Stopped daemon");
+    assert_eq!(restarted.wait().unwrap(), 0);
 }
 
 /// The worker is inside a changed save. A second client can already see the

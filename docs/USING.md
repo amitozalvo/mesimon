@@ -1105,9 +1105,12 @@ repo:
 
 ```sh
 mesimon doctor                     # shows the daemon and the project key
-pkill -f "mesimon daemon"          # stops the daemon (sessions survive this)
+mesimon daemon stop                # stops this board's daemon (sessions survive this)
 tmux -S /tmp/mesimon-$(id -u)/<project key>/tmux.sock kill-server   # stops the agents
 ```
+
+`mesimon daemon stop --repo <path>` selects a board from another directory. If the daemon is
+already stopped, the command prints its status and exits successfully.
 
 Inside the board, `x` sleeps one ticket's sessions and `X` sleeps the finished agents in DONE,
 which is the gentler version.

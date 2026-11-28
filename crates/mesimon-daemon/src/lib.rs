@@ -9,6 +9,7 @@ pub mod census;
 pub mod claudemd;
 #[cfg(all(test, target_os = "macos"))]
 mod cloexec_probe;
+pub mod control;
 pub mod cost;
 pub mod crownacts;
 pub mod crowndocs;

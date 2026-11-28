@@ -199,6 +199,21 @@ impl Paths {
         Ok(())
     }
 
+    /// Check the socket's trust boundary without creating or repairing it.
+    pub(crate) fn private_runtime_exists(&self) -> Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        for dir in [runtime_root().as_path(), self.rt_dir.as_path()] {
+            let meta = match std::fs::symlink_metadata(dir) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e).context("inspect daemon runtime directory"),
+            };
+            check_owned_dir(dir, &meta)?;
+            anyhow::ensure!(meta.mode() & 0o077 == 0, "{} is not private", dir.display());
+        }
+        Ok(true)
+    }
+
     /// D34.9: `.mesimon/` is excluded via `$GIT_DIR/info/exclude` — the one
     /// permitted write to the repo's git metadata (D8/D33c). Never `.gitignore`.
     fn ensure_excluded(&self) -> Result<()> {
@@ -263,6 +278,16 @@ pub fn own_private_dir(dir: &Path) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("create {}", dir.display())),
     }
     let meta = std::fs::symlink_metadata(dir).with_context(|| format!("stat {}", dir.display()))?;
+    check_owned_dir(dir, &meta)?;
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700))
+            .with_context(|| format!("chmod 0700 {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn check_owned_dir(dir: &Path, meta: &std::fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
     if meta.file_type().is_symlink() {
         anyhow::bail!("{} is a symlink; refusing to use it", dir.display());
     }
@@ -272,10 +297,6 @@ pub fn own_private_dir(dir: &Path) -> Result<()> {
     let uid = unsafe { libc::getuid() };
     if meta.uid() != uid {
         anyhow::bail!("{} is owned by uid {}, not {uid}", dir.display(), meta.uid());
-    }
-    if meta.mode() & 0o077 != 0 {
-        std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700))
-            .with_context(|| format!("chmod 0700 {}", dir.display()))?;
     }
     Ok(())
 }

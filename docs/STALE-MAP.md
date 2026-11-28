@@ -53386,3 +53386,17 @@ the unstable build's schema changes and the subsequent board import, stacked
 columns, artifact notes, mascot settings and crown delivery cues. The offline
 lock update changed only the seven workspace versions. Warm-tree all-target
 Clippy passed with the lint fixes committed separately before the bump.
+
+## Stop one board's daemon from the CLI (T-1558, 2026-11-28)
+
+`mesimon daemon stop [--repo <path>]` sends the existing local `Shutdown` to the
+board selected the same way as a foreground start. Success waits for the socket
+to go and the singleton flock to release. A missing listener with a free lock
+is a successful no-op, including after a previous stop. `daemon stop --help`
+and invalid invocations print usage before resolving the board.
+
+The socket can disappear before the daemon releases its flock, and the lockfile
+can outlive the process. Waiting on the socket alone can return too early. Deleting
+the lockfile can let two daemons flock different inodes, so the probe opens the
+existing file read-only. A TUI connection can spawn or restart a daemon, so the
+command uses a one-shot request on the selected board's private socket.
