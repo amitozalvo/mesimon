@@ -115,10 +115,10 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     // The words are drawn from the frame's inner edge: a person's carry
     // their mark in the two-cell pad and the raised ground across the
     // whole inside, as the ticket page's do.
-    f.render_widget(
-        Paragraph::new(shown),
-        Rect { y: body.y + 2, height: body.height - 2, ..inner },
-    );
+    let words = Rect { y: body.y + 2, height: body.height - 2, ..inner };
+    f.render_widget(Paragraph::new(shown), words);
+    // A ticket key's tip hangs in the words (T-1576), inside the frame.
+    app.tip_area.set(Some(crate::ui::TipArea::of(words, Some(t.ticket))));
 }
 
 /// The message's first row (who, when, the steps that followed it) and its

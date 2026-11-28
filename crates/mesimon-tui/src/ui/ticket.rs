@@ -1329,6 +1329,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 f.render_widget(Paragraph::new(rows), rect);
                 if let Some((rec, offset, budget, first, last)) = cues {
                     let (mut cue_top, bottom) = (top + first as u16, top + last as u16);
+                    // The conversation's rows under the rail, the heading
+                    // not among them, are where a key's tip hangs (T-1576).
+                    let words = Rect { y: cue_top, height: bottom + 1 - cue_top, ..rect };
+                    app.tip_area.set(Some(crate::ui::TipArea::of(words, Some(ticket_id))));
                     // The first row is a raised hand's heading (the
                     // selected one with its lower key, or one lowered by
                     // you): the upper pill takes the PREVIEW row instead.
@@ -1789,6 +1793,13 @@ fn draw_preview(
                 }
                 None => (Vec::new(), true),
             };
+            // The conversation's rows are where a ticket key's tip hangs
+            // (T-1576): the window, over the pane's rows, under the heading.
+            if gutter && doc.is_some() {
+                let y = area.y + lines.len() as u16;
+                let rect = Rect { x: area.x, y, width: area.width, height: top_n as u16 };
+                app.tip_area.set(Some(crate::ui::TipArea::of(rect, Some(rec.ticket))));
+            }
             lines.extend((shown.len()..top_n).map(|_| Line::default()));
             if gutter {
                 lines.extend(shown);
@@ -1929,6 +1940,11 @@ fn draw_preview(
                 let first_y = area.y + lines.len() as u16;
                 let shown = window(app, key, &rows, budget, width + GUTTER.len(), true);
                 let drawn = !shown.is_empty();
+                if let (Some(rec), true) = (record, drawn) {
+                    let height = shown.len() as u16;
+                    let rect = Rect { x: area.x, y: first_y, width: area.width, height };
+                    app.tip_area.set(Some(crate::ui::TipArea::of(rect, Some(rec.ticket))));
+                }
                 lines.extend(shown);
                 let y = area.y + lines.len() as u16 - 1;
                 if let (Some(rec), true) = (record, drawn) {

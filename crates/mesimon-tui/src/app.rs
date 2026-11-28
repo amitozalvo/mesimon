@@ -2686,6 +2686,13 @@ pub struct App {
     /// Where the last frame drew the live window's rows (the pane's own
     /// glyphs and attributes, a picture the L1 laws know by position).
     pub live_rect: std::cell::Cell<Option<ratatui::layout::Rect>>,
+    /// Where the last frame drew the words a ticket key's tip may hang in
+    /// (T-1576): the surface that walks links writes it as it draws, the
+    /// one drawn last winning. Cleared at the top of every frame.
+    pub tip_area: std::cell::Cell<Option<crate::ui::TipArea>>,
+    /// The ticket whose tip is up and when it began to rise (T-1576), on
+    /// the injected clock; `None` while no tip shows.
+    pub tip_rise: std::cell::Cell<Option<(ulid::Ulid, u64)>>,
     /// The ticket whose page the conversations below belong to: another
     /// ticket's page drops them, the board in between does not.
     pub page_ticket: Option<ulid::Ulid>,
@@ -3305,6 +3312,8 @@ impl App {
             retiring_live: None,
             tmux_sock: None,
             live_rect: std::cell::Cell::new(None),
+            tip_area: std::cell::Cell::new(None),
+            tip_rise: std::cell::Cell::new(None),
             live_last: std::collections::HashMap::new(),
             live_paged: std::cell::RefCell::new(None),
             live_wait: std::cell::Cell::new(None),
@@ -3835,6 +3844,7 @@ impl App {
             || self.link_striking()
             || self.shin_jolting()
             || self.link_ack_ms().is_some()
+            || self.tip_rising()
             || self.gliding()
             || self.view_shifting()
             || self.summary_pulsing()
@@ -3858,6 +3868,36 @@ impl App {
         let since = (self.now)().saturating_sub(self.preview_strike?);
         let course = crate::strike::LEADER_MS + crate::theme::CROWN_LIT_MS;
         (since < course).then_some(since)
+    }
+
+    /// A ticket key's tip still on its way up (T-1576): the 16 ms frames
+    /// until it holds. Motion off, it appears at once and asks for none.
+    pub(crate) fn tip_rising(&self) -> bool {
+        self.motion()
+            && self.tip_rise.get().is_some_and(|(_, at)| {
+                (self.now)().saturating_sub(at) < crate::theme::TIP_RISE_MS
+            })
+    }
+
+    /// What a ticket key's tip says (T-1576): the title, scrubbed to one
+    /// line, and the column with its age in the page header's own words
+    /// (`DONE for 15d`), or `archived`. `None` for a ticket not on the board.
+    pub(crate) fn ticket_tip(&self, id: ulid::Ulid) -> Option<(String, String)> {
+        let t = self.board.ticket(id)?;
+        let title = crate::text::one_line(&mesimon_core::text::scrub_cells(&t.title, false));
+        let meta = if t.is_archived() {
+            "archived".to_string()
+        } else {
+            let column = crate::text::one_line(&t.column).to_uppercase();
+            match crate::text::created_at_epoch_ms(t.column_since()) {
+                Some(ms) => format!(
+                    "{column} {}",
+                    crate::text::age_in_column(mesimon_core::clock::now_ms(), ms)
+                ),
+                None => column,
+            }
+        };
+        Some((title, meta))
     }
 
     /// Does the board draw the crown's lightning (T-544)? The person's

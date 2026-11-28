@@ -21,6 +21,8 @@ mod phase1_contract;
 mod stacked;
 #[path = "tests/terminal_comparison.rs"]
 mod terminal_comparison;
+#[path = "tests/tip.rs"]
+mod tip;
 
 fn ulid_n(n: u128) -> ulid::Ulid {
     ulid::Ulid(n)

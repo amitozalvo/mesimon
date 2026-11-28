@@ -1463,6 +1463,8 @@ const PICK_SHIMMER_PEAK: f32 = 0.8;
 pub(crate) const LINK_ACK_MS: u64 = 450;
 const LINK_ACK_UP_MS: u64 = 90;
 const LINK_ACK_HOLD_MS: u64 = 170;
+/// A ticket key's tip comes up in the act flash's rise (T-1576), then holds.
+pub(crate) const TIP_RISE_MS: u64 = LINK_ACK_UP_MS;
 
 /// How long the crowning runs on a newly crowned card and page (T-411): the
 /// time its wavefront takes to cross the title (T-442), whatever the title's
@@ -2347,6 +2349,59 @@ impl Theme {
     pub fn hover_bg(&self) -> Option<Color> {
         match (self.profile, self.bg, self.selected_bg) {
             (Profile::TrueColor, Some(bg), Some(sel)) => Some(mix(sel, bg, 0.5)),
+            _ => None,
+        }
+    }
+
+    /// A ticket key's tip (T-1576), the inks `ui::tip` draws it in. Grey
+    /// only: the frame and its notch say "laid on top", so no hue is spent.
+    /// The ground is the raised surface; where the profile paints none, the
+    /// page's own ground, painted, so the words under the box are gone
+    /// either way. No SGR 7 on the box: the frame carries it on mono.
+    pub fn tip_ground(&self) -> Option<Color> {
+        self.selected_bg.or(self.bg)
+    }
+
+    /// The tip's frame: a step brighter than a dialog's (`dim3`), as it
+    /// sits on live words rather than on a receded board.
+    pub fn tip_frame(&self) -> Style {
+        Style::default().fg(self.rest.dim1)
+    }
+
+    /// The tip's title, bold where there is no raised ground to set it off.
+    pub fn tip_title(&self) -> Style {
+        let s = Style::default().fg(self.rest.base);
+        if self.selected_bg.is_none() {
+            s.add_modifier(Modifier::BOLD)
+        } else {
+            s
+        }
+    }
+
+    /// The tip's column row.
+    pub fn tip_meta(&self) -> Style {
+        Style::default().fg(self.rest.dim1)
+    }
+
+    /// The tip's key words in its bottom edge, in a dialog edge's register.
+    pub fn tip_keys(&self) -> Style {
+        Style::default().fg(self.rest.dim1).add_modifier(Modifier::BOLD)
+    }
+
+    /// The tip's shadow (T-1576): the page's ground taken darker, on the
+    /// profiles with a ground of their own to darken. A 16-colour or mono
+    /// terminal has none, and the frame says "on top" alone there.
+    pub fn tip_shadow(&self) -> Option<Color> {
+        let light = self.flavor.ground() == Ground::Light;
+        match (self.profile, self.bg) {
+            (Profile::TrueColor, Some(Color::Rgb(r, g, b))) => {
+                let k = if light { 0.9 } else { 0.5 };
+                let ch = |c: u8| (c as f32 * k).round() as u8;
+                Some(Color::Rgb(ch(r), ch(g), ch(b)))
+            }
+            (Profile::Ansi256, Some(Color::Indexed(n))) if (233..=255).contains(&n) => {
+                Some(Color::Indexed(n.saturating_sub(2).max(232)))
+            }
             _ => None,
         }
     }

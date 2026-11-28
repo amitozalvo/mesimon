@@ -1,0 +1,30 @@
+ TRANSCRIPT   mesimon › kanban-tui
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    0
+
+   Decay treatments       >1y    ⠋ Fix OSC-11 detection >1y    ✓ Grapheme truncation  >1y
+                                   The walk came from T-1,
+   Keymap validator       >1y      measured since. The rest    x Flaky e2e on runner  >1y
+                                   ✻ claude ⠋  $ bash ◦
+                                                        T-3
+
+          ╭─ ✻ TRANSCRIPT ∙ 4 of 4 ──────────┴─────────────────────────────────╮
+          │  claude                                                            │
+          │                                                                    │
+          │  The walk came from T-1, measured since.                           │
+          │                   ╭──┴───────────────╮                             │
+          │  The rest came lat│ Decay treatments │                             │
+          │                   │ TODO for >1y     │                             │
+          │  The goldens did n╰──── enter open ──╯                             │
+          │                                                                    │
+          │  Nothing else changed in the keys.                                 │
+          │                                                                    │
+          │                                                                    │
+          │                                                                    │
+          │                                                                    │
+          │                                                                    │
+          ╰───────────────────────────────── enter open ∙ c copy ∙ ^n ^p link ─╯
+
+
+
+ LINK  enter open ∙ c copy ∙ ^n ^p link ∙ esc let go

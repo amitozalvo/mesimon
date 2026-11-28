@@ -25,6 +25,7 @@ mod tagpicker;
 pub(crate) mod tests;
 mod themes;
 mod ticket;
+mod tip;
 mod tour;
 mod transcript;
 /// A message's time as the page spells it, for a closed hand's clause.
@@ -33,6 +34,7 @@ pub(crate) mod usage;
 
 pub(crate) use card::{CrownMark, Land};
 pub(crate) use ticket::notes_window;
+pub(crate) use tip::TipArea;
 
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::Style;
@@ -108,9 +110,10 @@ pub fn draw(f: &mut Frame, app: &App) {
     crate::mouse::forget_hints();
     // The live window is a fact of the frame that draws it (T-1143).
     app.live_rect.set(None);
+    app.tip_area.set(None);
     draw_screen(f, app);
     // A picked link's look (T-1192), over whichever surface drew it.
-    pick::paint(f, app);
+    let picked = pick::paint(f, app);
     // The mouse's half (T-716): the hints the frame left whole are what a
     // click presses, and the hover lights what the pointer is over.
     let mut hits = app.hits.borrow_mut();
@@ -135,6 +138,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         (true, None, Some(at)) => crate::mouse::paint_hover(f.buffer_mut(), &hits, at, &app.theme),
         _ => {}
     }
+    drop(hits);
+    // A ticket key's tip (T-1576), last: no hint is scraped from it, no
+    // spot is recorded on it, and no selection copies it.
+    tip::paint(f, app, &picked);
 }
 
 fn draw_screen(f: &mut Frame, app: &App) {

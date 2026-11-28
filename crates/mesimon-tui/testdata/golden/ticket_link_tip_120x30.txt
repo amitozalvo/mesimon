@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ Fix OSC-11 detection
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                              { } page preview    SESSIONS                  2
+
+   The research is at https://mesimon.dev/research for the long version.                  ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
+   you                                                                                     x sleep
+ ❯ And the key?
+
+   claude
+   The walk came from T-1, measured since.
+                    ╭──┴───────────────╮
+   The rest came lat│ Decay treatments │
+                    │ TODO for >1y     │
+   The goldens did n╰──── enter open ──╯
+
+   Nothing else changed in the keys.
+
+ ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law
+   tests · 7s                                                                                ▀█ ▄▀▀   █▀
+   ⎿  $ ls crates/mesimon-daemon/src/agents/                                                ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ · Vibing… (5m 55s · ↓ 22.2k tokens)                                                        ███▀▀████▀▀█ █▀████
+ --------------------------------------------------------------------------------           █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+   ~/…/T-1143-ticket-page-rehaul | ⎇ msmn/T-1143-ticket-page-rehaul | Fable 5.1             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+   ⏵⏵ auto mode on
+ LINK  enter open ∙ c copy ∙ ^n ^p link ∙ esc let go

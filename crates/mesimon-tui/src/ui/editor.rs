@@ -945,6 +945,24 @@ fn reader_lines(
     r.max_x.set(max_x);
     let x = r.x.get().min(max_x);
     r.x.set(x);
+    // A ticket key's tip hangs in the words (T-1576); unwrapped, a key at
+    // a cut edge may be the start or end of a longer one.
+    let ticket = match &ed.purpose {
+        EditorPurpose::Note { ticket, .. } => Some(*ticket),
+        _ => None,
+    };
+    let words = Rect {
+        x: area.x + pad,
+        y: area.y,
+        width: width as u16,
+        height: rows.len().saturating_sub(at).min(budget) as u16,
+    };
+    app.tip_area.set(Some(crate::ui::TipArea {
+        rect: words,
+        ticket,
+        cut_left: unwrapped && x > 0,
+        cut_right: unwrapped && x < max_x,
+    }));
     let mut shown: Vec<Line<'static>> = rows
         .iter()
         .skip(at)

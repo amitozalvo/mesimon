@@ -53814,3 +53814,48 @@ cells to draw it in. The key in the corner slot (rev 2): the author found it too
 apart. Clearing on detach: `handover::run` serves editors, shells, gates and failed focus too,
 so a detach proves no paste, and the list survives it. `App::targets()` is deferred until a
 bulk mutation exists, so a copy never quietly widens what a later move or archive acts on.
+## A ticket key hangs a tip with its title, walked to or pointed at (T-1576, 2026-11-29, the author: "user have to click enter to understand what this ticket id means, hover using mouse or walk with ^n ^p should reveal it like a tooltip"; on the proposal: "the tooltip needs to be very distinctive"; then "approved")
+
+**What changed.** On the surfaces `^n ^p` walks (the ticket page's conversation, both
+layouts; the transcript dialog; the note reader), a ticket key walked to, or under the pointer
+with no pick, hangs a small box: the ticket's title (up to two rows, `~` after) over its column
+and age in the page header's words (`TODO for 2d`), or `archived`. It is drawn by a new last
+pass, `ui/tip.rs`, after `pick::paint`, `scrape_hints` and the hover/selection branch, so no
+hint is scraped from it, no spot recorded on it and no selection copies it. Its look, all grey:
+the dialog frame small in `dim1`, T-817's notch over the key's middle cell (`┴` below, `┬`
+above), the raised ground covering the words under it, a shadow (`Theme::tip_shadow`: the
+page's ground darker, true colour and 256 only, never on the key's row), the pointed key lit as
+T-716's hover lights a spot, `enter open` in the bottom edge only while walked, and a 90 ms rise
+(`TIP_RISE_MS`, the act flash's rise) with motion on. Placement: below, else above, else
+shrunk (one title row, then `title ∙ COLUMN`), else none; moved left to stay inside.
+
+**Ownership.** Each surface writes `App::tip_area` (rect, its own ticket, unwrapped reader
+cuts) as it draws; the last writer wins and `ui::draw` clears it. No tip under `?`, a tag
+chord, the merge dialog, a selection or any other mode. A live walk shows only the walked
+ticket's tip (anchored on the cells `pick::paint` now returns, the ticket from `picked_link`,
+never from the letters); the act flash shows none; with no pick, the pointer's key.
+
+**The hover reads a key as the link finder does** (the stress-test's B1): the whole non-blank
+run on the pointer's row through `links::extract`, one `Found::Ticket` holding the pointer, so
+`MESIMON_TICKET=T-12`, `?id=T-12`, `jira:T-12`, `T-12's` and `msmn/T-12-x` hang none, nor the
+page's own key, nor a run cut at the reader's unwrapped edge or ending in `~`.
+
+**Refuted / not built.** A one-row tip (revision 2): it read as one more line of the
+conversation. Holding the archive on every page and reader so archived keys tip there too
+(B2's suggestion): one archive read per snapshot and a change to what `^n` walks; the
+snapshot carries no archived tickets, so there they are no link and hang no tip, as before
+(decision 5). The page's note and `CROWN.md` preview, the live pane, cards and peeks get none;
+a click on a key is unchanged (T-1209's double-click selects the word).
+
+**Tests.** `ui::tip::tests` (wrap, placement below/above/shrunk/none, the right edge);
+`ui::tests::tip` (walked, pointed, words that are not keys plus the overlays, archived with and
+without the archive held, the four profiles' colour laws, the rise and motion off, the narrow
+page, the transcript dialog). New goldens: `ticket_link_tip_120x30`,
+`ticket_link_tip_hover_120x30`, `ticket_link_tip_80x24`, `transcript_link_tip_120x30`; no
+existing golden moved. TUI-only: `cargo ut`, `cargo build --workspace`; no e2e and no
+post-merge suite. One `cargo ut` run failed the daemon's
+`agents::codex::runtime::tests::working_relay_survives_descendant_eperm` (code not touched); it
+passed in the next full run: a rerun, not a repair.
+
+**Owed:** a CHANGELOG line at the next bump. **Added:** Walking to a ticket's key with ^n or
+resting the mouse on it shows that ticket's title and column in a small box under the key.

@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ Fix OSC-11 detection
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  SESSIONS                                                                   2
+
+ ⠋ ✻ claude                                                                >1y
+ ◦ $ bash                                                                  >1y
+  x sleep
+
+  PREVIEW
+
+   claude
+   The walk came from T-1, and the bottom-up order came later, as the notes
+   say.             ╭──┴───────────────╮
+                    │ Decay treatments │
+   The rest came lat│ TODO for >1y     │
+                    ╰──── enter open ──╯
+   The goldens did not move.
+
+   Nothing else changed in the keys.
+ LINK  enter open ∙ c copy ∙ ^n ^p link ∙ esc let go

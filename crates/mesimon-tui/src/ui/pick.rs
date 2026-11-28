@@ -18,7 +18,9 @@ use ratatui::Frame;
 use crate::app::App;
 use crate::theme::Theme;
 
-pub(super) fn paint(f: &mut Frame, app: &App) {
+/// Returns the picked cells it found, in reading order: the tip hangs
+/// from them (T-1576).
+pub(super) fn paint(f: &mut Frame, app: &App) -> Vec<Position> {
     question(f, app);
     let area = f.area();
     let drawn = app.pick_drawn();
@@ -39,9 +41,9 @@ pub(super) fn paint(f: &mut Frame, app: &App) {
             }
         }
     }
-    let Some(ack) = drawn else { return };
+    let Some(ack) = drawn else { return picked };
     if picked.is_empty() {
-        return;
+        return picked;
     }
     // The footer row is the pick's keys: it stays as drawn. So does the
     // card a picked ticket link names (T-820): the board blinks it out of
@@ -78,7 +80,7 @@ pub(super) fn paint(f: &mut Frame, app: &App) {
     }
     let now = (app.now)();
     let cells = picked.len();
-    for (i, at) in picked.into_iter().enumerate() {
+    for (i, &at) in picked.iter().enumerate() {
         let cell = &mut buf[at];
         let style = match ack {
             None => theme.link_pick(now, cells, i),
@@ -86,6 +88,7 @@ pub(super) fn paint(f: &mut Frame, app: &App) {
         };
         cell.set_style(style);
     }
+    picked
 }
 
 /// The selected open ask's heading on the ticket page (T-1479): the
