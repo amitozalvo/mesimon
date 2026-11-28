@@ -723,6 +723,8 @@ fn collect_line(app: &App, width: usize) -> Option<Line<'static>> {
         list.push_str(k);
     }
     let bold = Style::default().fg(theme.rest.base).add_modifier(Modifier::BOLD);
+    // Spelled as a hint, so a click on it presses Esc (T-716).
+    crate::mouse::note_hint("esc", "clears", keymap::Key::Esc);
     Some(Line::from(vec![
         Span::styled(head, bold),
         Span::styled(": ".to_string(), theme.dim2()),

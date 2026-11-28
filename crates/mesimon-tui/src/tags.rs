@@ -183,11 +183,17 @@ impl StripeEnd {
         })
     }
 
-    /// The same end, receded with the card it ends (T-1579).
+    /// The same end, receded with the card it ends (T-1579): the first
+    /// tag's foot and the second's hang fade into the ground; the foot's
+    /// fg is the surface (the eighth-cell gap) and stays it.
     pub(crate) fn muted(self, theme: &Theme) -> Self {
         let StripeEnd { mut foot, mut hang } = self;
-        foot.style = theme.muted(foot.style);
-        hang.style = theme.muted(hang.style);
+        if let Some(bg) = foot.style.bg {
+            foot.style.bg = Some(theme.muted_tag_bar(bg));
+        }
+        if let Some(fg) = hang.style.fg {
+            hang.style.fg = Some(theme.muted_tag_bar(fg));
+        }
         StripeEnd { foot, hang }
     }
 

@@ -1460,8 +1460,11 @@ pub(super) fn render(
         .iter()
         .find_map(|s| s.agy_worktree_trust_hint())
         .map(|hint| mesimon_core::text::scrub_cells(hint, false));
-    // How a card wears the collection (T-1579), on every road out of here.
-    let finish = |lines: &mut Vec<Line<'static>>, end: &mut Option<crate::tags::StripeEnd>| {
+    // How a card wears the collection (T-1579), on every road out of here:
+    // `collected_row` adds its row, `recede` fades a card left out. The
+    // table splices its second stripe between the two, so the row carries
+    // it and the fade reaches it.
+    let collected_row = |lines: &mut Vec<Line<'static>>| {
         // A collected card (T-1579, the author's design): a row under its title
         // that says so, flashing on the one-second beat the board already keeps
         // (`glyphs::pulse_lit`) — fg on the grey ramp, never SGR blink, and it
@@ -1469,7 +1472,8 @@ pub(super) fn render(
         // has one line under it at most (T-1240): this one, while collected.
         if collect == Some(true) && !trail {
             let ramp = if cursorish { &theme.sel } else { &theme.rest };
-            let ink = if glyphs::pulse_lit(ctx.spin) || !theme.has_colour() {
+            // Mono has no luminance to step: steady, and no beat asked for.
+            let ink = if !theme.has_colour() || glyphs::pulse_lit(ctx.spin) {
                 ramp.base
             } else {
                 ramp.dim3
@@ -1489,16 +1493,27 @@ pub(super) fn render(
             }
             lines.insert(1.min(lines.len()), row);
         }
+    };
+    let recede = |lines: &mut Vec<Line<'static>>, end: &mut Option<crate::tags::StripeEnd>| {
         // Every card the collection left out recedes while it exists (T-1579),
         // all of it at once (`Theme::muted`), so the rows keep their geometry.
         // Never the needs-you card: the one saturated colour holds in every
         // de-emphasis context but a move trail. Never the cursor's card, which
         // is about to be read, nor a card mid-gesture, which has its own flash.
+        // The bar and the pad beside it are the tag channel: their tints fade
+        // into the ground (`Theme::muted_tag`) rather than turn grey, so a
+        // receded card still says which tags it wears.
         if collect == Some(false) && !(attn_card || cursorish || doomed || archiving || held || ghost) {
             for line in lines.iter_mut() {
                 line.style = theme.muted(line.style);
+                let mut x = 0;
                 for span in &mut line.spans {
-                    span.style = theme.muted(span.style);
+                    span.style = if x <= crate::tags::BAR {
+                        theme.muted_tag(span.style)
+                    } else {
+                        theme.muted(span.style)
+                    };
+                    x += span.content.width();
                 }
             }
             *end = end.take().map(|e| e.muted(theme));
@@ -1542,18 +1557,20 @@ pub(super) fn render(
                 lines.push(Line::from(row).style(acc_style));
             }
         }
-        finish(&mut lines, &mut end);
+        collected_row(&mut lines);
         // The second tag's stripe beside the first, down every row.
         if let Some((_, Some(second))) = &stripes {
             for line in &mut lines {
                 crate::tags::blank_cell(line, crate::tags::BAR, second.clone());
             }
         }
+        recede(&mut lines, &mut end);
         return (lines, end);
     }
 
     if held {
-        finish(&mut lines, &mut end);
+        collected_row(&mut lines);
+        recede(&mut lines, &mut end);
         return (lines, end);
     }
 
@@ -1896,7 +1913,8 @@ pub(super) fn render(
         lines.push(brief_row(brief));
     }
 
-    finish(&mut lines, &mut end);
+    collected_row(&mut lines);
+    recede(&mut lines, &mut end);
 
     // No meta strip at rest (author 2026-08-30): the session dots repeated
     // the aggregate glyph — a resting card is one line, plus its stripe.

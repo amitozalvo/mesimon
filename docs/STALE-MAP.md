@@ -53782,8 +53782,10 @@ the wire, and gone with the process (a board switch is an exec).
 
 **Look (the author's design, approved on a mock).** While a collection exists, every card
 not on it recedes through `Theme::muted`: the move trail's `dim3` on every ink, bold dropped,
-the tag bar mixed 35% into the ground (a ghost bar below truecolor), and SGR dim in mono. The
-stripe end recedes with it. Three cards never mute: the needs-you card (the alarm rule), the
+and SGR dim in mono. The tag channel fades rather than greys (`Theme::muted_tag`): the bar and
+pad cells, the stripe end's foot and hang, and the table's `▋▎` stripes mix 35% into the ground
+(a ghost bar below truecolor), while the foot's eighth-cell gap stays the surface. The table
+splices its second stripe between adding the collected row and the fade, so both reach it. Three cards never mute: the needs-you card (the alarm rule), the
 cursor's card, and a card mid-gesture (delete, archive, the move ghost). An `err` ink keeps its
 hue. A collected card gains a row under its title, `✓ collected` (`v` on the ASCII tier),
 flashing on `glyphs::pulse_lit`'s one-second beat: fg base to `dim3`, never SGR blink, never

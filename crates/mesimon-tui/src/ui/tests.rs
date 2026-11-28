@@ -20940,8 +20940,14 @@ fn find_cell(buf: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
 /// The board with T-1 and T-3 collected (T-1579), the cursor on T-5 and
 /// T-4 needing the person: `C` pressed on each, the receipt gone.
 fn collected_board(theme: Theme) -> App {
-    let mut app = App::for_test(fixture(true), theme);
-    for (col, row) in [(0, 0), (1, 0)] {
+    collected_on(fixture(true), &[(0, 0), (1, 0)], theme)
+}
+
+/// `board` with the cards at `picks` (column, row) collected by `C`, the
+/// cursor then on T-5 and the receipt gone.
+fn collected_on(board: Board, picks: &[(usize, usize)], theme: Theme) -> App {
+    let mut app = App::for_test(board, theme);
+    for &(col, row) in picks {
         app.cursor_col = col;
         app.cursor_row = Some(row);
         press(&mut app, 'C');
@@ -20992,15 +20998,50 @@ fn golden_collected_board_120() {
     assert_eq!(buf[(x, y)].fg, theme.rest.dim3);
 }
 
-/// The table view's row takes the collected row as its one line (T-1240).
+/// The table view's row takes the collected row as its one line (T-1240),
+/// its second tag's thin stripe down it too; a receded two-tag row fades
+/// both stripes into the ground, never to grey, and never one of the two.
 #[test]
 fn golden_collected_table_80() {
-    let mut app = collected_board(Theme::new(Flavor::Graphite, Profile::TrueColor));
+    let mut app =
+        collected_on(fixture_tagged(), &[(0, 0)], Theme::new(Flavor::Graphite, Profile::TrueColor));
     app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
-    let lines = render(&app, 80, 24);
+    let buf = cells(&app, 80, 24);
+    let lines = lines_of(&buf);
     let row = lines.iter().position(|l| l.contains("Decay treatments")).unwrap();
     assert!(lines[row + 1].contains("✓ collected"), "{lines:#?}");
+    let (first, second) = (tag_tint(&app, 1, "BUG"), tag_tint(&app, 2, "STAGING"));
+    let theme = &app.theme;
+    let (_, y) = find_cell(&buf, "Fix OSC-11 detection").expect("the two-tag row");
+    assert_eq!(buf[(0, y)].fg, theme.muted_tag_bar(first), "the first stripe, faded");
+    assert_eq!(buf[(1, y)].fg, theme.muted_tag_bar(second), "the second, faded alike");
+    assert_ne!(theme.muted_tag_bar(first), first);
+    assert_ne!(theme.muted_tag_bar(second), theme.rest.dim3, "a tint, not the grey");
     golden("board_collected_table_80x24", &lines);
+}
+
+/// A receded two-tag card's stripe end (T-1159, T-1579): the first tag's
+/// foot and the second's hang fade into the ground alike, and the foot's
+/// eighth-cell gap stays the row's own surface.
+#[test]
+fn a_receded_two_tag_card_fades_its_stripe_end_and_keeps_the_gap() {
+    let app =
+        collected_on(fixture_tagged(), &[(0, 0)], Theme::new(Flavor::Graphite, Profile::TrueColor));
+    let theme = &app.theme;
+    let (first, second) = (tag_tint(&app, 1, "BUG"), tag_tint(&app, 2, "STAGING"));
+    let (faded, faded2) = (theme.muted_tag_bar(first), theme.muted_tag_bar(second));
+    let buf = cells(&app, 120, 30);
+    let (tx, top) = find_cell(&buf, "Fix OSC-11").expect("the two-tag card");
+    let x = (tx.saturating_sub(6)..tx).find(|x| buf[(*x, top)].bg == faded).expect("faded bar");
+    let mut y = top;
+    while buf[(x, y)].symbol() == " " && buf[(x, y)].bg == faded {
+        y += 1;
+    }
+    assert_eq!(buf[(x, y)].symbol(), "▁", "the foot at {x},{y}");
+    assert_eq!(buf[(x, y)].bg, faded);
+    assert_eq!(buf[(x, y)].fg, theme.bg.unwrap(), "the gap is the surface still");
+    assert_eq!(buf[(x, y + 1)].symbol(), "▀", "the hang under it");
+    assert_eq!(buf[(x, y + 1)].fg, faded2);
 }
 
 /// Mono has no grey to step down: the left-out cards take the terminal's

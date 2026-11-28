@@ -1845,12 +1845,37 @@ impl Theme {
             s.underline_color = Some(self.rest.dim3);
         }
         if let Some(bg) = s.bg.filter(|bg| Some(*bg) != self.bg) {
-            s.bg = Some(if self.profile == Profile::TrueColor {
-                let ground = self.bg.unwrap_or(hex(self.flavor.palette().truecolor.shadow));
-                mix(bg, ground, 0.35)
-            } else {
-                self.bar_ghost
-            });
+            s.bg = Some(self.muted_tag_bar(bg));
+        }
+        if !self.has_colour() {
+            s = s.add_modifier(Modifier::DIM);
+        }
+        s
+    }
+
+    /// A tag tint on a receded card (T-1579): 35% of it over the ground in
+    /// truecolor, where a mix exists; the ghost bar below that, which has
+    /// one grey and no ground to blend into.
+    pub(crate) fn muted_tag_bar(&self, c: Color) -> Color {
+        if self.profile == Profile::TrueColor {
+            let ground = self.bg.unwrap_or(hex(self.flavor.palette().truecolor.shadow));
+            mix(c, ground, 0.35)
+        } else {
+            self.bar_ghost
+        }
+    }
+
+    /// The tag channel's cells on a receded card (T-1579): whichever of fg
+    /// and bg carries a tint fades by `muted_tag_bar`; the ground stays the
+    /// ground (the stripe end's gap is the surface in fg), and mono dims.
+    pub(crate) fn muted_tag(&self, s: Style) -> Style {
+        let mut s = s;
+        let tint = |c: Color| Some(c) != self.bg && c != Color::Reset;
+        if let Some(bg) = s.bg.filter(|c| tint(*c)) {
+            s.bg = Some(self.muted_tag_bar(bg));
+        }
+        if let Some(fg) = s.fg.filter(|c| tint(*c)) {
+            s.fg = Some(self.muted_tag_bar(fg));
         }
         if !self.has_colour() {
             s = s.add_modifier(Modifier::DIM);
