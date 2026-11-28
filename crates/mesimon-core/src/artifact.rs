@@ -80,15 +80,17 @@ pub fn redact_host_paths(text: &str, roots: &[&str]) -> String {
         let web = rest.get(..8).is_some_and(|h| h.eq_ignore_ascii_case("https://"))
             || rest.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("http://"));
         if web {
-            // The address runs to a space, `<`, `>`, `"`, a backtick or a
-            // bracket it did not open; `*`, `'` and `_` inside it are its
-            // own. Only what ends it can be emphasis or punctuation.
+            // The address runs to a space, a character no address holds
+            // unescaped (`<`, `>`, `"`, a backtick, `|` a table's cell edge,
+            // `{`, `}`, `^`, `\`) or a bracket it did not open; `*`, `'`
+            // and `_` inside it are its own. Only what ends it can be
+            // emphasis or punctuation.
             let (mut parens, mut squares) = (0usize, 0usize);
             let mut end = rest.len();
             for (i, ch) in rest.char_indices() {
                 let stop = match ch {
                     _ if ch.is_whitespace() => true,
-                    '<' | '>' | '"' | '`' => true,
+                    '<' | '>' | '"' | '`' | '|' | '{' | '}' | '^' | '\\' => true,
                     '(' => {
                         parens += 1;
                         false
@@ -241,6 +243,10 @@ mod tests {
             ("_/Users/alice/private/report.md_,", "_report.md_,"),
             ("~~/Users/alice/old/plan.md~~", "~~plan.md~~"),
             ("***~/notes/a.md***!", "***a.md***!"),
+            (
+                "|https://docs.test|**/Users/alice/private/report.md**|",
+                "|https://docs.test|**report.md**|",
+            ),
         ];
         for (raw, want) in cases {
             assert_eq!(redact_host_paths(raw, &roots), want, "{raw:?}");
