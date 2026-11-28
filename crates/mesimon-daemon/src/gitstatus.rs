@@ -267,10 +267,34 @@ pub fn census(root: &Path) -> Vec<String> {
         };
         children.push((name, mark));
     }
-    let submodules = std::fs::read_to_string(root.join(".gitmodules"))
-        .map(|t| submodule_paths(&t))
-        .unwrap_or_default();
+    let submodules =
+        read_manifest(&root.join(".gitmodules")).map(|t| submodule_paths(&t)).unwrap_or_default();
     nested_repos(children.iter().map(|(n, m)| (n.as_str(), *m)), &submodules)
+}
+
+/// The most of a `.gitmodules` the census reads: a manifest is lines of
+/// paths, and this is headroom.
+const MANIFEST_MAX_BYTES: u64 = 256 << 10;
+
+/// `.gitmodules`' text when it is a regular file no larger than
+/// [`MANIFEST_MAX_BYTES`], opened without waiting on a writer and without
+/// following a link (T-1532, round 3): a pipe there must never hold the
+/// census, nor whoever asked it.
+fn read_manifest(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MANIFEST_MAX_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MANIFEST_MAX_BYTES).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// The porcelain v2 `--branch -z` stream, distilled. Headers are `# key value`
@@ -547,6 +571,27 @@ pub fn fetch_every(value: Option<&str>) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-1532, round 3: a pipe where `.gitmodules` should be never holds the
+    /// census, which Setup's probe and the daemon both ask.
+    #[test]
+    fn a_pipe_for_gitmodules_never_holds_the_census() {
+        let dir = std::env::temp_dir().join(format!("msmn-census-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("leg/.git")).unwrap();
+        let made =
+            std::process::Command::new("mkfifo").arg(dir.join(".gitmodules")).status().unwrap();
+        assert!(made.success(), "mkfifo");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = dir.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(census(&root));
+        });
+        let found =
+            rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the census returned");
+        assert_eq!(found, ["leg"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::process::Command;
 
     fn z(records: &[&str]) -> Vec<u8> {

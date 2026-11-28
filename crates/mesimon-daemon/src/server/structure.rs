@@ -424,6 +424,11 @@ mod tests {
         d.crown_watched.clear();
         d.restore_crown(ledger);
         assert!(d.crown_watched.is_empty(), "restored from the files of the reply");
+        // On disk as the reply left: no watch, before any restore.
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(d.paths.crown_file()).unwrap()).unwrap();
+        let watched = file.get("watched").and_then(|w| w.as_array()).map_or(0, Vec::len);
+        assert_eq!(watched, 0, "the ledger was written at the reply: {file}");
         // A ledger written before the import: the board's off wins.
         std::fs::write(d.paths.crown_file(), &before).unwrap();
         let (ledger, _, _) = super::super::crownledger::load_or_recover(&d.paths);

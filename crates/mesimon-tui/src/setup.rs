@@ -111,7 +111,7 @@ pub(crate) struct Setup {
     chosen: HashMap<Ask, &'static str>,
     skipped: HashSet<Ask>,
     pub facts: Facts,
-    probe: Option<mpsc::Receiver<Option<Forge>>>,
+    probe: Option<mpsc::Receiver<(Option<Forge>, bool)>>,
     /// The open boards, once the walk answered; `None` while it looks.
     pub(crate) sources: Option<Vec<Source>>,
     sources_rx: Option<mpsc::Receiver<Vec<Source>>>,
@@ -120,6 +120,9 @@ pub(crate) struct Setup {
     scanned: Option<Instant>,
     /// The board chosen on the second page, by its place in `sources`.
     from: usize,
+    /// The board confirmed there, as it was shown (round 3, B1): what the
+    /// pages after it and Done take, whatever a later look finds.
+    confirmed: Option<Source>,
     pub(crate) parts: Parts,
     /// Why the daemon refused this Setup like another board, said on the
     /// board list Setup went back to, until the next answer.
@@ -150,14 +153,16 @@ impl Setup {
             theme.variant(theme.flavor),
             &prefs,
         )?);
-        let has_repo = probe.then(|| {
-            repo.join(".git").exists() || !mesimon_daemon::gitstatus::census(&repo).is_empty()
-        });
+        // The forge and whether the folder holds a repository, off this
+        // thread: the census reads the folder (round 3, B3).
         let probe = probe.then(|| {
             let (tx, rx) = mpsc::channel();
             let repo = repo.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(mesimon_daemon::forge::setup_probe(&repo));
+                let forge = mesimon_daemon::forge::setup_probe(&repo);
+                let has_repo = repo.join(".git").exists()
+                    || !mesimon_daemon::gitstatus::census(&repo).is_empty();
+                let _ = tx.send((forge, has_repo));
             });
             rx
         });
@@ -166,7 +171,7 @@ impl Setup {
             cursor: 0,
             chosen: HashMap::new(),
             skipped: HashSet::new(),
-            facts: Facts { repo: has_repo, ..Facts::default() },
+            facts: Facts::default(),
             probe,
             sources: scanner.is_none().then(Vec::new),
             sources_rx: None,
@@ -174,6 +179,7 @@ impl Setup {
             repo,
             scanned: None,
             from: 0,
+            confirmed: None,
             parts: Parts::default(),
             refusal: None,
             sandbox,
@@ -222,11 +228,17 @@ impl Setup {
 
     /// The board chosen, or under the cursor on its page.
     fn source(&self) -> Option<&Source> {
-        let list = self.sources.as_ref()?;
-        let at = if self.ask() == Some(Ask::From) { self.cursor } else { self.from };
-        // The board at the place chosen, or none: never another in its
-        // place (round 2, B1).
-        list.get(at)
+        match self.ask() {
+            Some(Ask::From) => self.sources.as_ref()?.get(self.cursor),
+            // The first page previews the first open board until one is
+            // confirmed.
+            Some(Ask::Work) => {
+                self.confirmed.as_ref().or_else(|| self.sources.as_ref().and_then(|l| l.first()))
+            }
+            // The board confirmed, as shown, or none: never another in its
+            // place (round 2 and 3, B1).
+            _ => self.confirmed.as_ref(),
+        }
     }
 
     /// Like another board with something switched on, and no board to take
@@ -437,6 +449,10 @@ impl Setup {
     /// since the one chosen may have changed or closed.
     pub fn refused(&mut self, message: String) {
         self.refusal = Some(message);
+        // The list it was chosen from is stale: none is offered until the
+        // next look answers, and then one must be chosen again (round 3).
+        self.sources = None;
+        self.confirmed = None;
         let _ = self.go(1);
         self.scanned = None;
         self.scan();
@@ -555,6 +571,7 @@ impl Setup {
             }
             if ask == Ask::From {
                 self.from = self.cursor;
+                self.confirmed = self.source().cloned();
             }
             self.refusal = None;
             let key = self.pick(ask);
@@ -612,8 +629,9 @@ impl Setup {
     pub fn tick(&mut self) -> Result<bool> {
         let mut dirty = self.sandbox.pump()?;
         if let Some(rx) = &self.probe {
-            if let Ok(answer) = rx.try_recv() {
-                self.facts.forge = answer;
+            if let Ok((forge, has_repo)) = rx.try_recv() {
+                self.facts.forge = forge;
+                self.facts.repo = Some(has_repo);
                 self.probe = None;
                 self.stage()?;
                 dirty = true;
@@ -956,6 +974,44 @@ mod tests {
         );
     }
 
+    /// Round 3, B1: the board confirmed is the one Done takes, by path and
+    /// as shown, whatever a late look lays in the list; after a refusal the
+    /// stale list is gone and a board must be chosen again.
+    #[test]
+    fn a_late_look_never_swaps_the_board_confirmed() {
+        let mut s = setup_with_boards();
+        s.cursor = LIKE;
+        s.next().expect("like");
+        s.cursor = 1;
+        s.next().expect("mesimon");
+        s.next().expect("parts");
+        let (tx, rx) = mpsc::channel();
+        s.sources_rx = Some(rx);
+        let mut late = crate::boards::sample_sources();
+        late.remove(1);
+        late[0].board.crown_mode = mesimon_core::board::CrownMode::Supervised;
+        tx.send(late.clone()).unwrap();
+        s.tick().expect("tick");
+        assert_eq!(s.sources.as_ref().map(Vec::len), Some(1), "the look landed");
+        let like = s.outcome().like.expect("still like mesimon");
+        assert_eq!(like.folder, "/work/mesimon");
+        let shown = &crate::boards::sample_sources()[1].board;
+        assert_eq!(like.digest, mesimon_core::structure::digest(shown, s.parts));
+        // Refused: the stale list goes, and the next look offers boards
+        // that must be chosen again before anything is sent.
+        s.refused("mesimon changed since it was shown ∙ look again".into());
+        assert!(s.sources.is_none() && s.blocked());
+        let (tx, rx) = mpsc::channel();
+        s.sources_rx = Some(rx);
+        tx.send(late).unwrap();
+        s.tick().expect("tick");
+        assert_eq!(s.ask(), Some(Ask::From));
+        assert!(s.confirmed.is_none(), "nothing confirmed yet");
+        s.next().expect("billing-api, chosen");
+        s.next().expect("parts");
+        assert_eq!(s.outcome().like.map(|l| l.folder).as_deref(), Some("/work/billing-api"));
+    }
+
     /// A refusal from the daemon puts Setup back on the board list, saying
     /// why, until the next answer.
     #[test]
@@ -972,6 +1028,8 @@ mod tests {
             s.status().as_deref(),
             Some("billing-api changed since it was shown ∙ look again")
         );
+        // The next look answers; a board is chosen again.
+        s.sources = Some(crate::boards::sample_sources());
         s.next().expect("billing again");
         assert_ne!(
             s.status().as_deref().unwrap_or_default(),

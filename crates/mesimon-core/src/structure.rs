@@ -392,6 +392,13 @@ fn copy_settings(
     // in their place, then the board's own, every imported tier's name
     // unique in it, as Save would have it, whatever order the source lists
     // them in.
+    // One entry per id in the source, or the second would overwrite the
+    // first unseen, name and all (round 3, B4).
+    for (i, t) in src.tiers.iter().enumerate() {
+        if src.tiers[..i].iter().any(|o| o.id == t.id) {
+            return Err(format!("{from} has two tiers with one id"));
+        }
+    }
     let mut tiers = board.tiers.clone();
     let mut imported: Vec<String> = Vec::new();
     for t in &src.tiers {
@@ -762,6 +769,26 @@ mod tests {
         // A genuine collision: a machine tier nobody overrides keeps "fast".
         let machine = [mk("01C", "fast")];
         assert!(plan(&fresh(), "mesimon", &src, settings, Lay::Onto, &machine).is_err());
+    }
+
+    /// Round 3, B4: two source tiers under one id are refused, though the
+    /// second's name is fine and would have hidden the first's.
+    #[test]
+    fn a_source_with_two_tiers_under_one_id_is_refused() {
+        use crate::tier::Tier;
+        let mk = |name: &str| Tier {
+            id: "01DUP".into(),
+            name: name.into(),
+            provider: Default::default(),
+            model: String::new(),
+            effort: Default::default(),
+            description: String::new(),
+        };
+        let mut src = source();
+        src.tiers = vec![mk("not a name!"), mk("fine")];
+        let settings = Parts { columns: false, tags: false, settings: true };
+        let err = plan(&fresh(), "mesimon", &src, settings, Lay::Onto, &[]).unwrap_err();
+        assert!(err.contains("two tiers with one id"), "{err}");
     }
 
     /// Round 2, B6: the digest covers the parts switched on and no others.

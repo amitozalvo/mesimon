@@ -3517,6 +3517,8 @@ impl App {
         // does not know it refuses it rather than running the plain Setup
         // (round 1, B7); with every switch off it is the plain Setup.
         let liked = o.like.clone().filter(|l| l.parts.any());
+        // The refusal is the command's that was sent (round 3, B2).
+        let sent_like = liked.is_some();
         let sent = match liked {
             Some(like) => self.client.request(Command::ApplySetupLike {
                 template,
@@ -3540,7 +3542,7 @@ impl App {
             // B1): like another board goes back to its board list with the
             // boards looked for again, the plain Setup stays on its page.
             if let Some(s) = self.setup.as_mut() {
-                if o.like.is_some() {
+                if sent_like {
                     s.refused(message);
                 } else {
                     s.failed(message);
@@ -20779,6 +20781,9 @@ pub(crate) mod test_support {
         pub refuse_mint: bool,
         /// Note bodies by id, the daemon's files stood in for.
         pub notes: std::collections::HashMap<ulid::Ulid, String>,
+        /// How many of the next Setups (`ApplySetup`, `ApplySetupLike`)
+        /// the fake refuses, as a daemon that cannot save would (T-1532).
+        pub refuse_setups: usize,
         /// The `!` terminals the fake daemon reports alive (T-366).
         pub terminals: Vec<mesimon_core::command::TerminalItem>,
         /// The machine's tiers the fake daemon reports (T-443).
@@ -20838,6 +20843,12 @@ pub(crate) mod test_support {
                 }
                 // The composer's mint (T-243): the fake wears the tags and
                 // files the note the way the daemon does, in one step.
+                Command::ApplySetup { .. } | Command::ApplySetupLike { .. }
+                    if self.refuse_setups > 0 =>
+                {
+                    self.refuse_setups -= 1;
+                    return Ok(Response::Err { message: "the board could not be saved".into() });
+                }
                 Command::CreateTicketWithNote { column, title, workspace, text, tags, .. } => {
                     if self.refuse_mint {
                         return Ok(Response::Err { message: "could not create ticket".into() });
@@ -21897,6 +21908,7 @@ pub(crate) mod test_support {
                 sent,
                 refuse_focus: false,
                 refuse_mint: false,
+                refuse_setups: 0,
                 notes: notes.iter().map(|(id, t)| (*id, t.to_string())).collect(),
                 terminals: Vec::new(),
                 machine_tiers: Default::default(),
@@ -21960,6 +21972,7 @@ pub(crate) mod test_support {
                 sent: sent.clone(),
                 refuse_focus: false,
                 refuse_mint: false,
+                refuse_setups: 0,
                 notes: std::collections::HashMap::new(),
                 terminals: Vec::new(),
                 machine_tiers: Default::default(),
@@ -22226,6 +22239,7 @@ mod tests {
             sent,
             refuse_focus: false,
             refuse_mint: false,
+            refuse_setups: 0,
             notes: std::collections::HashMap::new(),
             terminals: Vec::new(),
             machine_tiers: Default::default(),
@@ -24116,6 +24130,7 @@ mod tests {
             sent: sent.clone(),
             refuse_focus: false,
             refuse_mint: false,
+            refuse_setups: 0,
             notes,
             terminals: Vec::new(),
             machine_tiers: Default::default(),
@@ -24185,6 +24200,7 @@ mod tests {
             sent: sent.clone(),
             refuse_focus: false,
             refuse_mint: false,
+            refuse_setups: 0,
             notes,
             terminals: Vec::new(),
             machine_tiers: Default::default(),
@@ -32499,6 +32515,7 @@ mod tests {
             sent: sent.clone(),
             refuse_focus: false,
             refuse_mint: true,
+            refuse_setups: 0,
             notes: std::collections::HashMap::new(),
             terminals: Vec::new(),
             machine_tiers: Default::default(),
@@ -35320,6 +35337,7 @@ mod tests {
                 sent: Default::default(),
                 refuse_focus: false,
                 refuse_mint: false,
+                refuse_setups: 0,
                 notes: std::collections::HashMap::new(),
                 terminals: Vec::new(),
                 machine_tiers: Default::default(),
@@ -36946,6 +36964,7 @@ mod tests {
             sent: sent.clone(),
             refuse_focus: false,
             refuse_mint: false,
+            refuse_setups: 0,
             notes,
             terminals: Vec::new(),
             machine_tiers: Default::default(),
@@ -37713,11 +37732,45 @@ mod tests {
         enter(&mut app);
         assert!(!sent.borrow().iter().any(|s| s.contains("ApplySetup")));
         assert_eq!(app.mode, Mode::Setup);
-        // A plain Setup the daemon refuses stays open, saying why.
-        let s = app.setup.as_mut().unwrap();
-        s.failed("the board could not be saved: denied".into());
-        assert_eq!(s.at, s.asks().len().min(s.at));
-        assert!(s.status().is_some_and(|l| l.contains("could not be saved")));
+    }
+
+    /// Round 3, B2: every switch off, Setup sends the plain command, and
+    /// its refusal (a real one, from the daemon) is the plain Setup's: it
+    /// stays on Done, and the source gone from under it, Enter tries again
+    /// and the board is set up.
+    #[test]
+    fn a_refused_plain_setup_tries_again_from_done() {
+        let mut board = board_three_columns();
+        board.tickets.clear();
+        board.setup_pending = true;
+        let (mut app, sent) = App::for_test_with(board, theme(), |fake| fake.refuse_setups = 1);
+        app.setup_armed = true;
+        app.open_setup();
+        app.setup.as_mut().unwrap().sources = Some(crate::boards::sample_sources());
+        let enter = |app: &mut App| app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        for _ in 0..3 {
+            press(&mut app, 'j');
+        }
+        enter(&mut app);
+        enter(&mut app);
+        for _ in 0..3 {
+            app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+            press(&mut app, 'j');
+        }
+        enter(&mut app);
+        assert!(app.setup.as_ref().is_some_and(|s| s.ready()));
+        enter(&mut app);
+        let s = app.setup.as_mut().expect("refused: Setup stays");
+        assert!(s.ready(), "on Done, not sent back to the board list");
+        assert!(s.status().is_some_and(|l| l.contains("could not be saved")), "{:?}", s.status());
+        s.sources = Some(Vec::new());
+        enter(&mut app);
+        let applied: Vec<String> =
+            sent.borrow().iter().filter(|s| s.contains("ApplySetup")).cloned().collect();
+        assert_eq!(applied.len(), 2, "{applied:?}");
+        assert!(applied.iter().all(|a| a.starts_with("ApplySetup {")), "{applied:?}");
+        assert!(app.setup.is_none(), "the retry went through");
+        assert_eq!(app.mode, Mode::Normal);
     }
 
     /// B7 (round 1): Setup like another board sends its own command, and
