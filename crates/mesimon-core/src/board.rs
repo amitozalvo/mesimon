@@ -548,6 +548,20 @@ pub struct SessionRecord {
     /// releases it, and it never moves the card.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codex_side_work: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_has_side_chats: bool,
+    /// An authorized request saved before forwarding on this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_dispatch: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_dispatch_start: bool,
+    #[serde(default)]
+    pub codex_dispatch_since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_dispatch_turn: Option<String>,
+    /// A planned delivery must still be planning at the relay's send edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_plan_required: bool,
     /// The ticket title was typed into this session's box and is still
     /// waiting for its Enter. Spike T-5 arm C (2026-08-31): an Enter sent in
     /// the same breath as the text is swallowed by Claude's paste detection,
@@ -912,6 +926,12 @@ impl SessionRecord {
             agent_plan_key: None,
             observation_hold: kind == SessionKind::Codex,
             codex_side_work: false,
+            codex_has_side_chats: false,
+            codex_dispatch: None,
+            codex_dispatch_start: false,
+            codex_dispatch_since: 0,
+            codex_dispatch_turn: None,
+            codex_plan_required: false,
             pending_submit: false,
             agy_startup: None,
             pending_prefill: false,

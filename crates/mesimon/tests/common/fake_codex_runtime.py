@@ -6,6 +6,11 @@ root=Path(__file__).parent
 with (root/'runtime-launches.jsonl').open('a') as log:
     log.write(json.dumps(config)+'\n')
 path=Path(config['snapshot_path']); control=Path(str(path)+'.control')
+mailbox=path.with_suffix(f".{config['generation']:x}.input")
+recipient_log=root/(config['session']+'.rpc')
+paint_log=root/(config['session']+'.paint')
+side_input=root/(config['session']+'.side-input')
+receipt=None
 thread=config['resume'] or ('synthetic-'+config['session'])
 state={'state':'idle','stop_reason':'unknown'}; turn=None; sequence=1
 last_turn=None; turn_number=0
@@ -67,6 +72,8 @@ while not stopping:
             reveal=(time.monotonic()+instruction['hide_ms']/1000,instruction['screen'],instruction.get('cursor',[2,1]))
             (root/(config['session']+'.hidden')).write_text('1')
         elif 'screen' in instruction: render(instruction['screen'],instruction.get('cursor',[2,1]))
+        if 'barrier' in instruction:
+            paint_log.write_text(instruction['barrier'])
         sequence+=1; prior=instruction
     if reveal and time.monotonic()>=reveal[0]:
         render(reveal[1],reveal[2]); reveal=None
@@ -75,6 +82,27 @@ while not stopping:
         rollout_written=True
     if turn and turn!=last_turn:
         last_turn=turn; turn_number+=1
+    if instruction.get('bound_input') and instruction.get('consume_rpc') and mailbox.exists():
+        request=json.loads(mailbox.read_text())
+        mailbox.unlink()
+        with recipient_log.open('a') as log:
+            log.write(json.dumps(request)+'\n')
+        action=request['action']
+        if isinstance(action,dict) and 'Start' in action:
+            turn='rpc-turn-'+request['id']
+            state={'state':'running'}
+            outcome={'Started':{'turn':turn,'client_message':request['id']}}
+            sequence+=1
+        elif isinstance(action,dict) and 'Shell' in action:
+            outcome={'ShellCompleted':{'item':'shell-fixture'}}
+        elif isinstance(action,dict) and 'Steer' in action:
+            outcome='Steered'
+        elif action=='Plan':
+            outcome='Planning'
+            mode='plan'
+        else:
+            outcome='Answered'
+        receipt={'id':request['id'],'outcome':outcome}
     if instruction.get('publish',True):
         value={'session':config['session'],'generation':config['generation'],'sequence':sequence,
                'heartbeat_ms':time.time_ns()//1000000,'thread_id':thread,'turn_id':turn,'turn_number':turn_number,'launch_phase':'selected',
@@ -84,7 +112,9 @@ while not stopping:
                'compactions':instruction.get('compactions',0),
                'compaction_completed':instruction.get('compaction_completed',False),
                'request':instruction.get('request'),'plan':instruction.get('plan'),'plan_key':instruction.get('plan_key'),
-               'collaboration_mode':mode if plan_option('mode_on_snapshot',True) else None}
+               'collaboration_mode':mode if plan_option('mode_on_snapshot',True) else None,
+               'has_side_chats':instruction.get('has_side_chats',False),
+               'bound_input':instruction.get('bound_input',False),'receipt':receipt}
         if initial.get('deferred_rollout'):
             value['thread_before_first_turn']=not rollout_written and config['resume']!=thread
         temporary=path.with_suffix('.tmp')
@@ -96,6 +126,8 @@ while not stopping:
         data=os.read(0,65536)
         if not data: break
         with (root/(config['session']+'.input')).open('ab') as log: log.write(data)
+        if instruction.get('side_focused'):
+            with side_input.open('ab') as log: log.write(data)
         pending+=data
         while pending:
             if pending.startswith(b'\x1b[200~'):

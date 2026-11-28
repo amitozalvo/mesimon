@@ -1,0 +1,278 @@
+//! Board-side admission and settlement for the stock Codex relay.
+
+use super::*;
+use crate::agents::codex::{self, dispatch};
+use dispatch::{Action as Input, Outcome};
+
+pub(super) const RETURN_TO_CODEX: &str = "return to the main Codex pane and pause typing";
+
+#[derive(Default)]
+pub(super) struct Seat {
+    pub generation: u64,
+    pub thread: String,
+    pub turn: Option<String>,
+    pub answer: Option<(String, uuid::Uuid)>,
+    pub native_plan: bool,
+    pub native_answer: bool,
+    pub native_send: bool,
+}
+
+impl Daemon {
+    pub(super) fn codex_input_seat(&self, id: uuid::Uuid) -> Option<&Seat> {
+        let rec = self.board.session(id)?;
+        self.codex_bound.get(&id).filter(|seat| Some(seat.generation) == rec.codex_generation)
+    }
+
+    pub(super) fn codex_view<'a>(
+        &self,
+        id: uuid::Uuid,
+        screen: &'a mesimon_backend_tmux::InputScreen,
+    ) -> Option<std::borrow::Cow<'a, mesimon_backend_tmux::InputScreen>> {
+        let has_side_chats = self.board.session(id).is_some_and(|s| s.codex_has_side_chats);
+        codex::selected_view(screen, has_side_chats)
+    }
+
+    pub(super) fn codex_local_allowed(
+        &self,
+        id: uuid::Uuid,
+        sid: &str,
+        screen: &mesimon_backend_tmux::InputScreen,
+    ) -> bool {
+        let has_side_chats = self.board.session(id).is_some_and(|s| s.codex_has_side_chats);
+        self.codex_view(id, screen).is_some()
+            && (!has_side_chats
+                || (self.clients_at_pane(sid) != PaneClients::Here
+                    && (screen.cursor.is_some() || codex::split_column(screen) == Some(None))))
+    }
+
+    pub(super) fn observe_codex_target(&mut self, id: uuid::Uuid, s: &codex::Snapshot) {
+        if s.stopped || !s.bound_input {
+            self.codex_bound.remove(&id);
+        } else if let Some(thread) = &s.thread_id {
+            let seat = self.codex_bound.entry(id).or_default();
+            if seat.generation != s.generation || seat.thread != *thread {
+                *seat =
+                    Seat { generation: s.generation, thread: thread.clone(), ..Seat::default() };
+            }
+            seat.turn.clone_from(&s.turn_id);
+            seat.answer =
+                s.request.as_ref().zip(s.answer_offer).map(|(ask, offer)| (ask.id.clone(), offer));
+        }
+    }
+
+    /// After the intent is durable, publish once to this generation's
+    /// mailbox. The runtime's retained receipt rides the existing observer.
+    pub(super) fn dispatch_codex(&mut self, id: uuid::Uuid, action: Input) -> bool {
+        let Some(seat) = self.codex_input_seat(id) else { return false };
+        let thread = seat.thread.clone();
+        let generation = seat.generation;
+        let delivery = uuid::Uuid::new_v4();
+        let receipt = self.owed.get(&id).map(|o| o.receipt_id);
+        let Some(rec) = self.board.sessions.iter_mut().find(|rec| rec.id == id) else {
+            return false;
+        };
+        if rec.codex_dispatch.is_some() || rec.codex_stopping || !rec.state.has_pane() {
+            return false;
+        }
+        let plan = matches!(action, Input::Plan);
+        let answer = matches!(action, Input::Answer { .. });
+        let dismissed_plan = rec.codex_plan_dismissed_turn.clone();
+        rec.codex_dispatch = Some(delivery);
+        rec.codex_dispatch_start = matches!(action, Input::Start { .. });
+        rec.codex_dispatch_since = now_ms();
+        if !plan && !answer {
+            rec.pending_submit = true;
+            rec.observation_hold = true;
+        }
+        let path = dispatch::mailbox(&codex::snapshot_path(&self.paths, id), generation);
+        self.persist_sessions();
+        self.after_session_save(true, move |d, result| {
+            let current = d.board.session(id).is_some_and(|s| {
+                s.codex_dispatch == Some(delivery)
+                    && Some(generation) == s.codex_generation
+                    && !s.codex_stopping
+                    && s.state.has_pane()
+            });
+            if !current {
+                return;
+            }
+            let allowed = if let Input::Answer { request, .. } = action {
+                d.control_codex_answer_allowed(id, request)
+            } else {
+                d.control_delivery_allowed(id) && d.owed.get(&id).map(|o| o.receipt_id) == receipt
+            };
+            let result = result.and_then(|()| {
+                if !allowed {
+                    return Err("Codex input authorization or delivery changed".into());
+                }
+                let request = dispatch::Request {
+                    id: delivery,
+                    session: id,
+                    generation,
+                    thread,
+                    expires: now_ms() + 5_000,
+                    dismissed_plan,
+                    action,
+                };
+                codex::write_json(&path, &request).map_err(|e| format!("Codex input: {e}"))
+            });
+            if let Err(error) = result {
+                d.journal.line(&error);
+                d.finish_codex_dispatch(id, delivery, Outcome::Refused);
+                d.persist_and_notify();
+            }
+        });
+        true
+    }
+
+    pub(super) fn codex_receipt(&mut self, id: uuid::Uuid, s: &codex::Snapshot) -> bool {
+        let Some(rec) = self.board.session(id) else { return false };
+        let Some(outstanding) = rec.codex_dispatch else { return false };
+        let settled = s
+            .receipt
+            .as_ref()
+            .filter(|r| r.id == outstanding)
+            .filter(|r| r.outcome != Outcome::Pending);
+        if let Some(r) = settled {
+            return self.finish_codex_dispatch(id, outstanding, r.outcome.clone());
+        }
+        let runtime_has_it = s.receipt.as_ref().is_some_and(|r| r.id == outstanding);
+        if s.stopped
+            || (!runtime_has_it && now_ms().saturating_sub(rec.codex_dispatch_since) >= 30_000)
+        {
+            return self.finish_codex_dispatch(id, outstanding, Outcome::Unknown);
+        }
+        false
+    }
+
+    fn finish_codex_dispatch(
+        &mut self,
+        id: uuid::Uuid,
+        delivery: uuid::Uuid,
+        outcome: Outcome,
+    ) -> bool {
+        let card_answer = self.control_has_codex_answer(id);
+        let Some(rec) = self
+            .board
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.codex_dispatch == Some(delivery))
+        else {
+            return false;
+        };
+        let ticket = rec.ticket;
+        let start = rec.codex_dispatch_start;
+        let plan = rec.codex_plan_owed;
+        rec.codex_dispatch = None;
+        rec.codex_dispatch_start = false;
+        rec.codex_dispatch_since = 0;
+        match outcome {
+            Outcome::Started { turn, client_message } if client_message == delivery && start => {
+                rec.codex_dispatch_turn = Some(turn);
+                rec.codex_submit_sent = true;
+                rec.pending_prefill = false;
+                self.wake_entered(id);
+                self.control_submitted(id);
+            }
+            Outcome::Steered => {
+                self.control_submitted(id);
+                self.feed.board("daemon", "codex_steered", Some(ticket));
+                let board_prompt = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
+                self.settle_prompt(id, None, board_prompt);
+                if !board_prompt {
+                    self.lower_hand_on(ticket);
+                    self.forget_told_hand(ticket);
+                }
+            }
+            Outcome::ShellCompleted { .. } => {
+                rec.pending_prefill = false;
+                rec.pending_submit = false;
+                self.drop_owed(id);
+                self.control_submitted(id);
+                self.lower_hand_on(ticket);
+                self.forget_told_hand(ticket);
+                self.feed.board("daemon", "shell_sent", Some(ticket));
+            }
+            Outcome::Planning if plan => {
+                rec.codex_plan_required = true;
+                rec.codex_plan_owed = false;
+                self.feed.board("automation", "codex_plan_mode", Some(ticket));
+            }
+            Outcome::Planning => {
+                self.drop_owed(id);
+                self.control_submitted(id);
+                self.feed.board("daemon", "command_sent", Some(ticket));
+            }
+            Outcome::Answered => self.control_codex_answer_result(id, true),
+            Outcome::Deferred if card_answer => {
+                self.control_codex_answer_result(id, false);
+            }
+            Outcome::Deferred if self.owed.get(&id).is_some_and(|o| o.parked.is_some()) => {
+                // Nothing crossed the relay. Retain the original parked
+                // entry, including its queue and crown receipt.
+                if let Some(owed) = self.owed.get_mut(&id) {
+                    owed.sent_at = None;
+                }
+            }
+            Outcome::Unsupported
+                if plan
+                    || self
+                        .owed
+                        .get(&id)
+                        .and_then(|o| o.parked.as_ref())
+                        .is_some_and(|p| p.text.trim() == "/plan") =>
+            {
+                if let Some(seat) = self.codex_bound.get_mut(&id) {
+                    seat.native_plan = true;
+                }
+            }
+            Outcome::Unsupported if card_answer => {
+                if let Some(seat) = self.codex_bound.get_mut(&id) {
+                    seat.native_answer = true;
+                }
+                self.control_codex_answer_fallback(id);
+            }
+            Outcome::Unsupported if self.owed.get(&id).is_some_and(|o| o.parked.is_some()) => {
+                if let Some(seat) = self.codex_bound.get_mut(&id) {
+                    seat.native_send = true;
+                }
+            }
+            _ => {
+                if card_answer {
+                    self.control_codex_answer_result(id, false);
+                    return true;
+                }
+                rec.pending_prefill = false;
+                rec.codex_plan_owed = false;
+                rec.codex_plan_required = false;
+                rec.pending_submit = false;
+                rec.codex_submit_sent = false;
+                let owed = self.drop_owed(id);
+                if matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred) {
+                    self.mark_unsent(id, owed.and_then(|o| o.parked.or(o.sent)));
+                    self.wake_not_entered(id);
+                    self.control_unsent(id);
+                } else {
+                    // A possible write never turns into a second send.
+                    self.control_cancel(id);
+                    if self.crown_wake_entering.as_ref().is_some_and(|e| e.session == id) {
+                        self.crown_wake_entering.take();
+                    }
+                }
+                self.feed.board(
+                    "daemon",
+                    if matches!(
+                        outcome,
+                        Outcome::Refused | Outcome::Unsupported | Outcome::Deferred
+                    ) {
+                        "prompt_submit_refused"
+                    } else {
+                        "prompt_submit_unreceived"
+                    },
+                    Some(ticket),
+                );
+            }
+        }
+        true
+    }
+}

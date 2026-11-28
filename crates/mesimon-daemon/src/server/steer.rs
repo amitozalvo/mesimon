@@ -8,6 +8,7 @@ pub(super) struct Attempt {
     session: uuid::Uuid,
     receipt: ulid::Ulid,
     result: Sender<Result<(), String>>,
+    bound: Option<codex::dispatch::Action>,
 }
 
 /// Use tmux's immutable pane id for the keys, even when a wake reuses the
@@ -98,6 +99,22 @@ impl Daemon {
             .ok_or("no live agent session on this ticket — start or wake one first")?;
         let sid = rec.sid16();
         let key = rec.pane_key.clone();
+        let has_side_chats = rec.codex_has_side_chats;
+        let bound = if self.codex_input_seat(id).is_some_and(|s| !s.native_send)
+            && !text.trim_start().starts_with('/')
+        {
+            let turn = rec.codex_turn_id.clone().ok_or("Codex turn identity is unavailable")?;
+            if let Some(command) = text.strip_prefix('!') {
+                if ack.board_authored {
+                    return Err(road::SHELL_LINE_REFUSED.into());
+                }
+                Some(codex::dispatch::Action::Shell { turn: Some(turn), command: command.into() })
+            } else {
+                Some(codex::dispatch::Action::Steer { turn, text: text.into() })
+            }
+        } else {
+            None
+        };
         let now = now_ms();
         let owed = Owed {
             presses: SUBMIT_ATTEMPTS,
@@ -113,7 +130,7 @@ impl Daemon {
         if let Some(calls) = &mut self.steer_calls {
             calls.push(rx);
         }
-        let job = Attempt { session: id, receipt, result };
+        let job = Attempt { session: id, receipt, result, bound };
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         let words = text.to_owned();
@@ -128,6 +145,9 @@ impl Daemon {
                     let screen = backend
                         .capture_input_screen(&pane)
                         .map_err(|e| format!("could not deliver: {e}"))?;
+                    let screen = codex::selected_view(&screen, has_side_chats)
+                        .ok_or(codex_input::RETURN_TO_CODEX)?
+                        .into_owned();
                     if ack.board_authored && codex::composer_holds_text(&screen) {
                         return Err(COMPOSER_NOT_OURS.to_owned());
                     }
@@ -144,6 +164,19 @@ impl Daemon {
                         check(&tx, id, receipt)?;
                         if target(&backend, &sid, key.as_deref())? != pane {
                             return Err("the pane changed before delivery".into());
+                        }
+                        if job.bound.is_some() {
+                            return Ok(());
+                        }
+                        if has_side_chats {
+                            let activities = backend
+                                .client_activities(&format!("={sid}"))
+                                .map_err(|_| codex_input::RETURN_TO_CODEX)?;
+                            if PaneClients::of(&activities, now_ms(), crownwake::person_idle_ms())
+                                == PaneClients::Here
+                            {
+                                return Err(codex_input::RETURN_TO_CODEX.into());
+                            }
                         }
                         let pasted = match words.strip_prefix('!') {
                             Some(body) => backend.paste_after_literal(&pane, "!", body),
@@ -203,6 +236,24 @@ impl Daemon {
                 .send(result.and(Err("the prompt is no longer pending for this pane".into())));
             return;
         };
+        let mut result = result;
+        if result.is_ok() && job.bound.is_some() {
+            owed.sent_at = Some(now_ms());
+            // The exact receipt, not the general steer counter, settles this delivery.
+            owed.steer = None;
+            owed.next_press = None;
+            if !self.dispatch_codex(id, job.bound.expect("bound steer")) {
+                result = Err("Codex input is already pending or its seat changed".into());
+                self.control_unsent(id);
+                self.drop_owed(id);
+            }
+            for apply in effects {
+                apply(self, result.is_ok());
+            }
+            self.broadcast();
+            let _ = job.result.send(result);
+            return;
+        }
         match &result {
             Ok(()) => {
                 let now = now_ms();
@@ -308,7 +359,7 @@ mod tests {
         let next_receipt = next.receipt_id;
         b.d.owed.insert(id, next);
         let (result, reported) = channel();
-        b.d.steer_pasted(Attempt { session: id, receipt, result }, Ok(()));
+        b.d.steer_pasted(Attempt { session: id, receipt, result, bound: None }, Ok(()));
         assert!(!applied.recv().unwrap());
         assert!(reported.recv().unwrap().is_err());
         assert_eq!(b.d.owed[&id].receipt_id, next_receipt);

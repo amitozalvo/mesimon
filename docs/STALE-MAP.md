@@ -53944,3 +53944,26 @@ passed in the next full run: a rerun, not a repair.
 
 **Owed:** a CHANGELOG line at the next bump. **Added:** Walking to a ticket's key with ^n or
 resting the mouse on it shows that ticket's title and column in a small box under the key.
+## Codex board delivery targets the selected thread (T-1574)
+
+Stock Codex 0.172.0 can focus a full-width side chat below 100 columns or via
+native zoom. Its composer can resemble main. The runtime publishes known and
+pending side selections independently of turn sequence. The daemon uses the
+settled divider and native chrome to read the main view, including when a
+hidden side chat stays loaded. A side composer cannot dismiss a main plan.
+
+The board saves a delivery identity before asking its owned relay to send.
+The relay preserves native settings and binds starts, steers, user shell,
+plan mode and supported request answers to the selected thread on the
+existing connection. A start is matched by response turn ID and client
+message ID. Request replies keep their wire ID type and the relay consumes
+a duplicate native answer. Stock emits a synthetic turn around idle
+`thread/shellCommand`. The TUI receives those events and the board settles
+from the user-shell item without counting a completed task.
+
+The shared terminal write was refuted at both edges. A focus flip after
+the last accepted main sample sends either the initial paste or delayed
+Enter into the side composer. Another capture cannot close that window.
+Semantic RPC delivery avoids both writes. Retained native widget keys
+require the main view and a fresh client-activity check when side history
+exists. Those keys still share the terminal's first-keystroke window.

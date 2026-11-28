@@ -64,15 +64,38 @@ impl Fixture {
         owner.set_env("MESIMON_CODEX_HOME", owner.dir.join("synthetic-codex-home"));
         owner.set_env("MESIMON_PANE_QUIET_MS", "600000");
         owner.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
-        if enable_spawn_failure {
-            let wrapper = owner.dir.join("tmux-with-spawn-failure.py");
+        if enable_spawn_failure || env.iter().any(|(key, _)| *key == "MESIMON_TEST_LEGACY_FOCUS") {
+            let wrapper = owner.dir.join("tmux-with-test-barrier.py");
             let tmux = mesimon_backend_tmux::tmux_bin();
             let fail = owner.dir.join("fail-spawn");
-            std::fs::write(&wrapper, format!(
-                "#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\nif 'new-session' in sys.argv and Path({fail}).exists(): sys.exit(71)\nos.execv({tmux}, [{tmux}]+sys.argv[1:])\n",
-                fail = serde_json::to_string(&fail).unwrap(),
-                tmux = serde_json::to_string(&tmux).unwrap(),
-            )).unwrap();
+            std::fs::write(
+                &wrapper,
+                format!(
+                    r#"#!/usr/bin/env python3
+import os,sys,time
+from pathlib import Path
+root=Path(__file__).parent
+args=sys.argv[1:]
+if 'new-session' in args and Path({fail}).exists(): sys.exit(71)
+arm=root/'legacy-focus-arm'
+if arm.exists():
+    phase=arm.read_text()
+    paste='paste-buffer' in args and phase=='paste'
+    enter='send-keys' in args and args[-1]=='Enter' and phase=='enter'
+    if paste or enter:
+        arm.unlink()
+        (root/'legacy-focus-entered').write_text(phase)
+        deadline=time.monotonic()+8
+        while not (root/'legacy-focus-release').exists():
+            if time.monotonic()>=deadline: sys.exit(72)
+            time.sleep(.01)
+os.execv({tmux}, [{tmux}]+args)
+"#,
+                    fail = serde_json::to_string(&fail).unwrap(),
+                    tmux = serde_json::to_string(&tmux).unwrap(),
+                ),
+            )
+            .unwrap();
             std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o700))
                 .unwrap();
             owner.set_env("MESIMON_TMUX_BIN", wrapper);
@@ -1452,6 +1475,232 @@ fn steer(c: &mut TestClient, ticket: ulid::Ulid, text: &str) -> Response {
         resend: false,
         uploads: Vec::new(),
     })
+}
+
+#[test]
+fn codex_local_plan_waits_for_main_and_for_the_attached_client_to_leave() {
+    use mesimon_core::board::Reason;
+    let Some(h) = Fixture::boot_configured(
+        "codex-local-plan-focus",
+        false,
+        &[("MESIMON_PERSON_IDLE_MS", "30000")],
+    ) else {
+        return;
+    };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let ticket = ticket(&mut c, "Native plan focus", None);
+    let id = c.spawn_claude(ticket);
+    h.codex_ready(&mut c, id);
+    let paint = |text: &str, tag: &str| {
+        h.control(
+            id,
+            json!({
+                "state":{"state":"requires_action","reason":"plan"},
+                "turn_id":"locally-planned","has_side_chats":true,"bound_input":true,
+                "screen":text,"cursor":null,"barrier":tag,
+            }),
+        );
+        wait_until(Duration::from_secs(5), tag, || {
+            std::fs::read_to_string(h.owner.dir.join(format!("{id}.paint")))
+                .is_ok_and(|value| value == tag)
+        });
+    };
+    let side = " Renamed side ×         +\r\n\r\n\r\n\r\n\r\n› SIDE_DRAFT\r\n\r\n  Side from main thread · ⌃/ to switch";
+    paint(side, "side with outstanding main plan");
+    c.await_state(id, "main holds its plan", |state| {
+        *state == (SessionState::RequiresAction { reason: Reason::Plan })
+    });
+    let raw = h.owner.dir.join(format!("{id}.input"));
+    let original = std::fs::read(&raw).unwrap_or_default();
+    assert!(matches!(
+        c.request(Command::PromptSession {
+            ticket,
+            text: String::new(),
+            queued: true,
+            immediately: false,
+            accept_plan: true,
+            plan: false,
+            tier: None,
+            resend: false,
+            uploads: Vec::new(),
+        }),
+        Response::Queued { .. }
+    ));
+    let sid = session(&mut c, id).sid16();
+    let socket = h.paths.tmux_sock();
+    let person = person_attaches(&socket, &sid);
+    let main = "\r\n  >_ OpenAI Codex\r\n\r\n\r\nImplement this plan?\r\n› Yes, implement this plan\r\n  No, stay in Plan mode\r\nPress enter to confirm or esc to go back";
+    paint(main, "main plan with an attached person");
+    // At least one scheduler pass must leave the queued acceptance intact.
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(std::fs::read(&raw).unwrap_or_default(), original);
+    assert_eq!(submits(&h, id), 0);
+    person_leaves(&socket, &sid, person);
+    wait_until(
+        Duration::from_secs(10),
+        "one local Enter after genuine main return and detach",
+        || submits(&h, id) == 1,
+    );
+    let written = std::fs::read(raw).unwrap();
+    assert!(matches!(written.strip_prefix(original.as_slice()), Some(b"\r" | b"\n")));
+}
+
+#[test]
+fn codex_legacy_paste_and_enter_each_reach_side_after_the_last_screen_check() {
+    // Exercise the old keyboard writer using the legacy-capability path.
+    // The tmux wrapper pauses after its last screen check, at the syscall
+    // boundary. Only the fixture's human focus changes during each pause.
+    for phase in ["paste", "enter"] {
+        let Some(h) = Fixture::boot_configured(
+            "provider-legacy-focus",
+            false,
+            &[("MESIMON_TEST_LEGACY_FOCUS", "1")],
+        ) else {
+            return;
+        };
+        let mut c = h.client();
+        select(&mut c, AgentProvider::Codex);
+        let ticket = ticket(&mut c, "Legacy focus control", None);
+        let id = c.spawn_claude(ticket);
+        h.codex_ready(&mut c, id);
+        h.control(id, json!({"screen":"Main\r\n› \r\n  footer","cursor":[2,1],"barrier":"main"}));
+        let marker = h.owner.dir.join(format!("{id}.paint"));
+        wait_until(Duration::from_secs(5), "legacy main accepted by fixture", || {
+            std::fs::read_to_string(&marker).is_ok_and(|s| s == "main")
+        });
+        let armed = h.owner.dir.join("legacy-focus-arm");
+        std::fs::write(&armed, phase).unwrap();
+        assert!(matches!(steer(&mut c, ticket, "LEGACY_WORDS"), Response::Ok));
+        let entered = h.owner.dir.join("legacy-focus-entered");
+        wait_until(Duration::from_secs(5), "old writer is past its final sample", || {
+            std::fs::read_to_string(&entered).is_ok_and(|s| s == phase)
+        });
+        let raw = h.owner.dir.join(format!("{id}.input"));
+        if phase == "enter" {
+            let received = std::fs::read(&raw).unwrap();
+            assert!(received.windows(b"LEGACY_WORDS".len()).any(|p| p == b"LEGACY_WORDS"));
+            assert_eq!(submits(&h, id), 0);
+        }
+        h.control(id, json!({
+            "screen":" Renamed side ×       +\r\n\r\n\r\n\r\n\r\n› SIDE_DRAFT\r\n\r\n  Side from main thread · ⌃/ to switch",
+            "cursor":[12,5],"barrier":"side","side_focused":true
+        }));
+        wait_until(Duration::from_secs(5), "side focus painted before old writer resumes", || {
+            std::fs::read_to_string(&marker).is_ok_and(|s| s == "side")
+        });
+        std::fs::write(h.owner.dir.join("legacy-focus-release"), "").unwrap();
+        let side_log = h.owner.dir.join(format!("{id}.side-input"));
+        wait_until(Duration::from_secs(5), "old writer bytes land under side focus", || {
+            side_log.exists()
+        });
+        let side_bytes = std::fs::read(&side_log).unwrap();
+        eprintln!(
+            "legacy writer after {phase} barrier, bytes delivered to side: {side_bytes:02x?}"
+        );
+        if phase == "paste" {
+            assert!(
+                side_bytes.windows(b"LEGACY_WORDS".len()).any(|p| p == b"LEGACY_WORDS"),
+                "{side_bytes:?}"
+            );
+            assert!(side_bytes.windows(6).any(|p| p == b"\x1b[200~"));
+        } else {
+            assert!(side_bytes.contains(&b'\r') || side_bytes.contains(&b'\n'), "{side_bytes:?}");
+            wait_until(Duration::from_secs(5), "old Enter submits with side focused", || {
+                submits(&h, id) == 1
+            });
+        }
+    }
+}
+
+#[test]
+fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
+    let Some(h) = Fixture::boot("provider-bound-focus") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let ticket = ticket(&mut c, "Bound input", None);
+    let id = c.spawn_claude(ticket);
+    h.codex_ready(&mut c, id);
+    let rec = session(&mut c, id);
+    let snapshot = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
+    let mailbox = snapshot.with_extension(format!("{:x}.input", rec.codex_generation.unwrap()));
+    let bytes = || std::fs::read(h.owner.dir.join(format!("{id}.input"))).unwrap_or_default();
+    let paints = h.owner.dir.join(format!("{id}.paint"));
+    let rpc = h.owner.dir.join(format!("{id}.rpc"));
+    let main = "\r\nCodex main\r\n\r\n\r\n\r\n› \r\n\r\n  gpt-5.4 · fixture · Main [default]\r\n  ← for agents · ? for shortcuts · ⌃/ for side";
+    let side = " Renamed side ×           +\r\n\r\n\r\n\r\n\r\n› SIDE_DRAFT\r\n\r\n  gpt-5.4 · fixture · Agent\r\n  Side from main thread · ⌃/ to switch";
+    let paint = |tag: &str, side_focused: bool, consume: bool, running: Option<&str>| {
+        let mut v = json!({
+            "screen":if side_focused { side } else { main },
+            "cursor": [if side_focused { 12 } else { 2 }, 5],
+            "barrier":tag,"bound_input":true,"has_side_chats":true,
+            "consume_rpc":consume,"side_focused":side_focused,
+            "state":if running.is_some() { json!({"state":"running"}) } else { json!({"state":"idle","stop_reason":"unknown"}) },
+        });
+        if let Some(turn) = running {
+            v["turn_id"] = json!(turn);
+        }
+        h.control(id, v);
+        wait_until(Duration::from_secs(8), tag, || {
+            std::fs::read_to_string(&paints).is_ok_and(|seen| seen == tag)
+        });
+    };
+    paint("main-before-start", false, false, None);
+    wait_until(Duration::from_secs(8), "the daemon projects side history", || {
+        session(&mut c, id).codex_has_side_chats
+    });
+    let before = bytes();
+    assert!(matches!(steer(&mut c, ticket, "BOUND_START"), Response::Ok));
+    // The file is published only after the daemon accepted the main screen
+    // and saved the action. The relay cannot consume it until we release it.
+    wait_until(Duration::from_secs(8), "accepted sample before start dispatch", || {
+        mailbox.exists()
+    });
+    paint("side-before-start-dispatch", true, false, None);
+    assert_eq!(bytes(), before);
+    c = h.restart(&mut c);
+    assert!(session(&mut c, id).codex_dispatch.is_some());
+    paint("release-start-on-side", true, true, None);
+    c.await_state(id, "matching bound start", |s| *s == SessionState::Running);
+    assert!(!session(&mut c, id).pending_submit);
+    let turn = session(&mut c, id).codex_turn_id.unwrap();
+    paint("main-before-steer", false, false, Some(&turn));
+    assert!(matches!(steer(&mut c, ticket, "BOUND_STEER"), Response::Ok));
+    wait_until(Duration::from_secs(8), "accepted sample before steer dispatch", || {
+        mailbox.exists()
+    });
+    paint("side-before-steer-dispatch", true, true, Some(&turn));
+    wait_until(Duration::from_secs(8), "bound steer settled", || {
+        !session(&mut c, id).pending_submit
+    });
+    paint("main-before-idle-shell", false, false, None);
+    c.await_state(id, "idle again", |s| matches!(s, SessionState::Idle { .. }));
+    let before_column = c.board().ticket(ticket).unwrap().column.clone();
+    assert!(matches!(steer(&mut c, ticket, "!pwd"), Response::Ok));
+    wait_until(Duration::from_secs(8), "accepted sample before shell dispatch", || {
+        mailbox.exists()
+    });
+    paint("side-before-shell-dispatch", true, true, None);
+    wait_until(Duration::from_secs(8), "bound shell settled without a turn", || {
+        let rec = session(&mut c, id);
+        !rec.pending_submit && !rec.observation_hold
+    });
+    assert_eq!(session(&mut c, id).codex_turn_id.as_deref(), Some(turn.as_str()));
+    assert_eq!(c.board().ticket(ticket).unwrap().column, before_column);
+    let input = std::fs::read_to_string(rpc).unwrap();
+    let entries: Vec<Value> = input.lines().map(|row| serde_json::from_str(row).unwrap()).collect();
+    assert_eq!(entries.len(), 3, "{input}");
+    assert_eq!(entries[0]["action"]["Start"]["text"], "BOUND_START");
+    assert_eq!(entries[1]["action"]["Steer"]["turn"], turn);
+    assert_eq!(entries[2]["action"]["Shell"]["command"], "pwd");
+    for entry in entries {
+        assert_eq!(entry["thread"], rec.codex_thread_id.as_deref().unwrap());
+    }
+    assert_eq!(bytes(), before, "semantic input must write no bytes to the PTY");
+    eprintln!(
+        "bound start, steer and shell wrote zero terminal bytes and left the side draft alone"
+    );
+    assert!(!h.owner.dir.join(format!("{id}.side-input")).exists());
 }
 
 #[test]

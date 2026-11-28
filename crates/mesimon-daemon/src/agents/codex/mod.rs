@@ -1,6 +1,7 @@
 //! Native Codex integration: protocol observation and lifecycle stay here.
 
 pub mod discovery;
+pub mod dispatch;
 pub mod observation;
 mod recovery;
 pub use recovery::{
@@ -153,7 +154,12 @@ pub fn main_view(
     screen: &mesimon_backend_tmux::InputScreen,
 ) -> Option<std::borrow::Cow<'_, mesimon_backend_tmux::InputScreen>> {
     use std::borrow::Cow;
-    let Some(split) = split_column(screen)? else { return Some(Cow::Borrowed(screen)) };
+    let Some(split) = split_column(screen)? else {
+        if full_width_sidebar(screen) {
+            return None;
+        }
+        return Some(Cow::Borrowed(screen));
+    };
     if screen.cursor.is_some_and(|(x, _)| x >= split) {
         return None;
     }
@@ -161,6 +167,49 @@ pub fn main_view(
         lines: screen.lines.iter().map(|line| left_of(line, split)).collect(),
         cursor: screen.cursor,
     }))
+}
+
+/// Full-width side chats draw the sidebar's tab controls in the first
+/// physical row and its navigation below the input. Tab titles are user text.
+fn full_width_sidebar(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let tabs = screen.lines.first().is_some_and(|row| {
+        row.starts_with(' ')
+            && row.trim_end().ends_with('+')
+            && row.rsplit_once('×').is_some_and(|(_, tail)| tail.trim() == "+")
+    });
+    let footer = screen.lines.iter().rev().skip_while(|row| row.is_empty()).take(3).any(|row| {
+        let row = row.trim_start();
+        row.starts_with("Side from ")
+            || (row.contains("Side from ") && row.contains("⌃/ to switch"))
+    });
+    screen.lines.len() >= 8 && (tabs || footer)
+}
+
+/// With side history an incomplete full-width frame is ambiguous. Check the
+/// native footer below the composer (or the local plan dialog's footer).
+pub fn selected_view(
+    screen: &mesimon_backend_tmux::InputScreen,
+    has_side_chats: bool,
+) -> Option<std::borrow::Cow<'_, mesimon_backend_tmux::InputScreen>> {
+    let view = main_view(screen)?;
+    if !has_side_chats || split_column(screen)?.is_some() {
+        return Some(view);
+    }
+    let tail = screen.lines.iter().enumerate().rev().skip_while(|(_, row)| row.is_empty()).take(3);
+    let settled_main = screen.lines.len() >= 8
+        && tail.clone().any(|(at, row)| {
+            if screen.cursor.is_none_or(|(_, y)| at <= y) {
+                return false;
+            }
+            let row = row.trim_start();
+            row.starts_with("← for agents")
+                || row.starts_with("⌃/ for side")
+                || row.contains(" · Main [")
+        });
+    let native_plan = screen.lines.len() >= 8
+        && tail.clone().any(|(_, row)| row.trim() == "Press enter to confirm or esc to go back")
+        && plan_dialog(&view);
+    (settled_main || native_plan).then_some(view)
 }
 
 /// Where `main_view` places a settled split: `Some(Some(c))` at display cell
@@ -900,6 +949,15 @@ pub struct Snapshot {
     /// are untouched by it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub side_work_hold: bool,
+    /// Known or pending side navigation in this native client.
+    #[serde(default)]
+    pub has_side_chats: bool,
+    #[serde(default)]
+    pub bound_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<dispatch::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_offer: Option<uuid::Uuid>,
     /// This launch resumed its stored conversation exactly and found a side
     /// chat of this parent (T-1571): an older runtime adopted it as the
     /// seat. Empty when the result named no parent.
@@ -975,6 +1033,10 @@ impl Snapshot {
             compaction_completed,
             collaboration_mode,
             side_work_hold,
+            has_side_chats,
+            bound_input,
+            receipt,
+            answer_offer,
             resumed_side_parent,
         } = self;
         session == &other.session
@@ -1005,6 +1067,10 @@ impl Snapshot {
             && compaction_completed == &other.compaction_completed
             && collaboration_mode == &other.collaboration_mode
             && side_work_hold == &other.side_work_hold
+            && has_side_chats == &other.has_side_chats
+            && bound_input == &other.bound_input
+            && receipt == &other.receipt
+            && answer_offer == &other.answer_offer
             && resumed_side_parent == &other.resumed_side_parent
     }
 }
@@ -1962,6 +2028,10 @@ mod tests {
             compaction_completed: false,
             collaboration_mode: None,
             side_work_hold: false,
+            has_side_chats: false,
+            bound_input: false,
+            receipt: None,
+            answer_offer: None,
             resumed_side_parent: None,
         }
     }

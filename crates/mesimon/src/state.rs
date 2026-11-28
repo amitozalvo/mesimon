@@ -462,6 +462,10 @@ mod tests {
             compacting: false,
             collaboration_mode: None,
             side_work_hold: false,
+            has_side_chats: false,
+            bound_input: false,
+            receipt: None,
+            answer_offer: None,
             resumed_side_parent: None,
         };
         assert_eq!(codex_runtime(&path, &record, 1_200)["status"], "missing");

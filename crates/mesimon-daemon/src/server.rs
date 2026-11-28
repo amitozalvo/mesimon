@@ -107,6 +107,7 @@ mod attachments;
 mod bridge;
 #[cfg(test)]
 mod brief_owed;
+mod codex_input;
 mod crownask;
 mod crownexpect;
 mod crownhold;
@@ -1059,6 +1060,7 @@ pub struct Daemon {
     /// generation. Idle sessions then need no repeated terminal subprocess.
     codex_native_ready: HashMap<uuid::Uuid, Option<u64>>,
     codex_input_due: HashMap<uuid::Uuid, u64>,
+    codex_bound: HashMap<uuid::Uuid, codex_input::Seat>,
     /// Each Codex seat's `turn/steer` count as its runtime last published it
     /// (T-845): a steer's ack is the count passing what it read at the paste.
     codex_steers: HashMap<uuid::Uuid, u64>,
@@ -2595,6 +2597,7 @@ impl Daemon {
             agy_windows: HashMap::new(),
             codex_native_ready: HashMap::new(),
             codex_input_due: HashMap::new(),
+            codex_bound: HashMap::new(),
             codex_steers: HashMap::new(),
             codex_modes: HashMap::new(),
             codex_plan_typed: HashMap::new(),
@@ -5847,11 +5850,7 @@ impl Daemon {
                     && Some(s.generation) == rec.codex_generation
                     && (s.stopped || s.fresh(now))
             });
-            if let Some(snapshot) = &mut valid {
-                let plan = snapshot.plan_key.clone().zip(snapshot.plan.clone());
-                asks.push((id, snapshot.request.take(), plan));
-            }
-            let Some(mut snapshot) = valid else {
+            let Some(mut snapshot) = valid.take() else {
                 if rec.compacting {
                     self.board.sessions[at].compacting = false;
                     dirty = true;
@@ -5886,6 +5885,10 @@ impl Daemon {
             if snapshot.sequence < rec.codex_observed_seq {
                 continue;
             }
+            self.observe_codex_target(id, &snapshot);
+            dirty |= self.codex_receipt(id, &snapshot);
+            let plan = snapshot.plan_key.clone().zip(snapshot.plan.clone());
+            asks.push((id, snapshot.request.take(), plan));
             // A new thread or a compaction is a context the crown's rules
             // may not be in (T-930).
             self.crown_rules.codex_context(id, snapshot.thread_id.clone(), snapshot.compactions);
@@ -6054,6 +6057,12 @@ impl Daemon {
             // every read, handover's included, and never through the state.
             dirty |= rec.codex_side_work != snapshot.side_work_hold;
             rec.codex_side_work = snapshot.side_work_hold;
+            if rec.codex_has_side_chats != snapshot.has_side_chats {
+                rec.codex_has_side_chats = snapshot.has_side_chats;
+                self.screens.remove(&rec.sid16());
+                dirty = true;
+            }
+
             if let Some(parent) = snapshot.resumed_side_parent.as_deref() {
                 if self.codex_side_resumes.insert(id) {
                     let detail = if parent.is_empty() {
@@ -6078,12 +6087,22 @@ impl Daemon {
             // A runtime spans daemon replacement. Two new turns in the gap cannot
             // both belong to the single Enter the old daemon pressed.
             let submitted = rec.codex_submit_sent
-                && match snapshot.turn_number {
-                    Some(n) => n == rec.codex_turn_number.saturating_add(1),
-                    None => self.owed.get(&id).is_some_and(|o| o.ack.board_authored),
+                && if let Some(turn) = rec.codex_dispatch_turn.as_ref() {
+                    snapshot.turn_id.as_ref() == Some(turn)
+                } else {
+                    match snapshot.turn_number {
+                        Some(n) => n == rec.codex_turn_number.saturating_add(1),
+                        None => self.owed.get(&id).is_some_and(|o| o.ack.board_authored),
+                    }
                 };
             let board_submit = submitted && rec.codex_board_submit;
             let new_turn = snapshot.turn_id.is_some() && snapshot.turn_id != rec.codex_turn_id;
+            if rec.codex_dispatch_start {
+                // The relay can publish transport activity before the
+                // exact start response. Keep the saved input hold and
+                // let the receipt attribute the first state edge.
+                continue;
+            }
             let ticket = rec.ticket;
             let held = snapshot.observation_hold || (rec.pending_submit && !new_turn);
             dirty |= rec.observation_hold != held;
@@ -6145,6 +6164,7 @@ impl Daemon {
                 // A turn began before `/plan` took: someone typed in the
                 // pane, and the words owed went with it (`ack_owed`).
                 rec.codex_plan_owed = false;
+                rec.codex_plan_required = false;
                 self.codex_plan_typed.remove(&id);
                 rec.codex_plan_dialog_seen = false;
                 rec.codex_plan_dismissed_turn = None;
@@ -6152,6 +6172,7 @@ impl Daemon {
                 rec.pending_submit = false;
                 rec.codex_submit_sent = false;
                 rec.codex_board_submit = false;
+                rec.codex_dispatch_turn = None;
                 self.codex_input_due.remove(&id);
                 // The Codex counterpart of `UserPromptSubmit`: whatever was
                 // owed on this pane, a turn began.
@@ -6459,6 +6480,8 @@ impl Daemon {
                 continue;
             }
             let Some(screen) = screens.get(&sid) else { continue };
+            let Some(view) = self.codex_view(id, screen) else { continue };
+            let screen = &*view;
             // Record native startup completion once onboarding is behind us
             // (T-1564): an `Idle` seat with structured readiness (`codex_ready`),
             // or a restored `Running` turn after `U` handover (where `codex_ready`
@@ -6571,6 +6594,7 @@ impl Daemon {
             && matches!(s.state, SessionState::Idle { .. })
             && (s.pending_prefill || s.pending_submit || s.codex_plan_owed || self.parked(s.id))
             && !s.codex_submit_sent
+            && s.codex_dispatch.is_none()
             && self.codex_ready.contains(&s.id)
     }
 
@@ -6632,11 +6656,24 @@ impl Daemon {
             let pending_prefill = rec.pending_prefill;
             let mut submit = rec.pending_submit;
             let plan_owed = rec.codex_plan_owed;
+            let plan_required = rec.codex_plan_required || plan_owed;
             let after = rec
                 .state_changed_at
                 .unwrap_or(0)
                 .max(self.owed.get(&id).map_or(0, |o| o.screen_after));
             let Some(screen) = self.screen_since(&sid, after).cloned() else { continue };
+            let Some(view) = self.codex_view(id, &screen) else { continue };
+            let screen = view.into_owned();
+            let side = rec.codex_has_side_chats;
+            let bound = self.codex_input_seat(id);
+            let bound_plan = bound.is_some_and(|seat| !seat.native_plan);
+            let bound_send = bound.is_some_and(|seat| !seat.native_send);
+            let expected_turn = bound.and_then(|seat| seat.turn.clone());
+            let local = !side
+                || (self
+                    .person_read_at(&sid)
+                    .is_some_and(|at| at >= after && now.saturating_sub(at) <= PERSON_READ_MS)
+                    && !self.active_clients.contains_key(&sid));
             // Only the Enter following an explicit shell line may use the
             // shell composer. A fresh paste or a ticket title never may.
             let board_words = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
@@ -6654,17 +6691,51 @@ impl Daemon {
             // once the thread is seen planning.
             let mut gave_up = false;
             if plan_owed {
-                match self.drive_codex_plan(id, ticket, &sid, &screen, now) {
-                    PlanStep::Wait => continue,
-                    PlanStep::Taken => {}
-                    PlanStep::GaveUp => {
-                        submit = false;
-                        gave_up = true;
+                if bound_plan {
+                    if self.codex_modes.get(&id).is_some_and(|mode| mode == "plan") {
+                        let rec = self.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+                        rec.codex_plan_required = true;
+                        rec.codex_plan_owed = false;
+                        dirty = true;
+                    } else {
+                        if !crate::agents::codex::composer_holds_text(&screen) {
+                            self.dispatch_codex(id, crate::agents::codex::dispatch::Action::Plan);
+                        }
+                        continue;
                     }
+                } else {
+                    if !local {
+                        self.want_person(&sid);
+                        continue;
+                    }
+                    match self.drive_codex_plan(id, ticket, &sid, &screen, now) {
+                        PlanStep::Wait => continue,
+                        PlanStep::Taken => {}
+                        PlanStep::GaveUp => {
+                            submit = false;
+                            gave_up = true;
+                        }
+                    }
+                    dirty = true;
                 }
-                dirty = true;
             }
             if let Some(due) = self.codex_input_due.get(&id).copied() {
+                // A legacy paste recovered after handover still owns only
+                // its visible draft. Do not replace it with a second send.
+                if !local {
+                    self.want_person(&sid);
+                    continue;
+                }
+                if bound_send
+                    && !self.owed.get(&id).is_some_and(|o| {
+                        o.sent.as_ref().is_some_and(|w| {
+                            crate::agents::codex::composer_shows(&screen, &w.text)
+                                || crate::agents::codex::shell_box_shows(&screen, &w.text)
+                        })
+                    })
+                {
+                    continue;
+                }
                 if now < due {
                     continue;
                 }
@@ -6761,6 +6832,51 @@ impl Daemon {
                 }
             }
             let shell = submit && !pending_prefill && !brief && road::is_shell(&text);
+            if bound_plan && submit && !pending_prefill && !brief && text.trim() == "/plan" {
+                if !crate::agents::codex::composer_holds_text(&screen) {
+                    dirty |= self.dispatch_codex(id, crate::agents::codex::dispatch::Action::Plan);
+                }
+                continue;
+            }
+            let bound_submit = bound_send
+                && submit
+                && !text.trim().is_empty()
+                && (shell || !road::is_command(&text) || brief || pending_prefill);
+            if bound_submit {
+                if crate::agents::codex::composer_holds_text(&screen) {
+                    continue;
+                }
+                if shell && board_words {
+                    self.release_codex_shell(id, ticket);
+                    dirty = true;
+                    continue;
+                }
+                if let Some(owed) = self.owed.get_mut(&id) {
+                    owed.sent_at = Some(now);
+                    owed.sent.clone_from(&owed.parked);
+                }
+                if brief {
+                    self.board.sessions.iter_mut().find(|s| s.id == id).unwrap().ticket_read = true;
+                }
+                let action = if shell {
+                    crate::agents::codex::dispatch::Action::Shell {
+                        turn: None,
+                        command: text[1..].into(),
+                    }
+                } else {
+                    crate::agents::codex::dispatch::Action::Start {
+                        text: mesimon_core::text::scrub_text(&text),
+                        plan: plan_required,
+                        expected_turn,
+                    }
+                };
+                dirty |= self.dispatch_codex(id, action);
+                continue;
+            }
+            if !local {
+                self.want_person(&sid);
+                continue;
+            }
             if shell {
                 if crate::agents::codex::composer_holds_text(&screen)
                     || self.backend.paste_after_literal(&sid, "!", &text[1..]).is_err()
@@ -6882,6 +6998,7 @@ impl Daemon {
         self.codex_plan_typed.remove(&id);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.codex_plan_owed = false;
+            rec.codex_plan_required = taken;
         }
         if taken {
             self.feed.board("automation", "codex_plan_mode", Some(ticket));
@@ -7533,6 +7650,11 @@ impl Daemon {
             .owed
             .iter()
             .filter_map(|(id, o)| {
+                if self.board.session(*id).is_some_and(|s| s.codex_dispatch.is_some())
+                    && o.sent_at.is_some()
+                {
+                    return None;
+                }
                 let untaken = o.sent.clone().filter(|_| o.frame.is_some() && !o.taken);
                 o.parked.clone().or(untaken).map(|words| (*id, words))
             })
@@ -7588,6 +7710,9 @@ impl Daemon {
     /// person's own prompt, and its ack drops them as it drops any ask.
     fn repark_codex_after_restart(&mut self, id: uuid::Uuid) -> bool {
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else { return false };
+        if rec.codex_dispatch.is_some() {
+            return false;
+        }
         let Some(unsent) = rec.unsent.take() else { return false };
         if !rec.state.has_pane() || rec.codex_submit_sent || self.owed.contains_key(&id) {
             self.journal.line(&format!("session {id}'s unsent words dropped on restart"));
@@ -12329,7 +12454,8 @@ impl Daemon {
             // The crown's own wake, pasted and waiting for its Enter, is
             // not a draft: the box is mesimon's until it is changed.
             SessionKind::Codex => {
-                crate::agents::codex::composer_holds_text(screen)
+                self.codex_view(id, screen)
+                    .is_some_and(|view| crate::agents::codex::composer_holds_text(&view))
                     && !self.owed.get(&id).is_some_and(|o| {
                         o.ack.is_crown_wake()
                             && o.sent.as_ref().is_some_and(|w| {
@@ -12755,6 +12881,9 @@ impl Daemon {
         }
         if seat.is_none() || self.owed.contains_key(&id) {
             self.wake_not_entered(id);
+            return;
+        }
+        if seat.is_some_and(|s| s.codex_dispatch.is_some()) {
             return;
         }
         let handed = seat.and_then(|s| s.unsent.as_ref()).is_some_and(|u| u.text == text);
@@ -17721,6 +17850,14 @@ impl Daemon {
         };
         let sid = rec.sid16();
         let owed = self.owed.get(&id).expect("due steer");
+        let has_side_chats = rec.codex_has_side_chats;
+        if has_side_chats
+            && !self
+                .screen_since(&sid, owed.screen_after)
+                .is_some_and(|screen| self.codex_view(id, screen).is_some())
+        {
+            return false;
+        }
         let expected = owed
             .sent
             .as_ref()
@@ -17742,7 +17879,17 @@ impl Daemon {
             std::thread::spawn(move || {
                 if let Ok(target) = steer::target(&backend, &sid, key.as_deref()) {
                     if crate::agents::codex::steer_presses(expected.as_deref(), None, || {
-                        backend.capture_input_screen(&target).ok()
+                        let screen = backend.capture_input_screen(&target).ok()?;
+                        if has_side_chats {
+                            let activities = backend.client_activities(&format!("={sid}")).ok()?;
+                            if PaneClients::of(&activities, now_ms(), crownwake::person_idle_ms())
+                                == PaneClients::Here
+                            {
+                                return None;
+                            }
+                        }
+                        crate::agents::codex::selected_view(&screen, has_side_chats)
+                            .map(std::borrow::Cow::into_owned)
                     }) && steer::check(&tx, id, receipt).is_ok()
                     {
                         let _ = backend.send_enter(&target);
@@ -20207,6 +20354,9 @@ impl Daemon {
                 self.backend.send_enter(&sid)
             }
             SessionKind::Codex => {
+                if !self.codex_local_allowed(session, &sid, &screen) {
+                    return Err(codex_input::RETURN_TO_CODEX);
+                }
                 crate::plan_dialog::codex_at_default(&screen)?;
                 self.backend.send_enter(&sid)
             }
@@ -20279,6 +20429,7 @@ impl Daemon {
                     }
                     changed = true;
                 }
+                Err(codex_input::RETURN_TO_CODEX) => {}
                 Err(why) => {
                     let tries = self.plan_accept_tries.entry(id).or_insert(0);
                     *tries += 1;
@@ -22049,6 +22200,12 @@ impl Daemon {
             SessionRecord::new(id, kind, ticket, argv.clone(), cwd.display().to_string(), state);
         rec.state_changed_at = Some(now_ms());
         rec.codex_generation = spec.generation;
+        rec.codex_has_side_chats = false;
+        rec.codex_dispatch = None;
+        rec.codex_dispatch_start = false;
+        rec.codex_dispatch_since = 0;
+        rec.codex_dispatch_turn = None;
+        rec.codex_plan_required = false;
         rec.started_by = started_by;
         rec.road = road;
         rec.native = pick.native();
@@ -24790,6 +24947,12 @@ impl Daemon {
             rec.road = road;
             rec.native = pick.native();
             rec.codex_generation = spec.generation;
+            rec.codex_has_side_chats = false;
+            rec.codex_dispatch = None;
+            rec.codex_dispatch_start = false;
+            rec.codex_dispatch_since = 0;
+            rec.codex_dispatch_turn = None;
+            rec.codex_plan_required = false;
             rec.codex_plan_dialog_seen = false;
             rec.codex_plan_dismissed_turn = None;
             rec.codex_observed_seq = 0;
@@ -26828,6 +26991,96 @@ mod queued_person_push_tests {
             value[key] = field.clone();
         }
         vec![(session, Some(serde_json::from_value(value).unwrap()))]
+    }
+
+    #[test]
+    fn codex_side_frames_cannot_dismiss_the_selected_plan_after_handover() {
+        use mesimon_backend_tmux::InputScreen;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, ticket, _rx) = codex_review_seat(dir.path());
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        d.board.sessions[0].set_state(plan.clone());
+        d.board.sessions[0].codex_plan_dialog_seen = true;
+        d.board.sessions[0].observation_hold = true;
+        d.machines.insert(id, Machine::new(plan.clone(), now_ms()));
+        d.on_codex_snapshots(codex_snap(
+            id,
+            1,
+            &plan,
+            serde_json::json!({"has_side_chats":true,"observation_hold":true}),
+        ));
+        let sid = d.board.session(id).unwrap().sid16();
+        assert!(d.board.session(id).unwrap().codex_has_side_chats, "same-sequence handover");
+        let screen = |text: &str, cursor| InputScreen {
+            lines: text.lines().map(str::to_owned).collect(),
+            cursor,
+        };
+        let sidebar = " Renamed draft ×                    +\n\n\n\n\n› Side words\n\n  gpt-5.4 · Agent\n  Side from main thread · ⌃/ to switch";
+        let too_short = "› Side words\n\n  status";
+        for (name, text, cursor) in [
+            ("narrow side", sidebar, Some((9, 5))),
+            ("native zoom", sidebar, Some((9, 5))),
+            ("failed close kept side", sidebar, Some((9, 5))),
+            ("truncated", too_short, Some((9, 0))),
+        ] {
+            let frames = HashMap::from([(sid.clone(), screen(text, cursor))]);
+            assert!(!d.probe_codex_startup(&frames, now_ms()), "{name}");
+            assert_eq!(d.board.sessions[0].state, plan, "{name}");
+            assert!(d.board.sessions[0].codex_plan_dialog_seen);
+            assert!(d.board.sessions[0].observation_hold);
+            assert!(d.board.sessions[0].codex_plan_dismissed_turn.is_none());
+        }
+        // Foreground chrome can be proven with side history after a retained
+        // return, after hiding even if unsubscribe failed, and after discard.
+        for (name, footer) in [
+            ("toggle back", "  ← for agents · ? for shortcuts · ⌃/ for side"),
+            ("hidden sidebar", "  ← for agents · ? for shortcuts · ⌃/ for side"),
+            ("local discard", "  ← for agents · ? for shortcuts"),
+        ] {
+            let frame = screen(&format!("\n  >_ OpenAI Codex\n\n  Quote: Side from main thread\n\n› Ask Codex to do anything\n\n  gpt-5.4 · repo\n{footer}"), Some((2, 5)));
+            assert!(d.codex_view(id, &frame).is_some(), "{name}");
+            if name == "local discard" {
+                assert!(d.probe_codex_startup(&HashMap::from([(sid.clone(), frame)]), now_ms()));
+            }
+        }
+        assert_eq!(d.board.sessions[0].codex_plan_dismissed_turn.as_deref(), Some("turn"));
+        assert!(!d.board.sessions[0].observation_hold);
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
+    }
+
+    #[test]
+    fn codex_idle_shell_receipt_releases_pending_send_without_a_task_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, ticket, _rx) = codex_review_seat(dir.path());
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let delivery = uuid::Uuid::new_v4();
+        let rec = &mut d.board.sessions[0];
+        rec.pending_submit = true;
+        rec.observation_hold = true;
+        rec.codex_dispatch = Some(delivery);
+        d.owed.insert(
+            session,
+            Owed::launch(
+                ticket,
+                Parked { text: "!pwd".into(), brief: false, title: false },
+                Ack::PROMPT,
+            ),
+        );
+        d.on_codex_snapshots(codex_snap(
+            session,
+            1,
+            &end,
+            serde_json::json!({
+                "receipt":{"id":delivery,"outcome":{"ShellCompleted":{"item":"shell-item"}}}
+            }),
+        ));
+        let rec = d.board.session(session).unwrap();
+        assert!(!rec.pending_submit && !rec.observation_hold);
+        assert!(rec.codex_dispatch.is_none());
+        assert!(!d.owed.contains_key(&session));
+        assert_eq!(rec.codex_turn_id.as_deref(), Some("turn"));
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
+        assert!(!d.turns_open.contains(&ticket));
     }
 
     #[test]

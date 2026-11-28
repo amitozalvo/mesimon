@@ -171,6 +171,7 @@ struct DialogDelivery {
     /// alone, since a dialog the mod closed fires no `PostToolUse`, and one
     /// that does fire was the person's.
     by_mod: Option<String>,
+    by_codex: Option<uuid::Uuid>,
 }
 impl DialogDelivery {
     /// A delivery about to take its first step, within `walk_budget`'s
@@ -194,6 +195,7 @@ impl DialogDelivery {
             walk: Walk::default(),
             confirm: None,
             by_mod: None,
+            by_codex: None,
         }
     }
 }
@@ -2326,8 +2328,13 @@ impl Daemon {
                 self.control_settle_dialog(id, pending, "input_sent", None, "")
             }
             None if Instant::now() >= until => {
-                let screen = self.dialog_screen(id);
-                self.control_settle_dialog(id, pending, "input_sent", None, &screen);
+                if self.session_kind(id) == SessionKind::Codex {
+                    let screen = self.dialog_capture(id);
+                    self.control_settle_seen(id, pending, "input_sent", None, screen.as_deref());
+                } else {
+                    let screen = self.dialog_screen(id);
+                    self.control_settle_dialog(id, pending, "input_sent", None, &screen);
+                }
             }
             Some(DialogEdge::Closed) => {
                 self.control_settle_dialog(id, pending, "input_sent", None, "")
@@ -2451,7 +2458,7 @@ impl Daemon {
             .control
             .dialog_deliveries
             .iter()
-            .filter(|(_, p)| Instant::now() >= p.next)
+            .filter(|(_, p)| p.by_codex.is_none() && Instant::now() >= p.next)
             .map(|(id, _)| *id)
             .collect();
         for id in ready {
@@ -2496,6 +2503,27 @@ impl Daemon {
                 Deliverer::Board | Deliverer::BoardReview { .. } => self.dialog_waiting(id),
             };
             let standing = self.delivery_standing(id, &pending);
+            if allowed && Instant::now() < pending.deadline {
+                let bound = self
+                    .codex_input_seat(id)
+                    .filter(|seat| !seat.native_answer)
+                    .and_then(|seat| seat.answer.as_ref())
+                    .filter(|(request, _)| request == &pending.request);
+                if let Some(((_, request), answer)) =
+                    bound.zip(standing.and_then(codex_bound_answer))
+                {
+                    let request = *request;
+                    pending.by_codex = Some(request);
+                    self.control.dialog_deliveries.insert(id, pending);
+                    if !self.dispatch_codex(
+                        id,
+                        crate::agents::codex::dispatch::Action::Answer { request, answer },
+                    ) {
+                        self.control_codex_answer_fallback(id);
+                    }
+                    continue;
+                }
+            }
             // A session whose mod speaks `answer` takes the whole answer in
             // one frame (T-576): no screen is read, no key is sent, a batch
             // or a several-choice question is answered whole, and the mod
@@ -2540,6 +2568,25 @@ impl Daemon {
             // A plan sent back tells a capture that failed from an empty
             // screen (T-943): it is no sign of the dialog, gone or there.
             let capture = self.dialog_capture_cursor(id);
+            if allowed
+                && standing.is_some()
+                && capture.is_none()
+                && self.board.session(id).is_some_and(|s| s.codex_has_side_chats)
+            {
+                if Instant::now() < pending.deadline {
+                    pending.next = Instant::now() + Duration::from_millis(250);
+                    self.control.dialog_deliveries.insert(id, pending);
+                } else {
+                    self.control_settle_seen(
+                        id,
+                        pending,
+                        "unknown",
+                        Some(codex_input::RETURN_TO_CODEX.into()),
+                        None,
+                    );
+                }
+                continue;
+            }
             let unseen =
                 capture.is_none() && matches!(pending.answer, DeliveryAnswer::Revise { .. });
             let (screen, cols, cursor_x) = capture.unwrap_or_default();
@@ -2736,6 +2783,70 @@ impl Daemon {
 
     /// The request `pending` answers on `id`, while it stands (T-873): the
     /// dialog projected for it, or the Codex approval's wait.
+    pub(super) fn control_has_codex_answer(&self, id: uuid::Uuid) -> bool {
+        self.control.dialog_deliveries.get(&id).is_some_and(|p| p.by_codex.is_some())
+    }
+
+    pub(super) fn control_codex_answer_fallback(&mut self, id: uuid::Uuid) {
+        if let Some(pending) = self.control.dialog_deliveries.get_mut(&id) {
+            pending.by_codex = None;
+            pending.next = Instant::now() + Duration::from_millis(250);
+        }
+    }
+
+    pub(super) fn control_codex_answer_allowed(&self, id: uuid::Uuid, request: uuid::Uuid) -> bool {
+        let Some(pending) = self.control.dialog_deliveries.get(&id) else { return false };
+        if pending.by_codex != Some(request)
+            || Instant::now() >= pending.deadline
+            || self.delivery_standing(id, pending).and_then(codex_bound_answer).is_none()
+            || !self
+                .codex_input_seat(id)
+                .and_then(|s| s.answer.as_ref())
+                .is_some_and(|(current, offer)| current == &pending.request && *offer == request)
+        {
+            return false;
+        }
+        match pending.by {
+            Deliverer::Phone { grant, device, .. } => {
+                let approval = matches!(pending.answer, DeliveryAnswer::Approval { .. });
+                let action =
+                    if approval { Action::ApproveExisting } else { Action::PromptExisting };
+                self.control_granted(grant, device)
+                    && !authorize(&pending.by.principal(), &action, &Resource::Session { id })
+                        .denied()
+                    && self.control_target(&pending.ticket.to_string(), &id.to_string()) == Some(id)
+                    && if approval { self.approval_waiting(id) } else { self.dialog_waiting(id) }
+            }
+            Deliverer::Crown { crown, session, .. } => {
+                self.crown_answer_allowed(crown, session, pending.ticket, id)
+            }
+            Deliverer::Board | Deliverer::BoardReview { .. } => self.dialog_waiting(id),
+        }
+    }
+
+    pub(super) fn control_codex_answer_result(&mut self, id: uuid::Uuid, answered: bool) {
+        let Some(mut pending) = self.control.dialog_deliveries.remove(&id) else { return };
+        if pending.by_codex.is_none() {
+            self.control.dialog_deliveries.insert(id, pending);
+            return;
+        }
+        if answered {
+            pending.steps = 1;
+            if let Deliverer::Crown { crown, prior, .. } = &mut pending.by {
+                *prior = Some(self.turn_asks.get(&pending.ticket).copied());
+                self.mark_turn(pending.ticket, TurnAsk::Crown(*crown));
+            }
+        }
+        let reason = (!answered).then(|| "Codex did not confirm this answer".into());
+        self.control_settle_seen(
+            id,
+            pending,
+            if answered { "answered" } else { "unknown" },
+            reason,
+            None,
+        );
+    }
+
     fn delivery_standing<'a>(
         &'a self,
         id: uuid::Uuid,
@@ -2813,6 +2924,9 @@ impl Daemon {
     /// `dialog_capture` with the pane's width in columns (T-1227), which
     /// tells a Codex dialog's wrap from a line break of its own.
     fn dialog_capture_sized(&self, id: uuid::Uuid) -> Option<(String, u16)> {
+        if self.session_kind(id) == SessionKind::Codex {
+            return self.dialog_capture_cursor(id).map(|(screen, cols, _)| (screen, cols));
+        }
         match self.pane_tail(id, MAX_PANE_TAIL_LINES) {
             Response::PaneTail { lines, cols } => Some((lines.join("\n"), cols)),
             _ => None,
@@ -2825,7 +2939,24 @@ impl Daemon {
     fn dialog_capture_cursor(&self, id: uuid::Uuid) -> Option<(String, u16, Option<usize>)> {
         let rec = self.board.session(id).filter(|rec| rec.state.has_pane())?;
         let n = usize::from(MAX_PANE_TAIL_LINES);
-        let (lines, cols, cursor) = self.backend.capture_tail_cursor(&rec.sid16(), n).ok()?;
+        let sid = rec.sid16();
+        let (lines, cols, cursor) = self.backend.capture_tail_cursor(&sid, n).ok()?;
+        if rec.kind == SessionKind::Codex && rec.codex_has_side_chats {
+            let screen = self.backend.capture_input_screen(&sid).ok()?;
+            // Use the one complete capture for recognition and for the key.
+            // Padding/wrapping follows the actual split width.
+            if !self.codex_local_allowed(id, &sid, &screen) {
+                return None;
+            }
+            let width = crate::agents::codex::split_column(&screen)?.map_or(cols, |at| at as u16);
+            let view = self.codex_view(id, &screen)?.into_owned();
+            return bounded_dialog_capture(
+                rec.kind,
+                view.lines,
+                width,
+                view.cursor.map(|(x, _)| x),
+            );
+        }
         bounded_dialog_capture(rec.kind, lines, cols, cursor)
     }
 
@@ -7662,6 +7793,25 @@ fn dialog_shape_for(kind: SessionKind, dialog: &api::Dialog, screen: &str) -> bo
 /// `Yes, implement this plan`, T-420). Words typed into the question's
 /// notes, several questions, several choices and a plan sent back are
 /// unmeasured and stay the pane's.
+fn codex_bound_answer(standing: Standing<'_>) -> Option<crate::agents::codex::dispatch::Answer> {
+    use crate::agents::codex::dispatch::Answer;
+    match standing {
+        Standing::Dialog(dialog, response) => {
+            let api::DialogContent::Questions { questions } = &dialog.content else { return None };
+            let Plan::Single(api::QuestionAnswer::Choice { index }) =
+                dialog_plan(dialog, response)?
+            else {
+                return None;
+            };
+            let [question] = questions.as_slice() else { return None };
+            let label = question.options.get(index)?.label.clone();
+            Some(Answer::Choice { label })
+        }
+        Standing::Approval(p, true) if p.tool == "command" => Some(Answer::AllowCommand),
+        _ => None,
+    }
+}
+
 fn codex_takes(dialog: &api::Dialog, response: &api::DialogAnswer) -> bool {
     match (&dialog.content, dialog_plan(dialog, response)) {
         (api::DialogContent::Questions { questions }, Some(Plan::Single(answer))) => {

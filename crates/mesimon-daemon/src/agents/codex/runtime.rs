@@ -1,7 +1,10 @@
 //! A tmux-owned supervisor for the native Codex UI and its dedicated server.
 //!
-//! JSON messages cross the relay unchanged. Observation never acknowledges an
-//! approval, starts a turn, or modifies the user's conversation.
+//! Native observations follow the existing relay. The board's authorized
+//! input uses the same connection and the same observation ledger. The
+//! independent audit connection remains read-only.
+
+mod board_input;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -737,6 +740,7 @@ fn relay_connected(
     ];
     let mut publish_by = None;
     let heartbeat_interval = observation.heartbeat_interval();
+    let mut board_input = board_input::BoardInput::default();
     loop {
         if signals.terminated() {
             return Ok(());
@@ -761,7 +765,11 @@ fn relay_connected(
         // streamed replies. No additional initialize/subscription is injected.
         let mut native_drained = false;
         for _ in 0..32 {
-            let Some(message) = receive(&mut native).context("read native Codex")? else {
+            let next = match board_input.take_native() {
+                Some(frame) => Some(Message::Text(frame.to_string().into())),
+                None => receive(&mut native).context("read native Codex")?,
+            };
+            let Some(mut message) = next else {
                 native_drained = true;
                 break;
             };
@@ -770,7 +778,15 @@ fn relay_connected(
             }
             if let Message::Text(text) = &message {
                 publish_by.get_or_insert_with(|| Instant::now() + PUBLISH_INTERVAL);
-                observation.before_native_forward(config, &serde_json::from_str::<Value>(text)?)?;
+                let mut frame = serde_json::from_str::<Value>(text)?;
+                let original_id = frame["id"].clone();
+                if !board_input.native(&mut frame, observation)? {
+                    continue;
+                }
+                observation.before_native_forward(config, &frame)?;
+                if original_id != frame["id"] {
+                    message = Message::Text(frame.to_string().into());
+                }
             }
             let closed = matches!(message, Message::Close(_));
             upstream.send(message).context("forward native Codex message")?;
@@ -786,7 +802,7 @@ fn relay_connected(
         }
         let mut upstream_drained = false;
         for _ in 0..32 {
-            let Some(message) = receive(&mut upstream).context("read Codex app-server")? else {
+            let Some(mut message) = receive(&mut upstream).context("read Codex app-server")? else {
                 upstream_drained = true;
                 break;
             };
@@ -795,7 +811,14 @@ fn relay_connected(
             }
             if let Message::Text(text) = &message {
                 publish_by.get_or_insert_with(|| Instant::now() + PUBLISH_INTERVAL);
-                observation.before_server_forward(config, serde_json::from_str::<Value>(text)?)?;
+                let mut frame = serde_json::from_str::<Value>(text)?;
+                let original_id = frame["id"].clone();
+                if !board_input.server(config, observation, &mut frame)? {
+                    continue;
+                }
+                if original_id != frame["id"] {
+                    message = Message::Text(frame.to_string().into());
+                }
             }
             let closed = matches!(message, Message::Close(_));
             native.send(message).context("forward Codex app-server message")?;
@@ -806,6 +829,11 @@ fn relay_connected(
         if native_drained && upstream_drained {
             // A fair-batch boundary is not proof that the observation queue
             // is empty. Do not apply an audit ahead of already queued work.
+            if let Some(frame) = board_input.next(config, observation)? {
+                upstream
+                    .send(Message::Text(frame.to_string().into()))
+                    .context("forward board Codex input")?;
+            }
             if observation.poll_audit(config, &signals.wake)? {
                 publish_by = Some(Instant::now());
             }
@@ -1002,6 +1030,10 @@ impl Observation {
                 compaction_completed: false,
                 collaboration_mode: None,
                 side_work_hold: false,
+                has_side_chats: false,
+                bound_input: false,
+                receipt: None,
+                answer_offer: None,
                 resumed_side_parent: None,
             },
             ledger: None,
@@ -1035,18 +1067,28 @@ impl Observation {
     }
 
     fn before_native_forward(&mut self, config: &RuntimeConfig, frame: &Value) -> Result<()> {
-        let before = self.snapshot.launch_phase;
+        let before = (self.snapshot.launch_phase, self.snapshot.has_side_chats);
         self.outgoing(frame)?;
-        if before != self.snapshot.launch_phase {
+        if before != (self.snapshot.launch_phase, self.snapshot.has_side_chats) {
             self.publish(config)?;
         }
         Ok(())
     }
 
     fn before_server_forward(&mut self, config: &RuntimeConfig, frame: Value) -> Result<()> {
-        let before = (self.snapshot.launch_phase, self.snapshot.thread_id.clone());
+        let before = (
+            self.snapshot.launch_phase,
+            self.snapshot.thread_id.clone(),
+            self.snapshot.has_side_chats,
+        );
         self.incoming(config, frame)?;
-        if before != (self.snapshot.launch_phase, self.snapshot.thread_id.clone()) {
+        if before
+            != (
+                self.snapshot.launch_phase,
+                self.snapshot.thread_id.clone(),
+                self.snapshot.has_side_chats,
+            )
+        {
             self.publish(config)?;
         }
         Ok(())
@@ -1170,6 +1212,11 @@ impl Observation {
     /// is unanswered; else selected once a conversation is; else the
     /// launch's own starting phase.
     fn derive_phase(&mut self) {
+        self.snapshot.has_side_chats = !self.side_threads.is_empty()
+            || self
+                .pending
+                .values()
+                .any(|selection| matches!(selection.role, Role::Side | Role::Unresolved));
         self.snapshot.launch_phase = if self.selection_unconfirmed
             || self
                 .pending
@@ -1968,7 +2015,7 @@ mod tests {
             .map(|(_, errno)| io::Error::from_raw_os_error(errno))
     }
 
-    fn config() -> RuntimeConfig {
+    pub(super) fn config() -> RuntimeConfig {
         RuntimeConfig {
             session: uuid::Uuid::nil(),
             generation: 1,
@@ -1985,7 +2032,7 @@ mod tests {
         }
     }
 
-    fn selected() -> Observation {
+    pub(super) fn selected() -> Observation {
         let mut observer = Observation::new(&config());
         observer.outgoing(&json!({"id":1,"method":"thread/start","params":{}})).unwrap();
         observer
@@ -2001,6 +2048,60 @@ mod tests {
     fn event(observer: &mut Observation, thread: &str, method: &str, mut params: Value) {
         params["threadId"] = json!(thread);
         observer.incoming(&config(), json!({"method":method,"params":params})).unwrap();
+    }
+
+    #[test]
+    fn codex_first_pending_side_selection_publishes_before_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = RuntimeConfig {
+            snapshot_path: dir.path().join("snapshot.json"),
+            preview_path: dir.path().join("preview.json"),
+            ..config()
+        };
+        let mut observer = selected();
+        observer.publish(&cfg).unwrap();
+        let sequence = observer.snapshot.sequence;
+        let read = || -> Snapshot {
+            serde_json::from_slice(&std::fs::read(&cfg.snapshot_path).unwrap()).unwrap()
+        };
+        assert!(!read().has_side_chats);
+        observer.before_native_forward(&cfg, &json!({
+            "id":"fork","method":"thread/fork","params":{"threadId":"main","attachToSource":true}
+        })).unwrap();
+        assert_eq!(read().launch_phase, LaunchPhase::Selected);
+        assert!(read().has_side_chats);
+        assert_eq!(read().sequence, sequence);
+        observer.before_server_forward(&cfg, json!({"id":"fork","error":{"code":-32600}})).unwrap();
+        assert!(!read().has_side_chats);
+
+        observer.before_native_forward(&cfg, &json!({
+            "id":"retained-fork","method":"thread/fork","params":{"threadId":"main","attachToSource":true}
+        })).unwrap();
+        observer
+            .before_server_forward(
+                &cfg,
+                json!({"id":"retained-fork","result":{
+                    "thread":{"id":"side","attachedToThreadId":"main","status":{"type":"idle"}}
+                }}),
+            )
+            .unwrap();
+        for (id, result) in [
+            ("failed-close", json!({"id":"failed-close","error":{"code":-32600}})),
+            ("discard", json!({"id":"discard","result":{"status":"unsubscribed"}})),
+        ] {
+            observer
+                .before_native_forward(
+                    &cfg,
+                    &json!({
+                        "id":id,"method":"thread/unsubscribe","params":{"threadId":"side"}
+                    }),
+                )
+                .unwrap();
+            observer.before_server_forward(&cfg, result).unwrap();
+            observer.publish(&cfg).unwrap();
+            assert!(read().has_side_chats, "{id} is lifecycle evidence, not keyboard focus");
+            assert_eq!(read().thread_id.as_deref(), Some("main"));
+        }
     }
 
     fn idle_audit(observer: &Observation, ids: &[&str]) -> Audit {
