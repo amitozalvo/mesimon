@@ -53497,7 +53497,10 @@ flag was never the problem. `set_manual_merge`, `train::lane` and `train_could_t
     - `until hold_ticket returns it` and `merge_ticket still merges` appear under an
       autonomous crown on a local-merge board alone;
     - a supervised crown's receipt says a person returns it with `t`, and offers no
-      `merge_ticket`.
+      `merge_ticket`;
+    - an owner-only ticket (imported, `effective_execution_policy`) gets no `merge_ticket`
+      offer under any crown, since `merge_ticket` refuses it ("requires a human to merge
+      it"); the autonomous crown's own return stays (Round 3).
   - On a pull-request board the receipt says the hold stops only the train's rebase asks and
     does not decide how the commits land, merged or not.
     - A leg with no remote is the person's to merge, the rest the forge's, and a follow-up
@@ -53510,8 +53513,9 @@ flag was never the problem. `set_manual_merge`, `train::lane` and `train_could_t
 
 **Refuted.** Keeping T-956's inert `t` and holding only through the crown. The person is the
 one who usually prompts a merged ticket again, and the crown's hold must not be the only road.
-`next merge ∙ by hand` was also dropped (T-1493's plan review): on a PR board the forge, not a
-person, lands the next merge.
+`next merge ∙ by hand` was also dropped (T-1493's plan review): on a PR board a leg with a
+remote lands through the forge, not by a person's hand (a remote-less leg is still the
+person's, as below).
 
 **Tests.**
 - `crown_hold_e2e::the_crown_holds_a_ticket_out_of_the_train_for_review` step 5:
@@ -53524,6 +53528,11 @@ person, lands the next merge.
   same complete receipt on both boards, and then the follow-up's real merger, `person` with
   `local merge by the person, no remote` versus `forge`; an unmerged ticket's receipt offers no
   `merge_ticket`.
+- `an_owner_only_ticket_s_merged_hold_offers_no_merge_and_still_returns`, on an imported
+  ticket the person started, under an autonomous crown:
+  - the complete receipt, with no `merge_ticket`;
+  - after the follow-up the merger reads `person`, and `merge_ticket` is refused;
+  - `hold_ticket` still returns it.
 - `a_supervised_crown_s_merged_hold_promises_no_return_and_no_merge`:
   - the complete supervised receipt;
   - the return is refused;

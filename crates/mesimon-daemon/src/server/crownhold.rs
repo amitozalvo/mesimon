@@ -186,7 +186,8 @@ impl Daemon {
             Some(HoldBy::Crown) => {
                 // A merged branch's hold is for the commits to come (T-1577).
                 // The receipt promises only what this crown may do: a
-                // supervised crown neither returns nor merges, and on a
+                // supervised crown neither returns nor merges, nor does any
+                // crown merge an owner-only ticket, and on a
                 // pull-request board merge_ticket refuses and the hold
                 // decides no landing: a leg with no remote is the person's
                 // to merge, the rest the forge's, a follow-up maybe both.
@@ -220,7 +221,14 @@ impl Daemon {
                          {until}, and its delivery wakes this session"
                     ),
                 };
-                if changed && autonomous && !prs {
+                // A ticket whose words came from outside (imported, owner
+                // only) is a person's to merge, whatever the crown's mode:
+                // merge_ticket refuses it, though the crown returns its hold.
+                let crown_merges = self
+                    .board
+                    .ticket(target)
+                    .is_some_and(|t| t.effective_execution_policy().allows_automation());
+                if changed && autonomous && !prs && crown_merges {
                     s.push_str(if merged {
                         ", and merge_ticket still merges them"
                     } else {

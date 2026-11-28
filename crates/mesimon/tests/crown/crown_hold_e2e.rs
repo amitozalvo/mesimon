@@ -1085,3 +1085,96 @@ fn a_supervised_crown_s_merged_hold_promises_no_return_and_no_merge() {
     }
     assert!(!is_ancestor(&h.repo, &branch, "main"), "nothing merged the follow-up");
 }
+
+/// An imported ticket is owner-only (T-1577): under an autonomous crown its
+/// merged hold's receipt offers no `merge_ticket`, which refuses it, while
+/// the crown still returns its own hold. The person starts its agent; the
+/// first commit lands; the crown holds; the follow-up reads the person as
+/// its merger, `merge_ticket` is refused, and `hold_ticket` returns it.
+#[test]
+fn an_owner_only_ticket_s_merged_hold_offers_no_merge_and_still_returns() {
+    use mesimon_core::content::{ImportOrigin, TicketContent};
+    let Some(h) = Harness::boot_with_env(
+        "crown_hold_owner_only",
+        Some(RECORDING_STUB),
+        &[
+            ("MESIMON_NO_TAG_SEED", "1"),
+            ("MESIMON_PANE_QUIET_MS", "600000"),
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+        ],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let mut c = h.client("crown_hold_owner_only");
+    let a = c.create_ticket("coordinate");
+    let w = match c.request(Command::ImportTicket {
+        column: "TODO".into(),
+        content: TicketContent { title: "imported, owner only".into(), notes: vec![] },
+        origin: ImportOrigin { source: ulid::Ulid::new(), item: ulid::Ulid::new() },
+    }) {
+        Response::Imported { id, .. } => id,
+        other => panic!("import: {other:?}"),
+    };
+    let kw = c.key_of(w);
+    let sa = c.spawn_claude(a);
+    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.one_turn(&mut c, sa);
+    assert!(c.board().crown_mode.merges(), "the crown is autonomous");
+    // The person starts it, at the keyboard: an imported ticket's own road.
+    match c.request(Command::SpawnSession {
+        ticket: w,
+        kind: mesimon_core::board::SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    }) {
+        Response::Spawned { .. } | Response::Provisioning => {}
+        other => panic!("the person's start: {other:?}"),
+    }
+    let path = std::path::PathBuf::from(wait_attached(&mut c, w).path.expect("a path"));
+    let branch = c.agent_read(sa, &kw).unwrap().branch.expect("a branch");
+    commit(&path, "one.txt");
+    git(&h.repo, &["merge", "-q", "--ff-only", &branch]);
+    wait_until(std::time::Duration::from_secs(10), "the flags to read it merged", || {
+        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("merged")
+    });
+
+    let (held, by, changed, detail) = hold_now(&mut c, sa, &kw, true).unwrap();
+    assert!(held && changed, "{detail}");
+    assert_eq!(by, "crown");
+    assert_eq!(
+        detail,
+        format!(
+            "{kw}'s branch is already merged, and no merge is undone: the hold keeps the \
+             commits to come out of the merge train, which neither merges them nor asks its \
+             agent to rebase until hold_ticket returns it; their delivery wakes this session"
+        )
+    );
+    commit(&path, "two.txt");
+    wait_until(std::time::Duration::from_secs(10), "the flags to read it ahead", || {
+        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("ahead")
+    });
+    let view = c.agent_read(sa, &kw).unwrap();
+    let merge = view.merge.expect("a branch has a merger");
+    assert_eq!(merge.by, "person", "{}", merge.why);
+    match c.send(
+        Principal::Agent { session: sa },
+        Command::AgentMergeTicket { key: kw.clone(), seen: view.seen },
+    ) {
+        Response::Err { message } => assert!(message.contains("human"), "{message}"),
+        Response::Merge { outcome, detail, .. } => {
+            assert!(
+                !matches!(outcome, mesimon_core::command::MergeOutcome::Merged),
+                "merge_ticket merged an owner-only ticket: {detail}"
+            );
+            assert!(detail.contains("human"), "{detail}");
+        }
+        other => panic!("merge_ticket on an owner-only ticket: {other:?}"),
+    }
+    assert!(!is_ancestor(&h.repo, &branch, "main"), "nothing merged the follow-up");
+    // The crown's own hold is still the crown's to return.
+    let (held, _, changed, detail) = hold_now(&mut c, sa, &kw, false).unwrap();
+    assert!(!held && changed, "{detail}");
+    assert!(!flag(&mut c, w));
+}
