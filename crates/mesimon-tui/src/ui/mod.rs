@@ -113,7 +113,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     app.tip_area.set(None);
     draw_screen(f, app);
     // A picked link's look (T-1192), over whichever surface drew it.
-    let picked = pick::paint(f, app);
+    let marks = pick::paint(f, app);
     // The mouse's half (T-716): the hints the frame left whole are what a
     // click presses, and the hover lights what the pointer is over.
     let mut hits = app.hits.borrow_mut();
@@ -141,7 +141,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     drop(hits);
     // A ticket key's tip (T-1576), last: no hint is scraped from it, no
     // spot is recorded on it, and no selection copies it.
-    tip::paint(f, app, &picked);
+    tip::paint(f, app, &marks);
 }
 
 fn draw_screen(f: &mut Frame, app: &App) {

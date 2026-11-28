@@ -30,22 +30,17 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, LinkTarget, Mode, Screen};
 use crate::theme::Theme;
 
-/// Where a surface drew the words a tip may hang in, and what it knows of
-/// them: the ticket they belong to (its own key gets no tip, as Enter's
-/// link resolution skips it) and whether the rows are cut on either side
-/// (the note reader unwrapped, `w`), where a key at the cut edge may be
-/// part of a longer one.
+/// Where a surface drew the words a tip may hang in, and the ticket they
+/// belong to: its own key gets no tip, as Enter's link resolution skips it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TipArea {
     pub rect: Rect,
     pub ticket: Option<ulid::Ulid>,
-    pub cut_left: bool,
-    pub cut_right: bool,
 }
 
 impl TipArea {
     pub(crate) fn of(rect: Rect, ticket: Option<ulid::Ulid>) -> Self {
-        TipArea { rect, ticket, cut_left: false, cut_right: false }
+        TipArea { rect, ticket }
     }
 }
 
@@ -68,8 +63,8 @@ struct Anchor {
     walked: bool,
 }
 
-pub(super) fn paint(f: &mut Frame, app: &App, picked: &[Position]) {
-    let found = anchor(f.buffer_mut(), app, picked);
+pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
+    let found = anchor(app, marks);
     let Some((anchor, area)) = found else {
         app.tip_rise.set(None);
         return;
@@ -91,7 +86,7 @@ pub(super) fn paint(f: &mut Frame, app: &App, picked: &[Position]) {
     } else {
         0.0
     };
-    let Some(tip) = place(area.rect, anchor, &title, &meta) else {
+    let Some(tip) = place(area.rect, anchor, &title, &meta, anchor.walked) else {
         app.tip_rise.set(None);
         return;
     };
@@ -106,7 +101,7 @@ pub(super) fn paint(f: &mut Frame, app: &App, picked: &[Position]) {
 /// the surface (help, a tag chord, the merge dialog, a selection, any other
 /// mode); then a live walk's ticket key, and only it; an act's flash hangs
 /// none; with no pick, the key under the pointer.
-fn anchor(buf: &Buffer, app: &App, picked: &[Position]) -> Option<(Anchor, TipArea)> {
+fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
     let area = app.tip_area.get()?;
     if app.help
         || app.tag_armed.is_some()
@@ -126,68 +121,66 @@ fn anchor(buf: &Buffer, app: &App, picked: &[Position]) -> Option<(Anchor, TipAr
     match app.pick_drawn() {
         Some(None) => {
             let LinkTarget::Ticket(ticket) = app.picked_link()?.target else { return None };
-            let first = picked.first()?;
-            let row = picked.iter().filter(|p| p.y == first.y);
-            let x1 = row.map(|p| p.x).max()?;
-            if !area.rect.contains(*first) {
+            // The renderer marks every place the picked target is written;
+            // the tip hangs from the first, one contiguous run of it.
+            let (y, x0, x1) = first_run(marks.picked.iter().copied())?;
+            if !area.rect.contains(Position { x: x0, y }) {
                 return None;
             }
-            Some((Anchor { ticket, y: first.y, x0: first.x, x1, walked: true }, area))
+            Some((Anchor { ticket, y, x0, x1, walked: true }, area))
         }
         Some(Some(_)) => None,
         None => {
             if !app.prefs.mouse {
                 return None;
             }
-            let at = app.pointer.get()?;
-            let (key, x0, x1) = pointed(buf, area, at)?;
+            let (px, py) = app.pointer.get()?;
+            if !area.rect.contains(Position { x: px, y: py }) {
+                return None;
+            }
+            let (x0, x1, n) = pointed(&marks.keys, (px, py))?;
+            let key = format!("{}{n}", mesimon_core::board::KEY_PREFIX);
             let ticket = app.board.ticket_by_key(&key).map(|t| t.id)?;
             if Some(ticket) == area.ticket {
                 return None;
             }
-            Some((Anchor { ticket, y: at.1, x0, x1, walked: false }, area))
+            Some((Anchor { ticket, y: py, x0, x1, walked: false }, area))
         }
     }
 }
 
-/// The ticket key under the pointer at `at`, as the link finder reads the
-/// words there: the whole run of letters between blanks on that row, read
-/// by `links::extract` as one ticket key whose cells hold the pointer. A
-/// key inside a URL, an assignment or a path is no key (`MESIMON_TICKET=
-/// T-12`, `?id=T-12`, `msmn/T-12-x`), and neither is a run the surface cut
-/// at its edge or one ending in the cut mark, which may be a longer key.
-/// Returns the key and its first and last cells.
-fn pointed(buf: &Buffer, area: TipArea, at: (u16, u16)) -> Option<(String, u16, u16)> {
-    let r = area.rect;
+/// The first contiguous run of `cells` (in reading order): its row and its
+/// first and last cell.
+fn first_run(mut cells: impl Iterator<Item = Position>) -> Option<(u16, u16, u16)> {
+    let first = cells.next()?;
+    let mut x1 = first.x;
+    for p in cells {
+        if p.y != first.y || p.x != x1 + 1 {
+            break;
+        }
+        x1 = p.x;
+    }
+    Some((first.y, first.x, x1))
+}
+
+/// The ticket key under the pointer at `at`: the link the renderer marked
+/// there (`rich::ticket_marked`), resolved by the link finder before the
+/// words were wrapped, so the cells say which ticket whatever their letters
+/// are (`[T-1](T-2)` is T-2's, `界T-1` no key). Returns the run of cells
+/// wearing that mark around the pointer and the key's number.
+fn pointed(keys: &[(Position, u16)], at: (u16, u16)) -> Option<(u16, u16, u16)> {
     let (px, y) = at;
-    if !r.contains(Position { x: px, y }) {
-        return None;
+    let mark =
+        |x: u16| keys.binary_search_by(|(p, _)| (p.y, p.x).cmp(&(y, x))).ok().map(|i| keys[i].1);
+    let n = mark(px)?;
+    let (mut x0, mut x1) = (px, px);
+    while x0 > 0 && mark(x0 - 1) == Some(n) {
+        x0 -= 1;
     }
-    let blank = |x: u16| buf[(x, y)].symbol().trim().is_empty();
-    if blank(px) {
-        return None;
+    while mark(x1 + 1) == Some(n) {
+        x1 += 1;
     }
-    let (mut a, mut b) = (px, px);
-    while a > r.left() && !blank(a - 1) {
-        a -= 1;
-    }
-    while b + 1 < r.right() && !blank(b + 1) {
-        b += 1;
-    }
-    if (area.cut_left && a == r.left()) || (area.cut_right && b + 1 == r.right()) {
-        return None;
-    }
-    let run: String = (a..=b).map(|x| buf[(x, y)].symbol()).collect();
-    if run.ends_with('~') {
-        return None;
-    }
-    let links = mesimon_core::links::extract(&run);
-    let [link] = links.as_slice() else { return None };
-    let mesimon_core::links::Found::Ticket(key) = &link.target else { return None };
-    let at = run.find(key.as_str())?;
-    let x0 = a + run[..at].width() as u16;
-    let x1 = x0 + key.width() as u16 - 1;
-    (x0..=x1).contains(&px).then(|| (key.clone(), x0, x1))
+    Some((x0, x1, n))
 }
 
 /// The key under the pointer, lit as T-716's hover lights what it is over:
@@ -229,7 +222,7 @@ enum Row {
 /// two rows over the column row; then the title on one; then one row,
 /// `title ∙ COLUMN`. A surface with no room for even that, or too narrow
 /// for a frame and a few letters, hangs none.
-fn place(area: Rect, a: Anchor, title: &str, meta: &str) -> Option<Tip> {
+fn place(area: Rect, a: Anchor, title: &str, meta: &str, walked: bool) -> Option<Tip> {
     let max_w = MAX_W.min(area.width);
     if max_w < MIN_W {
         return None;
@@ -242,10 +235,7 @@ fn place(area: Rect, a: Anchor, title: &str, meta: &str) -> Option<Tip> {
             .map(|t| (t, Row::Title))
             .chain([(meta.clone(), Row::Meta)])
             .collect(),
-        vec![
-            (crate::text::truncate(title, text_w), Row::Title),
-            (meta.clone(), Row::Meta),
-        ],
+        vec![(crate::text::truncate(title, text_w), Row::Title), (meta.clone(), Row::Meta)],
         vec![(
             format!(
                 "{} ∙ {meta}",
@@ -267,17 +257,72 @@ fn place(area: Rect, a: Anchor, title: &str, meta: &str) -> Option<Tip> {
         } else {
             continue;
         };
-        let mut x = a.x0.saturating_sub(2).max(area.left());
-        if x + w > area.right() {
-            x = area.right().saturating_sub(w).max(area.left());
-        }
-        let y = if below { a.y + 1 } else { a.y - h };
         let mid = a.x0 + (a.x1 - a.x0) / 2;
+        let (x, w) = if walked && !below {
+            room_for_keys(area, a.x0, mid, w, max_w)
+        } else {
+            (fit_x(area, a.x0, w), w)
+        };
+        let y = if below { a.y + 1 } else { a.y - h };
         let notch = mid.clamp(x + 1, x + w - 2);
         let rect = Rect { x, y, width: w, height: h };
         return Some(Tip { rect, below, notch, rows, area });
     }
     None
+}
+
+/// The box's left edge: two cells left of the key, moved left to stay
+/// inside the surface's words.
+fn fit_x(area: Rect, x0: u16, w: u16) -> u16 {
+    let x = x0.saturating_sub(2).max(area.left());
+    if x + w > area.right() {
+        area.right().saturating_sub(w).max(area.left())
+    } else {
+        x
+    }
+}
+
+/// Where `enter open` stands in the bottom edge of a box at `x`, `w` wide,
+/// with the notch at `notch` in that edge (`None`: it is in the top edge):
+/// the first cell of ` enter open `, kept a rule cell clear of the corners
+/// and of the notch. Right-aligned as a dialog's keys are; left of the notch
+/// where that is the only room; `None` where neither side has it.
+fn keys_at(x: u16, w: u16, notch: Option<u16>) -> Option<u16> {
+    let seg = KEYS.width() as u16 + 2;
+    let right = (x + w).checked_sub(seg + 3).filter(|s| *s >= x + 2);
+    let clear = |s: u16| notch.is_none_or(|n| n + 2 <= s || s + seg + 1 <= n);
+    right
+        .filter(|s| clear(*s))
+        .or_else(|| Some(x + 2).filter(|s| s + seg + 3 <= x + w && clear(*s)))
+}
+
+/// A walked box hung above its key has the notch in the edge its keys are
+/// in: the box is widened, then moved, until ` enter open ` stands clear of
+/// the notch (T-1576 review: a short title dropped them). Where the surface
+/// is too narrow for both, the keys give way, never the notch.
+fn room_for_keys(area: Rect, x0: u16, mid: u16, w: u16, max_w: u16) -> (u16, u16) {
+    let seg = KEYS.width() as u16 + 2;
+    let mut w = w;
+    loop {
+        let x = fit_x(area, x0, w);
+        let notch = mid.clamp(x + 1, x + w - 2);
+        if keys_at(x, w, Some(notch)).is_some() {
+            return (x, w);
+        }
+        // Room right of the notch: the box reaches past it by the keys.
+        let reach = (notch + 2 + seg + 3).saturating_sub(x);
+        let next = reach.max(w + 1).min(max_w);
+        if next <= w {
+            // As wide as it goes: try the keys left of the notch, by moving
+            // the box right so the notch sits past them.
+            let x = (notch.saturating_sub(seg + 3)).max(area.left());
+            if x + w <= area.right() && keys_at(x, w, Some(notch)).is_some() && notch < x + w - 1 {
+                return (x, w);
+            }
+            return (fit_x(area, x0, w), w);
+        }
+        w = next;
+    }
 }
 
 /// `text` wrapped by words into at most `rows` rows of `width` cells, the
@@ -301,10 +346,10 @@ fn wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
             continue;
         }
         if line.is_empty() {
+            // Wider than a row on its own: cut where it stands, and it is
+            // spent (T-1576 review: it was laid again on the next row).
             line = crate::text::truncate(word, width);
-            if words.peek().is_none() {
-                break;
-            }
+            continue;
         }
         if out.len() + 1 == rows {
             let rest: Vec<&str> = std::iter::once(word).chain(words).collect();
@@ -385,8 +430,7 @@ fn draw(buf: &mut Buffer, app: &App, tip: &Tip, walked: bool, rise: f32) {
         };
         let cy = y + 1 + i as u16;
         let mut cx = x + 2;
-        for grapheme in unicode_segmentation::UnicodeSegmentation::graphemes(text.as_str(), true)
-        {
+        for grapheme in unicode_segmentation::UnicodeSegmentation::graphemes(text.as_str(), true) {
             let gw = grapheme.width() as u16;
             if gw == 0 || cx + gw > x + w - 2 {
                 break;
@@ -400,17 +444,14 @@ fn draw(buf: &mut Buffer, app: &App, tip: &Tip, walked: bool, rise: f32) {
     }
     // The keys in the bottom edge while walked, as a dialog's are: two
     // cells of rule before the corner. Not over the notch.
-    if walked {
-        let kw = KEYS.width() as u16;
-        let kx = (x + w).saturating_sub(kw + 4);
-        let clear = tip.below || tip.notch < kx.saturating_sub(1) || tip.notch > kx + kw;
-        if kx > x + 1 && clear {
-            put(buf, kx - 1, y + h - 1, " ", frame);
-            for (i, ch) in KEYS.chars().enumerate() {
-                put(buf, kx + i as u16, y + h - 1, ch.encode_utf8(&mut [0; 4]), theme.tip_keys());
-            }
-            put(buf, kx + kw, y + h - 1, " ", frame);
+    let notch_below = (!tip.below).then_some(tip.notch);
+    if let Some(s) = keys_at(x, w, notch_below).filter(|_| walked) {
+        let kx = s + 1;
+        put(buf, s, y + h - 1, " ", frame);
+        for (i, ch) in KEYS.chars().enumerate() {
+            put(buf, kx + i as u16, y + h - 1, ch.encode_utf8(&mut [0; 4]), theme.tip_keys());
         }
+        put(buf, kx + KEYS.width() as u16, y + h - 1, " ", frame);
     }
     shadow(buf, theme, tip, rise);
 }
@@ -452,6 +493,17 @@ mod tests {
         assert_eq!(wrap("one two three four", 9, 2), vec!["one two", "three fo~"]);
         assert_eq!(wrap("aaaaaaaaaaaaaa", 6, 2), vec!["aaaaa~"]);
         assert_eq!(wrap("", 6, 2), vec![""]);
+        // A first word wider than a row is spent once: the next word is
+        // the next row's, not the long word again (T-1576 review).
+        let long = "x".repeat(50);
+        assert_eq!(
+            wrap(&format!("{long} fix"), 48, 2),
+            vec![format!("{}~", "x".repeat(47)), "fix".into()]
+        );
+    }
+
+    fn place_w(area: Rect, a: Anchor, title: &str, meta: &str) -> Option<Tip> {
+        place(area, a, title, meta, false)
     }
 
     fn anchor_at(x0: u16, x1: u16, y: u16) -> Anchor {
@@ -461,32 +513,51 @@ mod tests {
     #[test]
     fn a_tip_hangs_below_then_above_then_shrinks_then_none() {
         let area = Rect { x: 0, y: 0, width: 80, height: 20 };
-        let tip = place(area, anchor_at(10, 15, 2), "A title", "DONE for 2d").unwrap();
+        let tip = place_w(area, anchor_at(10, 15, 2), "A title", "DONE for 2d").unwrap();
         assert!(tip.below);
         assert_eq!(tip.rect.y, 3);
         assert!((tip.rect.x..tip.rect.right()).contains(&tip.notch));
         assert_eq!(tip.notch, 12, "over the key's middle");
         // The key on the last row: above.
-        let tip = place(area, anchor_at(10, 15, 19), "A title", "DONE for 2d").unwrap();
+        let tip = place_w(area, anchor_at(10, 15, 19), "A title", "DONE for 2d").unwrap();
         assert!(!tip.below);
         assert_eq!(tip.rect.bottom(), 19);
         // Three rows free either side: one row, `title ∙ column`.
         let short = Rect { x: 0, y: 0, width: 80, height: 7 };
-        let tip = place(short, anchor_at(10, 15, 3), "A title", "DONE for 2d").unwrap();
+        let tip = place_w(short, anchor_at(10, 15, 3), "A title", "DONE for 2d").unwrap();
         assert_eq!(tip.rows, vec![("A title ∙ DONE for 2d".to_string(), Row::Title)]);
         // Two rows either side: none.
         let tiny = Rect { x: 0, y: 0, width: 80, height: 5 };
-        assert_eq!(place(tiny, anchor_at(10, 15, 2), "A title", "DONE"), None);
+        assert_eq!(place_w(tiny, anchor_at(10, 15, 2), "A title", "DONE"), None);
         // Too narrow for a frame and its words.
         let thin = Rect { x: 0, y: 0, width: 10, height: 20 };
-        assert_eq!(place(thin, anchor_at(1, 5, 2), "A title", "DONE"), None);
+        assert_eq!(place_w(thin, anchor_at(1, 5, 2), "A title", "DONE"), None);
+    }
+
+    /// Walked and hung above, the notch is in the keys' edge: a short
+    /// title's box is widened until ` enter open ` stands clear of it.
+    #[test]
+    fn a_walked_tip_above_keeps_its_keys_clear_of_the_notch() {
+        let area = Rect { x: 0, y: 0, width: 120, height: 20 };
+        let a = anchor_at(30, 32, 19);
+        let tip = place(area, a, "T", "TODO for 2d", true).unwrap();
+        assert!(!tip.below);
+        let at = keys_at(tip.rect.x, tip.rect.width, Some(tip.notch));
+        let s = at.expect("the keys fit");
+        let seg = KEYS.width() as u16 + 2;
+        assert!(tip.notch + 2 <= s || s + seg + 1 <= tip.notch, "{tip:?} keys at {s}");
+        assert_eq!(tip.notch, 31, "over the key");
+        // Unwalked the box keeps its own width.
+        let plain = place(area, a, "T", "TODO for 2d", false).unwrap();
+        assert!(plain.rect.width <= tip.rect.width);
     }
 
     #[test]
     fn a_tip_near_the_right_edge_moves_left_and_keeps_its_notch_over_the_key() {
         let area = Rect { x: 0, y: 0, width: 60, height: 20 };
         let title = "a long title that runs past the width of any tip and on and on and on and on and on and on and on and on";
-        let tip = place(area, anchor_at(52, 57, 2), title, "DONE for 2d").unwrap();
+        let tip = place_w(area, anchor_at(52, 57, 2), title, "DONE for 2d").unwrap();
+        assert_eq!(tip.rows.len(), 3);
         assert!(tip.rect.right() <= area.right());
         assert_eq!(tip.rect.width, MAX_W);
         assert_eq!(tip.notch, 54);

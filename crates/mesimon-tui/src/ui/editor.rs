@@ -921,7 +921,7 @@ fn reader_lines(
     // A link just selected is brought into the window, clear of the cut
     // mark, as the transcript's is; sideways too, unwrapped.
     if r.reveal.replace(false) {
-        let underlined = |s: &Span<'_>| s.style.add_modifier.contains(Modifier::UNDERLINED);
+        let underlined = |s: &Span<'_>| crate::rich::is_picked(s.style);
         if let Some(row) = rows.iter().position(|l| l.spans.iter().any(underlined)) {
             if row < at || row >= at + budget.saturating_sub(1).max(1) {
                 r.pager.jump(row);
@@ -945,24 +945,16 @@ fn reader_lines(
     r.max_x.set(max_x);
     let x = r.x.get().min(max_x);
     r.x.set(x);
-    // A ticket key's tip hangs in the words (T-1576); unwrapped, a key at
-    // a cut edge may be the start or end of a longer one.
+    // A ticket key's tip hangs in the words (T-1576). The whole body is the tip's room, a one-line note's empty rows too
+    // (T-1576 review); the walk's self-exclusion is the reader's own ticket,
+    // a crown's playbook's included (`App::link_dir`'s owner).
     let ticket = match &ed.purpose {
         EditorPurpose::Note { ticket, .. } => Some(*ticket),
+        EditorPurpose::CrownDoc { ticket, .. } => *ticket,
         _ => None,
     };
-    let words = Rect {
-        x: area.x + pad,
-        y: area.y,
-        width: width as u16,
-        height: rows.len().saturating_sub(at).min(budget) as u16,
-    };
-    app.tip_area.set(Some(crate::ui::TipArea {
-        rect: words,
-        ticket,
-        cut_left: unwrapped && x > 0,
-        cut_right: unwrapped && x < max_x,
-    }));
+    let words = Rect { x: area.x + pad, y: area.y, width: width as u16, height: budget as u16 };
+    app.tip_area.set(Some(crate::ui::TipArea::of(words, ticket)));
     let mut shown: Vec<Line<'static>> = rows
         .iter()
         .skip(at)

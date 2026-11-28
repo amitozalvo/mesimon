@@ -18,9 +18,16 @@ use ratatui::Frame;
 use crate::app::App;
 use crate::theme::Theme;
 
-/// Returns the picked cells it found, in reading order: the tip hangs
-/// from them (T-1576).
-pub(super) fn paint(f: &mut Frame, app: &App) -> Vec<Position> {
+/// The renderers' marks this pass took off the frame (T-1576): the picked
+/// link's cells and every ticket key's cells with its number, in reading
+/// order. A ticket key's tip hangs from them.
+#[derive(Debug, Default)]
+pub(super) struct Marks {
+    pub picked: Vec<Position>,
+    pub keys: Vec<(Position, u16)>,
+}
+
+pub(super) fn paint(f: &mut Frame, app: &App) -> Marks {
     question(f, app);
     let area = f.area();
     let drawn = app.pick_drawn();
@@ -29,21 +36,27 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Vec<Position> {
     // The mark is stripped from every cell that wears it, drawn or not: it
     // is the renderers' word to this pass, never the terminal's.
     let mut picked: Vec<Position> = Vec::new();
+    let mut keys: Vec<(Position, u16)> = Vec::new();
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];
-            if cell.modifier.contains(Modifier::UNDERLINED)
-                && cell.underline_color == crate::rich::PICK_MARK
-            {
+            if !cell.modifier.contains(Modifier::UNDERLINED) {
+                continue;
+            }
+            let key = crate::rich::ticket_mark_of(cell.underline_color);
+            if cell.underline_color == crate::rich::PICK_MARK || key.is_some() {
                 cell.modifier.remove(Modifier::UNDERLINED);
                 cell.underline_color = Color::Reset;
-                picked.push(Position { x, y });
+                match key {
+                    Some(n) => keys.push((Position { x, y }, n)),
+                    None => picked.push(Position { x, y }),
+                }
             }
         }
     }
-    let Some(ack) = drawn else { return picked };
+    let Some(ack) = drawn else { return Marks { picked, keys } };
     if picked.is_empty() {
-        return picked;
+        return Marks { picked, keys };
     }
     // The footer row is the pick's keys: it stays as drawn. So does the
     // card a picked ticket link names (T-820): the board blinks it out of
@@ -88,7 +101,7 @@ pub(super) fn paint(f: &mut Frame, app: &App) -> Vec<Position> {
         };
         cell.set_style(style);
     }
-    picked
+    Marks { picked, keys }
 }
 
 /// The selected open ask's heading on the ticket page (T-1479): the

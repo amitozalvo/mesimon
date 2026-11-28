@@ -3874,9 +3874,10 @@ impl App {
     /// until it holds. Motion off, it appears at once and asks for none.
     pub(crate) fn tip_rising(&self) -> bool {
         self.motion()
-            && self.tip_rise.get().is_some_and(|(_, at)| {
-                (self.now)().saturating_sub(at) < crate::theme::TIP_RISE_MS
-            })
+            && self
+                .tip_rise
+                .get()
+                .is_some_and(|(_, at)| (self.now)().saturating_sub(at) < crate::theme::TIP_RISE_MS)
     }
 
     /// What a ticket key's tip says (T-1576): the title, scrubbed to one
@@ -3888,7 +3889,8 @@ impl App {
         let meta = if t.is_archived() {
             "archived".to_string()
         } else {
-            let column = crate::text::one_line(&t.column).to_uppercase();
+            let column = crate::text::one_line(&mesimon_core::text::scrub_cells(&t.column, false))
+                .to_uppercase();
             match crate::text::created_at_epoch_ms(t.column_since()) {
                 Some(ms) => format!(
                     "{column} {}",
@@ -11175,7 +11177,9 @@ impl App {
             // A merged branch too (T-1577): `t` holds its next commits.
             train_reaches: wt.is_some_and(|w| w.status == "attached")
                 && (self.prefs.merge_train || self.automation.merge_train),
-            manual_merge: subject.and_then(|t| self.board.ticket(t)).is_some_and(|t| t.manual_merge),
+            manual_merge: subject
+                .and_then(|t| self.board.ticket(t))
+                .is_some_and(|t| t.manual_merge),
             crowned: subject.is_some_and(|t| self.board.is_crowned(t)),
             // Board-wide, because the ten digits share one binding and `avail`
             // never sees which one was pressed. A digit whose own group is
@@ -26975,7 +26979,11 @@ mod tests {
         app.cursor_col = 0;
         app.cursor_row = Some(0);
         let manual = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>| {
-            sent.borrow().iter().filter(|c| c.starts_with("SetManualMerge")).cloned().collect::<Vec<_>>()
+            sent.borrow()
+                .iter()
+                .filter(|c| c.starts_with("SetManualMerge"))
+                .cloned()
+                .collect::<Vec<_>>()
         };
         let key = app.board.ticket(id).unwrap().short_key.clone();
         for prs in [false, true] {

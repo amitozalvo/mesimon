@@ -289,6 +289,11 @@ struct Emph {
     url: bool,
     /// Only the transcript's explicitly selected target.
     selected: bool,
+    /// The ticket key this run is a link to, by number (T-1576): what the
+    /// link finder resolved it to before wrapping, so a ticket key's tip
+    /// under the pointer reads the link, never the letters (`[T-1](T-2)`
+    /// is T-2's; `界T-1` is no key).
+    ticket: Option<u16>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -679,24 +684,34 @@ fn list_marker(body: &str) -> Option<(Option<String>, &str)> {
 /// Split bare targets before wrapping. Classification is the Links parser's;
 /// punctuation and neighboring prose retain their original styling.
 fn target_runs(text: &str, emph: Emph, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
-    use mesimon_core::links::extract;
-    let Some(selected) = selected else { return vec![Run { text: text.into(), emph }] };
-    let needle = selected.spelling();
+    use mesimon_core::links::{extract, Found};
     let mut out = Vec::new();
     let mut from = 0;
     let mut offset = 0;
     for token in text.split_inclusive(char::is_whitespace) {
-        if extract(token).iter().any(|link| &link.target == selected) {
+        let found = extract(token);
+        // The selected target, else a ticket key (T-1576): split out and
+        // marked, each with what the link finder read it as.
+        let mark = match found.iter().find(|link| Some(&link.target) == selected) {
+            Some(link) => Some((link.target.spelling(), Emph { selected: true, ..emph })),
+            None => match found.as_slice() {
+                [link] => match &link.target {
+                    Found::Ticket(key) => {
+                        ticket_number(key).map(|n| (key.clone(), Emph { ticket: Some(n), ..emph }))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+        };
+        if let Some((needle, marked)) = mark {
             if let Some(at) = token.find(&needle) {
                 let start = offset + at;
                 if start > from {
                     out.push(Run { text: text[from..start].into(), emph });
                 }
                 let end = start + needle.len();
-                out.push(Run {
-                    text: text[start..end].into(),
-                    emph: Emph { selected: true, ..emph },
-                });
+                out.push(Run { text: text[start..end].into(), emph: marked });
                 from = end;
             }
         }
@@ -733,14 +748,15 @@ fn mark_literal(
     spans: Vec<Span<'static>>,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Vec<Span<'static>> {
-    if selected.is_none() {
-        return spans;
-    }
     spans
         .into_iter()
         .flat_map(|span| {
             target_runs(&span.content, Emph::default(), selected).into_iter().map(move |run| {
-                let style = if run.emph.selected { picked(span.style) } else { span.style };
+                let style = match run.emph {
+                    Emph { selected: true, .. } => picked(span.style),
+                    Emph { ticket: Some(n), .. } => ticket_marked(span.style, n),
+                    _ => span.style,
+                };
                 Span::styled(run.text, style)
             })
         })
@@ -758,9 +774,6 @@ fn literal(
 ) -> Vec<Span<'static>> {
     if width == 0 {
         return Vec::new();
-    }
-    if selected.is_none() {
-        return vec![Span::styled(crate::text::truncate(text, width), style)];
     }
     let spans = mark_literal(vec![Span::styled(text.to_string(), style)], selected);
     fit(spans, text, width, style)
@@ -796,7 +809,7 @@ fn fit(
         let mut end = 0;
         let hidden_selection = spans.iter().any(|span| {
             end += span.content.width();
-            end > budget && span.style.add_modifier.contains(Modifier::UNDERLINED)
+            end > budget && is_picked(span.style)
         });
         clip(&mut spans, budget);
         let mark = if hidden_selection { picked(style) } else { style };
@@ -1026,14 +1039,21 @@ fn link(
     if label.trim().is_empty() && url.is_empty() {
         return None;
     }
+    // The label is the link to the url's target (T-1576): a ticket there
+    // marks the label as that ticket's, whatever the label says.
+    let ticket = match mesimon_core::links::classify_target(&url) {
+        Some(mesimon_core::links::Found::Ticket(key)) if !marked => ticket_number(&key),
+        _ => None,
+    };
     let mut runs: Vec<Run> = inline(&label, None)
         .into_iter()
-        .map(|r| Run { text: r.text, emph: Emph { em: true, selected: marked, ..r.emph } })
+        .map(|r| Run { text: r.text, emph: Emph { em: true, selected: marked, ticket, ..r.emph } })
         .collect();
     if !url.is_empty() && url != label.trim() {
         let mut e = emph;
         e.url = true;
         e.selected = marked;
+        e.ticket = ticket;
         runs.push(Run { text: format!(" {url}"), emph: e });
     }
     Some((runs, end + 1))
@@ -1068,6 +1088,8 @@ fn style_of(e: Emph, role: Role, paint: &Paint) -> Style {
     }
     if e.selected {
         s = picked(s);
+    } else if let Some(n) = e.ticket {
+        s = ticket_marked(s, n);
     }
     s
 }
@@ -1083,6 +1105,35 @@ pub(crate) const PICK_MARK: ratatui::style::Color = ratatui::style::Color::Rgb(1
 /// `style` marked as a picked link's (`PICK_MARK`).
 pub(crate) fn picked(style: Style) -> Style {
     style.add_modifier(Modifier::UNDERLINED).underline_color(PICK_MARK)
+}
+
+/// Is `style` a picked link's? Not any underline: a ticket key wears its
+/// own mark (`ticket_marked`), and the pane's words their own underlines.
+pub(crate) fn is_picked(style: Style) -> bool {
+    style.add_modifier.contains(Modifier::UNDERLINED) && style.underline_color == Some(PICK_MARK)
+}
+
+/// The mark every ticket key's cells carry out of the renderer (T-1576),
+/// read off the finished frame by `ui::pick` like `PICK_MARK` and stripped
+/// there: an underline whose colour, in a band no theme holds (red channel
+/// 2), spells the key's number. What the pointer rests on is the link the
+/// finder resolved, as `^n` walks it.
+pub(crate) fn ticket_marked(style: Style, n: u16) -> Style {
+    let [hi, lo] = n.to_be_bytes();
+    style.add_modifier(Modifier::UNDERLINED).underline_color(ratatui::style::Color::Rgb(2, hi, lo))
+}
+
+/// The key number a ticket mark spells, if `color` is one.
+pub(crate) fn ticket_mark_of(color: ratatui::style::Color) -> Option<u16> {
+    match color {
+        ratatui::style::Color::Rgb(2, hi, lo) => Some(u16::from_be_bytes([hi, lo])),
+        _ => None,
+    }
+}
+
+/// A key's number, where it is a key the mark can spell.
+fn ticket_number(key: &str) -> Option<u16> {
+    key.strip_prefix(mesimon_core::board::KEY_PREFIX)?.parse().ok()
 }
 
 /// The mark on the selected open ask's heading words (T-1479: who raised it

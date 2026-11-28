@@ -53835,10 +53835,30 @@ chord, the merge dialog, a selection or any other mode. A live walk shows only t
 ticket's tip (anchored on the cells `pick::paint` now returns, the ticket from `picked_link`,
 never from the letters); the act flash shows none; with no pick, the pointer's key.
 
-**The hover reads a key as the link finder does** (the stress-test's B1): the whole non-blank
-run on the pointer's row through `links::extract`, one `Found::Ticket` holding the pointer, so
-`MESIMON_TICKET=T-12`, `?id=T-12`, `jira:T-12`, `T-12's` and `msmn/T-12-x` hang none, nor the
-page's own key, nor a run cut at the reader's unwrapped edge or ending in `~`.
+**The hover reads the link the renderer resolved** (cold review round 1, replacing a reparse of
+the painted letters): `rich` marks every ticket key's run before wrapping with
+`rich::ticket_marked`, an underline whose colour (red channel 2, a band no theme holds) spells
+the key's number, and `pick::paint` takes those marks off the frame with `PICK_MARK`'s
+(`pick::Marks`). The pointer's key is the mark under it, so a label is its target's
+(`[T-1](T-2)` tips T-2), `界T-1` and a hard-wrapped token's tail are no key, and
+`MESIMON_TICKET=T-12`, `?id=T-12`, `jira:T-12`, `T-12's` and `msmn/T-12-x` hang none. The
+page's own key hangs none, and a crown playbook's reader excludes its ticket as `^n` does. Readers
+that found the pick by "underlined" now ask `rich::is_picked`. Keys above 65535 carry no mark.
+
+**Round 1's other fixes.** The reader's whole body is the tip's room (a one-line note tips);
+the narrow page's room runs to the preview's foot. A walked key written twice hangs from its
+first run. A walked box hung above is widened or moved until ` enter open ` stands clear of the
+`┬` (`tip::keys_at`). A first word wider than a row is spent once. The column is scrubbed as the
+title is. A 256-colour ground in the colour cube (Solarized's 230) casts a shadow a cube step
+darker (`theme::shadow_256`); the grey ramp two steps; 16-colour and mono none.
+Tests: `the_hover_reads_the_resolved_link_not_the_letters`, `a_walked_key_written_twice_hangs_from_the_first`,
+`a_one_line_notes_key_hangs_its_tip_in_the_reader` (dialog and page),
+`a_crown_playbook_reader_excludes_its_own_ticket`, `a_tips_column_is_scrubbed`,
+`a_256_colour_cube_ground_casts_a_shadow`, `tip::tests::a_walked_tip_above_keeps_its_keys_clear_of_the_notch`,
+the wrap test's long first word, and the above-key test now asserts `enter open`. No golden
+moved. `cargo ut --no-fail-fast` failed the daemon's `working_relay_survives_descendant_eperm`
+under the suite's load, as round 0's did; it passed alone three times and the diff touches no
+daemon file: a rerun, not a repair, and a load-sensitive test worth its own ticket.
 
 **Refuted / not built.** A one-row tip (revision 2): it read as one more line of the
 conversation. Holding the archive on every page and reader so archived keys tip there too

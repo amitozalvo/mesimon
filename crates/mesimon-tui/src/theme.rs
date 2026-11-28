@@ -1466,6 +1466,24 @@ const LINK_ACK_HOLD_MS: u64 = 170;
 /// A ticket key's tip comes up in the act flash's rise (T-1576), then holds.
 pub(crate) const TIP_RISE_MS: u64 = LINK_ACK_UP_MS;
 
+/// A 256-colour ground taken a step darker for the tip's shadow (T-1576):
+/// two steps down the grey ramp, one step down each channel of the colour
+/// cube (Solarized Light's 230 is cube yellow-white). The darkest of either,
+/// and the sixteen terminal colours, have no darker step the theme knows.
+fn shadow_256(n: u8) -> Option<Color> {
+    match n {
+        233..=255 => Some(Color::Indexed(n - 2)),
+        232 => None,
+        17..=231 => {
+            let c = n - 16;
+            let (r, g, b) = (c / 36, c / 6 % 6, c % 6);
+            let down = |v: u8| v.saturating_sub(1);
+            Some(Color::Indexed(16 + 36 * down(r) + 6 * down(g) + down(b)))
+        }
+        _ => None,
+    }
+}
+
 /// How long the crowning runs on a newly crowned card and page (T-411): the
 /// time its wavefront takes to cross the title (T-442), whatever the title's
 /// length — a card's twenty cells and a page's hundred finish together.
@@ -2399,9 +2417,7 @@ impl Theme {
                 let ch = |c: u8| (c as f32 * k).round() as u8;
                 Some(Color::Rgb(ch(r), ch(g), ch(b)))
             }
-            (Profile::Ansi256, Some(Color::Indexed(n))) if (233..=255).contains(&n) => {
-                Some(Color::Indexed(n.saturating_sub(2).max(232)))
-            }
+            (Profile::Ansi256, Some(Color::Indexed(n))) => shadow_256(n),
             _ => None,
         }
     }

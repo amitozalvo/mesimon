@@ -170,9 +170,9 @@ fn words(
     let budget = usize::from(body.height.saturating_sub(2));
     let mut at = t.pager.window(Some(key), total, budget, false);
     if t.reveal_link.replace(false) {
-        if let Some(row) = rows.iter().position(|line| {
-            line.spans.iter().any(|s| s.style.add_modifier.contains(Modifier::UNDERLINED))
-        }) {
+        if let Some(row) =
+            rows.iter().position(|line| line.spans.iter().any(|s| crate::rich::is_picked(s.style)))
+        {
             // Leave room for the cut marker: a newly selected link is visible
             // on this frame, even when it was below the old reading window.
             if row < at || row >= at + budget.saturating_sub(1).max(1) {

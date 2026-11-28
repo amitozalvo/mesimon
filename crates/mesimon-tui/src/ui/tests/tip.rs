@@ -106,7 +106,10 @@ fn a_walked_ticket_key_hangs_its_tip() {
     });
     // Enter acts: the flash hangs none, and the page moves as before.
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    assert!(!shows_tip(&render(&app, 120, 30)) || !matches!(app.screen, Screen::Ticket { ticket, .. } if ticket == ulid_n(3)));
+    assert!(
+        !shows_tip(&render(&app, 120, 30))
+            || !matches!(app.screen, Screen::Ticket { ticket, .. } if ticket == ulid_n(3))
+    );
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
@@ -198,6 +201,13 @@ fn a_key_on_the_last_row_hangs_its_tip_above() {
     let (kx, ky) = spot(&lines, "T-1,");
     assert_eq!(buf[(kx + 1, ky - 1)].symbol(), "┬", "the notch under the box:\n{text}");
     assert!(lines[ky as usize - 3].contains("│ Decay treatments"), "{text}");
+    assert!(
+        lines[ky as usize - 1].contains(" enter open "),
+        "the keys stay with the notch:\n{text}"
+    );
+    let edge = &lines[ky as usize - 1];
+    let (n, k) = (edge.find('┬').unwrap(), edge.find("enter open").unwrap());
+    assert!(n + 3 <= k || k + 12 <= n, "the keys stand clear of the notch:\n{text}");
     for x in 0..120 {
         assert_ne!(Some(buf[(x, ky)].bg), app.theme.tip_shadow(), "no shadow on the key's row");
     }
@@ -334,4 +344,142 @@ fn a_tip_in_the_transcript_dialog_hangs_inside_its_frame() {
     assert!(inner > kx as usize, "the box's edge inside the dialog's:\n{text}");
     golden("transcript_link_tip_120x30", &lines);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// The reader with `body` as a note of T-3's, on the board (a dialog) or
+/// on the ticket page (the whole screen).
+fn reader_on(purpose: crate::app::EditorPurpose, body: &str, page: bool) -> App {
+    let mut app = app_graphite(fixture(false));
+    app.cursor_col = 1;
+    if page {
+        app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    }
+    let mut ed = editor_on(purpose, "Fix OSC-11 detection", body);
+    ed.reader = Some(crate::app::Reader::default());
+    ed.reading = true;
+    app.mode = Mode::Editor(ed);
+    app.now = || 1_000_000;
+    app
+}
+
+fn note_of(ticket: u128) -> crate::app::EditorPurpose {
+    crate::app::EditorPurpose::Note { ticket: ulid_n(ticket), note: Some(ulid_n(90)) }
+}
+
+/// Point at the last place `word` is drawn, `off` cells in; the frame.
+fn point(app: &App, word: &str, off: u16) -> Vec<String> {
+    let lines = render(app, 120, 30);
+    let (x, y) = spot(&lines, word);
+    app.pointer.set(Some((x + off, y)));
+    render(app, 120, 30)
+}
+
+/// The review's first blocker: the hover reads the link the renderer
+/// resolved, never the letters. A label is its target's (`[T-1](T-2)` is
+/// T-2's), a key glued to a wide letter is no key, and a long token wrapped
+/// onto a row that ends in a key's letters is no key either.
+#[test]
+fn the_hover_reads_the_resolved_link_not_the_letters() {
+    let (app, path) = app_saying("tip-label", "See [T-1](T-2) for the validator.");
+    let lines = point(&app, "T-1 T-2", 1);
+    let text = lines.join("\n");
+    assert!(text.contains("│ Keymap validator"), "the label is T-2's:\n{text}");
+    assert!(!shows_tip(&lines), "{text}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+
+    let (app, path) = app_saying("tip-cjk", "Seen as 界T-1 in the log.");
+    let lines = point(&app, "T-1 in", 0);
+    assert!(!shows_tip(&lines), "a key glued to a wide letter:\n{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+
+    let long = format!("Path {}T-1 ends here.", "a".repeat(84));
+    let (app, path) = app_saying("tip-wrapped", &long);
+    let lines = render(&app, 120, 30);
+    // Hard-split: the token's tail opens the next row with a key's letters.
+    let row = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("T-1 ends"))
+        .unwrap_or_else(|| panic!("{}", lines.join("\n")));
+    let x = lines[row].find("T-1").unwrap() as u16;
+    app.pointer.set(Some((x, row as u16)));
+    let lines = render(&app, 120, 30);
+    assert!(!shows_tip(&lines), "a wrapped lookalike:\n{}", lines.join("\n"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// The walk's tip hangs from one place the key is written, the first, with
+/// the notch over it, not between two.
+#[test]
+fn a_walked_key_written_twice_hangs_from_the_first() {
+    let (mut app, path) = app_saying("tip-twice", "T-1 follows T-1 here.");
+    let _ = cells(&app, 120, 30);
+    next_link(&mut app);
+    let buf = risen(&mut app, 120, 30);
+    let lines = lines_of(&buf);
+    let text = lines.join("\n");
+    let y = lines.iter().position(|l| l.contains("T-1 follows T-1")).expect("the row") as u16;
+    let x = lines[y as usize].find("T-1").unwrap() as u16;
+    assert_eq!(buf[(x + 1, y + 1)].symbol(), "┴", "the notch over the first key:\n{text}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// The review's second blocker: a one-line note's tip has the reader's
+/// whole body to hang in, on the board's dialog and on the page.
+#[test]
+fn a_one_line_notes_key_hangs_its_tip_in_the_reader() {
+    for page in [false, true] {
+        let app = reader_on(note_of(3), "See T-1", page);
+        let lines = point(&app, "See T-1", 4);
+        assert!(shows_tip(&lines), "page {page}:\n{}", lines.join("\n"));
+    }
+}
+
+/// A crown's playbook in the reader excludes its own ticket, as `^n` does.
+#[test]
+fn a_crown_playbook_reader_excludes_its_own_ticket() {
+    let crown = |ticket: Option<ulid::Ulid>| crate::app::EditorPurpose::CrownDoc {
+        ticket,
+        scope: mesimon_core::command::CrownScope::Board,
+        from_playbook: None,
+    };
+    let app = reader_on(crown(Some(ulid_n(1))), "See T-1 and T-2 next.", true);
+    assert!(!shows_tip(&point(&app, "T-1 and", 0)), "its own ticket");
+    let lines = point(&app, "T-2 next", 0);
+    assert!(lines.join("\n").contains("│ Keymap validator"), "{}", lines.join("\n"));
+}
+
+/// The review's fifth blocker: a column name is a person's words, scrubbed
+/// as the title is before it is drawn.
+#[test]
+fn a_tips_column_is_scrubbed() {
+    let (mut app, path) = app_saying("tip-column", "The walk came from T-1, measured since.");
+    let t1 = std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(1)).unwrap();
+    t1.column = "re\u{7}vi\u{1b}ew\u{2500}".into();
+    let lines = point(&app, "T-1,", 0);
+    let text = lines.join("\n");
+    assert!(text.contains("│ REVIEW for"), "{text}");
+    assert!(!text.contains('\u{7}') && !text.contains('\u{1b}'), "{text:?}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// The review's sixth blocker: a 256-colour light ground in the colour cube
+/// (Solarized's 230) casts a shadow a step darker; 16-colour and mono none.
+#[test]
+fn a_256_colour_cube_ground_casts_a_shadow() {
+    use ratatui::style::Color;
+    for flavor in [Flavor::Solarized, Flavor::GruvboxLight, Flavor::Graphite] {
+        let theme = Theme::new(flavor, Profile::Ansi256);
+        let shadow = theme.tip_shadow();
+        assert!(shadow.is_some(), "{flavor:?}");
+        assert_ne!(shadow, theme.bg, "{flavor:?}: darker than the ground");
+    }
+    assert_eq!(
+        Theme::new(Flavor::Solarized, Profile::Ansi256).tip_shadow(),
+        Some(Color::Indexed(187))
+    );
+    for profile in [Profile::Ansi16, Profile::Mono] {
+        for flavor in [Flavor::Solarized, Flavor::Graphite] {
+            assert_eq!(Theme::new(flavor, profile).tip_shadow(), None, "{flavor:?} {profile:?}");
+        }
+    }
 }

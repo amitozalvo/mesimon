@@ -1331,7 +1331,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     let (mut cue_top, bottom) = (top + first as u16, top + last as u16);
                     // The conversation's rows under the rail, the heading
                     // not among them, are where a key's tip hangs (T-1576).
-                    let words = Rect { y: cue_top, height: bottom + 1 - cue_top, ..rect };
+                    let words =
+                        Rect { y: cue_top, height: rect.bottom().saturating_sub(cue_top), ..rect };
                     app.tip_area.set(Some(crate::ui::TipArea::of(words, Some(ticket_id))));
                     // The first row is a raised hand's heading (the
                     // selected one with its lower key, or one lowered by
