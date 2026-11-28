@@ -52822,3 +52822,18 @@ persisted schemas and goldens unchanged:
 - **`interrupt_e2e` painter (`crates/mesimon/tests/agents/interrupt_e2e.rs`):** `absorb_activity` multiplies tmux's whole-second `window_activity` by `1000`, so a byte at `.950 s` followed by a `550 ms` `/bin/sleep` fork/PTY stall crossed `MESIMON_PANE_QUIET_MS=1500`; the fixed 20-iteration (`~6 s`) `/bin/sh` loop also started at `SpawnSession` and raced `hook_send` (4 `mesimon hook` processes on `mod`) plus the 3 s hold sleep. Replaced the stub with an in-process Python painter (`os.write` every `50 ms`, zero per-tick `fork`/`exec`, `painting` readiness marker before `UserPromptSubmit`, and a `quiet` cue file written after the 3 s `Running` assertion), keeping `MESIMON_PANE_QUIET_MS=1500` and all `PaneQuiet` assertions intact.
 - **Bounded `passed-alone` release stamping (`ci/test-run.py`, `ci/release-prepare.sh`, `ci/release-handoff.py`, `.claude/skills/release/SKILL.md`):** In the exclusive two-road nextest gate, when `1..=3` failures (`RELEASE_GATE_MAX_PASSED_ALONE = 3`) all pass alone on their original road at the same clean SHA with zero `failed-alone` and zero `inconclusive` reruns, the gate clears, records `passed_alone` in `target/suite-passed.json`, and prints the flake audit in `release-prepare.sh` and `release-handoff.py` (`save`, `activate`, `check-stamp`). Refuted unbounded `passed-alone` clearance and vacuous clearance when a red road exits non-`100` or writes a missing/empty JUnit report: both classify as `inconclusive` and leave the gate red.
 - **macOS `rust-objcopy` `@rpath/libLLVM.dylib` (`ci/rustc-slot.py`, `ci/release-lib.sh`):** `$sysroot/lib/rustlib/<host>/bin/rust-objcopy` has `LC_RPATH = @loader_path/../lib` rather than `$sysroot/lib`, and macOS SIP stripped rustup's `DYLD_FALLBACK_LIBRARY_PATH` across `rustc-slot.py`'s `/usr/bin/env` shebang. Both `rustc-slot.py` and `release_build_macos` prepend `$sysroot/lib` on Darwin when `libLLVM.dylib` is present.
+
+## Self-disposing verifier test boards (T-1570, 2026-11-28)
+
+`ci/demo/testboard --hold` exports the ready board's isolated environment as JSON and disposes
+of the board on stdin EOF. `--exec` passes that environment to a command in the test repo and
+returns its exit status after teardown. Both clean up on INT, TERM, and HUP. The advertised
+`TESTBOARD_DRIVER_TMUX_SOCK` makes a verifier's separate TUI server discoverable even after
+tmux detaches. Teardown stops the driver and its server, then reaps the daemon, stops the board's
+tmux and remaining owned processes, and removes the board's runtime and temp directories.
+
+Removing the socket or waiting for a shell to exit is insufficient to stop detached tmux and
+background children. The smoke tests record their PIDs and sockets while live and check their
+removal after EOF, signals, or command exit. A populated caller state tree stays identical
+before, during, and after these tests. A candidate smoke also drove a 120×30 TUI, created a ticket
+through the CLI, and read local Mesophon status.

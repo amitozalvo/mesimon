@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Tests for the test boards (T-1463): the scenario's reading, the ticket
-file's hands, and the scripted agent's choice of hook commands. No board is
-laid here; `ci/demo/testboard <scenario> --check` is the end-to-end run.
+"""Tests for the test boards: scenario parsing, scripted agents, and headless
+process and filesystem cleanup. The headless smoke requires tmux and a build.
 
     python3 -B ci/demo/testboard_test.py
 """
 
 import json
 import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -807,6 +812,119 @@ class Cleanup(unittest.TestCase):
             problems = b.clean()
         self.assertTrue(any("temp directory not removed" in p for p in problems), problems)
         self.assertTrue(any("runtime directory not removed" in p for p in problems), problems)
+
+
+class Headless(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binary = os.environ.get("TESTBOARD_TEST_BIN") or testboard.default_bin()
+        if not cls.binary or not os.access(cls.binary, os.X_OK):
+            raise unittest.SkipTest("headless smoke requires a mesimon binary")
+        if not shutil.which(testboard.tmux_bin(cls.binary, None)):
+            raise unittest.SkipTest("headless smoke requires tmux")
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.caller = self.tmp / "caller"
+        self.state = self.caller / ".local/state/mesimon"
+        self.state.mkdir(parents=True)
+        (self.state / "prefs.json").write_text('{"sound":"afplay"}\n')
+        self.before = self.state_snapshot()
+
+    def state_snapshot(self):
+        return {p.relative_to(self.state): (p.stat().st_mtime_ns,
+                                            p.read_bytes() if p.is_file() else None)
+                for p in [self.state, *self.state.rglob("*")]}
+
+    def start(self, *mode):
+        launcher = os.path.join(HERE, "testboard")
+        proc = subprocess.Popen([launcher, "hands-that-stay", "--bin", self.binary, *mode],
+                                env=dict(os.environ, HOME=str(self.caller), TMPDIR=str(self.tmp)),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.finish, proc)
+        self.assertTrue(select.select([proc.stdout], [], [], 40)[0], "board never became ready")
+        line = proc.stdout.readline()
+        if not line:
+            self.fail(proc.communicate(timeout=10)[1])
+        return proc, json.loads(line)
+
+    @staticmethod
+    def finish(proc):
+        if proc.poll() is None:
+            proc.terminate()
+        proc.communicate(timeout=45)
+
+    def tmux(self, env, socket, *args):
+        return subprocess.check_output([env["TESTBOARD_TMUX_BIN"], "-S", env[socket], *args],
+                                       env=env, text=True, timeout=10).strip()
+
+    def ready(self, env):
+        self.assertEqual(env["MESIMON_BIN"], os.path.abspath(self.binary))
+        self.assertEqual(Path(env["HOME"]), Path(env["TESTBOARD_TMP"]) / "home")
+        self.assertEqual(env["MESIMON_NOTIFY"], "off")
+        self.assertEqual(env["MESIMON_SOUND"], "off")
+        self.assertFalse((Path(env["TESTBOARD_STATE_DIR"]).parent / "prefs.json").exists())
+        for key in ("TESTBOARD_ORCH_SOCK", "TESTBOARD_HOOK_SOCK", "TESTBOARD_TMUX_SOCK"):
+            self.assertTrue(Path(env[key]).is_socket(), env[key])
+        self.assertEqual(self.state_snapshot(), self.before)
+        with testboard.Wire(env["TESTBOARD_ORCH_SOCK"]) as wire:
+            self.assertIn("Start here", [t["title"] for t in wire.board()["tickets"]])
+            self.assertEqual(wire.hello["daemon_pid"], int(env["TESTBOARD_DAEMON_PID"]))
+        return [int(env["TESTBOARD_DAEMON_PID"]),
+                int(self.tmux(env, "TESTBOARD_TMUX_SOCK", "display-message", "-p", "#{pid}"))]
+
+    def assert_clean(self, env, pids):
+        self.assertFalse(testboard.alive(int(env["TESTBOARD_DAEMON_PID"])), "daemon was not reaped")
+        self.assertEqual([pid for pid in pids if not testboard.gone(pid)], [])
+        for key in ("TESTBOARD_ORCH_SOCK", "TESTBOARD_HOOK_SOCK", "TESTBOARD_TMUX_SOCK",
+                    "TESTBOARD_DRIVER_TMUX_SOCK", "TESTBOARD_RUNTIME_DIR", "TESTBOARD_TMP"):
+            self.assertFalse(os.path.lexists(env[key]), env[key])
+        self.assertEqual(self.state_snapshot(), self.before)
+
+    def test_hold_cleans_after_eof_and_signals(self):
+        for sig in (None, signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig):
+                proc, env = self.start("--hold")
+                pids = self.ready(env)
+                self.assertIsNone(proc.poll())
+                if sig:
+                    proc.send_signal(sig)
+                    # Wait before communicate so it cannot create the EOF for the signal cases.
+                    proc.wait(timeout=40)
+                out, err = proc.communicate(timeout=40)
+                self.assertEqual(proc.returncode, 130 if sig else 0, err)
+                self.assertEqual(out, "")
+                self.assert_clean(env, pids)
+
+    def test_exec_uses_the_board_and_cleans_driver_tmux_and_children(self):
+        script = """
+            test "$PWD" = "$REPO"
+            test "$HOME" = "$TESTBOARD_TMP/home"
+            "$MESIMON_BIN" ticket create --column TODO --title 'Verifier smoke'
+            "$TESTBOARD_TMUX_BIN" -S "$TESTBOARD_DRIVER_TMUX_SOCK" -f /dev/null \
+                new-session -d -x 120 -y 30 'sleep 300'
+            "$TESTBOARD_TMUX_BIN" -S "$TESTBOARD_DRIVER_TMUX_SOCK" display-message -p '#{pid}'
+            sleep 300 </dev/null >/dev/null 2>&1 &
+            echo "$!"
+            echo "$$"
+            read -r line
+            exit 23
+        """
+        for sig in (None, signal.SIGTERM):
+            with self.subTest(signal=sig):
+                proc, env = self.start("--exec", "/bin/sh", "-eu", "-c", script)
+                pids = self.ready(env)
+                self.assertRegex(proc.stdout.readline(), r"^T-\d+\n$")
+                pids.extend(int(proc.stdout.readline()) for _ in range(3))
+                self.assertTrue(Path(env["TESTBOARD_DRIVER_TMUX_SOCK"]).is_socket())
+                self.assertTrue(all(not testboard.gone(pid) for pid in pids))
+                if sig:
+                    proc.send_signal(sig)
+                    proc.wait(timeout=40)
+                out, err = proc.communicate(None if sig else "exit\n", timeout=40)
+                self.assertEqual(proc.returncode, 130 if sig else 23, out + err)
+                self.assert_clean(env, pids)
 
 
 if __name__ == "__main__":

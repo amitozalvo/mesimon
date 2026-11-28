@@ -454,15 +454,30 @@ the edited module only. A file its area's `main.rs` does not name is never compi
 
 The test seams (every `MESIMON_*` a test may set), the e2e pattern and the six areas are `crates/mesimon/tests/CLAUDE.md`.
 
-**Test boards** (T-1463): `ci/demo/testboard <scenario> [--bin B] [--check]` lays a throwaway
-board (repository, daemon, tmux and a `HOME` of its own, all in one new directory under the
-system temp directory) with a scenario from `ci/demo/scenarios/` playing on scripted agents:
-`ci/demo/scripted_agent.py`, launched through `MESIMON_CLAUDE_BIN` on the hook set's road, runs
-the launch's own hook commands and speaks to `mesimon mcp` as Claude Code does. Without
-`--check` it opens the board and cleans up when the board is quit; with it, it plays the
-scenario's `[[check]]` steps headless and asserts on the ticket files. The scenario format is
-the docstring of `ci/demo/testboard.py` and `hands-that-stay.toml`; tests in
-`ci/demo/testboard_test.py`. The default binary is the running checkout's build.
+**Test boards** (T-1463) use `ci/demo/testboard <scenario> [--bin B]` to lay a throwaway board
+with its own repository, `HOME`, daemon, and tmux server. The scenario comes from
+`ci/demo/scenarios/` or a TOML file. `ci/demo/scripted_agent.py` runs the launch's own hook
+commands through `MESIMON_CLAUDE_BIN` and talks to `mesimon mcp` as Claude Code does. By default,
+testboard opens the TUI and cleans up on quit. `--check` plays the scenario's `[[check]]` steps
+headless and checks the ticket files. The default binary is the checkout's build. See the
+docstring of `ci/demo/testboard.py`, `hands-that-stay.toml`, and `ci/demo/testboard_test.py`.
+
+`--hold` prints one JSON environment object on stdout when the board is ready. Keep stdin open
+while driving the board, then close it to dispose of the board. An external driver can use the
+object as its subprocess environment and `REPO` as its working directory. `--exec` takes a
+command and arguments after the testboard options. It prints the same JSON first, runs the
+command with that environment in `REPO`, and returns the command's exit status after cleanup.
+Launcher diagnostics go to stderr. Use the advertised driver socket for a separate TUI tmux
+server so it is disposed of along with the board's daemon, sockets, runtime and temp directories
+on EOF, command exit, Ctrl+C, HUP, or TERM.
+
+```sh
+ci/demo/testboard hands-that-stay --bin /absolute/path/to/mesimon --exec /bin/sh -eu -c '
+    "$TESTBOARD_TMUX_BIN" -S "$TESTBOARD_DRIVER_TMUX_SOCK" -f /dev/null \
+        new-session -d -s verifier -x 120 -y 30 /usr/bin/env "$MESIMON_BIN"
+    # Drive or capture the verifier session here.
+'
+```
 
 **Live test boards** (T-1479): a scenario with a `[live]` table (`hands-that-stay-live.toml`)
 runs real agy sessions on the model it names and scripts nothing; its `[files]` lay the

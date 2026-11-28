@@ -5,7 +5,16 @@ of a roadmap before approving it.
 
     ci/demo/testboard <scenario> [--bin <mesimon>]   lay it, open the board; leaving cleans up
     ci/demo/testboard <scenario> --check [--bin B]   no terminal: play, assert, print, clean up
+    ci/demo/testboard <scenario> [--bin B] --hold    print JSON; hold until stdin EOF or signal
+    ci/demo/testboard <scenario> [--bin B] --exec command [args ...]   run in the board's repo
     ci/demo/testboard --list                         the scenarios under ci/demo/scenarios/
+
+The headless modes print one JSON object to stdout when the board is ready.
+Use it as the environment for external drivers and `REPO` as their cwd.
+`--exec` also passes that environment to the command, relays its output and
+returns its exit status after cleanup. Put testboard options before `--exec`.
+Use `TESTBOARD_DRIVER_TMUX_SOCK` for a separate TUI-driving tmux server so
+testboard can stop it too. `--hold` needs stdin kept open while driving.
 
 A scenario with a `[live]` table runs real agents instead (T-1479, `live.py`):
 real agy sessions on the model it names, whose hands are their own calls. Its
@@ -43,16 +52,18 @@ launched in Claude Code's place (`MESIMON_CLAUDE_BIN`, the e2e harness's
 seam, on the hook set's road: `MESIMON_CLAUDE_ROAD=hooks`); Codex and agy
 are pointed at nothing.
 
-Leaving the board, or `--check` ending, shuts this board's daemon down over
+Leaving the board, or a headless run ending, shuts this board's daemon down over
 its own `orch.sock`, kills its tmux server by its own socket, and removes
 the board's runtime directory and the temp directory. Nothing is stopped by
 a process name.
 """
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -88,17 +99,42 @@ QUIET = {"MESIMON_NOTIFY": "off", "MESIMON_SOUND": "off"}
 CHECK_KEYS = ("until", "expect", "type", "settle")
 
 
-def say(text=""):
+def say(text="", *, file=None):
     # A closed terminal (the tab shut after `q`) must not stop the cleanup
     # that follows: what cannot be printed is dropped.
     try:
-        print(text, flush=True)
+        print(text, file=file, flush=True)
     except OSError:
         pass
 
 
 class ScenarioError(Exception):
     pass
+
+
+@contextmanager
+def on_signals(handler):
+    saved = {}
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        try:
+            saved[sig] = signal.signal(sig, handler)
+        except ValueError:  # a caller outside the main thread cannot install handlers
+            pass
+    try:
+        yield
+    finally:
+        for sig, old in saved.items():
+            signal.signal(sig, old)
+
+
+@contextmanager
+def finish_starting():
+    """Record ownership before acting on a signal received during startup."""
+    held = []
+    with on_signals(lambda sig, _: held.append(sig)):
+        yield
+    if held:
+        raise KeyboardInterrupt
 
 
 # ---------------------------------------------------------------- scenario
@@ -329,13 +365,16 @@ class TestBoard:
         self.paths = None
         self.pid = None
         self.proc = None    # the daemon as this launcher started it, to reap
+        self.driver = None  # the --exec child, to reap
+        self.driver_sock = None
         self.interrupted = []  # signals that arrived during the cleanup
         self.keys = {}      # scenario name -> short key
         self.ids = {}       # scenario name -> ticket id
         self.sessions = {}  # scenario name -> session id
         self.env = None
-        # A --check board reads nothing of the person's machine.
+        # Headless boards start with a fresh Mesimon machine configuration.
         self.isolated = False
+        self.report = say
         self.gate_passed = False
         self.live = sc.get("live")
         self.groups = set()  # process groups the board's processes held
@@ -348,15 +387,20 @@ class TestBoard:
         return tmux_bin(self.bin, (self.env or {}).get("PATH"))
 
     def roots(self):
-        """The board's own process roots: its daemon and its tmux server."""
-        roots = [self.pid] if self.pid else []
-        if self.paths and os.path.exists(self.paths.tmux_sock):
+        """The board's daemon, tmux servers and wrapped command."""
+        roots = [p.pid for p in (self.proc, self.driver) if p is not None and p.poll() is None]
+        if self.pid and self.pid not in roots:
+            roots.append(self.pid)
+        sockets = (self.paths.tmux_sock, self.driver_sock) if self.paths else ()
+        for sock in sockets:
+            if not sock or not os.path.exists(sock):
+                continue
             try:
-                out = subprocess.run([self.tmux(), "-S", self.paths.tmux_sock,
+                out = subprocess.run([self.tmux(), "-S", sock,
                                       "display-message", "-p", "#{pid}"],
                                      capture_output=True, text=True, timeout=5)
             except subprocess.TimeoutExpired:
-                return roots
+                continue
             if out.stdout.strip().isdigit():
                 roots.append(int(out.stdout.strip()))
         return roots
@@ -364,8 +408,10 @@ class TestBoard:
     def remember(self):
         """What the board owns now (`live.owned`); its process groups are
         kept, so a helper that outlives its pane is still the board's."""
-        pids, self.groups = live.owned(live.process_table(), self.roots(), self.groups)
-        return pids
+        roots = self.roots()
+        table = live.process_table()
+        pids, self.groups = live.owned(table, roots, self.groups)
+        return {p: table[p][2] for p in pids}
 
     def lay(self):
         if self.live:
@@ -435,19 +481,18 @@ class TestBoard:
             # The first-focus practice, passed on the person's own boards.
             with open(os.path.join(self.paths.state_dir, "gate-passed"), "w") as f:
                 f.write("passed on the person's own board\n")
-        log = open(self.paths.daemon_log, "ab")
-        self.proc = subprocess.Popen([self.bin, "daemon", "--repo", self.repo],
-                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                     env=self.env, start_new_session=True, cwd=self.repo)
-        log.close()
+        with open(self.paths.daemon_log, "ab") as log, finish_starting():
+            self.proc = subprocess.Popen([self.bin, "daemon", "--repo", self.repo],
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                         env=self.env, start_new_session=True, cwd=self.repo)
+            self.groups.add(self.proc.pid)
         with self.wire(connect_for=30) as w:
             self.pid = w.hello.get("daemon_pid")
             self.fill(w)
 
     def git(self, *args):
         out = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True,
-                             env={**{k: v for k, v in os.environ.items()
-                                     if not k.startswith("GIT_")}, "HOME": self.home})
+                             env=self.env)
         if out.returncode != 0:
             raise RuntimeError(f"git {args[0]}: {out.stderr.strip()}")
 
@@ -486,7 +531,7 @@ class TestBoard:
             if t.get("agent") is False:
                 continue
             if self.live:
-                self.sessions[t["name"]] = live.start(self, w, t["name"], say)
+                self.sessions[t["name"]] = live.start(self, w, t["name"], self.report)
                 continue
             # Launched as Shift+Enter launches: its words submitted, which
             # start the turn its part plays in.
@@ -501,11 +546,12 @@ class TestBoard:
 
     # ---- open
 
+    def client_env(self):
+        return {k: v for k, v in self.env.items() if k != "MESIMON_DETACHED"}
+
     def open(self):
         say(f"  board: {self.repo}")
         say("  quitting the board (Esc, then Quit mesimon) stops it and removes everything")
-        tui = {k: v for k, v in self.env.items() if k != "MESIMON_DETACHED"}
-        tui.update(QUIET)
         old = signal.signal(signal.SIGINT, signal.SIG_IGN)
         # While the board is open, what it owns is remembered every few
         # seconds (`remember`), so its cleanup knows a pane's helpers.
@@ -521,11 +567,44 @@ class TestBoard:
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
         try:
-            subprocess.run([self.bin], cwd=self.repo, env=tui)
+            subprocess.run([self.bin], cwd=self.repo, env=self.client_env())
         finally:
             done.set()
             watcher.join(timeout=10)
             signal.signal(signal.SIGINT, old)
+
+    def headless(self, command):
+        # Keep the driver socket on the same short path as the board's sockets.
+        self.driver_sock = os.path.join(self.paths.rt_dir, "driver.sock")
+        env = dict(self.client_env(), REPO=self.repo, MESIMON_BIN=self.bin, TMPDIR=self.tmp,
+                   TESTBOARD_TMP=self.tmp, TESTBOARD_RUNTIME_DIR=self.paths.rt_dir,
+                   TESTBOARD_STATE_DIR=self.paths.state_dir,
+                   TESTBOARD_ORCH_SOCK=self.paths.orch_sock,
+                   TESTBOARD_HOOK_SOCK=os.path.join(self.paths.rt_dir, "hook.sock"),
+                   TESTBOARD_TMUX_SOCK=self.paths.tmux_sock,
+                   TESTBOARD_DRIVER_TMUX_SOCK=self.driver_sock, TESTBOARD_TMUX_BIN=self.tmux(),
+                   TESTBOARD_DAEMON_PID=str(self.pid or self.proc.pid))
+        print(json.dumps(env), flush=True)
+        if command is None:
+            if sys.stdin is None:
+                return 0
+            fd = sys.stdin.fileno()
+            while True:
+                readable, _, _ = select.select([fd], [], [], 5)
+                if readable and not os.read(fd, 4096):
+                    return 0
+                self.remember()
+        with finish_starting():
+            self.driver = subprocess.Popen(command, env=env, cwd=self.repo,
+                                           start_new_session=True)
+            self.groups.add(self.driver.pid)
+        while True:
+            try:
+                code = self.driver.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.remember()
+            else:
+                return code if code >= 0 else 128 - code
 
     # ---- check
 
@@ -603,23 +682,9 @@ class TestBoard:
         before it did, and a Ctrl+C, a closed terminal or a TERM that comes
         meanwhile is held until the end (`interrupted`). Returns what is
         left, by name: empty only when it is all gone."""
-        held = []
-
-        def hold(sig, _frame):
-            held.append(sig)
-
-        saved = {}
-        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
-            try:
-                saved[sig] = signal.signal(sig, hold)
-            except ValueError:  # not the main thread: nothing to hold
-                pass
-        try:
+        self.interrupted = []
+        with on_signals(lambda sig, _: self.interrupted.append(sig)):
             return self._clean()
-        finally:
-            for sig, old in saved.items():
-                signal.signal(sig, old)
-            self.interrupted = held
 
     def _clean(self):
         problems = []
@@ -631,19 +696,19 @@ class TestBoard:
                 problems.append(f"{what}: {type(e).__name__}: {e}")
 
         owned = {}
-
-        def snapshot():
-            table = live.process_table()
-            owned.update({p: table[p][2] for p in self.remember() if p in table})
-
         if self.paths:
-            step("reading what the board owns", snapshot)
+            step("reading what the board owns", lambda: owned.update(self.remember()))
+            if self.driver is not None:
+                step("stopping the wrapped command", lambda: reap(self.driver))
+            if self.driver_sock:
+                step("stopping the driver's tmux server",
+                     lambda: self._stop_tmux(self.driver_sock))
+            # Include helpers that started as the driver was being stopped.
+            if self.driver is not None or self.driver_sock:
+                step("reading what the board still owns", lambda: owned.update(self.remember()))
             step("asking the daemon to stop", self._stop_daemon)
             step("waiting for the daemon", self._reap_daemon)
-            sock = self.paths.tmux_sock
-            if os.path.exists(sock):
-                step("stopping the tmux server", lambda: subprocess.run(
-                    [self.tmux(), "-S", sock, "kill-server"], capture_output=True, timeout=10))
+            step("stopping the tmux server", lambda: self._stop_tmux(self.paths.tmux_sock))
         # Whatever the board owned that outlived its daemon and tmux (an
         # agy helper), by the process and command it had: never another
         # process that happens to name the board's path.
@@ -660,13 +725,19 @@ class TestBoard:
             problems.append(f"reading what is left: {type(e).__name__}: {e}")
         for pid, command in left:
             problems.append(f"still running: pid {pid} {command[:120]}")
-        if self.paths and os.path.exists(self.paths.tmux_sock):
-            problems.append(f"tmux socket still there: {self.paths.tmux_sock}")
+        for sock in (self.paths.tmux_sock, self.driver_sock) if self.paths else ():
+            if sock and os.path.lexists(sock):
+                problems.append(f"tmux socket still there: {sock}")
         for what, path in ((("runtime directory", self.paths.rt_dir),) if self.paths else ()) \
                 + (("temp directory", self.tmp),):
-            if os.path.exists(path):
+            if os.path.lexists(path):
                 problems.append(f"{what} not removed: {path}")
         return problems
+
+    def _stop_tmux(self, sock):
+        if os.path.exists(sock):
+            subprocess.run([self.tmux(), "-S", sock, "kill-server"], capture_output=True,
+                           timeout=10)
 
     def _stop_daemon(self):
         try:
@@ -683,24 +754,32 @@ class TestBoard:
         """The daemon gone, and reaped when this launcher started it: an
         exited child stays a zombie that `kill(pid, 0)` still finds, and the
         wait for it used to run its whole bound before anything else."""
-        if self.proc is not None and (self.pid in (None, self.proc.pid)):
-            try:
-                self.proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    signal_quietly(self.proc.pid, sig)
-                    try:
-                        self.proc.wait(timeout=3)
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
+        if self.proc is not None:
+            reap(self.proc, grace=10)
+        if not self.pid or (self.proc and self.pid == self.proc.pid):
             return
-        if self.pid:
-            deadline = time.time() + 10
-            while not gone(self.pid) and time.time() < deadline:
-                time.sleep(0.1)
-            if not gone(self.pid):
-                signal_quietly(self.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 10
+        while not gone(self.pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if not gone(self.pid):
+            signal_quietly(self.pid, signal.SIGTERM)
+
+
+def reap(proc, grace=0):
+    """Reap a child; bound each wait even if it ignores TERM."""
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        proc.send_signal(sig)
+        try:
+            proc.wait(timeout=3)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    raise RuntimeError(f"pid {proc.pid} did not exit after SIGKILL")
 
 
 def signal_quietly(pid, sig):
@@ -755,114 +834,147 @@ def alive(pid):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ci/demo/testboard", description=__doc__.split("\n\n")[0])
     ap.add_argument("scenario", nargs="?")
-    ap.add_argument("--bin", help="the mesimon binary (default: the main checkout's build)")
-    ap.add_argument("--check", action="store_true", help="no terminal: play, assert, clean up")
+    ap.add_argument("--bin", help="the mesimon binary (default: the checkout's build)")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="no terminal: play, assert, clean up")
+    mode.add_argument("--hold", action="store_true", help="print JSON and hold until stdin EOF")
+    mode.add_argument("--exec", dest="command", nargs=argparse.REMAINDER, metavar="COMMAND",
+                      help="print JSON and run a command in the test repo, then clean up")
     ap.add_argument("--keep", action="store_true", help="leave everything in place (debugging)")
     ap.add_argument("--no-briefs", action="store_true",
                     help="live: start and warm the seats but send no brief (no model call)")
     ap.add_argument("--list", action="store_true", help="list the scenarios")
     a = ap.parse_args(argv)
+    if a.command == []:
+        ap.error("--exec requires a command")
+    headless = a.hold or a.command is not None
+    if headless and a.keep:
+        ap.error("--keep conflicts with --hold and --exec")
     if a.list or not a.scenario:
         for n in sorted(os.listdir(SCENARIOS)):
             if n.endswith(".toml"):
                 say(n[:-5])
         return 0 if a.list else 2
+    report = (lambda text: say(text, file=sys.stderr)) if headless else say
     try:
         sc = load_scenario(scenario_path(a.scenario))
     except ScenarioError as e:
-        say(f"testboard: {e}")
+        report(f"testboard: {e}")
         return 2
     binary = a.bin or default_bin()
     if not binary or not os.access(binary, os.X_OK):
-        say(f"testboard: no mesimon binary at {binary}: build it, or name one with --bin")
+        report(f"testboard: no mesimon binary at {binary}: build it, or name one with --bin")
         return 2
-    board = TestBoard(sc, binary)
-    board.isolated = a.check
-    board.send_briefs = not a.no_briefs
 
-    def leave(*_):
-        raise SystemExit(130)
+    interrupted = []
+    cleaning = False
 
-    signal.signal(signal.SIGHUP, leave)
-    signal.signal(signal.SIGTERM, leave)
-    code = 0
-    say(f"▶ {sc.get('title', a.scenario)} on {binary}")
-    try:
-        board.lay()
-        say("  " + ", ".join(f"{n} is {k}" for n, k in board.keys.items())
-            + f"; board {board.paths.proj16}")
-        names = [t["name"] for t in sc["ticket"] if t.get("agent") is not False]
-        if a.check and board.live:
+    def leave(sig, _):
+        interrupted.append(sig)
+        if len(interrupted) == 1 and not cleaning:
+            raise KeyboardInterrupt
+
+    with on_signals(leave):
+        board = None
+        code = 0
+        try:
+            with finish_starting():
+                board = TestBoard(sc, binary)
+            board.isolated = a.check or headless
+            board.send_briefs = not a.no_briefs
+            board.report = report
+            report(f"▶ {sc.get('title', a.scenario)} on {binary}")
+            board.lay()
+            report("  " + ", ".join(f"{n} is {k}" for n, k in board.keys.items())
+                   + f"; board {board.paths.proj16}")
+            code = play(board, a, headless, report)
+        except KeyboardInterrupt:
+            report("  stopped")
+            code = 130
+        except live.LiveError as e:
+            report(f"testboard: live board stopped: {e}")
+            code = 1
+        except (WireError, RuntimeError, OSError) as e:
+            report(f"testboard: {e}")
+            code = 1
+        finally:
+            cleaning = True
+            if board is not None:
+                if a.keep:
+                    report(f"  kept: {board.tmp} (daemon pid {board.pid})")
+                else:
+                    cleanup_code = dispose(board, report)
+                    code = code or cleanup_code
+    return code or (130 if interrupted else 0)
+
+
+def play(board, args, headless, report):
+    names = [t["name"] for t in board.sc["ticket"] if t.get("agent") is not False]
+    if args.check:
+        if board.live:
             # The paid check's gate: every ticket's first hand of its own,
             # on the named model, before anything is judged.
-            say(f"  live: agy on {board.agy[1]} ({board.live['model']}); waiting for each "
-                f"ticket's first hand of its own (Ctrl+C stops and cleans up)")
+            report(f"  live: agy on {board.agy[1]} ({board.live['model']}); waiting for each "
+                   f"ticket's first hand of its own (Ctrl+C stops and cleans up)")
             with board.wire() as w:
-                got = live.Watch(board, board.live["model"], board.agy[1], say).wait(
+                got = live.Watch(board, board.live["model"], board.agy[1], report).wait(
                     w, names, float(board.live.get("first_hand_minutes", 10)))
             for n, g in got.items():
-                say(f"  verified {n}: agy launched --model {g['launched']}; transcript model "
-                    f"{', '.join(g['model'])}; hand {g['hand']['id'] or '(no id on this build)'} "
-                    f"from its raise_hand call")
+                report(f"  verified {n}: agy launched --model {g['launched']}; transcript model "
+                       f"{', '.join(g['model'])}; hand {g['hand']['id'] or '(no id on this build)'} "
+                       f"from its raise_hand call")
             with board.wire() as w:
-                passed, failed = live.check(board, w, names, say)
-            live.summary(board, names, say)
-            say(f"{'PASS' if not failed else 'FAIL'}: {passed} passed, {failed} failed")
-            code = 1 if failed else 0
-        elif a.check:
+                passed, failed = live.check(board, w, names, report)
+            live.summary(board, names, report)
+        else:
             passed, failed = board.check()
-            say(f"{'PASS' if not failed else 'FAIL'}: {passed} passed, {failed} failed")
-            code = 1 if failed else 0
-        else:
-            # The board opens as soon as its seats are ready: hands arrive
-            # on it as the agents raise them, while the person uses it.
-            steps = []
-            if board.live:
-                say(f"  live: agy on {board.agy[1]} ({board.live['model']}); "
-                    + ("briefs sent; " if board.send_briefs else "no briefs sent; ")
-                    + "opening the board now, hands arrive as the agents raise them")
-                if board.send_briefs:
-                    steps = [live.Followups(board, t["name"], t["followups"], say)
-                             for t in sc["ticket"] if t.get("followups")]
-            for step in steps:
+        report(f"{'PASS' if not failed else 'FAIL'}: {passed} passed, {failed} failed")
+        return 1 if failed else 0
+
+    # The board is ready as soon as its seats are ready. Hands arrive while
+    # the person or driver uses it.
+    steps = []
+    if board.live:
+        report(f"  live: agy on {board.agy[1]} ({board.live['model']}); "
+               + ("briefs sent; " if board.send_briefs else "no briefs sent; ")
+               + "hands arrive as the agents raise them")
+        if board.send_briefs:
+            steps = [live.Followups(board, t["name"], t["followups"], report)
+                     for t in board.sc["ticket"] if t.get("followups")]
+    started = []
+    try:
+        for step in steps:
+            with finish_starting():
                 step.start()
-            try:
-                board.open()
-            finally:
-                for step in steps:
-                    step.stop.set()
-                    step.join(timeout=10)
-            if board.live:
-                for step in steps:
-                    say(f"  {step.name}: {step.sent - 1} of {len(step.texts)} next steps sent")
-                live.summary(board, names, say)
-                live.report(board, names, say)
-    except KeyboardInterrupt:
-        say("  stopped")
-        code = 130
-    except live.LiveError as e:
-        say(f"testboard: live board stopped: {e}")
-        code = 1
-    except (WireError, RuntimeError, OSError) as e:
-        say(f"testboard: {e}")
-        code = 1
-    finally:
-        if a.keep:
-            say(f"  kept: {board.tmp} (daemon pid {board.pid})")
+                started.append(step)
+        if headless:
+            code = board.headless(args.command)
         else:
-            say("  cleaning up: stopping the daemon, its tmux server and the agents")
-            problems = board.clean() or []
-            if problems:
-                say("  cleanup incomplete:")
-                for p in problems:
-                    say(f"    {p}")
-                code = code or 1
-            else:
-                say("  cleaned up: daemon stopped, tmux server and agents stopped, "
-                    "temp directory removed")
-            if board.interrupted and not code:
-                code = 130
+            board.open()
+            code = 0
+    finally:
+        for step in started:
+            step.stop.set()
+        for step in started:
+            step.join(timeout=10)
+    if board.live:
+        for step in steps:
+            report(f"  {step.name}: {step.sent - 1} of {len(step.texts)} next steps sent")
+        live.summary(board, names, report)
+        live.report(board, names, report)
     return code
+
+
+def dispose(board, report):
+    report("  cleaning up: stopping the daemon, its tmux servers and the agents")
+    problems = board.clean()
+    if problems:
+        report("  cleanup incomplete:")
+        for problem in problems:
+            report(f"    {problem}")
+        return 1
+    report("  cleaned up: daemon stopped, tmux servers and agents stopped, temp directory removed")
+    return 130 if board.interrupted else 0
 
 
 if __name__ == "__main__":
