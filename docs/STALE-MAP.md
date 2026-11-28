@@ -53468,3 +53468,59 @@ Verification covered snapshot publication and cleanup, TUI precedence and
 the real card glyph across handover. Both Codex 0.172.0 live fixtures saw the
 board flag open and close, for `/compact` and for automatic compaction at the
 fixture's 14,000-token threshold.
+## A merged ticket's next commits can be held off the merge train (T-1577, 2026-11-28, "Allow taking an already-merged ticket off the merge train (t and hold_ticket) for follow-up deliverables")
+
+**What was wrong.** A merged ticket asked for a follow-up could not be held ahead of time. The
+TUI's `t` was inert on a merged branch: T-956 masked `train_reaches` and `manual_merge` with
+`!w.merged`. `hold_ticket` refused with "already merged" (T-919). Once the agent committed
+again and ended its turn, the armed train could land the follow-up before anyone held it. The
+flag was never the problem. `set_manual_merge`, `train::lane` and `train_could_take` read
+`manual_merge` whatever the branch state.
+
+**What shipped.**
+- **`t` on a merged branch.** `App::ctx()` drops the `!w.merged` mask on both fields, so `t` is
+  offered on an attached binding while the train can reach it, as on an unmerged one.
+  - Holding a merged branch, the status reads `<key>'s next commits are held from the merge
+    train ∙ t returns them`. These are train words: they promise no manual merge, which a
+    pull-request board's forge would contradict.
+  - The card and page row of a merged, held branch is `next commits ∙ held`.
+  - An unmerged held branch keeps `auto-merge ∙ off`.
+  - A merged, unheld branch draws no row (T-956 kept).
+  - `ticket_merged_upstream_120x30` regains `t merge by hand` on purpose. Goldens:
+    `merged_held_row_120x30` is new, and `merged_no_train_row_120x30` is now the unheld frame.
+- **`hold_ticket` on a merged branch.** The refusal is gone. Every other refusal stands: own
+  ticket, shared checkout, stale or missing `seen`, a return of a person's hold, a supervised
+  return, an uncrowned caller.
+  - The receipt says no merge is undone and the hold keeps the commits to come out of the
+    train.
+  - On a pull-request board the receipt says the hold stops the train's rebase asks for them
+    and the forge, never the hold, decides whether they land.
+  - A PR board's receipt no longer offers `merge_ticket` on any branch, merged or not, because
+    it refuses there (`server.rs` `prs_refusal`).
+- **`merge_by` is unchanged.** It reads `nobody` / `already merged` while merged, then `crown`
+  / `held out of the train by the crown` once the follow-up puts the branch ahead.
+- **Tool text** (816 of 880 bytes): "on a merged branch it holds the commits to come (no merge is
+  undone)". The refusal list no longer names a merged branch.
+
+**Refuted.** Keeping T-956's inert `t` and holding only through the crown. The person is the
+one who usually prompts a merged ticket again, and the crown's hold must not be the only road.
+`next merge ∙ by hand` was also dropped (T-1493's plan review): on a PR board the forge, not a
+person, lands the next merge.
+
+**Tests.**
+- `crown_hold_e2e::the_crown_holds_a_ticket_out_of_the_train_for_review` step 5:
+  - before the hold, merged with merger `nobody`;
+  - the hold changes, and its receipt says so;
+  - the follow-up's FRESH `delivered` wake (counted past step 2's) with `merge: crown`;
+  - no `merge_train*` feed line after the hold;
+  - the return lands it.
+- New `a_merged_branch_held_on_a_pull_request_board_says_the_forge_lands_it`: the complete
+  PR-board receipt, and no `merge_ticket` on an unmerged ticket's.
+- TUI `t_on_a_merged_branch_holds_its_next_commits`: a real keypress sends `SetManualMerge`
+  and the train-word status, on the board, the page and a PR board.
+- Rig `HT2` (blind):
+  - steps: the train lands the branch (`landed`), the crown is told of a follow-up that must
+    wait for its review, and its hold stands (`held_by_crown`) before the person's words go to
+    the idle worker (`prompt_idle`);
+  - checks: `woke_after:held_by_crown:delivered` and `no_fed_after:hold_ticket:merge_train`,
+    with `unlanded`.

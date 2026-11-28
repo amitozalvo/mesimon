@@ -5989,22 +5989,48 @@ fn golden_train_manual_120() {
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("∙ auto-merge ∙ off")), "{}", lines.join("\n"));
     assert!(lines.last().is_some_and(|l| l.contains("t auto-merge")), "{:?}", lines.last());
-    // Merged (T-956): the branch is in, so the row and the `t` key go, though
-    // the ticket still wears the mark.
+    // Merged (T-956): the branch is in, so nothing is owed to the train. Still
+    // held (T-1577), the row names what the hold is for now, the commits to
+    // come, and `t` hands them back.
     app.worktrees[0].merged = true;
     app.worktrees[0].merged_in = "origin/main".into();
     app.screen = crate::app::Screen::Board;
     let lines = render(&app, 120, 30);
     assert!(!lines.iter().any(|l| l.contains("auto-merge ∙ off")), "{}", lines.join("\n"));
+    assert!(lines.iter().any(|l| l.contains("next commits ∙ held")), "{}", lines.join("\n"));
+    let hint = |app: &crate::app::App, scope| {
+        mesimon_core::keymap::hint_for(scope, mesimon_core::keymap::Verb::ManualMerge, &app.ctx())
+    };
+    use mesimon_core::keymap::Scope;
+    assert_eq!(hint(&app, Scope::Board), Some(("t", "auto-merge")));
+    golden("merged_held_row_120x30", &lines);
+    app.screen = crate::app::Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    let lines = render(&app, 120, 30);
+    assert!(lines.iter().any(|l| l.contains("∙ next commits ∙ held")), "{}", lines.join("\n"));
+    assert!(lines.last().is_some_and(|l| l.contains("t auto-merge")), "{:?}", lines.last());
+    // A pull-request board reads the same train words: the forge lands the
+    // commits to come, and the hold promises nothing about that.
+    app.board_mut().merge_into = mesimon_core::board::MergeInto::PullRequests;
+    let lines = render(&app, 120, 30);
+    assert!(lines.iter().any(|l| l.contains("∙ next commits ∙ held")), "{}", lines.join("\n"));
+    app.board_mut().merge_into = mesimon_core::board::MergeInto::Main;
+    // Not held: no row at all (T-956), and with the train off, no `t`.
+    app.board_mut().ticket_mut(ulid_n(5)).unwrap().manual_merge = false;
+    app.screen = crate::app::Screen::Board;
+    let lines = render(&app, 120, 30);
     assert!(
-        !lines.last().is_some_and(|l| l.contains("t auto-merge") || l.contains("merge by hand")),
-        "{:?}",
-        lines.last()
+        !lines.iter().any(|l| l.contains("auto-merge ∙ off") || l.contains("next commits")),
+        "{}",
+        lines.join("\n")
     );
+    assert_eq!(hint(&app, Scope::Board), None);
     golden("merged_no_train_row_120x30", &lines);
     app.screen = crate::app::Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
     let lines = render(&app, 120, 30);
-    assert!(!lines.iter().any(|l| l.contains("auto-merge ∙ off")), "{}", lines.join("\n"));
+    assert!(!lines.iter().any(|l| l.contains("next commits")), "{}", lines.join("\n"));
+    // The train on again: `t` holds a merged branch's next commits.
+    app.automation.merge_train = true;
+    assert_eq!(hint(&app, Scope::Ticket), Some(("t", "merge by hand")));
 }
 
 /// An empty field says what it is for, in the same words the key was hinted

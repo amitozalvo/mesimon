@@ -15,8 +15,9 @@
 //! nobody will finish waits for a person, never for the train.
 //!
 //! **What a hold does not do.** A merge is made on the writer thread in one
-//! piece, so a hold lands before it or after it, never during; after it the
-//! branch reads merged and the hold is refused in words. A rebase the train
+//! piece, so a hold lands before it or after it, never during; after it a
+//! hold undoes nothing and keeps the branch's next commits out of the train
+//! (T-1577), for a follow-up the crown reviews. A rebase the train
 //! already asked of the agent runs its turn: words that reached the agent
 //! are not taken back, and the train merges nothing after that turn while
 //! the hold stands. Nothing is said to the agent either way.
@@ -119,16 +120,9 @@ impl Daemon {
                 ),
             };
         }
-        let merged = self.merge_state_word(target).as_deref() == Some("merged");
+        // A merged branch is held too (T-1577): the hold takes back no merge
+        // that happened and keeps the commits to come out of the train.
         let changed = match (hold, self.train_hold(target)) {
-            (true, _) if merged => {
-                return Response::Err {
-                    message: format!(
-                        "{key}'s branch is already merged; a hold takes back no merge that \
-                         happened"
-                    ),
-                };
-            }
             (true, Some(_)) | (false, None) => false,
             (false, Some(HoldBy::Person)) => {
                 return Response::Err {
@@ -189,14 +183,35 @@ impl Daemon {
                  and its return stay the person's"
             ),
             Some(HoldBy::Crown) => {
-                let mut s = if changed {
-                    format!(
+                // A merged branch's hold is for the commits to come (T-1577);
+                // on a pull-request board the forge lands them, and
+                // merge_ticket refuses there, so neither sentence offers it.
+                let merged = self.merge_state_word(target).as_deref() == Some("merged");
+                let mut s = match (changed, merged, prs) {
+                    (false, ..) => format!("{key} was already held by the crown; nothing changed"),
+                    (true, true, false) => format!(
+                        "{key}'s branch is already merged, and no merge is undone: the hold \
+                         keeps the commits to come out of the merge train, which neither merges \
+                         them nor asks its agent to rebase until hold_ticket returns it; their \
+                         delivery wakes this session, and merge_ticket still merges them"
+                    ),
+                    (true, true, true) => format!(
+                        "{key}'s branch is already merged, and no merge is undone. This board \
+                         merges through pull requests: the hold stops the merge train's rebase \
+                         asks for the commits to come until hold_ticket returns it, and their \
+                         delivery wakes this session; the forge, never the hold, decides \
+                         whether they land"
+                    ),
+                    (true, false, false) => format!(
                         "{key} is out of the merge train: the train neither merges its branch \
                          nor asks its agent to rebase until hold_ticket returns it, and its \
                          delivery wakes this session; merge_ticket still merges it"
-                    )
-                } else {
-                    format!("{key} was already held by the crown; nothing changed")
+                    ),
+                    (true, false, true) => format!(
+                        "{key} is out of the merge train: the train neither merges its branch \
+                         nor asks its agent to rebase until hold_ticket returns it, and its \
+                         delivery wakes this session"
+                    ),
                 };
                 if self.train.in_rebase_turn(target, self.base_tip_of(target)) {
                     s.push_str(
@@ -204,7 +219,7 @@ impl Daemon {
                          back: that turn runs, and the train merges nothing after it",
                     );
                 }
-                if prs {
+                if prs && !(changed && merged) {
                     s.push_str(
                         ". This board merges through pull requests: the hold stops the \
                          train's rebase asks, never the forge's merge",

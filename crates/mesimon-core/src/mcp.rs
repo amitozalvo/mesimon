@@ -1252,11 +1252,12 @@ pub fn tools() -> Vec<Value> {
             "description": "Holds another mesimon ticket out of the merge train, as t on its \
                             page does, or returns it (crown only). hold: the train neither \
                             merges its branch nor asks a rebase, so its delivery wakes this \
-                            session for review. return: the train's own gates and order \
-                            decide; nothing merges at once. Refused on this session's ticket, \
-                            a shared checkout, a merged branch (no merge is undone) and a \
-                            return of a person's hold; a return needs Crown mode autonomous. \
-                            get_ticket's held reads crown or person.",
+                            session for review; on a merged branch it holds the commits to \
+                            come (no merge is undone). return: the train's own gates and \
+                            order decide; nothing merges at once. Refused on this session's \
+                            ticket, a shared checkout and a return of a person's hold; a \
+                            return needs Crown mode autonomous. get_ticket's held reads crown \
+                            or person.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3791,6 +3792,7 @@ mod tests {
             "its delivery wakes this session for review",
             "nothing merges at once",
             "no merge is undone",
+            "on a merged branch it holds the commits to come",
             "a return of a person's hold",
             "a return needs Crown mode autonomous",
             "held reads crown or person",

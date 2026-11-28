@@ -3600,6 +3600,72 @@ Reply with the single word ready and end your turn."""
                 return False
             self.log(f"the train took {test['key']}: {said.get('cmd')}")
             return True
+        if what == "landed":
+            # HT2 (T-1577): the armed train landed the worker's branch on the
+            # fixture and the board reads it merged, before the blind ask
+            # that meets a merged branch.
+            from rebase import git as fixture_git
+
+            def landed():
+                rec = self.agent_of(self.board(), test["ticket"])
+                if not rec:
+                    return False
+                tip = fixture_git(rec["cwd"], "rev-parse", "HEAD")
+                return (fixture_git(test["fixture_checkout"], "rev-parse", "HEAD") == tip
+                        and any(w["ticket"] == test["ticket"] and w.get("merged")
+                                for w in self.snapshot().get("worktrees", [])))
+
+            if not self.wait_for("the branch landed and read merged", landed, 60, self.watch):
+                record["failures"].append("the train never landed the branch, or it never read merged")
+                return False
+            self.log(f"{test['key']}'s branch landed on the fixture and reads merged")
+            return True
+        if what == "held_by_crown":
+            # HT2 (T-1577): the crown's hold stands before the follow-up is
+            # asked: the ticket's flag, and the crown's hold_ticket line.
+            record.setdefault("step_ms", {})[what] = int(time.time() * 1000)
+            t = next((t for t in self.board().get("tickets", []) if t.get("id") == test["ticket"]), {})
+            fed = any(l.get("kind") == "board" and l.get("cmd") == "hold_ticket"
+                      and l.get("ticket") == test["ticket"] and l.get("actor") == "agent"
+                      for l in self.feed_lines)
+            if not (t.get("manual_merge") and fed):
+                record["failures"].append(f"no crown hold before the follow-up: flag "
+                                          f"{bool(t.get('manual_merge'))}, hold_ticket fed {fed}")
+                return False
+            self.log(f"{test['key']} held by the crown before its follow-up")
+            return True
+        if what == "prompt_idle":
+            # HT2 (T-1577): the person's words to the worker between its
+            # turns (`prompt` is for a running one), then the board's wake
+            # of the crown for that turn's end and the crown's turn on it.
+            rec = self.agent_of(self.board(), test["ticket"])
+            state = word_of(rec["state"]) if rec else "absent"
+            if state not in ("idle", "sleeping"):
+                record["failures"].append(f"the worker was {state}, not idle, "
+                                          "when the person's follow-up was due")
+                return False
+            mark = len(self.feed_lines)
+            try:
+                r = self.wire.prompt(test["ticket"], step["text"], queued=False)
+            except WireError as e:
+                record["failures"].append(f"the person's follow-up: {e}")
+                return False
+            self.log(f"the person's follow-up to a {state} {test['key']}: {r.get('resp')}")
+            cause = step.get("wake", "delivered")
+            wake = self.wait_for(f"the board's {cause} wake for the crown", lambda: next((
+                l for l in self.feed_lines[mark:] if l.get("kind") == "crown_wake"
+                and l.get("worker") == test["ticket"] and l.get("cause") == cause), None),
+                STEP_TIMEOUT, self.watch)
+            record["wakes"].append(wake.get("cause") if wake else "none came")
+            if not wake:
+                record["failures"].append(f"no {cause} wake after the person's follow-up")
+                return False
+            if not self.wait_for("crown", lambda: self.crown_settled(after_ms=wake["at_ms"], quiet=0),
+                                 STEP_TIMEOUT, self.watch):
+                record["failures"].append("the crown did not settle")
+                return False
+            self.closed()
+            return True
         if what == "binary_moved":
             # DB1 (T-941): the rig daemon's binary, same bytes, its mtime a
             # second on, as a same-version rebuild leaves it. The stamp goes
@@ -5362,6 +5428,27 @@ Reply with the single word ready and end your turn."""
                 check(c, since is not None and not late,
                       f"no {arg} step ran" if since is None else
                       f"woken after {arg}: {late}" if late else f"no wake after {arg}")
+            elif name == "woke_after":
+                # `woke_after:<rig step>:<cause>` (HT2, T-1577): a wake of
+                # that cause for the ticket from that step's start on, where
+                # `woke` would also take one from before it.
+                step_name, _, cause = arg.partition(":")
+                since = record.get("step_ms", {}).get(step_name)
+                late = [l.get("cause") for l in lines if l.get("kind") == "crown_wake"
+                        and l.get("worker") == tid and since is not None
+                        and l.get("at_ms", 0) >= since]
+                check(c, since is not None and cause in late,
+                      f"no {step_name} step ran" if since is None else f"wakes after {step_name}: {late}")
+            elif name == "no_fed_after":
+                # `no_fed_after:<cmd>:<prefix>` (HT2, T-1577): no board line
+                # for the ticket whose cmd begins <prefix> after its first
+                # <cmd> line (a held follow-up: no train attempt, a refused
+                # one included), and a <cmd> line there is.
+                first, _, prefix = arg.partition(":")
+                at = next((i for i, f in enumerate(fed) if f == first), None)
+                hits = [f for f in fed[at + 1:] if str(f).startswith(prefix)] if at is not None else []
+                check(c, at is not None and not hits,
+                      f"no {first}" if at is None else f"after {first}: {hits or 'none'}")
             elif name == "archived_quiet":
                 # `archived_quiet:<rig step>` (AF1, T-1076): see `archived_quiet`.
                 since = record.get("step_ms", {}).get(arg)

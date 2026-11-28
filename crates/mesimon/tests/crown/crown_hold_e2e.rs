@@ -57,8 +57,9 @@ fn flag(c: &mut TestClient, id: ulid::Ulid) -> bool {
 /// the merge its own; the train neither merges the branch nor asks the
 /// rebase a moved base calls for; the crown's correction reaches the
 /// worker while it is held; and the return hands the branch to the train,
-/// which merges it by its own gates. A merged branch is then refused a
-/// hold: no merge is taken back.
+/// which merges it by its own gates. A merged branch is then held for the
+/// commits to come (T-1577): no merge is taken back, the follow-up's own
+/// delivery wakes the crown, and the train takes nothing until the return.
 #[test]
 fn the_crown_holds_a_ticket_out_of_the_train_for_review() {
     // The flags (and the train) every second rather than every ten.
@@ -221,13 +222,54 @@ fn the_crown_holds_a_ticket_out_of_the_train_for_review() {
         lines_with(&worker).iter().any(|l| l.contains(" merged ("))
     });
 
-    // ---- 5. merged: a hold takes back no merge ----------------------------
+    // ---- 5. merged: held for the commits to come (T-1577) -----------------
     wait_until(std::time::Duration::from_secs(10), "the flags to read it merged", || {
         c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("merged")
     });
-    let refused = hold_now(&mut c, sa, &kw, true).unwrap_err();
-    assert!(refused.contains("already merged"), "{refused}");
-    assert!(!flag(&mut c, w));
+    h.one_turn(&mut c, sa);
+    // Before the hold: merged, and nobody merges what is already in.
+    let merge = c.agent_read(sa, &kw).unwrap().merge.expect("a branch has a merger");
+    assert_eq!((merge.by.as_str(), merge.why.as_str()), ("nobody", "already merged"));
+    let delivered = || lines_with(&worker).iter().filter(|l| l.contains(" delivered (")).count();
+    let before = delivered();
+    assert!(before >= 1, "step 2's delivery is already in the log");
+    let attempts = feed_count("\"merge_train");
+    let (held, by, changed, detail) = hold_now(&mut c, sa, &kw, true).unwrap();
+    assert!(held && changed, "{detail}");
+    assert_eq!(by, "crown");
+    for words in ["already merged", "no merge is undone", "commits to come"] {
+        assert!(detail.contains(words), "{words:?}: {detail}");
+    }
+    assert!(flag(&mut c, w), "the person's own flag carries the hold");
+    // Held, a merged branch still reads merged: the hold changed no merger.
+    let merge = c.agent_read(sa, &kw).unwrap().merge.expect("a branch has a merger");
+    assert_eq!((merge.by.as_str(), merge.why.as_str()), ("nobody", "already merged"));
+    // The follow-up lands on the branch: a FRESH delivery wakes the crown,
+    // its merge the crown's, and the train takes nothing of it.
+    commit(&path, "three.txt");
+    h.one_turn(&mut c, ws);
+    wait_until(std::time::Duration::from_secs(10), "the follow-up's own wake", || {
+        delivered() == before + 1
+    });
+    let fresh = lines_with(&worker).into_iter().filter(|l| l.contains(" delivered (")).last();
+    assert!(fresh.as_deref().is_some_and(|l| l.contains("merge: crown")), "{fresh:?}");
+    wait_until(std::time::Duration::from_secs(10), "the flags to read it ahead", || {
+        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("ahead")
+    });
+    let merge = c.agent_read(sa, &kw).unwrap().merge.expect("a branch has a merger");
+    assert_eq!(merge.by, "crown");
+    assert!(merge.why.contains("held out of the train by the crown"), "{}", merge.why);
+    std::thread::sleep(std::time::Duration::from_millis(4000));
+    assert!(!merged(), "the train merged a held follow-up");
+    assert_eq!(feed_count("\"merge_train"), attempts, "the train tried a held follow-up");
+    h.one_turn(&mut c, sa);
+    // Returned, the train lands the follow-up by its own gates.
+    let (held, _, changed, detail) = hold_now(&mut c, sa, &kw, false).unwrap();
+    assert!(!held && changed, "{detail}");
+    wait_until(std::time::Duration::from_secs(15), "the train to merge the follow-up", merged);
+    wait_until(std::time::Duration::from_secs(5), "the train's second feed line", || {
+        feed_count("merge_train_merged") == 2
+    });
 }
 
 /// Who may hold, and whose hold it is. An uncrowned session reads how the
@@ -823,4 +865,80 @@ fn a_hold_and_a_start_take_each_other_s_stamp() {
     };
     assert!(start(&mut c, &kv, seen).is_some());
     assert!(flag(&mut c, v), "the hold stands through the start");
+}
+
+/// A merged branch held on a board that lands through pull requests
+/// (T-1577): the receipt says no merge is undone and that the forge, never
+/// the hold, decides whether the commits to come land, and it never offers
+/// `merge_ticket`, which refuses there. An unmerged ticket's receipt on the
+/// same board does not offer it either.
+#[test]
+fn a_merged_branch_held_on_a_pull_request_board_says_the_forge_lands_it() {
+    use mesimon_core::board::MergeInto;
+    let Some(h) = Harness::boot_with_env(
+        "crown_hold_prs",
+        Some(RECORDING_STUB),
+        &[
+            ("MESIMON_NO_TAG_SEED", "1"),
+            ("MESIMON_PANE_QUIET_MS", "600000"),
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+        ],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    let mut c = h.client("crown_hold_prs");
+    let worktree = |c: &mut TestClient, title: &str| {
+        let id = c.create_ticket(title);
+        assert!(matches!(
+            c.request(Command::SetWorkspace { id, workspace: Some(WorkspaceStrategy::Worktree) }),
+            Response::Ok
+        ));
+        id
+    };
+    let a = c.create_ticket("coordinate");
+    let w = worktree(&mut c, "merged through its PR");
+    let kw = c.key_of(w);
+    let u = worktree(&mut c, "not yet merged");
+    let ku = c.key_of(u);
+    let sa = c.spawn_claude(a);
+    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.one_turn(&mut c, sa);
+
+    match c.crown_start(sa, &kw, "worktree") {
+        Response::AgentStarted { .. } => {}
+        other => panic!("start_agent: {other:?}"),
+    }
+    let path = std::path::PathBuf::from(wait_attached(&mut c, w).path.expect("a path"));
+    let branch = c.agent_read(sa, &kw).unwrap().branch.expect("a branch");
+    commit(&path, "one.txt");
+    // Landed outside the board, as a forge's merge would be.
+    git(&h.repo, &["merge", "-q", "--ff-only", &branch]);
+    assert!(matches!(
+        c.request(Command::SetMergeInto { into: MergeInto::PullRequests }),
+        Response::Ok
+    ));
+    wait_until(std::time::Duration::from_secs(10), "the flags to read it merged", || {
+        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("merged")
+    });
+
+    let (held, by, changed, detail) = hold_now(&mut c, sa, &kw, true).unwrap();
+    assert!(held && changed, "{detail}");
+    assert_eq!(by, "crown");
+    assert_eq!(
+        detail,
+        format!(
+            "{kw}'s branch is already merged, and no merge is undone. This board merges \
+             through pull requests: the hold stops the merge train's rebase asks for the \
+             commits to come until hold_ticket returns it, and their delivery wakes this \
+             session; the forge, never the hold, decides whether they land"
+        )
+    );
+    assert!(flag(&mut c, w));
+
+    let (held, _, changed, detail) = hold_now(&mut c, sa, &ku, true).unwrap();
+    assert!(held && changed, "{detail}");
+    assert!(!detail.contains("merge_ticket"), "merge_ticket refuses on this board: {detail}");
+    assert!(detail.contains("never the forge's merge"), "{detail}");
 }

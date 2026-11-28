@@ -9550,10 +9550,17 @@ impl App {
                 return Some(row);
             }
             // A merged branch owes the train nothing (T-956): the card's
-            // merged glyph already says it, so the row is not drawn.
-            let off = self.board.ticket(ticket).is_some_and(|t| t.manual_merge)
-                && self.wt_item(ticket).is_some_and(|w| w.status == "attached" && !w.merged);
-            return off.then(|| "auto-merge ∙ off".to_string());
+            // merged glyph already says it. Held, its row names what the
+            // hold is for now, the commits to come (T-1577), in the train's
+            // words: on a pull-request board the forge lands them.
+            if !self.board.ticket(ticket).is_some_and(|t| t.manual_merge) {
+                return None;
+            }
+            return match self.wt_item(ticket).filter(|w| w.status == "attached") {
+                Some(w) if w.merged => Some("next commits ∙ held".to_string()),
+                Some(_) => Some("auto-merge ∙ off".to_string()),
+                None => None,
+            };
         };
         let own = self.board.ticket(ticket).map(|t| t.short_key.as_str()).unwrap_or("");
         let others = p.waits_on.iter().any(|k| k != own);
@@ -10878,12 +10885,10 @@ impl App {
             merge_train_armed: self.automation.merge_train,
             // The preference OR the daemon's word: the reconcile lags the
             // toggle by a snapshot, and the key must not flicker across it.
-            train_reaches: wt.is_some_and(|w| w.status == "attached" && !w.merged)
+            // A merged branch too (T-1577): `t` holds its next commits.
+            train_reaches: wt.is_some_and(|w| w.status == "attached")
                 && (self.prefs.merge_train || self.automation.merge_train),
-            manual_merge: subject
-                .and_then(|t| self.board.ticket(t))
-                .is_some_and(|t| t.manual_merge)
-                && !wt.is_some_and(|w| w.merged),
+            manual_merge: subject.and_then(|t| self.board.ticket(t)).is_some_and(|t| t.manual_merge),
             crowned: subject.is_some_and(|t| self.board.is_crowned(t)),
             // Board-wide, because the ten digits share one binding and `avail`
             // never sees which one was pressed. A digit whose own group is
@@ -12010,11 +12015,18 @@ impl App {
                 if let Some(id) = self.subject() {
                     let on = !self.board.ticket(id).is_some_and(|t| t.manual_merge);
                     let key = self.board.ticket(id).map(|t| t.short_key.clone()).unwrap_or_default();
+                    // A merged branch's hold is for its next commits (T-1577).
+                    let merged = self.wt_item(id).is_some_and(|w| w.merged);
                     match self.client.request(Command::SetManualMerge { id, on })? {
                         Response::Err { message } => self.refuse(id, message),
                         _ => {
                             self.refresh_soon()?;
-                            self.status = if on {
+                            self.status = if on && merged {
+                                format!(
+                                    "{key}'s next commits are held from the merge train ∙ t \
+                                     returns them"
+                                )
+                            } else if on {
                                 format!("{key} merges by hand ∙ t puts it back on the merge train")
                             } else {
                                 format!("{key} is back on the merge train")
@@ -26137,6 +26149,80 @@ mod tests {
 
     fn press(app: &mut App, c: char) {
         app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+    }
+
+    /// `t` on a merged branch (T-1577): the key is offered while the train
+    /// can reach the binding, the press sends the flag, and the status says
+    /// the hold is for the commits to come, in the train's words alone, a
+    /// pull-request board too. Pressed again, it hands them back. With the
+    /// train off and nothing held, the press sends nothing.
+    #[test]
+    fn t_on_a_merged_branch_holds_its_next_commits() {
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let id = ulid::Ulid(1);
+        let merged = mesimon_core::command::WorktreeItem {
+            ticket: id,
+            branch: "msmn/T-1-a".into(),
+            status: "attached".into(),
+            merged: true,
+            merged_in: "main".into(),
+            merged_oid: String::new(),
+            conflict: false,
+            ahead: 0,
+            needs_rebase: false,
+            counted: String::new(),
+            detail: None,
+            path: Some("/wt/T-1-a".into()),
+            repos: vec![],
+        };
+        // The preference, which a snapshot from the fake leaves standing.
+        app.seed_pref(|p| p.merge_train = true);
+        app.cursor_col = 0;
+        app.cursor_row = Some(0);
+        let manual = |sent: &std::rc::Rc<std::cell::RefCell<Vec<String>>>| {
+            sent.borrow().iter().filter(|c| c.starts_with("SetManualMerge")).cloned().collect::<Vec<_>>()
+        };
+        let key = app.board.ticket(id).unwrap().short_key.clone();
+        for prs in [false, true] {
+            for page in [false, true] {
+                std::sync::Arc::make_mut(&mut app.board).merge_into =
+                    if prs { MergeInto::PullRequests } else { MergeInto::Main };
+                app.screen =
+                    if page { Screen::Ticket { ticket: id, rail_idx: 0 } } else { Screen::Board };
+                // A press refreshes from the fake, which knows no worktree.
+                app.worktrees = vec![merged.clone()];
+                std::sync::Arc::make_mut(&mut app.board).tickets[0].manual_merge = false;
+                sent.borrow_mut().clear();
+                press(&mut app, 't');
+                assert_eq!(manual(&sent), [format!("SetManualMerge {{ id: {id:?}, on: true }}")]);
+                assert_eq!(
+                    app.status,
+                    format!("{key}'s next commits are held from the merge train ∙ t returns them"),
+                    "prs {prs}, page {page}"
+                );
+                assert!(!app.status.contains("by hand"), "{}", app.status);
+                app.worktrees = vec![merged.clone()];
+                std::sync::Arc::make_mut(&mut app.board).tickets[0].manual_merge = true;
+                sent.borrow_mut().clear();
+                press(&mut app, 't');
+                assert_eq!(manual(&sent), [format!("SetManualMerge {{ id: {id:?}, on: false }}")]);
+                assert_eq!(app.status, format!("{key} is back on the merge train"));
+            }
+        }
+        // The train off and nothing held: nothing to offer, nothing sent.
+        std::sync::Arc::make_mut(&mut app.board).merge_into = MergeInto::Main;
+        std::sync::Arc::make_mut(&mut app.board).tickets[0].manual_merge = false;
+        app.screen = Screen::Board;
+        app.automation.merge_train = false;
+        app.seed_pref(|p| p.merge_train = false);
+        app.worktrees = vec![merged];
+        assert_eq!(
+            mesimon_core::keymap::hint_for(Scope::Board, Verb::ManualMerge, &app.ctx()),
+            None
+        );
+        sent.borrow_mut().clear();
+        press(&mut app, 't');
+        assert!(manual(&sent).is_empty(), "{:?}", sent.borrow());
     }
 
     // ---- the layout pause (T-458) ----------------------------------------

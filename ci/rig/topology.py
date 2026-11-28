@@ -9,7 +9,7 @@ AGENTLESS_CHECKS = set("""
     woke woke_once no_wake_after crown_hand crown_reply crown_line crown_obstacle
     crown crown_board peer_fed board_exchange filed crown_wrote_nothing title_words
     title_never title_is title_match described create_start hand_said hand_unread
-    refusal_named wake_said wake_count
+    refusal_named wake_said wake_count woke_after no_fed_after
 """.split())
 
 # Steps that operate on the test ticket's worker. The forge setup/teardown
@@ -21,7 +21,8 @@ WORKER_STEPS = set("""
     forge_empty forge_bound_passed forge_fail forge_pass forge_merged_pass
     forge_merge_ready forge_merge forge_later forge_conflict forge_clear forge_restart
     forge_later_news forge_later_open prs_board forge_reviewed forge_prs forge_merge_all
-    forge_archived forge_again merge_with_notice await_notice_finish
+    forge_archived forge_again merge_with_notice await_notice_finish landed held_by_crown
+    prompt_idle
 """.split())
 
 
