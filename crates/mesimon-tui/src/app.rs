@@ -17880,7 +17880,10 @@ impl App {
                 }
             }
             Ok(Response::Err { message }) if message.ends_with("is absent") => {
+                // Absent is absent: no probe, and no body a preview could
+                // still show before the snapshot catches up (T-1557).
                 self.crown_doc_disk_probe.remove(&scope);
+                self.crown_doc_bodies.remove(&scope);
                 GhostDisk::Absent
             }
             Ok(Response::Err { message }) => {
@@ -23054,6 +23057,29 @@ mod tests {
         assert!(frame.contains("My rules"), "the file read is shown");
         assert!(!frame.contains("Own the outcome"), "never the starter");
         assert!(frame.contains("Active:"));
+        // Deleted elsewhere, the snapshot still held back: `b` twice reads
+        // Global again, finds it absent, and the starter is back.
+        app.client
+            .request(Command::WriteCrownDoc {
+                scope: CrownScope::Global,
+                text: String::new(),
+                expected_rev: None,
+                ticket: None,
+            })
+            .unwrap();
+        app.on_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::CrownPlaybook { scope: CrownScope::Board, .. }));
+        app.on_key(KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::CrownPlaybook { scope: CrownScope::Global, .. }));
+        assert!(app.crown_docs.is_empty(), "the snapshot is still held back");
+        assert!(matches!(app.playbook_preview(CrownScope::Global), PlaybookPreview::Starter(_)));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let frame: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(frame.contains("Own the outcome"), "the starter is shown");
+        assert!(!frame.contains("My rules"));
+        assert!(!frame.contains("Active:"), "nothing on disk is called active");
         assert!(!sent.borrow().iter().any(|c| c.starts_with("CreateCrownDoc")));
         release(&hold);
     }

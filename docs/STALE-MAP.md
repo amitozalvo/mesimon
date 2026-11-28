@@ -53762,3 +53762,12 @@ Each fails with its fix removed. Also `cargo ut`, `crown_rules_e2e::` and
 `cargo build --workspace`. One unrelated red,
 `agents::codex::runtime::tests::working_relay_survives_descendant_esrch`, passed 3/3 alone and in
 the full rerun.
+
+### Round 7 cold review (T-1557, 2026-11-29)
+
+**A confirmed-absent read clears the scope's cached body as well as its probe.** It cleared only
+the probe, so with the snapshot held back, a file deleted elsewhere still showed its last body
+under `Active:` through `playbook_preview`'s fallback to that body. Verified by
+`a_recovered_playbook_shows_the_file_read_before_its_snapshot`, extended through the external
+deletion and two `b` switches: the starter is shown, `Active:` is gone, and 0 creates are sent.
+It fails with the clear removed.
