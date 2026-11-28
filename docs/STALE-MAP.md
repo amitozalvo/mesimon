@@ -53445,3 +53445,26 @@ before its first turn could use the receipt allowance. The paste now keeps
 that marker, and only a turn that acknowledges the board's Enter can use
 it. The provider regression checks the response and the crown's follow-up
 ask using that receipt after the brief starts.
+
+## Codex compaction lights the card and ticket page (T-1578, 2026-11-28)
+
+The foreground ledger's pending `contextCompaction` items now drive the Codex
+snapshot's live flag. It reaches the record on the existing observer path,
+even at the same turn sequence across a daemon handover. Side chats and
+retired turns cannot set or clear the window. Terminal turns, lost observation
+and pane teardown clear it. Inactivity parking waits for the window, and the
+TUI gives attention and failure precedence over the compaction glyph and
+mascot.
+
+The plan review rejected a second event-matched flag because overlapping
+items and stale turn frames can disagree with it. It also found that Codex
+has an attention machine even though its compaction window comes from the
+ledger. The stranded sweep now uses machine evidence for other providers
+and clears unseated or stopping records for every provider. Claude's screen
+sampling stays on its own path. The installed Codex 0.172.0 schema reports
+native cancellation as `turn/completed` with status `interrupted`.
+
+Verification covered snapshot publication and cleanup, TUI precedence and
+the real card glyph across handover. Both Codex 0.172.0 live fixtures saw the
+board flag open and close, for `/compact` and for automatic compaction at the
+fixture's 14,000-token threshold.

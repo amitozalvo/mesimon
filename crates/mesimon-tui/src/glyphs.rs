@@ -161,11 +161,12 @@ pub(crate) fn compacting(tier: Tier, frame: usize) -> char {
 /// on a four-column board at 100 cells, where a longer row was cut mid-word.
 pub(crate) const COMPACTING_WORDS: &str = "compacting context";
 
-/// A compaction in flight in this seat (T-894), with a pane to be in: the
-/// window the daemon paints on the record, and never on a parked or dead
-/// record, whose glyph says the truer thing.
+/// Whether this seat shows its compaction window (T-894). Attention and
+/// failure take precedence, and the window requires a pane.
 pub(crate) fn is_compacting(rec: &SessionRecord) -> bool {
-    rec.compacting && rec.state.has_pane()
+    rec.compacting
+        && rec.state.has_pane()
+        && !matches!(rec.state, SessionState::RequiresAction { .. } | SessionState::Failed { .. })
 }
 
 /// Owed frames (2026-09-04): mesimon will act on this ticket on its own
@@ -739,8 +740,8 @@ pub(crate) fn session_glyph(rec: &SessionRecord, tier: Tier, spin: usize) -> (ch
     if rec.hook_wait.is_some() && rec.state.has_pane() {
         return (background(tier, spin), Register::Grey);
     }
-    // A compaction in flight (T-894) wears its own slow mark whatever the
-    // state under it, exactly as the card does.
+    // A compaction in flight (T-894) wears its own slow mark below
+    // attention and failure, exactly as the card does.
     if is_compacting(rec) {
         return (compacting(tier, spin), Register::Grey);
     }
@@ -1287,6 +1288,30 @@ mod tests {
         }
         assert_eq!(record_word(&done), "compacting");
         assert_eq!(record_word(&parked), "sleeping");
+    }
+
+    #[test]
+    fn codex_attention_and_failure_take_precedence_over_compaction() {
+        use mesimon_core::board::{FailReason, SessionKind};
+
+        for (state, glyph, word) in [
+            (
+                SessionState::RequiresAction { reason: Reason::Permission },
+                ('!', Register::Attn),
+                "NEEDS YOU",
+            ),
+            (SessionState::Failed { reason: FailReason::Unknown }, ('x', Register::Err), "FAILED"),
+        ] {
+            let mut seat = rec(state);
+            seat.kind = SessionKind::Codex;
+            seat.compacting = true;
+            assert!(!is_compacting(&seat));
+            assert_eq!(record_word(&seat), word);
+            for tier in [Tier::Unicode, Tier::Ascii] {
+                assert_eq!(session_glyph(&seat, tier, 0), glyph);
+                assert_eq!(card_glyph(&[&seat], false, tier, 0), Some(glyph));
+            }
+        }
     }
 
     #[test]

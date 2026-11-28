@@ -1843,8 +1843,8 @@ pub fn run(paths: Paths) -> Result<()> {
     });
 
     let now = now_ms();
-    // A restart's machine starts with no compaction window (T-894), and
-    // the record it is minted from says the same.
+    // Reset persisted compaction windows (T-894). A fresh Codex snapshot
+    // can restore an ongoing window from a runtime that spans handover.
     if board.sessions.iter().any(|s| s.compacting) {
         for s in &mut board.sessions {
             s.compacting = false;
@@ -5852,10 +5852,15 @@ impl Daemon {
                 asks.push((id, snapshot.request.take(), plan));
             }
             let Some(mut snapshot) = valid else {
+                if rec.compacting {
+                    self.board.sessions[at].compacting = false;
+                    dirty = true;
+                }
                 self.codex_ready.remove(&id);
                 self.codex_modes.remove(&id);
                 // A new runtime gets a bounded startup grace, but holds the
                 // checkout throughout it. Lost evidence never means done.
+                let rec = &self.board.sessions[at];
                 if rec.state == SessionState::Spawning
                     && now.saturating_sub(rec.state_changed_at.unwrap_or(now)) < 30_000
                 {
@@ -6014,10 +6019,12 @@ impl Daemon {
                 dirty |= rec.codex_stopping
                     || rec.observation_hold
                     || rec.codex_side_work
-                    || rec.pending_submit;
+                    || rec.pending_submit
+                    || rec.compacting;
                 rec.codex_stopping = false;
                 rec.observation_hold = false;
                 rec.codex_side_work = false;
+                rec.compacting = false;
                 rec.pending_submit = false;
                 rec.pending_prefill = false;
                 rec.codex_submit_sent = false;
@@ -6027,8 +6034,22 @@ impl Daemon {
                 continue;
             }
             if rec.codex_stopping {
+                dirty |= std::mem::take(&mut rec.compacting);
                 continue;
             }
+            let screen_gated_wait = matches!(
+                rec.state,
+                SessionState::RequiresAction {
+                    reason: mesimon_core::board::Reason::Trust | mesimon_core::board::Reason::Auth
+                }
+            );
+            // A window can open or close without a new turn-state sequence.
+            let compacting = snapshot.compacting
+                && rec.state.has_pane()
+                && !screen_gated_wait
+                && !matches!(snapshot.state, SessionState::Unknown { .. });
+            dirty |= rec.compacting != compacting;
+            rec.compacting = compacting;
             // A side chat's work (T-1571) holds the checkout on its own: on
             // every read, handover's included, and never through the state.
             dirty |= rec.codex_side_work != snapshot.side_work_hold;
@@ -6112,12 +6133,6 @@ impl Daemon {
             if let Some(turn) = snapshot.turn_id {
                 rec.codex_turn_id = Some(turn);
             }
-            let screen_gated_wait = matches!(
-                rec.state,
-                SessionState::RequiresAction {
-                    reason: mesimon_core::board::Reason::Trust | mesimon_core::board::Reason::Auth
-                }
-            );
             dirty = true;
             if new_turn {
                 // A turn can both start and finish during the restart gap.
@@ -8782,20 +8797,21 @@ impl Daemon {
         }
     }
 
-    /// The record's `compacting` is the machine's window, or nothing
-    /// (T-1297). The card paints the record and the queue holds words
-    /// against it, while every close (a `PostCompact`, the screen, the
-    /// stale clock) reaches the machine alone. A machine minted again
-    /// (a kill, a park, a wake, a launch, the server guard) starts with no
-    /// window, and a recovery read that closes one goes past the hook
-    /// road's sync. Either left the flag with nothing to clear it: a
-    /// managed seat read compacting past ten minutes and across `x x`.
+    /// Drop a window when its pane is gone or stopping. For Claude, also
+    /// catch a machine window closed outside the hook path (T-1297). Codex
+    /// snapshots own the live flag independently of the attention machine.
     fn release_stranded_compactions(&mut self) -> bool {
         let stranded: Vec<uuid::Uuid> = self
             .board
             .sessions
             .iter()
-            .filter(|r| r.compacting && !self.machines.get(&r.id).is_some_and(Machine::compacting))
+            .filter(|r| {
+                r.compacting
+                    && (!r.state.has_pane()
+                        || r.codex_stopping
+                        || (r.kind != SessionKind::Codex
+                            && !self.machines.get(&r.id).is_some_and(Machine::compacting)))
+            })
             .map(|r| r.id)
             .collect();
         for id in &stranded {
@@ -9511,6 +9527,12 @@ impl Daemon {
             self.crown_answer_lines.remove(&id);
         }
         rec.set_state(change.to.clone());
+        if !change.to.has_pane()
+            && std::mem::take(&mut rec.compacting)
+            && rec.kind != SessionKind::Codex
+        {
+            self.crown_rules.forget(Some(id));
+        }
         rec.confidence = change.confidence;
         let stop_words = detail.is_some();
         if change.from != change.to {
@@ -24160,6 +24182,9 @@ impl Daemon {
         let exited_mid_turn = rec.observed_in_turn();
         let reason = if rec.state.is_live() { ExitReason::Killed } else { ExitReason::Dismissed };
         rec.set_state(SessionState::Exited { reason });
+        if std::mem::take(&mut rec.compacting) && rec.kind != SessionKind::Codex {
+            self.crown_rules.forget(Some(id));
+        }
         if rec.kind == SessionKind::Codex && reap.is_some() {
             rec.codex_stopping = true;
             rec.observation_hold = true;
@@ -24770,6 +24795,9 @@ impl Daemon {
             rec.codex_observed_seq = 0;
             rec.codex_pending_seq = None;
             rec.codex_stopping = false;
+            if std::mem::take(&mut rec.compacting) && rec.kind != SessionKind::Codex {
+                self.crown_rules.forget(Some(id));
+            }
             if rec.kind == SessionKind::Codex {
                 rec.codex_thread_id = if first_codex_turn { None } else { resumed_thread };
                 if first_codex_turn {
@@ -24901,6 +24929,7 @@ impl Daemon {
         // Any hand up keeps the ticket's agents awake, a hand for the person
         // as main's single hand did (phase 1).
         let eligible = self.board.ticket(rec.ticket).is_some_and(|t| !t.hand_raised())
+            && !rec.compacting
             && !self.foregrounds.contains_key(&id)
             && !self.pending_resumes.iter().any(|p| p.session == id)
             && !self.owed_on(rec.ticket)
@@ -25074,6 +25103,9 @@ impl Daemon {
         }
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.set_state(SessionState::Sleeping);
+            if std::mem::take(&mut rec.compacting) && rec.kind != SessionKind::Codex {
+                self.crown_rules.forget(Some(id));
+            }
             if rec.kind == SessionKind::Codex {
                 rec.codex_stopping = true;
                 rec.observation_hold = true;
@@ -26798,6 +26830,150 @@ mod queued_person_push_tests {
         vec![(session, Some(serde_json::from_value(value).unwrap()))]
     }
 
+    #[test]
+    fn fresh_codex_compaction_paints_without_a_state_edge() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, ticket, _rx) = codex_review_seat(dir.path());
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let active = serde_json::json!({"compacting": true});
+
+        // Handover resets the record but re-reads the same state sequence.
+        d.on_codex_snapshots(codex_snap(session, 1, &end, active.clone()));
+        assert!(d.board.sessions[0].compacting);
+        assert!(!d.machines[&session].compacting());
+        assert!(!d.release_stranded_compactions());
+        assert!(d.board.sessions[0].compacting);
+
+        d.on_codex_snapshots(codex_snap(session, 0, &end, serde_json::json!({})));
+        assert!(d.board.sessions[0].compacting, "older sequence cannot clear live paint");
+        d.on_codex_snapshots(codex_snap(session, 1, &end, serde_json::json!({})));
+        assert!(!d.board.sessions[0].compacting, "a closed or legacy snapshot clears paint");
+        d.on_codex_snapshots(codex_snap(session, 0, &end, active));
+        assert!(!d.board.sessions[0].compacting, "older sequence cannot reopen it");
+        assert_eq!(d.board.sessions[0].state, end);
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
+        assert!(!d.turns_open.contains(&ticket));
+    }
+
+    #[test]
+    fn missing_or_unusable_codex_snapshots_clear_compaction() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, _, _rx) = codex_review_seat(dir.path());
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let active = json!({"compacting": true});
+        for (case, stopping, state, snapshot) in [
+            ("missing at startup", false, SessionState::Spawning, vec![(session, None)]),
+            (
+                "stale",
+                false,
+                end.clone(),
+                codex_snap(session, 1, &end, json!({"compacting": true, "heartbeat_ms": 0})),
+            ),
+            (
+                "old generation",
+                false,
+                end.clone(),
+                codex_snap(session, 1, &end, json!({"compacting": true, "generation": 0})),
+            ),
+            (
+                "stopped",
+                false,
+                end.clone(),
+                codex_snap(session, 1, &end, json!({"compacting": true, "stopped": true})),
+            ),
+            (
+                "stopping",
+                true,
+                SessionState::Sleeping,
+                codex_snap(session, 1, &end, active.clone()),
+            ),
+            (
+                "observation lost",
+                false,
+                end.clone(),
+                codex_snap(session, 1, &SessionState::unknown(), active.clone()),
+            ),
+            (
+                "trust prompt",
+                false,
+                SessionState::RequiresAction { reason: Reason::Trust },
+                codex_snap(session, 1, &end, active.clone()),
+            ),
+            (
+                "auth prompt",
+                false,
+                SessionState::RequiresAction { reason: Reason::Auth },
+                codex_snap(session, 1, &end, active.clone()),
+            ),
+        ] {
+            let seat = &mut d.board.sessions[0];
+            seat.set_state(state);
+            seat.state_changed_at = Some(now_ms());
+            seat.codex_stopping = stopping;
+            seat.compacting = true;
+            d.on_codex_snapshots(snapshot);
+            assert!(!d.board.sessions[0].compacting, "{case}");
+        }
+    }
+
+    #[test]
+    fn codex_exit_and_park_clear_the_record_before_the_next_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, session, _, _rx) = codex_review_seat(dir.path());
+        d.board.sessions[0].compacting = true;
+        let change = d
+            .machines
+            .get_mut(&session)
+            .unwrap()
+            .apply(&Signal::PaneDied { status: Some(1) }, now_ms())
+            .unwrap();
+        d.apply_change(session, &change, None, Some("PaneDied"));
+        assert!(!d.board.sessions[0].compacting);
+
+        let end = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        for park in [true, false] {
+            d.board.sessions[0].set_state(end.clone());
+            d.board.sessions[0].compacting = true;
+            if park {
+                d.park_record(session, now_ms(), Park::Deliberate);
+            } else {
+                assert!(matches!(d.kill_session(session), Response::Ok));
+            }
+            assert!(!d.board.sessions[0].compacting, "parked={park}");
+            d.on_codex_snapshots(codex_snap(
+                session,
+                1,
+                &end,
+                serde_json::json!({"compacting": true}),
+            ));
+            assert!(!d.board.sessions[0].compacting, "late snapshot, parked={park}");
+        }
+    }
+
+    #[test]
+    fn inactivity_parking_waits_for_the_codex_compaction_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _, _rx) = codex_review_seat(dir.path());
+        let now = now_ms();
+        d.board
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "REVIEW")
+            .unwrap()
+            .settings
+            .sleep_after_minutes = 1;
+        let seat = &mut d.board.sessions[0];
+        seat.confidence = Confidence::High;
+        seat.state_changed_at = Some(now.saturating_sub(inactivity_minute_ms()));
+        assert!(d.inactive_candidate(&d.board.sessions[0], now).is_some());
+        d.board.sessions[0].compacting = true;
+        assert!(d.inactive_candidate(&d.board.sessions[0], now).is_none());
+        d.board.sessions[0].compacting = false;
+        assert!(d.inactive_candidate(&d.board.sessions[0], now).is_some());
+    }
+
     /// T-1571: a Codex side chat's work beside a finished REVIEW seat holds
     /// the checkout and nothing else: no move, no open turn, no state
     /// change, on a new snapshot and on a re-read one (handover), and
@@ -27785,16 +27961,29 @@ mod stranded_compaction_tests {
         assert!(d.release_stranded_compactions());
         assert!(!d.board.sessions[0].compacting);
 
-        // `x x`: the kill mints an `Exited` machine, then the relaunch a
-        // `Spawning` one, and the record, back on a pane, would paint and
-        // hold words again.
+        // A kill closes the window before the next tick or relaunch.
         open(&mut d, idle);
         let _ = d.kill_session(id);
-        d.machines.insert(id, Machine::new(SessionState::Spawning, now_ms()));
-        d.board.sessions[0].set_state(SessionState::Spawning);
-        assert!(d.board.sessions[0].compacting);
-        assert!(d.release_stranded_compactions());
-        assert!(!d.board.sessions[0].compacting, "a relaunched seat is not compacting");
+        assert!(!d.board.sessions[0].compacting);
+    }
+
+    #[test]
+    fn stranded_sweep_releases_unseated_and_stopping_codex_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        seat.kind = SessionKind::Codex;
+        let id = seat.id;
+        d.machines.insert(id, Machine::new(seat.state.clone(), now_ms()));
+
+        for (state, stopping) in [(SessionState::Sleeping, false), (SessionState::Running, true)] {
+            let seat = &mut d.board.sessions[0];
+            seat.set_state(state);
+            seat.codex_stopping = stopping;
+            seat.compacting = true;
+            assert!(d.release_stranded_compactions());
+            assert!(!d.board.sessions[0].compacting);
+        }
     }
 }
 

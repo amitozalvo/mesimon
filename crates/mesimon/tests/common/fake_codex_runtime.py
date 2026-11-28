@@ -88,6 +88,8 @@ while not stopping:
         if initial.get('deferred_rollout'):
             value['thread_before_first_turn']=not rollout_written and config['resume']!=thread
         temporary=path.with_suffix('.tmp')
+        if instruction.get('compacting'):
+            value['compacting']=True
         temporary.write_text(json.dumps(value));temporary.replace(path)
     wait=0.1 if not reveal else max(0,min(0.1,reveal[0]-time.monotonic()))
     if select.select([sys.stdin],[],[],wait)[0]:
@@ -142,4 +144,5 @@ if history_owner:
     history_owner.terminate(); history_owner.wait(timeout=5)
 if not instruction.get("stop_ack",True): os._exit(9)
 value.update(stopped=True,sequence=sequence+1,heartbeat_ms=time.time_ns()//1000000)
+value.pop('compacting',None)
 temporary=path.with_suffix('.tmp');temporary.write_text(json.dumps(value));temporary.replace(path)

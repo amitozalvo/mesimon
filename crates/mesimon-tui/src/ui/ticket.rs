@@ -2365,8 +2365,7 @@ fn agent_anim(
     if matches!(rec.state, SessionState::RequiresAction { .. }) {
         return Anim::of(&rec.state, false);
     }
-    // A compaction (T-894) is the engine summarizing the conversation,
-    // whatever the state under it says.
+    // A compaction (T-894) takes the place of the seat's ordinary animation.
     if glyphs::is_compacting(rec) {
         return Anim::Compacting;
     }
@@ -4610,7 +4609,7 @@ mod shin_tests {
     use crate::creature::Anim;
     use crate::peek::{Doing, Peek};
     use mesimon_core::board::{
-        HookWait, Reason, SessionKind, SessionRecord, SessionState, StopReason, Unsent,
+        FailReason, HookWait, Reason, SessionKind, SessionRecord, SessionState, StopReason, Unsent,
     };
     use mesimon_core::step::StepKind;
 
@@ -4654,6 +4653,7 @@ mod shin_tests {
         assert_eq!(agent_anim(&running, None, NOW), Anim::Working);
 
         let mut compacting = rec(SessionState::Running);
+        compacting.kind = SessionKind::Codex;
         compacting.compacting = true;
         assert_eq!(
             agent_anim(&compacting, Some(&tool(Some(StepKind::Read))), NOW),
@@ -4685,6 +4685,9 @@ mod shin_tests {
         assert_eq!(agent_anim(&asking, None, NOW), Anim::Asking, "the wait on the person first");
         let plan = rec(SessionState::RequiresAction { reason: Reason::Plan });
         assert_eq!(agent_anim(&plan, None, NOW), Anim::Plan);
+
+        compacting.set_state(SessionState::Failed { reason: FailReason::Unknown });
+        assert_eq!(agent_anim(&compacting, None, NOW), Anim::of(&compacting.state, false));
     }
 }
 

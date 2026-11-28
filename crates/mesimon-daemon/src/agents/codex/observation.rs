@@ -190,10 +190,14 @@ fn retire_cancelled_compaction(items: &mut BTreeMap<String, PendingItem>, turn: 
         return;
     }
     let Some(id) = string(turn, "id") else { return };
+    retire_compactions(items, id);
+}
+
+fn retire_compactions(items: &mut BTreeMap<String, PendingItem>, turn: &str) {
     // Codex cancels the turn's compaction future without item/completed.
     // Unlike tools, hooks, requests and descendants, that work cannot outlive
     // its terminal turn. Require its identity; an idle snapshot is not proof.
-    items.retain(|_, item| item.compaction_turn.as_deref() != Some(id));
+    items.retain(|_, item| item.compaction_turn.as_deref() != Some(turn));
 }
 
 /// Normalized work captured before or after a parent identifies a descendant.
@@ -432,6 +436,15 @@ impl Ledger {
 
     fn maintenance_compaction(&self) -> bool {
         self.terminal == Some(TurnOutcome::Completed) && self.saw_compaction && !self.saw_task_item
+    }
+
+    pub(super) fn compacting(&self) -> bool {
+        self.continuous
+            && !self.capacity_lost
+            && self.terminal.is_none()
+            && self.items.values().any(|item| {
+                item.kind == "contextCompaction" && item.compaction_turn == self.active_turn
+            })
     }
 
     pub(super) fn compaction_completed(&self) -> bool {
@@ -893,6 +906,20 @@ impl Ledger {
                     retire_cancelled_compaction(&mut self.items, turn);
                     self.terminal = Some(result);
                     self.runtime_active = false;
+                }
+                "turn/interrupted" => {
+                    // The native protocol reports interruption on turn/completed.
+                    // If a separate notice arrives, close its item window and
+                    // leave the turn outcome to its terminal frame.
+                    let Some(turn) =
+                        string(params, "turnId").or_else(|| string(&params["turn"], "id"))
+                    else {
+                        return update;
+                    };
+                    if self.active_turn.as_deref() != Some(turn) {
+                        return update;
+                    }
+                    retire_compactions(&mut self.items, turn);
                 }
                 "serverRequest/resolved" => {
                     if let Some(id) = request_id(&params["requestId"]) {

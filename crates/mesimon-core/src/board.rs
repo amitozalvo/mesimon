@@ -717,15 +717,11 @@ pub struct SessionRecord {
     /// `tasks_running` is.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unprompted: bool,
-    /// A compaction is in flight in this seat (T-894): Claude Code is
-    /// summarizing the conversation, between its `PreCompact` and its
-    /// `PostCompact`. The state is whatever it was — a compaction moves
-    /// nothing — and the card paints the window: a slow glyph in place of
-    /// the state's own, and `compacting the conversation` on its activity
-    /// row. Words are not held against it (T-1297): Claude Code takes them
-    /// during one and runs them after it.
-    /// Set by the daemon as the window opens and closes, from the machine;
-    /// a restart's machine starts with none, and the record is reset with it.
+    /// The foreground conversation is compacting. The daemon reads Claude
+    /// Code's machine window or Codex's live context compaction item. The
+    /// card and ticket page can show this alongside the underlying session
+    /// state. Daemon startup clears the persisted flag and a fresh Codex
+    /// snapshot can restore a window that is still open.
     #[serde(default, skip_serializing_if = "is_false")]
     pub compacting: bool,
     /// The newest sentence this seat's model wrote, as the mod heard Claude

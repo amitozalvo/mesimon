@@ -1624,7 +1624,8 @@ fn an_unacked_codex_steer_is_pressed_once_and_given_up() {
 /// A turn in flight across a `U` handover reads `Running` at once, never
 /// `Unknown` until its next change (T-827): T-824 sat grey and "unavailable"
 /// on the board through seven minutes of a test run, its own work holding
-/// the observation. Its end then lands as any end does.
+/// the observation. An open compaction also survives handover and its
+/// glyph clears while the turn is still running.
 #[test]
 fn daemon_handover_restores_a_codex_turn_held_by_its_own_work() {
     let Some(h) = Fixture::boot("providerturnheld") else { return };
@@ -1635,8 +1636,22 @@ fn daemon_handover_restores_a_codex_turn_held_by_its_own_work() {
     h.codex_ready(&mut c, id);
     h.control(id, json!({"state":{"state":"running"},"turn_id":"long-turn","hold":true}));
     c.await_state(id, "the turn running", |s| *s == SessionState::Running);
+    let card_mark = mesimon_tui::test_support::session_card_mark;
+    let running_mark = card_mark(&session(&mut c, id));
+    h.control(id, json!({"compacting":true,"hold":true}));
+    wait_until(Duration::from_secs(5), "the compaction reaches the card", || {
+        card_mark(&session(&mut c, id)) == Some('⠿')
+    });
     c = h.restart(&mut c);
     c.await_state(id, "the same turn after the handover", |s| *s == SessionState::Running);
+    wait_until(Duration::from_secs(5), "the same compaction after handover", || {
+        card_mark(&session(&mut c, id)) == Some('⠿')
+    });
+    h.control(id, json!({"hold":true}));
+    wait_until(Duration::from_secs(5), "compaction clears before the turn ends", || {
+        let rec = session(&mut c, id);
+        rec.state == SessionState::Running && !rec.compacting && card_mark(&rec) == running_mark
+    });
     h.control(id, json!({"state":{"state":"idle","stop_reason":"end_turn"},"turn_id":"long-turn"}));
     c.await_state(id, "its end", |s| {
         *s == (SessionState::Idle { stop_reason: StopReason::EndTurn })

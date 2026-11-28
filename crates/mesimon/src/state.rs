@@ -459,6 +459,7 @@ mod tests {
             steers: 0,
             compactions: 0,
             compaction_completed: false,
+            compacting: false,
             collaboration_mode: None,
             side_work_hold: false,
             resumed_side_parent: None,

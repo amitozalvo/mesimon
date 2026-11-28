@@ -518,6 +518,7 @@ pub fn run(config_path: &Path) -> Result<()> {
     }
     observation.snapshot.observation_hold = true;
     observation.snapshot.state = SessionState::Unknown { reason: UnknownReason::ObservationLost };
+    observation.snapshot.compacting = false;
     observation.preview.activity = None;
     // A terminal pane exit is interpreted by the daemon's normal pane reaper.
     // Loss of the observation stream must never manufacture a completion.
@@ -997,6 +998,7 @@ impl Observation {
                 turn_number: Some(0),
                 steers: 0,
                 compactions: 0,
+                compacting: false,
                 compaction_completed: false,
                 collaboration_mode: None,
                 side_work_hold: false,
@@ -1569,6 +1571,7 @@ impl Observation {
             }
         }
         self.apply_transport_hold();
+        self.snapshot.compacting = self.ledger.as_ref().is_some_and(Ledger::compacting);
         self.snapshot.compaction_completed = !self.snapshot.observation_hold
             && self.ledger.as_ref().is_some_and(Ledger::compaction_completed);
     }
@@ -2316,6 +2319,77 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_compaction_items_publish_both_paint_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config();
+        config.snapshot_path = dir.path().join("snapshot.json");
+        config.preview_path = dir.path().join("preview.json");
+        let mut observer = selected();
+        let item = |id| json!({"turnId":"task","item":{"id":id,"type":"contextCompaction"}});
+        let publish = |observer: &mut Observation| {
+            observer.publish(&config).unwrap();
+            serde_json::from_slice::<Snapshot>(&std::fs::read(&config.snapshot_path).unwrap())
+                .unwrap()
+        };
+
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"task"}}));
+        // Keep a separate item pending so the turn's projected state and
+        // observation hold stay the same across both paint edges.
+        event(
+            &mut observer,
+            "main",
+            "item/started",
+            json!({"turnId":"task","item":{"id":"tool","type":"commandExecution"}}),
+        );
+        let before = publish(&mut observer);
+        assert!(!before.compacting);
+        event(&mut observer, "main", "item/started", item("first"));
+        let during = publish(&mut observer);
+        assert!(during.compacting);
+        assert_eq!(during.sequence, before.sequence);
+        let mut without_paint = during.clone();
+        without_paint.compacting = false;
+        assert!(!during.same_content(&without_paint));
+        event(&mut observer, "main", "item/started", item("second"));
+        event(&mut observer, "main", "item/completed", item("first"));
+        assert!(publish(&mut observer).compacting, "the second item is still open");
+        event(&mut observer, "main", "item/completed", item("second"));
+        let after = publish(&mut observer);
+        assert!(!after.compacting);
+        assert_eq!(after.sequence, before.sequence);
+        assert_eq!(after.state, SessionState::Running);
+    }
+
+    #[test]
+    fn only_the_owning_turn_ends_a_compaction_window_without_item_completion() {
+        for (method, params) in [
+            ("turn/completed", json!({"turn":{"id":"task","status":"completed","items":[]}})),
+            ("turn/completed", json!({"turn":{"id":"task","status":"failed","items":[]}})),
+            ("turn/interrupted", json!({"turnId":"task"})),
+        ] {
+            let mut observer = selected();
+            let item = |turn_id| json!({"turnId":turn_id,"item":{"id":"compact","type":"contextCompaction"}});
+            // A scoped start may precede turn/started.
+            event(&mut observer, "main", "item/started", item("task"));
+            assert!(observer.snapshot.compacting);
+            event(&mut observer, "main", "item/completed", item("older"));
+            event(&mut observer, "main", "turn/interrupted", json!({"turnId":"older"}));
+            event(
+                &mut observer,
+                "main",
+                "turn/completed",
+                json!({"turn":{"id":"older","status":"interrupted","items":[]}}),
+            );
+            assert!(observer.snapshot.compacting);
+            event(&mut observer, "main", method, params);
+            assert!(!observer.snapshot.compacting, "{method}");
+            event(&mut observer, "main", "turn/started", json!({"turn":{"id":"next"}}));
+            event(&mut observer, "main", "item/started", item("task"));
+            assert!(!observer.snapshot.compacting, "no retired compaction on the new turn");
+        }
+    }
+
+    #[test]
     fn interrupted_native_compaction_releases_after_the_interrupt_audit() {
         use mesimon_core::board::StopReason;
         let mut observer = selected();
@@ -2332,6 +2406,7 @@ mod tests {
             json!({"turnId":"compact",
             "item":{"id":"compact-item","type":"contextCompaction"}}),
         );
+        assert!(observer.snapshot.compacting);
         observer
             .outgoing(&json!({"id":3,"method":"turn/interrupt",
             "params":{"threadId":"main","turnId":"compact"}}))
@@ -2344,6 +2419,7 @@ mod tests {
             "turn/completed",
             json!({"turn":{"id":"compact","status":"interrupted","items":[]}}),
         );
+        assert!(!observer.snapshot.compacting);
         event(&mut observer, "main", "thread/status/changed", json!({"status":{"type":"idle"}}));
         assert!(observer.snapshot.observation_hold, "interrupt still requires the transport audit");
         assert!(observer.apply_audit(&config(), idle_audit(&observer, &["main"])));
@@ -3715,6 +3791,10 @@ else:
         event(&mut observer, "b", "turn/started", json!({"turn":{"id":"side-turn"}}));
         event(&mut observer, "b", "thread/name/updated", json!({"threadName":"Side title"}));
         event(&mut observer, "b", "turn/plan/updated", json!({"turnId":"side-turn","plan":[]}));
+        let side_compaction =
+            json!({"turnId":"side-turn","item":{"id":"side-compact","type":"contextCompaction"}});
+        event(&mut observer, "b", "item/started", side_compaction.clone());
+        assert!(!observer.snapshot.compacting, "a side start cannot light the seat");
         event(
             &mut observer,
             "b",
@@ -3722,12 +3802,7 @@ else:
             json!({"turnId":"side-turn",
                 "item":{"id":"side-reply","type":"agentMessage","text":"side words"}}),
         );
-        event(
-            &mut observer,
-            "b",
-            "item/completed",
-            json!({"turnId":"side-turn","item":{"id":"side-compact","type":"contextCompaction"}}),
-        );
+        event(&mut observer, "b", "item/completed", side_compaction.clone());
         assert_eq!(observer.snapshot.thread_id.as_deref(), Some("main"));
         assert_eq!(observer.snapshot.title.as_deref(), Some("Main title"));
         assert_eq!(observer.snapshot.history_path.as_deref(), Some("/sessions/main.jsonl"));
@@ -3735,13 +3810,15 @@ else:
         assert_eq!(observer.preview.text, None);
         assert_eq!(observer.snapshot.compactions, 0, "a side compaction is not the seat's");
         assert_eq!(observer.snapshot.turn_id, None);
-        event(
-            &mut observer,
-            "main",
-            "item/completed",
-            json!({"turnId":"main-turn","item":{"id":"main-compact","type":"contextCompaction"}}),
-        );
+        let main_compaction =
+            json!({"turnId":"main-turn","item":{"id":"main-compact","type":"contextCompaction"}});
+        event(&mut observer, "main", "item/started", main_compaction.clone());
+        event(&mut observer, "b", "item/completed", side_compaction);
+        assert!(observer.snapshot.compacting, "a side close cannot clear the seat");
         assert_eq!(observer.snapshot.compactions, 1);
+        event(&mut observer, "main", "item/completed", main_compaction);
+        assert!(!observer.snapshot.compacting);
+        assert_eq!(observer.snapshot.compactions, 2);
     }
 
     #[test]
@@ -3758,6 +3835,13 @@ else:
     #[test]
     fn an_ordinary_native_fork_still_moves_the_seat() {
         let mut observer = selected();
+        event(
+            &mut observer,
+            "main",
+            "item/started",
+            json!({"turnId":"task","item":{"id":"compact","type":"contextCompaction"}}),
+        );
+        assert!(observer.snapshot.compacting);
         observer
             .outgoing(&json!({"id":2,"method":"thread/fork","params":{"threadId":"main"}}))
             .unwrap();
@@ -3770,6 +3854,7 @@ else:
         )
         .unwrap();
         assert_eq!(observer.snapshot.thread_id.as_deref(), Some("fork"));
+        assert!(!observer.snapshot.compacting, "the old ledger still owns its pending item");
         assert!(observer.retired.contains_key("main"));
         assert!(observer.side_threads.is_empty());
     }
