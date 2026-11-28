@@ -576,8 +576,10 @@ mod tests {
     #[test]
     fn a_full_group_takes_no_more() {
         let src = source();
-        let mut b = Board::default();
-        b.tags = (0..MAX_TAGS_PER_GROUP).map(|i| tag(&format!("T{i}"), 1, 0)).collect();
+        let mut b = Board {
+            tags: (0..MAX_TAGS_PER_GROUP).map(|i| tag(&format!("T{i}"), 1, 0)).collect(),
+            ..Board::default()
+        };
         let laid =
             lay(&mut b, &src, Parts { columns: false, settings: false, tags: true }, Lay::Onto)
                 .unwrap();

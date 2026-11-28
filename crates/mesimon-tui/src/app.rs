@@ -37755,9 +37755,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let src = dir.join("mesimon");
         std::fs::create_dir_all(src.join(".mesimon/board")).unwrap();
-        let text = format!(
-            "schema_version = 9\nnext_key = 4\n\n[[columns]]\nname = \"TODO\"\norder = \"a\"\n"
-        );
+        let text =
+            "schema_version = 9\nnext_key = 4\n\n[[columns]]\nname = \"TODO\"\norder = \"a\"\n";
         std::fs::write(src.join(".mesimon/board/columns.toml"), text).unwrap();
         let _ = ONE_BOARD.set(src);
         let mut board = board_three_columns();

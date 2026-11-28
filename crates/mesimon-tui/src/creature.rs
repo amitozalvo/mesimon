@@ -2840,8 +2840,8 @@ mod tests {
                 );
             }
             for anim in Anim::ALL {
-                let beats: [(fn(u64) -> Crown, u64, Crown); 3] = [
-                    (Crown::Acting, CROWN_ACT_MS, Crown::On),
+                let beats = [
+                    (Crown::Acting as fn(u64) -> Crown, CROWN_ACT_MS, Crown::On),
                     (Crown::Struck, CROWN_STRUCK_MS, Crown::On),
                     // A worker's shin, struck by the crown: no crown on it.
                     (Crown::Hit, CROWN_STRUCK_MS, Crown::Off),

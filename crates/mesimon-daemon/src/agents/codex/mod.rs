@@ -295,7 +295,7 @@ pub fn composer_holds_text(screen: &mesimon_backend_tmux::InputScreen) -> bool {
 /// and its wrapped rows down to the cursor's, whitespace collapsed. `None`
 /// for an empty box or no composer.
 pub fn composer_text(screen: &mesimon_backend_tmux::InputScreen) -> Option<String> {
-    let Some(screen) = main_view(screen) else { return None };
+    let screen = main_view(screen)?;
     let screen = &*screen;
     if !composer_holds_text(screen) {
         return None;
@@ -450,7 +450,7 @@ pub fn hooks_panel(screen: &mesimon_backend_tmux::InputScreen) -> bool {
 pub fn startup_attention(
     screen: &mesimon_backend_tmux::InputScreen,
 ) -> Option<mesimon_core::board::Reason> {
-    let Some(screen) = main_view(screen) else { return None };
+    let screen = main_view(screen)?;
     let screen = &*screen;
     use mesimon_core::board::Reason;
     if input_ready(screen) {

@@ -6563,7 +6563,7 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         let key = b.d.board.ticket(w).unwrap().short_key.clone();
         assert!(b.d.hear_forge(vec![forge_news(w, "pipeline passed #43", false)]));
-        assert!(b.d.crown_touches.get(&b.crown).is_none(), "owed news strikes nothing");
+        assert!(!b.d.crown_touches.contains_key(&b.crown), "owed news strikes nothing");
         let row = b.d.pending_items().into_iter().find(|p| p.action == PendingAction::CrownWake);
         assert_eq!(row.map(|p| p.news_from), Some(vec![key]), "the row names whose news");
         let telling = b.d.telling();

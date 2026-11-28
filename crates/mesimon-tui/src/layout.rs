@@ -169,13 +169,11 @@ pub(crate) fn board_geometry(
     // Each place's upper column; a lower one joins the place before it.
     let mut place_of = vec![0usize; n_total];
     let mut uppers: Vec<usize> = Vec::new();
-    for c in 0..n_total {
-        if c > 0 && under.get(c).copied().unwrap_or(false) && !uppers.is_empty() {
-            place_of[c] = uppers.len() - 1;
-        } else {
+    for (c, place) in place_of.iter_mut().enumerate() {
+        if c == 0 || !under.get(c).copied().unwrap_or(false) {
             uppers.push(c);
-            place_of[c] = uppers.len() - 1;
         }
+        *place = uppers.len() - 1;
     }
     let n_places = uppers.len();
     let holds = |p: usize, col: Option<usize>| col.is_some_and(|c| c < n_total && place_of[c] == p);
@@ -220,8 +218,7 @@ pub(crate) fn board_geometry(
 
     let mut slots = Vec::with_capacity(n_total);
     let mut x = LPAD;
-    for col in 0..n_total {
-        let p = place_of[col];
+    for (col, &p) in place_of.iter().enumerate() {
         if uppers[p] != col {
             slots.push(Slot::Under { top: uppers[p] });
             continue;
