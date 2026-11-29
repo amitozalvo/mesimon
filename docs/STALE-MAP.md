@@ -54297,3 +54297,34 @@ changed e2e cases passed on mod. The unit suite passed 4,112 tests with
 99 ignored. Its sole failure, the known Codex relay test
 `working_relay_survives_descendant_esrch`, passed alone. Unix socket access
 was needed for the tmux fixtures. The post-merge workspace gate is due.
+
+## Forge review follow-up (T-1587, 2026-11-30)
+
+The writer remembers each ticket's last prepared repository scope. The
+burst and busy ticks use it to check the floor, repository failures and
+host readers before starting a Git worker. A newer owed read refreshes
+the scope, and the worker's current evidence still decides what the
+pass may read. The minute owns recovery for backed-off or lost repos.
+Busy reads can still refresh healthy legs, and discovery of a PR makes
+its repository eligible for busy reads.
+
+The first minute includes idle-leg discovery. An unanswered pass
+preserves the snapshot's last successful time and cannot record a
+ticket's first empty set. Local facts can settle a quiet turn while the
+first remote discovery is in flight. They leave its baseline and read
+time open so an earlier discovery can still bind historical PRs
+without producing arrival edges.
+
+The review refuted deferring both repository selection and scheduling
+to the worker. On a held ticket that repeated a Git read every tick.
+It also refuted treating an empty local result as the first forge
+baseline. The Summary-only binding case needs provenance that can
+distinguish it from a PR kept after worktree reclamation.
+
+Deterministic tests cover the busy and burst floors, backoff and lost-host
+holds, recovery, unanswered passes, and a quiet burst landing before the
+first discovery. The direct unit run needed a shorter temporary fixture
+name for macOS's tmux socket limit. The final `cargo ut` passed 4,115 tests
+with 99 ignored and a clean fixture audit. The final hooks run superseded
+the earlier e2e run and passed all 46 forge cases. The updated case passed
+on mod. Both final e2e fixture audits were clean.

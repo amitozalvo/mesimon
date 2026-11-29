@@ -22909,11 +22909,12 @@ impl Daemon {
         if self.wt_refresh_pending || !self.through_prs() || !self.forge.due() {
             return;
         }
+        let at_ms = now_ms();
         let Some(query) = self.forge_query(None) else { return };
         self.forge.inflight = true;
         self.forge.gen = self.forge.gen.wrapping_add(1);
         let road = ForgeRead::Minute(self.forge.gen);
-        self.off_writer(move || Msg::ForgePrepared(road, crate::forge::prepare(query, now_ms())));
+        self.off_writer(move || Msg::ForgePrepared(road, crate::forge::prepare(query, at_ms)));
     }
 
     /// A turn's end's read (T-761): the owed tickets' repositories alone,
@@ -23051,10 +23052,19 @@ impl Daemon {
         floor: Duration,
         owed_only: bool,
     ) {
-        let Some(query) = self.forge_query(Some(only)) else { return };
+        let ready = only
+            .iter()
+            .copied()
+            .filter(|t| self.forge.burst_needs_prepare(*t, floor, owed_only))
+            .collect::<std::collections::HashSet<_>>();
+        if ready.is_empty() {
+            return;
+        }
+        let at_ms = now_ms();
+        let Some(query) = self.forge_query(Some(&ready)) else { return };
         self.forge.burst_inflight = true;
         let road = ForgeRead::Burst { epoch: self.forge.epoch, floor, owed_only };
-        self.off_writer(move || Msg::ForgePrepared(road, crate::forge::prepare(query, now_ms())));
+        self.off_writer(move || Msg::ForgePrepared(road, crate::forge::prepare(query, at_ms)));
     }
 
     /// The repositories a read is about to ask, stamped for the floor.
@@ -23288,12 +23298,17 @@ impl Daemon {
         let mut keys = std::collections::HashSet::new();
         let mut repos = Vec::new();
         for ticket in &query.tickets {
-            // A required leg that failed leaves an owed ticket to the
-            // minute. Busy reads can still update its healthy pipelines.
-            if owed_only && ticket.repos.iter().any(|r| self.forge.failed(&r.key())) {
+            let scopes = &mut self.forge.burst_scopes;
+            if scopes.get(&ticket.ticket).is_none_or(|(at, _)| *at <= prepared.at_ms) {
+                scopes.insert(ticket.ticket, (prepared.at_ms, ticket.repos.clone()));
+            }
+            if floor.is_some() && self.forge.burst_repos_blocked(&ticket.repos, owed_only) {
                 continue;
             }
             for remote in &ticket.repos {
+                if floor.is_some() && !self.forge.burst_reader(remote) {
+                    continue;
+                }
                 let key = remote.key();
                 if keys.insert(key.clone()) {
                     let dir = dirs.get(&key).copied().unwrap_or(&self.paths.repo_root);
@@ -23315,7 +23330,7 @@ impl Daemon {
                 probe.lost.is_none() || repos.iter().any(|(r, _)| &r.host == host)
             });
             let interval = crate::forge::DISCOVER_EVERY;
-            if self.forge.last_discovery.is_some_and(|last| last.elapsed() >= interval) {
+            if self.forge.last_discovery.is_none_or(|last| last.elapsed() >= interval) {
                 for leg in query.tickets.iter().flat_map(|t| &t.legs) {
                     let key = leg.remote.key();
                     if !keys.contains(&key)
@@ -23450,7 +23465,6 @@ impl Daemon {
     }
 
     fn absorb_forge(&mut self, mut sample: crate::forge::Sample) {
-        self.forge.last_ms = self.forge.last_ms.max(sample.at_ms);
         // The addresses a read answered nothing for (T-859) replace each
         // ticket's, on the minute's pass and a turn's end's read alike.
         self.forge.unfound.extend(std::mem::take(&mut sample.unfound));
@@ -23464,6 +23478,9 @@ impl Daemon {
         // sign-in was lost is not (T-798).
         let answered: std::collections::HashSet<&str> =
             sample.repos.iter().filter(|r| r.error.is_none()).map(|r| r.path.as_str()).collect();
+        if !answered.is_empty() || self.forge.none() {
+            self.forge.last_ms = self.forge.last_ms.max(sample.at_ms);
+        }
         let read: std::collections::HashSet<ulid::Ulid> = sample
             .sets
             .keys()
@@ -23505,11 +23522,26 @@ impl Daemon {
                 continue;
             }
             let old = self.forge.sets.get(&t).cloned();
+            let set = crate::forge::carry(old.as_deref(), set, &answered);
+            if old.is_none() && set.is_empty() && !read.contains(&t) {
+                continue;
+            }
+            // A discovery read can bind a PR on a previously idle leg.
+            // Its repository is immediately eligible for busy reads.
+            if let Some((_, repos)) = self.forge.burst_scopes.get_mut(&t) {
+                for remote in set.iter().filter_map(|pr| {
+                    mesimon_core::forge::repo_of_url(&pr.url)
+                        .filter(|r| sample.discovery.contains(&r.key()))
+                }) {
+                    if !repos.contains(&remote) {
+                        repos.push(remote);
+                    }
+                }
+            }
             // Inside the ticket's recovery window (T-937): its set came
             // back from `forge.json` and no whole read has refreshed it, so
             // its news may predate this daemon and says `after a restart`.
             let late = self.forge.since_restart(t, read.contains(&t));
-            let set = crate::forge::carry(old.as_deref(), set, &answered);
             // A PR the backfill's URLs name binds as a baseline (T-810): read
             // as the last read's too, so it is no opening, line or edge.
             let quiet = self.forge.baseline(t, &set);
@@ -23625,15 +23657,23 @@ impl Daemon {
                     arrivals.push((t, edge));
                 }
             }
-            changed |= !unchanged;
-            self.forge.sets.insert(t, set);
+            let confirmed =
+                old.is_some() || !set.is_empty() || !sample.unconfirmed_idle.contains(&t);
+            if confirmed {
+                changed |= !unchanged;
+                self.forge.sets.insert(t, set);
+            }
             // What this pass asked of a head and a tip (T-799): a whole read
             // stood on all the answers its ticket now needs, so the rest
             // (a tip the branch has left) go; a partial one adds to them.
             let answers = landed.remove(&t).unwrap_or_default();
             if read.contains(&t) {
                 self.forge.landed.insert(t, answers);
-                self.forge.at_ms.insert(t, sample.at_ms);
+                // Local facts can settle a quiet turn. Give the first
+                // remote discovery room to land even if it began earlier.
+                if confirmed {
+                    self.forge.at_ms.insert(t, sample.at_ms);
+                }
                 if let Some(b) = basis.remove(&t) {
                     self.forge.basis.insert(t, b);
                 }

@@ -4697,7 +4697,7 @@ fn minute_and_burst_reads_poll_only_relevant_workspace_legs() {
         Some(SILENT_STUB),
         &[
             ("MESIMON_WT_REFRESH_TICKS", "4"),
-            ("MESIMON_FORGE_EVERY_MS", "12000"),
+            ("MESIMON_FORGE_EVERY_MS", "3000"),
             ("MESIMON_FORGE_BURST_MS", "50"),
             ("PATH", &path_var),
             ("MSMN_GH_PRS", &prs_file.display().to_string()),
@@ -4717,10 +4717,11 @@ fn minute_and_burst_reads_poll_only_relevant_workspace_legs() {
     git(&api, &["commit", "-q", "--allow-empty", "-m", "api work"]);
     let api_tip = git(&api, &["rev-parse", "HEAD"]);
     through_prs(&mut c);
-    wait_until(Duration::from_secs(10), "the first minute pass", || {
+    wait_until(Duration::from_secs(10), "startup discovery", || {
         forge_of(&mut c).sampled_at_ms > 0 && calls_with(&log, "github.com/example/forge") > 0
     });
-    assert_eq!(calls_with(&log, "github.com/example/spare"), 0);
+    assert_eq!(calls_with(&log, "github.com/example/spare"), 1);
+    assert_eq!(forge_of(&mut c).trouble, None);
 
     // The Summary owes a burst before the next minute. The spare
     // repository would fail its list if the burst contacted it.
@@ -4740,7 +4741,12 @@ fn minute_and_burst_reads_poll_only_relevant_workspace_legs() {
     wait_until(Duration::from_secs(8), "the burst to bind #42", || {
         prs_of(&mut c).iter().any(|p| p.ticket == ticket && p.number == 42)
     });
-    assert_eq!(calls_with(&log, "github.com/example/spare"), 0);
+    assert_eq!(calls_with(&log, "github.com/example/spare"), 1);
+    let sampled = forge_of(&mut c).sampled_at_ms;
+    wait_until(Duration::from_secs(10), "the regular minute read", || {
+        forge_of(&mut c).sampled_at_ms > sampled
+    });
+    assert_eq!(calls_with(&log, "github.com/example/spare"), 1);
     assert_eq!(forge_of(&mut c).trouble, None);
 
     // A push from another checkout now names the spare leg's ticket

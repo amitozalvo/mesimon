@@ -188,6 +188,123 @@ fn the_forge_skips_only_settled_archives() {
 }
 
 #[test]
+fn blocked_burst_and_busy_reads_do_not_spawn_prepare_again() {
+    use super::ForgeRead;
+    use crate::forge::{self, Cli, HostProbe};
+    use crate::worktree::{Binding, BindingStatus};
+    use mesimon_core::board::MergeInto;
+    use std::collections::HashSet;
+    use std::time::{Duration, Instant};
+
+    for (name, floor, owed_only, failed, lost) in [
+        ("busy", forge::busy_every(), false, false, false),
+        ("burst", Duration::from_millis(forge::burst_ms()), true, false, false),
+        ("backoff", Duration::from_millis(forge::burst_ms()), true, true, false),
+        ("lost-host", Duration::from_millis(forge::burst_ms()), true, false, true),
+    ] {
+        let mut b = forge_bed(name, "head");
+        let d = &mut b.d;
+        let ticket = b.worker;
+        d.board.merge_into = MergeInto::PullRequests;
+        d.worktrees.insert(
+            ticket,
+            Binding::new(
+                d.paths.repo_root.join("worktree"),
+                "msmn/worker".into(),
+                "base".into(),
+                "head".into(),
+                BindingStatus::Attached,
+            ),
+        );
+        d.forge.probes.insert(
+            "github.com".into(),
+            HostProbe {
+                cli: Some(Cli { forge: Forge::GitHub, bin: "gh".into() }),
+                at: Instant::now(),
+                viewer: None,
+                lost: lost.then(|| "offline".into()),
+            },
+        );
+        if failed {
+            d.forge.errors.push(("github.com/o/r".into(), "timeout".into()));
+        }
+        d.forge.asked.insert("github.com/o/r".into(), Instant::now());
+        if owed_only {
+            d.forge.owed.insert(ticket, 1);
+        }
+        d.forge.warm(ticket, super::now_ms());
+        let query = d.forge_query(Some(&HashSet::from([ticket]))).unwrap();
+        d.on_forge_prepared(
+            ForgeRead::Burst { epoch: d.forge.epoch, floor, owed_only },
+            forge::prepare(query, 1),
+        );
+        assert!(!d.forge.burst_inflight, "{name}: the first preparation hit the hold");
+
+        let tick = |d: &mut super::Daemon| {
+            if owed_only {
+                d.queue_forge_burst()
+            } else {
+                d.queue_forge_busy()
+            }
+        };
+        for _ in 0..3 {
+            tick(d);
+            assert!(!d.forge.burst_inflight, "{name}: repeated ticks did not start a worker");
+        }
+        d.forge.asked.insert("github.com/o/r".into(), Instant::now() - floor - forge::backoff());
+        if failed || lost {
+            tick(d);
+            assert!(!d.forge.burst_inflight, "{name}: the minute still owns recovery");
+            d.forge.errors.clear();
+            d.forge.probes.get_mut("github.com").unwrap().lost = None;
+        }
+        tick(d);
+        assert!(d.forge.burst_inflight, "{name}: recovery opened the read");
+    }
+}
+
+#[test]
+fn an_unanswered_first_forge_pass_leaves_the_baseline_and_sample_clock_unset() {
+    use crate::forge::{RepoReport, Sample};
+    use mesimon_core::board::MergeInto;
+    use std::collections::HashMap;
+
+    let mut b = forge_bed("baseline", "head");
+    quiet(&mut b);
+    b.d.board.merge_into = MergeInto::PullRequests;
+    let w = b.worker;
+    let remote = Remote { host: "github.com".into(), path: "o/r".into() };
+    let report = |error| RepoReport { key: remote.key(), path: remote.path.clone(), error };
+    let sample = |at_ms, set, repos| Sample {
+        at_ms,
+        repos,
+        sets: HashMap::from([(w, set)]),
+        repos_of: HashMap::from([(w, vec![remote.clone()])]),
+        ..Default::default()
+    };
+    for (at, reports) in [(1, vec![]), (2, vec![report(Some("timeout".into()))])] {
+        b.d.absorb_forge(sample(at, vec![], reports));
+        assert!(!b.d.forge.sets.contains_key(&w));
+        assert!(!b.d.forge.at_ms.contains_key(&w));
+        assert_eq!(b.d.forge.last_ms, 0);
+    }
+
+    let historic = pr(17, PrState::Merged, "older", &[]);
+    b.d.absorb_forge(sample(3, vec![historic.clone()], vec![report(None)]));
+    assert_eq!(b.d.forge.sets[&w], [historic]);
+    assert_eq!(b.d.forge.at_ms[&w], 3);
+    assert_eq!(b.d.forge.last_ms, 3);
+    assert_eq!(column(&b), "IN PROGRESS");
+    assert_eq!(b.d.forge_acted_ms, 0, "the historical merge is the first baseline");
+
+    b.d.absorb_forge(sample(4, vec![], vec![report(Some("timeout".into()))]));
+    assert_eq!(b.d.forge.last_ms, 3, "an outage preserves the last successful read");
+    b.d.forge.remotes.insert(b.d.paths.repo_root.clone(), None);
+    b.d.absorb_forge(Sample { at_ms: 5, ..Default::default() });
+    assert_eq!(b.d.forge.last_ms, 5, "a board without a forge is settled");
+}
+
+#[test]
 fn idle_legs_keep_trusted_hosts_and_discover_remote_only_pull_requests() {
     use super::{queued_person_push_tests, ForgeRead, Msg};
     use crate::forge::{self, Cli, HostProbe};
@@ -214,7 +331,7 @@ fn idle_legs_keep_trusted_hosts_and_discover_remote_only_pull_requests() {
     std::fs::write(
         &gh,
         r#"#!/bin/sh
-echo '[{"number":17,"state":"OPEN","headRefName":"msmn/worker","headRefOid":"only-remotely","url":"https://forge.example/o/spare/pull/17"}]'
+echo '[{"number":17,"state":"MERGED","headRefName":"msmn/worker","headRefOid":"only-remotely","url":"https://forge.example/o/spare/pull/17"}]'
 "#,
     )
     .unwrap();
@@ -256,17 +373,23 @@ echo '[{"number":17,"state":"OPEN","headRefName":"msmn/worker","headRefOid":"onl
     };
 
     assert!(d.forge_hosts().0.contains("forge.example"));
-    let sample = minute(&mut d, 1);
-    assert!(sample.repos.is_empty());
-    assert!(sample.repos_of[&id].is_empty());
-    d.on_forge_sampled(d.forge.gen, sample);
-    d.forge.last_discovery = Some(Instant::now() - forge::DISCOVER_EVERY);
     let sample = minute(&mut d, 2);
     assert_eq!(sample.discovery.len(), 2);
     assert_eq!(sample.sets[&id][0].number, 17, "the branch exists only on the forge");
     assert!(sample.repos.iter().any(|r| r.error.is_some()));
+    let query = d.forge_query(None).unwrap();
+    d.absorb_forge(forge::sample(forge::prepare(query, 3), 3));
+    assert!(!d.forge.sets.contains_key(&id), "local facts alone do not set the baseline");
+    assert!(!d.forge.at_ms.contains_key(&id), "the earlier discovery can still land");
+    assert_eq!(d.forge.last_ms, 0);
     d.on_forge_sampled(d.forge.gen, sample);
+    assert_eq!(d.forge.sets[&id][0].number, 17);
     assert_eq!(d.forge.trouble(), None, "the failed idle discovery is advisory");
+    assert_eq!(d.forge_acted_ms, 0, "the startup discovery is the first baseline");
+    assert_eq!(d.forge.last_ms, 2);
+    let sample = minute(&mut d, 4);
+    assert!(sample.discovery.is_empty());
+    assert_eq!(sample.repos.len(), 1, "the regular minute reads only the held PR");
 
     d.forge.burst_inflight = true;
     assert!(matches!(

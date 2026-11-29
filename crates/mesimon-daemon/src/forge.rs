@@ -723,6 +723,8 @@ pub struct Sample {
     pub probes: Vec<(String, HostProbe)>,
     pub repos: Vec<RepoReport>,
     pub discovery: HashSet<String>,
+    /// Locally idle tickets whose repositories have yet to confirm an empty set.
+    pub unconfirmed_idle: HashSet<ulid::Ulid>,
     /// Each queried ticket's set, newest first; a ticket with nothing bound
     /// is present with an empty set, so the writer can tell "read, none"
     /// from "not read".
@@ -869,7 +871,7 @@ pub struct Prepared {
     pub query: Query,
     logs: Vec<Vec<Option<Arc<[Moved]>>>>,
     basis: HashMap<ulid::Ulid, Basis>,
-    at_ms: u64,
+    pub at_ms: u64,
     began: Instant,
 }
 
@@ -967,8 +969,14 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
     // on what a deployed commit carries.
     let mut env_reads: HashMap<String, Vec<forge::EnvRead>> = HashMap::new();
     let mut carried: HashMap<CarriedKey, bool> = HashMap::new();
+    let heard: HashSet<&str> =
+        out.repos.iter().filter(|r| r.error.is_none()).map(|r| r.key.as_str()).collect();
     for (t, logs) in q.tickets.iter().zip(logs) {
         out.repos_of.insert(t.ticket, t.repos.clone());
+        if t.repos.is_empty() && t.legs.iter().any(|leg| !heard.contains(leg.remote.key().as_str()))
+        {
+            out.unconfirmed_idle.insert(t.ticket);
+        }
         // Only the commits a leg wrote (T-796): the one it was cut at and
         // the ones a rebase, a pull or a reset brought in are the base's,
         // and under a fast-forward merge one of those is a merged PR's head.
@@ -2222,6 +2230,9 @@ pub struct State {
     pub owed: HashMap<ulid::Ulid, u64>,
     /// When each repository was last asked, by `RepoQuery::key`.
     pub asked: HashMap<String, Instant>,
+    /// The latest prepared repository scope per ticket, used to avoid Git
+    /// work while the burst cannot run. A new owed read can refresh it.
+    pub burst_scopes: HashMap<ulid::Ulid, (u64, Vec<Remote>)>,
     /// A turn's end's read is out.
     pub burst_inflight: bool,
     /// The tickets whose own look (T-761's) is out with a forge half: not
@@ -2356,6 +2367,40 @@ impl State {
         keys.iter().any(|k| !self.failed(k) && !self.due_for(k, floor))
     }
 
+    pub fn burst_reader(&self, remote: &Remote) -> bool {
+        !self.failed(&remote.key())
+            && self.probes.get(&remote.host).and_then(HostProbe::reader).is_some()
+    }
+
+    /// Owed reads need all their required repositories. Busy reads can
+    /// still refresh healthy pipelines when another host is unavailable.
+    pub fn burst_repos_blocked(&self, repos: &[Remote], owed_only: bool) -> bool {
+        if owed_only {
+            repos.iter().any(|r| {
+                !self.burst_reader(r)
+                    && !self.probes.get(&r.host).is_some_and(HostProbe::reads_nothing)
+            })
+        } else {
+            !repos.is_empty() && repos.iter().all(|r| !self.burst_reader(r))
+        }
+    }
+
+    pub fn burst_needs_prepare(
+        &self,
+        ticket: ulid::Ulid,
+        floor: Duration,
+        owed_only: bool,
+    ) -> bool {
+        let Some((at_ms, repos)) = self.burst_scopes.get(&ticket) else { return true };
+        if self.owed.get(&ticket).is_some_and(|since| since > at_ms) {
+            return true;
+        }
+        let mut readers = repos.iter().filter(|r| self.burst_reader(r)).peekable();
+        readers.peek().is_some()
+            && !self.burst_repos_blocked(repos, owed_only)
+            && readers.all(|r| self.due_for(&r.key(), floor))
+    }
+
     /// The tickets holding an open or merged PR whose pipeline runs or
     /// waits on a person (T-781), and those warm with news (T-895,
     /// `warm`): their repositories are read every `busy_every`, so a
@@ -2434,7 +2479,7 @@ impl State {
     /// No forge reads this board: every remote parsed to none, or every
     /// host probed to no CLI. A host whose sign-in was lost is not one
     /// (T-798): its tickets wait for it as for a repository that failed.
-    fn none(&self) -> bool {
+    pub fn none(&self) -> bool {
         !self.remotes.is_empty()
             && (self.remotes.values().all(Option::is_none)
                 || (!self.probes.is_empty() && self.probes.values().all(HostProbe::reads_nothing)))
@@ -2527,6 +2572,7 @@ impl State {
         self.basis.retain(|t, _| live.contains(t));
         self.local.retain(|t, _| live.contains(t));
         self.owed.retain(|t, _| live.contains(t));
+        self.burst_scopes.retain(|t, _| live.contains(t));
         self.landed.retain(|t, _| live.contains(t));
         self.quiet.retain(|t, _| live.contains(t));
         self.unfound.retain(|t, _| live.contains(t));
