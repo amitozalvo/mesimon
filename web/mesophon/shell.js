@@ -7,6 +7,7 @@ import { Shin } from "./shin.js";
 import { swipeAway } from "./swipe.js";
 import { NowList, BoardList, FindList, SentList, ColumnTabs, lastSeen } from "./lists.js";
 import { Detail } from "./detail.js";
+import { needsYou } from "./board.js";
 import { NewTicket, QuickNew, StartSheet, CardSheet, AwaySheet } from "./compose.js";
 import { NoteSheet } from "./notepad.js";
 import { THEMES } from "./themes.js";
@@ -43,7 +44,7 @@ function useBreakpoint() {
 const lightOf = (store) =>
   !store.live
     ? "dim"
-    : store.board?.tickets.some((t) => t.agent?.state === "needs attention")
+    : store.board?.tickets.some(needsYou)
       ? "attn"
       : "calm";
 
@@ -136,7 +137,7 @@ function Pairing({ store, hidden }) {
   </section>`;
 }
 
-const needsCount = (board) => (board ? board.tickets.filter((t) => t.agent?.state === "needs attention").length : 0);
+const needsCount = (board) => (board ? board.tickets.filter(needsYou).length : 0);
 // One view's button, in the sidebar and in the phone's tab bar: its icon,
 // its word and whatever counts beside it.
 const modeTab = (store, mode, id, m, icon, label, extra) => html`<button id=${id} type="button" class="mode" data-mode=${m}

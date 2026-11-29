@@ -57,7 +57,11 @@ export function followViewport(win = window, root = win.document.documentElement
 // listener with it: a render that subscribes again (the list's own scroll
 // handler can cause one, mid-event) never drops a scroll.
 const ends = new WeakMap();
-export function keepAtEnd(node, following) {
+// A list can also hold a place of its own (T-1598, a hand the hand bar took
+// the reader to): `hold` then answers what to do on a resize instead of
+// keeping the end, and a place held is never the end, even before the
+// scroll that moved there is heard.
+export function keepAtEnd(node, following, hold) {
   if (!node || typeof ResizeObserver !== "function") return undefined;
   let end = ends.get(node);
   if (!end) {
@@ -66,13 +70,17 @@ export function keepAtEnd(node, following) {
     node.addEventListener("scroll", () => {
       if (node.clientHeight !== end.height || node.scrollTop === end.top) return;
       end.top = node.scrollTop;
-      end.atEnd = end.following();
+      end.atEnd = end.following() && !end.hold?.();
     });
   }
   end.following = following;
+  end.hold = hold;
+  if (hold?.()) end.atEnd = false;
   const watch = new ResizeObserver(() => {
     end.height = node.clientHeight;
-    if (end.atEnd && node.getClientRects().length) node.scrollTop = node.scrollHeight;
+    const again = end.hold?.();
+    if (again && node.getClientRects().length) again();
+    else if (end.atEnd && node.getClientRects().length) node.scrollTop = node.scrollHeight;
     end.top = node.scrollTop;
   });
   watch.observe(node);

@@ -1945,3 +1945,215 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
   assert.equal(store.board.hasCrownDocs, true);
   assert.equal(store.board.snapshot().has_crown_docs, true);
 });
+
+// ---- the hand bar (T-1598) ---------------------------------------------------
+import { handSource, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
+import { handCounts, needsYou, newHands } from "./board.js";
+import { keepAtEnd } from "./viewport.js";
+
+test("a visit's stops: open hands in raise order, closed ones kept until it ends, the newest open selected", () => {
+  const hands = [
+    { id: "h2", ms: 2000, reason: "Which width?" },
+    { id: "h1", ms: 1000, reason: "Keep the accent?" },
+    { id: "h0", ms: 500, reason: "Old", closed_by: "person", closed_ms: 600 },
+    { id: "h3", ms: 3000, reason: "Ship it?" },
+  ];
+  const first = nextVisit(undefined, handSource({ hands }));
+  assert.deepEqual(first.map((h) => h.id), ["h1", "h2", "h3"], "closed before the visit is left out; raise order");
+  assert.equal(newestOpen(first), 2, "a visit starts on the newest open hand");
+  // Lowered here: the board names it closed, the stop stays and says so.
+  const lowered = nextVisit(first, handSource({ hands: hands.map((h) => (h.id === "h3" ? { ...h, closed_by: "person", closed_ms: 3500 } : h)) }));
+  assert.deepEqual(lowered.map((h) => [h.id, h.closed_by || ""]), [["h1", ""], ["h2", ""], ["h3", "person"]]);
+  assert.equal(newestOpen(lowered), 1);
+  // A big board stops sending closed hands: the stop stays, as lowered when
+  // the person's Lower was on its way, else closed; nothing renumbers.
+  first[0].lowering = true;
+  const compacted = nextVisit(first, handSource({ hands: [hands[0]] }));
+  assert.deepEqual(compacted.map((h) => [h.id, h.closed_by || ""]), [["h1", "person"], ["h2", ""], ["h3", "closed"]]);
+  // A hand raised during the visit joins at its end.
+  const raised = nextVisit(lowered, handSource({ hands: [...hands, { id: "h4", ms: 4000, reason: "One more" }] }));
+  assert.deepEqual(raised.map((h) => h.id), ["h1", "h2", "h3", "h4"]);
+  // And the conversation still draws a stop the board stopped sending.
+  const drawn = withVisit([hands[0]], compacted);
+  assert.deepEqual(drawn.map((h) => h.id).sort(), ["h1", "h2", "h3"]);
+  assert.equal(withVisit(hands, first), hands, "nothing to add leaves the board's list as it is");
+});
+
+test("the hand bar's stops mirror what the conversation draws: the list, else the one hand an older host names", () => {
+  assert.deepEqual(handSource({ hand: { ms: 9, reason: "Pick a name" } }).map((h) => h.id), ["board"]);
+  // With the board's list present, the single hand is not drawn, so it is no stop.
+  assert.deepEqual(handSource({ hands: [{ id: "h1", ms: 1, reason: "A" }], hand: { ms: 9, reason: "Crown's" } }).map((h) => h.id), ["h1"]);
+  assert.deepEqual(handSource({}), []);
+});
+
+test("a jump: in view does nothing, a row that fits is centred above the pill, a tall one shows its head", () => {
+  const height = 400, max = 2000;
+  assert.equal(revealTop({ top: 100, height: 80 }, height, 500, max, false), null, "wholly in view");
+  assert.equal(revealTop({ top: 300, height: 80 }, height, 500, max, false), null, "in view while following");
+  assert.notEqual(revealTop({ top: 300, height: 80 }, height, 500, max, true), null, "under the pill once it shows");
+  const usable = height - 8 - PILL_CUT - 8;
+  assert.equal(revealTop({ top: -600, height: 80 }, height, 1000, max, true), Math.round(1000 - 600 - (8 + (usable - 80) / 2)));
+  assert.equal(revealTop({ top: -600, height: 500 }, height, 1000, max, true), 1000 - 600 - 12, "a tall row: its head 12 px down");
+  assert.equal(revealTop({ top: -600, height: 80 }, height, 100, max, true), 0, "clamped at the start");
+  assert.equal(revealTop({ top: 5000, height: 80 }, height, 100, max, true), max, "clamped at the end");
+});
+
+test("a hand's row is found by its id as data, whatever the id holds", () => {
+  const rect = (top, height) => () => ({ top, height, bottom: top + height });
+  const rows = ['x"]', "h1"].map((id, i) => ({ dataset: { hand: id }, getBoundingClientRect: rect(-800 + i * 10, 60) }));
+  const node = { clientHeight: 400, scrollHeight: 3000, scrollTop: 1000, closest: () => null,
+    querySelectorAll: () => rows, getBoundingClientRect: rect(0, 400) };
+  const shown = revealHand(node, 'x"]', true);
+  assert.equal(shown.row, rows[0]);
+  assert.equal(node.scrollTop, shown.top);
+  assert.equal(revealHand(node, "gone", true), null);
+});
+
+test("the chip walks from the selected hand to each older one and round to the newest", () => {
+  assert.deepEqual([walkFrom(2, 3, false), walkFrom(2, 3, true), walkFrom(1, 3, true), walkFrom(0, 3, true)], [2, 1, 0, 2]);
+  assert.equal(walkFrom(0, 1, true), 0);
+});
+
+function handStore(t) {
+  const emits = [];
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true,
+    connection: { features: ["transcript"], has: () => false },
+    emit() { emits.push(1); },
+    sync() {},
+    older() { emits.push("older"); },
+  });
+  store.entry = {
+    chatFollowing: true, chatUnread: false, chatScroll: 0,
+    handVisit: [{ id: "h1", ms: 1, reason: "A" }, { id: "h2", ms: 2, reason: "B" }, { id: "h3", ms: 3, reason: "C" }],
+  };
+  return { store, emits };
+}
+
+test("a pinned hand holds the conversation off its end until the reader scrolls, and asks for no earlier page", () => {
+  const { store, emits } = handStore();
+  const entry = store.entry;
+  const node = (scrollTop) => ({ scrollTop, scrollHeight: 1000, clientHeight: 400, getClientRects: () => [1] });
+  store.handRevealed(entry, { row: { focus() {} }, top: 100 }, { id: "h1" });
+  assert.equal(entry.chatFollowing, false);
+  assert.deepEqual(entry.handPin, { id: "h1", top: 100 });
+  assert.equal(emits.length, 1, "one emit so Jump to latest is drawn");
+  // Our own scroll, near the top: no earlier page, still pinned.
+  store.chatScrolled(node(101));
+  assert.equal(entry.handPin?.id, "h1");
+  assert.ok(!emits.includes("older"));
+  // At the very end, but it is the pin's place: still off the end.
+  entry.handPin.top = 600;
+  store.chatScrolled(node(600));
+  assert.equal(entry.chatFollowing, false);
+  // The reader's own scroll lets the hand go and the usual rules apply.
+  store.chatScrolled(node(597));
+  assert.equal(entry.handPin, undefined);
+  assert.equal(entry.chatFollowing, true);
+  // Jump to latest clears the ring and the pin.
+  entry.handPin = { id: "h1", top: 5 };
+  entry.handTarget = "h1";
+  store.latest();
+  assert.equal(entry.handPin, undefined);
+  assert.equal(entry.handTarget, undefined);
+  // A row already in view: nothing is written and nothing emitted.
+  const before = emits.length;
+  entry.chatFollowing = true;
+  store.handRevealed(entry, { row: { focus() {} }, top: null }, { id: "h2" });
+  assert.equal(entry.chatFollowing, true);
+  assert.equal(emits.length, before);
+});
+
+test("the bar's selection starts on the newest open hand; steps stop at the ends; the chip wraps", () => {
+  const { store } = handStore();
+  const entry = store.entry;
+  assert.equal(store.handIndex, 2);
+  store.stepHand(1);
+  assert.equal(entry.handAt, "h3", "no step past the newest");
+  store.stepHand(-1);
+  store.stepHand(-1);
+  store.stepHand(-1);
+  assert.equal(entry.handAt, "h1", "no step past the oldest, and no wrap");
+  entry.handAt = entry.handTarget = undefined;
+  const walk = [];
+  for (let i = 0; i < 4; i++) {
+    store.walkHand();
+    walk.push(entry.handAt);
+  }
+  assert.deepEqual(walk, ["h3", "h2", "h1", "h3"]);
+  assert.match(store.handSaid, /^Hand 3 of 3, waiting on you: C$/);
+});
+
+test("the visit survives a dropped connection and ends when the page or the conversation changes", (t) => {
+  const was = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: true }); // a phone: the page is open while the ticket is
+  t.after(() => { globalThis.matchMedia = was; });
+  const card = { id: "t1", key: "T-1", title: "T", agent: { session: "s", state: "idle", hands: [{ id: "h1", ms: 1, reason: "A" }] } };
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true, detailOpen: true, active: { pin: { board: "b" } },
+    board: { current: card, mode: "agents" },
+    entry: { key: "k", chat: { conversation: "c1" } },
+  });
+  Object.defineProperty(store, "currentTicket", { get: () => card });
+  store.visitHands();
+  store.entry.handAt = "h1";
+  store.live = false;
+  store.visitHands();
+  assert.equal(store.entry.handVisit.length, 1, "away keeps the stops");
+  assert.equal(store.entry.handAt, "h1");
+  store.live = true;
+  store.entry.chat.conversation = "c2";
+  store.visitHands();
+  assert.equal(store.entry.handAt, undefined, "a new conversation is a new visit");
+  store.detailOpen = false;
+  store.visitHands();
+  assert.equal(store.entry.handVisit, undefined, "closing the page ends it");
+});
+
+test("hands raised between boards: words only for a first hand, the visible conversation's own are the bar's", () => {
+  const card = (id, n, own, reason = "Why?") => ({ id, hand: n ? { reason, more: n - 1 } : undefined,
+    agent: { hands: Array.from({ length: own }, (_, i) => ({ id: `${id}${i}`, ms: i, reason })) } });
+  const before = handCounts([card("a", 0, 0), card("b", 1, 1), card("here", 1, 1)]);
+  assert.deepEqual(newHands(before, handCounts([card("a", 1, 1), card("b", 2, 2), card("here", 2, 2)]), "here"),
+    [{ ticket: "a", first: true }, { ticket: "b", first: false }]);
+  assert.deepEqual(newHands(before, handCounts([card("a", 0, 0), card("b", 1, 1), card("here", 2, 1)]), "here"),
+    [{ ticket: "here", sibling: true }], "a rise the conversation does not hold is another session's");
+  assert.deepEqual(newHands(before, before, "here"), []);
+});
+
+test("a ticket waiting on a hand alone needs you, however long its agent has been idle", () => {
+  const now = Date.now();
+  const board = new BoardState();
+  board.update({ title: "B", columns: ["TODO"], tickets: [
+    { id: "hand", key: "T-1", title: "Hand", column: "TODO", created: now - 5 * RECENT_MS,
+      agent: { session: "s", state: "idle", provider: "claude", since: now - 3 * RECENT_MS }, hand: { reason: "Pick one", more: 1 } },
+    { id: "bare", key: "T-2", title: "No agent", column: "TODO", created: now - 5 * RECENT_MS, hand: { reason: "Old", more: 0 } },
+    { id: "quiet", key: "T-3", title: "Quiet", column: "TODO", created: now - 5 * RECENT_MS,
+      agent: { session: "q", state: "idle", provider: "claude", since: now - 3 * RECENT_MS } },
+  ] });
+  assert.deepEqual(board.sections().needs.map((t) => t.id), ["hand", "bare"]);
+  assert.equal(board.tickets.filter(needsYou).length, 2);
+  const was = board.tickets.map((t) => ({ ...t, hand: t.id === "hand" ? { reason: "Pick one", more: 0 } : t.hand }));
+  assert.equal(digestOf(was, board.tickets)?.asked, 1, "a hand raised meanwhile is a new question");
+});
+
+test("a list holding a hand's place shows the hand again on a resize instead of keeping the end", (t) => {
+  const watchers = [];
+  globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; watchers.push(this); } observe() {} disconnect() {} };
+  t.after(() => delete globalThis.ResizeObserver);
+  const node = { scrollTop: 100, scrollHeight: 1000, clientHeight: 400, children: [], getClientRects: () => [1], addEventListener() {} };
+  let pinned = false, shown = 0;
+  const hold = () => pinned && (() => { shown++; node.scrollTop = 250; });
+  keepAtEnd(node, () => true, hold);
+  watchers.at(-1).fn();
+  assert.equal(node.scrollTop, 1000, "unpinned at the end: the end holds");
+  pinned = true;
+  keepAtEnd(node, () => true, hold);
+  watchers.at(-1).fn();
+  assert.equal(shown, 1);
+  assert.equal(node.scrollTop, 250, "pinned: the hand is shown again, the end not kept");
+  pinned = false;
+  keepAtEnd(node, () => true, hold);
+  watchers.at(-1).fn();
+  assert.equal(node.scrollTop, 250, "a place held is never the end, even before a scroll says so");
+});

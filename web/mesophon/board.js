@@ -14,8 +14,12 @@ export function stoppedUnasked(ticket, columns = [], now = Date.now()) {
   const at = Number.isFinite(agent.exit.at) ? agent.exit.at : agent.since;
   return !(now - at >= STOPPED_MS);
 }
+// A ticket needs you while its agent waits on a dialog, or while any hand
+// is up on it (T-1598), as the terminal lights it: a hand stops no turn, so
+// its agent may well be idle, or have none at all.
+export const needsYou = (ticket) => ticket?.agent?.state === "needs attention" || !!ticket?.hand;
 const phase = (ticket, columns, now) =>
-  ticket.agent?.state === "needs attention"
+  needsYou(ticket)
     ? "needs"
     : stoppedUnasked(ticket, columns, now)
       ? "stopped"
@@ -30,6 +34,7 @@ export const RECENT_MS = 3600000;
 // it. A ticket Now lists by no agent is listed while it is under an hour
 // old (T-668), so one just filed is there to start.
 const nowGroup = (ticket, columns, now) => {
+  if (ticket.hand) return "needs";
   if (ticket.agent) {
     const age = now - ticket.agent.since;
     const group = phase(ticket, columns, now);
@@ -136,7 +141,7 @@ export class BoardState {
           this.filter === "all" ||
           (this.filter === "running"
             ? ["starting", "working"].includes(t.agent?.state)
-            : t.agent?.state === "needs attention")) &&
+            : needsYou(t))) &&
         (!query ||
           [t.key, t.title, t.column, t.agent?.provider, t.agent?.state, t.workspace?.branch, ...(t.tags || []).map((g) => g.name)]
             .join(" ")
@@ -147,8 +152,8 @@ export class BoardState {
     if (this.mode === "agents")
       visible.sort(
         (a, b) =>
-          Number(b.agent?.state === "needs attention") -
-          Number(a.agent?.state === "needs attention"),
+          Number(needsYou(b)) -
+          Number(needsYou(a)),
       );
     return visible;
   }
@@ -287,8 +292,30 @@ export function withTicketDetail(card, detail) {
 // What happened while this page was not looked at (T-1208): turns that
 // finished, agents newly waiting on you, and how many still work, from the
 // agents' states then and now. Nothing when nothing finished or asked.
+// A ticket's open hands, as its card counts them (T-1598).
+export const handCount = (ticket) => (ticket?.hand ? 1 + (ticket.hand.more || 0) : 0);
+// And how many of them its card's own agent holds open.
+const ownOpen = (agent) => (agent?.hands?.length ? agent.hands.filter((h) => !h.closed_by).length : agent?.hand ? 1 : 0);
+export const handCounts = (tickets) => new Map((tickets || []).map((t) => [t.id, { n: handCount(t), own: ownOpen(t.agent) }]));
+// The hands raised between two boards, by ticket: the card's count rose.
+// The words are the card's only while they are the new hand's (it had
+// none). On the ticket whose conversation is `shown`, a rise its own agent
+// accounts for is the hand bar's to say; any more is another session's.
+export function newHands(before, after, shown) {
+  const out = [];
+  for (const [ticket, now] of after) {
+    const was = before.get(ticket) || { n: 0, own: 0 };
+    const rise = now.n - was.n;
+    if (rise <= 0) continue;
+    if (ticket === shown) {
+      if (rise > now.own - was.own) out.push({ ticket, sibling: true });
+    } else out.push({ ticket, first: was.n === 0 });
+  }
+  return out;
+}
 export function digestOf(was, now) {
   const before = new Map((was || []).map((t) => [t.id, t.agent?.state]));
+  const hands = new Map((was || []).map((t) => [t.id, handCount(t)]));
   let finished = 0;
   let asked = 0;
   let working = 0;
@@ -297,6 +324,8 @@ export function digestOf(was, now) {
     const old = before.get(t.id);
     if (["working", "starting"].includes(state)) working++;
     if (state === "needs attention" && old !== "needs attention") asked++;
+    // A hand raised meanwhile is a new question too.
+    else if (handCount(t) > (hands.get(t.id) || 0)) asked++;
     if (state === "idle" && ["working", "starting", "needs attention"].includes(old)) finished++;
   }
   return finished + asked > 0 ? { finished, asked, working } : undefined;

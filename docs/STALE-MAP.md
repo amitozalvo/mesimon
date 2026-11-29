@@ -54481,3 +54481,66 @@ off the key and a plain click open nothing); `a_pointed_ticket_key_hangs_its_tip
 
 **Owed:** a CHANGELOG line at the next bump. **Added:** Ctrl+click a ticket's key (or a pull
 request link) under the mouse to open it; its tooltip says so.
+## The phone's hand bar, its chip, and needs-you elsewhere at the top (T-1598, 2026-11-30)
+
+The remote control's ticket page gets a **hand bar**: one line atop the composer, on the Chat tab, while
+the conversation has hands for the person. It lists the hands open when the page opened plus those raised
+since, in raise order, and starts on the **newest** (`3/3`). The text opens the selected hand in the
+conversation and rings it (`.chat-hand-target`). ⌃/⌄ step older and newer and stop at either end. Lower
+stays only on the hand's own row. A hand lowered or withdrawn while the page is open stays in the bar,
+quiet, until the page is left. The conversation keeps it for good: from the board's sixteen closures,
+and from the visit's cache while a big board omits them (`detail_omitted`, `compact_hands`).
+
+- **Keyboard up:** the bar folds into a `✋ n/N` chip beside Send. Each tap shows the selected hand,
+  then each older one, wrapping to the newest. The field keeps focus. WebKit sends no click after a
+  held-back `pointerdown`, so a touch acts on its `pointerup`.
+- **Other tabs:** the Chat tab counts the open hands while another tab or a note shows.
+- **Elsewhere:** the header's `!n` counts every other ticket that needs you, plus another session's
+  hands on this one. Its "Needs you elsewhere" sheet opens a ticket.
+- **Banner:** a new hand on another ticket, or another session's on this one, brings up the existing
+  `#awareness` banner, which stays until dealt with. The phone diffs its own boards (`newHands`):
+  the first board after a connect is a baseline, and words show only for a ticket's first hand.
+- **Needs-you rule:** `needsYou` (`board.js`) counts a ticket whose card carries `hand` as needing
+  you, as the terminal does. This changes the Inbox's Needs you group, its badge, the header light,
+  `card-attn` and the away digest. Before this, a hand-only ticket with an idle agent fell off the
+  Inbox after an hour.
+
+**Scroll contract.**
+- **Jump:** a jump scrolls instantly, then pins (`entry.handPin`). The phone's own scroll within
+  2 px of the pin keeps `chatFollowing` false and asks for no earlier page (`chatScrolled`).
+- **Pages and resizes:** an earlier page landing, or a resize, shows the pinned hand again.
+  `keepAtEnd(node, following, hold)` is the single resize path, and a held place is never the end.
+- **Release:** the reader's own scroll or Jump to latest lets the pin go.
+- **What ends a visit:** checked in `store.sync()` against a (ticket page open, session entry,
+  conversation) key. A dropped connection does not end it (the person's ruling over the stress-test's
+  B4.3). Away, the bar hides and returns with its stops.
+
+**Deliberately not done.**
+- **Daemon per-hand awareness** (exact words for every hand): needs a `Phase` variant, with its
+  Rust and relay readers checked first.
+- **Another session's conversation on the phone:** `phone_hands` sends only the shown
+  conversation's hands.
+- **Phase 2 answers.**
+- **A live region inside the bar:** it moved to the composer area (`#hand-said`), so the chip's walk
+  is heard while the bar is hidden.
+
+**Tests.**
+- `node --test state.test.js assets.test.js`: 92 passed. The new cases cover the visit and its cache,
+  stop parity, `revealTop`, lookup by data, the walk, the pin rule, visit survival, `newHands`,
+  `needsYou`, and `keepAtEnd`'s hold.
+- The hand test files: 17 passed, plus the 3 gated phase-1 cases under `MESIMON_PHASE1_CONTRACT=1`.
+- New browser flows:
+  - `hands`, on every engine and size: steps, jump and ring, no `before` ask, tail hold, Lower,
+    a refused lower, a new hand, both banners, the sheet, the tab count, and re-entry.
+  - `hand-keys`, phone at 375×667: the chip walks and wraps, every control is 44 px, it fits at
+    375 and 320, and a resize keeps the pin.
+- The navigation fifteen-theme sweep probes the bar, quiet bar, tab count, mark and sheet text at AA.
+  - It caught two of the plan's inks. The proposal's `--ink3` for quiet text on the bar's `--s2`
+    measured 4.27 in Nord, so it is `--ink2` there, the sweep's own `--s2` pairing.
+  - The Chat tab's count lost to the later `.tab-count` rule (`--ink4`, 2.72), so it is
+    `.tab-count.tab-count-hand`.
+- The full `node ux.test.js` matrix: 110 of 110 cases, chromium and webkit at three sizes, with
+  the fifteen-theme sweep in all six cells (267 s). The first full run's six navigation reds were
+  the two ink findings above, fixed and then green; there were no reruns.
+- No Rust, wire, daemon or relay change, so no `cargo` run and no post-merge suite are owed.
+- Unverified: a real iPhone's keyboard and a real tablet.

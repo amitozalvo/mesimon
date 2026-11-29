@@ -274,6 +274,85 @@ function pairInOrder(n, m, near) {
   return out.reverse();
 }
 
+// ---- the hand bar (T-1598) ----------------------------------------------
+// The conversation's hands as `Chat` draws them: the board's list, or the
+// one hand an older host (or a crown's mark) names, as the stop `board`.
+export function handSource(agent) {
+  const hands = agent?.hands;
+  if (hands?.length)
+    return hands.map((h) => ({ id: h.id, ms: h.ms, reason: h.reason, closed_by: h.closed_by, closed_ms: h.closed_ms }));
+  return agent?.hand?.reason ? [{ id: "board", ms: agent.hand.ms, reason: agent.hand.reason }] : [];
+}
+
+const byRaise = (a, b) => a.ms - b.ms || legacyFirst(a.id, b.id);
+
+// A visit's stops: the hands open when it began and those raised since,
+// raise order. A stop the board names again takes its words and its state;
+// one it no longer names (a big board sends no closed hands) stays, closed:
+// lowered by the person when the person's Lower was on its way.
+export function nextVisit(visit, source) {
+  if (!visit) return source.filter((h) => !h.closed_by).sort(byRaise);
+  const named = new Map(source.map((h) => [h.id, h]));
+  const out = visit.map((v) => {
+    const now = named.get(v.id);
+    if (now) return { ...now, lowering: !now.closed_by && !!v.lowering };
+    return v.closed_by ? v : { ...v, closed_by: v.lowering ? "person" : "closed", closed_ms: v.closed_ms ?? null, lowering: false };
+  });
+  const held = new Set(visit.map((v) => v.id));
+  for (const h of source) if (!held.has(h.id) && !h.closed_by) out.push(h);
+  return out.sort(byRaise);
+}
+
+// The hands `Chat` draws: the board's, and a visit's closed stops the board
+// stopped sending, so a hand lowered here stays drawn while the page holds it.
+export function withVisit(hands, visit) {
+  const list = Array.isArray(hands) ? hands : [];
+  const kept = (visit || []).filter((v) => v.id !== "board" && v.closed_by && !list.some((h) => h.id === v.id));
+  if (!kept.length) return hands;
+  return [...list, ...kept.map(({ lowering, ...h }) => h)];
+}
+
+// Where the newest open stop is, else the newest: a visit's first selection.
+export function newestOpen(stops) {
+  for (let i = stops.length - 1; i >= 0; i--) if (!stops[i].closed_by) return i;
+  return stops.length - 1;
+}
+
+// The chip's walk: the selected hand first, then each older one, and from
+// the oldest round to the newest.
+export const walkFrom = (at, n, shown) => (!shown ? at : at === 0 ? n - 1 : at - 1);
+
+// Where a jump puts the conversation (T-1598): null when the row is wholly
+// in the box already (8 px in from each edge, and clear of Jump to latest
+// while it shows). Otherwise a row that fits is centred in the room above
+// the pill, and a taller one has its head 12 px from the top. `row.top` is
+// the row's top against the box's, `max` the furthest the box scrolls.
+export const PILL_CUT = 56;
+export function revealTop(row, height, scrollTop, max, pillShown) {
+  const lo = 8;
+  if (row.top >= lo && row.top + row.height <= height - 8 - (pillShown ? PILL_CUT : 0)) return null;
+  const usable = height - 8 - PILL_CUT - lo;
+  const want = row.height <= usable - 24 ? row.top - (lo + (usable - row.height) / 2) : row.top - 12;
+  return Math.round(Math.max(0, Math.min(max, scrollTop + want)));
+}
+
+// Brings a hand's row into the conversation's box: the transcript pane's own
+// scroller first, when it scrolls, so the conversation is wholly in view;
+// then the row, found by its id as data, never as a selector.
+export function revealHand(node, id, pillShown) {
+  if (!node) return null;
+  const outer = node.closest?.(".detail-scroll");
+  if (outer && outer.scrollHeight > outer.clientHeight) outer.scrollTop = outer.scrollHeight;
+  const row = [...node.querySelectorAll("[data-hand]")].find((el) => el.dataset.hand === id);
+  if (!row) return null;
+  const box = node.getBoundingClientRect(), r = row.getBoundingClientRect();
+  const top = revealTop({ top: r.top - box.top, height: r.height }, node.clientHeight, node.scrollTop,
+    node.scrollHeight - node.clientHeight, pillShown);
+  if (top == null) return { row, top: null };
+  node.scrollTop = top;
+  return { row, top: node.scrollTop };
+}
+
 const handRow = (row, h) => ({
   ...row, kind: "hand", id: h.id, ms: h.ms, text: h.reason, up: !h.closed_by,
   closedBy: h.closed_by, closedMs: h.closed_ms,
@@ -393,11 +472,16 @@ function Said({ store, line }) {
 // it is down, so that colour never outlives the need.
 // A hand the board names (phase 1) carries its Lower button while it is up
 // and the host takes the request, and once closed says who closed it, when.
-function Hand({ row, provider, store, ticket }) {
+// The hand bar (T-1598) finds a row by its id (`board` for the one hand an
+// older host names) and rings the one it took you to.
+const CLOSED_WORDS = { person: "lowered by you", agent: "withdrawn" };
+function Hand({ row, provider, store, ticket, target }) {
   const lowers = row.up && row.id && ticket && store?.canEdit("lower_hand_by_id");
-  const closed = row.closedBy && html`<span class="chat-hand-closed">${row.closedBy === "person" ? "lowered by you" : "withdrawn"}${row.closedMs != null &&
+  const closed = row.closedBy && html`<span class="chat-hand-closed">${CLOSED_WORDS[row.closedBy] || "closed"}${row.closedMs != null &&
     html` <${Stamp} ms=${row.closedMs} />`}</span>`;
-  return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}`} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
+  const id = row.id || (row.up ? "board" : undefined);
+  return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}${id && id === target ? " chat-hand-target" : ""}`}
+    data-hand=${id} tabindex=${id ? "-1" : undefined} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${13} width=${2.2} /><span>${provider || "claude"} raised a hand</span>${row.ms != null &&
       html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
@@ -446,18 +530,33 @@ export function Chat({ store, entry, agent, tail }) {
     const last = seen.current;
     const first = chat?.rows[0]?.at;
     const key = `${entry?.key}|${chat?.conversation}`;
+    const earlier = last.key === key && last.first !== undefined && first !== undefined && first < last.first;
     if (last.key !== key) node.scrollTop = entry?.chatFollowing === false ? entry.chatScroll || 0 : node.scrollHeight;
-    else if (last.first !== undefined && first !== undefined && first < last.first)
-      node.scrollTop += node.scrollHeight - last.height;
+    else if (earlier) node.scrollTop += node.scrollHeight - last.height;
     else if (entry?.chatFollowing !== false) node.scrollTop = node.scrollHeight;
     seen.current = { key, first, height: node.scrollHeight };
+    // A hand the bar took you to (T-1598): an earlier page put on top moved
+    // the box, which is not the reader's doing, and may move the hand to
+    // its call's place: it is shown again on every page while the pin holds.
+    const pin = entry?.handPin;
+    if (earlier && pin) pin.top = node.scrollTop;
+    if (entry?.handReveal) store.handRevealed(entry, revealHand(node, entry.handReveal.id, entry.chatFollowing === false), entry.handReveal);
+    else if (earlier && pin) {
+      const again = revealHand(node, pin.id, true);
+      if (again?.top != null) pin.top = again.top;
+    }
     // A page too short to scroll asks for the one before by itself.
     if (chat?.floor != null && node.scrollHeight <= node.clientHeight) store.olderSoon();
   });
-  useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false));
+  // A resize while a hand is pinned shows the hand again; else the end holds.
+  useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => entry?.handPin && (() => {
+    const again = revealHand(ref.current, entry.handPin.id, true);
+    if (again?.top != null) entry.handPin.top = again.top;
+  })));
   const held = collapseThoughts(chat?.rows || []);
   // Away, the hand the board last said is not known to be up.
-  const rows = withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (hands?.length ? hands : hand) : null)));
+  const drawn = store.live ? withVisit(hands, entry?.handVisit) : null;
+  const rows = withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (drawn?.length ? drawn : hand) : null)));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;
@@ -479,9 +578,9 @@ export function Chat({ store, entry, agent, tail }) {
     ${groupRows(rows).map((item) => {
       if (item.row?.kind === "said") return html`<${Said} key=${`said:${item.row.line.id}`} store=${store} line=${item.row.line} />`;
       if (item.row?.kind === "act") return html`<${Act} key=${`act:${item.row.act.ms}.${item.row.n}`} act=${item.row.act} />`;
-      if (item.row?.board) return html`<${Hand} key=${`${chat?.conversation}|hand:${item.row.id || "board"}`} row=${item.row} provider=${provider} store=${store} ticket=${ticket} />`;
+      if (item.row?.board) return html`<${Hand} key=${`${chat?.conversation}|hand:${item.row.id || "board"}`} row=${item.row} provider=${provider} store=${store} ticket=${ticket} target=${entry?.handTarget} />`;
       const key = rowKey(rows, item.i, chat?.conversation);
-      if (item.row?.kind === "hand") return html`<${Hand} key=${key} row=${item.row} provider=${provider} store=${store} ticket=${ticket} />`;
+      if (item.row?.kind === "hand") return html`<${Hand} key=${key} row=${item.row} provider=${provider} store=${store} ticket=${ticket} target=${entry?.handTarget} />`;
       if (!item.run) return html`<${Row} key=${key} row=${item.row} />`;
       const shown = open.has(key);
       // The fold and its rows are one keyed item: an unkeyed one among

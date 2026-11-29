@@ -9,7 +9,7 @@ import { Shin } from "./shin.js";
 import { CodeBox, DIALOG_OMITTED, RequestFields, TrustAccept, answerable, optionButton, requestFields } from "./dialogs.js";
 import { startWaiting } from "./starts.js";
 import { answerBusy, receiptTick } from "./sessions.js";
-import { RECENT_MS, omittedWords, digestWords } from "./board.js";
+import { RECENT_MS, omittedWords, digestWords, needsYou } from "./board.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const lastSeen = (board) => (board?.receivedAt ? clock(board.receivedAt) : "");
@@ -238,7 +238,7 @@ function Face({ store, ticket, board, column, archived }) {
 // On a desktop's Board a card drags (T-530): `drag` is its column's drop
 // state, absent where nothing drags.
 function Card({ store, ticket, board, column, drag }) {
-  const needs = ticket.agent?.state === "needs attention";
+  const needs = needsYou(ticket);
   const cls = `ticket card${needs ? " card-attn" : ""}${drag?.before === ticket.id ? " drop-before" : ""}`;
   return html`<button type="button" class=${cls} data-id=${ticket.id} data-tint=${tintOf(ticket)}
     aria-pressed=${String(ticket.id === board.selected)} onClick=${() => store.select(ticket.id)}
@@ -268,7 +268,9 @@ function Ghost({ store, item, column }) {
 // opens the ticket.
 function NeedCard({ store, ticket, board, live }) {
   const pressed = ticket.id === board.selected;
-  const { permission, dialog, trust, session } = ticket.agent;
+  // A ticket can need you for its hand alone (T-1598), with no agent at all.
+  const agent = ticket.agent || {};
+  const { permission, dialog, trust, session } = agent;
   const entry = (permission || dialog || trust) ? store.entryFor(ticket) : undefined;
   const off = !live || answerBusy(entry);
   const send = (body) => store.sendInteraction({ ...body, ticket: ticket.id, session }, entry);
@@ -304,10 +306,10 @@ function NeedCard({ store, ticket, board, live }) {
         optionButton(entry, dialog, option, index, "need", off,
           () => send({ op: "dialog", request: dialog.request, response: { answer: "choice", index } })))}</div>
     </div>`}
-    ${ticket.agent.permission_refusal && html`<p class="need-note">${store.canLoadTicketDetail && ticket.agent.permission_omitted
-      ? "Open the ticket to review this request." : ticket.agent.permission_refusal}</p>`}
-    ${ticket.agent.pane_review && html`<p class="need-note">Review in agy's pane.</p>`}
-    ${ticket.agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
+    ${agent.permission_refusal && html`<p class="need-note">${store.canLoadTicketDetail && agent.permission_omitted
+      ? "Open the ticket to review this request." : agent.permission_refusal}</p>`}
+    ${agent.pane_review && html`<p class="need-note">Review in agy's pane.</p>`}
+    ${agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
       ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
     ${!live
       ? html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
@@ -322,7 +324,7 @@ function NeedCard({ store, ticket, board, live }) {
           </div>`
         : trust
           ? html`<div class="need-actions"><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>`
-        : dialog?.kind === "plan" || (dialog && !question) || ticket.agent.dialog_omitted || ticket.agent.permission_omitted
+        : dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted
           ? html`<div class="need-actions"><button type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
           : null}
     ${entry?.delivery && html`<p class="need-delivery" role="status">${tick && html`<${Tick} state=${tick} />`}<span>${entry.delivery}</span></p>`}

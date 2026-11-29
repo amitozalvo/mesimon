@@ -2,7 +2,7 @@
 // re-renders on `emit`; nothing here touches the DOM except history, focus
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
-import { BoardState, digestOf, refusedBoardWords, withTicketDetail } from "./board.js";
+import { BoardState, digestOf, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
 import { Sessions, answerBusy, answerWords, dropPictures, ghostly, land, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
@@ -11,9 +11,9 @@ import { Starts, startWaiting } from "./starts.js";
 import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
 import { toggle as toggleBox } from "./summary.js";
-import { showAlert, clearAlerts } from "./awareness.js";
+import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
-import { mergePage, tailAsk } from "./transcript.js";
+import { handSource, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
@@ -31,6 +31,13 @@ function ticketDetailKey(ticket) {
 }
 // How long away before the Inbox says what changed meanwhile (T-1208).
 const DIGEST_AFTER_MS = 5 * 60000;
+// Why a ticket needs you, in the words of the banner for the same thing.
+function needWhy(t) {
+  const agent = t.agent;
+  if (agent?.state === "needs attention")
+    return agent.permission || agent.trust || agent.dialog?.kind === "plan" ? "Approval needed" : "Your input is needed";
+  return `✋ ${t.hand.reason}${t.hand.more > 0 ? ` +${t.hand.more}` : ""}`;
+}
 const receiptOps = ["prompt", "send_now", "take_back", "permission", "dialog", "status"];
 // A filed ticket's description is its first note: the host's note limit.
 export const DESCRIPTION_MAX_BYTES = 32 * 1024;
@@ -247,6 +254,7 @@ export class Store {
       this.board && this.active
         ? this.sessions.get(this.active.pin.board, this.board.current)
         : undefined;
+    this.visitHands();
     this.emit();
   }
   entryFor(ticket) {
@@ -426,6 +434,7 @@ export class Store {
     this.reading = undefined;
     this.pane = undefined;
     this.view = undefined;
+    this.needsOpen = false;
     this.board.selected = id;
     this.active.selected = id;
     this.persist();
@@ -1024,7 +1033,11 @@ export class Store {
   // Lower one open hand for the person by its id (phase 1); the board that
   // follows draws the row closed.
   lowerHand(ticket, hand) {
-    return this.edit(ticket, "lower_hand_by_id", { hand }, {});
+    // The hand bar keeps a stop the board stops naming: lowered by you, when
+    // this was on its way (T-1598).
+    const stop = this.entry?.handVisit?.find((h) => h.id === hand);
+    if (stop) stop.lowering = true;
+    return this.edit(ticket, "lower_hand_by_id", { hand }, {}, { hand });
   }
   // Send one edit and wear it on the board until the host answers.
   edit(ticket, op, body, patch, extra = {}) {
@@ -1047,6 +1060,12 @@ export class Store {
     const item = this.edits.take(command);
     if (!item) return;
     if (reply.result === "rejected") {
+      // A refused lower leaves its hand up, and the bar's stop with it.
+      if (item.op === "lower_hand_by_id")
+        for (const entry of this.sessions.entries.values()) {
+          const stop = entry.handVisit?.find((h) => h.id === item.hand);
+          if (stop) stop.lowering = false;
+        }
       const what = {
         rename: "Not renamed",
         move: "Not moved",
@@ -2643,6 +2662,9 @@ export class Store {
   }
   onLost() {
     this.live = false;
+    // The next board is a baseline again (T-1598): what was raised meanwhile
+    // is the digest's to say, never a banner each.
+    this.handCounts = undefined;
     this.ticketDetail = this.detailAsked = undefined;
     this.asking?.(new Error("the connection dropped"));
     this.asking = undefined;
@@ -2720,6 +2742,7 @@ export class Store {
           ? { board: here, at: this.board.receivedAt, tickets: this.board.tickets }
           : undefined;
       this.board.update({ ...reply, tickets: this.edits.wear(this.active.pin.board, reply.tickets) });
+      this.noticeHands(here);
       if (left && !document.hidden) {
         this.left = undefined;
         const digest = Date.now() - left.at > DIGEST_AFTER_MS ? digestOf(left.tickets, this.board.tickets) : undefined;
@@ -2793,6 +2816,127 @@ export class Store {
     }
   }
 
+  // ---- the hand bar (T-1598) ---------------------------------------------
+  // A visit is one conversation on one open ticket page: its stops are the
+  // hands open when it began and those raised since, and a stop lowered or
+  // withdrawn stays (quiet) until the page is left. Leaving is closing the
+  // page, another ticket or board, or another session or conversation; a
+  // dropped connection is not leaving, and away the stops wait unchanged.
+  visitHands() {
+    const entry = this.entry;
+    const ticket = this.board?.current;
+    const open = !!ticket && !!entry && (narrow() ? this.detailOpen : this.board.mode !== "board" || this.detailOpen);
+    const key = open ? `${entry.key}|${entry.chat?.conversation ?? ""}` : "";
+    if (key !== this.handVisitKey) {
+      for (const was of [this.handVisitEntry, entry]) {
+        if (!was) continue;
+        was.handVisit = was.handAt = was.handTarget = was.handReveal = was.handPin = undefined;
+      }
+      this.handVisitKey = key;
+      this.handVisitEntry = key ? entry : undefined;
+      this.handSaid = "";
+    }
+    if (!key || !this.live) return;
+    const before = entry.handVisit;
+    entry.handVisit = nextVisit(before, handSource(this.currentTicket?.agent));
+    const added = before ? entry.handVisit.filter((h) => !before.some((b) => b.id === h.id)) : [];
+    if (added.length) this.handSaid = `A new hand: ${added.at(-1).reason}`;
+  }
+  // The stops the bar steps through: none away, where no hand is known up.
+  get handStops() {
+    return (this.live && this.entry?.handVisit) || [];
+  }
+  // The selected stop: the one pressed last, else the newest open one.
+  get handIndex() {
+    const stops = this.handStops;
+    const at = stops.findIndex((s) => s.id === this.entry?.handAt);
+    return at >= 0 ? at : newestOpen(stops);
+  }
+  // Whether the bar is on the page: the conversation on screen, live, with
+  // a stop to show.
+  handBarShown(ticket) {
+    return !!ticket && this.handStops.length > 0 && this.chatOnScreen(this.active?.pin.board, ticket.id);
+  }
+  // A press on the bar, a step or the chip: the stop becomes the selection,
+  // and the conversation shows it in the same commit (`Chat`).
+  showHand(id, how = "main") {
+    const entry = this.entry;
+    const stops = this.handStops;
+    const at = stops.findIndex((s) => s.id === id);
+    if (!entry || at < 0) return;
+    entry.handAt = entry.handTarget = id;
+    entry.handReveal = { id, focus: how === "main" };
+    const stop = stops[at];
+    const state = !stop.closed_by ? "waiting on you" : stop.closed_by === "person" ? "lowered by you" : stop.closed_by === "agent" ? "withdrawn" : "closed";
+    this.handSaid = `Hand ${at + 1} of ${stops.length}, ${state}: ${stop.reason}`;
+    this.emit();
+  }
+  stepHand(step) {
+    const stops = this.handStops;
+    if (!stops.length) return;
+    this.showHand(stops[Math.max(0, Math.min(stops.length - 1, this.handIndex + step))].id, "step");
+  }
+  // The chip (keyboard up): the selected hand first, then each older one,
+  // round to the newest.
+  walkHand() {
+    const stops = this.handStops;
+    if (!stops.length) return;
+    const at = this.handIndex;
+    this.showHand(stops[walkFrom(at, stops.length, this.entry.handTarget === stops[at].id)].id, "chip");
+  }
+  // What `Chat` did with a press: nothing to do when the row was in view;
+  // a scroll leaves the end, and holds there until the reader scrolls.
+  handRevealed(entry, shown, ask) {
+    entry.handReveal = undefined;
+    if (!shown) return;
+    if (ask.focus) shown.row.focus({ preventScroll: true });
+    if (shown.top == null) return;
+    entry.chatFollowing = false;
+    entry.chatScroll = shown.top;
+    entry.handPin = { id: ask.id, top: shown.top };
+    this.emit();
+  }
+  // A ticket's hands rising on a board after the connection's first
+  // (T-1598): a banner for each ticket, unless it is the conversation on
+  // screen, where the bar says it. A rise the conversation does not account
+  // for is another session's on this ticket.
+  noticeHands(board) {
+    const counts = handCounts(this.board.tickets);
+    const before = this.handCounts?.board === board ? this.handCounts.counts : undefined;
+    this.handCounts = { board, counts };
+    if (!before) return;
+    const ticket = this.board.current;
+    const shown = !document.hidden && ticket && this.chatOnScreen(board, ticket.id) ? ticket.id : null;
+    for (const rise of newHands(before, counts, shown)) {
+      const t = this.board.tickets.find((x) => x.id === rise.ticket);
+      if (!t) continue;
+      showHandAlert({
+        ticket: t.id,
+        sibling: rise.sibling,
+        words: rise.sibling
+          ? "on another session of this ticket · your terminal shows it"
+          : `${t.key} · ${t.title.slice(0, 120)}${rise.first && t.hand?.reason ? ` · ${t.hand.reason}` : ""}`,
+      }, (id) => this.navigateTicket(board, id));
+    }
+  }
+  // What needs the person outside the conversation on screen: every other
+  // ticket that needs you, and this ticket's hands the conversation does
+  // not hold (another session's). None away.
+  get needsElsewhere() {
+    if (!this.live || !this.board) return [];
+    const here = this.currentTicket;
+    const rows = this.board.tickets.filter((t) => t.id !== here?.id && needsYou(t)).map((t) => ({ ticket: t, why: needWhy(t) }));
+    if (here) {
+      const more = handCount(here) - handSource(here.agent).filter((h) => !h.closed_by).length;
+      if (more > 0) rows.push({ here: true, count: more });
+    }
+    return rows;
+  }
+  openNeeds(on) {
+    this.needsOpen = on;
+    this.emit();
+  }
+
   // ---- reading the output --------------------------------------------------
   outputScrolled(node) {
     const entry = this.entry;
@@ -2811,6 +2955,15 @@ export class Store {
   chatScrolled(node) {
     const entry = this.entry;
     if (!entry || !node.getClientRects().length) return;
+    // The hand bar's own move (T-1598): the reader stays off the end, and
+    // no earlier page is asked for, or a jump near the top would pull page
+    // after page. Any other scroll is the reader's, and lets the hand go.
+    const pin = entry.handPin;
+    if (pin && Math.abs(node.scrollTop - pin.top) <= 2) {
+      entry.chatScroll = node.scrollTop;
+      return;
+    }
+    entry.handPin = undefined;
     const was = [entry.chatFollowing, entry.chatUnread];
     entry.chatScroll = node.scrollTop;
     entry.chatFollowing = node.scrollHeight - node.clientHeight - node.scrollTop < 24;
@@ -2824,6 +2977,7 @@ export class Store {
     if (this.chatShown) {
       entry.chatFollowing = true;
       entry.chatUnread = false;
+      entry.handPin = entry.handTarget = undefined;
       this.sync();
       return;
     }

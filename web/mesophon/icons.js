@@ -9,6 +9,7 @@ const paths = {
   bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0",
   check: "M20 6 9 17l-5-5",
   chevronDown: "m6 9 6 6 6-6",
+  chevronUp: "m18 15-6-6-6 6",
   chevronLeft: "m15 18-6-6 6-6",
   chevronRight: "m9 18 6-6-6-6",
   circleCheck: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20m-3-10 2 2 4-4",

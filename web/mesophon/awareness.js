@@ -60,3 +60,36 @@ export function showAlert(reply, visibleTicket, navigate) {
     notice.onclick = () => { window.focus(); navigate(reply.ticket); notice.close(); };
   } catch { /* This browser does not support notifications from an open page. */ }
 }
+
+// A hand raised elsewhere (T-1598): the phone's own reading of the board,
+// for a ticket other than the conversation on screen, or another session's
+// hand on this one. A hand is a call, as a question is: its banner stays
+// until it is opened, dismissed or swiped away. Another session's hand on
+// the ticket on screen has nowhere else to open: its press only dismisses.
+export function showHandAlert({ ticket, words, sibling }, navigate) {
+  clearAlerts();
+  const banner = document.getElementById("awareness");
+  if (!banner) return;
+  if (!swipeArmed) swipeArmed = swipeAway(banner, clearAlerts, { up: true });
+  banner.style.translate = "";
+  banner.style.opacity = "";
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "awareness-hand";
+  open.textContent = `Hand raised ${sibling ? "" : "· "}${words}`;
+  open.onclick = () => {
+    if (!sibling) navigate(ticket);
+    clearAlerts();
+  };
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.textContent = "Dismiss";
+  dismiss.onclick = clearAlerts;
+  banner.append(open, dismiss);
+  banner.hidden = false;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    const notice = nativeNotice = new Notification("Hand raised", { body: words, tag: `hand:${ticket}` });
+    notice.onclick = () => { window.focus(); if (!sibling) navigate(ticket); notice.close(); };
+  } catch { /* This browser does not support notifications from an open page. */ }
+}

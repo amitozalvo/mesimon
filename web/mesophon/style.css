@@ -3150,6 +3150,247 @@ select {
 .chat-hand-lower:disabled {
   color: var(--ink4);
 }
+/* The hand the hand bar took you to (T-1598): a still ring, in the
+   needs-you colour while the hand is up and quiet once it is down. The
+   offset stays inside the conversation's top padding, so a first row's
+   ring is never cut. */
+.chat-hand-target {
+  outline: 2px solid var(--ink3);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.chat-hand-up.chat-hand-target {
+  outline-color: var(--attn);
+}
+.chat-hand:focus {
+  outline-style: solid;
+}
+.chat-hand:focus:not(.chat-hand-target) {
+  outline: 2px solid var(--ink2);
+  outline-offset: 2px;
+}
+
+/* ---- the hand bar (T-1598): the conversation's hands, one line over the field -- */
+.hand-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 44px;
+  margin: -4px -8px 0;
+  padding: 0 2px;
+  border-radius: 12px;
+  background: var(--s2);
+}
+.hand-bar-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: start;
+}
+.hand-bar-mark,
+.hand-bar-count {
+  flex: none;
+  display: inline-flex;
+  color: var(--attn);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.hand-bar-count {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+.hand-bar-state {
+  flex: none;
+  color: var(--ink2);
+  font-size: 0.8125rem;
+}
+.hand-bar-words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Quiet on the bar's own ground is the second ink: the third reads under
+   AA on that ground in some themes. */
+.hand-bar-quiet .hand-bar-mark,
+.hand-bar-quiet .hand-bar-count,
+.hand-bar-quiet .hand-bar-words {
+  color: var(--ink2);
+}
+.hand-bar-step {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+}
+.hand-bar-step:disabled {
+  color: var(--ink4);
+}
+/* With the keyboard up the bar folds into a chip beside Send: a 44 px press
+   around a pill the height of the others. */
+.composer .hand-chip {
+  position: relative;
+  flex: none;
+  height: 44px;
+  min-height: 0;
+  margin: calc((var(--pill) - 44px) / 2) 0;
+  padding: 0;
+  display: none;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--attn);
+  font: inherit;
+}
+.hand-chip-pill {
+  height: var(--pill);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  border: 1px solid var(--attn-line);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.composer .hand-chip-quiet {
+  color: var(--ink3);
+}
+.hand-chip-quiet .hand-chip-pill {
+  border-color: var(--line2);
+}
+:root[data-keyboard="up"] .hand-bar {
+  display: none;
+}
+:root[data-keyboard="up"] .composer .hand-chip {
+  display: inline-flex;
+}
+:root[data-keyboard="up"] .mode-help {
+  display: none;
+}
+:root[data-keyboard="up"] .composer-bar .chip-pick {
+  flex-shrink: 1;
+}
+/* The Chat tab's count of hands waiting while it is not the one shown. */
+.tab-count.tab-count-hand {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--attn);
+  font-weight: 600;
+}
+
+/* ---- needs you elsewhere (T-1598): the header's mark and its list --------------- */
+.needs-mark {
+  flex: none;
+  min-width: 44px;
+  height: 44px;
+  margin: -6px 0 0;
+  padding: 0 2px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--attn);
+  font: inherit;
+}
+.needs-mark-pill {
+  min-width: 28px;
+  height: 26px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 7px;
+  border: 1px solid var(--attn-line);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-keyboard="up"] .needs-mark {
+  margin-top: 0;
+}
+#detail {
+  position: relative;
+}
+.needs-sheet {
+  position: absolute;
+  top: 56px;
+  right: 12px;
+  z-index: 30;
+  width: min(380px, calc(100% - 24px));
+  max-height: 60%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--s1);
+  box-shadow: var(--shadow);
+}
+.needs-sheet-title {
+  margin: 0 0 2px;
+  padding: 0 4px;
+  color: var(--ink3);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.needs-row {
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--s2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: start;
+}
+.needs-row-name {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.needs-row-why {
+  color: var(--ink3);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.needs-why {
+  color: var(--attn);
+}
+.needs-close {
+  align-self: flex-end;
+}
+
 /* A ticket's oldest open hand for the person on its card (phase 1). */
 .card-hand {
   display: block;

@@ -314,6 +314,13 @@ function fixture() {
       const ticket = this.tickets[at];
       if (request.op === "archive") this.inArchive.push({ at, ticket: this.tickets.splice(at, 1)[0] });
       if (request.op === "rename") ticket.title = request.title;
+      // A person's lower (T-1468): the hand closes in place, the card counts the rest.
+      if (request.op === "lower_hand_by_id") {
+        const hand = ticket.agent?.hands?.find((h) => h.id === request.hand && !h.closed_by);
+        if (hand) Object.assign(hand, { closed_by: "person", closed_ms: Date.now() });
+        const open = (ticket.agent?.hands || []).filter((h) => !h.closed_by);
+        ticket.hand = open.length ? { reason: open[0].reason, more: open.length - 1 + (ticket.handElsewhere || 0) } : undefined;
+      }
       if (request.op === "park") ticket.agent = { ...ticket.agent, state: "sleeping" };
       if (request.op === "crown")
         for (const t of this.tickets) t.crown = request.on ? t.id === request.ticket : !!t.crown && t.id !== request.ticket;
@@ -534,7 +541,7 @@ function fixture() {
             ticket.agent = { session: stopped.session, provider: stopped.provider, state: "starting", promptable: true };
             state.update();
           }
-          if (["rename", "move", "tag", "workspace", "archive", "park", "crown"].includes(request.op)) {
+          if (["rename", "move", "tag", "workspace", "archive", "park", "crown", "lower_hand_by_id"].includes(request.op)) {
             state.edits.push(request);
             if (state.editDisposition === "rejected") answer({ result: "rejected", message: state.editRefusal });
             else if (state.editDisposition !== "hold") {
@@ -5425,11 +5432,27 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
         };
         const probe = document.createElement("div");
-        probe.innerHTML = '<button class="option"><span class="option-desc">x</span></button><div class="chat"><p class="chat-edge">x</p></div>';
+        probe.innerHTML = '<button class="option"><span class="option-desc">x</span></button><div class="chat"><p class="chat-edge">x</p></div>' +
+          // The hand bar (T-1598): its count and words open and quiet on the
+          // bar, the Chat tab's count and the header's mark on the page.
+          '<div class="hand-bar" id="p-bar"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span><span class="hand-bar-state">x</span></div>' +
+          '<div class="hand-bar hand-bar-quiet" id="p-quiet"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span></div>' +
+          '<span class="tab-count tab-count-hand">2</span><span class="needs-mark"><span class="needs-mark-pill">!2</span></span>' +
+          '<div class="needs-sheet" id="p-sheet"><span class="needs-row-why">x</span><span class="needs-why">x</span></div>';
         document.body.append(probe);
+        const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), sheet = probe.querySelector("#p-sheet");
         const drawn = [
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
           [probe.querySelector(".chat-edge"), document.body],
+          [bar.querySelector(".hand-bar-count"), bar],
+          [bar.querySelector(".hand-bar-words"), bar],
+          [bar.querySelector(".hand-bar-state"), bar],
+          [quiet.querySelector(".hand-bar-count"), quiet],
+          [quiet.querySelector(".hand-bar-words"), quiet],
+          [probe.querySelector(".tab-count-hand"), document.body],
+          [probe.querySelector(".needs-mark-pill"), document.body],
+          [sheet.querySelector(".needs-row-why"), sheet],
+          [sheet.querySelector(".needs-why"), sheet],
         ].map(([text, ground]) => {
           const x = rgb(getComputedStyle(text).color),
             y = rgb(getComputedStyle(ground).backgroundColor);
@@ -5913,6 +5936,311 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
   }
 }
 
+// The hand bar (T-1598): a ticket's three hands, one line over the field.
+// It starts on the newest; the steps walk older and newer and stop at the
+// ends; a press shows the hand in the conversation, rings it and holds the
+// reader there through the agent's next words. A lowered hand stays in the
+// bar until the page is left and in the conversation for good. A hand
+// raised on another ticket, or by another session on this one, is a banner
+// at the top and the header's mark, whose list opens the other ticket.
+function handsFixture() {
+  window.fixture.features.push("transcript", "lower_hand_by_id");
+  const t0 = Date.now() - 3600000;
+  const long = (i) => `Reply ${i}: ${"Long enough to wrap across the panel. ".repeat(10)}`;
+  // Forty rows, eight to a page: only the newest hand's call is on the
+  // tail page, so the two older hands are placed by their time.
+  window.fixture.transcript = Array.from({ length: 40 }, (_, i) => {
+    const at = i * 10, ms = t0 + i * 60000;
+    if (i === 37) return { at, ms, kind: "tool", text: "mcp__mesimon__raise_hand" };
+    if (i === 38) return { at: 370, ms: t0 + 37 * 60000, kind: "reply", text: "Ship it?" };
+    return { at, ms, kind: i % 4 === 0 ? "prompt" : "reply", text: i % 4 === 0 ? `Prompt ${i}` : long(i) };
+  });
+  window.fixture.handsAt = t0;
+}
+const threeHands = () => {
+  const t0 = fixture.handsAt;
+  fixture.tickets[0].agent.hands = [
+    { id: "h1", ms: t0 + 5 * 60000, reason: "Keep the accent on the narrow label?" },
+    { id: "h2", ms: t0 + 20 * 60000, reason: "Which width should the proof use?" },
+    { id: "h3", ms: t0 + 37 * 60000, reason: "Ship it?" },
+  ];
+  fixture.tickets[0].agent.state = "idle";
+  fixture.tickets[0].hand = { reason: "Keep the accent on the narrow label?", more: 2 };
+  fixture.update();
+};
+
+async function handsFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const bar = page.locator("#hand-bar");
+  const main = page.locator("#hand-bar-main");
+  const scrollTop = () => page.evaluate(() => document.querySelector("#chat").scrollTop);
+  // Whether a row is wholly in the conversation's box, its ring included.
+  const inBox = (id) => page.evaluate((id) => {
+    const row = [...document.querySelectorAll("#chat [data-hand]")].find((n) => n.dataset.hand === id);
+    if (!row) return false;
+    const r = row.getBoundingClientRect(), b = document.querySelector("#chat").getBoundingClientRect();
+    return r.top - 4 >= b.top && r.bottom + 4 <= b.bottom;
+  }, id);
+  const before = () => page.evaluate(() => fixture.transcriptAsks.filter((a) => a.before != null).length);
+  const composerTop = () => page.evaluate(() => Math.round(document.querySelector(".composer-area").getBoundingClientRect().top));
+  const open = async () => {
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await until(page, () => document.querySelector("#selection")?.textContent.includes(fixture.tickets[0].title) &&
+      document.querySelector("#chat")?.textContent.includes("Ship it?"));
+  };
+  // Leaving: Back or Close where the page has one; beside the list, the
+  // page is left by opening another ticket.
+  const leave = async () => {
+    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+    else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+    else {
+      await page.locator('.ticket[data-id="ticket-1"]').first().click();
+      await until(page, () => document.querySelector("#selection")?.textContent.includes(fixture.tickets[1].title));
+      return;
+    }
+    await until(page, () => !document.querySelector("#chat")?.getClientRects().length || !document.querySelector("#detail")?.getClientRects().length);
+  };
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await open();
+    // No hands: no bar, and the composer where it always is.
+    await page.evaluate(() => { fixture.tickets[0].agent.state = "idle"; fixture.update(); });
+    await page.waitForTimeout(200);
+    assert.equal(await bar.count(), 0);
+    const baseline = await composerTop();
+    await page.evaluate(threeHands);
+    await bar.waitFor();
+    assert.match(await main.textContent(), /3\/3\s*Ship it\?/, "the newest hand first");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-bar.png`) });
+    assert(await page.locator("#hand-newer").isDisabled());
+    // Every control on a phone is at least 44 px.
+    for (const id of ["#hand-bar-main", "#hand-older", "#hand-newer"])
+      assert((await page.locator(id).boundingBox()).height >= 44, `${id} is a 44 px press`);
+    // ⌃⌃: the oldest, out of view, placed at its time near the top.
+    const asked = await before();
+    await page.locator("#hand-older").click();
+    await page.locator("#hand-older").click();
+    await until(page, () => document.querySelector('#chat [data-hand="h1"]')?.classList.contains("chat-hand-target"));
+    assert.match(await main.textContent(), /1\/3/);
+    assert(await page.locator("#hand-older").isDisabled(), "no step past the oldest");
+    assert(await inBox("h1"), "the hand is in view, its ring whole");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-jump.png`) });
+    await page.locator("#latest").waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await before(), asked, "a jump asks for no earlier page");
+    // The agent writes more: the reader stays on the hand.
+    const kept = await scrollTop();
+    await page.evaluate(() => {
+      const last = fixture.transcript.at(-1);
+      fixture.transcript.push({ at: last.at + 10, ms: Date.now(), kind: "reply", text: "Still measuring." });
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#chat").textContent.includes("Still measuring."));
+    assert(Math.abs((await scrollTop()) - kept) <= 1, "new words do not pull the reader down");
+    assert(await inBox("h1"));
+    assert.match(await page.locator("#latest").textContent(), /New words/);
+    // Lower it: the head stays put, the bar says it is lowered, and the
+    // count keeps its place.
+    const head = () => page.locator('#chat [data-hand="h1"] .chat-hand-head').boundingBox();
+    const was = await head();
+    await page.locator('#chat [data-hand="h1"] .chat-hand-lower').click();
+    await until(page, () => !document.querySelector('#chat [data-hand="h1"] .chat-hand-lower'));
+    assert(Math.abs((await head()).y - was.y) <= 1, "the lowered row did not move");
+    assert(await bar.evaluate((n) => n.classList.contains("hand-bar-quiet")));
+    assert.match(await main.textContent(), /1\/3\s*· lowered/);
+    assert.equal(await page.locator('#chat [data-hand="h1"] .chat-hand-closed').textContent().then((t) => t.startsWith("lowered by you")), true);
+    // A refused lower leaves the hand up.
+    await page.locator("#hand-newer").click();
+    await until(page, () => document.querySelector('#chat [data-hand="h2"]')?.classList.contains("chat-hand-target"));
+    await page.evaluate(() => { fixture.editDisposition = "rejected"; fixture.editRefusal = "hand is not open on this ticket"; });
+    await page.locator('#chat [data-hand="h2"] .chat-hand-lower').click();
+    await until(page, () => document.querySelector("#chat").textContent.includes("Hand not lowered"));
+    assert(!(await bar.evaluate((n) => n.classList.contains("hand-bar-quiet"))), "a refused lower keeps the hand open");
+    await page.evaluate(() => { fixture.editDisposition = "edited"; });
+    // Quick presses end where the last one points.
+    await page.locator("#hand-older").click();
+    await page.locator("#hand-newer").click();
+    await page.locator("#hand-newer").click();
+    await until(page, () => document.querySelector('#chat [data-hand="h3"]')?.classList.contains("chat-hand-target"));
+    assert.match(await main.textContent(), /3\/3/);
+    // A new hand here joins the end, said aloud, and makes no banner.
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.hands.push({ id: "h4", ms: Date.now(), reason: "Delete the old proof note?" });
+      fixture.tickets[0].hand.more += 1;
+      fixture.update();
+    });
+    await until(page, () => /3\/4/.test(document.querySelector("#hand-bar-main").textContent));
+    assert.match(await page.locator("#hand-said").textContent(), /A new hand: Delete the old proof note\?/);
+    assert(await page.locator("#awareness").isHidden(), "the conversation's own hand is the bar's to say");
+    // Another ticket raises its first hand: a banner that stays, and the mark.
+    const marked = async () => Number(((await page.locator("#needs-mark").textContent().catch(() => "!0")) || "!0").slice(1));
+    const before5 = await marked();
+    const other = await page.evaluate(() => fixture.tickets.findIndex((t, i) => i > 0 && t.agent?.state !== "needs attention" && !t.hand));
+    await page.evaluate((i) => {
+      fixture.tickets[i].hand = { reason: "Keep the Hebrew screenshot?", more: 0 };
+      fixture.update();
+    }, other);
+    await until(page, () => !document.querySelector("#awareness").hidden);
+    assert.match(await page.locator("#awareness button").first().textContent(), /^Hand raised · .+ · Keep the Hebrew screenshot\?$/);
+    await page.waitForTimeout(5500);
+    assert(await page.locator("#awareness").isVisible(), "a hand's banner stays until it is dealt with");
+    assert.equal(await marked(), before5 + 1);
+    await page.locator("#awareness button").nth(1).click();
+    // Another session on this ticket: its own banner, and a row in the list.
+    await page.evaluate(() => {
+      fixture.tickets[0].handElsewhere = 1;
+      fixture.tickets[0].hand.more += 1;
+      fixture.update();
+    });
+    await until(page, () => /another session of this ticket/.test(document.querySelector("#awareness")?.textContent || ""));
+    await page.locator("#awareness button").nth(1).click();
+    await page.locator("#needs-mark").click();
+    await page.locator("#needs-sheet").waitFor();
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-sheet.png`) });
+    assert.match(await page.locator("#needs-sheet .needs-row-here").textContent(), /This ticket · another session/);
+    assert.match(await page.locator("#needs-sheet").textContent(), /Keep the Hebrew screenshot\?/);
+    await page.keyboard.press("Escape");
+    await page.locator("#needs-sheet").waitFor({ state: "detached" });
+    // Not on the Chat tab: no bar, and the tab counts what waits.
+    await page.locator("#tab-terminal").click();
+    await until(page, () => !document.querySelector("#hand-bar"));
+    assert.equal(await page.locator("#tab-chat .tab-count-hand").textContent(), "3");
+    await page.locator("#tab-chat").click();
+    await bar.waitFor();
+    // Lower the rest, leave and come back: no bar, and every lowered hand
+    // still in the conversation.
+    await page.evaluate(() => {
+      for (const h of fixture.tickets[0].agent.hands) if (!h.closed_by) Object.assign(h, { closed_by: "person", closed_ms: Date.now() });
+      fixture.tickets[0].hand = undefined;
+      fixture.tickets[0].handElsewhere = 0;
+      fixture.update();
+    });
+    await until(page, () => /lowered · none waiting/.test(document.querySelector("#hand-bar-main")?.textContent || ""));
+    await leave();
+    await open();
+    await page.waitForTimeout(200);
+    assert.equal(await bar.count(), 0, "a new visit lists only open hands");
+    assert.equal(await composerTop(), baseline, "no hands, no extra height");
+    assert(await page.locator('#chat [data-hand="h3"] .chat-hand-closed').count() === 1, "lowered hands stay in the conversation");
+    // The sheet's other ticket opens it.
+    await page.locator("#needs-mark").click();
+    await page.locator("#needs-sheet button.needs-row", { hasText: "Keep the Hebrew screenshot?" }).click();
+    await until(page, (i) => document.querySelector("#selection")?.textContent.includes(fixture.tickets[i].title), other);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands.png`) });
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: the hand bar, its steps, Lower, banners and the needs-you list passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+// The hand bar with the keyboard up (T-1598, a phone): folded into a chip
+// beside Send that walks the hands and wraps, the field keeping its focus.
+async function handKeysFlow(browser, engineName) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 667 }, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.addInitScript(() => {
+    class Visual extends EventTarget {
+      constructor() {
+        super();
+        Object.assign(this, { width: 375, height: 667, offsetTop: 0, pageTop: 0 });
+      }
+      keyboard(up) {
+        this.height = up ? 407 : 667;
+        this.offsetTop = this.pageTop = up ? 260 : 0;
+        this.dispatchEvent(new Event("resize"));
+        this.dispatchEvent(new Event("scroll"));
+      }
+    }
+    Object.defineProperty(window, "visualViewport", { value: new Visual(), configurable: true });
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const target = () => page.evaluate(() => document.querySelector("#chat .chat-hand-target")?.dataset.hand);
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Ship it?"));
+    await page.evaluate(threeHands);
+    await page.locator("#hand-bar").waitFor();
+    await page.locator("#prompt").focus();
+    await page.evaluate(() => window.visualViewport.keyboard(true));
+    await until(page, () => getComputedStyle(document.querySelector("#hand-bar")).display === "none");
+    const chip = page.locator("#hand-chip");
+    assert(await chip.isVisible());
+    // Room for the chip: nothing overflows, and every press is 44 px.
+    // Room for the chip at 375 and at 320: every press inside the composer,
+    // and the page never wider than the screen.
+    const fits = () => page.evaluate(() => {
+      const box = document.querySelector(".composer").getBoundingClientRect();
+      const kids = [...document.querySelector(".composer-bar").children].filter((n) => n.getClientRects().length)
+        .map((n) => [n.id || n.className, Math.round(n.getBoundingClientRect().left), Math.round(n.getBoundingClientRect().right)]);
+      return { fits: kids.every(([, l, r]) => l >= box.left - 1 && r <= box.right + 1) && document.documentElement.scrollWidth <= innerWidth,
+        box: [Math.round(box.left), Math.round(box.right)], kids };
+    });
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 667 });
+      await page.waitForTimeout(150);
+      const fit = await fits();
+      assert(fit.fits, `the composer's bar fits at ${width}: ${JSON.stringify(fit)}`);
+    }
+    await page.setViewportSize({ width: 375, height: 667 });
+    const short = await page.evaluate(() => [...document.querySelectorAll("button, select, textarea")]
+      .filter((n) => n.getClientRects().length && n.getBoundingClientRect().height < 44).map((n) => n.id || n.className));
+    assert.deepEqual(short, []);
+    const walked = [];
+    for (let i = 0; i < 4; i++) {
+      await chip.tap();
+      await page.waitForTimeout(100);
+      walked.push(await target());
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "prompt", "the field keeps the keyboard");
+    }
+    assert.deepEqual(walked, ["h3", "h2", "h1", "h3"]);
+    await page.screenshot({ path: path.join(output, `${engineName}-hand-keys-up.png`) });
+    // The chip shows the oldest; then the keyboard closes and the hand stays shown.
+    await chip.tap();
+    await chip.tap();
+    await until(page, () => document.querySelector("#chat .chat-hand-target")?.dataset.hand === "h1");
+    await page.evaluate(() => window.visualViewport.keyboard(false));
+    await page.waitForTimeout(300);
+    assert(await page.evaluate(() => {
+      const row = document.querySelector('#chat [data-hand="h1"]').getBoundingClientRect(), b = document.querySelector("#chat").getBoundingClientRect();
+      return row.top >= b.top && row.bottom <= b.bottom;
+    }), "a resize keeps the pinned hand in view");
+    await page.screenshot({ path: path.join(output, `${engineName}-hand-keys.png`) });
+    assert.deepEqual(errors, []);
+    console.log(`${engineName}: the hand chip walks with the keyboard up passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-hand-keys-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 const engines = { chromium, webkit };
 const viewports = {
   desktop: { width: 1440, height: 950 },
@@ -5923,11 +6251,11 @@ const flows = {
   navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, terminal: terminalFlow,
-  shelf: shelfFlow, "mail-prompt": mailPromptFlow,
+  shelf: shelfFlow, "mail-prompt": mailPromptFlow, hands: handsFlow,
 };
 const phoneFlows = {
   "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow,
-  refused: refusedFlow, "big-board": bigBoardFlow, forget: forgetFlow,
+  refused: refusedFlow, "big-board": bigBoardFlow, forget: forgetFlow, "hand-keys": handKeysFlow,
 };
 const bySize = {
   desktop: flows,

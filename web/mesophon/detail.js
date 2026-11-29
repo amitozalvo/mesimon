@@ -15,7 +15,7 @@ import { Chat } from "./transcript.js";
 import { DetailsPane, ShellNote } from "./compose.js";
 import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES } from "./store.js";
-import { swipePanes } from "./swipe.js";
+import { swipeAway, swipePanes } from "./swipe.js";
 import { enterSends, keepAtEnd } from "./viewport.js";
 
 // The pane's width in cells, for drawing its lines as the screen they came
@@ -57,8 +57,12 @@ function TicketTabs({ store, ticket, panes, at }) {
   };
   const tab = (id, on, label, press, off = false, count = "") => html`<button id=${id} type="button" role="tab"
     aria-selected=${String(on)} class=${on ? "on" : ""} disabled=${off} onClick=${press}>${label}${count !== "" && html`<span class="tab-count">${count}</span>`}</button>`;
+  // Hands waiting in the conversation while it is not what you see (T-1598).
+  const onChat = !view && at === 0 && chat;
+  const waiting = onChat ? 0 : store.handStops.filter((h) => !h.closed_by).length;
   return html`<nav id="ticket-tabs" class="ticket-tabs" role="tablist" aria-label="Ticket">
-    ${store.chatCapable && tab("tab-chat", !view && at === 0 && chat, "Chat", () => show("chat"))}
+    ${store.chatCapable && html`<button id="tab-chat" type="button" role="tab" aria-selected=${String(onChat)} class=${onChat ? "on" : ""}
+      onClick=${() => show("chat")}>Chat${waiting > 0 && html`<span class="tab-count tab-count-hand" aria-label=${`${waiting} ${waiting === 1 ? "hand" : "hands"} waiting`}><${Icon} name="hand" size=${12} width=${2.4} />${waiting}</span>`}</button>`}
     ${tab("tab-terminal", !view && at === 0 && !chat, "Terminal", () => show("raw"), !screen && store.chatCapable)}
     ${tab("tab-notes", listed || (!view && at > 0), "Notes", () => (notes > 1 ? store.showView(ticket.id, "notes") : notes ? store.showPane(ticket.id, 1) : store.editNote(ticket.id)),
       !notes && !store.canWriteNotes, notes || "")}
@@ -225,6 +229,102 @@ function startLabel(store, ticket, asleep, stopped, words) {
   return words ? "Start agent with these words" : "Start agent on the ticket’s title";
 }
 
+// The hand bar (T-1598): the conversation's hands for the person, one line
+// over the field. Its words show the selected hand in the conversation; the
+// steps walk older and newer, and stop at either end. A hand lowered while
+// the page is open stays, quiet, until the page is left. Lower itself is
+// only ever the hand's own button, where its words are whole.
+const closedWord = (stop) => (stop.closed_by === "person" ? "lowered" : stop.closed_by === "agent" ? "withdrawn" : "closed");
+function HandBar({ store }) {
+  const stops = store.handStops;
+  const at = store.handIndex;
+  const stop = stops[at];
+  const many = stops.length > 1;
+  const waiting = stops.filter((h) => !h.closed_by).length;
+  const words = !waiting && many
+    ? `${stops.length} ${stops.every((h) => h.closed_by === "person") ? "lowered" : "closed"} · none waiting`
+    : stop.reason;
+  // A step that reaches its end hands the focus to the other one, which is
+  // never off there.
+  const step = (by, other) => {
+    store.stepHand(by);
+    const end = by < 0 ? at + by <= 0 : at + by >= stops.length - 1;
+    if (end) document.getElementById(other)?.focus();
+  };
+  return html`<div id="hand-bar" class=${`hand-bar${stop.closed_by ? " hand-bar-quiet" : ""}`} role="group"
+      aria-label=${`Raised hands · ${waiting} waiting on you`}>
+    <button id="hand-bar-main" type="button" class="hand-bar-main" aria-label=${`Show hand ${at + 1} of ${stops.length}: ${stop.reason}`}
+      onClick=${() => store.showHand(stop.id, "main")}>
+      <span class="hand-bar-mark" aria-hidden="true"><${Icon} name="hand" size=${15} width=${2.2} /></span>
+      ${many && html`<span class="hand-bar-count">${at + 1}/${stops.length}</span>`}
+      ${stop.closed_by && (waiting > 0 || !many) && html`<span class="hand-bar-state">· ${closedWord(stop)}</span>`}
+      <span class="hand-bar-words" dir="auto">${words}</span>
+    </button>
+    ${many && html`<button id="hand-older" type="button" class="hand-bar-step" aria-label="Older hand" disabled=${at === 0}
+        onClick=${() => step(-1, "hand-newer")}><${Icon} name="chevronUp" size=${18} width=${2.4} /></button>
+      <button id="hand-newer" type="button" class="hand-bar-step" aria-label="Newer hand" disabled=${at === stops.length - 1}
+        onClick=${() => step(1, "hand-older")}><${Icon} name="chevronDown" size=${18} width=${2.4} /></button>`}
+  </div>`;
+}
+
+// The bar folded while the keyboard is up (T-1598): one press shows the
+// selected hand, each next one the one before it, round to the newest. It
+// never takes the focus, so the field keeps it and the keyboard stays.
+function HandChip({ store }) {
+  const touched = useRef(false);
+  const stops = store.handStops;
+  const at = store.handIndex;
+  const shown = store.entry?.handTarget === stops[at].id;
+  const next = shown ? (at === 0 ? stops.length - 1 : at - 1) : at;
+  return html`<button id="hand-chip" type="button" class=${`hand-chip${stops[at].closed_by ? " hand-chip-quiet" : ""}`}
+      aria-label=${`Show ${shown ? "the next hand, " : "hand "}${next + 1} of ${stops.length}: ${stops[next].reason}`}
+      onPointerDown=${(e) => e.preventDefault()} onMouseDown=${(e) => e.preventDefault()}
+      onPointerUp=${(e) => {
+        // A touch acts on its release: WebKit sends no click after a
+        // pointerdown held back, and one that does come is the same press.
+        if (e.pointerType === "mouse") return;
+        touched.current = true;
+        setTimeout(() => { touched.current = false; }, 600);
+        store.walkHand();
+      }}
+      onClick=${() => {
+        if (touched.current) touched.current = false;
+        else store.walkHand();
+      }}><span class="hand-chip-pill"><${Icon} name="hand" size=${14} width=${2.2} />${stops.length > 1 && html`<span>${at + 1}/${stops.length}</span>`}</span></button>`;
+}
+
+// What needs you elsewhere (T-1598): a mark in the ticket's header while
+// another ticket, or another session's hand on this one, waits on you;
+// a press lists them, and a row opens its ticket.
+function NeedsMark({ store }) {
+  const rows = store.needsElsewhere;
+  if (!rows.length) return null;
+  const n = rows.length;
+  return html`<button id="needs-mark" type="button" class="needs-mark" aria-haspopup="dialog" aria-expanded=${String(!!store.needsOpen)}
+    aria-label=${`${n} more ${n === 1 ? "needs" : "need"} you`} onClick=${() => store.openNeeds(!store.needsOpen)}><span class="needs-mark-pill">!${n}</span></button>`;
+}
+function NeedsSheet({ store }) {
+  const rows = store.needsElsewhere;
+  const ref = useRef();
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.querySelector("button")?.focus();
+    return swipeAway(node, () => store.openNeeds(false));
+  }, [!!store.needsOpen && rows.length > 0]);
+  if (!store.needsOpen || !rows.length) return null;
+  return html`<div id="needs-sheet" class="needs-sheet" role="dialog" aria-label="Needs you elsewhere" ref=${ref}>
+    <p class="needs-sheet-title">Needs you elsewhere</p>
+    ${rows.map((row) => row.here
+      ? html`<p key="here" class="needs-row needs-row-here"><span class="needs-row-name"><b>This ticket</b> · another session</span>
+          <span class="needs-row-why"><span class="needs-why">✋ ${row.count}</span> · your terminal shows it</span></p>`
+      : html`<button key=${row.ticket.id} type="button" class="needs-row" onClick=${() => store.select(row.ticket.id)}>
+          <span class="needs-row-name" dir="auto"><b>${row.ticket.key}</b> · ${row.ticket.title}</span>
+          <span class="needs-row-why needs-why" dir="auto">${row.why}</span></button>`)}
+    <button id="needs-close" type="button" class="btn btn-quiet needs-close" onClick=${() => store.openNeeds(false)}>Close</button>
+  </div>`;
+}
+
 function Composer({ store, ticket, entry, live }) {
   // A parked agent has no pane to type at: the field is its wake (T-709).
   const asleep = ticket?.agent?.state === "sleeping";
@@ -327,7 +427,10 @@ function Composer({ store, ticket, entry, live }) {
     node.style.height = "";
     node.style.height = `${node.scrollHeight}px`;
   }, [entry?.draft]);
+  const hands = store.handBarShown(ticket);
   return html`<footer class="composer-area">
+    <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
+    ${hands && html`<${HandBar} store=${store} />`}
     <section id="letter-row" class="bubble-row" aria-label="Message waiting for your terminal" hidden=${!letter}>
       <div class="bubble">
         <pre id="letter-text" dir="auto">${letter?.text || ""}</pre>
@@ -419,6 +522,7 @@ function Composer({ store, ticket, entry, live }) {
               ${tiers.map((t) => html`<option key=${t.id} value=${t.id}>${switching && t.id === pick ? `${t.name} · at the turn’s end` : t.name}</option>`)}
             </select></label>`}
           ${!starts && !mails && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
+          ${hands && html`<${HandChip} store=${store} />`}
           <button id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
           <button id="send" type="submit" class="send" hidden=${stops} disabled=${sendOff}
@@ -670,9 +774,11 @@ export function Detail({ store, bp }) {
           <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${(on) => setOpened(on ? ticket.id : undefined)} />
         </div>`}
       </div>
+      ${ticket && html`<${NeedsMark} store=${store} />`}
       ${store.opensCardSheet(ticket) && html`<button id="ticket-more" type="button" class="icon-btn" aria-haspopup="dialog"
         aria-label=${`Actions for ${ticket.key}`} onClick=${() => store.openCardSheet(ticket.id)}><${Icon} name="more" size=${22} width=${3} /></button>`}
     </header>
+    ${ticket && html`<${NeedsSheet} store=${store} />`}
     ${ticket && html`<${TicketTabs} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${ticket && at > 0 && !view && html`<${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${details && html`<section id="details" class="details-scroll" aria-label="Details">

@@ -48,6 +48,9 @@ addEventListener("keydown", (event) => {
   } else if (store.sheetOpen) {
     store.openSheet(false);
     document.getElementById("board-menu")?.focus();
+  } else if (store.needsOpen) {
+    store.openNeeds(false);
+    document.getElementById("needs-mark")?.focus();
   }
 });
 // The board picker (T-510) closes on a press anywhere else.
