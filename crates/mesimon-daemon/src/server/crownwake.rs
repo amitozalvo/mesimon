@@ -637,6 +637,17 @@ pub(super) struct AgyWake {
     pub(super) seen: AgyBox,
 }
 
+impl AgyWake {
+    /// Its box is being read: worth a look and unread, or witnessed.
+    fn watched(&self) -> bool {
+        match self.seen {
+            AgyBox::Unread => self.look,
+            AgyBox::Held | AgyBox::Emptied(_) => true,
+            AgyBox::Lost => false,
+        }
+    }
+}
+
 /// The board's own reads of an agy crown's box after its wake's paste
 /// (T-1588). Only these tie a prompt that leads with the wake's words, a
 /// person's lines after, to the paste: the words alone could be a short
@@ -695,7 +706,7 @@ impl AgyBox {
     pub(super) fn witnessed(self, now: u64) -> bool {
         match self {
             AgyBox::Held => true,
-            AgyBox::Emptied(at) => now <= at + AGY_WAKE_MS,
+            AgyBox::Emptied(at) => now <= at.saturating_add(AGY_WAKE_MS),
             _ => false,
         }
     }
@@ -3804,21 +3815,22 @@ impl Daemon {
     /// look and not yet read, or one whose paste the box holds, has its
     /// pane read by the next sample (`want_person`: off the writer, once a
     /// second). The reads end when the wake does, or its box is `Lost`; an
-    /// `Emptied` box no turn followed in `AGY_WAKE_MS` is `Lost` here.
+    /// `Emptied` box no turn followed in `AGY_WAKE_MS` is `Lost` here, and
+    /// so is a box whose pane the seat no longer has (parked, exited, or
+    /// replaced): no later pane is the paste's, and none is read for it.
     pub(super) fn watch_agy_wake_boxes(&mut self, now: u64) -> bool {
         let mut moved = false;
         let mut sids = Vec::new();
-        for w in self.crown_agy_wakes.iter_mut() {
-            if matches!(w.seen, AgyBox::Emptied(_)) && !w.seen.witnessed(now) {
+        let panes: Vec<Option<String>> =
+            self.crown_agy_wakes.iter().map(|w| self.pane_of(w.session)).collect();
+        for (w, pane) in self.crown_agy_wakes.iter_mut().zip(panes) {
+            let expired = matches!(w.seen, AgyBox::Emptied(_)) && !w.seen.witnessed(now);
+            let gone = w.watched() && pane.as_deref() != Some(w.pane.as_str());
+            if expired || gone {
                 w.seen = AgyBox::Lost;
                 moved = true;
             }
-            let watched = match w.seen {
-                AgyBox::Unread => w.look,
-                AgyBox::Held | AgyBox::Emptied(_) => true,
-                AgyBox::Lost => false,
-            };
-            if watched {
+            if w.watched() {
                 sids.extend(self.board.session(w.session).map(|s| s.sid16()));
             }
         }
@@ -3833,20 +3845,22 @@ impl Daemon {
 
     /// Whether a landed sample has a read for any wake's box.
     pub(super) fn agy_wake_boxes_watched(&self) -> bool {
-        self.crown_agy_wakes.iter().any(|w| match w.seen {
-            AgyBox::Unread => w.look,
-            AgyBox::Held | AgyBox::Emptied(_) => true,
-            AgyBox::Lost => false,
-        })
+        self.crown_agy_wakes.iter().any(|w| w.watched() && self.agy_wake_pane(w))
+    }
+
+    /// The seat still has the pane the wake was pasted into.
+    fn agy_wake_pane(&self, w: &AgyWake) -> bool {
+        self.pane_of(w.session).as_deref() == Some(w.pane.as_str())
     }
 
     /// A sample at `at` landed for the panes `landed` names: each watched
-    /// wake's box is read against its words. True when one moved.
+    /// wake's box, on the pane it was pasted into, is read against its
+    /// words. True when one moved.
     pub(super) fn read_agy_wake_boxes(&mut self, landed: &[String], at: u64) -> bool {
         let mut moved = false;
         for i in 0..self.crown_agy_wakes.len() {
             let w = &self.crown_agy_wakes[i];
-            if w.seen == AgyBox::Lost || (w.seen.is_unread() && !w.look) {
+            if !w.watched() || !self.agy_wake_pane(w) {
                 continue;
             }
             let Some(sid) = self.board.session(w.session).map(|s| s.sid16()) else { continue };
@@ -4603,6 +4617,42 @@ pub(in crate::server) mod tests {
             assert_eq!(b.d.board.ticket(b.worker).unwrap().raised.as_ref(), Some(&hand), "{name}");
             assert!(woke_acts(&b).is_empty(), "{name}");
             assert_eq!(b.d.crown_cause, Some(mesimon_core::crownact::Cause::Person), "{name}");
+        }
+    }
+
+    /// A wake whose seat lost the pane it was pasted into (T-1588 review
+    /// 3): parked or exited, or relaunched on a new pane. Its box is `Lost`
+    /// at the next tick, and no read is asked for it, then or later.
+    #[test]
+    fn a_wake_whose_pane_is_gone_or_replaced_is_read_no_more() {
+        let words = "T-2 \"Do it\" delivered ∙ get_ticket key=T-2 for state and notes";
+        for (i, gone) in ["sleeping", "exited", "replaced"].into_iter().enumerate() {
+            let (mut b, _) = agy_wake_bed(&format!("agyp-{i}"), words, 0);
+            for seen in [AgyBox::Held, AgyBox::Emptied(1_000), AgyBox::Unread] {
+                let w = &mut b.d.crown_agy_wakes[0];
+                (w.seen, w.look) = (seen, true);
+                b.d.person_asked_at.clear();
+                b.d.pane_due = Default::default();
+                assert!(b.d.agy_wake_boxes_watched(), "{gone}: read while the pane is the paste's");
+                let seat = &mut b.d.board.sessions[0];
+                let (state, pane) = (seat.state.clone(), seat.pane_key.clone());
+                match gone {
+                    "sleeping" => seat.set_state(SessionState::Sleeping),
+                    "exited" => seat.set_state(crashed()),
+                    _ => seat.pane_key = Some("100:%9".into()),
+                }
+                assert!(!b.d.agy_wake_boxes_watched(), "{gone}");
+                assert!(b.d.settle_owed(2_000), "{gone}: the box moved");
+                assert_eq!(b.d.crown_agy_wakes[0].seen, AgyBox::Lost, "{gone} {seen:?}");
+                assert!(b.d.pane_due.screens.is_empty(), "{gone} {seen:?}: no read asked");
+                b.d.person_asked_at.clear();
+                assert!(!b.d.settle_owed(3_000));
+                assert!(b.d.pane_due.screens.is_empty(), "{gone}: nor later");
+                let seat = &mut b.d.board.sessions[0];
+                seat.set_state(state);
+                seat.pane_key = pane;
+                assert!(!b.d.agy_wake_boxes_watched(), "{gone}: Lost is final");
+            }
         }
     }
 

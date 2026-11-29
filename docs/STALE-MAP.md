@@ -54434,3 +54434,18 @@ never clears, and a tick that asks for no read each failed a test, by mutation. 
 `agy_e2e::` (61/61 on the second run). Rerun: `review_lifetime_new_invocation_retires_the_card`
 failed once in the first file run. It is a worker's review card with no crown wake, and it
 passed alone three times and in the second run.
+
+**Review round 3 (Carbon cold read, HOLD).** The reads asked no question of the pane. A
+crown parked or exited kept its wake watched, and `want_person` asked for its box once a
+second for good: the sample drops a paneless seat's screen, so nothing ever moved the
+state. A seat relaunched on a new pane had the new pane read for the old paste. A watched
+wake whose seat no longer has the pane it was pasted into (`pane_of` against
+`AgyWake::pane`, the receipt's own rule) is now `Lost` at the next tick, and no read is
+asked for it, then or later (`a_wake_whose_pane_is_gone_or_replaced_is_read_no_more`, for
+sleeping, exited and replaced panes, each from `Unread`, `Held` and `Emptied`; it failed with
+the guard removed). `Emptied`'s grace adds with `saturating_add`: the moment is read back
+from `crown.json`. Rebased onto main at `d1b6d1e1` with no conflict, T-1586's transcript
+split included. Checks: `crownwake::` and `composer::` (118/118); `cargo ut --no-fail-fast`
+(4,132 passed). Reruns: `codex::runtime::tests::working_relay_survives_descendant_eperm`
+failed in one `cargo ut` and `…_esrch` in the next, a different name each run. Each passed
+alone three times. Neither touches this diff.
