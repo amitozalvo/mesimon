@@ -288,7 +288,7 @@ impl Notifier {
 /// prompt back at the person who typed it says nothing, and says it as
 /// though the agent had.
 fn detail_for(board: &Board, ticket: ulid::Ulid, words: bool) -> Option<Detail> {
-    let title = crate::rich::plain_inline(&board.ticket(ticket)?.title);
+    let title = crate::text::one_line(&crate::rich::plain_inline(&board.ticket(ticket)?.title));
     let said = words
         .then(|| board.pane_target(ticket))
         .flatten()
@@ -1315,6 +1315,47 @@ mod tests {
         let ticket = board.tickets[0].id;
         assert_eq!(detail_for(&board, ticket, true).unwrap().said, "Codex completed the change");
         assert!(detail_for(&board, ticket, false).unwrap().said.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// A banner draws plain text (T-1591): markdown in the title, a raised
+    /// hand's reason and the agent's reply is taken off, `<br>` is a space.
+    #[test]
+    fn banners_carry_no_markdown() {
+        let mut r = rig(on());
+        r.change(|b| {
+            b.tickets[0].title = "#123 fix **bold** `code`<br>next [doc](http://x.y)".into();
+            b.tickets[0].raised = Some(mesimon_core::board::Raised {
+                for_crown: false,
+                at: "@2000".into(),
+                by: "agent:x".into(),
+                reason: "## Pick **one**\n- `a` or [b](http://x.y)".into(),
+            })
+        });
+        let post = r.took().expect("a banner");
+        assert_eq!(post.subtitle, "T-1 ∙ #123 fix bold code next doc");
+        assert_eq!(post.body, "needs you ∙ Pick one a or b");
+
+        let path =
+            std::env::temp_dir().join(format!("msmn-notify-md-{}.json", uuid::Uuid::new_v4()));
+        let preview = mesimon_daemon::agents::AgentPreview {
+            text: Some("Done: **all** green\n```\nlet x = 1;\n```\nsee `x`".into()),
+            activity: None,
+            reply_key: Some(7),
+            said_ms: None,
+            step: None,
+            thought: false,
+        };
+        std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
+        let mut board = r.board.lock().unwrap();
+        board.sessions[0].kind = SessionKind::Codex;
+        board.sessions[0].agent_preview_path = Some(path.display().to_string());
+        board.sessions[0].transcript_path = Some("/unused/native/codex/history.jsonl".into());
+        let ticket = board.tickets[0].id;
+        assert_eq!(
+            detail_for(&board, ticket, true).unwrap().said,
+            "Done: all green let x = 1; see x"
+        );
         std::fs::remove_file(path).unwrap();
     }
 }
