@@ -99,8 +99,14 @@ export class BoardState {
       shelved,
       receivedAt: at,
     });
-    if (!this.columns.includes(this.column))
-      this.column = this.columns[0] || "";
+    if (!this.columns.includes(this.column)) {
+      const hasCards = (col) => this.tickets.some((t) => t.column === col);
+      this.column =
+        (this.defaultColumn && this.columns.includes(this.defaultColumn) && hasCards(this.defaultColumn) && this.defaultColumn) ||
+        this.columns.find(hasCards) ||
+        this.columns[0] ||
+        "";
+    }
     if (!this.tickets.some((t) => t.id === this.selected))
       this.selected = (
         this.tickets.find((t) => t.agent) || this.tickets[0]

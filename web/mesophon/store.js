@@ -84,6 +84,7 @@ const KEPT_FEATURES = {
   filedPictures: "filed_pictures",
   mailPrompts: "mail_prompts",
   resumes: "resume",
+  transcript: "transcript",
 };
 const sentContext = (item) => `sent:${item.id}`;
 const startContext = (ticket) => `start:${ticket}`;
@@ -631,7 +632,7 @@ export class Store {
   // Away, a conversation this page holds still reads (T-698): one read
   // live before, or the shelf's newest page.
   get chatCapable() {
-    return !!this.connection?.features?.includes("transcript") || (!this.live && !!this.entry?.chat);
+    return !!this.connection?.features?.includes("transcript") || (!this.live && (!!this.active?.transcript || !!this.entry?.chat));
   }
   // Away, the screen is the terminal's to show: the conversation held reads.
   get chatShown() {
@@ -3029,9 +3030,9 @@ export class Store {
     this.entry.tier = tier;
     this.sync();
   }
-  // The tier the composer shows: its pick, else the ticket's own.
+  // The tier the composer shows: its pick, else the running agent's, else the ticket's own.
   promptTier(ticket) {
-    return this.entry?.tier || ticket?.tier || "";
+    return this.entry?.tier || ticket?.agent?.tier || ticket?.tier || "";
   }
   // Whether the next prompt restarts the agent on another tier.
   switchesTier(ticket) {

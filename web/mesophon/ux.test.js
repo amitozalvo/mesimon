@@ -6270,6 +6270,324 @@ async function handKeysFlow(browser, engineName) {
   }
 }
 
+async function layoutBatch1Flow(browser, engineName) {
+  const context = await browser.newContext({
+    viewport: { width: 430, height: 932 },
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    for (const f of ["transcript", "tiers", "rename", "move", "tag", "notes", "keys"])
+      if (!window.fixture.features.includes(f)) window.fixture.features.push(f);
+    window.fixture.columns = ["RAISE HAND V2", "TODO", "IN PROGRESS", "♛ CROWN WORK", "REVIEW", "DONE"];
+    window.fixture.defaultColumn = "TODO";
+    window.fixture.tiers = [
+      { id: "sonnet", name: "Sonnet", provider: "claude" },
+      { id: "opus", name: "Opus", provider: "claude" },
+    ];
+    const baseSnapshot = window.fixture.snapshot.bind(window.fixture);
+    window.fixture.snapshot = () => ({
+      ...baseSnapshot(),
+      columns: window.fixture.columns,
+      default_column: window.fixture.defaultColumn,
+      tiers: window.fixture.tiers,
+    });
+    const now = Date.now();
+    window.fixture.tickets = [
+      {
+        id: "t-807",
+        key: "T-807",
+        title: "coordinator",
+        column: "♛ CROWN WORK",
+        crown: true,
+        crowned: { action: "woke", at: now - 33 * 60000 },
+        tags: [],
+        agent: { session: "s-807", provider: "claude", state: "working", since: 33 * 60, promptable: true },
+        hand: {
+          reason:
+            "Waiting on owner decision across a long raised-hand summary that previously wrapped into fourteen narrow lines inside Column 1 while leaving seventy percent of the card empty.",
+          more: 1,
+        },
+      },
+      {
+        id: "t-worker",
+        key: "T-1596",
+        title: "Scout remote control layout and touch polish",
+        column: "IN PROGRESS",
+        crowned: { action: "started", at: now - 5 * 60000 },
+        tags: [
+          { group: 1, name: "IMPROVEMENT", tint: 1 },
+          { group: 2, name: "RESEARCH", tint: 2 },
+          { group: 3, name: "REMOTE CONTROL", tint: 3 },
+        ],
+        notes: 2,
+        noted: "stamp-w",
+        agent: { session: "s-worker", provider: "claude", state: "working", tier: "opus", since: 300, promptable: true },
+      },
+      {
+        id: "t-sleep",
+        key: "T-900",
+        title: "Phase two parked session",
+        column: "TODO",
+        tags: [{ group: 1, name: "BUG", tint: 3 }],
+        notes: 3,
+        noted: "stamp-s",
+        agent: { session: "s-sleep", provider: "claude", state: "sleeping", since: 600, promptable: false },
+      },
+    ];
+    window.fixture.notes["t-worker"] = [
+      { id: "nw-1", name: "Description", by: "you", at: now - 1000, rev: 1, text: "Initial brief" },
+      { id: "nw-2", name: "Audit", by: "agent", at: now - 500, rev: 1, text: "Second note" },
+    ];
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="t-807"]').waitFor();
+
+    // L1, L2, C1 (T-1596): check card-hand full-width 2-line clamp, +1 visibility, title room, and single crown glyph across 430x932, 768x1024, and 1440x950.
+    for (const vp of [
+      { width: 430, height: 932 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 950 },
+    ]) {
+      await page.setViewportSize(vp);
+      const m = await page.evaluate(() => {
+        const card = document.querySelector('.ticket[data-id="t-807"]');
+        const face = card.querySelector(".face");
+        const title = card.querySelector(".ticket-title");
+        const hand = card.querySelector(".card-hand");
+        const handText = card.querySelector(".card-hand-text");
+        const more = card.querySelector(".card-hand-more");
+        const crownWords = card.querySelectorAll(".crown-word").length;
+        const lh = parseFloat(getComputedStyle(handText).lineHeight) || 18;
+        const worker = document.querySelector('.ticket[data-id="t-worker"]');
+        const workerAgeShown = worker?.querySelector(".crown-word-age")
+          ? getComputedStyle(worker.querySelector(".crown-word-age")).display !== "none"
+          : false;
+        return {
+          faceW: face.getBoundingClientRect().width,
+          handW: hand.getBoundingClientRect().width,
+          handH: hand.getBoundingClientRect().height,
+          lh,
+          moreW: more.getBoundingClientRect().width,
+          moreRight: more.getBoundingClientRect().right,
+          faceRight: face.getBoundingClientRect().right,
+          titleW: title.getBoundingClientRect().width,
+          crownWords,
+          workerAgeShown,
+        };
+      });
+      assert(m.handW >= m.faceW * 0.9, `${vp.width}: card-hand spans full face width (${m.handW}/${m.faceW})`);
+      assert(m.handH <= m.lh * 2.6, `${vp.width}: card-hand clamps to <= 2 lines (${m.handH}px vs lh ${m.lh}px)`);
+      assert(m.moreW > 12 && m.moreRight <= m.faceRight + 1.5, `${vp.width}: +1 remains visible (${m.moreW}px)`);
+      assert(m.titleW >= 140, `${vp.width}: T-807 title keeps room (${m.titleW}px)`);
+      assert.equal(m.crownWords, 0, `${vp.width}: crowned card omits redundant CrownWord`);
+      assert.equal(m.workerAgeShown, false, `${vp.width}: duplicate CrownWord age omitted when matching stateAge`);
+    }
+
+    // L5 (N4): on 768x1024 portrait tablet, .composer-area container query hides .mode-help while #attach-menu still opens cleanly.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.locator('.ticket[data-id="t-worker"]').click();
+    await page.locator("#prompt-tier").waitFor();
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".mode-help")).display), "none");
+    assert.equal(await page.locator("#prompt-tier").inputValue(), "opus", "promptTier falls back to ticket.agent.tier");
+    await page.evaluate(() => {
+      delete fixture.tickets[1].agent.tier;
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#prompt-tier")?.value === "");
+    assert.equal(await page.locator('#prompt-tier option[value=""]').textContent(), "Default");
+    await page.evaluate(() => {
+      fixture.tickets[1].agent.tier = "opus";
+      fixture.update();
+    });
+
+    // L7: at 390x844 phone, Board skips empty col 0 ("RAISE HAND V2") to non-empty default/first ("TODO") and marks .column-tabs edge fade.
+    await page.setViewportSize({ width: 390, height: 844 });
+    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+    await pressMode(page, "board");
+    await until(page, () => document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "TODO");
+    assert(
+      ["right", "both"].includes(await page.locator(".column-tabs").getAttribute("data-fade")),
+      "overflowing .column-tabs sets data-fade",
+    );
+    await pressMode(page, "agents");
+
+    // L4, P3, P4 & R5 (15-theme contrast + single-accent sweep): at 375x667 phone on t-worker.
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.locator('.ticket[data-id="t-worker"]').click();
+    await page.locator("#selection").waitFor({ state: "visible" });
+    const headMetrics = await page.evaluate(() => {
+      const titleWrap = document.querySelector(".detail-head > .detail-title");
+      const line = document.querySelector(".detail-head .ticket-line");
+      const back = document.querySelector("#back").getBoundingClientRect();
+      const more = document.querySelector("#ticket-more").getBoundingClientRect();
+      const lineRect = line.getBoundingClientRect();
+      const shownTags = [...line.querySelectorAll(".tag:not(.tag-off)")];
+      return {
+        contents: getComputedStyle(titleWrap).display,
+        lineW: lineRect.width,
+        backH: back.height,
+        moreH: more.height,
+        overlapBack: Math.max(0, back.bottom - lineRect.top),
+        overlapMore: Math.max(0, more.bottom - lineRect.top),
+        shownCount: shownTags.length,
+        firstText: shownTags[0]?.textContent,
+        firstClipped: shownTags[0] ? shownTags[0].scrollWidth > shownTags[0].clientWidth + 1 : true,
+      };
+    });
+    assert.equal(headMetrics.contents, "contents");
+    assert(headMetrics.lineW >= 340, `375px .ticket-line spans full header width (${headMetrics.lineW}px)`);
+    assert(headMetrics.backH >= 44 && headMetrics.moreH >= 44, "header icon buttons keep >= 44px hitboxes");
+    assert(headMetrics.overlapBack <= 0.5 && headMetrics.overlapMore <= 0.5, "header buttons do not overlap .ticket-line");
+    assert(headMetrics.shownCount >= 1 && !headMetrics.firstClipped, `IMPROVEMENT fits whole on 375px header: ${JSON.stringify(headMetrics)}`);
+
+    // L4 zoom fallback: when room < 48px (195px viewport), LineTags drops to fit = 0 (+3 alone).
+    await page.setViewportSize({ width: 195, height: 667 });
+    await until(page, () => document.querySelector(".line-tags .tags")?.classList.contains("tags-none"));
+    assert.equal(await page.locator(".line-tags .tags-more").textContent(), "+3 more");
+    await page.setViewportSize({ width: 375, height: 667 });
+
+    // P3: PaneBar buttons >= 44px height.
+    await page.locator("#tab-notes").click();
+    await page.locator("#notes .note-row").first().click();
+    await page.locator("#pane-bar").waitFor({ state: "visible" });
+    const paneHeights = await page.evaluate(() => ({
+      nameH: document.querySelector("#pane-name").getBoundingClientRect().height,
+      nextH: document.querySelector("#pane-next").getBoundingClientRect().height,
+    }));
+    assert(paneHeights.nameH >= 44 && paneHeights.nextH >= 44, `PaneBar buttons >= 44px (${JSON.stringify(paneHeights)})`);
+
+    // P4 + R5: Terminal tab .keys-prompt uses --ink3 when working and --attn only when needs-attention, with >= 4.5:1 AA contrast across all 15 themes.
+    await page.locator("#tab-terminal").click();
+    await page.locator(".keys-prompt").waitFor({ state: "visible" });
+    const themeCheck = await page.evaluate(async () => {
+      const { THEMES } = await import("./themes.js");
+      const parseRgb = (s) => {
+        const m = s.match(/rgba?\(([^)]+)\)/);
+        if (!m) return [0, 0, 0];
+        return m[1].split(/[,\s/]+/).filter(Boolean).slice(0, 3).map(Number);
+      };
+      const lum = ([r, g, b]) => {
+        const f = (c) => {
+          const v = c / 255;
+          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const ratio = (a, b) => {
+        const l1 = lum(parseRgb(a));
+        const l2 = lum(parseRgb(b));
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const failures = [];
+      const promptEl = document.querySelector(".keys-prompt");
+      const lineEl = document.querySelector(".keys-line");
+      for (const t of THEMES) {
+        document.documentElement.dataset.theme = t.id;
+        const promptColor = getComputedStyle(promptEl).color;
+        const lineBg = getComputedStyle(lineEl).backgroundColor;
+        const c = ratio(promptColor, lineBg);
+        if (c < 4.5) failures.push(`${t.id}: keys-prompt contrast ${c.toFixed(2)}`);
+        if (promptEl.classList.contains("keys-prompt-attn")) failures.push(`${t.id}: unexpected keys-prompt-attn`);
+      }
+      return failures;
+    });
+    assert.deepEqual(themeCheck, []);
+    await page.evaluate(() => {
+      fixture.tickets[1].agent.state = "needs attention";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector(".keys-prompt")?.classList.contains("keys-prompt-attn"));
+
+    // L3 & L6: on t-sleep (sleeping agent, 3 unread notes), check Shin Z non-overlap, then go offline and check KEPT_FEATURES.transcript + Notes 3 badge + disabled Terminal tab.
+    await page.locator("#back").click();
+    const cardHandThemeFailures = await page.evaluate(async () => {
+      const { THEMES } = await import("./themes.js");
+      const parseRgb = (s) => {
+        const m = s.match(/rgba?\(([^)]+)\)/);
+        if (!m) return [0, 0, 0];
+        return m[1].split(/[,\s/]+/).filter(Boolean).slice(0, 3).map(Number);
+      };
+      const lum = ([r, g, b]) => {
+        const f = (c) => {
+          const v = c / 255;
+          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const ratio = (a, b) => {
+        const l1 = lum(parseRgb(a));
+        const l2 = lum(parseRgb(b));
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const effectiveBg = (node) => {
+        for (let cur = node; cur; cur = cur.parentElement) {
+          const bg = getComputedStyle(cur).backgroundColor;
+          if (bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") return bg;
+        }
+        return getComputedStyle(document.documentElement).backgroundColor;
+      };
+      const card = document.querySelector('.ticket[data-id="t-807"]');
+      const hand = card.querySelector(".card-hand");
+      const failures = [];
+      for (const t of THEMES) {
+        document.documentElement.dataset.theme = t.id;
+        const c = ratio(getComputedStyle(hand).color, effectiveBg(hand));
+        if (c < 4.5) failures.push(`${t.id}: card-hand contrast ${c.toFixed(2)}`);
+      }
+      return failures;
+    });
+    assert.deepEqual(cardHandThemeFailures, []);
+
+    await pressMode(page, "find");
+    await page.locator('.ticket[data-id="t-sleep"]').click();
+    await page.locator("#selection").waitFor({ state: "visible" });
+    const shinCheck = await page.evaluate(() => {
+      const sel = document.querySelector("#selection").getBoundingClientRect();
+      const z1 = document.querySelector(".detail-shin .shin-z");
+      const z2 = document.querySelector(".detail-shin .shin-z2");
+      return {
+        z2Display: z2 ? getComputedStyle(z2).display : "none",
+        gap: z1 ? z1.getBoundingClientRect().top - sel.bottom : 10,
+      };
+    });
+    assert.equal(shinCheck.z2Display, "none");
+    assert(shinCheck.gap >= -0.5, `Sleeping shin-z does not overlap #selection (gap=${shinCheck.gap}px)`);
+
+    // Go offline (away) without having opened t-sleep's notes or transcript.
+    await context.setOffline(true);
+    await page.evaluate(() => {
+      fixture.relayDown = true;
+      fixture.channel()?.close();
+    });
+    await until(page, () => document.querySelector("#shell")?.dataset.link !== "live");
+    assert.equal(await page.locator("#tab-terminal").isDisabled(), true, "tab-terminal disabled away");
+    assert.equal(await page.locator("#tab-terminal").evaluate((el) => el.classList.contains("on")), false);
+    assert.equal(await page.locator("#tab-chat").isVisible(), true, "KEPT_FEATURES.transcript keeps Chat tab away");
+    assert.equal(await page.locator("#tab-notes .tab-count").textContent(), "3", "unread collapsed notes badge shows 3");
+
+    assert.deepEqual(errors, []);
+    console.log(`${engineName}: Batch 1 card-hand clamp, container queries, header grid, tier fallback, offline tabs, and 15-theme sweep passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-layout-batch1-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 const engines = { chromium, webkit };
 const viewports = {
   desktop: { width: 1440, height: 950 },
@@ -6284,7 +6602,7 @@ const flows = {
 };
 const phoneFlows = {
   "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow,
-  refused: refusedFlow, "big-board": bigBoardFlow, forget: forgetFlow, "hand-keys": handKeysFlow,
+  refused: refusedFlow, "big-board": bigBoardFlow, forget: forgetFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
 };
 const bySize = {
   desktop: flows,

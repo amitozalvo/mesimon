@@ -2169,3 +2169,89 @@ test("a list holding a hand's place shows the hand again on a resize instead of 
   watchers.at(-1).fn();
   assert.equal(node.scrollTop, 1200, "a follower is kept at the end");
 });
+
+test("promptTier falls back to running agent tier then blank default without triggering a tier switch (T-1597)", () => {
+  const board = new BoardState();
+  board.update({
+    title: "B",
+    columns: ["TODO"],
+    tiers: [
+      { id: "sonnet", name: "Sonnet", provider: "claude" },
+      { id: "opus", name: "Opus", provider: "claude" },
+    ],
+    tickets: [
+      { id: "t-agent", key: "T-1", title: "Agent tier only", column: "TODO", agent: { session: "s1", provider: "claude", state: "working", tier: "opus" } },
+      { id: "t-none", key: "T-2", title: "No tier set", column: "TODO", agent: { session: "s2", provider: "claude", state: "working" } },
+    ],
+  });
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true,
+    connection: { features: ["tiers"] },
+    board,
+    entry: {},
+  });
+  const withAgentTier = board.tickets[0];
+  assert.equal(store.promptTier(withAgentTier), "opus");
+  assert.equal(store.switchesTier(withAgentTier), false);
+
+  store.entry = { tier: "sonnet" };
+  assert.equal(store.promptTier(withAgentTier), "sonnet");
+  assert.equal(store.switchesTier(withAgentTier), true);
+
+  store.entry = {};
+  const withoutTier = board.tickets[1];
+  assert.equal(store.promptTier(withoutTier), "");
+  assert.equal(store.switchesTier(withoutTier), false);
+});
+
+test("offline transcript capability persists via KEPT_FEATURES and viewOf falls back to details without chat or screen (T-1597)", async () => {
+  const { NoteBook, NoteMail } = await import("./notes.js");
+  const book = new NoteBook();
+  const board = new BoardState();
+  board.update({
+    title: "B",
+    columns: ["RAISE HAND V2", "TODO", "IN PROGRESS"],
+    default_column: "TODO",
+    tickets: [
+      { id: "t-sleep", key: "T-1", title: "Parked", column: "TODO", notes: 3, noted: "s1", agent: { session: "s1", provider: "claude", state: "sleeping" } },
+    ],
+  });
+  // L7: empty leading column is skipped in favour of non-empty defaultColumn.
+  assert.equal(board.column, "TODO");
+
+  const boardFallback = new BoardState();
+  boardFallback.update({
+    title: "B2",
+    columns: ["EMPTY", "TODO", "IN PROGRESS"],
+    default_column: "EMPTY",
+    tickets: [{ id: "t2", key: "T-2", title: "In progress", column: "IN PROGRESS" }],
+  });
+  assert.equal(boardFallback.column, "IN PROGRESS");
+
+  const store = Object.assign(Object.create(Store.prototype), {
+    active: { pin: { board: "b1" }, transcript: true },
+    live: false,
+    connection: { features: [] },
+    board,
+    entry: undefined,
+    noteMail: new NoteMail(),
+    noteBooks: new Map([["b1", book]]),
+    noteBook() {
+      return book;
+    },
+  });
+  const parked = board.tickets[0];
+  // Modern host remembered `transcript: true` in active pairing, so Chat stays capable away even with no cached entry.chat.
+  assert.equal(store.chatCapable, true);
+  assert.equal(store.viewOf(parked), undefined);
+  assert.deepEqual(
+    store.panesOf(parked).filter((p) => p.kind === "unread").map((p) => p.count),
+    [3],
+  );
+
+  // Older host without `transcript` and no live screen keeps `.panes` mounted while screenShown is false (tab-terminal disabled).
+  store.active.transcript = false;
+  assert.equal(store.chatCapable, false);
+  assert.equal(store.screenShown(parked), false);
+  assert.equal(store.viewOf(parked), undefined);
+});

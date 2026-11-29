@@ -43,7 +43,8 @@ const screenRows = (text) => {
 // to show (T-698): there the Terminal tab is off.
 function TicketTabs({ store, ticket, panes, at }) {
   const chat = store.chatShown;
-  const notes = panes.length - 1;
+  const paneCount = panes.length - 1;
+  const notes = panes.reduce((n, p) => n + (p.kind === "unread" ? p.count : p.kind === "transcript" ? 0 : 1), 0);
   const screen = store.screenShown(ticket);
   // Details and the Notes list (T-1208) are views of their own over the
   // panes: the list opens a note's pane, and the tab is the way back. A
@@ -64,7 +65,7 @@ function TicketTabs({ store, ticket, panes, at }) {
     ${store.chatCapable && html`<button id="tab-chat" type="button" role="tab" aria-selected=${String(onChat)} class=${onChat ? "on" : ""}
       onClick=${() => show("chat")}>Chat${waiting > 0 && html`<span class="tab-count tab-count-hand" aria-label=${`${waiting} ${waiting === 1 ? "hand" : "hands"} waiting`}><${Icon} name="hand" size=${12} width=${2.4} />${waiting}</span>`}</button>`}
     ${tab("tab-terminal", !view && at === 0 && !chat, "Terminal", () => show("raw"), !screen && store.chatCapable)}
-    ${tab("tab-notes", listed || (!view && at > 0), "Notes", () => (notes > 1 ? store.showView(ticket.id, "notes") : notes ? store.showPane(ticket.id, 1) : store.editNote(ticket.id)),
+    ${tab("tab-notes", listed || (!view && at > 0), "Notes", () => (paneCount > 1 ? store.showView(ticket.id, "notes") : paneCount ? store.showPane(ticket.id, 1) : store.editNote(ticket.id)),
       !notes && !store.canWriteNotes, notes || "")}
     ${tab("tab-details", details, "Details", () => store.showView(ticket.id, "details"))}
   </nav>`;
@@ -122,7 +123,7 @@ function KeyBar({ store, ticket }) {
         });
       else send({ key: "enter" });
     }}>
-      <span class="keys-prompt" aria-hidden="true">›</span>
+      <span class=${`keys-prompt${asks && live ? " keys-prompt-attn" : ""}`} aria-hidden="true">›</span>
       <input id="keys-text" key=${entry?.key} value=${entry?.keysLine || ""} type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
         enterkeyhint="send" disabled=${!live} aria-label="Type into the agent's terminal" maxlength=${KEYS_TEXT_MAX_BYTES}
         onInput=${(e) => {
@@ -525,6 +526,7 @@ function Composer({ store, ticket, entry, live }) {
               </select></label>`}
           ${tiers.length > 0 && !mails && html`<label class="chip-pick tier-pick"><span class="sr-only">Agent tier</span>
             <select id="prompt-tier" value=${pick} onChange=${(e) => store.setPromptTier(e.currentTarget.value)}>
+              ${!pick && html`<option value="">Default</option>`}
               ${tiers.map((t) => html`<option key=${t.id} value=${t.id}>${switching && t.id === pick ? `${t.name} · at the turn’s end` : t.name}</option>`)}
             </select></label>`}
           ${!starts && !mails && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
@@ -605,15 +607,32 @@ function LineTags({ ticket, all }) {
   useLayoutEffect(() => {
     const node = ref.current;
     const line = node?.parentElement;
+    const row = line?.parentElement;
     if (!node || !line) return;
     const measure = () => {
+      if (!line.getClientRects().length) return;
       // A tag squeezed to its ellipsis is measured at its whole width.
       const widths = [...node.querySelectorAll(".tag")].map((k) => Math.max(k.getBoundingClientRect().width, k.scrollWidth));
       const style = getComputedStyle(line);
       const gap = parseFloat(style.columnGap) || 0;
-      let room = line.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
-      for (const other of line.children)
-        if (other !== node && other.getClientRects().length) room -= other.getBoundingClientRect().width + gap;
+      let lineRoom = line.clientWidth;
+      if (row) {
+        const rowStyle = getComputedStyle(row);
+        const rowGap = parseFloat(rowStyle.columnGap) || 0;
+        lineRoom = row.clientWidth - (parseFloat(rowStyle.paddingLeft) || 0) - (parseFloat(rowStyle.paddingRight) || 0);
+        for (const sib of row.children) {
+          if (sib === line || !sib.getClientRects().length) continue;
+          const sibStyle = getComputedStyle(sib);
+          if (sibStyle.position === "absolute" || sibStyle.flexBasis === "100%") continue;
+          lineRoom -= sib.getBoundingClientRect().width + rowGap;
+        }
+      }
+      let room = lineRoom - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+      for (const other of line.children) {
+        if (other === node || !other.getClientRects().length) continue;
+        if (getComputedStyle(other).position === "absolute") continue;
+        room -= other.getBoundingClientRect().width + gap;
+      }
       let n = 0;
       let used = 0;
       while (n < widths.length) {
@@ -622,17 +641,19 @@ function LineTags({ ticket, all }) {
         used = next;
         n++;
       }
-      setFit(Math.max(1, n));
+      const tagRoom = room - (widths.length > 1 ? MORE_ROOM : 0);
+      setFit(tagRoom < 48 ? 0 : Math.max(1, n));
     };
     measure();
     if (typeof ResizeObserver !== "function") return;
     const watch = new ResizeObserver(measure);
+    if (row) watch.observe(row);
     watch.observe(line);
     return () => watch.disconnect();
   }, [tags.map((t) => t.name).join("\n")]);
   if (!tags.length) return null;
   const shown = all ? tags.length : Math.min(fit, tags.length);
-  return html`<span class="line-tags" ref=${ref}><span class="tags">${tags.map((t, i) => html`<span class=${`tag tint-${t.tint}${i < shown ? "" : " tag-off"}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>${shown < tags.length && html`<span class="tags-more">+${tags.length - shown}<span class="sr-only"> more</span></span>`}</span>`;
+  return html`<span class="line-tags" ref=${ref}><span class=${`tags${shown ? "" : " tags-none"}`}>${tags.map((t, i) => html`<span class=${`tag tint-${t.tint}${i < shown ? "" : " tag-off"}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>${shown < tags.length && html`<span class="tags-more">+${tags.length - shown}<span class="sr-only"> more</span></span>`}</span>`;
 }
 
 // The ticket's line (T-510, T-701): the shin while an agent holds the seat,

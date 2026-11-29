@@ -46,10 +46,12 @@ export function crownTouch(board, ticket) {
 // The word for what the crown last did to a ticket (T-623), and how long
 // ago, where the TUI's card says it.
 function CrownWord({ board, ticket }) {
+  if (ticket?.crown) return null;
   const touch = crownTouch(board, ticket);
   if (!touch) return null;
   const age = ageWords(board, touch.at);
-  return html`<span class="crown-word"><${Icon} name="crown" size=${13} width=${2.2} /><span>${touch.action}${age && ` · ${age}`}</span></span>`;
+  const sameAge = age && age === stateAge(board, ticket?.agent);
+  return html`<span class="crown-word"><${Icon} name="crown" size=${13} width=${2.2} /><span>${touch.action}</span>${age && !sameAge && html`<span class="crown-word-age"> · ${age}</span>`}</span>`;
 }
 
 // The ticket that wears the crown has it before its title, and its title in
@@ -225,12 +227,13 @@ function Face({ store, ticket, board, column, archived }) {
   const agent = ticket.agent;
   const since = stateAge(board, agent);
   const tagged = ticket.tags?.length > 0;
-  const meta = html`<span class="ticket-meta">${crownTouch(board, ticket) && html`<${CrownWord} board=${board} ticket=${ticket} /><span aria-hidden="true">·</span>`}${(column || archived) && html`<span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}<span aria-hidden="true">·</span></span>`}<span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} /></span>`;
+  const showCrown = !ticket.crown && crownTouch(board, ticket);
+  const meta = html`<span class="ticket-meta">${showCrown && html`<${CrownWord} board=${board} ticket=${ticket} /><span aria-hidden="true">·</span>`}${(column || archived) && html`<span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}<span aria-hidden="true">·</span></span>`}<span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} /></span>`;
   return html`<span class=${`face${tagged ? "" : " face-one"}`}>
     <span class=${`ticket-title${ticket.crown ? " crowned" : ""}`} dir="auto"><${StateMark} ticket=${ticket} board=${board} /><${CrownMark} ticket=${ticket} size=${15} />${ticket.title}</span>
     <span class="card-corner">${!tagged && meta}<${WorktreeMark} ticket=${ticket} />${since && html`<span class="card-age">${since}</span>`}</span>
     ${tagged && html`<span class="card-line"><${Tags} ticket=${ticket} />${meta}</span>`}
-    ${ticket.hand?.reason && html`<span class="card-hand" dir="auto">${ticket.hand.reason}${ticket.hand.more > 0 ? ` +${ticket.hand.more}` : ""}</span>`}
+    ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span>${ticket.hand.more > 0 && html`<span class="card-hand-more"> +${ticket.hand.more}</span>`}</span>`}
     <${Headline} agent=${agent} />
   </span>`;
 }
@@ -624,17 +627,31 @@ export function SentList({ store, board }) {
 export function ColumnTabs({ store, board }) {
   // A swipe can bring a column whose tab is out of sight: keep it in view.
   const strip = useRef();
+  const syncFade = (node) => {
+    if (!node) return;
+    const left = node.scrollLeft > 2;
+    const right = node.scrollWidth - node.clientWidth - node.scrollLeft > 2;
+    const next = left && right ? "both" : left ? "left" : right ? "right" : "";
+    if (next) node.dataset.fade = next;
+    else delete node.dataset.fade;
+  };
   useLayoutEffect(() => {
     const node = strip.current;
     const tab = node?.querySelector('[aria-pressed="true"]');
-    if (!tab) return;
-    const left = tab.getBoundingClientRect().left - node.getBoundingClientRect().left + node.scrollLeft;
-    const pad = 16;
-    if (left - pad < node.scrollLeft) node.scrollLeft = left - pad;
-    else if (left + tab.offsetWidth + pad > node.scrollLeft + node.clientWidth)
-      node.scrollLeft = left + tab.offsetWidth + pad - node.clientWidth;
-  }, [board.column]);
-  return html`<div class="column-tabs" role="group" aria-label="Column" ref=${strip}>${board.columns.map((column) => {
+    if (tab) {
+      const left = tab.getBoundingClientRect().left - node.getBoundingClientRect().left + node.scrollLeft;
+      const pad = 16;
+      if (left - pad < node.scrollLeft) node.scrollLeft = left - pad;
+      else if (left + tab.offsetWidth + pad > node.scrollLeft + node.clientWidth)
+        node.scrollLeft = left + tab.offsetWidth + pad - node.clientWidth;
+    }
+    syncFade(node);
+    if (!node || typeof ResizeObserver !== "function") return;
+    const watch = new ResizeObserver(() => syncFade(node));
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, [board.column, board.columns.join("\n")]);
+  return html`<div class="column-tabs" role="group" aria-label="Column" ref=${strip} onScroll=${(e) => syncFade(e.currentTarget)}>${board.columns.map((column) => {
     const count = board.visible().filter((t) => t.column === column).length;
     return html`<button type="button" class="column-tab" data-column=${column} aria-pressed=${String(column === board.column)}
       title=${board.columnDescriptions[column] || undefined}
