@@ -17631,21 +17631,73 @@ fn the_cursor_blinks_only_once_the_field_is_open() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// The pointer resting on a rail row moves the cursor there, as a card's
-/// reply floats after the same rest; a sweep moves nothing.
+/// The pointer resting on a session row moves the cursor there, as a card's
+/// reply floats after the same rest.
 #[test]
 fn a_pointer_resting_on_a_rail_row_moves_the_cursor_there() {
+    use crate::app::RailRow;
     use std::time::{Duration, Instant};
     let mut app = app_graphite(fixture(false));
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    app.hover.set(Some((crate::mouse::Target::Rail(3), Instant::now())));
+    let ticket = ulid_n(3);
+    app.open_page(ticket);
+    assert!(
+        matches!(app.rail_rows(ticket).get(1), Some(RailRow::Session(s)) if s.kind == SessionKind::Bash)
+    );
+    let target = crate::mouse::Target::Rail(1);
+    app.hover.set(Some((target, Instant::now())));
     assert!(!app.hover_rail(), "a pointer passing through moves nothing");
-    assert_eq!(app.screen, Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 });
-    app.hover
-        .set(Some((crate::mouse::Target::Rail(3), Instant::now() - Duration::from_millis(500))));
+    assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx: 0 });
+    app.hover.set(Some((target, Instant::now() - Duration::from_millis(500))));
     assert!(app.hover_rail());
-    assert_eq!(app.screen, Screen::Ticket { ticket: ulid_n(3), rail_idx: 3 });
+    assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx: 1 });
     assert!(!app.hover_rail(), "resting on the cursor's own row is quiet");
+}
+
+#[test]
+fn notes_rail_rows_light_on_hover_and_take_focus_on_click() {
+    use crate::{
+        app::RailRow,
+        mouse::{Hit, Target},
+    };
+    use mesimon_core::command::CrownScope;
+    use ratatui::crossterm::event::MouseEventKind;
+    use std::time::{Duration, Instant};
+
+    let (mut app, _) = crown_ghost_app(&[(CrownScope::Global, "# Global")], &[], graphite());
+    let ticket = ulid_n(1);
+    app.board_mut().sessions.push(session(11, ticket, SessionKind::Claude, SessionState::Running));
+    app.board_mut().tickets[0].notes.push(note_meta(90, "A note", "local"));
+    assert!(matches!(
+        app.rail_rows(ticket).as_slice(),
+        [RailRow::Session(_), RailRow::CrownDoc(_), RailRow::CrownGhost(_), RailRow::Note(_)]
+    ));
+
+    for (label, rail_idx) in [
+        (CrownScope::Global.rail_label(), 1),
+        (CrownScope::Board.rail_label(), 2),
+        ("description", 3),
+    ] {
+        app.open_page(ticket);
+        let (w, h) = (120, 30);
+        cells(&app, w, h);
+        let target = Target::Rail(rail_idx);
+        let at = {
+            let hits = app.hits.borrow();
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .find(|&(x, y)| matches!(hits.at(x, y), Hit::Spot(s) if s.target == target))
+                .unwrap_or_else(|| panic!("no rail hit for {label}"))
+        };
+        mouse(&mut app, MouseEventKind::Moved, at);
+        assert_eq!(app.hover.get().map(|(hit, _)| hit), Some(target));
+        app.hover.set(Some((target, Instant::now() - Duration::from_millis(500))));
+        assert!(!app.hover_rail(), "dwelling on {label} should leave the session focused");
+        assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx: 0 });
+        assert_eq!(Some(cells(&app, w, h)[at].bg), app.theme.hover_bg(), "{label}");
+
+        click(&mut app, at);
+        assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx }, "click on {label}");
+    }
 }
 
 /// The launch list (T-1156): from the press to the agent's box, the page

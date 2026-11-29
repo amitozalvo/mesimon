@@ -54000,3 +54000,11 @@ filled the cloud's right edge. They move a pixel left (1, 4, 7): a pixel of clou
 and between each, with no wider cloud, so the stage still fits the 34-column rail. The small cloud
 already had a pixel past its last dot and stays. `the_thought_cloud_s_dots_sit_inside_it` checks
 every dot of both clouds has cloud on all four sides.
+
+## T-1582 ticket page keeps focus when the pointer rests on NOTES
+
+`App::hover_rail` moves the cursor after `HOVER_PEEK` only for sessions, terminals, the new
+agent row and hands. Notes and both kinds of `CROWN.md` row still light under the pointer and
+take focus on click. The old all-row dwell switched the preview away from the conversation,
+and its test targeted index 3 in a fixture with only two session rows. The rail dwell runs on
+the regular tick. The board's card peek owns the separate frame-clock deadline.

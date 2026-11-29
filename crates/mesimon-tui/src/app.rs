@@ -8201,10 +8201,9 @@ impl App {
         }
     }
 
-    /// The pointer resting on a rail row for `HOVER_PEEK` moves the cursor
-    /// there (T-1143), as a card's reply floats after the same rest: the
-    /// zone reads the row under the cursor, so a hover reads it too, and a
-    /// sweep across the rail flips nothing.
+    /// The pointer resting on a session, terminal, agent offer or hand for
+    /// `HOVER_PEEK` moves the cursor there (T-1143). The NOTES section keeps
+    /// the current preview while the pointer rests on it (T-1582).
     pub(crate) fn hover_rail(&mut self) -> bool {
         if !self.prefs.mouse || !matches!(self.mode, Mode::Normal) {
             return false;
@@ -8217,6 +8216,12 @@ impl App {
             return false;
         };
         if to == rail_idx || since.elapsed() < HOVER_PEEK {
+            return false;
+        }
+        if !matches!(
+            self.rail_rows(ticket).get(to),
+            Some(RailRow::Session(_) | RailRow::Terminal(_) | RailRow::NewAgent | RailRow::Hand(_))
+        ) {
             return false;
         }
         let before = self.rail_before();
