@@ -54379,5 +54379,30 @@ avoid the race. It is not built here.
 Checks: `cargo ut`; `agy_e2e::` (61/61). The new unit tests failed with the old exact match
 and the 10 s window, by mutation. `agy_crown_keeps_an_unconfirmed_delivery_across_restart`
 now waits 45 s for the expiry, not 15. Rerun: `a_person_can_park_an_agy_plan_and_resume_the_conversation`
-failed once in the first file run and passed alone and in the second. No full workspace suite
-is owed: no file on that list changed.
+failed once in the first file run and passed alone and in the second.
+
+**Review round (Astra cold read, HOLD).** Two holes in the first cut. First, the words alone
+were taken as proof. A template as short as `Review` and a person's `Review the release
+notes`, or a dropped paste's sentence quoted as the first line of a question, confirmed the
+wake. The ack then lowered a worker's hand the crown never read. A mixed receipt now also
+needs the board's own sample of the crown's box showing the wake's words leading it
+(`AgyWake::in_box`, `composer::leads_with_as`). The box is read on the next pane sample
+(`want_person`, off the writer) after the wake's window passes, after another prompt begins
+on the pane, and after a restart restores the wake. Without that sample, the prompt is the
+person's alone, and the wake stays unconfirmed with its hands. An exact receipt needs no
+sample, as before. A task invocation whose native step cannot be read is no gap here. Its
+`lastUserInput` repeats an input already sent, and a sent input that led with the wake's
+words, with the box seen holding them, was itself the receipt. Second, the mixed receipt
+recorded its `woke the crown` act keyed to the wake's words. The mixed prompt holds other
+words, so the transcript skipped it and headed the next prompt of the bare sentence as the
+board's. That act is now keyed to no words. It is a row of its own after the person's prompt,
+and the turn's cause stays Person. This leaves T-1586's coalesced split, which needs a
+keyed act, to rows the board's exact receipts confirmed. A mixed receipt's prompt reads as
+the person's, with the wake's own row under it. Refuted: keying the act to the whole mixed
+words, which would head the person's line as the board's.
+
+Checks for the round: the new tests (box-seen coalesced positive, dropped-paste and template
+negatives with the hand kept, both transcript rows together) each failed against the first
+cut's matching or keying, by mutation. `cargo ut`; `agy_e2e::`. **The full workspace suite
+is owed after merge.** This diff changes `daemon/src/server.rs` outside its tests, which puts
+it in the crown's post-merge batch (AGENTS.md). The first cut's line saying otherwise was wrong.

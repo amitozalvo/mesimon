@@ -24115,10 +24115,16 @@ impl Daemon {
                 }),
                 _ => false,
             });
+        let mut landed = Vec::new();
         for (sid, screen) in s.screens {
             if paned.contains(&sid) {
+                landed.push(sid.clone());
                 self.screens.insert(sid, (at, screen));
             }
+        }
+        // An agy crown's paste the box may still hold (T-1588).
+        if self.crown_agy_wakes.iter().any(|w| w.look && !w.in_box) {
+            self.read_agy_wake_boxes(&landed);
         }
         repaint |= self.queued_person_words() != person_words;
         // The crown's wake goes on the sample its delivery asked for

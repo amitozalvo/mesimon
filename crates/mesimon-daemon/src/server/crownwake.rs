@@ -627,6 +627,15 @@ pub(super) struct AgyWake {
     /// holding up later news or sending a second copy.
     #[serde(default)]
     pub(super) expires_ms: Option<u64>,
+    /// The box may still hold the paste (T-1588): its window passed, or a
+    /// different prompt began on the pane. The pane's next sample reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) look: bool,
+    /// A sample since `look` showed these words leading the crown's box.
+    /// Only then is a prompt that leads with them, a person's lines after,
+    /// this paste sent: words alone could be a template or a quote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) in_box: bool,
 }
 
 /// What an agy invocation's input says of a wake pasted as `text`.
@@ -635,7 +644,8 @@ pub(super) enum AgyReceipt {
     /// The wake's words alone: the board's paste and its Enter.
     Alone,
     /// The wake's words, then a person's (T-1588): the paste stayed in the
-    /// box and the person typed beside it. The turn is theirs too.
+    /// box, a sample showed it there (`AgyWake::in_box`), and the person
+    /// typed beside it. The turn is theirs too.
     WithPerson,
 }
 
@@ -3606,6 +3616,8 @@ impl Daemon {
             telling,
             hands,
             expires_ms: owed.expires,
+            look: false,
+            in_box: false,
         });
         self.crown_wake_went(crown);
         self.feed.board("automation", "crown_wake_sent", Some(crown));
@@ -3617,8 +3629,10 @@ impl Daemon {
     /// words, is a receipt. A later model call or another prompt is not.
     /// The words may be the wake followed by a person's own lines (T-1588):
     /// a paste that met a turn agy was starting stays in its box, and the
-    /// person's next Enter sends both. Exactly one wake must match, an
-    /// exact one before one that leads.
+    /// person's next Enter sends both. That reading needs the box seen
+    /// holding the paste (`in_box`). Exactly one wake must match, an exact
+    /// one before one that leads. Any other prompt from the pane has the
+    /// box read: the paste may be sitting there.
     pub(super) fn ack_agy_crown_wake(
         &mut self,
         id: uuid::Uuid,
@@ -3639,7 +3653,10 @@ impl Daemon {
         }
         let receipt = [AgyReceipt::Alone, AgyReceipt::WithPerson].into_iter().find_map(|kind| {
             let mut matches = self.crown_agy_wakes.iter().enumerate().filter(|(_, w)| {
-                w.session == id && w.pane == pane && agy_wake_receipt(&w.text, words) == Some(kind)
+                w.session == id
+                    && w.pane == pane
+                    && (kind == AgyReceipt::Alone || w.in_box)
+                    && agy_wake_receipt(&w.text, words) == Some(kind)
             });
             let first = matches.next().map(|(index, _)| index);
             match (first, matches.next()) {
@@ -3648,7 +3665,10 @@ impl Daemon {
                 (None, _) => None,
             }
         });
-        let (index, kind) = receipt.flatten()?;
+        let Some((index, kind)) = receipt.flatten() else {
+            self.look_for_agy_wakes(|w| w.session == id && w.pane == pane);
+            return None;
+        };
         let AgyWake { delivery, mut telling, text, wakes, hands, .. } =
             self.crown_agy_wakes.remove(index);
         if self.owed.get(&id).is_some_and(|o| o.receipt_id == delivery) {
@@ -3660,12 +3680,20 @@ impl Daemon {
         });
         telling.columns.retain(|(worker, _)| wakes.iter().any(|w| w.worker == *worker));
         self.feed.board("automation", Ack::CROWN_WAKE.word, Some(crown));
-        self.crown_heard_road(
-            crown,
-            mesimon_core::crownact::WOKE_CROWN,
-            &telling.news,
-            mesimon_core::crownact::words_key(&text),
-        );
+        let woke = mesimon_core::crownact::WOKE_CROWN;
+        match kind {
+            AgyReceipt::Alone => {
+                let words = mesimon_core::crownact::words_key(&text);
+                self.crown_heard_road(crown, woke, &telling.news, words);
+            }
+            // The prompt that carried it is the person's, and its words are
+            // not the wake's: the act stands alone, keyed to no prompt, so
+            // no later prompt of the wake's words is read as the board's.
+            AgyReceipt::WithPerson => {
+                let extra = ActExtra { detail: telling.news.clone(), ..ActExtra::default() };
+                self.record_crown_act(crown, crown, woke, mesimon_core::clock::now_ms(), extra);
+            }
+        }
         let news = self.apply_telling(telling, &wakes);
         self.crown_said(crown, &news);
         self.wake_landed(crown, &wakes);
@@ -3683,7 +3711,54 @@ impl Daemon {
             // slot is still ours. The wake outlives that slot either way.
             self.feed.board("automation", "crown_wake_unconfirmed", self.board.crown);
         }
+        self.look_for_agy_wakes(|w| w.expires_ms.is_none());
         true
+    }
+
+    /// Mark the wakes `which` picks as worth a look in the box, and ask for
+    /// their panes' next sample (`want_person`, off the writer).
+    fn look_for_agy_wakes(&mut self, which: impl Fn(&AgyWake) -> bool) {
+        let mut sessions = Vec::new();
+        for w in self.crown_agy_wakes.iter_mut().filter(|w| !w.in_box && which(w)) {
+            w.look = true;
+            sessions.push(w.session);
+        }
+        for id in sessions {
+            if let Some(sid) = self.board.session(id).map(|s| s.sid16()) {
+                self.want_person(&sid);
+            }
+        }
+    }
+
+    /// A sample landed for the panes `landed` names: a wake worth a look
+    /// whose words lead its pane's box is in the box. True when one moved.
+    pub(super) fn read_agy_wake_boxes(&mut self, landed: &[String]) -> bool {
+        let mut moved = false;
+        for i in 0..self.crown_agy_wakes.len() {
+            let w = &self.crown_agy_wakes[i];
+            if !w.look || w.in_box {
+                continue;
+            }
+            let Some(sid) = self.board.session(w.session).map(|s| s.sid16()) else { continue };
+            if !landed.contains(&sid) {
+                continue;
+            }
+            let held = self.screens.get(&sid).is_some_and(|(_, screen)| {
+                crate::agents::claude::composer::leads_with_as(
+                    crate::agents::claude::composer::AGY,
+                    screen,
+                    &w.text,
+                )
+            });
+            if held {
+                self.crown_agy_wakes[i].in_box = true;
+                moved = true;
+            }
+        }
+        if moved {
+            self.persist_crown();
+        }
+        moved
     }
 
     fn end_merge_watch(&mut self, worker: ulid::Ulid) {
@@ -4097,6 +4172,8 @@ pub(in crate::server) mod tests {
             telling: Telling { raised: vec![b.worker], ..Telling::default() },
             hands: vec![(b.worker, old_hand.clone())],
             expires_ms,
+            look: false,
+            in_box: false,
         });
         b.d.owed.insert(b.seat, owed);
         let mut frame = HookFrame {
@@ -4195,8 +4272,27 @@ pub(in crate::server) mod tests {
             telling: Telling::default(),
             hands: Vec::new(),
             expires_ms: owed.expires,
+            look: false,
+            in_box: false,
         });
         b.d.owed.insert(b.seat, owed);
+    }
+
+    /// The worker's hand up, and the last pushed wake about it.
+    fn raise_told_hand(
+        b: &mut crate::server::crownask::ledger_tests::Bed,
+    ) -> mesimon_core::board::Raised {
+        let hand = mesimon_core::board::Raised {
+            at: "@1".into(),
+            by: format!("agent:{}", b.seat),
+            reason: "Which way?".into(),
+            for_crown: true,
+        };
+        b.d.board.ticket_mut(b.worker).unwrap().raised = Some(hand.clone());
+        let wake = b.d.crown_agy_wakes.last_mut().unwrap();
+        wake.telling.raised = vec![b.worker];
+        wake.hands = vec![(b.worker, hand.clone())];
+        hand
     }
 
     fn agy_wake_held(b: &crate::server::crownask::ledger_tests::Bed) -> Option<String> {
@@ -4204,38 +4300,119 @@ pub(in crate::server) mod tests {
         wake.and_then(|w| w.held)
     }
 
+    /// The crown's box as agy draws it holding `words`, sampled now.
+    fn land_agy_box(b: &mut crate::server::crownask::ledger_tests::Bed, words: &str) -> bool {
+        let rule = "─".repeat(40);
+        let mut lines = vec![rule.clone()];
+        for (i, line) in words.lines().enumerate() {
+            lines.push(if i == 0 { format!("> {line}") } else { format!("  {line}") });
+        }
+        if words.is_empty() {
+            lines.push("> ".into());
+        }
+        lines.extend([rule, "? for shortcuts".into()]);
+        let screen = mesimon_backend_tmux::InputScreen { lines, cursor: Some((2, 1)) };
+        let sid = b.d.board.sessions[0].sid16();
+        b.d.screens.insert(sid.clone(), (now_ms(), screen));
+        b.d.read_agy_wake_boxes(&[sid])
+    }
+
+    fn woke_acts(b: &crate::server::crownask::ledger_tests::Bed) -> Vec<Option<u64>> {
+        crate::crownacts::read(&b.d.paths.crown_acts_file())
+            .into_iter()
+            .filter(|a| a.act == mesimon_core::crownact::WOKE_CROWN)
+            .map(|a| a.words)
+            .collect()
+    }
+
     /// T-1588's four hits: the paste met a turn agy was starting from the
     /// person's queued words and stayed in the box, and the person's next
-    /// Enter sent it with their own line. That invocation confirms the wake
-    /// and is the person's prompt too; a task's repeat of it is neither.
+    /// Enter sent it with their own line. The different prompt has the box
+    /// read; a sample shows the paste there; that Enter confirms the wake,
+    /// is the person's prompt and the person's cause, and its act is keyed
+    /// to no prompt. A task's repeat of it is none of these.
     #[test]
-    fn a_wake_left_in_agys_box_is_confirmed_by_the_persons_enter() {
-        let words = "T-2 \"Do it\" delivered ∙ get_ticket key=T-2 for state and notes";
+    fn a_wake_seen_in_agys_box_is_confirmed_by_the_persons_enter() {
+        let words = "T-2 \"Do it\" raised a hand ∙ get_ticket key=T-2 for state and notes";
         let (mut b, mut frame) = agy_wake_bed("agy-wake-coalesced", words, 0);
+        raise_told_hand(&mut b);
         frame.payload["lastUserInput"] = "the person's queued words".into();
         b.d.on_hook(frame.clone());
+        assert!(b.d.crown_agy_wakes[0].look, "a different prompt has the box read");
+        assert!(!land_agy_box(&mut b, ""), "a box read before the words are drawn");
+        assert!(land_agy_box(&mut b, words));
+        assert!(b.d.crown_agy_wakes[0].in_box);
         assert!(b.d.settle_owed(AGY_WAKE_MS));
         assert_eq!(agy_wake_held(&b).as_deref(), Some(WAKE_UNCONFIRMED));
         frame.payload["lastUserInput"] = format!("{words}\ngo").into();
         b.d.on_observed_hook(frame.clone(), true);
         assert_eq!(b.d.crown_agy_wakes.len(), 1, "a task wake repeats the previous input");
         let heard = b.d.prompts_heard.get(&b.seat).copied();
+        let acts = woke_acts(&b).len();
         b.d.on_hook(frame.clone());
         assert!(b.d.crown_agy_wakes.is_empty(), "the wake and the person's line went in");
         assert_eq!(agy_wake_held(&b), None);
         assert_eq!(b.d.prompts_heard.get(&b.seat).copied(), Some(heard.unwrap_or(0) + 1));
-        // Two copies of one sentence: neither is the one the box sent.
-        push_agy_wake(&mut b, words, 0);
-        push_agy_wake(&mut b, words, 0);
+        assert_eq!(b.d.crown_cause, Some(mesimon_core::crownact::Cause::Person));
+        assert_eq!(woke_acts(&b)[acts..], [None], "the act stands alone");
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().raised, None, "the crown was told");
+        // The wake's words alone later are a person's, not a wake's: no
+        // wake of theirs is out, and the act above names no words.
+        frame.payload["lastUserInput"] = words.into();
+        b.d.on_hook(frame.clone());
+        assert_eq!(woke_acts(&b)[acts..], [None]);
+        assert_eq!(b.d.crown_cause, Some(mesimon_core::crownact::Cause::Person));
+        // Two copies of one sentence, both seen: neither is the one sent.
+        frame.payload["lastUserInput"] = format!("{words}\ngo").into();
+        for _ in 0..2 {
+            push_agy_wake(&mut b, words, 0);
+            b.d.crown_agy_wakes.last_mut().unwrap().in_box = true;
+        }
         assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
         // An exact copy is the receipt before one its words lead.
         let longer = format!("{words}\ngo");
         b.d.crown_agy_wakes.clear();
         push_agy_wake(&mut b, &longer, 0);
         push_agy_wake(&mut b, words, 0);
+        b.d.crown_agy_wakes[1].in_box = true;
         assert_eq!(b.d.ack_agy_crown_wake(b.seat, &frame), Some(AgyReceipt::Alone));
         assert_eq!(b.d.crown_agy_wakes.len(), 1);
         assert_eq!(b.d.crown_agy_wakes[0].text, words);
+        assert_eq!(woke_acts(&b).last(), Some(&Some(mesimon_core::crownact::words_key(&longer))));
+    }
+
+    /// The review's case (T-1588): a paste that never reached the box, or
+    /// a template as short as `Review`, and then a person's own prompt that
+    /// leads with the same words. Nothing showed the paste in the box, so
+    /// the prompt is the person's alone: the wake stays unconfirmed and the
+    /// worker's hand it was about stays up.
+    #[test]
+    fn a_prompt_that_only_leads_with_a_dropped_wake_confirms_nothing() {
+        for (name, words, prompt) in [
+            ("agy-wake-template", "Review", "Review the release notes"),
+            (
+                "agy-wake-quoted",
+                "T-2 \"Do it\" raised a hand ∙ get_ticket key=T-2 for state and notes",
+                "T-2 \"Do it\" raised a hand ∙ get_ticket key=T-2 for state and notes\nwhy unconfirmed?",
+            ),
+        ] {
+            let (mut b, mut frame) = agy_wake_bed(name, words, 0);
+            let hand = raise_told_hand(&mut b);
+            assert!(b.d.settle_owed(AGY_WAKE_MS));
+            assert!(b.d.crown_agy_wakes[0].look, "{name}: the window's end has the box read");
+            assert!(!land_agy_box(&mut b, ""), "{name}: the paste is not in the box");
+            frame.payload["lastUserInput"] = prompt.into();
+            b.d.on_hook(frame.clone());
+            assert_eq!(b.d.crown_agy_wakes.len(), 1, "{name}");
+            assert_eq!(agy_wake_held(&b).as_deref(), Some(WAKE_UNCONFIRMED), "{name}");
+            assert_eq!(b.d.board.ticket(b.worker).unwrap().raised.as_ref(), Some(&hand), "{name}");
+            assert!(woke_acts(&b).is_empty(), "{name}");
+            assert_eq!(b.d.crown_cause, Some(mesimon_core::crownact::Cause::Person), "{name}");
+            // Unread, the same: no sample landed for a second wake.
+            push_agy_wake(&mut b, words, 0);
+            b.d.crown_agy_wakes.remove(0);
+            assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none(), "{name}");
+        }
     }
 
     /// T-1588's first hit: agy's invocation came 11.1 s after the paste.

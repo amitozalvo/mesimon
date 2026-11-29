@@ -319,8 +319,10 @@ impl Daemon {
             .filter_map(|mut wake| {
                 wake.wakes.retain(|w| on_board(&w.worker));
                 // The in-memory ack slot is gone. Keep the failure visible and
-                // still accept a matching late invocation from the same pane.
+                // still accept a matching late invocation from the same pane,
+                // and read the box on its next sample (T-1588).
                 wake.expires_ms = None;
+                wake.look = true;
                 (!wake.wakes.is_empty()).then_some(wake)
             })
             .collect();

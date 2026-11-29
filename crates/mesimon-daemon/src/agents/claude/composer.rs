@@ -439,17 +439,32 @@ pub fn holds_only(screen: &InputScreen, words: &str) -> bool {
 
 /// [`holds_only`] for a harness's own box shape (T-1233).
 pub fn holds_only_as(shape: Shape, screen: &InputScreen, words: &str) -> bool {
-    let Some(b) = locate(&screen.lines, shape) else { return false };
+    held_as(shape, screen).is_some_and(|held| {
+        let want = squeeze(words);
+        !want.is_empty() && held == want
+    })
+}
+
+/// Whether the composer's text begins with `words` (T-1588): the board's
+/// paste still in agy's box, alone or with a person's lines after it.
+/// Whitespace is ignored as in [`holds_only_as`].
+pub fn leads_with_as(shape: Shape, screen: &InputScreen, words: &str) -> bool {
+    held_as(shape, screen).is_some_and(|held| {
+        let want = squeeze(words);
+        !want.is_empty() && held.starts_with(&want)
+    })
+}
+
+/// What a holding composer holds, whitespace squeezed out.
+fn held_as(shape: Shape, screen: &InputScreen) -> Option<String> {
+    let b = locate(&screen.lines, shape)?;
     if shape == AGY && agy_panel_under(&screen.lines, b.row + b.wrapped.len() + 1) {
-        return false;
+        return None;
     }
     if classify_as(shape, screen, &b) != Composer::Holding {
-        return false;
+        return None;
     }
-    let held: String =
-        std::iter::once(b.rest).chain(b.wrapped.iter().map(String::as_str)).map(squeeze).collect();
-    let want = squeeze(words);
-    !want.is_empty() && held == want
+    Some(std::iter::once(b.rest).chain(b.wrapped.iter().map(String::as_str)).map(squeeze).collect())
 }
 
 #[cfg(test)]
@@ -742,6 +757,10 @@ mod tests {
         assert_eq!(read_as(AGY, &held), Composer::Holding);
         assert!(holds_only_as(AGY, &held, "Say only the word PONG.\nSecond line of the brief."));
         assert!(!holds_only_as(AGY, &held, "Say only the word PONG."));
+        assert!(leads_with_as(AGY, &held, "Say only the word PONG."));
+        assert!(leads_with_as(AGY, &held, "Say only the word PONG.\nSecond line of the brief."));
+        assert!(!leads_with_as(AGY, &held, "Second line of the brief."));
+        assert!(!leads_with_as(AGY, &screen(&bare, Some((2, 1))), "Say only"));
         // The prompt echoed in the history is no box, with the live one
         // gone (a dialog in its place) or under it.
         let echo = format!("{short}\n> Say only PONG.\n▸ Thought for 5s\n  PONG\n{rule}");

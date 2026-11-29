@@ -1914,6 +1914,74 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// T-1588: a wake an agy crown's person sent on with their own line is
+    /// one prompt, theirs, and the board writes its act keyed to no words.
+    /// Both rows together: the mixed prompt stays the person's, the wake is
+    /// a row of its own, and the same sentence typed alone later is the
+    /// person's too. An act keyed to the wake's words (what the board wrote
+    /// before) heads that later prompt as the board's.
+    #[test]
+    fn a_wake_sent_with_a_persons_line_heads_no_later_prompt() {
+        use mesimon_core::crownact::{words_key, CrownAct, WOKE_CROWN};
+        let crown = ulid::Ulid(1);
+        let mut board = mesimon_core::board::Board::default();
+        board.tickets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": crown, "short_key": "T-1", "title": "Crown", "column": "TODO",
+                "order": "a", "created_at": "@1",
+            }))
+            .expect("a ticket"),
+        );
+        let tiers = mesimon_core::tier::MachineTiers::default();
+        let book = mesimon_core::tier::Book::new(&tiers, &board);
+        let mixed = format!("{WAKE}\ngo");
+        let dir = scratch("wake-with-person");
+        let path = dir.join("crown.jsonl");
+        let file = [
+            said_at("2026-11-16T13:42:45.579Z", "user", &mixed, Default::default()),
+            said_at("2026-11-16T13:42:50.000Z", "a", "Going.", Default::default()),
+            said_at("2026-11-16T16:50:35.704Z", "user", WAKE, Default::default()),
+            said_at("2026-11-16T16:55:34.984Z", "a", "Read it.", Default::default()),
+        ]
+        .concat();
+        std::fs::write(&path, file).unwrap();
+        // At the invocation, a second or more after agy wrote the prompt.
+        let act = |words| CrownAct {
+            at_ms: 1_794_836_567_000,
+            crown,
+            ticket: crown,
+            act: WOKE_CROWN.into(),
+            detail: "T-472 merged".into(),
+            previous_title: None,
+            words,
+            cause: None,
+        };
+        // (headed, standalone act, text) per message.
+        let rows = |t: &Transcript| -> Vec<(bool, bool, String)> {
+            t.messages()
+                .iter()
+                .map(|m| {
+                    let c = m.crown.as_ref();
+                    (c.is_some(), c.is_some_and(|c| c.act.is_some()), t.text(m).to_string())
+                })
+                .collect()
+        };
+        let mut t = Transcript::open(&rec(&path), None).expect("a conversation");
+        t.set_acts(acts_of(&board, &book, &[act(None)], crown), true);
+        let got = rows(&t);
+        let prompts: Vec<_> = got.iter().filter(|r| r.2 == mixed || r.2 == WAKE).collect();
+        assert_eq!(prompts, [&(false, false, mixed.clone()), &(false, false, WAKE.into())]);
+        assert_eq!(got.iter().filter(|r| r.0).count(), 1, "{got:?}");
+        let alone = got.iter().position(|r| r.1).expect("the wake's own row");
+        assert!(alone > 0 && got[alone - 1].2 == mixed, "after the prompt it rode: {got:?}");
+
+        let mut t = Transcript::open(&rec(&path), None).expect("a conversation");
+        t.set_acts(acts_of(&board, &book, &[act(Some(words_key(WAKE)))], crown), true);
+        let later = rows(&t).into_iter().find(|r| r.2 == WAKE);
+        assert_eq!(later, Some((true, false, WAKE.into())), "the hazard the key made");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A conversation on disk, as Claude Code writes one.
     pub(crate) fn claude_line(kind: &str, text: &str) -> String {
         match kind {
