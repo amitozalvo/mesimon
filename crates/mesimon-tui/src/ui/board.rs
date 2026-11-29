@@ -65,10 +65,14 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
                 let upper = Rect { height: th, ..place };
                 let under = Rect { y: place.y + th + 1, height: bh.saturating_sub(1), ..place };
                 open_spots(app, ci, name, upper);
-                draw_flat(f, upper, app, ci, name, top, 0);
+                // The blank row under each member is where its last card's second
+                // tag hangs (T-1592): draw into it, the body staying as tall.
+                let upper_draw = Rect { height: th + 1, ..upper };
+                draw_flat(f, upper_draw, app, ci, name, top, 1);
                 if under.height > 0 {
                     open_spots(app, lo, &cols[lo], under);
-                    draw_flat(f, under, app, lo, &cols[lo], bottom, 0);
+                    let under_draw = Rect { height: under.height + FOOTER_CLEAR, ..under };
+                    draw_flat(f, under_draw, app, lo, &cols[lo], bottom, FOOTER_CLEAR);
                 }
             }
             Slot::Spine { x } => {

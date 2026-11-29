@@ -54339,7 +54339,13 @@ under it. T-1586 (`IMPROVEMENT` + `RESEARCH`, Blue, stopped on a plan) showed th
 - **Fix:** `draw_flat` runs `tags::whole_unhung_feet` over the rows the window shows: a `▁` foot whose next
   row does not open on `▀` goes back to the whole cell in the first tag's colour. Covers the hang falling
   outside the area or being replaced, whatever the cause.
+- **Root cause (T-1543's cold read reproduced it):** a stacked pair (T-1465) drew each member with
+  `clear = 0` into a rect without the blank row under it, so the last card's `▀` hang was clipped
+  although a blank row (the separator, the footer clearance) stood right there. `draw_columns` now draws
+  the upper member one row taller with `clear = 1` and the lower one `FOOTER_CLEAR` taller with
+  `clear = FOOTER_CLEAR`: the body is as tall as before and the hang lands in the blank row. The pointer
+  spots keep the disjoint rects. `whole_unhung_feet` stays for a tall cursor card the window really cuts.
+  Test: `a_two_tag_card_at_the_foot_of_a_stacked_column_keeps_its_hang`.
 - **Refuted:** two equal tints counting once (the test says two equal tints are two blocks, kept);
-  colourless tags (already skipped by `blocks`); the model of the hang for a prompt field, plan field and
-  every column height (a sweep over 8..40 rows found a foot without its hang nowhere), so the exact
-  state that lost the hang in T-1586 was not reproduced.
+  colourless tags (already skipped by `blocks`); the prompt field, plan field and every side-by-side
+  column height (a sweep over 8..40 rows found no foot without its hang there).

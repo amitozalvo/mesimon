@@ -507,3 +507,30 @@ fn a_hidden_needs_you_card_is_marked_in_either_half() {
     assert_eq!(buf[(run.contact.0, mark_y)].symbol(), "!", "DONE's run opens with the mark");
     assert_ne!(buf[(review.contact.0, review.contact.1 - 2)].symbol(), "!", "not REVIEW's");
 }
+
+/// A stacked member's last card keeps its second tag (T-1592): the `▀` hangs
+/// in the blank row under the member, which is drawn into, not clipped.
+#[test]
+fn a_two_tag_card_at_the_foot_of_a_stacked_column_keeps_its_hang() {
+    let mut b = six(2, 2);
+    b.register_tag(1, "BUG").unwrap();
+    b.register_tag(2, "UI").unwrap();
+    for t in &mut b.tickets {
+        if t.column == "backlog" || t.column == "todo" {
+            t.set_tag(1, Some("BUG".into()));
+            t.set_tag(2, Some("UI".into()));
+        }
+    }
+    let app = app_graphite(b);
+    let buf = cells(&app, 120, 30);
+    for name in ["Backlog card 01", "Todo card 01"] {
+        let (x, y) = (0..30u16)
+            .find_map(|y| {
+                let row: String = (0..120u16).map(|x| buf[(x, y)].symbol()).collect();
+                row.find(name).map(|byte| (row[..byte].chars().count() as u16 - 2, y))
+            })
+            .unwrap_or_else(|| panic!("{name} drawn"));
+        assert_eq!(buf[(x, y)].symbol(), "▁", "{name}: foot");
+        assert_eq!(buf[(x, y + 1)].symbol(), "▀", "{name}: hang");
+    }
+}
