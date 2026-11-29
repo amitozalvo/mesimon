@@ -644,6 +644,7 @@ mod tests {
                 rows: Rc::default(),
                 links: Rc::default(),
                 link_rows: Vec::new(),
+                link_scopes: Vec::new(),
                 keys: Rc::default(),
             },
         );

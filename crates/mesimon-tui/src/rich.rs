@@ -140,15 +140,208 @@ fn render_with(
     if width == 0 || max_lines == 0 {
         return Vec::new();
     }
-    OCC.with(|c| c.set(0));
-    MARKED.with(|m| m.borrow_mut().clear());
-    MARKING.with(|m| m.set(true));
+    let outer = MARKING.with(std::cell::Cell::get);
+    if !outer {
+        OCC.with(|c| c.set(0));
+        MARKED.with(|m| m.borrow_mut().clear());
+        SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+        MARKING.with(|m| m.set(true));
+    }
     let paint = Paint::of(theme, surface);
     let mut out =
         Out { lines: Vec::new(), max: max_lines, width, theme, paint, cut: false, selected };
     out.blocks(blocks(src, newline, selected));
-    MARKING.with(|m| m.set(false));
+    if !outer {
+        MARKING.with(|m| m.set(false));
+        SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+    }
     out.finish()
+}
+
+/// Run a multi-part message layout (`head` + `body` + `cause_row`, or
+/// `hand_rows`) under one shared `MARKING` pass, returning its unified
+/// `MarkedLink` table.
+pub(crate) fn with_marking<R>(f: impl FnOnce() -> R) -> (R, Vec<MarkedLink>) {
+    OCC.with(|c| c.set(0));
+    MARKED.with(|m| m.borrow_mut().clear());
+    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+    MARKING.with(|m| m.set(true));
+    let out = f();
+    MARKING.with(|m| m.set(false));
+    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+    (out, take_marked())
+}
+
+/// Mark only the exact `target_key` token (`CrownAct.ticket`) inside `text`
+/// if it survived truncation intact, leaving any keys inside quoted titles
+/// or `fit_title`-cut fragments unmarked.
+pub(crate) fn style_target_key(
+    text: &str,
+    target_key: Option<&str>,
+    style: Style,
+    selected: Option<&mesimon_core::links::Found>,
+) -> Vec<Span<'static>> {
+    let Some(key) = target_key.filter(|k| !k.is_empty()) else {
+        return vec![Span::styled(text.to_string(), style)];
+    };
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(key) {
+        let start = from + rel;
+        let end = start + key.len();
+        let before_ok = start == 0 || text[..start].ends_with(char::is_whitespace);
+        let after_ok = end == text.len()
+            || text[end..].starts_with(char::is_whitespace)
+            || text[end..].starts_with("'s");
+        if before_ok && after_ok {
+            let found = mesimon_core::links::Found::Ticket(key.to_string());
+            let marked_style = if selected == Some(&found) {
+                picked_at(style, fresh_occ())
+            } else if let Some(n) = mark_link(&found) {
+                ticket_marked(style, n)
+            } else {
+                style
+            };
+            let mut spans = Vec::new();
+            if start > 0 {
+                spans.push(Span::styled(text[..start].to_string(), style));
+            }
+            spans.push(Span::styled(text[start..end].to_string(), marked_style));
+            if end < text.len() {
+                spans.push(Span::styled(text[end..].to_string(), style));
+            }
+            return spans;
+        }
+        from = start + 1;
+    }
+    vec![Span::styled(text.to_string(), style)]
+}
+
+/// Mark bare links (`T-xxx`, PR shorthand, URLs, paths) on a plain-text line
+/// while preserving its exact characters and `style` (`cause_row`, `hand_rows`).
+pub(crate) fn style_plain_links(
+    text: &str,
+    style: Style,
+    selected: Option<&mesimon_core::links::Found>,
+) -> Vec<Span<'static>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    target_runs(text, Emph::default(), selected, "", true)
+        .into_iter()
+        .map(|run| {
+            let st = match run.emph {
+                Emph { selected: true, occ, .. } => picked_at(style, occ),
+                Emph { ticket: Some(n), .. } => ticket_marked(style, n),
+                _ => style,
+            };
+            Span::styled(run.text, st)
+        })
+        .collect()
+}
+
+/// Render structured crown-wake events into concise, aligned rows with
+/// walkable/hoverable worker keys, per-worker PR ref scope, and `  › ` hand quotes.
+pub(crate) fn render_wake(
+    events: &[mesimon_core::crownact::WakeEvent],
+    width: usize,
+    theme: &Theme,
+    selected: Option<&mesimon_core::links::Found>,
+    show_title: impl Fn(&str) -> bool,
+) -> Vec<Line<'static>> {
+    if width == 0 || events.is_empty() {
+        return Vec::new();
+    }
+    let outer = MARKING.with(std::cell::Cell::get);
+    if !outer {
+        OCC.with(|c| c.set(0));
+        MARKED.with(|m| m.borrow_mut().clear());
+        SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+        MARKING.with(|m| m.set(true));
+    }
+    let paint = Paint::of(theme, Surface::Ground);
+    let sep_word = if theme.glyph_tier() == Tier::Ascii { " . " } else { " \u{2219} " };
+    let quote_prefix = if theme.glyph_tier() == Tier::Ascii { "  > " } else { "  \u{203A} " };
+    let key_col = events
+        .iter()
+        .filter_map(|e| e.key.as_deref().map(UnicodeWidthStr::width))
+        .max()
+        .unwrap_or(0)
+        .min(8);
+    let mut lines = Vec::new();
+
+    for ev in events {
+        SCOPE_KEY.with(|s| *s.borrow_mut() = ev.key.clone());
+        let (lead, hang) = match &ev.key {
+            Some(k) => {
+                let key_style = Style::default().fg(paint.ink.base).add_modifier(Modifier::BOLD);
+                let found_k = mesimon_core::links::Found::Ticket(k.clone());
+                let marked_k = if selected == Some(&found_k) {
+                    picked_at(key_style, fresh_occ())
+                } else if let Some(n) = mark_link(&found_k) {
+                    ticket_marked(key_style, n)
+                } else {
+                    key_style
+                };
+                let mut spans = vec![Span::styled(k.clone(), marked_k)];
+                if let Some(t) = ev.title.as_deref().filter(|t| !t.is_empty() && show_title(k)) {
+                    spans.push(Span::styled(
+                        format!(" “{t}”  "),
+                        Style::default().fg(paint.ink.dim1),
+                    ));
+                } else {
+                    spans.push(Span::raw(" ".repeat(key_col.saturating_sub(k.width()) + 2)));
+                }
+                (spans, (key_col + 2).min(10).min(width / 3))
+            }
+            None => (Vec::new(), 0),
+        };
+
+        let mut runs = target_runs(&ev.summary, Emph::default(), selected, "", true);
+        for q in &ev.qualifiers {
+            runs.push(Run {
+                text: sep_word.to_string(),
+                emph: Emph { dead: true, ..Emph::default() },
+            });
+            runs.extend(target_runs(q, Emph { qual: true, ..Emph::default() }, selected, "", true));
+        }
+        for row in wrap(&runs, lead, hang, Role::Wake, width, &paint) {
+            lines.push(Line::from(row));
+        }
+
+        if let Some(quote) = &ev.quote {
+            if width > 4 {
+                let mut inner = Out {
+                    lines: Vec::new(),
+                    max: usize::MAX,
+                    width: width - 4,
+                    theme,
+                    paint: Paint::of(theme, Surface::Ground),
+                    cut: false,
+                    selected,
+                };
+                inner.blocks(blocks(quote, Newline::Space, selected));
+                while inner.lines.last().is_some_and(is_blank) {
+                    inner.lines.pop();
+                }
+                for qline in inner.lines {
+                    let lead_str = if is_blank(&qline) {
+                        quote_prefix.trim_end().to_string()
+                    } else {
+                        quote_prefix.to_string()
+                    };
+                    let mut spans = vec![Span::styled(lead_str, paint.dim3())];
+                    spans.extend(qline.spans);
+                    lines.push(Line::from(spans));
+                }
+            }
+        }
+    }
+
+    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+    if !outer {
+        MARKING.with(|m| m.set(false));
+    }
+    lines
 }
 
 /// Every line of `src` at `width`, unmarked: the caller owns the window and
@@ -288,6 +481,8 @@ struct Emph {
     code_end: bool,
     /// `~~struck~~` — dead text, said with value (dim3), never SGR 9.
     dead: bool,
+    /// Supporting wake qualifier (`dim2` under `Role::Wake`).
+    qual: bool,
     /// The target half of a link: kept, because the page cannot follow one
     /// (`^k` lists the ticket's links and opens them, T-256 — this zone
     /// only reads).
@@ -319,6 +514,9 @@ thread_local! {
     /// Whether a render is under way: the plain-text walks (`plain`, a
     /// card's summary) mark nothing and keep no table.
     static MARKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Optional worker ticket short key (`T-803`) scoping bare PR/MR refs
+    /// inside a crown wake row to that worker's PR set rather than the crown's.
+    static SCOPE_KEY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The most places one layout's table holds: what a mark's colour can say.
@@ -327,7 +525,10 @@ const MARK_PLACES: u32 = 1 << 17;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum MarkedLink {
     Ticket(String),
-    Forge(mesimon_core::links::ForgeRef),
+    Forge {
+        reference: mesimon_core::links::ForgeRef,
+        scope_key: Option<String>,
+    },
     PrUrl(String),
 }
 
@@ -336,7 +537,10 @@ impl MarkedLink {
         use mesimon_core::links::Found;
         match found {
             Found::Ticket(key) => Some(Self::Ticket(key.clone())),
-            Found::Forge(reference) => Some(Self::Forge(reference.clone())),
+            Found::Forge(reference) => Some(Self::Forge {
+                reference: reference.clone(),
+                scope_key: SCOPE_KEY.with(|s| s.borrow().clone()),
+            }),
             Found::Url(url) if mesimon_core::forge::PrIdentity::from_url(url).is_some() => {
                 Some(Self::PrUrl(url.clone()))
             }
@@ -426,6 +630,7 @@ struct Run {
 enum Role {
     Body,
     Head(u8),
+    Wake,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1226,6 +1431,8 @@ fn style_of(e: Emph, role: Role, paint: &Paint) -> Style {
         // Two heading levels, both by value; the top two also take weight.
         Role::Head(1..=2) => (t.base, true),
         Role::Head(_) => (t.base, false),
+        Role::Wake if e.qual => (t.dim2, false),
+        Role::Wake => (t.base, false),
         Role::Body if e.strong => (t.base, true),
         // No slant available (SGR 3 is banned), so emphasis is one step up
         // the ramp — the same move de-emphasis makes, in the other direction.
@@ -1261,7 +1468,11 @@ fn separator(a: Emph, b: Emph) -> Emph {
     if a == b {
         return a;
     }
-    let mut e = Emph { code: a.code && b.code && !a.code_end && !b.code_start, ..Emph::default() };
+    let mut e = Emph {
+        code: a.code && b.code && !a.code_end && !b.code_start,
+        qual: a.qual && b.qual,
+        ..Emph::default()
+    };
     if a.occ != 0 && a.occ == b.occ {
         e.selected = a.selected && b.selected;
         e.ticket = a.ticket.filter(|_| a.ticket == b.ticket);

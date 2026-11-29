@@ -1,0 +1,30 @@
+ TRANSCRIPT   mesimon › kanban-tui
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    0
+
+   Decay treatments       >1y    ⠋ ♛ Fix OSC-11 detect~ >1y    ✓ Grapheme truncation  >1y
+                                   Checking all three.
+   Keymap validator       >1y      ✻ claude ⠋  $ bash ◦        x Flaky e2e on runner  >1y
+                                                        T-3
+
+          ╭─ ✻ TRANSCRIPT ∙ 1 of 2 ──────────┴─────────────────────────────────╮
+          │  ♛ the board woke the crown  >1y                                   │
+          │                                                                    │
+          │  T-2    raised its hand                                            │
+          │    › Proposal note written (read-only, no code changed) – ready    │
+          │    › for cross-family stress-test; 4 owner decisions listed at     │
+          │    › the bottom                                                    │
+          │  T-7    pipeline passed !66                                        │
+          │  T-999 “Deleted legacy worker”  ran 10 min ∙ past 10 min expected  │
+          │                                                                    │
+          │                                                                    │
+          │                                                                    │
+          │                                                                    │
+          │                                                                    │
+          │                                                                    │
+          ╰─────────────────────────────────── { } message ∙ ^n link ∙ c copy ─╯
+
+
+
+
+ { } message ∙ ^n link ∙ c copy ∙ esc close                                                                      ? keys

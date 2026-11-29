@@ -708,6 +708,12 @@ const LEAD: &[char] = &['(', '[', '<', '{', '"', '\'', '`', '*', '_'];
 const TRAIL: &[char] =
     &[')', ']', '>', '}', '"', '\'', '`', '*', '_', ',', '.', ';', ':', '!', '?'];
 
+/// Whether `word` is an exact ticket short key (`T-1`, `T-841`).
+pub fn is_ticket_key(word: &str) -> bool {
+    word.strip_prefix(KEY_PREFIX)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// One whitespace-delimited word of prose, or one markdown target: what it
 /// points at, if anything.
 pub fn classify_word(word: &str, prefix: &str, shorthand: bool) -> Option<Found> {
@@ -735,10 +741,8 @@ fn classify(raw: &str, prefix: &str, shorthand: bool, explicit: bool) -> Option<
         let path = &word[word.len() - rest.len()..];
         return path_candidate(path.trim_end_matches(TRAIL));
     }
-    if let Some(n) = word.strip_prefix(KEY_PREFIX) {
-        if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
-            return Some(Found::Ticket(word.to_string()));
-        }
+    if is_ticket_key(word) {
+        return Some(Found::Ticket(word.to_string()));
     }
     if shorthand && word.contains(['#', '!']) && !raw.contains('`') {
         // Underscores are valid project characters. Strip them as inline

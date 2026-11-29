@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ ♛ Fix OSC-11 detection
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  SESSIONS                  2
+
+   ♛ the board woke the crown  >1y                                                        ⠋ ✻ claude               >1y
+   T-2    raised its hand                                                                 ◦ $ bash                 >1y
+     › Proposal note written (read-only, no code changed) – ready for cross-family         x sleep
+     › stress-test; 4 owner decisions listed at the bottom
+   T-7    pipeline passed !66                                                              NOTES                     0
+   T-999 “Deleted legacy worker”  ran 10 min ∙ past 10 min expected
+                                                                                           ♛ global CROWN.md  none yet
+   claude  >1y                                                                             ♛ board CROWN.md   none yet
+   Checking all three.                                                                     N new note
+
+    ● working
+
+
+
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+
+ jk select session ∙ ^n link ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                                    ? keys

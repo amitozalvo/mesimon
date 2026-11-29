@@ -51,6 +51,9 @@ pub(crate) struct Message {
     /// a message is rebuilt with every page that lands, so it names its
     /// words rather than copying them.
     row: usize,
+    /// Optional byte sub-range within `rows[row].text` when an `agy` turn
+    /// coalesced a crown wake and a person's message into one `Prompt` row.
+    slice: Option<std::ops::Range<usize>>,
     pub ms: Option<u64>,
     /// How many tool calls followed it, and their tools' names in order,
     /// once each.
@@ -74,12 +77,18 @@ pub(crate) struct Crowned {
     /// The other ticket's title as `head` spells it, the part a narrow
     /// row shortens (T-1263); empty where the head names none.
     pub title: String,
+    /// The acted-on worker's short key (`T-840`) on the crown's page.
+    pub target_key: Option<String>,
     /// Words across boards, which wear the bolt's mark instead.
     pub road: bool,
     /// An act's own row: its words are `ActLine::body`, by this index.
     pub act: Option<usize>,
     /// What started the crown's turn, said on a line under the words.
     pub cause: Option<String>,
+    /// Structured per-worker events when this row is a `WOKE_CROWN` prompt or
+    /// unlanded `WOKE_CROWN` act that parsed cleanly; `None` falls back to
+    /// verbatim `text(m)`.
+    pub wake: Option<Rc<Vec<mesimon_core::crownact::WakeEvent>>>,
 }
 
 // One crown act as a conversation places it (T-1162): core's, shared
@@ -401,6 +410,7 @@ fn insert_person_hand(out: &mut Vec<Message>, ms: u64, raise: Raise, person: usi
             key,
             kind: RowKind::Reply,
             row,
+            slice: None,
             ms: Some(ms),
             steps: 0,
             tools: Vec::new(),
@@ -441,6 +451,7 @@ fn insert_hand(
             key,
             kind: RowKind::Reply,
             row,
+            slice: None,
             ms: Some(hand_ms),
             steps: 0,
             tools: Vec::new(),
@@ -493,6 +504,7 @@ pub(crate) fn messages(rows: &[TranscriptRow]) -> Vec<Message> {
             key: (row.at, nth),
             kind: row.kind,
             row: i,
+            slice: None,
             ms: row.ms,
             steps: 0,
             tools: Vec::new(),
@@ -680,7 +692,7 @@ pub(crate) struct Transcript {
     left: HashMap<(u64, usize), usize>,
     pub pager: Pager,
     /// Parsed once per displayed message, then resolved against the current board.
-    links: RefCell<Option<(u64, Rc<Vec<mesimon_core::links::Link>>)>>,
+    links: RefCell<Option<(u64, Rc<Vec<ScopedLink>>)>>,
     /// A link-cycle press asks the next measured frame to reveal its mark.
     pub reveal_link: Cell<bool>,
     earlier: Option<Receiver<Page>>,
@@ -837,17 +849,43 @@ impl Transcript {
         m.crown.as_ref().and_then(|c| c.act).is_some_and(|i| self.acts[i].rename)
     }
 
+    fn row_slice(&self, m: &Message) -> &str {
+        let full = &self.rows[m.row].text;
+        match &m.slice {
+            Some(range) => full.get(range.clone()).unwrap_or(full),
+            None => full,
+        }
+    }
+
     pub(crate) fn text(&self, m: &Message) -> &str {
         if let Some(i) = m.crown.as_ref().and_then(|c| c.act) {
-            return self.acts.get(i).map_or("", |a| a.body.as_str());
+            return self.acts.get(i).map_or("", |a| {
+                if !a.body.is_empty() {
+                    a.body.as_str()
+                } else {
+                    a.wake_detail.as_deref().unwrap_or("")
+                }
+            });
         }
         if let Some(h) = m.person.and_then(|i| self.person_hands.get(i)) {
             return &h.reason;
         }
         match (&self.hand, m.hand) {
             (Some(h), Some(Raise::Board)) => &h.reason,
-            _ => &self.rows[m.row].text,
+            _ => self.row_slice(m),
         }
+    }
+
+    /// What `c` copies when no link is selected on `m`: raw `text(m)`, falling
+    /// back to the header sentence on a bodyless `CrownAct`.
+    pub(crate) fn copy_text<'a>(&'a self, m: &'a Message) -> &'a str {
+        let body = self.text(m);
+        if body.is_empty() {
+            if let Some(c) = &m.crown {
+                return &c.head;
+            }
+        }
+        body
     }
 
     /// The rows' messages, the board's hand among them: up on the newest
@@ -878,16 +916,16 @@ impl Transcript {
     /// message is placed only once the file's start is held, and one after
     /// the last only in the ticket's newest conversation.
     fn place_acts(&self, out: &mut Vec<Message>) {
-        use mesimon_core::crownact::words_key;
+        use mesimon_core::crownact::{parse_wake, parse_wake_detail, words_key};
         let Some(first) = out.first().map(|m| m.key) else { return };
         if out.iter().all(|m| m.ms.is_none()) {
             return;
         }
         let first_ms = out.iter().find_map(|m| m.ms).unwrap_or(0);
         let last_ms = out.iter().rev().find_map(|m| m.ms).unwrap_or(0);
-        // A prompt's key by its row, hashed the first time an act asks: an
-        // act whose words no prompt holds asks every later one.
-        let mut keys: HashMap<usize, u64> = HashMap::new();
+        // A prompt's key by its row and slice, hashed the first time an act
+        // asks: an act whose words no prompt holds asks every later one.
+        let mut keys: HashMap<(usize, Option<std::ops::Range<usize>>), u64> = HashMap::new();
         for (i, a) in self.acts.iter().enumerate() {
             // Before what is held, while the earlier pages are still
             // landing: its prompt may be among them, and a later prompt of
@@ -896,12 +934,14 @@ impl Transcript {
             if unheld && a.ms + ACT_SLACK_MS < first_ms {
                 continue;
             }
-            let crowned = |head: &String, act| Crowned {
+            let crowned = |head: &String, act, wake| Crowned {
                 head: head.clone(),
                 title: a.title.clone(),
+                target_key: a.target_key.clone(),
                 road: a.road,
                 act,
                 cause: a.cause.clone(),
+                wake,
             };
             if let Some(w) = a.words {
                 let carried = out.iter().position(|m| {
@@ -909,12 +949,110 @@ impl Transcript {
                         && m.crown.is_none()
                         && m.hand.is_none()
                         && m.ms.is_none_or(|ms| ms + ACT_SLACK_MS >= a.ms)
-                        && *keys.entry(m.row).or_insert_with(|| words_key(&self.rows[m.row].text))
+                        && *keys
+                            .entry((m.row, m.slice.clone()))
+                            .or_insert_with(|| words_key(self.row_slice(m)))
                             == w
                 });
                 if let Some(j) = carried {
-                    out[j].crown = Some(crowned(&a.head, None));
+                    let wake = a.wake_detail.as_ref().and_then(|_| {
+                        parse_wake(self.row_slice(&out[j]), a.crown_key.as_deref()).map(Rc::new)
+                    });
+                    out[j].crown = Some(crowned(&a.head, None, wake));
                     continue;
+                }
+                // `agy` coalesces multiple `<USER_REQUEST>` blocks sent before a
+                // turn starts into one `\n`-joined `Prompt`. Split out a line
+                // only when a recorded `WOKE_CROWN` act proves its exact
+                // `words_key`, outside fences and blockquotes.
+                if self.kind == SessionKind::Agy && a.wake_detail.is_some() {
+                    let coalesced = out.iter().enumerate().find_map(|(j, m)| {
+                        if m.kind != RowKind::Prompt
+                            || m.crown.is_some()
+                            || m.hand.is_some()
+                            || !m.ms.is_none_or(|ms| ms + ACT_SLACK_MS >= a.ms)
+                        {
+                            return None;
+                        }
+                        let sub = self.row_slice(m);
+                        if !sub.contains('\n') {
+                            return None;
+                        }
+                        find_coalesced_wake_line(sub, w).map(|rel| (j, rel))
+                    });
+                    if let Some((j, rel)) = coalesced {
+                        let full_len = self.rows[out[j].row].text.len();
+                        let base = out[j].slice.clone().unwrap_or(0..full_len);
+                        let sub = &self.rows[out[j].row].text[base.clone()];
+                        let before_trimmed = sub[..rel.start].trim_end_matches(['\r', '\n']);
+                        let after_raw = &sub[rel.end..];
+                        let after_lead =
+                            after_raw.len() - after_raw.trim_start_matches(['\r', '\n']).len();
+                        let after_trimmed = &after_raw[after_lead..];
+
+                        let orig = out.remove(j);
+                        let (rec, nth) = orig.key;
+                        let wake_range = (base.start + rel.start)..(base.start + rel.end);
+                        let wake_line = &self.rows[orig.row].text[wake_range.clone()];
+                        let wake = parse_wake(wake_line, a.crown_key.as_deref()).map(Rc::new);
+
+                        let mut parts: Vec<Message> = Vec::with_capacity(3);
+                        if !before_trimmed.trim().is_empty() {
+                            parts.push(Message {
+                                key: (rec, nth),
+                                kind: RowKind::Prompt,
+                                row: orig.row,
+                                slice: Some(base.start..(base.start + before_trimmed.len())),
+                                ms: orig.ms,
+                                steps: 0,
+                                tools: Vec::new(),
+                                hand: None,
+                                person: None,
+                                crown: None,
+                            });
+                        }
+                        parts.push(Message {
+                            key: (rec, nth + parts.len()),
+                            kind: RowKind::Prompt,
+                            row: orig.row,
+                            slice: Some(wake_range),
+                            ms: orig.ms,
+                            steps: 0,
+                            tools: Vec::new(),
+                            hand: None,
+                            person: None,
+                            crown: Some(crowned(&a.head, None, wake)),
+                        });
+                        if !after_trimmed.trim().is_empty() {
+                            parts.push(Message {
+                                key: (rec, nth + parts.len()),
+                                kind: RowKind::Prompt,
+                                row: orig.row,
+                                slice: Some((base.start + rel.end + after_lead)..base.end),
+                                ms: orig.ms,
+                                steps: 0,
+                                tools: Vec::new(),
+                                hand: None,
+                                person: None,
+                                crown: None,
+                            });
+                        }
+                        if let Some(last_part) = parts.last_mut() {
+                            last_part.steps = orig.steps;
+                            last_part.tools = orig.tools;
+                        }
+                        let shift = parts.len().saturating_sub(1);
+                        if shift > 0 {
+                            for later in &mut out[j..] {
+                                if later.key.0 != rec || later.key.1 >= usize::MAX / 2 {
+                                    break;
+                                }
+                                later.key.1 += shift;
+                            }
+                        }
+                        out.splice(j..j, parts);
+                        continue;
+                    }
                 }
             }
             if (a.ms < first_ms && unheld) || (a.ms > last_ms && !self.newest) {
@@ -935,12 +1073,17 @@ impl Transcript {
                 // which no other message's key reaches.
                 None => (0, (first.0.saturating_sub(1), i), out[0].row),
             };
+            let wake = a
+                .wake_detail
+                .as_deref()
+                .and_then(|d| parse_wake_detail(d, a.crown_key.as_deref()).map(Rc::new));
             out.insert(
                 index,
                 Message {
                     key,
                     kind: RowKind::Reply,
                     row,
+                    slice: None,
                     ms: Some(a.ms),
                     steps: 0,
                     tools: Vec::new(),
@@ -948,7 +1091,7 @@ impl Transcript {
                     person: None,
                     // No prompt held its words: the act's sentence, not
                     // a head over nothing (T-1289).
-                    crown: Some(crowned(&a.alone, Some(i))),
+                    crown: Some(crowned(&a.alone, Some(i), wake)),
                 },
             );
         }
@@ -1017,11 +1160,8 @@ impl Transcript {
         true
     }
 
-    pub(crate) fn links(&self) -> Rc<Vec<mesimon_core::links::Link>> {
+    pub(crate) fn links(&self) -> Rc<Vec<ScopedLink>> {
         let Some(m) = self.message() else { return Rc::new(Vec::new()) };
-        if self.is_rename(m) {
-            return Rc::new(Vec::new());
-        }
         let key = doc_key(m);
         let mut cache = self.links.borrow_mut();
         if let Some((held, links)) = cache.as_ref() {
@@ -1029,7 +1169,7 @@ impl Transcript {
                 return Rc::clone(links);
             }
         }
-        let links = Rc::new(mesimon_core::links::extract(&crate::peek::sanitize(self.text(m))));
+        let links = Rc::new(message_scoped_links(self, m));
         *cache = Some((key, Rc::clone(&links)));
         links
     }
@@ -1185,6 +1325,101 @@ impl Transcript {
         self.end = page.end;
         true
     }
+}
+
+/// A link candidate on a transcript message, paired with an optional worker
+/// ticket key (`T-803`) scoping bare PR/MR refs (`!192`, `#42`) inside a
+/// crown wake row to that worker's PRs rather than the crown's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScopedLink {
+    pub link: mesimon_core::links::Link,
+    pub scope_key: Option<String>,
+}
+
+/// Extract every link across `m` (`CrownAct` target key in `head`, structured
+/// wake events or markdown `body`, and `cause_row`) in visual reading order,
+/// deduplicated by target while skipping literal `Before`/`After` rename bodies.
+pub(crate) fn message_scoped_links(t: &Transcript, m: &Message) -> Vec<ScopedLink> {
+    use mesimon_core::links::{extract, Found, Link};
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |link: Link, scope_key: Option<String>| {
+        if seen.insert(link.target.clone()) {
+            out.push(ScopedLink { link, scope_key });
+        }
+    };
+
+    if let Some(key) = m.crown.as_ref().and_then(|c| c.target_key.as_ref()) {
+        push(Link { label: None, target: Found::Ticket(key.clone()) }, None);
+    }
+
+    if let Some(events) = m.crown.as_ref().and_then(|c| c.wake.as_deref()) {
+        for ev in events {
+            let scope = ev.key.clone();
+            if let Some(k) = &ev.key {
+                push(Link { label: None, target: Found::Ticket(k.clone()) }, scope.clone());
+            }
+            for link in extract(&crate::peek::sanitize(&ev.summary)) {
+                push(link, scope.clone());
+            }
+            for q in &ev.qualifiers {
+                for link in extract(&crate::peek::sanitize(q)) {
+                    push(link, scope.clone());
+                }
+            }
+            if let Some(quote) = &ev.quote {
+                for link in extract(&crate::peek::sanitize(quote)) {
+                    push(link, scope.clone());
+                }
+            }
+        }
+    } else if !t.is_rename(m) {
+        let body = t.text(m);
+        if !body.is_empty() {
+            for link in extract(&crate::peek::sanitize(body)) {
+                push(link, None);
+            }
+        }
+    }
+
+    if let Some(cause) = m.crown.as_ref().and_then(|c| c.cause.as_deref()) {
+        for link in extract(&crate::peek::sanitize(cause)) {
+            push(link, None);
+        }
+    }
+
+    out
+}
+
+fn find_coalesced_wake_line(sub: &str, want_words: u64) -> Option<std::ops::Range<usize>> {
+    use mesimon_core::crownact::words_key;
+    use mesimon_core::links::{fence_closes, fence_open};
+    let mut fence: Option<(char, usize)> = None;
+    let mut pos = 0;
+    for raw_line in sub.split('\n') {
+        let start = pos;
+        let end = start + raw_line.len();
+        pos = (end + 1).min(sub.len());
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((ch, len)) = fence {
+            if fence_closes(line, ch, len) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((ch, len, _)) = fence_open(line) {
+            fence = Some((ch, len));
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('>') {
+            continue;
+        }
+        if words_key(trimmed) == want_words {
+            return Some(start..end);
+        }
+    }
+    None
 }
 
 /// The pager's document key for a message.
@@ -1825,6 +2060,303 @@ pub(crate) mod tests {
         std::fs::write(&path, lines(&[("user", "again")])).unwrap();
         settle(&mut t, &rec, |t| t.messages().len() == 1);
         assert_eq!(t.message().map(|m| t.text(m)), Some("again"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unlanded_wake_renders_from_detail_and_switches_to_prompt_when_landed() {
+        use mesimon_core::crownact::{words_key, CrownAct, WakeEvent, WOKE_CROWN};
+        let crown = ulid::Ulid(1);
+        let w1 = ulid::Ulid(841);
+        let w2 = ulid::Ulid(803);
+        let mut board = mesimon_core::board::Board::default();
+        for (id, key, title) in [
+            (crown, "T-1", "Crown"),
+            (w1, "T-841", "Reuse archived items"),
+            (w2, "T-803", "Disable deliveries"),
+        ] {
+            board.tickets.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "short_key": key, "title": title, "column": "TODO",
+                    "order": "a", "created_at": "@1",
+                }))
+                .expect("ticket"),
+            );
+        }
+        let raw_wake = "T-841 \"Reuse archived items\" raised its hand: \"Proposal ready for review\"; \
+            T-803 \"Disable deliveries\" has news from the forge (pipeline passed !192) ∙ \
+            get_ticket key=T-841, T-803 for state and notes";
+        let detail = "T-841 raised its hand; \
+            T-803 has news from the forge (pipeline passed !192)";
+        let acts = [CrownAct {
+            at_ms: 5_000,
+            crown,
+            ticket: crown,
+            act: WOKE_CROWN.into(),
+            detail: detail.into(),
+            previous_title: None,
+            words: Some(words_key(raw_wake)),
+            cause: None,
+        }];
+        let tiers = mesimon_core::tier::MachineTiers::default();
+        let book = mesimon_core::tier::Book::new(&tiers, &board);
+
+        let dir = scratch("wake-landed");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, lines(&[("user", "boot")])).unwrap();
+        let mut t = Transcript::open(&rec(&path), None).expect("open");
+        t.ticket = crown;
+        t.rows = vec![timed(10, RowKind::Prompt, "boot", 1_000)];
+        t.set_acts(acts_of(&board, &book, &acts, crown), true);
+
+        // Before the wake prompt lands in the transcript file: synthetic act row
+        // parses `act.detail` into structured events.
+        assert_eq!(t.messages().len(), 2);
+        let unlanded = &t.messages()[1];
+        assert!(unlanded.crown.as_ref().is_some_and(|c| c.act.is_some()));
+        assert_eq!(t.text(unlanded), detail);
+        assert_eq!(t.copy_text(unlanded), detail);
+        assert_eq!(
+            unlanded.crown.as_ref().and_then(|c| c.wake.as_deref()).map(Vec::as_slice),
+            Some(
+                &[
+                    WakeEvent {
+                        key: Some("T-841".into()),
+                        title: None,
+                        summary: "raised its hand".into(),
+                        qualifiers: vec![],
+                        quote: None,
+                    },
+                    WakeEvent {
+                        key: Some("T-803".into()),
+                        title: None,
+                        summary: "pipeline passed !192".into(),
+                        qualifiers: vec![],
+                        quote: None,
+                    },
+                ][..]
+            )
+        );
+
+        // Once the prompt row lands: upgrades in place to `act: None` with full
+        // hand-raise quote parsed from raw prompt, while `text`/`copy_text`
+        // preserve the exact raw wake string.
+        t.rows.push(timed(20, RowKind::Prompt, raw_wake, 5_010));
+        t.rebuild();
+        assert_eq!(t.messages().len(), 2);
+        let landed = &t.messages()[1];
+        assert!(landed.crown.as_ref().is_some_and(|c| c.act.is_none()));
+        assert_eq!(t.text(landed), raw_wake);
+        assert_eq!(t.copy_text(landed), raw_wake);
+        assert_eq!(
+            landed.crown.as_ref().and_then(|c| c.wake.as_deref()).and_then(|w| w[0].quote.as_deref()),
+            Some("Proposal ready for review")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coalesced_agy_wake_and_user_turn_splits_only_with_matching_woke_crown_act() {
+        use mesimon_core::crownact::{words_key, CrownAct, WOKE_CROWN};
+        let crown = ulid::Ulid(1);
+        let worker = ulid::Ulid(1585);
+        let mut board = mesimon_core::board::Board::default();
+        for (id, key, title) in [(crown, "T-1", "Crown"), (worker, "T-1585", "MR hover previews")] {
+            board.tickets.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "short_key": key, "title": title, "column": "TODO",
+                    "order": "a", "created_at": "@1",
+                }))
+                .expect("ticket"),
+            );
+        }
+        let wake_line = "T-1585 \"MR hover previews\" ended its turn after your ask went in \
+            (ask 01M8KB31RE13Z0NVWYRT3XK7CC: taken) ∙ get_ticket key=T-1585 for state and notes";
+        let user_line = "also walk and hover links should be working on crown wakes notices";
+        let coalesced = format!("{wake_line}\n{user_line}");
+        let acts = [CrownAct {
+            at_ms: 2_000,
+            crown,
+            ticket: crown,
+            act: WOKE_CROWN.into(),
+            detail: "T-1585 “MR hover previews” ended its turn".into(),
+            previous_title: None,
+            words: Some(words_key(wake_line)),
+            cause: None,
+        }];
+        let tiers = mesimon_core::tier::MachineTiers::default();
+        let book = mesimon_core::tier::Book::new(&tiers, &board);
+
+        let dir = scratch("agy-coalesced");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, lines(&[("user", "boot")])).unwrap();
+        let mut t = Transcript::open(&rec(&path), None).expect("open");
+        t.ticket = crown;
+        t.kind = SessionKind::Agy;
+        t.rows = vec![
+            timed(10, RowKind::Prompt, "boot", 1_000),
+            timed(11, RowKind::Reply, "ready", 1_500),
+            timed(20, RowKind::Prompt, &coalesced, 2_050),
+            timed(21, RowKind::Tool, "get_ticket key=T-1585", 2_100),
+            timed(22, RowKind::Tool, "read_file src/lib.rs", 2_200),
+            timed(23, RowKind::Reply, "On it.", 2_500),
+        ];
+        t.set_acts(acts_of(&board, &book, &acts, crown), true);
+
+        // Coalesced turn splits into `[boot, ready, wake_notice, you, reply]` (+1 message),
+        // rolling the turn's tool steps onto the trailing `you` sub-message.
+        assert_eq!(t.messages().len(), 5);
+        assert!(t.messages().windows(2).all(|w| w[0].key < w[1].key));
+        let wake_msg = &t.messages()[2];
+        let you_msg = &t.messages()[3];
+        assert_eq!(
+            wake_msg.crown.as_ref().map(|c| c.head.as_str()),
+            Some("the board woke the crown")
+        );
+        assert!(wake_msg.crown.as_ref().and_then(|c| c.wake.as_ref()).is_some());
+        assert_eq!(t.text(wake_msg), wake_line);
+        assert_eq!(wake_msg.steps, 0);
+        assert!(you_msg.crown.is_none());
+        assert_eq!(t.text(you_msg), user_line);
+        assert_eq!(you_msg.steps, 2);
+        assert_eq!(you_msg.tools, ["get_ticket", "read_file"]);
+
+        // Rebuilding after paging (`hold_back` + `land_earlier`) preserves keys and split.
+        let earlier = t.hold_back(2);
+        t.land_earlier(earlier);
+        t.poll(None);
+        assert_eq!(t.messages().len(), 5);
+        assert!(t.messages().windows(2).all(|w| w[0].key < w[1].key));
+
+        // Negative control 1: quoted or fenced wake paste never splits the `Prompt`
+        // (even when an unconsumed `WOKE_CROWN` act with those words is in range).
+        let quoted = format!("> {wake_line}\n{user_line}");
+        let fenced = format!("```\n{wake_line}\n```\n{user_line}");
+        for text in [&quoted, &fenced] {
+            t.rows = vec![timed(20, RowKind::Prompt, text, 2_050)];
+            t.set_acts(acts_of(&board, &book, &acts, crown), false);
+            let prompts: Vec<_> = t.messages().iter().filter(|m| m.kind == RowKind::Prompt).collect();
+            assert_eq!(prompts.len(), 1);
+            assert!(prompts[0].crown.is_none());
+            assert_eq!(t.text(prompts[0]), text.as_str());
+        }
+
+        // Negative control 2: user pasting wake text with no matching WOKE_CROWN act.
+        t.rows = vec![timed(20, RowKind::Prompt, &coalesced, 2_050)];
+        t.set_acts(Vec::new(), false);
+        assert_eq!(t.messages().len(), 1);
+        assert!(t.messages()[0].crown.is_none());
+
+        // Negative control 3: non-Agy sessions never split multi-line prompts.
+        t.kind = SessionKind::Claude;
+        t.set_acts(acts_of(&board, &book, &acts, crown), false);
+        let prompts: Vec<_> = t.messages().iter().filter(|m| m.kind == RowKind::Prompt).collect();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].crown.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn message_scoped_links_extracts_synthetic_targets_and_worker_pr_scopes() {
+        use mesimon_core::crownact::{words_key, Cause, CrownAct, WOKE_CROWN};
+        use mesimon_core::links::Found;
+        let crown = ulid::Ulid(1);
+        let w1 = ulid::Ulid(841);
+        let w2 = ulid::Ulid(803);
+        let mut board = mesimon_core::board::Board::default();
+        for (id, key, title) in [
+            (crown, "T-1", "Crown"),
+            (w1, "T-841", "Archived items"),
+            (w2, "T-803", "Deliveries"),
+        ] {
+            board.tickets.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "short_key": key, "title": title, "column": "TODO",
+                    "order": "a", "created_at": "@1",
+                }))
+                .expect("ticket"),
+            );
+        }
+        let wake_raw = "T-841 \"Archived items\" raised its hand: \"See !55\"; \
+            T-803 \"Deliveries\" has news from the forge (pipeline passed !192) ∙ \
+            get_ticket key=T-841, T-803 for state and notes";
+        let acts = [
+            CrownAct {
+                at_ms: 2_000,
+                crown,
+                ticket: w1,
+                act: "renamed".into(),
+                detail: "See T-803".into(),
+                previous_title: Some("Old T-841".into()),
+                words: None,
+                cause: None,
+            },
+            CrownAct {
+                at_ms: 3_000,
+                crown,
+                ticket: crown,
+                act: WOKE_CROWN.into(),
+                detail: "wake".into(),
+                previous_title: None,
+                words: Some(words_key(wake_raw)),
+                cause: None,
+            },
+            CrownAct {
+                at_ms: 4_000,
+                crown,
+                ticket: w2,
+                act: "moved".into(),
+                detail: "REVIEW".into(),
+                previous_title: None,
+                words: None,
+                cause: Some(Cause::Wake { news: "T-841 delivered".into() }),
+            },
+        ];
+        let tiers = mesimon_core::tier::MachineTiers::default();
+        let book = mesimon_core::tier::Book::new(&tiers, &board);
+
+        let dir = scratch("scoped-links");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, lines(&[("user", "boot")])).unwrap();
+        let mut t = Transcript::open(&rec(&path), None).expect("open");
+        t.ticket = crown;
+        t.rows = vec![
+            timed(10, RowKind::Prompt, "boot", 1_000),
+            timed(20, RowKind::Prompt, wake_raw, 3_010),
+        ];
+        t.set_acts(acts_of(&board, &book, &acts, crown), true);
+
+        // Rename act on crown's page: links `target_key` (`T-841`) in `head`,
+        // skipping `T-803` inside the literal `Before`/`After` body.
+        let rename_links = message_scoped_links(&t, &t.messages()[1]);
+        assert_eq!(rename_links.len(), 1);
+        assert_eq!(rename_links[0].link.target, Found::Ticket("T-841".into()));
+
+        // Wake row: scopes `!55` to `T-841` and `!192` to `T-803`.
+        let wake_links: Vec<_> = message_scoped_links(&t, &t.messages()[2])
+            .into_iter()
+            .map(|s| (s.link.target.spelling(), s.scope_key))
+            .collect();
+        assert_eq!(
+            wake_links,
+            vec![
+                ("T-841".into(), Some("T-841".into())),
+                ("!55".into(), Some("T-841".into())),
+                ("T-803".into(), Some("T-803".into())),
+                ("!192".into(), Some("T-803".into())),
+            ]
+        );
+
+        // Worker's page: `cause_row` links `T-841` under `crown moved this ticket to REVIEW`.
+        let mut wt = Transcript::open(&rec(&path), None).expect("open");
+        wt.ticket = w2;
+        wt.rows = vec![timed(10, RowKind::Prompt, "work", 1_000)];
+        wt.set_acts(acts_of(&board, &book, &acts, w2), true);
+        let cause_links = message_scoped_links(&wt, &wt.messages()[1]);
+        assert_eq!(cause_links.len(), 1);
+        assert_eq!(cause_links[0].link.target, Found::Ticket("T-841".into()));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

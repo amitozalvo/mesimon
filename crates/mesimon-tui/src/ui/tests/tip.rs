@@ -1211,3 +1211,309 @@ fn a_pr_tip_with_three_rows_below_keeps_title_and_metadata_inks() {
     assert_eq!(frame[(x + title.width() as u16 + 1, y)].fg, app.theme.tip_meta().fg.unwrap());
     assert_eq!(frame[(metadata, y)].fg, app.theme.tip_meta().fg.unwrap());
 }
+
+#[test]
+fn crown_wake_renders_concise_rows_inks_and_deleted_titles_at_120x30_and_80x24() {
+    use mesimon_core::crownact::{words_key, CrownAct, WOKE_CROWN};
+
+    let raw_wake = "T-2 \"Keymap validator\" raised its hand: \
+        \"Proposal note written (read-only, no code changed) – ready for cross-family stress-test; \
+        4 owner decisions listed at the bottom\"; \
+        T-7 \"Painted accent bar\" has news from the forge (pipeline passed !66); \
+        T-999 \"Deleted legacy worker\" has run its turn 10 min, past the 10 min it expected \
+        ∙ get_ticket key=T-2, T-7, T-999 for state and notes";
+
+    const T0: u64 = 1_730_973_600_000;
+    let mut b = fixture_archived();
+    b.crown = Some(ulid_n(3));
+    let jsonl = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "uuid": "u1", "type": "user", "timestamp": "2024-11-07T10:01:00.000Z",
+            "message": { "role": "user", "content": raw_wake }
+        }),
+        serde_json::json!({
+            "uuid": "a1", "type": "assistant", "timestamp": "2024-11-07T10:01:05.000Z",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Checking all three." }] }
+        }),
+    );
+    let path = write_transcript("crown-wake-frames", &jsonl);
+    attach_transcript(&mut b, &path);
+    let act = CrownAct {
+        at_ms: T0 + 60_000,
+        crown: ulid_n(3),
+        ticket: ulid_n(3),
+        act: WOKE_CROWN.into(),
+        detail: "T-2 raised its hand".into(),
+        previous_title: None,
+        words: Some(words_key(raw_wake)),
+        cause: None,
+    };
+
+    let mut app = app_graphite(b);
+    app.crown_acts.set(vec![act]);
+    // T-7 is archived off the snapshot and resolved via `key_cache` (T-1584);
+    // T-999 is deleted (absent from both board and `key_cache`).
+    app.key_cache.insert(
+        "T-7".into(),
+        Some(mesimon_core::command::KeyedTicket {
+            key: "T-7".into(),
+            id: ulid_n(7),
+            title: "Painted accent bar".into(),
+        }),
+    );
+    app.key_cache.insert("T-999".into(), None);
+    set_pr_inventory(&mut app);
+    let mut pr66 = tip_pr();
+    pr66.ticket = ulid_n(7);
+    app.take_prs(vec![pr66]);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert!(app.poll_page_transcript());
+    let _ = app.poll_page_transcript();
+    app.now = || 1_000_000;
+
+    let buf = cells(&app, 120, 30);
+    let page_120 = lines_of(&buf);
+    let page_text = page_120.join("\n");
+    assert!(page_text.contains("♛ the board woke the crown"), "{page_text}");
+    assert!(page_text.contains("T-2    raised its hand"), "{page_text}");
+    assert!(page_text.contains("› Proposal note written"), "{page_text}");
+    assert!(page_text.contains("T-7    pipeline passed !66"), "{page_text}");
+    assert!(
+        page_text.contains("T-999 “Deleted legacy worker”  ran 10 min ∙ past 10 min expected"),
+        "deleted ticket keeps inline title while live/archived omit theirs:\n{page_text}"
+    );
+    assert!(!page_text.contains("Keymap validator"), "live title omitted:\n{page_text}");
+    assert!(!page_text.contains("Painted accent bar"), "archived title omitted:\n{page_text}");
+    assert!(!page_text.contains("get_ticket"), "machine trailer stripped:\n{page_text}");
+
+    // Verify exact inks and zero banned SGR / attn leak on the wake rows.
+    let (hx, hy) = spot(&page_120, "♛ the board woke the crown");
+    assert_eq!(buf[(hx, hy)].fg, app.theme.crown_text().fg.unwrap());
+    assert!(buf[(hx, hy)].modifier.contains(Modifier::BOLD));
+    let (kx, ky) = spot(&page_120, "T-2    raised its hand");
+    assert_eq!(buf[(kx, ky)].fg, app.theme.rest.base);
+    assert!(buf[(kx, ky)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(kx + 7, ky)].fg, app.theme.rest.base);
+    assert!(!buf[(kx + 7, ky)].modifier.contains(Modifier::BOLD));
+    let (qx, qy) = spot(&page_120, "› Proposal note written");
+    assert_eq!(buf[(qx, qy)].fg, app.theme.rest.dim3, "quote mark in dim3");
+    assert_eq!(buf[(qx + 2, qy)].fg, app.theme.rest.dim1, "quote prose in dim1");
+    let (ex, ey) = spot(&page_120, "past 10 min expected");
+    assert_eq!(buf[(ex, ey)].fg, app.theme.rest.dim2, "qualifier in dim2");
+
+    let banned = Modifier::DIM
+        | Modifier::ITALIC
+        | Modifier::SLOW_BLINK
+        | Modifier::RAPID_BLINK
+        | Modifier::CROSSED_OUT;
+    for cell in buf.content() {
+        assert!(!cell.modifier.intersects(banned), "banned SGR on {:?}", cell);
+        assert_ne!(cell.fg, app.theme.attn, "never needs-you colour on wake frame");
+        assert!(
+            crate::rich::ticket_mark_of(cell.underline_color).is_none()
+                && !crate::rich::is_pick_mark(cell.underline_color),
+            "internal link mark stripped on final frame: {:?}",
+            cell
+        );
+    }
+    golden("crown_wake_page_120x30", &page_120);
+
+    // Narrow 80x24 ticket page reading preview wraps cleanly with no trailer leak.
+    app.page_reading.set(Some(uuid_n(31)));
+    let page_80 = render(&app, 80, 24);
+    assert!(!page_80.join("\n").contains("get_ticket"));
+
+    // Open `{ }` transcript dialog on the wake message at 120x30 and 80x24.
+    app.screen = Screen::Board;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    press(&mut app, '}');
+    app.poll_transcript();
+    press(&mut app, '{');
+    assert!(matches!(app.mode, Mode::Transcript { .. }));
+    let dialog_120 = render(&app, 120, 30);
+    let dialog_80 = render(&app, 80, 24);
+    assert!(dialog_120.join("\n").contains("T-2    raised its hand"), "{}", dialog_120.join("\n"));
+    assert!(dialog_80.join("\n").contains("T-2    raised its hand"), "{}", dialog_80.join("\n"));
+    assert!(!dialog_120.join("\n").contains("get_ticket"));
+    assert!(!dialog_80.join("\n").contains("get_ticket"));
+    golden("crown_wake_dialog_120x30", &dialog_120);
+    golden("crown_wake_dialog_80x24", &dialog_80);
+
+    // `c` with no link picked copies the untouched raw wake prompt verbatim.
+    press(&mut app, 'c');
+    let copied_raw = crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
+    assert_eq!(copied_raw.as_deref(), Some(raw_wake));
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
+    use mesimon_core::crownact::{words_key, Cause, CrownAct, WOKE_CROWN};
+
+    let wake = "T-2 \"Keymap validator\" has news from the forge (pipeline passed !66) \
+        ∙ get_ticket key=T-2 for state and notes";
+
+    const T0: u64 = 1_730_973_600_000;
+    let mut b = fixture_archived();
+    b.crown = Some(ulid_n(3));
+    // Give T-2 a title mentioning T-1 so we prove quoted title lookalikes in
+    // `♛ crown moved T-2 “Fix T-1 validator” to DONE` are never linked (B2).
+    b.ticket_mut(ulid_n(2)).unwrap().title = "Fix T-1 validator".into();
+
+    let jsonl = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "uuid": "u1", "type": "user", "timestamp": "2024-11-07T10:00:00.000Z",
+            "message": { "role": "user", "content": "start" }
+        }),
+        serde_json::json!({
+            "uuid": "u2", "type": "user", "timestamp": "2024-11-07T10:02:00.000Z",
+            "message": { "role": "user", "content": wake }
+        }),
+    );
+    let path = write_transcript("synthetic-links", &jsonl);
+    attach_transcript(&mut b, &path);
+    let acts = vec![
+        CrownAct {
+            at_ms: T0 + 60_000,
+            crown: ulid_n(3),
+            ticket: ulid_n(2),
+            act: "moved".into(),
+            detail: "DONE".into(),
+            previous_title: None,
+            words: None,
+            cause: Some(Cause::Wake { news: "T-1 delivered".into() }),
+        },
+        CrownAct {
+            at_ms: T0 + 119_000,
+            crown: ulid_n(3),
+            ticket: ulid_n(3),
+            act: WOKE_CROWN.into(),
+            detail: "T-2 forge news".into(),
+            previous_title: None,
+            words: Some(words_key(wake)),
+            cause: None,
+        },
+    ];
+
+    let mut app = app_graphite(b);
+    app.crown_acts.set(acts);
+    set_pr_inventory(&mut app);
+    // Attach `!66` to worker `T-2` (NOT crown `T-3`), proving wake PR resolution
+    // uses the worker event's ticket scope (B3).
+    let mut pr66 = tip_pr();
+    pr66.ticket = ulid_n(2);
+    app.forge.pr_inventory.tickets.remove(&ulid_n(3));
+    app.forge.pr_inventory.tickets.insert(ulid_n(2), pr_repository("group/api"));
+    app.take_prs(vec![pr66.clone()]);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert!(app.poll_page_transcript());
+    let _ = app.poll_page_transcript();
+    app.now = || 1_000_000;
+
+    // 1. Crown's ticket page:
+    //    - Hovering `T-2` in `♛ crown moved T-2 “Fix T-1 validator” to DONE` hangs T-2's tip.
+    //    - Hovering `T-1` inside the quoted title `“Fix T-1 validator”` hangs NO tip (B2).
+    //    - Hovering `!66` on `T-2  pipeline passed !66` resolves `T-2`'s MR and hangs its tip (B3).
+    let hover_act = point(&app, "moved T-2", 6).join("\n");
+    assert!(hover_act.contains("│ Fix T-1 validator"), "CrownAct target T-2 tips:\n{hover_act}");
+    let hover_title_key = point(&app, "Fix T-1", 4).join("\n");
+    assert!(
+        !hover_title_key.contains("│ Decay treatments"),
+        "quoted title key inside CrownAct header must NOT tip:\n{hover_title_key}"
+    );
+    let hover_pr = point(&app, "passed !66", 7).join("\n");
+    assert!(hover_pr.contains("│ Fix retry ordering"), "worker-scoped !66 tips:\n{hover_pr}");
+    app.pointer.set(None);
+
+    //    - Walking `^n` from the bottom visits `!66` (resolving to T-2's MR URL),
+    //      then `T-2` on the wake row, then `T-2` on the `CrownAct` header!
+    let _ = render(&app, 120, 30);
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, pr66.url);
+    assert_eq!(app.picked_link_scope(), Some(ulid_n(2)));
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, "T-2");
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, "T-2");
+    let walked_act = lines_of(&risen(&mut app, 120, 30)).join("\n");
+    assert!(walked_act.contains("│ Fix T-1 validator"), "walked CrownAct header tips:\n{walked_act}");
+    app.let_go_link();
+
+    // 2. `{ }` transcript dialog on `CrownAct` row: `T-2` in header walks & tips inside dialog.
+    app.screen = Screen::Board;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    press(&mut app, '}');
+    app.poll_transcript();
+    press(&mut app, '{'); // on `♛ crown moved T-2 ...`
+    let _ = render(&app, 120, 30);
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, "T-2");
+    let dialog_act = lines_of(&risen(&mut app, 120, 30)).join("\n");
+    assert!(dialog_act.contains("│ Fix T-1 validator"), "{dialog_act}");
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+    // 3. Worker's page (`T-2`): `cause_row` (`after the board told the crown: T-1 delivered`)
+    //    walks and hovers `T-1`.
+    let worker_jsonl = format!(
+        "{}\n",
+        serde_json::json!({
+            "uuid": "w1", "type": "user", "timestamp": "2024-11-07T10:00:00.000Z",
+            "message": { "role": "user", "content": "work" }
+        })
+    );
+    let worker_path = write_transcript("worker-cause-links", &worker_jsonl);
+    let mut rec2 = mesimon_core::board::SessionRecord::new(
+        uuid_n(22),
+        mesimon_core::board::SessionKind::Claude,
+        ulid_n(2),
+        vec![],
+        String::new(),
+        mesimon_core::board::SessionState::Running,
+    );
+    rec2.transcript_path = Some(worker_path.to_string_lossy().into_owned());
+    std::sync::Arc::make_mut(&mut app.board).sessions.push(rec2);
+    app.open_page(ulid_n(2));
+    app.live = Some(crate::live::Live::fixed(uuid_n(22), live_shot(false)));
+    assert!(app.poll_page_transcript());
+    let _ = app.poll_page_transcript();
+    let hover_cause = point(&app, "crown: T-1", 7).join("\n");
+    assert!(hover_cause.contains("│ Decay treatments"), "cause_row T-1 tips:\n{hover_cause}");
+    app.pointer.set(None);
+    let _ = render(&app, 120, 30);
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, "T-1");
+    app.let_go_link();
+
+    // 4. Standalone `hand_rows` (no session on T-4, open hand mentioning `# heading T-1`):
+    //    keeps `peek::wrap` plain-text wrapping (literal `# heading`, B6) while `T-1` walks & tips!
+    std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(4)).unwrap().open_hands.push(
+        mesimon_core::person_hand::OpenHand {
+            id: "h-plain".into(),
+            at_ms: T0 + 90_000,
+            by: String::new(),
+            reason: "# heading stays literal for T-1 check".into(),
+        },
+    );
+    app.open_page(ulid_n(4));
+    app.screen = Screen::Ticket { ticket: ulid_n(4), rail_idx: 0 }; // on Hand row
+    let hand_frame = render(&app, 120, 30).join("\n");
+    assert!(
+        hand_frame.contains("# heading stays literal for T-1 check"),
+        "hand_rows keeps plain peek::wrap without markdown heading strip:\n{hand_frame}"
+    );
+    let hover_hand = point(&app, "for T-1", 4).join("\n");
+    assert!(hover_hand.contains("│ Decay treatments"), "standalone hand_rows T-1 tips:\n{hover_hand}");
+    app.pointer.set(None);
+    let _ = render(&app, 120, 30);
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, "T-1");
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    let _ = std::fs::remove_dir_all(worker_path.parent().unwrap());
+}

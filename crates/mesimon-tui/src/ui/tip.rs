@@ -73,7 +73,7 @@ struct Anchor {
 
 pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     want_keys(app);
-    let Some((target, anchor, area)) = anchor(app, marks) else {
+    let Some((target, scope_ticket, anchor, area)) = anchor(app, marks) else {
         app.set_pr_anchor(None);
         app.tip_rise.set(None);
         return;
@@ -84,7 +84,7 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     };
     app.set_pr_anchor(identity.as_ref().map(|id| PrAnchor {
         identity: id.clone(),
-        ticket: area.ticket,
+        ticket: scope_ticket,
         window: area.rect,
         row: anchor.y,
         first: anchor.x0,
@@ -197,8 +197,11 @@ fn want_keys(app: &App) {
     }
     app.tip_wanted.set(Some(seen));
     for mark in area.keys.iter() {
-        if let MarkedLink::Ticket(key) = mark {
-            app.want_key(key);
+        match mark {
+            MarkedLink::Ticket(key) | MarkedLink::Forge { scope_key: Some(key), .. } => {
+                app.want_key(key);
+            }
+            _ => {}
         }
     }
 }
@@ -207,7 +210,10 @@ fn want_keys(app: &App) {
 /// the surface (help, a tag chord, the merge dialog, a selection, any other
 /// mode); then a live walk's ticket key, and only it; an act's flash hangs
 /// none; with no pick, the key under the pointer.
-fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(LinkTarget, Anchor, TipArea)> {
+fn anchor(
+    app: &App,
+    marks: &super::pick::Marks,
+) -> Option<(LinkTarget, Option<ulid::Ulid>, Anchor, TipArea)> {
     let area = app.tip_area.borrow().clone()?;
     if app.help
         || app.tag_armed.is_some()
@@ -226,7 +232,9 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(LinkTarget, Anchor, 
     }
     match app.pick_drawn() {
         Some(None) => {
-            let target = app.picked_link()?.target;
+            let picked = app.picked_link()?;
+            let target = picked.target;
+            let scope_ticket = app.picked_link_scope().or(area.ticket);
             // The renderer marks every place the picked target is written;
             // the tip hangs from the first, one contiguous run of it.
             let cells = marks.picked.iter().copied().zip(marks.picked_next.iter().copied());
@@ -234,7 +242,7 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(LinkTarget, Anchor, 
             if !area.rect.contains(Position { x: x0, y }) {
                 return None;
             }
-            Some((target, Anchor { y, x0, x1, walked: true }, area))
+            Some((target, scope_ticket, Anchor { y, x0, x1, walked: true }, area))
         }
         Some(Some(_)) => None,
         None => {
@@ -250,6 +258,7 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(LinkTarget, Anchor, 
             // spelling, read against the board as it is now: a key no ticket
             // wears (`T-01`) hangs none, and one whose ticket arrived since
             // the words were laid out (an archive loaded) hangs its own.
+            let mut scope_ticket = area.ticket;
             let target = match area.keys.get(place as usize)? {
                 MarkedLink::Ticket(key) => {
                     let ticket = app.key_ticket(key)?;
@@ -259,9 +268,13 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(LinkTarget, Anchor, 
                     LinkTarget::Ticket(ticket)
                 }
                 MarkedLink::PrUrl(url) => LinkTarget::Url(url.clone()),
-                MarkedLink::Forge(reference) => app.resolve_pr_ref(area.ticket, reference)?,
+                MarkedLink::Forge { reference, scope_key } => {
+                    scope_ticket =
+                        scope_key.as_deref().and_then(|k| app.key_ticket(k)).or(area.ticket);
+                    app.resolve_pr_ref(scope_ticket, reference)?
+                }
             };
-            Some((target, Anchor { y: py, x0, x1, walked: false }, area))
+            Some((target, scope_ticket, Anchor { y: py, x0, x1, walked: false }, area))
         }
     }
 }

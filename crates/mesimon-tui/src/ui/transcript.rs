@@ -105,7 +105,7 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     if !fits {
         return;
     }
-    let Some((head, shown)) = words else {
+    let Some((head, shown, keys)) = words else {
         // A conversation cut short, or started over with nothing said yet.
         let quiet = Line::from(Span::styled("nothing said yet", theme.dim2()));
         f.render_widget(Paragraph::new(quiet), Rect { height: 1, ..body });
@@ -117,9 +117,10 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     // whole inside, as the ticket page's do.
     let words = Rect { y: body.y + 2, height: body.height - 2, ..inner };
     f.render_widget(Paragraph::new(shown), words);
-    // A ticket key's tip hangs in the words (T-1576), inside the frame.
-    let keys = super::ticket::rendered_keys(app);
-    app.tip_area.replace(Some(crate::ui::TipArea::of(words, Some(t.ticket), keys)));
+    // A ticket key's tip hangs inside the frame (T-1576), covering both the
+    // header row and the words below it.
+    let tip_rect = Rect { y: body.y, height: body.height, ..inner };
+    app.tip_area.replace(Some(crate::ui::TipArea::of(tip_rect, Some(t.ticket), keys)));
 }
 
 /// The message's first row (who, when, the steps that followed it) and its
@@ -129,22 +130,26 @@ fn words(
     t: &crate::transcript::Transcript,
     m: &crate::transcript::Message,
     body: Rect,
-) -> (Line<'static>, Vec<Line<'static>>) {
+) -> (Line<'static>, Vec<Line<'static>>, std::rc::Rc<Vec<crate::rich::MarkedLink>>) {
     let theme = &app.theme;
     let width = body.width as usize;
+    let selected = app.transcript_cursor_source();
 
     // Who, when, and the steps that followed, at the right: the ticket
     // page's head at the dialog's width.
     let closed = t.person_hand(m).and_then(|h| h.closed.as_deref());
-    let head = super::ticket::message_head(
-        theme,
-        t.kind,
-        m,
-        width,
-        mesimon_core::clock::now_ms(),
-        closed,
-        t.asker_of(m),
-    );
+    let (mut head, head_keys) = crate::rich::with_marking(|| {
+        super::ticket::message_head(
+            theme,
+            t.kind,
+            m,
+            width,
+            mesimon_core::clock::now_ms(),
+            closed,
+            t.asker_of(m),
+            selected.as_ref(),
+        )
+    });
 
     // The words: a person's read as they typed them, on the raised ground
     // behind the prompt mark (the ticket page's look, T-1152); the agent's
@@ -153,26 +158,41 @@ fn words(
     let prompt = super::ticket::persons(m);
     let newline = if m.kind == RowKind::Prompt { Newline::Break } else { Newline::Space };
     let key = crate::transcript::doc_key(m);
-    let rows = if t.is_rename(m) {
-        std::rc::Rc::new(super::ticket::rename_rows(&crate::peek::sanitize(t.text(m)), width))
+    let (rows, body_keys) = if t.is_rename(m) {
+        (
+            std::rc::Rc::new(super::ticket::rename_rows(&crate::peek::sanitize(t.text(m)), width)),
+            std::rc::Rc::default(),
+        )
+    } else if let Some(events) = m.crown.as_ref().and_then(|c| c.wake.as_deref()) {
+        let rows = super::ticket::rendered_custom(app, key, width, selected.clone(), |sel| {
+            crate::rich::render_wake(events, width, theme, sel, |k| {
+                app.want_key(k);
+                app.key_ticket(k).is_none()
+            })
+        });
+        (rows, super::ticket::rendered_keys(app))
     } else {
-        super::ticket::rendered_with_link(
+        let rows = super::ticket::rendered_with_link(
             app,
             key,
             width,
             || crate::peek::sanitize(t.text(m)),
             newline,
-            app.transcript_cursor_source(),
-        )
+            selected.clone(),
+        );
+        (rows, super::ticket::rendered_keys(app))
     };
     // What started the crown's turn, under its words (T-1162).
-    let cause = super::ticket::cause_row(theme, m, width);
+    let (cause, cause_keys) =
+        crate::rich::with_marking(|| super::ticket::cause_row(theme, m, width, selected.as_ref()));
     let total = rows.len() + usize::from(cause.is_some());
     let budget = usize::from(body.height.saturating_sub(2));
     let mut at = t.pager.window(Some(key), total, budget, false);
     if t.reveal_link.replace(false) {
-        if let Some(row) =
-            rows.iter().position(|line| line.spans.iter().any(|s| crate::rich::is_picked(s.style)))
+        if let Some(row) = rows
+            .iter()
+            .chain(cause.iter())
+            .position(|line| line.spans.iter().any(|s| crate::rich::is_picked(s.style)))
         {
             // Leave room for the cut marker: a newly selected link is visible
             // on this frame, even when it was below the old reading window.
@@ -182,9 +202,18 @@ fn words(
             }
         }
     }
-    // The cause row is never a link's, so the search above reads the words.
+    let body_in_window = rows.len().saturating_sub(at).min(budget);
     let mut shown: Vec<Line<'static>> =
         rows.iter().chain(cause.iter()).skip(at).take(budget).cloned().collect();
+    let mut gathered = crate::rich::Gathered::default();
+    gathered.remap(&mut head, 0, &head_keys);
+    for (idx, line) in shown.iter_mut().enumerate() {
+        if idx < body_in_window {
+            gathered.remap(line, 1, &body_keys);
+        } else {
+            gathered.remap(line, 2, &cause_keys);
+        }
+    }
     if at + shown.len() < total {
         crate::rich::mark_cut(&mut shown, width, theme);
     }
@@ -203,5 +232,5 @@ fn words(
             width + 2 * PAD.len(),
         );
     }
-    (head, shown)
+    (head, shown, std::rc::Rc::new(gathered.keys))
 }

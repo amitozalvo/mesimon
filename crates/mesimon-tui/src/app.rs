@@ -1775,6 +1775,7 @@ struct ResolvedTranscript {
     message: u64,
     dir: PathBuf,
     links: std::rc::Rc<TranscriptLinks>,
+    scopes: Vec<Option<ulid::Ulid>>,
     paths: Vec<(PathBuf, bool)>,
     checked: Instant,
 }
@@ -1797,6 +1798,7 @@ pub(crate) struct PageLink {
     pub row: usize,
     pub at: LinkAt,
     pub link: TicketLink,
+    pub scope_ticket: Option<ulid::Ulid>,
 }
 
 /// A conversation link's place: its message's key and its place among
@@ -1847,8 +1849,10 @@ pub(crate) struct PageMessage {
     pub stamp: (usize, usize, crate::theme::Flavor),
     pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
     pub links: std::rc::Rc<TranscriptLinks>,
-    /// Each link's row within `rows`.
-    pub link_rows: Vec<usize>,
+    /// Each link's row within `rows` (`None` when on `message_head`).
+    pub link_rows: Vec<Option<usize>>,
+    /// Optional worker ticket scope for each link (for bare PR/MR refs in crown wakes).
+    pub link_scopes: Vec<Option<ulid::Ulid>>,
     /// The keys `rows`' ticket marks name, by place (T-1576).
     pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
 }
@@ -4026,7 +4030,7 @@ impl App {
             }
         }
         let mut paths = Vec::new();
-        let links = self.resolve_links(t.ticket, &t.links(), |path| {
+        let (links, scopes) = self.resolve_scoped_links(t.ticket, &t.links(), |path| {
             let exists = path.is_file();
             paths.push((path.to_owned(), exists));
             exists
@@ -4036,6 +4040,7 @@ impl App {
             message: key,
             dir,
             links: std::rc::Rc::clone(&links),
+            scopes,
             paths,
             checked: Instant::now(),
         });
@@ -4067,6 +4072,22 @@ impl App {
         match self.mode {
             Mode::Links { .. } => None,
             _ => self.cursor_link(),
+        }
+    }
+
+    pub(crate) fn picked_link_scope(&self) -> Option<ulid::Ulid> {
+        match self.mode {
+            Mode::Transcript { link_idx: Some(idx), .. } => {
+                let _ = self.transcript_links();
+                self.transcript_links_cache
+                    .borrow()
+                    .as_ref()
+                    .and_then(|c| c.scopes.get(idx).copied().flatten())
+            }
+            Mode::Normal if matches!(self.screen, Screen::Ticket { .. }) => {
+                self.page_selected().and_then(|(_, l)| l.scope_ticket)
+            }
+            _ => None,
         }
     }
 
@@ -8209,6 +8230,36 @@ impl App {
         self.resolve_links(ticket, &mesimon_core::links::extract(text), Path::is_file)
     }
 
+    pub(crate) fn resolve_scoped_links(
+        &self,
+        ticket: ulid::Ulid,
+        scoped: &[crate::transcript::ScopedLink],
+        mut is_file: impl FnMut(&Path) -> bool,
+    ) -> (TranscriptLinks, Vec<Option<ulid::Ulid>>) {
+        let dir = self.link_dir(ticket);
+        for item in scoped {
+            if let mesimon_core::links::Found::Ticket(key) = &item.link.target {
+                self.want_key(key);
+            }
+            if let Some(scope_key) = &item.scope_key {
+                self.want_key(scope_key);
+            }
+        }
+        let mut out = Vec::new();
+        let mut scopes = Vec::new();
+        for item in scoped {
+            let scope_ticket = item.scope_key.as_deref().and_then(|k| self.key_ticket(k));
+            let pr_ticket = scope_ticket.unwrap_or(ticket);
+            if let Some(resolved) =
+                self.resolve_link_scoped(ticket, pr_ticket, &dir, &item.link, &mut is_file)
+            {
+                out.push((item.link.target.clone(), resolved));
+                scopes.push(scope_ticket);
+            }
+        }
+        (out, scopes)
+    }
+
     /// Link candidates resolved against the live board: the ones that lead
     /// somewhere, each with the candidate it came from.
     fn resolve_links(
@@ -8256,6 +8307,22 @@ impl App {
         Some(read(&mut on))
     }
 
+    pub(crate) fn page_link_owner(&self) -> Option<uuid::Uuid> {
+        let ticket = self.ticket_page()?;
+        match self.rail_row()? {
+            RailRow::Session(s) => Some(s.id),
+            RailRow::Hand(_) => {
+                let (hand, _) = self.rail_hand()?;
+                Some(self.hand_asker(ticket, &hand).map_or_else(
+                    || uuid::Uuid::from_u128(u128::from(crate::text::hash64(("hand", &hand.id)))),
+                    |s| s.id,
+                ))
+            }
+            RailRow::NewAgent => Some(uuid::Uuid::from_u128(ticket.0)),
+            _ => None,
+        }
+    }
+
     /// The zone's selected link, while the cursor is still on its session
     /// and the link is on a row the zone shows: paged away, or the zone
     /// gone with the terminal's width, Enter is the row's again and `^n`
@@ -8263,10 +8330,7 @@ impl App {
     /// row, or the page left) lets it go for good, so coming back finds
     /// the row's Enter, not a link chosen before; every frame's `ctx` asks.
     fn page_selected(&self) -> Option<(usize, PageLink)> {
-        let on = match self.rail_row() {
-            Some(RailRow::Session(s)) => Some(s.id),
-            _ => None,
-        };
+        let on = self.page_link_owner();
         let mut held = self.page_link.borrow_mut();
         if held.as_ref().is_some_and(|(of, _)| Some(*of) != on) {
             *held = None;
@@ -8286,8 +8350,7 @@ impl App {
     /// below) among the rows on screen; past either end, none — the walk is
     /// the window's, and the window is the reader's to move.
     fn page_link_step(&mut self, up: bool) {
-        let Some(RailRow::Session(s)) = self.rail_row() else { return };
-        let id = s.id;
+        let Some(id) = self.page_link_owner() else { return };
         let visible = self.page_visible_links();
         let selected =
             self.page_selected().and_then(|(i, _)| visible.iter().position(|(j, _)| *j == i));
@@ -10708,6 +10771,7 @@ impl App {
                 r.links.borrow_mut().take();
             }
         }
+        self.rich_cache.borrow_mut().take();
         self.transcript_links_dirty();
     }
 
@@ -13839,7 +13903,7 @@ impl App {
                     Mode::Transcript { .. } => {
                         let text = self
                             .open_transcript_view()
-                            .and_then(|t| t.message().map(|m| t.text(m).to_string()));
+                            .and_then(|t| t.message().map(|m| t.copy_text(m).to_string()));
                         if let Some(text) = text {
                             self.status = self.copy("message", &text);
                         }
@@ -21483,13 +21547,24 @@ impl App {
         link: &mesimon_core::links::Link,
         is_file: impl FnOnce(&Path) -> bool,
     ) -> Option<TicketLink> {
+        self.resolve_link_scoped(ticket, ticket, dir, link, is_file)
+    }
+
+    fn resolve_link_scoped(
+        &self,
+        ticket: ulid::Ulid,
+        pr_ticket: ulid::Ulid,
+        dir: &Path,
+        link: &mesimon_core::links::Link,
+        is_file: impl FnOnce(&Path) -> bool,
+    ) -> Option<TicketLink> {
         use mesimon_core::links::Found;
         let target = match &link.target {
             Found::Attachment(attachment) => {
                 LinkTarget::Attachment { ticket, attachment: *attachment }
             }
             Found::Url(u) => LinkTarget::Url(u.clone()),
-            Found::Forge(reference) => match self.pr_links.resolve(Some(ticket), reference) {
+            Found::Forge(reference) => match self.pr_links.resolve(Some(pr_ticket), reference) {
                 pr_preview::Resolution::Path => {
                     let Found::Path { path, line } = reference.path_candidate()? else {
                         return None;

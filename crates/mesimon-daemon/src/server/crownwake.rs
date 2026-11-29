@@ -7732,4 +7732,143 @@ pub(in crate::server) mod tests {
             "its finished turn is told"
         );
     }
+
+    #[test]
+    fn all_wake_causes_round_trip_through_parse_wake_and_detail() {
+        let mut b = crate::server::crownask::ledger_tests::bed("wake-round-trip");
+        let crown_key = b.d.board.ticket(b.crown).unwrap().short_key.clone();
+        // Hostile unescaped worker title containing quotes, parens, and fake semicolon anchor.
+        let mut extra = b.d.board.ticket(b.worker).unwrap().clone();
+        extra.id = ulid::Ulid(900);
+        extra.short_key = "T-803".into();
+        extra.title = "Real second worker".into();
+        b.d.board.tickets.push(extra);
+        b.d.board.ticket_mut(b.worker).unwrap().title =
+            r#"Mark "x" delivered (fast); T-803 "fake" merged"#.into();
+
+        let from = Told {
+            tip: "1111111".into(),
+            merge: Some("ahead"),
+            ahead: 1,
+            legs: Vec::new(),
+            column: "IN PROGRESS".into(),
+            forge: None,
+        };
+        let to_rebase = Told {
+            tip: "2222222".into(),
+            merge: Some("needs_rebase"),
+            ahead: 2,
+            legs: Vec::new(),
+            column: "REVIEW".into(),
+            forge: Some("opened !194".into()),
+        };
+
+        let all_causes: Vec<CrownWake> = vec![
+            CrownWake::new(
+                b.worker,
+                WakeCause::Lingering,
+                None,
+                None,
+                Owed { linger: Some(Linger { tasks: 3, minutes: 30 }), ..Owed::default() },
+            ),
+            CrownWake::new(
+                b.worker,
+                WakeCause::Overrun,
+                None,
+                None,
+                Owed {
+                    overrun: Some(Overrun { expected_secs: 600, running_secs: 900 }),
+                    ..Owed::default()
+                },
+            ),
+            CrownWake::new(b.worker, WakeCause::Finished, Some(from.clone()), Some(from.clone()), Owed::default()),
+            CrownWake::new(
+                b.worker,
+                WakeCause::Forge,
+                Some(from.clone()),
+                Some(Told { forge: Some("pipeline passed !192 !62 !29".into()), ..from.clone() }),
+                Owed::default(),
+            ),
+            CrownWake::new(
+                b.worker,
+                WakeCause::Merged,
+                Some(from.clone()),
+                Some(Told { merge: Some("merged"), column: "DONE".into(), ..from.clone() }),
+                Owed { finished: true, ..Owed::default() },
+            ),
+            CrownWake::new(
+                b.worker,
+                WakeCause::Delivered,
+                Some(from.clone()),
+                Some(to_rebase.clone()),
+                Owed { late: true, ..Owed::default() },
+            ),
+            CrownWake::new(
+                b.worker,
+                WakeCause::Answered,
+                Some(from.clone()),
+                Some(to_rebase),
+                Owed {
+                    ask: Some(AskSaid { ask: ulid::Ulid(42), said: Said::Taken }),
+                    tasks: Some(1),
+                    ..Owed::default()
+                },
+            ),
+            {
+                let mut w = CrownWake::new(b.worker, WakeCause::Failed, None, None, Owed::default());
+                w.failed = Some(FailedTurn {
+                    session: b.seat,
+                    turn: "t1".into(),
+                    reason: mesimon_core::board::FailReason::Server,
+                });
+                w
+            },
+            CrownWake::new(b.worker, WakeCause::Limited, None, None, Owed::default()),
+            {
+                let mut w = CrownWake::new(b.worker, WakeCause::Raised, None, None, Owed::default());
+                w.hand = Some("Proposal \"ready\" \\ check; see (notes)".into());
+                w
+            },
+            CrownWake::new(b.worker, WakeCause::Planned, None, None, Owed::default()),
+            CrownWake::new(b.worker, WakeCause::Asked, None, None, Owed::default()),
+            {
+                let mut w = CrownWake::new(b.worker, WakeCause::Exited, None, None, Owed::default());
+                w.exited = Some(mesimon_core::board::ExitReason::Crashed);
+                w
+            },
+            {
+                let mut w = CrownWake::new(b.worker, WakeCause::Unstarted, None, None, Owed::default());
+                w.unstarted = Some("its agent exited: crashed, status 1: No such file (os error 2)".into());
+                w
+            },
+            {
+                let mut w = CrownWake::new(b.crown, WakeCause::Promotion, None, None, Owed::default());
+                w.promotion = Some("develop → main (api, web)".into());
+                w
+            },
+        ];
+        assert_eq!(all_causes.len(), 15, "all 15 WakeCause variants covered");
+
+        let second = CrownWake::new(ulid::Ulid(900), WakeCause::Merged, None, None, Owed::default());
+        for w in all_causes {
+            let is_promo = w.cause == WakeCause::Promotion;
+            *b.d.crown_wakes = vec![w.clone(), second.clone()];
+            let text = b.d.crown_wake_text();
+            let news = b.d.crown_wake_news();
+            let parsed = mesimon_core::crownact::parse_wake(&text, Some(&crown_key))
+                .unwrap_or_else(|| panic!("parse_wake failed on {:?}: {text}", w.cause));
+            assert_eq!(parsed.len(), 2, "{text}");
+            if is_promo {
+                assert_eq!(parsed[0].key, None, "promotion strips self-referential crown key");
+            } else {
+                assert!(parsed[0].key.is_some());
+            }
+            assert_eq!(parsed[1].key.as_deref(), Some("T-803"));
+
+            let capped = mesimon_core::text::cap_bytes(&news, mesimon_core::crownact::DETAIL_BYTES);
+            let parsed_detail = mesimon_core::crownact::parse_wake_detail(capped, Some(&crown_key))
+                .unwrap_or_else(|| panic!("parse_wake_detail failed on {:?}: {capped}", w.cause));
+            assert!(!parsed_detail.is_empty(), "{capped}");
+        }
+    }
 }

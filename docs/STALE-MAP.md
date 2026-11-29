@@ -54162,3 +54162,83 @@ under load and passed alone three times: a rerun, not this diff, which is TUI-on
 workspace suite is owed. **Owed:** CHANGELOG lines at the next bump:
 - **Changed:** a ticket page no longer repeats a pending wake under its title; cards show `↯`.
 - **Changed:** the sessions list names each agent by provider and tier.
+
+## Concise crown wake transcript rows, synthetic transcript links, and coalesced `agy` turn split (T-1586, 2026-11-29, the owner: "cleaner, less verbose transcript rendering for crown wake messages", "walk and hover links should be working on crown wakes notices (in general, non transcript items in transcript)", and a coalesced `agy` wake + prompt turn read as `you`)
+
+Decided on a RESEARCH proposal (`01M8KC33HCSDYJTMNPZ04QD3ET`), revised once after a cross-family
+stress-test (T-1566), go with both defaults confirmed (omit inline titles on live and archived
+tickets with deleted-ticket fallback; bracketed delta filter keeping actionable signals).
+
+**Prompt untouched.** `AgentPrompt::CrownWake`, `Daemon::crown_wake_text`, `crownwake.rs`
+production code and `CrownAct`'s JSONL schema are unchanged, so what the crown is told and what
+`crown-acts.jsonl` persists never move.
+
+**Compose-time wake parsing** (`crownact::parse_wake`, `parse_wake_detail`, `rich::render_wake`):
+- **Landed wakes** (`parse_wake`): strict all-or-nothing right-anchored parse requiring the
+  canonical `∙ get_ticket key=<keys> for state and notes` trailer and consuming every trailer key
+  in order (`rmatch_indices` against `"; <key> \""` and rightmost `" "` opening a valid
+  `WakeCause` clause), so unescaped `"` or `; T-xxx` inside a worker title cannot split or corrupt
+  an event (B1). Any mismatch returns `None` and renders the raw text verbatim.
+- **Unlanded wakes** (`parse_wake_detail`, kept in `Line.wake_detail` so `Line.body` and
+  Mesophon's `ActRow` wire stay untouched): parses untitled `crown_wake_news` (`DETAIL_BYTES =
+  240`), rendering completed leading events cleanly alongside a `cap_bytes`-cut trailing segment
+  ending in `…` once `starts_like_wake_clause` confirms a real wake prefix (B4).
+- **Rendering** (`rich::render_wake`, `Role::Wake`): one aligned row per worker (`T-xxx` in
+  `rest.base + BOLD` padded to `key_col <= 8`, inline `“Title”` in `dim1` only when
+  `app.key_ticket(key).is_none()` across both `board.ticket_by_key` and T-1584's `key_cache`),
+  primary summary in `rest.base`, filtered qualifiers (`needs rebase`, non-crown `merge: …`,
+  `merged`, `commit <sha>`, `opened !N` / forge edges, `N background tasks running`,
+  `after a restart`) after ` ∙ ` (`dim3`) in `dim2`, and unescaped hand-raise quotes wrapped on
+  `  › ` (`> ` in ASCII) in `dim1` without `theme.attn`. Pressing `c` in `{ }` with no link
+  picked (`Transcript::copy_text`) copies the untouched raw prompt (or header sentence on a
+  bodyless `CrownAct`).
+
+**Links and hover tips across synthetic transcript items** (`CrownAct` headers, wakes,
+`cause_row`, `hand_rows`):
+- **`CrownAct` target keys** (`Line.target_key`, `rich::style_target_key`): marks only the exact
+  `CrownAct.ticket` token in `message_head` while intact (`T-840` or `T-840's`), never keys inside
+  quoted titles or `fit_title`-cut fragments (B2), including on `crown renamed T-xxx` while
+  keeping literal `Before`/`After` bodies unlinked.
+- **Worker-scoped PR refs** (`ScopedLink`, `MarkedLink::Forge { reference, scope_key }`,
+  `App::resolve_scoped_links`, `App::picked_link_scope`): bare `!N`/`#N` refs inside a worker's
+  wake event resolve against that worker's PRs on both keyboard walk (`^n`/`^p`, `Enter`, `c`)
+  and T-1585 hover tips (B3), while self-ticket filtering stays the viewing ticket's.
+- **`cause_row` and `hand_rows`** (`rich::style_plain_links`, `clip_plain_spans`): `cause_row`
+  marks links before width clipping and strips any mark cut mid-token; `hand_rows` keeps
+  `peek::wrap` plain-text wrapping (B6) while binding `PageDoc` and `TipArea` across standalone,
+  unheld and narrow hand previews (`App::page_link_owner`). `{ }`'s `TipArea` spans `head` +
+  `words`, and `links_dirty` invalidates `rich_cache`.
+
+**Coalesced `agy` wake + user turns** (`agy/history.rs`, `transcript::place_acts`):
+- Measured against a live 5,451-step `agy` trajectory (`step_index: 5097`): `agy` merges rapid
+  inputs before a turn starts into one `CORTEX_STEP_TYPE_USER_INPUT` step whose `items[0].text`
+  holds one outer `<USER_REQUEST>wake\nprompt</USER_REQUEST>` block followed by metadata tags.
+  `history::request` now peels the outer envelope via `rsplit_once("</USER_REQUEST>")` so inner
+  literal `</USER_REQUEST>` prose and `\n`-joined lines survive while trailing metadata is
+  stripped (B5).
+- `place_acts` splits an unmarked multi-line `SessionKind::Agy` `Prompt` on a non-fenced,
+  non-blockquote line only when an unconsumed `WOKE_CROWN` act proves its exact `words_key`,
+  producing byte-sliced `Message`s with monotonic keys and rolling the turn's tool steps onto the
+  last sub-message (`crownwake.rs` ack matching stays with T-1588).
+
+**Refuted.** Left-to-right title splitting in `parse_wake`: an unescaped `"` or `; T-xxx` in a
+hostile worker title split early; `rmatch_indices` against trailer keys plus `is_forge_edge_part`
+closed it. Regex/shape-only `agy` prompt splitting without a `WOKE_CROWN` `words_key` witness (B5).
+Running `rich::render_all` markdown reflow on `hand_rows` (`open_first` budgets `peek::wrap`, B6).
+
+**Tests.**
+- `mesimon-core`: `crownact::tests` (9 tests: coalesced wakes, hostile titles, escaped hand
+  quotes, `240`B `parse_wake_detail` truncation and lookalike rejection, self-promotion key
+  omission, fallback).
+- `mesimon-daemon`: `crownwake::tests::all_wake_causes_round_trip_through_parse_wake_and_detail`
+  (all 15 `WakeCause`s on real `crown_wake_text` and `crown_wake_news`), `agy::history::tests`
+  (coalesced step 5097, literal `</USER_REQUEST>` prose, trailing `<USER_SETTINGS_CHANGE>`).
+- `mesimon-tui`: `transcript::tests` (`unlanded_wake_renders_from_detail_and_switches_to_prompt_when_landed`,
+  `coalesced_agy_wake_and_user_turn_splits_only_with_matching_woke_crown_act` with quote/fence/no-act/Claude
+  negative controls, `message_scoped_links_extracts_synthetic_targets_and_worker_pr_scopes`),
+  `ui::tests::tip` (`crown_wake_renders_concise_rows_inks_and_deleted_titles_at_120x30_and_80x24`,
+  `synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope`). Three new goldens
+  (`crown_wake_page_120x30`, `crown_wake_dialog_120x30`, `crown_wake_dialog_80x24`); zero existing
+  goldens changed.
+- `cargo ut --no-fail-fast` (4,120 passed, 0 failed, 0 reruns) and `agy_e2e::` (61 passed, 0
+  failed). No prompt/schema/wire change, so no live rig or post-merge full suite is owed.

@@ -24,11 +24,13 @@ use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 const TAIL_BYTES: u64 = 64 * 1024;
 const TAIL_BYTES_MAX: u64 = 1024 * 1024;
 
-/// The person's own words in a `USER_INPUT` step: what `<USER_REQUEST>`
-/// holds, or the whole content where agy wrapped nothing.
+/// The person's own words in a `USER_INPUT` step: what the outer
+/// `<USER_REQUEST>` envelope holds (preserving any literal `</USER_REQUEST>`
+/// or `<USER_REQUEST>` mentions inside the prompt body, matching
+/// `confirms_dispatch`), or the whole content where agy wrapped nothing.
 pub(super) fn request(content: &str) -> Option<String> {
     let words = match content.split_once("<USER_REQUEST>") {
-        Some((_, rest)) => rest.split_once("</USER_REQUEST>").map_or(rest, |(inner, _)| inner),
+        Some((_, rest)) => rest.rsplit_once("</USER_REQUEST>").map_or(rest, |(inner, _)| inner),
         None if content.trim_start().starts_with('<') => return None,
         None => content,
     };
@@ -737,6 +739,29 @@ mod tests {
         assert_eq!(request("plain").as_deref(), Some("plain"));
         assert_eq!(request("<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"), None);
         assert_eq!(request("<USER_REQUEST>\n  \n</USER_REQUEST>"), None);
+
+        // Grounded in measured step_index 5097 (coalesced wake + user message inside one outer envelope)
+        // and step_index 114 (literal `<USER_REQUEST>` / `</USER_REQUEST>` prose inside the body).
+        let coalesced = concat!(
+            "<USER_REQUEST>\n",
+            "T-1585 \"MR/PR link walk and hover tooltips\" ended its turn after your ask went in ",
+            "(ask 01M8KADTMAPMHKGQCWF7PGY9H3: taken) ∙ get_ticket key=T-1585 for state and notes\n",
+            "also walk and hover links should be working on crown wakes notices\n",
+            "</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-29T11:40:17+02:00.\n</ADDITIONAL_METADATA>"
+        );
+        assert_eq!(
+            request(coalesced).as_deref(),
+            Some(
+                "T-1585 \"MR/PR link walk and hover tooltips\" ended its turn after your ask went in \
+                 (ask 01M8KADTMAPMHKGQCWF7PGY9H3: taken) ∙ get_ticket key=T-1585 for state and notes\n\
+                 also walk and hover links should be working on crown wakes notices"
+            )
+        );
+        let literal_inner = "<USER_REQUEST>\nFirst line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nSecond `<USER_REQUEST>` line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nt\n</ADDITIONAL_METADATA>";
+        assert_eq!(
+            request(literal_inner).as_deref(),
+            Some("First line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nSecond `<USER_REQUEST>` line")
+        );
     }
 
     #[test]

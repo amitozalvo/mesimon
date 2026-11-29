@@ -197,6 +197,14 @@ pub struct Line {
     /// held the words (T-1289): `crown asked this ticket's agent`; `head`
     /// where the act carried none.
     pub alone: String,
+    /// The acted-on worker's short key (`T-840`) when `head` names another
+    /// ticket on the crown's conversation, resolved from `CrownAct.ticket`.
+    pub target_key: Option<String>,
+    /// The crown ticket's short key (`T-1`) on the crown's own conversation.
+    pub crown_key: Option<String>,
+    /// Unlanded `WOKE_CROWN` news (`telling.news`, capped at `DETAIL_BYTES`),
+    /// kept separate from `body` so Mesophon's `ActRow` wire payload is unchanged.
+    pub wake_detail: Option<String>,
     pub road: bool,
     /// Words the act carries itself (the crown's answer), else empty.
     pub body: String,
@@ -208,6 +216,697 @@ pub struct Line {
     pub words: Option<u64>,
 }
 
+/// One worker's (or board promotion's) structured event in a crown wake.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WakeEvent {
+    /// Worker ticket short key (`Some("T-841")`), or `None` on a board-level
+    /// `Promotion` whose worker key was the crown ticket's own.
+    pub key: Option<String>,
+    /// Worker title as sent in the wake sentence, rendered inline only when
+    /// neither the live board nor the archive resolves `key`.
+    pub title: Option<String>,
+    /// Primary concise summary (`"delivered"`, `"raised its hand"`,
+    /// `"pipeline passed !192 !62 !29"`, `"ran 10 min"`, `"answered your ask"`).
+    pub summary: String,
+    /// Supporting qualifiers joined after `summary` by ` ∙ `.
+    pub qualifiers: Vec<String>,
+    /// Unescaped hand-raise reason rendered under `summary` with `  › `.
+    pub quote: Option<String>,
+}
+
+const WAKE_TRAILER_PREFIX: &str = " ∙ get_ticket key=";
+const WAKE_TRAILER_SUFFIX: &str = " for state and notes";
+
+/// Parse a landed `AgentPrompt::CrownWake` prompt into concise per-worker
+/// events. Strict all-or-nothing: requires the canonical `get_ticket` trailer
+/// and exact right-anchored clause matches for every trailer key in order,
+/// returning `None` (verbatim fallback) if any event fails to parse cleanly.
+pub fn parse_wake(raw: &str, crown_key: Option<&str>) -> Option<Vec<WakeEvent>> {
+    let raw = raw.trim();
+    let (events_str, tail) = raw.rsplit_once(WAKE_TRAILER_PREFIX)?;
+    let keys_str = tail.strip_suffix(WAKE_TRAILER_SUFFIX)?;
+    let keys: Vec<&str> = keys_str.split(", ").collect();
+    if keys.is_empty() || !keys.iter().all(|k| crate::links::is_ticket_key(k)) {
+        return None;
+    }
+    split_titled_events(events_str, &keys, crown_key)
+}
+
+/// Parse an unlanded `WOKE_CROWN` `act.detail` (`telling.news`, untitled
+/// `"<key> <clause>[ (<changed>)]"` joined by `"; "` and byte-capped at
+/// `DETAIL_BYTES = 240`). If `cap_bytes` truncated the final segment near
+/// `DETAIL_BYTES`, completed leading events render cleanly alongside the
+/// truncated trailing segment ending in `…`.
+pub fn parse_wake_detail(detail: &str, crown_key: Option<&str>) -> Option<Vec<WakeEvent>> {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        return None;
+    }
+    let likely_cut = detail.len() >= DETAIL_BYTES.saturating_sub(3);
+    let segments = split_untitled_segments(detail);
+    if segments.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for (idx, seg) in segments.iter().enumerate() {
+        let is_last = idx + 1 == segments.len();
+        if let Some(ev) = parse_untitled_segment(seg, crown_key) {
+            out.push(ev);
+            continue;
+        }
+        if is_last && likely_cut {
+            if let Some(cut_ev) = parse_truncated_untitled(seg, crown_key) {
+                out.push(cut_ev);
+                return Some(out);
+            }
+            if let Some(prev) = out.last_mut() {
+                // Cut mid-key right after `; ` (`; T-8` at byte 240).
+                if let Some(q) = prev.qualifiers.last_mut() {
+                    if !q.ends_with('…') {
+                        q.push('…');
+                    }
+                } else if !prev.summary.ends_with('…') {
+                    prev.summary.push('…');
+                }
+                return Some(out);
+            }
+        }
+        return None;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn split_titled_events(
+    events_str: &str,
+    keys: &[&str],
+    crown_key: Option<&str>,
+) -> Option<Vec<WakeEvent>> {
+    let (&last_key, earlier_keys) = keys.split_last()?;
+    if earlier_keys.is_empty() {
+        return parse_titled_segment(events_str, last_key, crown_key).map(|ev| vec![ev]);
+    }
+    let sep = format!("; {last_key} \"");
+    for (pos, _) in events_str.rmatch_indices(&sep) {
+        if let Some(last) = parse_titled_segment(&events_str[pos + 2..], last_key, crown_key) {
+            if let Some(mut head) =
+                split_titled_events(&events_str[..pos], earlier_keys, crown_key)
+            {
+                head.push(last);
+                return Some(head);
+            }
+        }
+    }
+    None
+}
+
+fn parse_titled_segment(seg: &str, key: &str, crown_key: Option<&str>) -> Option<WakeEvent> {
+    let prefix = format!("{key} \"");
+    let rest = seg.strip_prefix(&prefix)?;
+    // Titles are scrub_text-cleaned, not backslash-escaped; match from the
+    // rightmost `" ` that opens a valid WakeCause clause consuming 100% of `rest`.
+    for (q, _) in rest.rmatch_indices('"') {
+        let Some(after_quote) = rest.get(q + 1..) else { continue };
+        let Some(clause_and_tail) = after_quote.strip_prefix(' ') else { continue };
+        if let Some(parsed) = parse_clause_and_tail(clause_and_tail, true) {
+            let title = &rest[..q];
+            if let Some(ev) = finish_wake_event(key, Some(title), crown_key, parsed) {
+                return Some(ev);
+            }
+        }
+    }
+    None
+}
+
+fn split_untitled_segments(detail: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut search = 0;
+    while let Some(rel) = detail[search..].find("; ") {
+        let pos = search + rel;
+        let after = &detail[pos + 2..];
+        let next_word = after.split(' ').next().unwrap_or("");
+        let looks_like_key_or_cut_key = crate::links::is_ticket_key(next_word)
+            || (!after.contains(' ')
+                && (after.starts_with(crate::board::KEY_PREFIX)
+                    || crate::board::KEY_PREFIX.starts_with(after)));
+        if looks_like_key_or_cut_key {
+            out.push(&detail[start..pos]);
+            start = pos + 2;
+            search = start;
+        } else {
+            search = pos + 2;
+        }
+    }
+    out.push(&detail[start..]);
+    out
+}
+
+fn parse_untitled_segment(seg: &str, crown_key: Option<&str>) -> Option<WakeEvent> {
+    let (key, clause_and_tail) = seg.split_once(' ')?;
+    if !crate::links::is_ticket_key(key) {
+        return None;
+    }
+    let parsed = parse_clause_and_tail(clause_and_tail, false)?;
+    finish_wake_event(key, None, crown_key, parsed)
+}
+
+fn parse_truncated_untitled(seg: &str, crown_key: Option<&str>) -> Option<WakeEvent> {
+    if crate::links::is_ticket_key(seg) {
+        return Some(WakeEvent {
+            key: Some(seg.to_string()),
+            title: None,
+            summary: "…".into(),
+            qualifiers: Vec::new(),
+            quote: None,
+        });
+    }
+    let (key, rest) = seg.split_once(' ')?;
+    if !crate::links::is_ticket_key(key) {
+        return None;
+    }
+    let rest = rest.trim_end();
+    if rest.is_empty() {
+        return None;
+    }
+    // Only accept segment 0 as a truncated wake if `rest` starts like a real wake clause.
+    if !starts_like_wake_clause(rest) {
+        return None;
+    }
+    let is_promo = rest.starts_with("integration branch promoted to main")
+        && crown_key.is_none_or(|ck| ck == key);
+    let cleaned = rest.trim_end_matches([' ', ',', ';', '(']);
+    Some(WakeEvent {
+        key: (!is_promo).then(|| key.to_string()),
+        title: None,
+        summary: format!("{cleaned}…"),
+        qualifiers: Vec::new(),
+        quote: None,
+    })
+}
+
+fn starts_like_wake_clause(s: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "delivered",
+        "finished its turn",
+        "ended its turn",
+        "ended a turn after ask ",
+        "raised its hand",
+        "asks a question",
+        "stops on a plan",
+        "hit a usage limit",
+        "has news from the forge",
+        "has run its turn",
+        "has been idle with",
+        "exited mid-turn",
+        "could not start",
+        "merged",
+        "integration branch promoted to main",
+    ];
+    PREFIXES.iter().any(|p| p.starts_with(s) || s.starts_with(p))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParsedCause {
+    Delivered { finished: bool },
+    Merged { finished: bool },
+    Finished,
+    Answered,
+    AnsweredUnconfirmed,
+    Raised,
+    Asked,
+    Planned,
+    Limited,
+    Forge,
+    Overrun,
+    Lingering,
+    Failed,
+    Exited,
+    Unstarted,
+    Promotion,
+}
+
+struct ParsedWake {
+    cause: ParsedCause,
+    summary: String,
+    pre_qualifiers: Vec<String>,
+    post_qualifiers: Vec<String>,
+    changed: Option<String>,
+    quote: Option<String>,
+}
+
+fn finish_wake_event(
+    key: &str,
+    title: Option<&str>,
+    crown_key: Option<&str>,
+    parsed: ParsedWake,
+) -> Option<WakeEvent> {
+    let is_self_promo =
+        parsed.cause == ParsedCause::Promotion && crown_key.is_none_or(|ck| ck == key);
+    let mut summary = parsed.summary;
+    let mut qualifiers = parsed.pre_qualifiers;
+    if let Some(changed) = parsed.changed.as_deref().filter(|c| !c.is_empty()) {
+        match parsed.cause {
+            ParsedCause::Unstarted | ParsedCause::Promotion => {
+                qualifiers.push(changed.to_string());
+            }
+            _ => apply_changed(parsed.cause, changed, &mut summary, &mut qualifiers)?,
+        }
+    }
+    for pq in parsed.post_qualifiers {
+        // Insert live task count before `after a restart` if present.
+        if qualifiers.last().is_some_and(|l| l == "after a restart") {
+            let at = qualifiers.len() - 1;
+            qualifiers.insert(at, pq);
+        } else {
+            qualifiers.push(pq);
+        }
+    }
+    Some(WakeEvent {
+        key: (!is_self_promo).then(|| key.to_string()),
+        title: (!is_self_promo).then(|| title.map(str::to_string)).flatten(),
+        summary,
+        qualifiers,
+        quote: parsed.quote,
+    })
+}
+
+fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
+    if let Some(rest) = s.strip_prefix("integration branch promoted to main") {
+        let changed = parse_outer_parens(rest)?;
+        return Some(ParsedWake {
+            cause: ParsedCause::Promotion,
+            summary: "integration branch promoted to main".into(),
+            pre_qualifiers: Vec::new(),
+            post_qualifiers: Vec::new(),
+            changed,
+            quote: None,
+        });
+    }
+    if let Some(rest) = s.strip_prefix("could not start") {
+        let changed = parse_outer_parens(rest)?;
+        return Some(ParsedWake {
+            cause: ParsedCause::Unstarted,
+            summary: "could not start".into(),
+            pre_qualifiers: Vec::new(),
+            post_qualifiers: Vec::new(),
+            changed,
+            quote: None,
+        });
+    }
+    if let Some(rest) = s.strip_prefix("raised its hand") {
+        let (quote, after_quote) = if titled && rest.starts_with(": \"") {
+            let (unescaped, tail) = parse_escaped_quote(&rest[3..])?;
+            (Some(unescaped), tail)
+        } else {
+            (None, rest)
+        };
+        let changed = parse_simple_parens(after_quote)?;
+        return Some(ParsedWake {
+            cause: ParsedCause::Raised,
+            summary: "raised its hand".into(),
+            pre_qualifiers: Vec::new(),
+            post_qualifiers: Vec::new(),
+            changed,
+            quote: quote.filter(|q| !q.trim().is_empty()),
+        });
+    }
+    if let Some(rest) = s.strip_prefix("has run its turn past what it expected") {
+        let changed = parse_simple_parens(rest)?;
+        return Some(ParsedWake {
+            cause: ParsedCause::Overrun,
+            summary: "ran past expected time".into(),
+            pre_qualifiers: Vec::new(),
+            post_qualifiers: Vec::new(),
+            changed,
+            quote: None,
+        });
+    }
+    if let Some(rest) = s.strip_prefix("has run its turn ") {
+        let (run, after_run) = rest.split_once(", past the ")?;
+        let (exp, tail) = after_run.split_once(" it expected")?;
+        if is_duration_span(run) && is_duration_span(exp) {
+            let changed = parse_simple_parens(tail)?;
+            return Some(ParsedWake {
+                cause: ParsedCause::Overrun,
+                summary: format!("ran {run}"),
+                pre_qualifiers: vec![format!("past {exp} expected")],
+                post_qualifiers: Vec::new(),
+                changed,
+                quote: None,
+            });
+        }
+    }
+    if let Some(rest) = s.strip_prefix("has been idle with ") {
+        if let Some(tail) = rest.strip_prefix("background tasks") {
+            if !tail.starts_with(" for ") {
+                let changed = parse_simple_parens(tail)?;
+                return Some(ParsedWake {
+                    cause: ParsedCause::Lingering,
+                    summary: "idle".into(),
+                    pre_qualifiers: vec!["background tasks".into()],
+                    post_qualifiers: Vec::new(),
+                    changed,
+                    quote: None,
+                });
+            }
+        }
+        if let Some((tasks, after_tasks)) = rest.split_once(" for ") {
+            if is_tasks_words(tasks) {
+                let split_at = after_tasks.find(" (").unwrap_or(after_tasks.len());
+                let (time, tail) = after_tasks.split_at(split_at);
+                if is_duration_span(time) {
+                    let changed = parse_simple_parens(tail)?;
+                    return Some(ParsedWake {
+                        cause: ParsedCause::Lingering,
+                        summary: format!("idle {time}"),
+                        pre_qualifiers: vec![tasks.to_string()],
+                        post_qualifiers: Vec::new(),
+                        changed,
+                        quote: None,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix("ended a turn after ask ") {
+        let (ask_id, after_id) = rest.split_once(" was sent")?;
+        if !ask_id.is_empty() && ask_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            let (tasks_q, after_tasks) = parse_running_tasks(after_id)?;
+            let tail = after_tasks.strip_prefix("; receipt unconfirmed")?;
+            let changed = parse_simple_parens(tail)?;
+            return Some(ParsedWake {
+                cause: ParsedCause::AnsweredUnconfirmed,
+                summary: "ended turn after ask".into(),
+                pre_qualifiers: vec!["receipt unconfirmed".into()],
+                post_qualifiers: tasks_q.into_iter().collect(),
+                changed,
+                quote: None,
+            });
+        }
+    }
+    if let Some(rest) = s.strip_prefix("ended its turn after your ask went in") {
+        let (tasks_q, tail) = parse_running_tasks(rest)?;
+        let changed = parse_simple_parens(tail)?;
+        return Some(ParsedWake {
+            cause: ParsedCause::Answered,
+            summary: "answered your ask".into(),
+            pre_qualifiers: Vec::new(),
+            post_qualifiers: tasks_q.into_iter().collect(),
+            changed,
+            quote: None,
+        });
+    }
+    const FIXED: &[(&str, ParsedCause, &str)] = &[
+        (
+            "delivered and finished its turn",
+            ParsedCause::Delivered { finished: true },
+            "delivered",
+        ),
+        ("delivered", ParsedCause::Delivered { finished: false }, "delivered"),
+        ("merged and finished its turn", ParsedCause::Merged { finished: true }, "merged"),
+        ("merged", ParsedCause::Merged { finished: false }, "merged"),
+        ("finished its turn", ParsedCause::Finished, "finished its turn"),
+        ("has news from the forge", ParsedCause::Forge, "forge news"),
+        ("ended its turn on an error", ParsedCause::Failed, "turn failed"),
+        ("exited mid-turn", ParsedCause::Exited, "exited mid-turn"),
+        ("hit a usage limit", ParsedCause::Limited, "hit a usage limit"),
+        ("stops on a plan", ParsedCause::Planned, "stops on a plan"),
+        ("asks a question", ParsedCause::Asked, "asks a question"),
+    ];
+    for &(lit, cause, summary) in FIXED {
+        if let Some(rest) = s.strip_prefix(lit) {
+            let changed = parse_simple_parens(rest)?;
+            let pre = match cause {
+                ParsedCause::Delivered { finished: true }
+                | ParsedCause::Merged { finished: true } => vec!["finished its turn".into()],
+                _ => Vec::new(),
+            };
+            return Some(ParsedWake {
+                cause,
+                summary: summary.into(),
+                pre_qualifiers: pre,
+                post_qualifiers: Vec::new(),
+                changed,
+                quote: None,
+            });
+        }
+    }
+    None
+}
+
+/// Match `""` or `" (<why>)"` up to the final byte, allowing nested or cut `(` inside `<why>`.
+fn parse_outer_parens(rest: &str) -> Option<Option<String>> {
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let inner = rest.strip_prefix(" (")?.strip_suffix(')')?;
+    Some(Some(inner.to_string()))
+}
+
+/// Match `""` or `" (<changed>)"` with balanced parentheses up to the final byte.
+fn parse_simple_parens(rest: &str) -> Option<Option<String>> {
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let inner = rest.strip_prefix(" (")?.strip_suffix(')')?;
+    let mut depth = 0i32;
+    for b in inner.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then(|| Some(inner.to_string()))
+}
+
+fn parse_escaped_quote(s: &str) -> Option<(String, &str)> {
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                let (_, esc) = chars.next()?;
+                out.push(esc);
+            }
+            '"' => return Some((out, &s[idx + 1..])),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn is_duration_span(s: &str) -> bool {
+    let Some((num, unit)) = s.split_once(' ') else { return false };
+    !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit())
+        && matches!(unit, "s" | "min" | "h")
+}
+
+fn is_tasks_words(s: &str) -> bool {
+    if s == "background tasks" || s == "1 background task" {
+        return true;
+    }
+    s.strip_suffix(" background tasks")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn parse_running_tasks(s: &str) -> Option<(Option<String>, &str)> {
+    let Some(rest) = s.strip_prefix(", with ") else {
+        return Some((None, s));
+    };
+    let (tasks, tail) = rest.split_once(" still running")?;
+    if !is_tasks_words(tasks) {
+        return None;
+    }
+    Some((Some(format!("{tasks} running")), tail))
+}
+
+fn is_leg_count(part: &str) -> bool {
+    let Some((leg, count)) = part.rsplit_once(' ') else { return false };
+    !leg.is_empty()
+        && !leg.contains(' ')
+        && !count.is_empty()
+        && count.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_forge_edge_part(part: &str) -> bool {
+    if part == "reviewed here" {
+        return true;
+    }
+    const FORGE_PREFIXES: &[&str] = &[
+        "opened ",
+        "merged ",
+        "pipeline ",
+        "merged pipeline ",
+        "deployed to ",
+        "waiting on ",
+        "conflict",
+        "review ",
+        "changes requested",
+        "open ",
+        "closed ",
+        "draft ",
+    ];
+    FORGE_PREFIXES.iter().any(|p| part.starts_with(p))
+}
+
+fn apply_changed(
+    cause: ParsedCause,
+    changed: &str,
+    summary: &mut String,
+    qualifiers: &mut Vec<String>,
+) -> Option<()> {
+    let parts: Vec<&str> = changed.split(", ").collect();
+    let mut i = 0;
+    let mut merged = false;
+    let mut needs_rebase = false;
+    let mut merge_owner: Option<String> = None;
+    let mut commit_sha: Option<String> = None;
+    let mut answered_delivered = false;
+    let mut restart = false;
+    let mut forge_edges: Vec<String> = Vec::new();
+    let mut in_ahead_legs = false;
+
+    while i < parts.len() {
+        let part = parts[i];
+        i += 1;
+        if in_ahead_legs && is_leg_count(part) {
+            continue;
+        }
+        in_ahead_legs = false;
+
+        if part == "hand since lowered" && cause == ParsedCause::Raised {
+            qualifiers.push("lowered".into());
+            continue;
+        }
+        if part == "nothing new to merge" {
+            continue;
+        }
+        if part == "after a restart" {
+            restart = true;
+            continue;
+        }
+        if part == "merged since" {
+            merged = true;
+            continue;
+        }
+        if let Some(rest) = part.strip_prefix("ask ") {
+            if rest.split_once(": ").is_some_and(|(id, said)| {
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                    && matches!(said, "sent" | "handed" | "taken" | "unknown")
+            }) {
+                continue;
+            }
+        }
+        if let Some(ms) = part.strip_prefix("merge_state ") {
+            let target = ms.rsplit(" → ").next().unwrap_or(ms);
+            if target == "needs_rebase" {
+                needs_rebase = true;
+                if !ms.contains(" → ") || ms.starts_with("clean → ") || ms.starts_with("merged → ")
+                {
+                    answered_delivered = true;
+                }
+            } else if target == "merged" {
+                merged = true;
+            } else if target == "ahead" || target.starts_with("ahead ") {
+                answered_delivered = true;
+                if target.starts_with("ahead ") {
+                    in_ahead_legs = true;
+                }
+            }
+            continue;
+        }
+        if let Some(by) = part.strip_prefix("merge: ") {
+            if by != "crown" && !by.is_empty() {
+                merge_owner = Some(format!("merge: {by}"));
+            }
+            continue;
+        }
+        if part.starts_with("ahead ") && part.contains(" → ") {
+            answered_delivered = true;
+            continue;
+        }
+        if part.starts_with("commit ") {
+            commit_sha = Some(part.to_string());
+            continue;
+        }
+        if part.starts_with("column ") {
+            continue;
+        }
+        if i == 1
+            && matches!(cause, ParsedCause::Failed | ParsedCause::Exited)
+            && matches!(
+                part,
+                "server error"
+                    | "invalid request"
+                    | "model not found"
+                    | "max output tokens"
+                    | "unknown"
+                    | "quit"
+                    | "cleared"
+                    | "resumed"
+                    | "logged out"
+                    | "crashed"
+                    | "killed"
+                    | "dismissed"
+            )
+        {
+            qualifiers.push(part.to_string());
+            continue;
+        }
+        if !is_forge_edge_part(part) {
+            return None;
+        }
+        forge_edges.push(part.to_string());
+    }
+
+    match cause {
+        ParsedCause::Delivered { .. } if merged => {
+            *summary = "delivered and merged".into();
+        }
+        ParsedCause::Merged { .. } => {}
+        ParsedCause::Answered | ParsedCause::AnsweredUnconfirmed => {
+            if merged {
+                qualifiers.push("merged".into());
+            } else if answered_delivered && commit_sha.is_none() {
+                qualifiers.push("delivered".into());
+            }
+        }
+        _ if merged => {
+            qualifiers.push("merged".into());
+        }
+        _ => {}
+    }
+
+    if needs_rebase && !merged {
+        qualifiers.push("needs rebase".into());
+    }
+    if let Some(owner) = merge_owner.filter(|_| !merged) {
+        qualifiers.push(owner);
+    }
+    if let Some(sha) = commit_sha {
+        qualifiers.push(sha);
+    }
+    if cause == ParsedCause::Forge {
+        if !forge_edges.is_empty() {
+            *summary = forge_edges.join(", ");
+        }
+    } else {
+        qualifiers.extend(forge_edges);
+    }
+    if restart {
+        qualifiers.push("after a restart".into());
+    }
+    Some(())
+}
+
 /// The acts `ticket`'s conversation says (T-1162), oldest first: on a
 /// worker's, what the crown did to it and why; on the crown's own, what it
 /// did to every other ticket and the words the board carried into it.
@@ -217,6 +916,7 @@ pub fn lines_of(
     acts: &[CrownAct],
     ticket: ulid::Ulid,
 ) -> Vec<Line> {
+    let crown_short = board.crown.and_then(|c| board.ticket(c)).map(|t| t.short_key.clone());
     let mut out = Vec::new();
     for a in acts {
         let own = a.crown == ticket;
@@ -239,8 +939,10 @@ pub fn lines_of(
         let previous = a.previous_title.as_deref().filter(|_| a.act == "renamed");
         let (name, owns);
         let mut title = String::new();
+        let mut target_key = None;
         let subject = if own && a.ticket != ticket {
             let Some(t) = board.ticket(a.ticket) else { continue };
+            target_key = Some(t.short_key.clone());
             if previous.is_some() {
                 name = t.short_key.clone();
             } else {
@@ -261,11 +963,17 @@ pub fn lines_of(
             Some(head) => (head, String::new()),
             None => (said.clone(), title),
         };
+        let crown_key = own
+            .then(|| board.ticket(a.crown).map(|t| t.short_key.clone()).or_else(|| crown_short.clone()))
+            .flatten();
         out.push(Line {
             ms: a.at_ms,
             head,
             title,
             alone: said,
+            target_key,
+            crown_key,
+            wake_detail: (a.act == WOKE_CROWN).then(|| a.detail.clone()),
             road: is_board_road(a),
             body: match previous {
                 Some(before) => format!("{BEFORE}{before}\n{AFTER}{}", a.detail),
@@ -403,5 +1111,182 @@ mod tests {
             round.contains(r#""cause":{"by":"board","board":"relay","reply":true}"#),
             "{round}"
         );
+    }
+
+    #[test]
+    fn parse_wake_structures_coalesced_events_hostile_titles_and_qualifiers() {
+        let raw = concat!(
+            r#"T-841 "Reuse archived items in new orders" raised its hand: "#,
+            r#""Proposal \"v2\" \\ ready; check (4 decisions)" (hand since lowered, column IN PROGRESS); "#,
+            r#"T-803 "Mark "x" delivered (fast); T-835 "fake" merged" has news from the forge (pipeline passed !192 !62 !29); "#,
+            r#"T-835 "BUL: three Order/Delivery automations" has run its turn 10 min, past the 10 min it expected; "#,
+            r#"T-798 "Webhook retry" delivered (merge_state ahead → needs_rebase, merge: train, ahead 1 → 2, column REVIEW, opened !194) "#,
+            r#"∙ get_ticket key=T-841, T-803, T-835, T-798 for state and notes"#,
+        );
+        let events = parse_wake(raw, Some("T-1")).expect("parses coalesced wake");
+        assert_eq!(events.len(), 4);
+        assert_eq!(
+            events[0],
+            WakeEvent {
+                key: Some("T-841".into()),
+                title: Some("Reuse archived items in new orders".into()),
+                summary: "raised its hand".into(),
+                qualifiers: vec!["lowered".into()],
+                quote: Some("Proposal \"v2\" \\ ready; check (4 decisions)".into()),
+            }
+        );
+        assert_eq!(
+            events[1],
+            WakeEvent {
+                key: Some("T-803".into()),
+                title: Some("Mark \"x\" delivered (fast); T-835 \"fake\" merged".into()),
+                summary: "pipeline passed !192 !62 !29".into(),
+                qualifiers: Vec::new(),
+                quote: None,
+            }
+        );
+        assert_eq!(
+            events[2],
+            WakeEvent {
+                key: Some("T-835".into()),
+                title: Some("BUL: three Order/Delivery automations".into()),
+                summary: "ran 10 min".into(),
+                qualifiers: vec!["past 10 min expected".into()],
+                quote: None,
+            }
+        );
+        assert_eq!(
+            events[3],
+            WakeEvent {
+                key: Some("T-798".into()),
+                title: Some("Webhook retry".into()),
+                summary: "delivered".into(),
+                qualifiers: vec!["needs rebase".into(), "merge: train".into(), "opened !194".into()],
+                quote: None,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_wake_covers_all_remaining_shapes_and_fails_closed_whole_wake() {
+        let cases = [
+            (
+                r#"T-14 "Checkout" delivered (commit 1a2b3c4, column REVIEW) ∙ get_ticket key=T-14 for state and notes"#,
+                WakeEvent {
+                    key: Some("T-14".into()),
+                    title: Some("Checkout".into()),
+                    summary: "delivered".into(),
+                    qualifiers: vec!["commit 1a2b3c4".into()],
+                    quote: None,
+                },
+            ),
+            (
+                r#"T-14 "Train" delivered and finished its turn (merge_state merged, column DONE) ∙ get_ticket key=T-14 for state and notes"#,
+                WakeEvent {
+                    key: Some("T-14".into()),
+                    title: Some("Train".into()),
+                    summary: "delivered and merged".into(),
+                    qualifiers: vec!["finished its turn".into()],
+                    quote: None,
+                },
+            ),
+            (
+                r#"T-819 "PDF" ended its turn after your ask went in, with 2 background tasks still running (ask 01M8K9Q2V7R3T5N8P1J4W6X0YZ: taken, merge_state clean → ahead, merge: crown, ahead 0 → 1, column REVIEW, after a restart) ∙ get_ticket key=T-819 for state and notes"#,
+                WakeEvent {
+                    key: Some("T-819".into()),
+                    title: Some("PDF".into()),
+                    summary: "answered your ask".into(),
+                    qualifiers: vec![
+                        "delivered".into(),
+                        "2 background tasks running".into(),
+                        "after a restart".into(),
+                    ],
+                    quote: None,
+                },
+            ),
+            (
+                r#"T-1585 "PR tip" ended its turn after your ask went in (ask 01M8KADTMAPMHKGQCWF7PGY9H3: taken, merge: crown) ∙ get_ticket key=T-1585 for state and notes"#,
+                WakeEvent {
+                    key: Some("T-1585".into()),
+                    title: Some("PR tip".into()),
+                    summary: "answered your ask".into(),
+                    qualifiers: Vec::new(),
+                    quote: None,
+                },
+            ),
+            (
+                r#"T-14 "Unack" ended a turn after ask 01M8KADTMAPMHKGQCWF7PGY9H3 was sent, with 1 background task still running; receipt unconfirmed ∙ get_ticket key=T-14 for state and notes"#,
+                WakeEvent {
+                    key: Some("T-14".into()),
+                    title: Some("Unack".into()),
+                    summary: "ended turn after ask".into(),
+                    qualifiers: vec![
+                        "receipt unconfirmed".into(),
+                        "1 background task running".into(),
+                    ],
+                    quote: None,
+                },
+            ),
+            (
+                r#"T-14 "Boot" could not start (its agent exited: crashed, status 1: open (os error 2) (cut) ∙ get_ticket key=T-14 for state and notes"#,
+                WakeEvent {
+                    key: Some("T-14".into()),
+                    title: Some("Boot".into()),
+                    summary: "could not start".into(),
+                    qualifiers: vec!["its agent exited: crashed, status 1: open (os error 2) (cut".into()],
+                    quote: None,
+                },
+            ),
+            (
+                r#"T-1 "Crown" integration branch promoted to main (develop → main (api, web)) ∙ get_ticket key=T-1 for state and notes"#,
+                WakeEvent {
+                    key: None,
+                    title: None,
+                    summary: "integration branch promoted to main".into(),
+                    qualifiers: vec!["develop → main (api, web)".into()],
+                    quote: None,
+                },
+            ),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(parse_wake(raw, Some("T-1")), Some(vec![want]), "{raw}");
+        }
+
+        // Negative controls: custom template or any malformed event falls back whole-wake to None.
+        assert_eq!(parse_wake("Custom wake: T-14 finished", Some("T-1")), None);
+        assert_eq!(
+            parse_wake(
+                r#"T-14 "A" delivered; T-15 "B" unknown custom clause ∙ get_ticket key=T-14, T-15 for state and notes"#,
+                Some("T-1")
+            ),
+            None
+        );
+        assert_eq!(
+            parse_wake(
+                r#"T-14 "A" delivered ∙ get_ticket key=T-14, T-15 for state and notes"#,
+                Some("T-1")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_wake_detail_handles_untitled_news_and_240_byte_cap_cuts() {
+        let full = "T-798 delivered (merge_state ahead → needs_rebase, merge: train, opened !194); \
+                    T-803 has news from the forge (pipeline passed !192 !62 !29); \
+                    T-835 has run its turn 10 min, past the 10 min it expected; \
+                    T-840 finished its turn (nothing new to merge, column REVIEW)";
+        let capped = crate::text::cap_bytes(full, DETAIL_BYTES);
+        assert!(capped.len() <= DETAIL_BYTES && capped.len() >= DETAIL_BYTES - 3);
+        let events = parse_wake_detail(capped, Some("T-1")).expect("parses capped detail");
+        assert_eq!(events.len(), 4);
+        assert_eq!(
+            events[0].qualifiers,
+            vec!["needs rebase".to_string(), "merge: train".to_string(), "opened !194".to_string()]
+        );
+        assert_eq!(events[1].summary, "pipeline passed !192 !62 !29");
+        assert_eq!(events[2].summary, "ran 10 min");
+        assert!(events[3].summary.ends_with('…'), "{:?}", events[3]);
+        assert_eq!(parse_wake_detail("not a wake detail", Some("T-1")), None);
     }
 }
