@@ -1528,22 +1528,40 @@ fn gone(e: &str) -> bool {
 /// `one_pr`, saying why it found nothing.
 fn read_one(r: &RepoQuery, number: u64) -> Result<Pr, Missing> {
     match r.cli.forge {
-        Forge::GitHub => {
-            let n = number.to_string();
-            let repo = r.key();
-            let out = run(
-                &r.cli.bin,
-                &["pr", "view", &n, "--repo", &repo, "--json", GH_FIELDS],
-                Some(&r.dir),
-            )
-            .map_err(|e| if gone(&e) { Missing::Gone } else { Missing::Failed })?;
-            forge::parse_gh(&r.remote.path, &out)
-                .into_iter()
-                .find(|p| p.number == number)
-                .ok_or(Missing::Failed)
-        }
-        Forge::GitLab => gitlab_mr(r, number).map(|m| m.pr),
+        Forge::GitHub => github_pr(r, number, CALL_TIMEOUT).map_err(|e| e.missing()),
+        Forge::GitLab => gitlab_mr(r, number).map(|mr| mr.pr),
     }
+}
+
+#[derive(Debug)]
+enum OneError {
+    Cli(String),
+    Invalid,
+}
+
+impl OneError {
+    fn missing(&self) -> Missing {
+        match self {
+            Self::Cli(e) if gone(e) => Missing::Gone,
+            _ => Missing::Failed,
+        }
+    }
+}
+
+fn github_pr(r: &RepoQuery, number: u64, timeout: Duration) -> Result<Pr, OneError> {
+    let n = number.to_string();
+    let repo = r.key();
+    let out = run_for(
+        &r.cli.bin,
+        &["pr", "view", &n, "--repo", &repo, "--json", GH_FIELDS],
+        Some(&r.dir),
+        timeout,
+    )
+    .map_err(OneError::Cli)?;
+    forge::parse_gh(&r.remote.path, &out)
+        .into_iter()
+        .find(|p| p.number == number)
+        .ok_or(OneError::Invalid)
 }
 
 /// The PRs a ticket held that this pass's lists did not name though their
@@ -1562,14 +1580,59 @@ pub fn unlisted<'a>(held: &'a [Pr], listed: &[Pr], full: &HashSet<String>) -> Ve
 /// an open one's pass a miss leaves the list's row standing, and the
 /// pipeline gate holds it.
 fn gitlab_mr(r: &RepoQuery, iid: u64) -> Result<forge::MrRead, Missing> {
-    let out = r.api(&format!("projects/{}/merge_requests/{iid}", r.project())).map_err(|e| {
-        if gone(&e) {
-            Missing::Gone
-        } else {
-            Missing::Failed
+    gitlab_mr_for(r, iid, CALL_TIMEOUT).map_err(|e| e.missing())
+}
+
+fn gitlab_mr_for(r: &RepoQuery, iid: u64, timeout: Duration) -> Result<forge::MrRead, OneError> {
+    let path = format!("projects/{}/merge_requests/{iid}", r.project());
+    let out =
+        run_for(&r.cli.bin, &["api", "--hostname", &r.remote.host, &path], Some(&r.dir), timeout)
+            .map_err(OneError::Cli)?;
+    forge::parse_glab_mr(&r.remote.path, &out)
+        .filter(|m| m.pr.number == iid)
+        .ok_or(OneError::Invalid)
+}
+
+pub(crate) enum PreviewRead {
+    Found(Pr),
+    Gone,
+    Failed,
+    RateLimited(Duration),
+}
+
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(crate) fn read_preview(query: &RepoQuery, identity: &forge::PrIdentity) -> PreviewRead {
+    let result = match identity.forge {
+        Forge::GitHub => github_pr(query, identity.number, PREVIEW_TIMEOUT),
+        Forge::GitLab => gitlab_mr_for(query, identity.number, PREVIEW_TIMEOUT).map(|read| {
+            let mut pr = read.pr;
+            if let Some((pipeline, id)) = read.pipeline {
+                pr.pipeline = pipeline;
+                pr.pipeline_run = id;
+            }
+            pr
+        }),
+    };
+    match result {
+        Ok(pr) if forge::PrIdentity::from_url(&pr.url).as_ref() == Some(identity) => {
+            PreviewRead::Found(pr)
         }
-    })?;
-    forge::parse_glab_mr(&r.remote.path, &out).filter(|m| m.pr.number == iid).ok_or(Missing::Failed)
+        Err(OneError::Cli(e)) if rate_limited(&e) => {
+            let lower = e.to_ascii_lowercase();
+            let retry = lower
+                .split_once("retry-after:")
+                .and_then(|(_, seconds)| {
+                    seconds.trim_start().split(|c: char| !c.is_ascii_digit()).next()
+                })
+                .and_then(|seconds| seconds.parse().ok())
+                .map(Duration::from_secs)
+                .unwrap_or_default();
+            PreviewRead::RateLimited(backoff().max(retry))
+        }
+        Err(e) if e.missing() == Missing::Gone => PreviewRead::Gone,
+        _ => PreviewRead::Failed,
+    }
 }
 
 /// How many of a commit's pipelines one read lists (T-1130): the commit's
@@ -1977,6 +2040,11 @@ fn run_for(
             Err(e) => return Err(format!("{name}: {e}")),
         }
     };
+    if !first_line.is_finished() || !reader.is_finished() {
+        // The CLI may have exited while a helper still owns one of its pipes.
+        // Clean up the CLI's group before waiting on the drains.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    }
     let first = first_line.join().unwrap_or_default();
     let out = reader.join().unwrap_or_default();
     if status.success() {

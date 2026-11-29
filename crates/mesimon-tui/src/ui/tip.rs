@@ -27,8 +27,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, LinkTarget, Mode, Screen};
+use crate::app::{App, LinkTarget, Mode, PrAnchor, PrTip, Screen};
+use crate::rich::MarkedLink;
 use crate::theme::Theme;
+use mesimon_core::forge::PrIdentity;
 
 /// Where a surface drew the words a tip may hang in, the ticket they
 /// belong to (its own key gets no tip, as Enter's link resolution skips
@@ -38,14 +40,14 @@ use crate::theme::Theme;
 pub(crate) struct TipArea {
     pub rect: Rect,
     pub ticket: Option<ulid::Ulid>,
-    pub keys: std::rc::Rc<Vec<String>>,
+    pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
 }
 
 impl TipArea {
     pub(crate) fn of(
         rect: Rect,
         ticket: Option<ulid::Ulid>,
-        keys: std::rc::Rc<Vec<String>>,
+        keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
     ) -> Self {
         TipArea { rect, ticket, keys }
     }
@@ -63,7 +65,6 @@ const KEYS: &str = "enter open";
 /// under the pointer (the key is lit here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Anchor {
-    ticket: ulid::Ulid,
     y: u16,
     x0: u16,
     x1: u16,
@@ -72,20 +73,81 @@ struct Anchor {
 
 pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     want_keys(app);
-    let found = anchor(app, marks);
-    let Some((anchor, area)) = found else {
+    let Some((target, anchor, area)) = anchor(app, marks) else {
+        app.set_pr_anchor(None);
         app.tip_rise.set(None);
         return;
     };
-    let Some((title, meta)) = app.ticket_tip(anchor.ticket) else {
+    let identity = match &target {
+        LinkTarget::Url(url) => PrIdentity::from_url(url),
+        _ => None,
+    };
+    app.set_pr_anchor(identity.as_ref().map(|id| PrAnchor {
+        identity: id.clone(),
+        ticket: area.ticket,
+        window: area.rect,
+        row: anchor.y,
+        first: anchor.x0,
+        last: anchor.x1,
+        walked: anchor.walked,
+    }));
+    let chosen = match target {
+        LinkTarget::Ticket(ticket) => app
+            .ticket_tip(ticket)
+            .and_then(|(title, meta)| place(area.rect, anchor, &title, &meta, anchor.walked)),
+        LinkTarget::UnresolvedPr { ref spelling, reason } => {
+            place_pr(area.rect, anchor, false, "", spelling, reason.words(), "")
+        }
+        _ if identity.is_some() => {
+            let id = identity.as_ref().expect("recognized PR");
+            let mut tip = None;
+            app.pr_tip(id, |preview| {
+                let reference = format!("{}{}", id.path, id.forge.label(id.number));
+                tip = match preview {
+                    PrTip::Details(pr) => {
+                        let state = scrub(&pr.state);
+                        let label = if state.is_empty() {
+                            reference
+                        } else {
+                            format!("{reference} ∙ {state}")
+                        };
+                        place_pr(
+                            area.rect,
+                            anchor,
+                            true,
+                            &scrub(&pr.title),
+                            &label,
+                            "",
+                            &summary(pr),
+                        )
+                    }
+                    PrTip::Waiting => {
+                        place_pr(area.rect, anchor, true, "", &reference, "loading…", "")
+                    }
+                    PrTip::Status(status) => {
+                        place_pr(area.rect, anchor, true, "", &reference, status, "")
+                    }
+                };
+            });
+            tip
+        }
+        _ => None,
+    };
+    let Some(tip) = chosen else {
         app.tip_rise.set(None);
         return;
     };
     let now = (app.now)();
+    let key = match &target {
+        LinkTarget::Ticket(ticket) => crate::text::hash64(ticket),
+        LinkTarget::Url(url) => crate::text::hash64(url),
+        LinkTarget::UnresolvedPr { spelling, reason } => crate::text::hash64((spelling, reason)),
+        _ => return,
+    };
     let began = match app.tip_rise.get() {
-        Some((id, at)) if id == anchor.ticket => at,
+        Some((id, at)) if id == key => at,
         _ => {
-            app.tip_rise.set(Some((anchor.ticket, now)));
+            app.tip_rise.set(Some((key, now)));
             now
         }
     };
@@ -94,15 +156,33 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     } else {
         0.0
     };
-    let Some(tip) = place(area.rect, anchor, &title, &meta, anchor.walked) else {
-        app.tip_rise.set(None);
-        return;
-    };
     let buf = f.buffer_mut();
     if !anchor.walked {
         light_key(buf, &app.theme, anchor);
     }
-    draw(buf, app, &tip, anchor.walked, rise);
+    let keys = anchor.walked && !matches!(target, LinkTarget::UnresolvedPr { .. });
+    draw(buf, app, &tip, keys, rise);
+}
+
+fn scrub(word: &str) -> String {
+    crate::text::one_line(&mesimon_core::text::scrub_cells(word, false))
+}
+
+fn summary(pr: &mesimon_core::command::PrItem) -> String {
+    let mut parts = Vec::new();
+    if !matches!(pr.pipeline.as_str(), "" | "unknown" | "none") {
+        parts.push(format!("CI {}", scrub(&pr.pipeline)));
+    }
+    match pr.review.as_str() {
+        "approved" => parts.push("approved".into()),
+        "required" => parts.push("review required".into()),
+        "changes_requested" => parts.push("changes requested".into()),
+        _ => {}
+    }
+    if !pr.deployed.is_empty() {
+        parts.push(format!("deployed {}", scrub(&pr.deployed.join(", "))));
+    }
+    parts.join(" ∙ ")
 }
 
 /// The surface's keys neither the board nor the key cache knows, queued
@@ -116,8 +196,10 @@ fn want_keys(app: &App) {
         return;
     }
     app.tip_wanted.set(Some(seen));
-    for key in area.keys.iter() {
-        app.want_key(key);
+    for mark in area.keys.iter() {
+        if let MarkedLink::Ticket(key) = mark {
+            app.want_key(key);
+        }
     }
 }
 
@@ -125,7 +207,7 @@ fn want_keys(app: &App) {
 /// the surface (help, a tag chord, the merge dialog, a selection, any other
 /// mode); then a live walk's ticket key, and only it; an act's flash hangs
 /// none; with no pick, the key under the pointer.
-fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
+fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(LinkTarget, Anchor, TipArea)> {
     let area = app.tip_area.borrow().clone()?;
     if app.help
         || app.tag_armed.is_some()
@@ -144,7 +226,7 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
     }
     match app.pick_drawn() {
         Some(None) => {
-            let LinkTarget::Ticket(ticket) = app.picked_link()?.target else { return None };
+            let target = app.picked_link()?.target;
             // The renderer marks every place the picked target is written;
             // the tip hangs from the first, one contiguous run of it.
             let cells = marks.picked.iter().copied().zip(marks.picked_next.iter().copied());
@@ -152,7 +234,7 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
             if !area.rect.contains(Position { x: x0, y }) {
                 return None;
             }
-            Some((Anchor { ticket, y, x0, x1, walked: true }, area))
+            Some((target, Anchor { y, x0, x1, walked: true }, area))
         }
         Some(Some(_)) => None,
         None => {
@@ -168,12 +250,18 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
             // spelling, read against the board as it is now: a key no ticket
             // wears (`T-01`) hangs none, and one whose ticket arrived since
             // the words were laid out (an archive loaded) hangs its own.
-            let key = area.keys.get(place as usize)?;
-            let ticket = app.key_ticket(key)?;
-            if Some(ticket) == area.ticket {
-                return None;
-            }
-            Some((Anchor { ticket, y: py, x0, x1, walked: false }, area))
+            let target = match area.keys.get(place as usize)? {
+                MarkedLink::Ticket(key) => {
+                    let ticket = app.key_ticket(key)?;
+                    if Some(ticket) == area.ticket {
+                        return None;
+                    }
+                    LinkTarget::Ticket(ticket)
+                }
+                MarkedLink::PrUrl(url) => LinkTarget::Url(url.clone()),
+                MarkedLink::Forge(reference) => app.resolve_pr_ref(area.ticket, reference)?,
+            };
+            Some((target, Anchor { y: py, x0, x1, walked: false }, area))
         }
     }
 }
@@ -245,6 +333,7 @@ struct Tip {
 enum Row {
     Title,
     Meta,
+    Mixed(usize),
 }
 
 /// The box for `title` and `meta` hung from the key: the fullest that
@@ -274,6 +363,65 @@ fn place(area: Rect, a: Anchor, title: &str, meta: &str, walked: bool) -> Option
             Row::Title,
         )],
     ];
+    place_rows(area, a, walked, max_w, shapes)
+}
+
+fn place_pr(
+    area: Rect,
+    a: Anchor,
+    open: bool,
+    title: &str,
+    meta: &str,
+    status: &str,
+    summary: &str,
+) -> Option<Tip> {
+    let max_w = MAX_W.min(area.width);
+    if max_w < MIN_W {
+        return None;
+    }
+    let width = (max_w - 4) as usize;
+    let meta = crate::text::truncate(meta, width);
+    let status = crate::text::truncate(status, width);
+    let two_lines: Vec<_> = if title.is_empty() {
+        std::iter::once((meta.clone(), Row::Meta))
+            .chain((!status.is_empty()).then_some((status.clone(), Row::Meta)))
+            .collect()
+    } else {
+        wrap(title, width, 2)
+            .into_iter()
+            .map(|text| (text, Row::Title))
+            .chain([(meta.clone(), Row::Meta)])
+            .collect()
+    };
+    let full = two_lines
+        .iter()
+        .cloned()
+        .chain((!summary.is_empty()).then(|| (crate::text::truncate(summary, width), Row::Meta)))
+        .collect();
+    let short = if title.is_empty() {
+        two_lines.clone()
+    } else {
+        vec![(crate::text::truncate(title, width), Row::Title), (meta.clone(), Row::Meta)]
+    };
+    let one_line = if title.is_empty() {
+        let combined = if status.is_empty() { meta } else { format!("{meta} ∙ {status}") };
+        (crate::text::truncate(&combined, width), Row::Meta)
+    } else if meta.width() + 4 < width {
+        let head = crate::text::truncate(title, width - meta.width() - 3);
+        (format!("{head} ∙ {meta}"), Row::Mixed(head.width()))
+    } else {
+        (meta, Row::Meta)
+    };
+    place_rows(area, a, a.walked && open, max_w, [full, two_lines, short, vec![one_line]])
+}
+
+fn place_rows(
+    area: Rect,
+    a: Anchor,
+    keys: bool,
+    max_w: u16,
+    shapes: impl IntoIterator<Item = Vec<(String, Row)>>,
+) -> Option<Tip> {
     let below_room = area.bottom().saturating_sub(a.y + 1);
     let above_room = a.y.saturating_sub(area.top());
     for rows in shapes {
@@ -290,7 +438,7 @@ fn place(area: Rect, a: Anchor, title: &str, meta: &str, walked: bool) -> Option
             continue;
         };
         let mid = a.x0 + (a.x1 - a.x0) / 2;
-        let (x, w) = if walked && !below {
+        let (x, w) = if keys && !below {
             room_for_keys(area, a.x0, mid, w, max_w)
         } else {
             (fit_x(area, a.x0, w), w)
@@ -456,10 +604,6 @@ fn draw(buf: &mut Buffer, app: &App, tip: &Tip, walked: bool, rise: f32) {
     put(buf, tip.notch, ny, nch.encode_utf8(&mut [0; 4]), frame);
     // The words, one cell in from the frame.
     for (i, (text, row)) in tip.rows.iter().enumerate() {
-        let style = match row {
-            Row::Title => theme.tip_title(),
-            Row::Meta => theme.tip_meta(),
-        };
         let cy = y + 1 + i as u16;
         let mut cx = x + 2;
         for grapheme in unicode_segmentation::UnicodeSegmentation::graphemes(text.as_str(), true) {
@@ -467,6 +611,11 @@ fn draw(buf: &mut Buffer, app: &App, tip: &Tip, walked: bool, rise: f32) {
             if gw == 0 || cx + gw > x + w - 2 {
                 break;
             }
+            let style = match row {
+                Row::Title => theme.tip_title(),
+                Row::Mixed(n) if ((cx - x - 2) as usize) < *n => theme.tip_title(),
+                Row::Meta | Row::Mixed(_) => theme.tip_meta(),
+            };
             put(buf, cx, cy, grapheme, style);
             for tail in 1..gw {
                 put(buf, cx + tail, cy, " ", style);
@@ -539,7 +688,7 @@ mod tests {
     }
 
     fn anchor_at(x0: u16, x1: u16, y: u16) -> Anchor {
-        Anchor { ticket: ulid::Ulid::nil(), y, x0, x1, walked: true }
+        Anchor { y, x0, x1, walked: true }
     }
 
     #[test]
@@ -604,5 +753,37 @@ mod tests {
         assert_eq!(tip.rect.width, MAX_W);
         assert_eq!(tip.notch, 54);
         assert!(tip.rows[1].0.ends_with('~'));
+    }
+}
+
+#[cfg(test)]
+mod pr_layout_tests {
+    use super::*;
+
+    #[test]
+    fn pr_tip_discards_summary_then_fits_both_identity_and_title_on_one_row() {
+        let anchor = Anchor { y: 0, x0: 3, x1: 8, walked: true };
+        let draw = |height| {
+            place_pr(
+                Rect::new(0, 0, 76, height),
+                anchor,
+                true,
+                "Fix retry ordering",
+                "group/api!66 ∙ draft",
+                "",
+                "CI passed ∙ approved ∙ deployed staging",
+            )
+        };
+        let full = draw(6).unwrap();
+        assert_eq!(full.rows.len(), 3);
+        let shrunk = draw(5).unwrap();
+        assert_eq!(shrunk.rows.len(), 2);
+        assert_eq!(shrunk.rows[1].0, "group/api!66 ∙ draft");
+        let one = draw(4).unwrap();
+        assert_eq!(
+            one.rows,
+            vec![("Fix retry ordering ∙ group/api!66 ∙ draft".into(), Row::Mixed(18))]
+        );
+        assert!(draw(3).is_none());
     }
 }

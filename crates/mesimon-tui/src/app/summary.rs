@@ -132,6 +132,14 @@ impl App {
                     let full = resolve_link_path(&dir, path);
                     inside && full.starts_with(&dir) && full.is_file()
                 }
+                Found::Forge(reference) => {
+                    self.resolve_pr_ref(Some(owner), reference).is_some()
+                        || reference.path_candidate().is_some_and(|path| {
+                            let Found::Path { path, .. } = path else { return false };
+                            let full = resolve_link_path(&dir, &path);
+                            full.starts_with(&dir) && full.is_file()
+                        })
+                }
                 Found::Command(_) => false,
                 _ => true,
             })
@@ -149,6 +157,10 @@ impl App {
             match f {
                 Found::Ticket(key) => {
                     self.board.ticket_by_key(key).is_some_and(|other| other.id != ticket)
+                }
+                Found::Forge(reference) => {
+                    self.resolve_pr_ref(Some(ticket), reference).is_some()
+                        || reference.path_candidate().is_some()
                 }
                 _ => true,
             }

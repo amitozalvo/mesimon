@@ -20,12 +20,15 @@
 //! URL a script prints or a commit an agent fetched from a stranger's PR
 //! binds nothing.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Which forge a repository lives on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Forge {
+    #[serde(rename = "github")]
     GitHub,
+    #[serde(rename = "gitlab")]
     GitLab,
 }
 
@@ -883,6 +886,97 @@ pub fn deploy_order(mut found: Vec<(String, u64)>, envs: &[String]) -> Vec<Strin
 /// Whole seconds are what both forges send.
 pub fn iso_ms(v: Option<&Value>) -> u64 {
     v.and_then(Value::as_str).and_then(crate::usage::rfc3339_ms).map_or(0, |ms| ms - ms % 1000)
+}
+
+/// The identity used by the link preview. URL fragments and queries belong
+/// to the browser destination, while metadata is about the base object.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PrIdentity {
+    pub forge: Forge,
+    pub host: String,
+    pub path: String,
+    pub number: u64,
+}
+
+impl PrIdentity {
+    pub fn from_url(url: &str) -> Option<Self> {
+        let (scheme, address) = url.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+            return None;
+        }
+        let base = address.split(['?', '#']).next()?.trim_end_matches('/');
+        let (host, route) = base.split_once('/')?;
+        // Check the authority before any canonicalization strips information.
+        if !valid_preview_host(host) {
+            return None;
+        }
+        let (forge, path, number) = if let Some((path, n)) = route.rsplit_once("/-/merge_requests/")
+        {
+            (Forge::GitLab, path, n)
+        } else if let Some((path, n)) = route.rsplit_once("/pull/") {
+            (Forge::GitHub, path, n)
+        } else {
+            return None;
+        };
+        let id = Self {
+            forge,
+            host: canonical_host(host),
+            path: path.to_owned(),
+            number: preview_number(number)?,
+        };
+        id.valid().then_some(id)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.number > 0
+            && valid_preview_host(&self.host)
+            && canonical_host(&self.host) == self.host
+            && valid_preview_path(&self.path)
+            && match self.forge {
+                Forge::GitHub => self.path.split('/').count() == 2,
+                Forge::GitLab => self.path.contains('/'),
+            }
+    }
+
+    pub fn url(&self) -> String {
+        let route = match self.forge {
+            Forge::GitHub => "pull",
+            Forge::GitLab => "-/merge_requests",
+        };
+        format!("https://{}/{}/{route}/{}", self.host, self.path, self.number)
+    }
+}
+
+fn valid_preview_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && part.as_bytes()[0].is_ascii_alphanumeric()
+                && part.as_bytes()[part.len() - 1].is_ascii_alphanumeric()
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+pub(crate) fn preview_number(word: &str) -> Option<u64> {
+    if !word.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    word.parse().ok().filter(|&n| n > 0)
+}
+
+pub(crate) fn valid_preview_path(path: &str) -> bool {
+    path.len() <= 512
+        && !path.contains("..")
+        && path.split('/').all(|segment| {
+            segment.len() <= 128
+                && segment
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                && segment.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+        })
 }
 
 /// A git remote, parsed: the host and the repository path the forge CLI

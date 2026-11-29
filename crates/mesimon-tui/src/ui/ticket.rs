@@ -1940,7 +1940,7 @@ fn draw_preview(
             // its foot; else the reply alone, keyed to the reply as well
             // as the session: a page into this reply must not open the
             // next one halfway down.
-            let mut reply_keys: Rc<Vec<String>> = Rc::default();
+            let mut reply_keys: Rc<Vec<crate::rich::MarkedLink>> = Rc::default();
             let (key, rows, tail) = match record.and_then(|rec| conversation(app, rec, width)) {
                 // The conversation brings its gutter (`tail` marks it).
                 Some((key, rows)) => (Some(key), rows, true),
@@ -3161,11 +3161,12 @@ fn conversation(
     let mut rows: Vec<Line<'static>> = Vec::new();
     let mut moved = 0usize;
     let mut links: Vec<crate::app::PageLink> = Vec::new();
-    let mut tables: Vec<Rc<Vec<String>>> = Vec::new();
+    let mut tables: Vec<Rc<Vec<crate::rich::MarkedLink>>> = Vec::new();
     let mut row_table: Vec<u32> = Vec::new();
     let mut heads: Vec<(String, usize)> = Vec::new();
     let mut focus: Option<std::ops::Range<usize>> = None;
     let mut cache = app.page_messages.borrow_mut();
+    let mut selected = selected;
     for m in messages {
         let newline = if m.kind == RowKind::Prompt { Newline::Break } else { Newline::Space };
         let text = t.text(m);
@@ -3185,7 +3186,8 @@ fn conversation(
                 let body = crate::rich::render_all(&clean, width, theme, newline);
                 (body, app.page_links(rec.ticket, &clean), crate::rich::take_marked())
             };
-            let link_rows = found.iter().map(|(_, link)| row_of(&body, &link.text)).collect();
+            let link_rows =
+                found.iter().map(|(source, _)| row_of(&body, &source.spelling())).collect();
             cache.insert(
                 (rec.id, m.key),
                 crate::app::PageMessage {
@@ -3198,6 +3200,7 @@ fn conversation(
             );
         }
         let entry = &cache[&(rec.id, m.key)];
+        selected = selected.or_else(|| app.restore_page_pr_pick(rec.id, m.key, &entry.links));
         if before == Some(m.key) && m.key != first.key {
             moved = rows.len();
         }
@@ -4135,7 +4138,13 @@ pub(super) fn rendered_with_link<T: AsRef<str>>(
 /// `CROWN.md`, a lone reply. The tip's room is the zone from the window's
 /// first row through its budget (a one-line note still has room for a box
 /// under its key), with the page's own ticket hanging none.
-fn doc_tip_area(app: &App, area: Rect, above: usize, budget: usize, keys: Rc<Vec<String>>) {
+fn doc_tip_area(
+    app: &App,
+    area: Rect,
+    above: usize,
+    budget: usize,
+    keys: Rc<Vec<crate::rich::MarkedLink>>,
+) {
     let y = area.y + above as u16;
     let height = (budget as u16).min(area.bottom().saturating_sub(y));
     let rect = Rect { x: area.x, y, width: area.width, height };
@@ -4144,14 +4153,14 @@ fn doc_tip_area(app: &App, area: Rect, above: usize, budget: usize, keys: Rc<Vec
 
 /// The keys the rows `rendered` last returned name by place (T-1576): read
 /// right after it, while the one slot still holds them.
-pub(super) fn rendered_keys(app: &App) -> Rc<Vec<String>> {
+pub(super) fn rendered_keys(app: &App) -> Rc<Vec<crate::rich::MarkedLink>> {
     app.rich_cache.borrow().as_ref().map(|c| Rc::clone(&c.keys)).unwrap_or_default()
 }
 
 /// The keys the page's window names by place (T-1576), gathered from the
 /// rows it shows (`window`), while the window on screen is that
 /// document's: else none, so no mark reads another layout's table.
-pub(super) fn page_keys(app: &App) -> Rc<Vec<String>> {
+pub(super) fn page_keys(app: &App) -> Rc<Vec<crate::rich::MarkedLink>> {
     let view = app.preview.view.get().key;
     app.page_shown_keys
         .borrow()

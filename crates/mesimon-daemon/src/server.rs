@@ -127,6 +127,7 @@ mod notified;
 mod own_pane_tests;
 mod peer;
 mod person_hands;
+mod pr_preview;
 mod responsive;
 #[cfg(test)]
 mod same_column_move_tests;
@@ -632,6 +633,7 @@ enum Msg {
     RemoteAwake(u64, mesimon_core::mesophon::RemoteAwake),
     ForgeRemotes(u64, Vec<(std::path::PathBuf, crate::forge::RemoteRead)>),
     ForgeSampled(u64, crate::forge::Sample),
+    PrPreviewRead(crate::forge::PreviewRead),
     AgyQueueHistory(uuid::Uuid, Sender<Result<Option<String>, String>>),
     AgyQueuePrepared(
         uuid::Uuid,
@@ -1032,6 +1034,7 @@ pub struct Daemon {
     /// The forge road (T-739): which CLI reads each host, each ticket's
     /// pull requests, and the pass in flight.
     forge: crate::forge::State,
+    pr_previews: pr_preview::Previews,
     /// Worktrees on their way out — a deleted ticket's once its grace
     /// expired, an archived ticket's once its work landed (T-278) — each
     /// waiting for the reaper (never remove a live cwd).
@@ -2092,6 +2095,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
             Msg::ForgeSampled(..) => "forge sampled".into(),
+            Msg::PrPreviewRead(..) => "PR preview read".into(),
             Msg::AgyQueueHistory(..) => "agy queued transcript".into(),
             Msg::AgyQueuePrepared(..) => "agy queued dispatch checkpoint".into(),
             Msg::AgyQueueSent(..) => "agy queued transport result".into(),
@@ -2186,6 +2190,7 @@ pub fn run(paths: Paths) -> Result<()> {
             }
             Msg::ForgeRemotes(epoch, found) => d.forge_remotes_read(epoch, found),
             Msg::ForgeSampled(gen, sample) => d.on_forge_sampled(gen, sample),
+            Msg::PrPreviewRead(read) => d.pr_preview_read(read),
             Msg::AgyQueueHistory(id, reply) => {
                 let _ = reply.send(d.staged_history(id));
             }
@@ -2585,6 +2590,7 @@ impl Daemon {
             base_branch: None,
             upstreams: HashMap::new(),
             forge: Default::default(),
+            pr_previews: Default::default(),
             pending_teardown: Vec::new(),
             tearing_down: Default::default(),
             column_evictions: Default::default(),
@@ -4403,6 +4409,9 @@ impl Daemon {
             Command::ReadNotes { notes } => self.read_notes(&notes),
             Command::TicketSessions { ticket } => self.ticket_sessions(ticket),
             Command::ArchivedTickets => self.archived_tickets(),
+            Command::ReadPrPreview { identity, start } => {
+                Response::PrPreview { preview: self.read_pr_preview(identity, start) }
+            }
             Command::ResolveTicketKeys { keys } => self.resolve_ticket_keys(&keys),
             Command::WriteNote { ticket, note, text, rev } => {
                 self.write_note(ticket, note, text, rev, &Principal::Local)
@@ -13581,32 +13590,34 @@ impl Daemon {
     /// hosts a CLI is pointed at, and whether every such leg's remote is
     /// parsed yet; one that is not leaves the answer partial.
     fn forge_hosts(&self) -> (std::collections::HashSet<String>, bool) {
-        let mut hosts = std::collections::HashSet::new();
+        let (remotes, whole) = self.forge_board_remotes();
+        (remotes.into_iter().map(|remote| remote.host.clone()).collect(), whole)
+    }
+
+    fn forge_board_remotes(&self) -> (Vec<&mesimon_core::forge::Remote>, bool) {
+        let mut remotes = Vec::new();
         let mut whole = true;
-        // The checkout's own remote (T-859): what a ticket on the checkout
-        // pushes to, learned by the first forge query.
-        match self.forge.remotes.get(&self.paths.repo_root) {
-            Some(Some(remote)) => {
-                hosts.insert(remote.host.clone());
+        let mut seen = std::collections::HashSet::new();
+        let mut visit = |dir: &std::path::Path| {
+            if !seen.insert(dir.to_owned()) {
+                return;
             }
-            Some(None) => {}
-            None => whole = false,
-        }
+            match self.forge.remotes.get(dir) {
+                Some(Some(remote)) => remotes.push(remote),
+                Some(None) => {}
+                None => whole = false,
+            }
+        };
+        visit(&self.paths.repo_root);
         for (t, b) in &self.worktrees {
             if b.branch.is_empty() || self.tearing_down.contains(t) {
                 continue;
             }
             for leg in self.binding_legs(b) {
-                match self.forge.remotes.get(&leg.repo) {
-                    Some(Some(remote)) => {
-                        hosts.insert(remote.host.clone());
-                    }
-                    Some(None) => {}
-                    None => whole = false,
-                }
+                visit(&leg.repo);
             }
         }
-        (hosts, whole)
+        (remotes, whole)
     }
 
     /// Whether a forge read reaches the PR a printed URL names (T-797): its
@@ -14923,6 +14934,7 @@ impl Daemon {
             .map(|(id, b)| self.worktree_item(id, b))
             .collect();
         let prs = self.forge_items(&board.tickets);
+        let forge = self.forge_status(&board.tickets);
         // The board-wide estimate still includes the archive. Only construct
         // context readings and keep individual cost rows for tickets on screen.
         let mut seats = HashMap::new();
@@ -15002,7 +15014,7 @@ impl Daemon {
             machine_tiers: self.machine_tiers.value.clone(),
             usage: self.usage.view(),
             prs,
-            forge: self.forge_status(),
+            forge,
             board_cost,
             costs,
         }
@@ -18292,7 +18304,12 @@ impl Daemon {
             cost
         });
         let worktree = self.worktrees.get(&ticket).map(|b| self.worktree_item(&ticket, b));
-        Response::Sessions { sessions, cost, worktree }
+        Response::Sessions {
+            sessions,
+            cost,
+            worktree,
+            pr_repository: self.ticket_repo(ticket).map(|repo| self.pr_repository(&repo)),
+        }
     }
 
     /// One note's body, whole, for the ticket page or an agent. The file is
@@ -23867,34 +23884,21 @@ impl Daemon {
         for t in tickets {
             let Some(set) = self.forge.sets.get(&t.id) else { continue };
             for pr in set {
-                out.push(mesimon_core::command::PrItem {
-                    ticket: t.id,
-                    forge: pr.forge.word().into(),
-                    repo: pr.repo.clone(),
-                    number: pr.number,
-                    title: pr.title.clone(),
-                    url: pr.url.clone(),
-                    state: pr.state.word().into(),
-                    pipeline: pr.pipeline.word().into(),
-                    job: pr.pipeline.job().map(mesimon_core::text::scrub_text),
-                    conflict: pr.conflict,
-                    review: pr.review.word().into(),
-                    merged_oid: pr.merge_oid.clone(),
-                    deployed: pr.deployed.clone(),
-                    reviewed: pr.reviewed,
-                    updated_ms: pr.updated_ms,
-                });
+                out.push(pr_preview::item(t.id, pr));
             }
         }
         out
     }
 
-    fn forge_status(&self) -> mesimon_core::command::ForgeStatus {
+    fn forge_status(&self, tickets: &[Ticket]) -> mesimon_core::command::ForgeStatus {
         mesimon_core::command::ForgeStatus {
             present: self.forge.present(),
             trouble: self.forge.trouble(),
             sampled_at_ms: self.forge.last_ms,
             acted_at_ms: self.forge_acted_ms,
+            pr_preview: self.through_prs(),
+            pr_inventory: self.pr_inventory(tickets),
+            pr_epoch: self.forge.epoch,
         }
     }
 

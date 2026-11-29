@@ -5,6 +5,7 @@
 //! `enter open` in the edge only while walked.
 
 use super::*;
+use mesimon_core::command::{Command, Response};
 
 /// The page with the agent's last words naming `words`; T-3's page, with
 /// T-1 "Decay treatments" in TODO on the board.
@@ -730,7 +731,7 @@ fn a_long_conversations_keys_on_screen_name_their_own() {
     let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
     let many = "T-1 ".repeat(40_000);
     let mut rows: Vec<ratatui::text::Line<'static>> = Vec::new();
-    let mut tables: Vec<Rc<Vec<String>>> = Vec::new();
+    let mut tables: Vec<Rc<Vec<crate::rich::MarkedLink>>> = Vec::new();
     let mut row_table: Vec<u32> = Vec::new();
     for words in [many.as_str(), &many, &many, &many, "See T-2 now."] {
         let laid = crate::rich::render_all(words, 100, &theme, crate::rich::Newline::Space);
@@ -758,7 +759,11 @@ fn a_long_conversations_keys_on_screen_name_their_own() {
         .find(|s| s.content.as_ref() == "T-2")
         .expect("the newest words are in the window");
     let place = span.style.underline_color.and_then(crate::rich::ticket_mark_of).expect("marked");
-    assert_eq!(keys.get(place as usize).map(String::as_str), Some("T-2"), "{keys:?}");
+    assert_eq!(
+        keys.get(place as usize),
+        Some(&crate::rich::MarkedLink::Ticket("T-2".into())),
+        "{keys:?}"
+    );
     let id = app.board.ticket_by_key("T-2").map(|t| t.id).unwrap();
     assert_eq!(app.ticket_tip(id).map(|(title, _)| title).as_deref(), Some("Keymap validator"));
     assert!(keys.len() < 2_000, "the table is the window's, not the conversation's");
@@ -770,7 +775,11 @@ fn a_long_conversations_keys_on_screen_name_their_own() {
 fn a_plain_walk_keeps_no_table() {
     let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
     let _ = crate::rich::render_all("See T-1.", 40, &theme, crate::rich::Newline::Space);
-    assert_eq!(crate::rich::take_marked(), vec!["T-1".to_string()], "a render marks");
+    assert_eq!(
+        crate::rich::take_marked(),
+        vec![crate::rich::MarkedLink::Ticket("T-1".into())],
+        "a render marks"
+    );
     assert_eq!(crate::rich::plain("See T-1 and T-2."), "See T-1 and T-2.");
     let _ = crate::rich::plain_inline("See T-3.");
     assert!(crate::rich::take_marked().is_empty(), "the plain walks marked nothing");
@@ -959,4 +968,203 @@ fn the_pages_document_previews_hang_tips() {
     assert!(app.key_ticket("T-7").is_some(), "the preview's archived key is asked");
     let lines = point(&app, "T-7.", 0);
     assert!(lines.join("\n").contains("│ Painted accent bar"), "{}", lines.join("\n"));
+}
+
+fn pr_repository(path: &str) -> mesimon_core::command::PrRepository {
+    mesimon_core::command::PrRepository {
+        host: "gitlab.example".into(),
+        path: path.into(),
+        forge: Some(mesimon_core::forge::Forge::GitLab),
+    }
+}
+
+fn set_pr_inventory(app: &mut App) {
+    let repo = pr_repository("group/api");
+    app.forge.pr_preview = true;
+    app.forge.pr_inventory.complete = true;
+    app.forge.pr_inventory.repositories.insert(repo.clone());
+    app.forge.pr_inventory.tickets.insert(ulid_n(3), repo);
+    app.take_prs(Vec::new());
+}
+
+fn tip_pr() -> mesimon_core::command::PrItem {
+    mesimon_core::command::PrItem {
+        ticket: ulid_n(3),
+        title: "Fix retry ordering".into(),
+        forge: "gitlab".into(),
+        repo: "group/api".into(),
+        number: 66,
+        url: "https://gitlab.example/group/api/-/merge_requests/66".into(),
+        state: "draft".into(),
+        pipeline: "passed".into(),
+        review: "approved".into(),
+        deployed: vec!["staging".into()],
+        ..Default::default()
+    }
+}
+
+struct PreviewReply(mesimon_core::command::PrPreview);
+
+impl crate::client::Transport for PreviewReply {
+    fn poll_event(&mut self) -> bool {
+        false
+    }
+
+    fn request(&mut self, command: Command) -> anyhow::Result<Response> {
+        assert!(matches!(command, Command::ReadPrPreview { .. }));
+        Ok(Response::PrPreview { preview: self.0.clone() })
+    }
+}
+
+#[test]
+fn pr_tip_frames_at_terminal_sizes() {
+    use mesimon_core::command::PrPreview;
+    for (width, height) in [(120, 30), (80, 24)] {
+        for (kind, words, walked, need) in [
+            ("resolved_walked", "See api!66", true, "Fix retry ordering"),
+            ("resolved_hover", "See api!66", false, "Fix retry ordering"),
+            ("loading", "See api!66", true, "loading…"),
+            ("missing", "See api!66", false, "not found"),
+            ("unavailable", "See api!66", true, "details unavailable"),
+            ("ambiguous", "See !66", true, "ambiguous repository"),
+        ] {
+            let mut app = reader_on(note_of(3), words, true);
+            set_pr_inventory(&mut app);
+            if kind.starts_with("resolved") {
+                app.take_prs(vec![tip_pr()]);
+            }
+            if kind == "ambiguous" {
+                app.forge.pr_inventory.tickets.clear();
+                app.forge.pr_inventory.repositories.insert(pr_repository("group/web"));
+                app.take_prs(Vec::new());
+            }
+            if kind == "missing" {
+                app.client = Box::new(PreviewReply(PrPreview::Gone));
+            }
+            if kind == "unavailable" {
+                app.client = Box::new(PreviewReply(PrPreview::Unavailable));
+            }
+            let initial = render(&app, width, height);
+            if walked {
+                next_link(&mut app);
+            } else {
+                let (x, y) = spot(&initial, words);
+                app.pointer.set(Some((x + 4, y)));
+            }
+            if kind == "missing" || kind == "unavailable" {
+                let _ = render(&app, width, height);
+                app.now = || 1_001_000;
+                assert!(app.poll_pr_preview());
+            }
+            let frame = render(&app, width, height);
+            let joined = frame.join("\n");
+            assert!(joined.contains(need), "{joined}");
+            let box_keys = frame.iter().any(|line| line.contains("enter open ──╯"));
+            assert_eq!(box_keys, walked && kind != "ambiguous", "{joined}");
+            if kind == "ambiguous" {
+                assert!(!frame.last().unwrap().contains("enter open"));
+            }
+            golden(&format!("pr_tip_{kind}_{width}x{height}"), &frame);
+        }
+    }
+}
+
+#[test]
+fn pr_tip_keeps_mixed_marks_exact_in_conversation_and_dialog() {
+    let (mut app, path) = app_saying("pr-tip-mixed", "Fix [界](api!66)[other](T-2) next.");
+    set_pr_inventory(&mut app);
+    app.take_prs(vec![tip_pr()]);
+    for off in [0, 1] {
+        let text = point(&app, "界", off).join("\n");
+        assert!(text.contains("│ Fix retry ordering"), "{text}");
+        assert!(!text.contains("│ Keymap validator"), "{text}");
+    }
+    let text = point(&app, "other", 1).join("\n");
+    assert!(text.contains("│ Keymap validator"), "{text}");
+    app.pointer.set(None);
+    render(&app, 120, 30);
+    prev_link(&mut app);
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("│ Fix retry ordering"), "{text}");
+    assert_eq!(
+        app.picked_link().unwrap().copied().1,
+        "https://gitlab.example/group/api/-/merge_requests/66"
+    );
+    app.let_go_link();
+    app.screen = Screen::Board;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    press(&mut app, '}');
+    assert!(matches!(app.mode, Mode::Transcript { .. }));
+    let text = point(&app, "界", 1).join("\n");
+    assert!(text.contains("│ Fix retry ordering"), "{text}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn pr_refs_open_and_copy_from_the_reader_with_or_without_metadata() {
+    let mut app = reader_on(
+        note_of(3),
+        "See api!66, then https://gitlab.example/group/api/-/merge_requests/66?diff=split#note_2.",
+        true,
+    );
+    set_pr_inventory(&mut app);
+    app.opener = Some("open".into());
+    render(&app, 120, 30);
+    next_link(&mut app);
+    assert!(render(&app, 120, 30).join("\n").contains("loading…"));
+    assert_eq!(app.picked_link().unwrap().copied().1, tip_pr().url);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.status, format!("opening {}", tip_pr().url));
+    assert!(app.pending_open.take().is_some());
+    app.let_go_link();
+    // The query and fragment are authoritative for Enter/copy even on a
+    // connection to a daemon old enough to have no preview capability.
+    app.forge.pr_preview = false;
+    prev_link(&mut app);
+    let url = format!("{}?diff=split#note_2", tip_pr().url);
+    assert_eq!(app.picked_link().unwrap().copied().1, url);
+    assert!(render(&app, 120, 30).join("\n").contains("details unavailable"));
+    assert!(!app.poll_pr_preview());
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.status, format!("opening {url}"));
+}
+
+#[test]
+fn pr_tip_on_the_inline_note_reads_current_details_without_reloading_words() {
+    let mut board = fixture(false);
+    board.ticket_mut(ulid_n(3)).unwrap().notes.push(note_meta(90, "Brief", "local"));
+    let (mut app, _) =
+        App::for_test_with(board, Theme::new(Flavor::Graphite, Profile::TrueColor), |fake| {
+            fake.notes.insert(ulid_n(90), "See !66 in this note.".into());
+        });
+    set_pr_inventory(&mut app);
+    app.take_prs(vec![tip_pr()]);
+    app.now = || 1_000_000;
+    app.open_page(ulid_n(3));
+    let idx = app
+        .rail_rows(ulid_n(3))
+        .iter()
+        .position(|r| matches!(r, crate::app::RailRow::Note(n) if n.id == ulid_n(90)))
+        .unwrap();
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: idx };
+    app.poll_notes();
+    app.pump().unwrap();
+    let before = point(&app, "!66 in", 1);
+    assert!(before.join("\n").contains("│ Fix retry ordering"), "{before:?}");
+    let table = app.tip_area.borrow().as_ref().unwrap().keys.clone();
+    let mut updated = tip_pr();
+    updated.title = "Changed title".into();
+    app.take_prs(vec![updated]);
+    let after = point(&app, "!66 in", 1);
+    let now = app.tip_area.borrow().as_ref().unwrap().keys.clone();
+    assert!(std::rc::Rc::ptr_eq(&table, &now), "metadata kept the rendering table");
+    assert!(after.join("\n").contains("│ Changed title"), "{after:?}");
+
+    let web = pr_repository("group/web");
+    app.forge.pr_inventory.repositories.insert(web.clone());
+    app.forge.pr_inventory.tickets.insert(ulid_n(3), web);
+    app.take_prs(Vec::new());
+    let moved = point(&app, "!66 in", 1);
+    assert!(moved.join("\n").contains("│ group/web!66"), "{moved:?}");
 }

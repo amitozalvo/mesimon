@@ -1589,6 +1589,7 @@ pub struct Ctx {
     /// the transcript or the reader, is a shell command (T-1141): `c`
     /// copies it; `^k`'s Enter opens nothing, a pick's asks the agent.
     pub link_command: bool,
+    pub link_unresolved: bool,
     /// The forge has bound at least one pull request to the subject ticket
     /// (T-739), as the last snapshot said. What `^h` gates on.
     pub has_prs: bool,
@@ -8138,7 +8139,7 @@ static LINKS: &[Binding] = &[
         show: "enter",
         hint: |_| "open",
         // A command is copied, never run (T-1141).
-        avail: |c| !c.link_command,
+        avail: |c| !c.link_command && !c.link_unresolved,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -8492,7 +8493,7 @@ static LINK: &[Binding] = &[
         verb: Verb::LinkAct,
         show: "enter",
         hint: |c| if c.link_command { "ask agent" } else { "open" },
-        avail: |c| c.link_picked && (!c.link_command || c.link_askable),
+        avail: |c| c.link_picked && !c.link_unresolved && (!c.link_command || c.link_askable),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,

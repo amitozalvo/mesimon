@@ -7,7 +7,9 @@ mod background;
 pub(crate) mod boards;
 mod images;
 mod import;
+mod pr_preview;
 use background::ReadKey;
+pub(crate) use pr_preview::{PrAnchor, PrTip};
 pub(crate) mod launch;
 mod search;
 mod summary;
@@ -825,6 +827,7 @@ pub(crate) struct Held {
     sessions: Vec<mesimon_core::board::SessionRecord>,
     cost: Option<mesimon_core::cost::TicketCost>,
     worktree: Option<WorktreeItem>,
+    pr_repository: Option<mesimon_core::command::PrRepository>,
     /// A snapshot landed since they were read.
     stale: bool,
 }
@@ -1018,7 +1021,7 @@ pub struct ReaderRows {
     /// The link drawn selected in these rows.
     pub selected: Option<mesimon_core::links::Found>,
     /// The keys the rows' ticket marks name, by place (T-1576).
-    pub keys: std::rc::Rc<Vec<String>>,
+    pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
 }
 
 /// The reader's document (T-1139): one key per note and text, for its rows,
@@ -1746,6 +1749,10 @@ pub enum LinkTarget {
         attachment: ulid::Ulid,
     },
     Url(String),
+    UnresolvedPr {
+        spelling: String,
+        reason: pr_preview::UnresolvedPr,
+    },
     Ticket(ulid::Ulid),
     /// An existing file under the ticket's directory (its worktree when
     /// attached, else the repo root), with the `:LINE` the note gave it.
@@ -1766,6 +1773,7 @@ pub(crate) type TranscriptLinks = Vec<(mesimon_core::links::Found, TicketLink)>;
 
 struct ResolvedTranscript {
     message: u64,
+    dir: PathBuf,
     links: std::rc::Rc<TranscriptLinks>,
     paths: Vec<(PathBuf, bool)>,
     checked: Instant,
@@ -1808,7 +1816,7 @@ pub(crate) struct PageDoc {
     pub first: (u64, usize),
     /// The tables of keys the messages' ticket marks name, by place
     /// (T-1576), one per message, kept as each was laid out.
-    pub tables: std::rc::Rc<Vec<std::rc::Rc<Vec<String>>>>,
+    pub tables: std::rc::Rc<Vec<std::rc::Rc<Vec<crate::rich::MarkedLink>>>>,
     /// Which of `tables` each row's marks read (`u32::MAX`: none).
     pub row_table: std::rc::Rc<Vec<u32>>,
 }
@@ -1842,7 +1850,7 @@ pub(crate) struct PageMessage {
     /// Each link's row within `rows`.
     pub link_rows: Vec<usize>,
     /// The keys `rows`' ticket marks name, by place (T-1576).
-    pub keys: std::rc::Rc<Vec<String>>,
+    pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1856,7 +1864,25 @@ impl TicketLink {
     /// What `c` copies, and the word its status names it by.
     pub(crate) fn copied(&self) -> (&'static str, String) {
         let subject = if self.target == LinkTarget::Command { "command" } else { "link" };
-        (subject, self.text.clone())
+        let text = match &self.target {
+            LinkTarget::Url(url) => url,
+            _ => &self.text,
+        };
+        (subject, text.clone())
+    }
+
+    fn matches_target(&self, target: &LinkTarget) -> bool {
+        match (&self.target, target) {
+            (LinkTarget::Url(a), LinkTarget::Url(b)) if a != b => {
+                use mesimon_core::forge::PrIdentity;
+                let suffix = |url: &str| url.find(['?', '#']).unwrap_or(url.len());
+                PrIdentity::from_url(a).is_some_and(|id| {
+                    PrIdentity::from_url(b).as_ref() == Some(&id)
+                        && a[suffix(a)..] == b[suffix(b)..]
+                })
+            }
+            _ => self.target == *target,
+        }
     }
 
     /// The row's kind word.
@@ -1864,6 +1890,7 @@ impl TicketLink {
         match self.target {
             LinkTarget::Attachment { .. } => "image",
             LinkTarget::Url(_) => "url",
+            LinkTarget::UnresolvedPr { .. } => "ref",
             LinkTarget::Ticket(_) => "ticket",
             LinkTarget::File { .. } => "file",
             LinkTarget::Command => "command",
@@ -2338,6 +2365,8 @@ pub struct App {
     /// line marks them.
     pub prs: Vec<mesimon_core::command::PrItem>,
     pub forge: mesimon_core::command::ForgeStatus,
+    pr_links: pr_preview::PrLinks,
+    pr_interest: pr_preview::PreviewInterest,
     /// What each card's pull requests looked like when the cursor last
     /// rested on it (T-739): the `news` showing's memory, the spoke's rule.
     pub(crate) pr_seen: std::collections::HashMap<ulid::Ulid, u64>,
@@ -2710,7 +2739,7 @@ pub struct App {
     pub tip_area: std::cell::RefCell<Option<crate::ui::TipArea>>,
     /// The ticket whose tip is up and when it began to rise (T-1576), on
     /// the injected clock; `None` while no tip shows.
-    pub tip_rise: std::cell::Cell<Option<(ulid::Ulid, u64)>>,
+    pub tip_rise: std::cell::Cell<Option<(u64, u64)>>,
     /// The ticket whose page the conversations below belong to: another
     /// ticket's page drops them, the board in between does not.
     pub page_ticket: Option<ulid::Ulid>,
@@ -2734,7 +2763,8 @@ pub struct App {
     pub page_doc: std::cell::RefCell<Option<PageDoc>>,
     /// The keys the page's window names by place, gathered from the rows it
     /// showed last (T-1576), with the document's key.
-    pub page_shown_keys: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<String>>)>>,
+    pub page_shown_keys:
+        std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<crate::rich::MarkedLink>>)>>,
     /// Where the reader left the conversation's foot (T-1174): the
     /// document's pager key and its newest message's key at that moment.
     /// The jump pill counts the agent's messages after it, as Claude Code
@@ -2750,6 +2780,7 @@ pub struct App {
     /// The zone's picked link (`^n`): the session it belongs to and the
     /// link's place, so a conversation that grows under it keeps it.
     pub page_link: std::cell::RefCell<Option<(uuid::Uuid, LinkAt)>>,
+    page_link_restore: std::cell::RefCell<Option<(uuid::Uuid, LinkAt, LinkTarget)>>,
     /// When a pick was acted on (T-1192), on the injected clock: Enter or
     /// `c` flashes the link for `theme::LINK_ACK_MS` before it is let go.
     pub link_ack: Option<u64>,
@@ -3270,6 +3301,8 @@ impl App {
             worktrees: snap.worktrees,
             train_declined: std::collections::HashSet::new(),
             prs: snap.prs,
+            pr_links: Default::default(),
+            pr_interest: Default::default(),
             forge: snap.forge,
             pr_seen: std::collections::HashMap::new(),
             pr_passed: std::collections::HashMap::new(),
@@ -3370,6 +3403,7 @@ impl App {
             page_shown_keys: std::cell::RefCell::new(None),
             page_unseen: std::cell::Cell::new(None),
             page_link: std::cell::RefCell::new(None),
+            page_link_restore: Default::default(),
             link_ack: None,
             page_zone: std::cell::Cell::new(true),
             page_desc_folds: std::cell::Cell::new(false),
@@ -3985,8 +4019,9 @@ impl App {
         let Some(t) = self.open_transcript_view() else { return std::rc::Rc::new(Vec::new()) };
         // The memo is the message's: a turn of the page misses it.
         let key = t.message().map_or(0, crate::transcript::doc_key);
+        let dir = self.link_dir(t.ticket);
         if let Some(cache) = self.transcript_links_cache.borrow().as_ref() {
-            if cache.message == key {
+            if cache.message == key && cache.dir == dir {
                 return std::rc::Rc::clone(&cache.links);
             }
         }
@@ -3999,6 +4034,7 @@ impl App {
         let links = std::rc::Rc::new(links);
         *self.transcript_links_cache.borrow_mut() = Some(ResolvedTranscript {
             message: key,
+            dir,
             links: std::rc::Rc::clone(&links),
             paths,
             checked: Instant::now(),
@@ -4072,6 +4108,8 @@ impl App {
             _ => {}
         }
         *self.page_link.borrow_mut() = None;
+        self.page_link_restore.borrow_mut().take();
+        self.set_pr_anchor(None);
         self.ctx_dirty();
     }
 
@@ -4092,9 +4130,15 @@ impl App {
         if !self.pick_live() {
             return None;
         }
+        let link = self.picked_link()?;
+        if key == Key::Enter {
+            if let LinkTarget::UnresolvedPr { reason, .. } = link.target {
+                self.status = reason.words().into();
+                return Some(Ok(()));
+            }
+        }
         let ctx = self.ctx();
         let verb = keymap::resolve(Scope::Link, key, &ctx)?;
-        let link = self.picked_link()?;
         Some(match verb {
             Verb::LinkLetGo => {
                 self.let_go_link();
@@ -5217,6 +5261,7 @@ impl App {
         }
         let joined_before = self.team.board.as_ref().map(|b| b.role != "owner");
         let crown_was = self.board.crown;
+        let old_reviewed_prs = self.board.reviewed_prs;
         // Where each touched card stood before this snapshot (T-544): a
         // move's trail starts at the place this board last drew it.
         let placed: std::collections::HashMap<ulid::Ulid, (String, String)> = crown_touches
@@ -5249,13 +5294,12 @@ impl App {
             .cloned()
             .collect();
         self.archived = archived;
-        self.lay_archive(&mut board);
+        let archive_changed = self.lay_archive(&mut board);
         self.lay_held(&mut board);
         self.note_lowered_hands(&board);
         let held = self.rail_key();
         self.prune_collect(&board);
         self.board = Arc::new(board);
-        self.transcript_links_dirty();
         self.settle_key_cache();
         self.reindex_columns();
         self.grace = grace;
@@ -5301,8 +5345,17 @@ impl App {
         self.usage = usage;
         self.costs = costs;
         self.board_cost = board_cost;
-        self.take_prs(prs);
+        if self.forge.pr_epoch != forge.pr_epoch
+            || self.forge.pr_preview != forge.pr_preview
+            || self.forge.pr_inventory.repositories != forge.pr_inventory.repositories
+        {
+            self.reset_pr_interest();
+        }
+        let resolution_changed = archive_changed
+            || self.forge.pr_inventory != forge.pr_inventory
+            || old_reviewed_prs != self.board.reviewed_prs;
         self.forge = forge;
+        self.take_snapshot_prs(prs, resolution_changed);
         self.links = links;
         self.absorb_board_touches(board_touches);
         self.crown_docs = crown_docs;
@@ -6139,6 +6192,9 @@ impl App {
         };
         let moving = self.fast_frames();
         let mut wait = self.frame_wait(moving);
+        if let Some(pr) = self.pr_preview_wait() {
+            wait = wait.min(pr);
+        }
         if dirty {
             wait = Duration::ZERO;
         } else if let Some(at) = deadline {
@@ -6215,6 +6271,13 @@ impl App {
 
     /// One terminal event; returns whether the screen changed.
     pub(crate) fn on_event(&mut self, ev: TermEvent) -> Result<bool> {
+        if matches!(ev, TermEvent::Resize(..) | TermEvent::FocusLost)
+            || matches!(ev, TermEvent::Mouse(mouse)
+                if matches!(mouse.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    | MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight))
+        {
+            self.set_pr_anchor(None);
+        }
         // A key, a paste or the mouse is the person (T-870); the terminal
         // saying whether they are looking is not.
         if !matches!(ev, TermEvent::FocusGained | TermEvent::FocusLost | TermEvent::Resize(..)) {
@@ -6372,6 +6435,7 @@ impl App {
             dirty |= self.poll_key_resolve();
             dirty |= self.poll_held();
             self.poll_pickup();
+            dirty |= self.poll_pr_preview();
         }
         dirty |= self.poll_board_replies();
         dirty |= self.peek_cache.display_changed();
@@ -7643,7 +7707,16 @@ impl App {
     /// The snapshot's pull requests (T-803): one whose pipeline turned
     /// `passed` since the last snapshot is news for `PR_PASSED_MS`. A PR
     /// first seen passed is not: nothing changed in front of the person.
+    #[cfg(test)]
     pub(crate) fn take_prs(&mut self, prs: Vec<mesimon_core::command::PrItem>) {
+        self.take_snapshot_prs(prs, self.pr_links.inventory_changed(&self.forge.pr_inventory));
+    }
+
+    fn take_snapshot_prs(
+        &mut self,
+        prs: Vec<mesimon_core::command::PrItem>,
+        resolution_changed: bool,
+    ) {
         let now = (self.now)();
         let same = |a: &mesimon_core::command::PrItem, b: &mesimon_core::command::PrItem| {
             (a.ticket, a.number) == (b.ticket, b.number) && a.repo == b.repo
@@ -7653,7 +7726,11 @@ impl App {
                 self.pr_passed.insert((p.ticket, p.repo.clone(), p.number), now);
             }
         }
+        let changed = self.prs != prs;
         self.prs = prs;
+        if changed || resolution_changed {
+            self.refresh_pr_links();
+        }
         let prs = &self.prs;
         self.pr_passed.retain(|(t, r, n), at| {
             now.saturating_sub(*at) < PR_PASSED_MS
@@ -10553,6 +10630,7 @@ impl App {
         self.key_asking = None;
         self.tip_wanted.set(None);
         self.key_epoch += 1;
+        self.reset_pr_interest();
         self.links_dirty();
     }
 
@@ -10606,6 +10684,7 @@ impl App {
             Some(Response::Tickets { tickets, prs }) => (tickets, prs),
             Some(_) => {
                 self.archive = Some(HeldArchive::default());
+                self.refresh_pr_links();
                 // A page held open on the key cache's word alone has no
                 // archive coming to show it (T-1584).
                 self.clamp_screen();
@@ -10617,7 +10696,8 @@ impl App {
         self.key_cache
             .retain(|_, k| k.as_ref().is_none_or(|k| tickets.iter().any(|t| t.id == k.id)));
         Self::hold_archive(&mut self.archive, Arc::make_mut(&mut self.board), tickets, prs);
-        self.transcript_links_dirty();
+        self.refresh_pr_links();
+        self.settle_key_cache();
         self.clamp_screen();
         true
     }
@@ -10648,10 +10728,9 @@ impl App {
     /// still wanted, and mark them for asking again. A page whose ticket
     /// left the snapshot this very pass asks now, or `clamp_screen` reads
     /// the ticket as deleted and leaves the page.
-    fn lay_archive(&mut self, board: &mut Board) {
+    fn lay_archive(&mut self, board: &mut Board) -> bool {
         if !self.wants_archive(board) {
-            self.archive = None;
-            return;
+            return self.archive.take().is_some_and(|a| !a.prs.is_empty());
         }
         if self.archive.is_none() {
             if let Some(Response::Tickets { tickets, prs }) = self.ask_archive() {
@@ -10671,13 +10750,16 @@ impl App {
                     held.stale = true;
                 }
             }
-            return;
+            return self.archive.as_ref().is_some_and(|a| !a.prs.is_empty());
         }
-        let Some(held) = self.archive.as_mut() else { return };
+        let Some(held) = self.archive.as_mut() else { return false };
         held.stale = true;
-        held.inserted =
+        let inserted =
             held.tickets.iter().filter(|t| board.ticket(t.id).is_none()).map(|t| t.id).collect();
+        let changed = !held.prs.is_empty() && held.inserted != inserted;
+        held.inserted = inserted;
         Self::lay_tickets(board, &held.tickets);
+        changed
     }
 
     /// The archived tickets the board lacks join it; one it carries — live
@@ -10706,7 +10788,9 @@ impl App {
     /// a parked record of an archived ticket.
     pub(crate) fn poll_held(&mut self) -> bool {
         let Some(ticket) = self.shown_archived() else {
-            self.held = None;
+            if self.held.take().is_some() {
+                self.refresh_pr_links();
+            }
             return false;
         };
         if self.held.as_ref().is_some_and(|h| h.ticket == ticket && !h.stale) {
@@ -10720,14 +10804,16 @@ impl App {
         ) else {
             return false;
         };
-        let Response::Sessions { sessions, cost, worktree } = response else {
+        let Response::Sessions { sessions, cost, worktree, pr_repository } = response else {
             self.held = Some(Held { ticket, ..Default::default() });
+            self.refresh_pr_links();
             return false;
         };
         let board = Arc::make_mut(&mut self.board);
         board.sessions.retain(|s| !sessions.iter().any(|h| h.id == s.id));
         board.sessions.extend(sessions.iter().cloned());
-        self.held = Some(Held { ticket, sessions, cost, worktree, stale: false });
+        self.held = Some(Held { ticket, sessions, cost, worktree, pr_repository, stale: false });
+        self.refresh_pr_links();
         true
     }
 
@@ -11467,6 +11553,9 @@ impl App {
                 .filter(|e| e.reading)
                 .is_some_and(|e| !self.reader_links(e).is_empty()),
             link_command: self.cursor_link().is_some_and(|l| l.target == LinkTarget::Command),
+            link_unresolved: self
+                .cursor_link()
+                .is_some_and(|l| matches!(l.target, LinkTarget::UnresolvedPr { .. })),
             editor_word: self.editor().map_or("", |e| e.word),
             editor_pick: self.prefs.editor.unwrap_or(crate::prefs::AUTO),
             editor_from: self.editors.source().map_or("", crate::external::Source::words),
@@ -13667,7 +13756,7 @@ impl App {
             Verb::LinkFirst => {
                 if let Some(ticket) = self.subject() {
                     let links = self.fetch_links(ticket);
-                    match links.iter().find(|l| l.target != LinkTarget::Command) {
+                    match links.iter().find(|l| !matches!(l.target, LinkTarget::Command | LinkTarget::UnresolvedPr { .. })) {
                         Some(first) => self.open_link(first.clone()),
                         None => self.status = self.no_links_status(ticket),
                     }
@@ -21266,7 +21355,7 @@ impl App {
                 Source::Note(body) => self.push_links(ticket, &dir, body, &mut out),
                 Source::Pr(p) => {
                     let target = LinkTarget::Url(p.url.clone());
-                    if p.url.is_empty() || out.iter().any(|l| l.target == target) {
+                    if p.url.is_empty() || out.iter().any(|l| l.matches_target(&target)) {
                         continue;
                     }
                     out.push(TicketLink {
@@ -21321,7 +21410,7 @@ impl App {
     fn push_links(&self, ticket: ulid::Ulid, dir: &Path, body: &str, out: &mut Vec<TicketLink>) {
         for link in mesimon_core::links::extract(body) {
             let Some(link) = self.resolve_link(ticket, dir, &link, Path::is_file) else { continue };
-            if !out.iter().any(|o| o.target == link.target) {
+            if !out.iter().any(|o| o.matches_target(&link.target)) {
                 out.push(link);
             }
         }
@@ -21340,6 +21429,23 @@ impl App {
                 LinkTarget::Attachment { ticket, attachment: *attachment }
             }
             Found::Url(u) => LinkTarget::Url(u.clone()),
+            Found::Forge(reference) => match self.pr_links.resolve(Some(ticket), reference) {
+                pr_preview::Resolution::Path => {
+                    let Found::Path { path, line } = reference.path_candidate()? else {
+                        return None;
+                    };
+                    let full = resolve_link_path(dir, &path);
+                    if !is_file(&full) {
+                        return None;
+                    }
+                    LinkTarget::File { path: full, line }
+                }
+                pr_preview::Resolution::Plain => return None,
+                pr_preview::Resolution::Resolved(id) => LinkTarget::Url(id.url()),
+                pr_preview::Resolution::Unresolved(reason) => {
+                    LinkTarget::UnresolvedPr { spelling: reference.spelling.clone(), reason }
+                }
+            },
             Found::Ticket(key) => {
                 // The board's ticket, else an archived one the key cache
                 // found (T-1584).
@@ -21421,6 +21527,7 @@ impl App {
             // Enter is unbound on one (T-1141); the first-link road skips them.
             LinkTarget::Command => self.status = "c copies the command".into(),
             LinkTarget::Url(url) => self.open_outside(url),
+            LinkTarget::UnresolvedPr { reason, .. } => self.status = reason.words().into(),
             LinkTarget::Attachment { ticket, attachment } => {
                 match self.req(Command::ReadAttachment { ticket, attachment }) {
                     Response::FileAttachment { path, .. } => {
@@ -22051,7 +22158,12 @@ pub(crate) mod test_support {
                         .filter(|s| s.ticket == ticket)
                         .cloned()
                         .collect();
-                    return Ok(Response::Sessions { sessions, cost: None, worktree: None });
+                    return Ok(Response::Sessions {
+                        sessions,
+                        cost: None,
+                        worktree: None,
+                        pr_repository: None,
+                    });
                 }
                 Command::ArchivedTickets => {
                     let tickets = self.board.archived_tickets().into_iter().cloned().collect();

@@ -308,7 +308,11 @@ impl World {
                     .collect(),
                 cost: None,
                 worktree: self.worktrees.iter().find(|w| w.ticket == ticket).cloned(),
+                pr_repository: None,
             },
+            Command::ReadPrPreview { .. } => {
+                Response::PrPreview { preview: mesimon_core::command::PrPreview::Unavailable }
+            }
             Command::ResolveTicketKeys { keys } => Response::TicketKeys {
                 found: keys
                     .iter()

@@ -1,0 +1,30 @@
+ NOTE   mesimon › kanban-tui › Fix OSC-11 detection
+
+ NEW NOTE
+
+ See api!66
+   ╭───┴─────────────────────────────────────╮
+   │ Fix retry ordering                      │
+   │ group/api!66 ∙ draft                    │
+   │ CI passed ∙ approved ∙ deployed staging │
+   ╰─────────────────────────── enter open ──╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ LINK  enter open ∙ c copy ∙ ^n ^p link ∙ esc let go

@@ -91,7 +91,7 @@ pub(crate) struct RichCache {
     pub flavor: crate::theme::Flavor,
     pub rows: std::rc::Rc<Vec<Line<'static>>>,
     /// The keys the rows' ticket marks name, by place (T-1576).
-    pub keys: std::rc::Rc<Vec<String>>,
+    pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
 }
 
 pub(crate) struct Description {

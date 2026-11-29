@@ -54056,3 +54056,28 @@ Mutations checked: no `links_dirty`, no preview `tip_area`, no `clamp_screen` ke
 clamp on a refused read each fail them. `cargo fmt` also reformatted two pre-existing spots in
 `daemon/src/crowndocs.rs` (formatting only). `command.rs` changed: the full workspace suite runs
 after merge.
+
+## Pull request links open immediately and read details on intent (T-1585)
+
+Conversation windows, the transcript dialog and note readers share the same forge
+reference parser and exact layout marks. Inline note previews use T-1584's tip
+area. Bare refs prefer the source ticket's own set, then its checkout, then a
+complete single-repository inventory. A numbered match on another ticket cannot
+select the project. An own match wins over prose guards. Qualified refs use
+known paths or an unambiguous project leaf, so dotted GitLab groups keep their
+spelling. Only a changed identity set or repository inventory invalidates the
+resolved link layouts. Metadata changes repaint from the current details.
+
+Opening and copying use the destination immediately. The grey hanging tip reads
+snapshot details first. A cold walk or a 250 ms hover submits a local-only
+request keyed by forge, host, project and number. The daemon validates the
+board's trusted host and reader and admits one off-writer single-object read
+with a 3-second deadline. Hits, misses and cooldowns stay in memory. Polling
+cannot start work. A preview stays outside the sampler, ticket bindings and
+merge gates. Older daemons supply ordinary links and any details already held.
+
+The proposal review ruled out board-wide number matching because the same
+number can open the wrong project. Counted gh/glab fixtures exercise the lazy
+read, duplicate clients, timeout, cooldown and writer responsiveness. Frozen
+frames cover loaded, loading and fallback tips at 120×30 and 80×24. The
+interactive terminal check belongs to the standing verifier after merge.

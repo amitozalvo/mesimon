@@ -5255,3 +5255,220 @@ fn a_watched_tickets_later_pr_merge_wakes_the_crown() {
     let _ = c.request(Command::Shutdown);
     let _ = std::fs::remove_dir_all(&stub_dir);
 }
+
+#[test]
+fn pr_preview_deduplicates_two_clients_without_holding_the_writer_or_binding_a_pr() {
+    use mesimon_core::command::PrPreview;
+    use mesimon_core::forge::PrIdentity;
+    let (stub, path) = gh_stub("pr-preview");
+    let cli = stub.join("gh");
+    let script = GH_STUB.replace(
+        "    view=\"$(dirname",
+        "    dir=\"$(dirname \"$MSMN_GH_PRS\")\"\n\
+         \x20   while [ -f \"$dir/hold.$3\" ]; do sleep 0.05; done\n\
+         \x20   view=\"$(dirname",
+    ).replace(
+        "    cat \"$view\" ;;",
+        "    if [ \"$(cat \"$view\")\" = limited ]; then echo 'HTTP 429 Retry-After: 30' >&2; exit 1; fi\n\
+         \x20   cat \"$view\" ;;",
+    );
+    std::fs::write(cli, script).unwrap();
+    let prs = stub.join("prs.json");
+    let log = stub.join("calls.log");
+    write(&prs, "[]");
+    write(&stub.join("view.42.json"), &numbered_pr(42, "another", "", false));
+    write(&stub.join("view.43.json"), "gone");
+    write(&stub.join("view.45.json"), "limited");
+    let Some(h) = Harness::boot_with_env(
+        "pr-preview",
+        Some(SILENT_STUB),
+        &[
+            ("PATH", &path),
+            ("MESIMON_FORGE_EVERY_MS", "500"),
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+            ("MESIMON_FORGE_BACKOFF_MS", "1500"),
+            ("MSMN_GH_PRS", &prs.to_string_lossy()),
+            ("MSMN_GH_LOG", &log.to_string_lossy()),
+        ],
+    ) else {
+        let _ = std::fs::remove_dir_all(stub);
+        return;
+    };
+    init_repo(&h.repo, "one.txt", "one\n");
+    git(&h.repo, &["remote", "add", "origin", "https://github.com/example/forge.git"]);
+    let mut first = h.client("preview-a");
+    let mut second = h.client("preview-b");
+    let new_cmd = |n, start| Command::ReadPrPreview {
+        identity: PrIdentity::from_url(&format!("https://github.com/example/forge/pull/{n}"))
+            .unwrap(),
+        start,
+    };
+    let count = |prefix: &str| {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    let read = |client: &mut TestClient, n, start| {
+        let Response::PrPreview { preview } = client.request(new_cmd(n, start)) else {
+            panic!("expected preview receipt");
+        };
+        preview
+    };
+    assert_eq!(read(&mut first, 42, true), PrPreview::Unavailable, "main/train road");
+    assert_eq!(count("pr view "), 0);
+    through_prs(&mut first);
+    let (ticket, ..) = cut(&mut first, "existing card");
+    wait_until(Duration::from_secs(10), "forge probe to answer", || {
+        matches!(first.request(Command::Snapshot), Response::Board { forge, .. }
+            if forge.present && forge.pr_preview && forge.pr_inventory.complete
+                && forge.pr_inventory.tickets.contains_key(&ticket))
+    });
+    let card_before = serde_json::to_value(first.board().ticket(ticket)).unwrap();
+    let forge_before = std::fs::read(h.paths.forge_file()).ok();
+    assert_eq!(read(&mut first, 42, false), PrPreview::Unavailable);
+    assert_eq!(count("pr view "), 0, "poll and ordinary sampling do not start previews");
+
+    let invalid = |host: &str, path: &str| Command::ReadPrPreview {
+        identity: PrIdentity {
+            forge: mesimon_core::forge::Forge::GitHub,
+            host: host.into(),
+            path: path.into(),
+            number: 42,
+        },
+        start: true,
+    };
+    for (host, path) in [("elsewhere.invalid", "example/forge"), ("github.com", "example/-opt")] {
+        assert!(matches!(
+            first.request(invalid(host, path)),
+            Response::PrPreview { preview: PrPreview::Unavailable }
+        ));
+    }
+    for who in [
+        Principal::Agent { session: uuid::Uuid::nil() },
+        Principal::Peer { board: "/tmp/peer".into() },
+        Principal::Automation { rule: "test".into() },
+        Principal::Remote { member: "other".into() },
+        Principal::Paired { device: "phone".into(), grant: "test".into() },
+    ] {
+        assert!(matches!(first.send(who, new_cmd(42, true)), Response::Err { .. }));
+    }
+    assert_eq!(count("pr view "), 0, "a rejected identity or principal starts nothing");
+
+    let hold = stub.join("hold.42");
+    write(&hold, "");
+    assert_eq!(read(&mut first, 42, true), PrPreview::Pending);
+    wait_until(Duration::from_secs(2), "preview subprocess to start", || count("pr view 42 ") == 1);
+    assert_eq!(read(&mut second, 42, true), PrPreview::Pending);
+    assert_eq!(read(&mut second, 43, true), PrPreview::Busy);
+    assert!(matches!(
+        second.try_send_within(Principal::Local, Command::Snapshot, Duration::from_secs(1)),
+        Some(Response::Board { .. })
+    ));
+    std::fs::remove_file(hold).unwrap();
+    wait_until(
+        Duration::from_secs(2),
+        "shared result",
+        || matches!(read(&mut second, 42, false), PrPreview::Hit { pr } if pr.pipeline == "passed"),
+    );
+    assert!(matches!(read(&mut first, 42, true), PrPreview::Hit { .. }));
+    assert_eq!(count("pr view 42 "), 1);
+
+    assert_eq!(read(&mut first, 43, true), PrPreview::Pending);
+    wait_until(Duration::from_secs(2), "negative result", || {
+        read(&mut first, 43, false) == PrPreview::Gone
+    });
+    assert_eq!(read(&mut second, 43, true), PrPreview::Gone);
+    assert_eq!(count("pr view 43 "), 1);
+
+    // A blocked child must release the preview slot after its own 3 s budget.
+    write(&stub.join("hold.44"), "");
+    assert_eq!(read(&mut first, 44, true), PrPreview::Pending);
+    wait_until(Duration::from_secs(5), "preview deadline", || {
+        read(&mut first, 44, false) == PrPreview::Unavailable
+    });
+    assert_eq!(read(&mut second, 44, true), PrPreview::Unavailable);
+    assert_eq!(count("pr view 44 "), 1);
+
+    assert_eq!(read(&mut first, 45, true), PrPreview::Pending);
+    wait_until(Duration::from_secs(2), "rate-limit answer", || {
+        read(&mut first, 45, false) == PrPreview::Unavailable
+    });
+    assert_eq!(read(&mut first, 46, true), PrPreview::Unavailable);
+    assert_eq!(count("pr view 46 "), 0, "preview cooldown covers the whole host");
+    let lists = count("pr list");
+    wait_until(Duration::from_secs(4), "ordinary sampler unaffected by the preview", || {
+        count("pr list") > lists
+    });
+
+    assert!(prs_of(&mut second).is_empty());
+    assert_eq!(serde_json::to_value(second.board().ticket(ticket)).unwrap(), card_before);
+    assert_eq!(std::fs::read(h.paths.forge_file()).ok(), forge_before);
+    drop(h);
+    let _ = std::fs::remove_dir_all(stub);
+}
+
+#[test]
+fn pr_preview_reads_gitlabs_head_pipeline_in_one_call() {
+    use mesimon_core::command::PrPreview;
+    use mesimon_core::forge::PrIdentity;
+    let (stub, path) = gh_stub("mr-preview");
+    let cli = stub.join("glab");
+    std::fs::write(&cli, GLAB_STUB).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let log = stub.join("calls.log");
+    let base = stub.join("mr");
+    let url = "https://gitlab.example.com/my.group/api/-/merge_requests/66";
+    write(
+        &stub.join("mr.66"),
+        &format!(
+            r#"{{
+        "iid":66,"title":"Fix retry ordering","web_url":"{url}","state":"opened","draft":true,
+        "sha":"new","source_branch":"feature","target_branch":"main",
+        "head_pipeline":{{"id":11,"sha":"new","status":"success"}}
+    }}"#
+        ),
+    );
+    let Some(h) = Harness::boot_with_env(
+        "mr-preview",
+        Some(SILENT_STUB),
+        &[
+            ("PATH", &path),
+            ("MESIMON_FORGE_EVERY_MS", "500"),
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+            ("MSMN_GLAB_MR", &base.to_string_lossy()),
+            ("MSMN_GLAB_LOG", &log.to_string_lossy()),
+        ],
+    ) else {
+        let _ = std::fs::remove_dir_all(stub);
+        return;
+    };
+    init_repo(&h.repo, "one.txt", "one\n");
+    git(&h.repo, &["remote", "add", "origin", "https://gitlab.example.com/my.group/api.git"]);
+    let mut c = h.client("mr-preview");
+    through_prs(&mut c);
+    let _ = cut(&mut c, "existing card");
+    wait_until(
+        Duration::from_secs(10),
+        "GitLab to be probed",
+        || matches!(c.request(Command::Snapshot), Response::Board { forge, .. } if forge.present),
+    );
+    let read = |c: &mut TestClient, start| {
+        c.request(Command::ReadPrPreview { identity: PrIdentity::from_url(url).unwrap(), start })
+    };
+    assert!(matches!(read(&mut c, true), Response::PrPreview { preview: PrPreview::Pending }));
+    wait_until(Duration::from_secs(2), "one MR read", || {
+        matches!(read(&mut c, false), Response::PrPreview { preview: PrPreview::Hit { pr } }
+            if pr.state == "draft" && pr.pipeline == "passed" && pr.title == "Fix retry ordering")
+    });
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.lines().filter(|l| l.contains("/merge_requests/66")).count(), 1, "{calls}");
+    assert!(!calls.contains("/pipelines") && !calls.contains("/deployments"), "{calls}");
+    assert!(prs_of(&mut c).is_empty());
+    drop(h);
+    let _ = std::fs::remove_dir_all(stub);
+}

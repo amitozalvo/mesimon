@@ -1,0 +1,24 @@
+ NOTE   mesimon › kanban-tui › Fix OSC-11 detection
+
+ NEW NOTE
+
+ See !66
+   ╭──┴───────────────────╮
+   │ !66                  │
+   │ ambiguous repository │
+   ╰──────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ LINK  c copy ∙ ^n ^p link ∙ esc let go

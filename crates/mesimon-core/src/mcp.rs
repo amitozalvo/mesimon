@@ -2145,6 +2145,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::TicketSessions { .. }
         | Command::ArchivedTickets
         | Command::ResolveTicketKeys { .. }
+        | Command::ReadPrPreview { .. }
         | Command::WriteNote { .. }
         | Command::CreateCrownDoc { .. }
         | Command::WriteCrownDoc { .. }
@@ -4723,6 +4724,15 @@ mod tests {
             Command::TicketSessions { ticket: t },
             Command::ArchivedTickets,
             Command::ResolveTicketKeys { keys: vec!["T-1".into()] },
+            Command::ReadPrPreview {
+                identity: crate::forge::PrIdentity {
+                    forge: crate::forge::Forge::GitHub,
+                    host: "github.com".into(),
+                    path: "org/repo".into(),
+                    number: 1,
+                },
+                start: true,
+            },
             Command::WriteNote { ticket: t, note: None, text: "x".into(), rev: None },
             Command::CreateCrownDoc { scope: crate::command::CrownScope::Global, text: "x".into() },
             Command::WriteCrownDoc {

@@ -11,6 +11,7 @@ pub(super) enum ReadKey {
     /// reconnect epoch and the batch's hash, never the snapshot's sequence,
     /// so a snapshot landing mid-read keeps its answer.
     Keys(u64, u64),
+    PrPreview(u64, mesimon_core::forge::PrIdentity, bool),
 }
 impl ReadKey {
     fn slot(&self) -> usize {
@@ -20,6 +21,7 @@ impl ReadKey {
             Self::Held(..) => 2,
             Self::Tail(..) => 3,
             Self::Keys(..) => 4,
+            Self::PrPreview(..) => 5,
         }
     }
 }
@@ -28,7 +30,7 @@ impl ReadKey {
 pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pending ∙ draft kept";
 
 #[derive(Default)]
-pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 5]);
+pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 6]);
 
 /// One worker, with duplicate acknowledgements coalesced until the board
 /// reflects them. Navigation never waits for these incidental writes.

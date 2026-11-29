@@ -314,7 +314,7 @@ thread_local! {
     /// The keys marked in the render under way (T-1576), by place: the
     /// render's own table, taken with its rows (`take_marked`) and kept, or
     /// dropped, with them. Nothing outlives the layout that marked it.
-    static MARKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static MARKED: std::cell::RefCell<Vec<MarkedLink>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Whether a render is under way: the plain-text walks (`plain`, a
     /// card's summary) mark nothing and keep no table.
     static MARKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -323,24 +323,45 @@ thread_local! {
 /// The most places one layout's table holds: what a mark's colour can say.
 const MARK_PLACES: u32 = 1 << 17;
 
-/// A place in the render's table for one occurrence of `key`.
-fn mark_key(key: &str) -> Option<u32> {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum MarkedLink {
+    Ticket(String),
+    Forge(mesimon_core::links::ForgeRef),
+    PrUrl(String),
+}
+
+impl MarkedLink {
+    fn from_found(found: &mesimon_core::links::Found) -> Option<Self> {
+        use mesimon_core::links::Found;
+        match found {
+            Found::Ticket(key) => Some(Self::Ticket(key.clone())),
+            Found::Forge(reference) => Some(Self::Forge(reference.clone())),
+            Found::Url(url) if mesimon_core::forge::PrIdentity::from_url(url).is_some() => {
+                Some(Self::PrUrl(url.clone()))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A place in the render's table for one occurrence.
+fn mark_link(found: &mesimon_core::links::Found) -> Option<u32> {
     if !MARKING.with(std::cell::Cell::get) {
         return None;
     }
+    let link = MarkedLink::from_found(found)?;
     MARKED.with(|m| {
         let mut m = m.borrow_mut();
         let n = m.len() as u32;
         (n < MARK_PLACES).then(|| {
-            m.push(key.to_string());
+            m.push(link);
             n
         })
     })
 }
 
-/// The table of keys the last render marked (T-1576), by place: take it
-/// with the rows, before the next render starts its own.
-pub(crate) fn take_marked() -> Vec<String> {
+/// The table of links the last render marked, taken with its rows.
+pub(crate) fn take_marked() -> Vec<MarkedLink> {
     MARKED.with(|m| std::mem::take(&mut *m.borrow_mut()))
 }
 
@@ -352,14 +373,14 @@ pub(crate) fn take_marked() -> Vec<String> {
 /// mark can say, loses its mark and never borrows another key.
 #[derive(Default)]
 pub(crate) struct Gathered {
-    pub keys: Vec<String>,
+    pub keys: Vec<MarkedLink>,
     seen: std::collections::HashMap<(usize, u32), u32>,
 }
 
 impl Gathered {
     /// `line`'s marks, read in `table` (layout `id`'s), made to name places
     /// in `self.keys`.
-    pub(crate) fn remap(&mut self, line: &mut Line<'static>, id: usize, table: &[String]) {
+    pub(crate) fn remap(&mut self, line: &mut Line<'static>, id: usize, table: &[MarkedLink]) {
         for span in &mut line.spans {
             let Some(n) = span.style.underline_color.and_then(ticket_mark_of) else { continue };
             let place = match self.seen.get(&(id, n)) {
@@ -641,7 +662,7 @@ fn joined(lines: &[String], newline: Newline) -> String {
     let mut s = String::new();
     for l in lines {
         if !s.is_empty() && !s.ends_with('\n') {
-            s.push(if newline == Newline::Break { '\n' } else { ' ' });
+            s.push(if newline == Newline::Break { '\n' } else { '\x0b' });
         }
         s.push_str(l);
     }
@@ -781,49 +802,55 @@ fn list_marker(body: &str) -> Option<(Option<String>, &str)> {
 
 /// Split bare targets before wrapping. Classification is the Links parser's;
 /// punctuation and neighboring prose retain their original styling.
-fn target_runs(text: &str, emph: Emph, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
-    use mesimon_core::links::{extract, Found};
+fn target_runs(
+    text: &str,
+    emph: Emph,
+    selected: Option<&mesimon_core::links::Found>,
+    prefix: &str,
+    shorthand: bool,
+) -> Vec<Run> {
+    use mesimon_core::links::classify_word;
     let mut out = Vec::new();
     let mut from = 0;
     let mut offset = 0;
+    let mut line = prefix.to_owned();
+    let words = |text: &str| text.replace('\x0b', " ");
     for token in text.split_inclusive(char::is_whitespace) {
-        let found = extract(token);
-        // The selected target, else a ticket key (T-1576): split out and
-        // marked, each with what the link finder read it as.
-        let mark = match found.iter().find(|link| Some(&link.target) == selected) {
-            Some(link) => {
-                Some((link.target.spelling(), Emph { selected: true, occ: fresh_occ(), ..emph }))
+        let mark = classify_word(token.trim_end(), &line, shorthand).and_then(|found| {
+            let style = if Some(&found) == selected {
+                Emph { selected: true, occ: fresh_occ(), ..emph }
+            } else {
+                let place = mark_link(&found)?;
+                Emph { ticket: Some(place), occ: fresh_occ(), ..emph }
+            };
+            let needle = found.spelling();
+            let start = offset + token.find(&needle)?;
+            Some((start, start + needle.len(), style))
+        });
+        if let Some((start, end, marked)) = mark {
+            if start > from {
+                out.push(Run { text: words(&text[from..start]), emph });
             }
-            None => match found.as_slice() {
-                [link] => match &link.target {
-                    Found::Ticket(key) => mark_key(key)
-                        .map(|n| (key.clone(), Emph { ticket: Some(n), occ: fresh_occ(), ..emph })),
-                    _ => None,
-                },
-                _ => None,
-            },
-        };
-        if let Some((needle, marked)) = mark {
-            if let Some(at) = token.find(&needle) {
-                let start = offset + at;
-                if start > from {
-                    out.push(Run { text: text[from..start].into(), emph });
-                }
-                let end = start + needle.len();
-                out.push(Run { text: text[start..end].into(), emph: marked });
-                from = end;
-            }
+            out.push(Run { text: text[start..end].into(), emph: marked });
+            from = end;
         }
         offset += token.len();
+        if token.ends_with(['\n', '\x0b']) {
+            line.clear();
+        } else {
+            line.push_str(token);
+            if line.len() > 256 {
+                let cut = line.ceil_char_boundary(line.len() - 128);
+                line.drain(..cut);
+            }
+        }
     }
     if from < text.len() {
-        out.push(Run { text: text[from..].into(), emph });
+        out.push(Run { text: words(&text[from..]), emph });
     }
     out
 }
 
-/// A code span that is a command (T-1141): marked past its prompt when it
-/// is the selected one, and no other target looked for in it.
 fn command_runs(
     text: &str,
     command: &str,
@@ -850,14 +877,16 @@ fn mark_literal(
     spans
         .into_iter()
         .flat_map(|span| {
-            target_runs(&span.content, Emph::default(), selected).into_iter().map(move |run| {
-                let style = match run.emph {
-                    Emph { selected: true, occ, .. } => picked_at(span.style, occ),
-                    Emph { ticket: Some(n), .. } => ticket_marked(span.style, n),
-                    _ => span.style,
-                };
-                Span::styled(run.text, style)
-            })
+            target_runs(&span.content, Emph::default(), selected, "", false).into_iter().map(
+                move |run| {
+                    let style = match run.emph {
+                        Emph { selected: true, occ, .. } => picked_at(span.style, occ),
+                        Emph { ticket: Some(n), .. } => ticket_marked(span.style, n),
+                        _ => span.style,
+                    };
+                    Span::styled(run.text, style)
+                },
+            )
         })
         .collect()
 }
@@ -922,9 +951,12 @@ fn push_run(
     cur: &mut String,
     emph: Emph,
     selected: Option<&mesimon_core::links::Found>,
+    preceding: &[char],
 ) {
     if !cur.is_empty() {
-        out.extend(target_runs(&std::mem::take(cur), emph, selected));
+        let start = preceding.len().saturating_sub(cur.chars().count());
+        let prefix: String = preceding[start.saturating_sub(128)..start].iter().collect();
+        out.extend(target_runs(&std::mem::take(cur), emph, selected, &prefix, true));
     }
 }
 
@@ -1017,12 +1049,12 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
                 let text: String = chars[i + ticks..close].iter().collect();
                 let text = text.trim().to_string();
                 if !text.is_empty() {
-                    push_run(&mut out, &mut cur, emph, selected);
+                    push_run(&mut out, &mut cur, emph, selected, &chars[..i]);
                     let mut e = emph;
                     e.code = true;
                     let mut runs = match mesimon_core::links::inline_command(&text) {
                         Some(command) => command_runs(&text, &command, e, selected),
-                        None => target_runs(&text, e, selected),
+                        None => target_runs(&text, e, selected, "", false),
                     };
                     if let Some(first) = runs.first_mut() {
                         first.emph.code_start = true;
@@ -1047,7 +1079,7 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
         }
         if c == '[' || (c == '!' && chars.get(i + 1) == Some(&'[')) {
             if let Some((runs, next)) = link(&chars, i, emph, selected) {
-                push_run(&mut out, &mut cur, emph, selected);
+                push_run(&mut out, &mut cur, emph, selected, &chars[..i]);
                 out.extend(runs);
                 i = next;
                 continue;
@@ -1061,7 +1093,7 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
                 // its closing `***` ends `*` here and `**` on the next pass.
                 if let Some(&(oc, olen)) = open.last() {
                     if oc == c && run_len(&chars, i) >= olen && closes(&chars, i, olen) {
-                        push_run(&mut out, &mut cur, emph, selected);
+                        push_run(&mut out, &mut cur, emph, selected, &chars[..i]);
                         open.pop();
                         *flag(&mut emph, c, olen) = false;
                         i += olen;
@@ -1072,7 +1104,7 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
                     && opens(&chars, i, len)
                     && has_closer(&chars, i + len, c, len)
                 {
-                    push_run(&mut out, &mut cur, emph, selected);
+                    push_run(&mut out, &mut cur, emph, selected, &chars[..i]);
                     open.push((c, len));
                     *flag(&mut emph, c, len) = true;
                     i += len;
@@ -1083,7 +1115,7 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
         cur.push(c);
         i += 1;
     }
-    push_run(&mut out, &mut cur, emph, selected);
+    push_run(&mut out, &mut cur, emph, selected, &chars[..i]);
     out
 }
 
@@ -1148,9 +1180,10 @@ fn link(
     let label_runs = inline(&label, None);
     OCC.with(|c| c.set(counted));
     MARKED.with(|m| m.borrow_mut().truncate(places));
-    let ticket = match mesimon_core::links::classify_target(&url) {
-        Some(mesimon_core::links::Found::Ticket(key)) if !marked => mark_key(&key),
-        _ => None,
+    let ticket = if marked {
+        None
+    } else {
+        mesimon_core::links::classify_target(&url).as_ref().and_then(mark_link)
     };
     let occ = if marked || ticket.is_some() { fresh_occ() } else { 0 };
     let mut runs: Vec<Run> = label_runs

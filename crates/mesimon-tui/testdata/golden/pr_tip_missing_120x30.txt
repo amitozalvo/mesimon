@@ -1,0 +1,30 @@
+ NOTE   mesimon › kanban-tui › Fix OSC-11 detection
+
+ NEW NOTE
+
+ See api!66
+   ╭───┴───────────╮
+   │ group/api!66  │
+   │ not found     │
+   ╰───────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ enter edit ∙ ^n link ∙ w unwrap ∙ esc close                                                                     ? keys

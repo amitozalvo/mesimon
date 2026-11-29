@@ -561,6 +561,12 @@ pub enum Command {
     /// All archived tickets, newest archive first, and their searchable PRs.
     /// A routine snapshot includes an archived ticket only while it has a pane.
     ArchivedTickets,
+    /// Local-only, on-demand metadata for a PR link. Polls cannot start work.
+    ReadPrPreview {
+        identity: crate::forge::PrIdentity,
+        #[serde(default)]
+        start: bool,
+    },
     /// The archived tickets wearing these keys (T-1584): what a page or a
     /// reader names that its snapshot lacks, a few hundred bytes instead of
     /// the whole archive. A key no archived ticket wears is left out; past
@@ -1826,6 +1832,7 @@ impl Command {
             | ReadNotes { .. }
             | TicketSessions { .. }
             | ArchivedTickets
+            | ReadPrPreview { .. }
             | ResolveTicketKeys { .. }
             | AgentGetTicket { .. }
             | AgentReadTicket { .. }
@@ -2551,6 +2558,8 @@ pub enum Response {
         cost: Option<crate::cost::TicketCost>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree: Option<WorktreeItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr_repository: Option<PrRepository>,
     },
     /// ArchivedTickets' answer: every archived ticket, newest archive first.
     Tickets {
@@ -2558,6 +2567,9 @@ pub enum Response {
         /// The picker searches PRs across every archived ticket in the list.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prs: Vec<PrItem>,
+    },
+    PrPreview {
+        preview: PrPreview,
     },
     /// ResolveTicketKeys' answer (T-1584): the archived tickets found.
     TicketKeys {
@@ -4241,10 +4253,44 @@ impl PrItem {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PrPreview {
+    Hit { pr: PrItem },
+    Gone,
+    Pending,
+    Busy,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PrRepository {
+    pub host: String,
+    pub path: String,
+    #[serde(default)]
+    pub forge: Option<crate::forge::Forge>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrInventory {
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default)]
+    pub repositories: std::collections::BTreeSet<PrRepository>,
+    #[serde(default)]
+    pub tickets: std::collections::BTreeMap<ulid::Ulid, PrRepository>,
+}
+
 /// The forge road's standing (T-739): whether a CLI reads one at all, and
 /// the trouble while a repository cannot be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeStatus {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pr_preview: bool,
+    #[serde(default)]
+    pub pr_inventory: PrInventory,
+    #[serde(default)]
+    pub pr_epoch: u64,
     /// A signed-in `gh` or `glab` reads some repository of this board.
     #[serde(default)]
     pub present: bool,
@@ -5297,5 +5343,31 @@ mod tests {
         let long = sanitize_prompt(&"é".repeat(9000)).expect("under the cap").expect("non-empty");
         assert_eq!(long.chars().count(), 9000);
         assert!(long.chars().all(|c| c == 'é'));
+    }
+}
+
+#[cfg(test)]
+mod preview_wire {
+    use super::*;
+
+    #[test]
+    fn an_old_snapshot_cannot_enable_preview_and_a_default_request_only_polls() {
+        let old: ForgeStatus =
+            serde_json::from_str(r#"{"present":true,"sampled_at_ms":123}"#).unwrap();
+        assert!(old.present);
+        assert!(!old.pr_preview);
+        assert_eq!(old.pr_inventory, PrInventory::default());
+
+        let request: Command = serde_json::from_str(
+            r#"{
+            "cmd":"read_pr_preview",
+            "identity":{"forge":"github","host":"github.com","path":"o/r","number":7}
+        }"#,
+        )
+        .unwrap();
+        assert!(matches!(request, Command::ReadPrPreview { start: false, .. }));
+        assert_eq!(request.meta().action, crate::authorize::Action::Read);
+        assert!(!request.meta().logged);
+        assert!(!crate::mcp::agent_allows(&request));
     }
 }

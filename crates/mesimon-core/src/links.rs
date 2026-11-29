@@ -17,16 +17,19 @@
 //! the command a list names is the rows the draw marks.
 
 use crate::board::KEY_PREFIX;
+use crate::forge::{preview_number, valid_preview_path, Forge};
 
 /// What a link points at, as written. `Path` is a candidate until the caller
 /// finds the file; `Ticket` is a key until the caller finds the ticket.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Found {
     Attachment(ulid::Ulid),
     /// `http://` or `https://`, as written (trailing prose punctuation off).
     Url(String),
     /// `T-12`: a ticket's short key.
     Ticket(String),
+    /// Shorthand in prose or an explicit markdown destination.
+    Forge(ForgeRef),
     /// A path as written, with a `:LINE` (or `:LINE:COL`) suffix split off.
     Path {
         path: String,
@@ -44,11 +47,84 @@ impl Found {
     pub fn spelling(&self) -> String {
         match self {
             Found::Url(s) | Found::Ticket(s) | Found::Command(s) => s.clone(),
+            Found::Forge(reference) => reference.spelling.clone(),
             Found::Path { path, line } => {
                 line.map_or_else(|| path.clone(), |n| format!("{path}:{n}"))
             }
             Found::Attachment(id) => crate::attachment::target(*id),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ForgeRef {
+    pub spelling: String,
+    pub forge: Forge,
+    pub project: String,
+    pub number: u64,
+    /// An explicit destination or prose cue can use a cold fallback.
+    pub explicit: bool,
+    /// A known PR on this ticket can still match a guarded token.
+    pub guarded: bool,
+}
+
+impl ForgeRef {
+    fn parse(word: &str, prefix: &str, explicit: bool) -> Option<Self> {
+        let at = word.rfind(['#', '!'])?;
+        let (project, suffix) = word.split_at(at);
+        let digits = &suffix[1..];
+        let number = preview_number(digits)?;
+        if !project.is_empty() && !valid_preview_path(project) {
+            return None;
+        }
+        let forge = if suffix.starts_with('#') { Forge::GitHub } else { Forge::GitLab };
+        let prefix = prefix.rsplit(['\n', '\x0b']).next().unwrap_or("").trim();
+        let cue = prefix
+            .trim_end_matches(['*', '_', '~', ' '])
+            .split_whitespace()
+            .next_back()
+            .map(|word| word.trim_matches(['*', '_', '~', ':']))
+            .is_some_and(|word| {
+                word.eq_ignore_ascii_case(match forge {
+                    Forge::GitHub => "pr",
+                    Forge::GitLab => "mr",
+                })
+            });
+        let rank = forge == Forge::GitHub
+            && (prefix.trim_matches(['*', '_', '~']).is_empty()
+                || prefix.split_whitespace().all(|word| {
+                    matches!(
+                        word,
+                        "-" | "*"
+                            | "+"
+                            | ">"
+                            | "["
+                            | "]"
+                            | "[x]"
+                            | "[X]"
+                            | "|"
+                            | "#"
+                            | "##"
+                            | "###"
+                            | "####"
+                            | "#####"
+                            | "######"
+                    ) || word.bytes().all(|c| c.is_ascii_digit() || b".)".contains(&c))
+                }));
+        let hex = forge == Forge::GitHub && matches!(digits.len(), 3 | 4 | 6 | 8);
+        Some(Self {
+            spelling: word.to_owned(),
+            forge,
+            project: project.to_owned(),
+            number,
+            explicit: explicit || cue,
+            guarded: project.is_empty() && !explicit && (rank || (hex && !cue)),
+        })
+    }
+
+    /// Preserve the existing path resolver for an unmatched qualified word.
+    pub fn path_candidate(&self) -> Option<Found> {
+        path_candidate(&self.spelling)
     }
 }
 
@@ -76,8 +152,9 @@ pub fn looks_text(head: &[u8]) -> bool {
 /// word is read on its own.
 pub fn extract(body: &str) -> Vec<Link> {
     let mut out: Vec<Link> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut push = |link: Link| {
-        if !out.iter().any(|l| l.target == link.target) {
+        if seen.insert(link.target.clone()) {
             out.push(link);
         }
     };
@@ -87,9 +164,13 @@ pub fn extract(body: &str) -> Vec<Link> {
     while at < lines.len() {
         let line = lines[at];
         at += 1;
-        prose.push_str(line);
-        prose.push('\n');
-        let Some((ch, len, info)) = fence_open(line) else { continue };
+        let Some((ch, len, info)) = fence_open(line) else {
+            prose.push_str(line);
+            prose.push('\n');
+            continue;
+        };
+        scan(&prose, true, true, &mut push);
+        prose.clear();
         let start = at;
         while at < lines.len() && !fence_closes(lines[at], ch, len) {
             at += 1;
@@ -103,30 +184,25 @@ pub fn extract(body: &str) -> Vec<Link> {
             for (command, span) in commands(info, rows) {
                 if loose {
                     for r in &rows[row..span.start] {
-                        prose.push_str(r);
-                        prose.push('\n');
+                        scan(r, true, false, &mut push);
                     }
                 }
-                scan(&prose, true, &mut push);
-                prose.clear();
                 push(Link { label: None, target: Found::Command(command) });
                 row = span.end;
             }
             if loose {
                 for r in &rows[row..] {
-                    prose.push_str(r);
-                    prose.push('\n');
+                    scan(r, true, false, &mut push);
                 }
             }
         } else {
             for row in rows {
-                prose.push_str(row);
-                prose.push('\n');
+                scan(row, true, false, &mut push);
             }
         }
         at += 1; // the closing line, if there is one
     }
-    scan(&prose, true, &mut push);
+    scan(&prose, true, true, &mut push);
     out
 }
 
@@ -135,7 +211,7 @@ pub fn extract(body: &str) -> Vec<Link> {
 /// reads, so a picture named anywhere in the words stays named.
 pub fn words(body: &str) -> Vec<Link> {
     let mut out: Vec<Link> = Vec::new();
-    scan(body, false, &mut |link: Link| {
+    scan(body, false, false, &mut |link: Link| {
         if !out.iter().any(|l| l.target == link.target) {
             out.push(link);
         }
@@ -145,38 +221,48 @@ pub fn words(body: &str) -> Vec<Link> {
 
 /// The prose walk: markdown links and bare words, in order, and with
 /// `spans` a code span that is a command (`inline_command`) as that command.
-fn scan(body: &str, spans: bool, push: &mut impl FnMut(Link)) {
+fn scan(body: &str, spans: bool, shorthand: bool, push: &mut impl FnMut(Link)) {
     let chars: Vec<char> = body.chars().collect();
     let mut word = String::new();
+    let mut start = 0;
+    let mut line = 0;
     let mut i = 0;
+    let flush = |word: &mut String, line: usize, start: usize, push: &mut dyn FnMut(Link)| {
+        if word.is_empty() {
+            return;
+        }
+        let prefix = if shorthand && (word.contains('#') || word.contains('!')) {
+            // Only whether this is a leading token and the immediately preceding
+            // prose cue matter. Stop at the prior non-decoration word.
+            chars[line.max(start.saturating_sub(128))..start].iter().collect::<String>()
+        } else {
+            String::new()
+        };
+        if let Some(target) = classify_word(word, &prefix, shorthand) {
+            push(Link { label: None, target });
+        }
+        word.clear();
+    };
     while i < chars.len() {
         let c = chars[i];
         if spans && c == '`' {
             let ticks = chars[i..].iter().take_while(|x| **x == '`').count();
-            let command = span_close(&chars, i + ticks, ticks).and_then(|close| {
-                let text: String = chars[i + ticks..close].iter().collect();
-                inline_command(&text).map(|command| (command, close + ticks))
-            });
-            if let Some((command, end)) = command {
-                if let Some(target) = classify(&word) {
-                    push(Link { label: None, target });
+            if let Some(close) = span_close(&chars, i + ticks, ticks) {
+                let code: String = chars[i + ticks..close].iter().collect();
+                flush(&mut word, line, start, push);
+                if let Some(command) = inline_command(&code) {
+                    push(Link { label: None, target: Found::Command(command) });
+                } else {
+                    scan(&code, false, false, push);
                 }
-                word.clear();
-                push(Link { label: None, target: Found::Command(command) });
-                i = end;
-            } else {
-                word.extend(&chars[i..i + ticks]);
-                i += ticks;
+                i = close + ticks;
+                continue;
             }
-            continue;
         }
         if c == '[' || (c == '!' && chars.get(i + 1) == Some(&'[')) {
             let open = if c == '!' { i + 1 } else { i };
-            if let Some((link, end)) = markdown_link(&chars, open) {
-                if let Some(target) = classify(&word) {
-                    push(Link { label: None, target });
-                }
-                word.clear();
+            if let Some((link, end)) = markdown_link(&chars, open, shorthand) {
+                flush(&mut word, line, start, push);
                 if let Some(link) = link {
                     push(link);
                 }
@@ -185,18 +271,20 @@ fn scan(body: &str, spans: bool, push: &mut impl FnMut(Link)) {
             }
         }
         if c.is_whitespace() {
-            if let Some(target) = classify(&word) {
-                push(Link { label: None, target });
+            flush(&mut word, line, start, push);
+            if c == '\n' {
+                line = i + 1;
             }
-            word.clear();
+            start = i + 1;
         } else {
+            if word.is_empty() {
+                start = i;
+            }
             word.push(c);
         }
         i += 1;
     }
-    if let Some(target) = classify(&word) {
-        push(Link { label: None, target });
-    }
+    flush(&mut word, line, start, push);
 }
 
 /// Where a code span opened by `len` backticks closes: the next run of
@@ -583,7 +671,7 @@ fn heredoc(line: &str) -> Option<String> {
 /// classifies, and the index just past the closing `)`. A `(target "title")`
 /// keeps the target only; an `<angle>` target loses its brackets. No nesting
 /// and no escapes — rich.rs's rule, and enough for a note.
-fn markdown_link(chars: &[char], open: usize) -> Option<(Option<Link>, usize)> {
+fn markdown_link(chars: &[char], open: usize, shorthand: bool) -> Option<(Option<Link>, usize)> {
     let close = (open + 1..chars.len()).find(|&j| chars[j] == ']' || chars[j] == '\n')?;
     if chars[close] != ']' || chars.get(close + 1) != Some(&'(') {
         return None;
@@ -595,7 +683,7 @@ fn markdown_link(chars: &[char], open: usize) -> Option<(Option<Link>, usize)> {
     let label: String = chars[open + 1..close].iter().collect();
     let raw: String = chars[close + 2..end].iter().collect();
     let label = label.trim();
-    let link = classify_target(&raw)
+    let link = target(&raw, shorthand)
         .map(|target| Link { label: (!label.is_empty()).then(|| label.to_string()), target });
     Some((link, end + 1))
 }
@@ -604,12 +692,16 @@ fn markdown_link(chars: &[char], open: usize) -> Option<(Option<Link>, usize)> {
 /// word of it, its `<angle>` brackets off, classified as a word of prose
 /// is. A target broken across lines is no link, as `extract` reads it.
 pub fn classify_target(raw: &str) -> Option<Found> {
+    target(raw, true)
+}
+
+fn target(raw: &str, shorthand: bool) -> Option<Found> {
     if raw.contains('\n') {
         return None;
     }
     let target = raw.split_whitespace().next().unwrap_or("");
     let target = target.strip_prefix('<').and_then(|t| t.strip_suffix('>')).unwrap_or(target);
-    classify(target)
+    classify(target, "", shorthand, true)
 }
 
 const LEAD: &[char] = &['(', '[', '<', '{', '"', '\'', '`', '*', '_'];
@@ -618,11 +710,15 @@ const TRAIL: &[char] =
 
 /// One whitespace-delimited word of prose, or one markdown target: what it
 /// points at, if anything.
-fn classify(word: &str) -> Option<Found> {
-    if let Some(id) = crate::attachment::parse_target(word) {
+pub fn classify_word(word: &str, prefix: &str, shorthand: bool) -> Option<Found> {
+    classify(word, prefix, shorthand, false)
+}
+
+fn classify(raw: &str, prefix: &str, shorthand: bool, explicit: bool) -> Option<Found> {
+    if let Some(id) = crate::attachment::parse_target(raw) {
         return Some(Found::Attachment(id));
     }
-    let word = word.trim_start_matches(LEAD);
+    let word = raw.trim_start_matches(LEAD);
     if word.is_empty() {
         return None;
     }
@@ -644,7 +740,31 @@ fn classify(word: &str) -> Option<Found> {
             return Some(Found::Ticket(word.to_string()));
         }
     }
+    if shorthand && word.contains(['#', '!']) && !raw.contains('`') {
+        // Underscores are valid project characters. Strip them as inline
+        // emphasis only when a closing delimiter follows the number.
+        let candidate = raw
+            .trim_start_matches(|ch| ch != '_' && LEAD.contains(&ch))
+            .trim_end_matches(|ch| ch != '_' && TRAIL.contains(&ch));
+        let trailing = candidate.len() - candidate.trim_end_matches('_').len();
+        let leading = candidate.len() - candidate.trim_start_matches('_').len();
+        let name = if !explicit && leading > 0 && leading == trailing {
+            &candidate[leading..candidate.len() - trailing]
+        } else {
+            candidate
+        };
+        if let Some(reference) = ForgeRef::parse(name, prefix, explicit) {
+            if !command_prefix(prefix) {
+                return Some(Found::Forge(reference));
+            }
+        }
+    }
     path_candidate(word)
+}
+
+fn command_prefix(prefix: &str) -> bool {
+    let line = prefix.rsplit(['\n', '\x0b']).next().unwrap_or("").trim_start();
+    prompt_off(line, true).is_some() || led_by_program(line)
 }
 
 /// A URL keeps its own punctuation and loses the sentence's: a trailing
@@ -955,5 +1075,65 @@ mod tests {
         assert!(looks_text(b""));
         assert!(looks_text("fn main() {}\n".as_bytes()));
         assert!(!looks_text(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"));
+    }
+}
+
+#[cfg(test)]
+mod forge_links {
+    use super::*;
+    use crate::forge::PrIdentity;
+
+    #[test]
+    fn prose_marks_forge_intent_without_turning_code_into_shorthand() {
+        let text = "Opened #482, then PR **#483**. See my.group/api!7 and repo!66.\n\
+                    #1 ranked\n> see !9\n[review](#484)\nsee _owner/repo#42 and _owner/repo#43_\n\
+                    `gh pr view #91` `#92` x=#93 #99aa66\n\
+                    ~~~rust\n#94 and api!95\n~~~\n\
+                    gh pr view #96\nMR !18446744073709551616";
+        let refs: Vec<_> = extract(text)
+            .into_iter()
+            .filter_map(|link| match link.target {
+                Found::Forge(r) => Some((r.spelling, r.explicit, r.guarded)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            refs,
+            [
+                ("#482", false, true),
+                ("#483", true, false),
+                ("my.group/api!7", false, false),
+                ("repo!66", false, false),
+                ("#1", false, true),
+                ("!9", false, false),
+                ("#484", true, false),
+                ("_owner/repo#42", false, false),
+                ("owner/repo#43", false, false),
+            ]
+            .map(|(s, explicit, guarded)| (s.to_owned(), explicit, guarded))
+        );
+    }
+
+    #[test]
+    fn browser_url_keeps_its_suffix_and_metadata_validates_the_base() {
+        let address = "https://GitLab.example/my.group/api/-/merge_requests/7?diff=split#note_2";
+        let links = extract(&format!("[review]({address})."));
+        assert_eq!(links[0].target, Found::Url(address.into()));
+        let identity = PrIdentity::from_url(address).unwrap();
+        assert_eq!(identity.path, "my.group/api");
+        assert_eq!(identity.url(), "https://gitlab.example/my.group/api/-/merge_requests/7");
+        for invalid in [
+            "https://user@github.com/org/repo/pull/7",
+            "https://github.com:444/org/repo/pull/7",
+            "https://github.com/org/-repo/pull/7",
+            "https://github.com/org/../repo/pull/7",
+            "https://github.com/org/re%2fpo/pull/7",
+            "https://github.com/org/repo/pull/0",
+            "https://github.com/org/repo/pull/+7",
+            "https://github.com/org/repo/pull/18446744073709551616",
+        ] {
+            assert!(PrIdentity::from_url(invalid).is_none(), "{invalid}");
+            assert_eq!(extract(invalid)[0].target, Found::Url(invalid.into()));
+        }
     }
 }
