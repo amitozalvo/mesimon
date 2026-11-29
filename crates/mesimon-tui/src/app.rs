@@ -5598,6 +5598,30 @@ impl App {
         &self.columns_pinned
     }
 
+    /// `pinned_columns()` as drawn (T-1583): a spine holding a collected
+    /// ticket is open for as long as it does, its stacked partner with it.
+    /// Computed per read from the collection, so no mutation site can leave
+    /// it stale; nothing is allocated while nothing is collected.
+    pub(crate) fn effective_pinned(&self) -> std::borrow::Cow<'_, [bool]> {
+        let collect = self.collect.borrow();
+        if collect.is_empty() || !self.columns_pinned.iter().any(|p| *p) {
+            return std::borrow::Cow::Borrowed(&self.columns_pinned);
+        }
+        let mut out = self.columns_pinned.clone();
+        for (ci, name) in self.columns_sorted.iter().enumerate() {
+            if !self.columns_pinned[ci] {
+                continue;
+            }
+            if self.board.column_tickets(name).iter().any(|t| collect.contains(t.id)) {
+                let (upper, lower) = self.place_of(ci);
+                for i in std::iter::once(upper).chain(lower) {
+                    out[i] = false;
+                }
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
     /// Each column's size for the geometry (T-1135): its own `Width`, and
     /// XL for the cursor's column while the cursor-grow switch is on — both
     /// behind the column-widths switch, off which every column is M.
@@ -35900,6 +35924,103 @@ mod tests {
         app.reindex_columns();
         assert_eq!(app.pinned_columns(), [true, false, false], "emptied, it folds");
         assert_eq!(App::for_test((*app.board).clone(), theme()).cursor_col, 1, "launch skips it");
+    }
+
+    fn slots_open(app: &App, w: u16) -> Vec<bool> {
+        let mut win = 0;
+        let pinned = app.effective_pinned();
+        let g = crate::layout::board_geometry(
+            w,
+            app.columns().len(),
+            app.cursor_col,
+            None,
+            &pinned,
+            &app.column_sizes(),
+            app.stacks(),
+            &mut win,
+        );
+        g.slots.iter().map(|s| matches!(s, crate::layout::Slot::Expanded { .. })).collect()
+    }
+
+    fn table_text(app: &App) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+        terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect()
+    }
+
+    /// T-1583: a spine holding a collected ticket is open while it does, and
+    /// folds back when the list is cleared, the ticket leaves, or is gone.
+    #[test]
+    fn a_collapsed_column_opens_while_it_holds_a_collected_ticket() {
+        let mut board = board_three_columns();
+        board.columns[2].settings.collapsed = true;
+        let mut app = App::for_test(board, theme());
+        assert_eq!(app.pinned_columns(), [false, false, true]);
+        assert_eq!(slots_open(&app, 120), [true, true, false]);
+
+        // Collect done's ticket, then leave for another column.
+        let t3 = ulid::Ulid(3);
+        app.collect.borrow_mut().toggle(t3);
+        assert_eq!(*app.effective_pinned(), [false, false, false]);
+        assert_eq!(slots_open(&app, 120), [true, true, true]);
+        assert!(app.board.column("done").unwrap().settings.collapsed, "never persisted");
+        assert_eq!(app.pinned_columns(), [false, false, true]);
+
+        // Esc / uncollect folds it back.
+        app.collect.borrow_mut().clear();
+        assert_eq!(slots_open(&app, 120), [true, true, false]);
+
+        // A collected ticket moved into the spine opens it; out, it folds.
+        app.collect.borrow_mut().toggle(ulid::Ulid(1));
+        assert_eq!(slots_open(&app, 120), [true, true, false]);
+        let mut moved = (*app.board).clone();
+        moved.tickets.iter_mut().find(|t| t.id == ulid::Ulid(1)).unwrap().column = "done".into();
+        app.board = std::sync::Arc::new(moved);
+        assert_eq!(slots_open(&app, 120), [true, true, true]);
+        let mut gone = (*app.board).clone();
+        gone.tickets.retain(|t| t.id != ulid::Ulid(1));
+        app.board = std::sync::Arc::new(gone);
+        assert_eq!(slots_open(&app, 120), [true, true, false]);
+    }
+
+    /// T-1583: a stacked collapsed pair opens as one place for a collected
+    /// ticket in either member.
+    #[test]
+    fn a_collapsed_stacked_pair_opens_for_a_collected_ticket_in_either_member() {
+        for member in ["todo", "doing"] {
+            let mut board = board_three_columns();
+            board.tickets.push(ticket(4, "doing", "a"));
+            for c in &mut board.columns[..2] {
+                c.settings.collapsed = true;
+            }
+            board.columns[1].settings.stacked = true;
+            let mut app = App::for_test(board, theme());
+            app.cursor_col = 2;
+            assert_eq!(*app.effective_pinned(), [true, true, false], "folded as one");
+            let id = app.board.column_tickets(member)[0].id;
+            app.collect.borrow_mut().toggle(id);
+            assert_eq!(*app.effective_pinned(), [false, false, false], "{member}");
+            assert!(slots_open(&app, 120)[0], "{member}: the pair is open");
+            app.collect.borrow_mut().clear();
+            assert_eq!(*app.effective_pinned(), [true, true, false]);
+        }
+    }
+
+    /// T-1583: the table opens a folded column for a collected ticket.
+    #[test]
+    fn the_table_opens_a_collapsed_column_for_a_collected_ticket() {
+        let mut board = board_three_columns();
+        board.columns[2].settings.collapsed = true;
+        let mut app = App::for_test(board, theme());
+        app.prefs.board_view = crate::prefs::BoardView::Table;
+        let folded = table_text(&app);
+        assert!(folded.contains("T-1"));
+        assert!(!folded.contains("T-3"), "the folded column shows no card");
+        app.collect.borrow_mut().toggle(ulid::Ulid(3));
+        assert!(table_text(&app).contains("T-3"), "opened with the cursor elsewhere");
+        app.collect.borrow_mut().clear();
+        assert!(!table_text(&app).contains("T-3"));
     }
 
     /// The Width row (T-1135) cycles S, M, L, XL through the whole settings,

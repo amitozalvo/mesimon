@@ -264,13 +264,13 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &App, ed: &Editor, cards: Rect) {
 /// rows in from the zone's top and bottom.
 fn dialog_rect(app: &App, cards: Rect) -> Rect {
     let mut window = app.col_window.get();
-    let pinned = app.pinned_columns();
+    let pinned = app.effective_pinned();
     let geom = layout::board_geometry(
         cards.width,
         app.columns().len(),
         app.cursor_col,
         app.move_target(),
-        pinned,
+        &pinned,
         &app.column_sizes(),
         app.stacks(),
         &mut window,

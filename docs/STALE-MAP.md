@@ -53983,3 +53983,12 @@ without treating an idle shell as a task turn. Stop, park, kill,
 observation loss and foreground changes discard stale dispatch state
 before it can settle into a different seat or thread. Experimental
 clients at 0.172.0 and newer use a 125 ms idle mailbox poll.
+
+## T-1583 collapsed column opens for a collected ticket
+
+A collapsed column (or stacked pair, as one place) holding a ticket `C` collected is drawn open
+while it does, in the board, the table and the composer's snap geometry. `App::effective_pinned`
+derives it per read from the collection (borrowed when nothing is collected), so `C`, Esc,
+paste-clear, snapshot prune and a ticket's move or archive need no reindex. `column.settings.collapsed`
+and `pinned_columns()` are untouched. Refuted: caching it in `columns_pinned` (every collect mutation
+site would have to reindex).

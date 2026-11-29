@@ -27,14 +27,14 @@ pub(super) fn draw_columns(f: &mut Frame, area: Rect, app: &App) {
     }
     let mut window = app.col_window.get();
     // A column pinned collapsed (T-117) is a spine unless the cursor or a
-    // pending move's ghost (T-1133) is in it.
-    let pinned = app.pinned_columns();
+    // pending move's ghost (T-1133) is in it, or a collected ticket (T-1583).
+    let pinned = app.effective_pinned();
     let geom = layout::board_geometry(
         area.width,
         cols.len(),
         app.cursor_col,
         app.move_target(),
-        pinned,
+        &pinned,
         &app.column_sizes(),
         app.stacks(),
         &mut window,
@@ -1142,7 +1142,7 @@ pub(super) fn draw_table(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let theme = &app.theme;
-    let pinned = app.pinned_columns();
+    let pinned = app.effective_pinned();
     let ctx = CardCtx {
         theme,
         width: area.width,
