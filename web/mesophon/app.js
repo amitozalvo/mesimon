@@ -56,6 +56,8 @@ addEventListener("keydown", (event) => {
 // The board picker (T-510) closes on a press anywhere else.
 addEventListener("pointerdown", (event) => {
   if (store.boardMenuOpen && !event.target.closest?.("#board-picker, #board-list")) store.openBoardMenu(false);
+  // So does the needs-you list (T-1598).
+  if (store.needsOpen && !event.target.closest?.("#needs-mark, #needs-sheet")) store.openNeeds(false);
 });
 for (const event of ["focus", "blur"]) addEventListener(event, () => store.foreground());
 addEventListener("online", () => store.setOnline(true));

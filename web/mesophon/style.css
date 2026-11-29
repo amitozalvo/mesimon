@@ -3379,8 +3379,9 @@ select {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+/* The second ink: the third reads under AA on a row's ground in some themes. */
 .needs-row-why {
-  color: var(--ink3);
+  color: var(--ink2);
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
 }

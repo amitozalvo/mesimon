@@ -75,7 +75,13 @@ export function keepAtEnd(node, following, hold) {
   }
   end.following = following;
   end.hold = hold;
+  // A place held is never the end. A list that follows again and sits at
+  // its end is (Jump to latest from a place already at the end moves
+  // nothing, so no scroll says so). Only ever to the end here: mid-resize
+  // the box is not yet where a follower's end will be (the trap above).
   if (hold?.()) end.atEnd = false;
+  // Only a list that holds places has this case, and only it is touched.
+  else if (hold && following() && node.scrollHeight - node.clientHeight - node.scrollTop < 24) end.atEnd = true;
   const watch = new ResizeObserver(() => {
     end.height = node.clientHeight;
     const again = end.hold?.();

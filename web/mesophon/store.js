@@ -419,6 +419,7 @@ export class Store {
     if (open && !this.detailOpen) this.outputKey = undefined;
     this.detailOpen = open;
     if (!open) {
+      this.needsOpen = false;
       this.focus = "row";
       this.ticketDetail = this.detailAsked = undefined;
     }
@@ -1214,6 +1215,7 @@ export class Store {
     const ticket = this.board?.tickets.find((t) => t.id === id);
     if (!this.opensCardSheet(ticket)) return;
     this.cardSheet = id;
+    this.needsOpen = false;
     this.editError = "";
     this.emit();
   }

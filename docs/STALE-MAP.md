@@ -54544,3 +54544,30 @@ and from the visit's cache while a big board omits them (`detail_omitted`, `comp
   the two ink findings above, fixed and then green; there were no reruns.
 - No Rust, wire, daemon or relay change, so no `cargo` run and no post-merge suite are owed.
 - Unverified: a real iPhone's keyboard and a real tablet.
+
+### T-1598 review fold-in (cold read `HOLD`, 2026-11-30)
+
+- **B1, contrast:** a needs-you row's quiet line (`.needs-row-why`) is `--ink2`. `--ink3` on the
+  row's `--s2` measured 4.22–4.46 in eight themes. The sweep had probed it on the sheet's `--s1`;
+  it now nests both lines in a `.needs-row` and probes the chip, open and quiet, on `.composer`.
+- **B2, focus:** a step that reaches its end hands the focus to the other step in a layout effect,
+  after the page has drawn it on. Before, a two-hand bar focused a still-disabled button and the
+  focus fell to the body. The `hands` flow checks this by keyboard on a two-hand bar.
+- **N1:** the needs-you list closes on a press outside it, on `detail(false)` and on
+  `openCardSheet`.
+- **N2:** `keepAtEnd` marks a list that follows again, and sits at its end, as at the end on its
+  next call. This covers Jump to latest from a pinned hand already clamped at the end, which
+  moves nothing, so no scroll says so.
+  - It applies only to lists that pass `hold` (the conversation).
+  - Refuted: the general form. Applied to the raw terminal screen's `keepAtEnd`, it let a new
+    50-line window pull a reader who had scrolled up back down (the phone `navigation` flow's
+    "New preview" wait).
+  - It never marks a list as off its end: mid-resize the box is not yet where a follower's end
+    will be.
+- **Run:**
+  - `node --test state.test.js assets.test.js`: 92 passed.
+  - `MESOPHON_UX_FLOW=hands,hand-keys,navigation,chat` with `MESOPHON_UX_THEMES=all`: 20 of 20
+    cases.
+  - The full matrix: 109 of 110. The one red was webkit desktop `notes` on a "ResizeObserver
+    loop completed" page error, the flake recorded above under 47404's run. It passed alone at
+    all three webkit sizes (named rerun).

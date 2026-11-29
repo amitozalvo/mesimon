@@ -2156,4 +2156,16 @@ test("a list holding a hand's place shows the hand again on a resize instead of 
   keepAtEnd(node, () => true, hold);
   watchers.at(-1).fn();
   assert.equal(node.scrollTop, 250, "a place held is never the end, even before a scroll says so");
+  // Jump to latest from a held place already at the end moves nothing and
+  // no scroll says so: following again at the end is the end once more.
+  node.scrollTop = node.scrollHeight - node.clientHeight;
+  keepAtEnd(node, () => true, hold);
+  node.scrollHeight = 1200;
+  watchers.at(-1).fn();
+  assert.equal(node.scrollTop, 1200, "back at the end, the end holds");
+  // Following but not at the end (mid-resize) is never turned off here.
+  node.scrollTop = 0;
+  keepAtEnd(node, () => true, hold);
+  watchers.at(-1).fn();
+  assert.equal(node.scrollTop, 1200, "a follower is kept at the end");
 });

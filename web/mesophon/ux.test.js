@@ -5438,9 +5438,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           '<div class="hand-bar" id="p-bar"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span><span class="hand-bar-state">x</span></div>' +
           '<div class="hand-bar hand-bar-quiet" id="p-quiet"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span></div>' +
           '<span class="tab-count tab-count-hand">2</span><span class="needs-mark"><span class="needs-mark-pill">!2</span></span>' +
-          '<div class="needs-sheet" id="p-sheet"><span class="needs-row-why">x</span><span class="needs-why">x</span></div>';
+          '<div class="needs-sheet"><div class="needs-row" id="p-need-row"><span class="needs-row-why">x</span><span class="needs-why">x</span></div></div>' +
+          // The chip (keyboard up) on the composer's ground, open and quiet.
+          '<div class="composer" id="p-composer"><div class="composer-bar"><button class="hand-chip" id="p-chip"><span class="hand-chip-pill">1/3</span></button>' +
+          '<button class="hand-chip hand-chip-quiet" id="p-chip-quiet"><span class="hand-chip-pill">1/3</span></button></div></div>';
         document.body.append(probe);
-        const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), sheet = probe.querySelector("#p-sheet");
+        const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), row = probe.querySelector("#p-need-row");
+        const composer = probe.querySelector("#p-composer");
         const drawn = [
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
           [probe.querySelector(".chat-edge"), document.body],
@@ -5451,8 +5455,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           [quiet.querySelector(".hand-bar-words"), quiet],
           [probe.querySelector(".tab-count-hand"), document.body],
           [probe.querySelector(".needs-mark-pill"), document.body],
-          [sheet.querySelector(".needs-row-why"), sheet],
-          [sheet.querySelector(".needs-why"), sheet],
+          [row.querySelector(".needs-row-why"), row],
+          [row.querySelector(".needs-why"), row],
+          [probe.querySelector("#p-chip"), composer],
+          [probe.querySelector("#p-chip-quiet"), composer],
         ].map(([text, ground]) => {
           const x = rgb(getComputedStyle(text).color),
             y = rgb(getComputedStyle(ground).backgroundColor);
@@ -6134,6 +6140,29 @@ async function handsFlow(browser, engineName, size, viewport) {
     assert.equal(await bar.count(), 0, "a new visit lists only open hands");
     assert.equal(await composerTop(), baseline, "no hands, no extra height");
     assert(await page.locator('#chat [data-hand="h3"] .chat-hand-closed').count() === 1, "lowered hands stay in the conversation");
+    // Two hands, by keyboard: a step that reaches its end hands the focus to
+    // the other step, which the same step turned on.
+    await page.evaluate(() => {
+      const now = Date.now();
+      fixture.tickets[0].agent.hands.push({ id: "h5", ms: now - 2000, reason: "First of two" }, { id: "h6", ms: now - 1000, reason: "Second of two" });
+      fixture.tickets[0].hand = { reason: "First of two", more: 1 };
+      fixture.update();
+    });
+    await until(page, () => /2\/2/.test(document.querySelector("#hand-bar-main")?.textContent || ""));
+    await page.locator("#hand-older").focus();
+    await page.keyboard.press("Enter");
+    await until(page, () => /1\/2/.test(document.querySelector("#hand-bar-main").textContent));
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "hand-newer", "the focus moved to the other step");
+    await page.keyboard.press("Enter");
+    await until(page, () => /2\/2/.test(document.querySelector("#hand-bar-main").textContent));
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "hand-older", "and back again");
+    // The needs-you list closes on a press outside it.
+    await page.locator("#needs-mark").click();
+    await page.locator("#needs-sheet").waitFor();
+    await page.locator("#prompt").click();
+    await page.locator("#needs-sheet").waitFor({ state: "detached" });
     // The sheet's other ticket opens it.
     await page.locator("#needs-mark").click();
     await page.locator("#needs-sheet button.needs-row", { hasText: "Keep the Hebrew screenshot?" }).click();

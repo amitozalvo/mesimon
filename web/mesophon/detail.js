@@ -244,12 +244,18 @@ function HandBar({ store }) {
   const words = !waiting && many
     ? `${stops.length} ${stops.every((h) => h.closed_by === "person") ? "lowered" : "closed"} · none waiting`
     : stop.reason;
-  // A step that reaches its end hands the focus to the other one, which is
-  // never off there.
+  // A step that reaches its end hands the focus to the other one, once the
+  // page has drawn it on (it may have been off until this step).
+  const handoff = useRef();
+  useLayoutEffect(() => {
+    if (!handoff.current) return;
+    document.getElementById(handoff.current)?.focus();
+    handoff.current = undefined;
+  });
   const step = (by, other) => {
-    store.stepHand(by);
     const end = by < 0 ? at + by <= 0 : at + by >= stops.length - 1;
-    if (end) document.getElementById(other)?.focus();
+    if (end) handoff.current = other;
+    store.stepHand(by);
   };
   return html`<div id="hand-bar" class=${`hand-bar${stop.closed_by ? " hand-bar-quiet" : ""}`} role="group"
       aria-label=${`Raised hands · ${waiting} waiting on you`}>
