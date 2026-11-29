@@ -54174,11 +54174,12 @@ production code and `CrownAct`'s JSONL schema are unchanged, so what the crown i
 `crown-acts.jsonl` persists never move.
 
 **Compose-time wake parsing** (`crownact::parse_wake`, `parse_wake_detail`, `rich::render_wake`):
-- **Landed wakes** (`parse_wake`): strict all-or-nothing right-anchored parse requiring the
-  canonical `∙ get_ticket key=<keys> for state and notes` trailer and consuming every trailer key
-  in order (`rmatch_indices` against `"; <key> \""` and rightmost `" "` opening a valid
-  `WakeCause` clause), so unescaped `"` or `; T-xxx` inside a worker title cannot split or corrupt
-  an event (B1). Any mismatch returns `None` and renders the raw text verbatim.
+- **Landed wakes** (`parse_wake`): strict all-or-nothing unique parse requiring the canonical
+  `∙ get_ticket key=<keys> for state and notes` trailer and a unique valid `WakeCause` reading
+  across all separator and quote positions for every trailer key in order (`ParseCount`:
+  `Zero | One | Ambiguous`), so unescaped `"` or `; T-xxx` in a worker title parses cleanly when
+  unambiguous and fails closed to `None` (verbatim) when a second valid reading exists (B1, cold
+  review B1).
 - **Unlanded wakes** (`parse_wake_detail`, kept in `Line.wake_detail` so `Line.body` and
   Mesophon's `ActRow` wire stay untouched): parses untitled `crown_wake_news` (`DETAIL_BYTES =
   240`), rendering completed leading events cleanly alongside a `cap_bytes`-cut trailing segment

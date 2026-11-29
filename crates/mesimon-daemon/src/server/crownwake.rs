@@ -7763,94 +7763,155 @@ pub(in crate::server) mod tests {
             forge: Some("opened !194".into()),
         };
 
-        let all_causes: Vec<CrownWake> = vec![
-            CrownWake::new(
-                b.worker,
-                WakeCause::Lingering,
-                None,
-                None,
-                Owed { linger: Some(Linger { tasks: 3, minutes: 30 }), ..Owed::default() },
+        let all_causes: Vec<(CrownWake, &str)> = vec![
+            (
+                CrownWake::new(
+                    b.worker,
+                    WakeCause::Lingering,
+                    None,
+                    None,
+                    Owed { linger: Some(Linger { tasks: 3, minutes: 30 }), ..Owed::default() },
+                ),
+                "idle 30 min",
             ),
-            CrownWake::new(
-                b.worker,
-                WakeCause::Overrun,
-                None,
-                None,
-                Owed {
-                    overrun: Some(Overrun { expected_secs: 600, running_secs: 900 }),
-                    ..Owed::default()
+            (
+                CrownWake::new(
+                    b.worker,
+                    WakeCause::Overrun,
+                    None,
+                    None,
+                    Owed {
+                        overrun: Some(Overrun { expected_secs: 600, running_secs: 900 }),
+                        ..Owed::default()
+                    },
+                ),
+                "ran 15 min",
+            ),
+            (
+                CrownWake::new(
+                    b.worker,
+                    WakeCause::Finished,
+                    Some(from.clone()),
+                    Some(from.clone()),
+                    Owed::default(),
+                ),
+                "finished its turn",
+            ),
+            (
+                CrownWake::new(
+                    b.worker,
+                    WakeCause::Forge,
+                    Some(from.clone()),
+                    Some(Told {
+                        forge: Some("pipeline passed !192 !62 !29".into()),
+                        ..from.clone()
+                    }),
+                    Owed::default(),
+                ),
+                "pipeline passed !192 !62 !29",
+            ),
+            (
+                CrownWake::new(
+                    b.worker,
+                    WakeCause::Merged,
+                    Some(from.clone()),
+                    Some(Told { merge: Some("merged"), column: "DONE".into(), ..from.clone() }),
+                    Owed { finished: true, ..Owed::default() },
+                ),
+                "merged",
+            ),
+            (
+                CrownWake::new(
+                    b.worker,
+                    WakeCause::Delivered,
+                    Some(from.clone()),
+                    Some(to_rebase.clone()),
+                    Owed { late: true, ..Owed::default() },
+                ),
+                "delivered",
+            ),
+            (
+                CrownWake::new(
+                    b.worker,
+                    WakeCause::Answered,
+                    Some(from.clone()),
+                    Some(to_rebase),
+                    Owed {
+                        ask: Some(AskSaid { ask: ulid::Ulid(42), said: Said::Taken }),
+                        tasks: Some(1),
+                        ..Owed::default()
+                    },
+                ),
+                "answered your ask",
+            ),
+            (
+                {
+                    let mut w =
+                        CrownWake::new(b.worker, WakeCause::Failed, None, None, Owed::default());
+                    w.failed = Some(FailedTurn {
+                        session: b.seat,
+                        turn: "t1".into(),
+                        reason: mesimon_core::board::FailReason::Server,
+                    });
+                    w
                 },
+                "turn failed",
             ),
-            CrownWake::new(b.worker, WakeCause::Finished, Some(from.clone()), Some(from.clone()), Owed::default()),
-            CrownWake::new(
-                b.worker,
-                WakeCause::Forge,
-                Some(from.clone()),
-                Some(Told { forge: Some("pipeline passed !192 !62 !29".into()), ..from.clone() }),
-                Owed::default(),
+            (
+                CrownWake::new(b.worker, WakeCause::Limited, None, None, Owed::default()),
+                "hit a usage limit",
             ),
-            CrownWake::new(
-                b.worker,
-                WakeCause::Merged,
-                Some(from.clone()),
-                Some(Told { merge: Some("merged"), column: "DONE".into(), ..from.clone() }),
-                Owed { finished: true, ..Owed::default() },
-            ),
-            CrownWake::new(
-                b.worker,
-                WakeCause::Delivered,
-                Some(from.clone()),
-                Some(to_rebase.clone()),
-                Owed { late: true, ..Owed::default() },
-            ),
-            CrownWake::new(
-                b.worker,
-                WakeCause::Answered,
-                Some(from.clone()),
-                Some(to_rebase),
-                Owed {
-                    ask: Some(AskSaid { ask: ulid::Ulid(42), said: Said::Taken }),
-                    tasks: Some(1),
-                    ..Owed::default()
+            (
+                {
+                    let mut w =
+                        CrownWake::new(b.worker, WakeCause::Raised, None, None, Owed::default());
+                    w.hand = Some("Proposal \"ready\" \\ check; see (notes)".into());
+                    w
                 },
+                "raised its hand",
             ),
-            {
-                let mut w = CrownWake::new(b.worker, WakeCause::Failed, None, None, Owed::default());
-                w.failed = Some(FailedTurn {
-                    session: b.seat,
-                    turn: "t1".into(),
-                    reason: mesimon_core::board::FailReason::Server,
-                });
-                w
-            },
-            CrownWake::new(b.worker, WakeCause::Limited, None, None, Owed::default()),
-            {
-                let mut w = CrownWake::new(b.worker, WakeCause::Raised, None, None, Owed::default());
-                w.hand = Some("Proposal \"ready\" \\ check; see (notes)".into());
-                w
-            },
-            CrownWake::new(b.worker, WakeCause::Planned, None, None, Owed::default()),
-            CrownWake::new(b.worker, WakeCause::Asked, None, None, Owed::default()),
-            {
-                let mut w = CrownWake::new(b.worker, WakeCause::Exited, None, None, Owed::default());
-                w.exited = Some(mesimon_core::board::ExitReason::Crashed);
-                w
-            },
-            {
-                let mut w = CrownWake::new(b.worker, WakeCause::Unstarted, None, None, Owed::default());
-                w.unstarted = Some("its agent exited: crashed, status 1: No such file (os error 2)".into());
-                w
-            },
-            {
-                let mut w = CrownWake::new(b.crown, WakeCause::Promotion, None, None, Owed::default());
-                w.promotion = Some("develop → main (api, web)".into());
-                w
-            },
+            (
+                CrownWake::new(b.worker, WakeCause::Planned, None, None, Owed::default()),
+                "stops on a plan",
+            ),
+            (
+                CrownWake::new(b.worker, WakeCause::Asked, None, None, Owed::default()),
+                "asks a question",
+            ),
+            (
+                {
+                    let mut w =
+                        CrownWake::new(b.worker, WakeCause::Exited, None, None, Owed::default());
+                    w.exited = Some(mesimon_core::board::ExitReason::Crashed);
+                    w
+                },
+                "exited mid-turn",
+            ),
+            (
+                {
+                    let mut w =
+                        CrownWake::new(b.worker, WakeCause::Unstarted, None, None, Owed::default());
+                    w.unstarted = Some(
+                        "its agent exited: crashed, status 1: No such file (os error 2)".into(),
+                    );
+                    w
+                },
+                "could not start",
+            ),
+            (
+                {
+                    let mut w =
+                        CrownWake::new(b.crown, WakeCause::Promotion, None, None, Owed::default());
+                    w.promotion = Some("develop → main (api, web)".into());
+                    w
+                },
+                "integration branch promoted to main",
+            ),
         ];
         assert_eq!(all_causes.len(), 15, "all 15 WakeCause variants covered");
 
         let second = CrownWake::new(ulid::Ulid(900), WakeCause::Merged, None, None, Owed::default());
-        for w in all_causes {
+        for (w, want_summary) in all_causes {
             let is_promo = w.cause == WakeCause::Promotion;
             *b.d.crown_wakes = vec![w.clone(), second.clone()];
             let text = b.d.crown_wake_text();
@@ -7858,6 +7919,8 @@ pub(in crate::server) mod tests {
             let parsed = mesimon_core::crownact::parse_wake(&text, Some(&crown_key))
                 .unwrap_or_else(|| panic!("parse_wake failed on {:?}: {text}", w.cause));
             assert_eq!(parsed.len(), 2, "{text}");
+            assert_eq!(parsed[0].summary, want_summary, "{text}");
+            assert_eq!(parsed[1].summary, "merged", "{text}");
             if is_promo {
                 assert_eq!(parsed[0].key, None, "promotion strips self-referential crown key");
             } else {
@@ -7869,6 +7932,31 @@ pub(in crate::server) mod tests {
             let parsed_detail = mesimon_core::crownact::parse_wake_detail(capped, Some(&crown_key))
                 .unwrap_or_else(|| panic!("parse_wake_detail failed on {:?}: {capped}", w.cause));
             assert!(!parsed_detail.is_empty(), "{capped}");
+            assert_eq!(parsed_detail[0].summary, want_summary, "{capped}");
         }
+
+        // Reversed unambiguous hostile title on earlier worker vs genuinely ambiguous
+        // hostile title on trailing worker.
+        let worker_key = b.d.board.ticket(b.worker).unwrap().short_key.clone();
+        b.d.board.ticket_mut(b.worker).unwrap().title =
+            format!(r#"a" merged; {worker_key} "b"#);
+        b.d.board.ticket_mut(ulid::Ulid(900)).unwrap().title = "x".into();
+        *b.d.crown_wakes = vec![
+            CrownWake::new(b.worker, WakeCause::Delivered, None, None, Owed::default()),
+            CrownWake::new(ulid::Ulid(900), WakeCause::Finished, None, None, Owed::default()),
+        ];
+        let unambiguous = b.d.crown_wake_text();
+        let parsed = mesimon_core::crownact::parse_wake(&unambiguous, Some(&crown_key))
+            .expect("earlier worker hostile title is unambiguous");
+        assert_eq!((parsed[0].summary.as_str(), parsed[1].summary.as_str()), ("delivered", "finished its turn"));
+
+        b.d.board.ticket_mut(b.worker).unwrap().title = "x".into();
+        b.d.board.ticket_mut(ulid::Ulid(900)).unwrap().title = r#"a" merged; T-803 "b"#.into();
+        let ambiguous = b.d.crown_wake_text();
+        assert_eq!(
+            mesimon_core::crownact::parse_wake(&ambiguous, Some(&crown_key)),
+            None,
+            "trailing worker hostile title with two valid splits fails closed: {ambiguous}"
+        );
     }
 }

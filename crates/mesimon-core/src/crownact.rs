@@ -239,8 +239,9 @@ const WAKE_TRAILER_SUFFIX: &str = " for state and notes";
 
 /// Parse a landed `AgentPrompt::CrownWake` prompt into concise per-worker
 /// events. Strict all-or-nothing: requires the canonical `get_ticket` trailer
-/// and exact right-anchored clause matches for every trailer key in order,
-/// returning `None` (verbatim fallback) if any event fails to parse cleanly.
+/// and a unique valid clause parse across every trailer key in order,
+/// returning `None` (verbatim fallback) if any event fails to parse cleanly
+/// or admits more than one valid reading.
 pub fn parse_wake(raw: &str, crown_key: Option<&str>) -> Option<Vec<WakeEvent>> {
     let raw = raw.trim();
     let (events_str, tail) = raw.rsplit_once(WAKE_TRAILER_PREFIX)?;
@@ -249,7 +250,11 @@ pub fn parse_wake(raw: &str, crown_key: Option<&str>) -> Option<Vec<WakeEvent>> 
     if keys.is_empty() || !keys.iter().all(|k| crate::links::is_ticket_key(k)) {
         return None;
     }
-    split_titled_events(events_str, &keys, crown_key)
+    let mut memo = std::collections::HashMap::new();
+    match split_titled_events(events_str, &keys, crown_key, &mut memo) {
+        ParseCount::One(events) => Some(events),
+        ParseCount::Zero | ParseCount::Ambiguous => None,
+    }
 }
 
 /// Parse an unlanded `WOKE_CROWN` `act.detail` (`telling.news`, untitled
@@ -296,45 +301,109 @@ pub fn parse_wake_detail(detail: &str, crown_key: Option<&str>) -> Option<Vec<Wa
     (!out.is_empty()).then_some(out)
 }
 
+#[derive(Clone)]
+enum ParseCount<T> {
+    Zero,
+    One(T),
+    Ambiguous,
+}
+
 fn split_titled_events(
     events_str: &str,
     keys: &[&str],
     crown_key: Option<&str>,
-) -> Option<Vec<WakeEvent>> {
-    let (&last_key, earlier_keys) = keys.split_last()?;
-    if earlier_keys.is_empty() {
-        return parse_titled_segment(events_str, last_key, crown_key).map(|ev| vec![ev]);
+    memo: &mut std::collections::HashMap<(usize, usize), ParseCount<Vec<WakeEvent>>>,
+) -> ParseCount<Vec<WakeEvent>> {
+    let memo_key = (events_str.len(), keys.len());
+    if let Some(cached) = memo.get(&memo_key) {
+        return cached.clone();
     }
-    let sep = format!("; {last_key} \"");
-    for (pos, _) in events_str.rmatch_indices(&sep) {
-        if let Some(last) = parse_titled_segment(&events_str[pos + 2..], last_key, crown_key) {
-            if let Some(mut head) =
-                split_titled_events(&events_str[..pos], earlier_keys, crown_key)
-            {
-                head.push(last);
-                return Some(head);
+    let Some((&last_key, earlier_keys)) = keys.split_last() else {
+        return ParseCount::Zero;
+    };
+    let res = if earlier_keys.is_empty() {
+        match parse_titled_segment(events_str, last_key, crown_key) {
+            ParseCount::Zero => ParseCount::Zero,
+            ParseCount::One(ev) => ParseCount::One(vec![ev]),
+            ParseCount::Ambiguous => ParseCount::Ambiguous,
+        }
+    } else {
+        let sep = format!("; {last_key} \"");
+        let mut found: Option<Vec<WakeEvent>> = None;
+        let mut ambig = false;
+        for (pos, _) in events_str.rmatch_indices(&sep) {
+            match parse_titled_segment(&events_str[pos + 2..], last_key, crown_key) {
+                ParseCount::Zero => continue,
+                ParseCount::Ambiguous => {
+                    match split_titled_events(&events_str[..pos], earlier_keys, crown_key, memo) {
+                        ParseCount::Zero => continue,
+                        ParseCount::One(_) | ParseCount::Ambiguous => {
+                            ambig = true;
+                            break;
+                        }
+                    }
+                }
+                ParseCount::One(last) => {
+                    match split_titled_events(&events_str[..pos], earlier_keys, crown_key, memo) {
+                        ParseCount::Zero => continue,
+                        ParseCount::Ambiguous => {
+                            ambig = true;
+                            break;
+                        }
+                        ParseCount::One(mut head) => {
+                            head.push(last);
+                            match &found {
+                                None => found = Some(head),
+                                Some(prev) if prev == &head => {}
+                                Some(_) => {
+                                    ambig = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-    }
-    None
+        if ambig {
+            ParseCount::Ambiguous
+        } else {
+            match found {
+                Some(v) => ParseCount::One(v),
+                None => ParseCount::Zero,
+            }
+        }
+    };
+    memo.insert(memo_key, res.clone());
+    res
 }
 
-fn parse_titled_segment(seg: &str, key: &str, crown_key: Option<&str>) -> Option<WakeEvent> {
+fn parse_titled_segment(seg: &str, key: &str, crown_key: Option<&str>) -> ParseCount<WakeEvent> {
     let prefix = format!("{key} \"");
-    let rest = seg.strip_prefix(&prefix)?;
-    // Titles are scrub_text-cleaned, not backslash-escaped; match from the
-    // rightmost `" ` that opens a valid WakeCause clause consuming 100% of `rest`.
+    let Some(rest) = seg.strip_prefix(&prefix) else {
+        return ParseCount::Zero;
+    };
+    // Titles are scrub_text-cleaned, not backslash-escaped; require a unique
+    // `" ` position that opens a valid WakeCause clause consuming 100% of `rest`.
+    let mut found: Option<WakeEvent> = None;
     for (q, _) in rest.rmatch_indices('"') {
         let Some(after_quote) = rest.get(q + 1..) else { continue };
         let Some(clause_and_tail) = after_quote.strip_prefix(' ') else { continue };
         if let Some(parsed) = parse_clause_and_tail(clause_and_tail, true) {
             let title = &rest[..q];
             if let Some(ev) = finish_wake_event(key, Some(title), crown_key, parsed) {
-                return Some(ev);
+                match &found {
+                    None => found = Some(ev),
+                    Some(prev) if prev == &ev => {}
+                    Some(_) => return ParseCount::Ambiguous,
+                }
             }
         }
     }
-    None
+    match found {
+        Some(ev) => ParseCount::One(ev),
+        None => ParseCount::Zero,
+    }
 }
 
 fn split_untitled_segments(detail: &str) -> Vec<&str> {
@@ -1267,6 +1336,48 @@ mod tests {
                 Some("T-1")
             ),
             None
+        );
+
+        // Ambiguous hostile title on the trailing event (two distinct valid splits)
+        // fails closed to `None` rather than misattributing `merged` to T-841.
+        assert_eq!(
+            parse_wake(
+                r#"T-841 "x" delivered; T-803 "a" merged; T-803 "b" finished its turn ∙ get_ticket key=T-841, T-803 for state and notes"#,
+                Some("T-1")
+            ),
+            None
+        );
+        // Intra-segment quote ambiguity also fails closed to `None`.
+        assert_eq!(
+            parse_wake(
+                r#"T-14 "a" could not start (x " could not start (y)) ∙ get_ticket key=T-14 for state and notes"#,
+                Some("T-1")
+            ),
+            None
+        );
+        // Reversed arrangement with hostile title on the earlier event has only one
+        // `; T-803 "` anchor and parses unambiguously.
+        assert_eq!(
+            parse_wake(
+                r#"T-841 "a" merged; T-841 "b" delivered; T-803 "x" finished its turn ∙ get_ticket key=T-841, T-803 for state and notes"#,
+                Some("T-1")
+            ),
+            Some(vec![
+                WakeEvent {
+                    key: Some("T-841".into()),
+                    title: Some(r#"a" merged; T-841 "b"#.into()),
+                    summary: "delivered".into(),
+                    qualifiers: Vec::new(),
+                    quote: None,
+                },
+                WakeEvent {
+                    key: Some("T-803".into()),
+                    title: Some("x".into()),
+                    summary: "finished its turn".into(),
+                    qualifiers: Vec::new(),
+                    quote: None,
+                },
+            ])
         );
     }
 
