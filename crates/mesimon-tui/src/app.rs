@@ -5604,12 +5604,13 @@ impl App {
     /// it stale; nothing is allocated while nothing is collected.
     pub(crate) fn effective_pinned(&self) -> std::borrow::Cow<'_, [bool]> {
         let collect = self.collect.borrow();
-        if collect.is_empty() || !self.columns_pinned.iter().any(|p| *p) {
-            return std::borrow::Cow::Borrowed(&self.columns_pinned);
+        let base = self.pinned_columns();
+        if collect.is_empty() || !base.iter().any(|p| *p) {
+            return std::borrow::Cow::Borrowed(base);
         }
-        let mut out = self.columns_pinned.clone();
+        let mut out = base.to_vec();
         for (ci, name) in self.columns_sorted.iter().enumerate() {
-            if !self.columns_pinned[ci] {
+            if !base[ci] {
                 continue;
             }
             if self.board.column_tickets(name).iter().any(|t| collect.contains(t.id)) {
@@ -35964,6 +35965,8 @@ mod tests {
         app.collect.borrow_mut().toggle(t3);
         assert_eq!(*app.effective_pinned(), [false, false, false]);
         assert_eq!(slots_open(&app, 120), [true, true, true]);
+        let narrow = slots_open(&app, 60);
+        assert!(narrow[0] && narrow.iter().any(|o| !o), "narrow: width floors still win");
         assert!(app.board.column("done").unwrap().settings.collapsed, "never persisted");
         assert_eq!(app.pinned_columns(), [false, false, true]);
 
