@@ -455,6 +455,12 @@ pub fn leads_with_as(shape: Shape, screen: &InputScreen, words: &str) -> bool {
     })
 }
 
+/// agy's footer under a box whose Enter queued its words behind a running
+/// turn: the box reads empty and the words are still to run.
+pub fn agy_queued(screen: &InputScreen) -> bool {
+    screen.lines.iter().any(|line| line.trim().starts_with("Press up to edit queued messages"))
+}
+
 /// What a holding composer holds, whitespace squeezed out.
 fn held_as(shape: Shape, screen: &InputScreen) -> Option<String> {
     let b = locate(&screen.lines, shape)?;

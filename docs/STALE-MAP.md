@@ -54406,3 +54406,31 @@ negatives with the hand kept, both transcript rows together) each failed against
 cut's matching or keying, by mutation. `cargo ut`; `agy_e2e::`. **The full workspace suite
 is owed after merge.** This diff changes `daemon/src/server.rs` outside its tests, which puts
 it in the crown's post-merge batch (AGENTS.md). The first cut's line saying otherwise was wrong.
+
+**Review round 2 (Astra cold read, HOLD).** The round-1 witness still had two holes. First,
+"the box leads with the wake's words" was proof enough. A person's draft that began with a
+`Review` template, or quoted a dropped paste on its first line, satisfied it at the expiry
+read. Once set, the flag outlived a later empty box and a restart. The witness is now a small
+state per wake (`AgyBox`). Only the first read after a reason to look can witness the paste,
+and only when the box holds the wake's words and nothing else: a box the person had not yet
+touched. Any other first read (empty, a draft that leads with the words, other text) is
+`Lost`, which is final. A witnessed box keeps being read, once a second, while it holds the
+paste. The person's lines after it keep it. An empty box is `Emptied`: the Enter that sends
+it, if a turn starts within `AGY_WAKE_MS`. With agy's queued-input footer under the empty
+box, it is still `Held`. A box refilled after emptying, or edited away from the words, is
+`Lost`. Second, a restored wake was marked worth a look but asked for no read. The tick
+(`watch_agy_wake_boxes`, from `settle_owed`) now asks the sampler for the crown's box
+(`want_person`, `panes::Query.screens`, off the writer) while a wake is unread-and-looked or
+witnessed. The reads end with the wake or at `Lost`. Residual, accepted: a person who types
+exactly the wake's words, nothing more, before the first read after a dropped paste. For
+the default sentence, with its keys and tip, that is not typing anyone does.
+
+Checks for round 2: `the_box_witnesses_a_paste_only_from_its_first_read` (every
+transition); `a_prompt_that_only_leads_with_a_dropped_wake_confirms_nothing`, with an empty
+read, `draft-visible-at-sample` and `sampled-then-cleared`, each for a `Review` template and
+a quoted wake, the hand kept; `a_restored_wake_has_its_box_read_by_the_sampler`, through
+`settle_owed`'s query and `on_pane_sampled`. A leading draft taken as a witness, a box that
+never clears, and a tick that asks for no read each failed a test, by mutation. `cargo ut`;
+`agy_e2e::` (61/61 on the second run). Rerun: `review_lifetime_new_invocation_retires_the_card`
+failed once in the first file run. It is a worker's review card with no crown wake, and it
+passed alone three times and in the second run.

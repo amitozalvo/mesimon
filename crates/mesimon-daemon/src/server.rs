@@ -9048,6 +9048,7 @@ impl Daemon {
     /// typed or pressed; past `COMPOSER_WAIT_MS` the start has failed.
     fn settle_owed(&mut self, now: u64) -> bool {
         let mut changed = self.expire_agy_crown_wakes(now);
+        changed |= self.watch_agy_wake_boxes(now);
         if self.owed.is_empty() {
             return changed;
         }
@@ -24123,8 +24124,8 @@ impl Daemon {
             }
         }
         // An agy crown's paste the box may still hold (T-1588).
-        if self.crown_agy_wakes.iter().any(|w| w.look && !w.in_box) {
-            self.read_agy_wake_boxes(&landed);
+        if self.agy_wake_boxes_watched() {
+            self.read_agy_wake_boxes(&landed, at);
         }
         repaint |= self.queued_person_words() != person_words;
         // The crown's wake goes on the sample its delivery asked for

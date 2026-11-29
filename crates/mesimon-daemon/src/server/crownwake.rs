@@ -627,15 +627,90 @@ pub(super) struct AgyWake {
     /// holding up later news or sending a second copy.
     #[serde(default)]
     pub(super) expires_ms: Option<u64>,
-    /// The box may still hold the paste (T-1588): its window passed, or a
-    /// different prompt began on the pane. The pane's next sample reads it.
+    /// The box may still hold the paste (T-1588): its window passed, a
+    /// different prompt began on the pane, or a restart restored it. The
+    /// pane is read until a sample lands (`watch_agy_wake_boxes`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) look: bool,
-    /// A sample since `look` showed these words leading the crown's box.
-    /// Only then is a prompt that leads with them, a person's lines after,
-    /// this paste sent: words alone could be a template or a quote.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) in_box: bool,
+    /// What the reads since then showed of the paste in the box.
+    #[serde(default, skip_serializing_if = "AgyBox::is_unread")]
+    pub(super) seen: AgyBox,
+}
+
+/// The board's own reads of an agy crown's box after its wake's paste
+/// (T-1588). Only these tie a prompt that leads with the wake's words, a
+/// person's lines after, to the paste: the words alone could be a short
+/// template, or a person's quote of a paste that never landed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AgyBox {
+    /// No read judged yet.
+    #[default]
+    Unread,
+    /// The first read showed the box holding the wake's words and nothing
+    /// else, and every read since showed them still leading it.
+    Held,
+    /// After `Held`, a read showed the box empty at this moment: the Enter
+    /// that sends it, if a turn starts within `AGY_WAKE_MS`.
+    Emptied(u64),
+    /// A read showed anything else: a box that never held the paste, the
+    /// paste edited away, or a box refilled after it emptied. Final.
+    Lost,
+}
+
+/// One read of the box against a wake's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoxRead {
+    /// No composer drawn (a dialog, a panel): it says nothing.
+    Unreadable,
+    Empty,
+    /// The words and nothing else.
+    Exactly,
+    /// The words first, more after.
+    Leads,
+    Other,
+}
+
+impl AgyBox {
+    fn is_unread(&self) -> bool {
+        *self == AgyBox::Unread
+    }
+
+    /// The state after a read at `at`; `queued` is agy's footer saying an
+    /// Enter queued the box's words behind a running turn.
+    pub(super) fn after(self, read: BoxRead, queued: bool, at: u64) -> AgyBox {
+        use AgyBox::*;
+        match (self, read) {
+            (state, BoxRead::Unreadable) | (state @ Lost, _) => state,
+            (Unread, BoxRead::Exactly) => Held,
+            (Held, BoxRead::Exactly | BoxRead::Leads) => Held,
+            (Held | Emptied(_), BoxRead::Empty) if queued => Held,
+            (Held, BoxRead::Empty) => Emptied(at),
+            (Emptied(t), BoxRead::Empty) => Emptied(t),
+            _ => Lost,
+        }
+    }
+
+    /// Whether a prompt at `now` that leads with the words is this paste.
+    pub(super) fn witnessed(self, now: u64) -> bool {
+        match self {
+            AgyBox::Held => true,
+            AgyBox::Emptied(at) => now <= at + AGY_WAKE_MS,
+            _ => false,
+        }
+    }
+}
+
+/// `screen`'s box read against `words`.
+pub(super) fn read_wake_box(screen: &mesimon_backend_tmux::InputScreen, words: &str) -> BoxRead {
+    use crate::agents::claude::composer::{holds_only_as, leads_with_as, Composer, AGY};
+    match crate::agents::read_box(SessionKind::Agy, screen) {
+        Composer::Absent => BoxRead::Unreadable,
+        Composer::Empty => BoxRead::Empty,
+        Composer::Holding if holds_only_as(AGY, screen, words) => BoxRead::Exactly,
+        Composer::Holding if leads_with_as(AGY, screen, words) => BoxRead::Leads,
+        Composer::Holding => BoxRead::Other,
+    }
 }
 
 /// What an agy invocation's input says of a wake pasted as `text`.
@@ -644,8 +719,8 @@ pub(super) enum AgyReceipt {
     /// The wake's words alone: the board's paste and its Enter.
     Alone,
     /// The wake's words, then a person's (T-1588): the paste stayed in the
-    /// box, a sample showed it there (`AgyWake::in_box`), and the person
-    /// typed beside it. The turn is theirs too.
+    /// box, the board's reads saw it there (`AgyBox::witnessed`), and the
+    /// person typed beside it. The turn is theirs too.
     WithPerson,
 }
 
@@ -3617,7 +3692,7 @@ impl Daemon {
             hands,
             expires_ms: owed.expires,
             look: false,
-            in_box: false,
+            seen: AgyBox::Unread,
         });
         self.crown_wake_went(crown);
         self.feed.board("automation", "crown_wake_sent", Some(crown));
@@ -3629,8 +3704,8 @@ impl Daemon {
     /// words, is a receipt. A later model call or another prompt is not.
     /// The words may be the wake followed by a person's own lines (T-1588):
     /// a paste that met a turn agy was starting stays in its box, and the
-    /// person's next Enter sends both. That reading needs the box seen
-    /// holding the paste (`in_box`). Exactly one wake must match, an exact
+    /// person's next Enter sends both. That reading needs the board's reads
+    /// of the box to have seen the paste there (`AgyBox`). Exactly one wake must match, an exact
     /// one before one that leads. Any other prompt from the pane has the
     /// box read: the paste may be sitting there.
     pub(super) fn ack_agy_crown_wake(
@@ -3651,11 +3726,12 @@ impl Daemon {
         if self.pane_of(id).as_deref() != Some(pane) {
             return None;
         }
+        let now = now_ms();
         let receipt = [AgyReceipt::Alone, AgyReceipt::WithPerson].into_iter().find_map(|kind| {
             let mut matches = self.crown_agy_wakes.iter().enumerate().filter(|(_, w)| {
                 w.session == id
                     && w.pane == pane
-                    && (kind == AgyReceipt::Alone || w.in_box)
+                    && (kind == AgyReceipt::Alone || w.seen.witnessed(now))
                     && agy_wake_receipt(&w.text, words) == Some(kind)
             });
             let first = matches.next().map(|(index, _)| index);
@@ -3715,43 +3791,74 @@ impl Daemon {
         true
     }
 
-    /// Mark the wakes `which` picks as worth a look in the box, and ask for
-    /// their panes' next sample (`want_person`, off the writer).
+    /// Mark the wakes `which` picks, none read yet, as worth a look in the
+    /// box; `watch_agy_wake_boxes` asks for the reads.
     fn look_for_agy_wakes(&mut self, which: impl Fn(&AgyWake) -> bool) {
-        let mut sessions = Vec::new();
-        for w in self.crown_agy_wakes.iter_mut().filter(|w| !w.in_box && which(w)) {
+        for w in self.crown_agy_wakes.iter_mut().filter(|w| w.seen.is_unread() && which(w)) {
             w.look = true;
-            sessions.push(w.session);
         }
-        for id in sessions {
-            if let Some(sid) = self.board.session(id).map(|s| s.sid16()) {
-                self.want_person(&sid);
-            }
-        }
+        self.watch_agy_wake_boxes(now_ms());
     }
 
-    /// A sample landed for the panes `landed` names: a wake worth a look
-    /// whose words lead its pane's box is in the box. True when one moved.
-    pub(super) fn read_agy_wake_boxes(&mut self, landed: &[String]) -> bool {
+    /// The tick's ask for the reads `AgyBox` is judged on: a wake worth a
+    /// look and not yet read, or one whose paste the box holds, has its
+    /// pane read by the next sample (`want_person`: off the writer, once a
+    /// second). The reads end when the wake does, or its box is `Lost`; an
+    /// `Emptied` box no turn followed in `AGY_WAKE_MS` is `Lost` here.
+    pub(super) fn watch_agy_wake_boxes(&mut self, now: u64) -> bool {
+        let mut moved = false;
+        let mut sids = Vec::new();
+        for w in self.crown_agy_wakes.iter_mut() {
+            if matches!(w.seen, AgyBox::Emptied(_)) && !w.seen.witnessed(now) {
+                w.seen = AgyBox::Lost;
+                moved = true;
+            }
+            let watched = match w.seen {
+                AgyBox::Unread => w.look,
+                AgyBox::Held | AgyBox::Emptied(_) => true,
+                AgyBox::Lost => false,
+            };
+            if watched {
+                sids.extend(self.board.session(w.session).map(|s| s.sid16()));
+            }
+        }
+        for sid in sids {
+            self.want_person(&sid);
+        }
+        if moved {
+            self.persist_crown();
+        }
+        moved
+    }
+
+    /// Whether a landed sample has a read for any wake's box.
+    pub(super) fn agy_wake_boxes_watched(&self) -> bool {
+        self.crown_agy_wakes.iter().any(|w| match w.seen {
+            AgyBox::Unread => w.look,
+            AgyBox::Held | AgyBox::Emptied(_) => true,
+            AgyBox::Lost => false,
+        })
+    }
+
+    /// A sample at `at` landed for the panes `landed` names: each watched
+    /// wake's box is read against its words. True when one moved.
+    pub(super) fn read_agy_wake_boxes(&mut self, landed: &[String], at: u64) -> bool {
         let mut moved = false;
         for i in 0..self.crown_agy_wakes.len() {
             let w = &self.crown_agy_wakes[i];
-            if !w.look || w.in_box {
+            if w.seen == AgyBox::Lost || (w.seen.is_unread() && !w.look) {
                 continue;
             }
             let Some(sid) = self.board.session(w.session).map(|s| s.sid16()) else { continue };
             if !landed.contains(&sid) {
                 continue;
             }
-            let held = self.screens.get(&sid).is_some_and(|(_, screen)| {
-                crate::agents::claude::composer::leads_with_as(
-                    crate::agents::claude::composer::AGY,
-                    screen,
-                    &w.text,
-                )
-            });
-            if held {
-                self.crown_agy_wakes[i].in_box = true;
+            let Some((_, screen)) = self.screens.get(&sid) else { continue };
+            let read = read_wake_box(screen, &w.text);
+            let queued = crate::agents::claude::composer::agy_queued(screen);
+            let next = w.seen.after(read, queued, at);
+            if next != w.seen {
+                self.crown_agy_wakes[i].seen = next;
                 moved = true;
             }
         }
@@ -4173,7 +4280,7 @@ pub(in crate::server) mod tests {
             hands: vec![(b.worker, old_hand.clone())],
             expires_ms,
             look: false,
-            in_box: false,
+            seen: AgyBox::Unread,
         });
         b.d.owed.insert(b.seat, owed);
         let mut frame = HookFrame {
@@ -4273,7 +4380,7 @@ pub(in crate::server) mod tests {
             hands: Vec::new(),
             expires_ms: owed.expires,
             look: false,
-            in_box: false,
+            seen: AgyBox::Unread,
         });
         b.d.owed.insert(b.seat, owed);
     }
@@ -4300,8 +4407,9 @@ pub(in crate::server) mod tests {
         wake.and_then(|w| w.held)
     }
 
-    /// The crown's box as agy draws it holding `words`, sampled now.
-    fn land_agy_box(b: &mut crate::server::crownask::ledger_tests::Bed, words: &str) -> bool {
+    /// The crown's box as agy draws it holding `words` (empty for none),
+    /// with agy's queued-input footer when `queued`.
+    fn agy_box(words: &str, queued: bool) -> mesimon_backend_tmux::InputScreen {
         let rule = "─".repeat(40);
         let mut lines = vec![rule.clone()];
         for (i, line) in words.lines().enumerate() {
@@ -4310,11 +4418,41 @@ pub(in crate::server) mod tests {
         if words.is_empty() {
             lines.push("> ".into());
         }
-        lines.extend([rule, "? for shortcuts".into()]);
-        let screen = mesimon_backend_tmux::InputScreen { lines, cursor: Some((2, 1)) };
+        lines.push(rule);
+        if queued {
+            lines.push("Press up to edit queued messages".into());
+        }
+        lines.push("? for shortcuts".into());
+        mesimon_backend_tmux::InputScreen { lines, cursor: Some((2, 1)) }
+    }
+
+    /// A sample of the crown's pane holding `words` lands at `at`, through
+    /// the sampler's own road: the tick asked for the screen, and the
+    /// worker's answer is absorbed as `Msg::PaneSampled` is.
+    fn land_agy_box(b: &mut crate::server::crownask::ledger_tests::Bed, words: &str, at: u64) {
         let sid = b.d.board.sessions[0].sid16();
-        b.d.screens.insert(sid.clone(), (now_ms(), screen));
-        b.d.read_agy_wake_boxes(&[sid])
+        b.d.person_asked_at.clear();
+        b.d.settle_owed(at);
+        assert!(b.d.pane_due.screens.contains(&sid), "the tick asks for the crown's box");
+        let _query = std::mem::take(&mut b.d.pane_due);
+        b.d.pane_inflight = true;
+        b.d.on_pane_sampled(crate::panes::Sample {
+            gen: b.d.pane_gen,
+            at,
+            facts: None,
+            activity: None,
+            startup: Vec::new(),
+            agy_thoughts: Vec::new(),
+            screens: [(sid, agy_box(words, false))].into_iter().collect(),
+            rss: None,
+            rows: None,
+            hook_rows: None,
+            alive: None,
+            access: None,
+            directories: None,
+            took: std::time::Duration::ZERO,
+            forks: 0,
+        });
     }
 
     fn woke_acts(b: &crate::server::crownask::ledger_tests::Bed) -> Vec<Option<u64>> {
@@ -4325,12 +4463,52 @@ pub(in crate::server) mod tests {
             .collect()
     }
 
+    /// Each read moves the box's evidence (T-1588 review): only the first
+    /// read after the paste can see it, and only as the words alone; a
+    /// person's draft that leads with them is no witness, nor a box that
+    /// held them, emptied with no turn after, or refilled.
+    #[test]
+    fn the_box_witnesses_a_paste_only_from_its_first_read() {
+        use AgyBox::*;
+        use BoxRead::*;
+        let w = "Review";
+        // A draft visible at the first read: a template's word with the
+        // person's own after it, or anything else. Never the paste.
+        assert_eq!(read_wake_box(&agy_box("Review the release notes", false), w), Leads);
+        assert_eq!(Unread.after(Leads, false, 1), Lost);
+        assert_eq!(Unread.after(Other, false, 1), Lost);
+        assert_eq!(Unread.after(Empty, false, 1), Lost, "the paste never landed");
+        assert_eq!(Lost.after(Exactly, false, 2), Lost, "nothing later is the paste");
+        assert_eq!(Unread.after(Unreadable, false, 1), Unread, "a dialog says nothing");
+        // The paste alone, then the person's lines after it.
+        assert_eq!(read_wake_box(&agy_box(w, false), w), Exactly);
+        assert_eq!(Unread.after(Exactly, false, 1), Held);
+        assert_eq!(Held.after(Leads, false, 2), Held);
+        assert_eq!(Held.after(Unreadable, false, 2), Held);
+        // Sampled, then cleared: the Enter's own empty box is a witness
+        // for `AGY_WAKE_MS`; a box edited or refilled is not.
+        assert_eq!(Held.after(Empty, false, 5), Emptied(5));
+        assert!(Emptied(5).witnessed(5 + AGY_WAKE_MS));
+        assert!(!Emptied(5).witnessed(6 + AGY_WAKE_MS));
+        assert_eq!(Emptied(5).after(Empty, false, 9), Emptied(5));
+        assert_eq!(Emptied(5).after(Leads, false, 9), Lost);
+        assert_eq!(Emptied(5).after(Exactly, false, 9), Lost);
+        assert_eq!(Held.after(Other, false, 2), Lost);
+        // An Enter queued behind a running turn keeps the paste's witness.
+        assert_eq!(Held.after(Empty, true, 5), Held);
+        assert_eq!(Emptied(5).after(Empty, true, 9), Held);
+        assert!(Held.witnessed(u64::MAX));
+        assert!(!Unread.witnessed(0) && !Lost.witnessed(0));
+        use crate::agents::claude::composer::agy_queued;
+        assert!(agy_queued(&agy_box("", true)) && !agy_queued(&agy_box("", false)));
+    }
+
     /// T-1588's four hits: the paste met a turn agy was starting from the
     /// person's queued words and stayed in the box, and the person's next
     /// Enter sent it with their own line. The different prompt has the box
-    /// read; a sample shows the paste there; that Enter confirms the wake,
-    /// is the person's prompt and the person's cause, and its act is keyed
-    /// to no prompt. A task's repeat of it is none of these.
+    /// read; the read shows the paste there alone; that Enter confirms the
+    /// wake, is the person's prompt and the person's cause, and its act is
+    /// keyed to no prompt. A task's repeat of it is none of these.
     #[test]
     fn a_wake_seen_in_agys_box_is_confirmed_by_the_persons_enter() {
         let words = "T-2 \"Do it\" raised a hand ∙ get_ticket key=T-2 for state and notes";
@@ -4339,11 +4517,12 @@ pub(in crate::server) mod tests {
         frame.payload["lastUserInput"] = "the person's queued words".into();
         b.d.on_hook(frame.clone());
         assert!(b.d.crown_agy_wakes[0].look, "a different prompt has the box read");
-        assert!(!land_agy_box(&mut b, ""), "a box read before the words are drawn");
-        assert!(land_agy_box(&mut b, words));
-        assert!(b.d.crown_agy_wakes[0].in_box);
+        land_agy_box(&mut b, words, 2_000);
+        assert_eq!(b.d.crown_agy_wakes[0].seen, AgyBox::Held);
         assert!(b.d.settle_owed(AGY_WAKE_MS));
         assert_eq!(agy_wake_held(&b).as_deref(), Some(WAKE_UNCONFIRMED));
+        land_agy_box(&mut b, &format!("{words}\ngo"), AGY_WAKE_MS + 1);
+        assert_eq!(b.d.crown_agy_wakes[0].seen, AgyBox::Held, "the person types after it");
         frame.payload["lastUserInput"] = format!("{words}\ngo").into();
         b.d.on_observed_hook(frame.clone(), true);
         assert_eq!(b.d.crown_agy_wakes.len(), 1, "a task wake repeats the previous input");
@@ -4366,7 +4545,7 @@ pub(in crate::server) mod tests {
         frame.payload["lastUserInput"] = format!("{words}\ngo").into();
         for _ in 0..2 {
             push_agy_wake(&mut b, words, 0);
-            b.d.crown_agy_wakes.last_mut().unwrap().in_box = true;
+            b.d.crown_agy_wakes.last_mut().unwrap().seen = AgyBox::Held;
         }
         assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
         // An exact copy is the receipt before one its words lead.
@@ -4374,33 +4553,49 @@ pub(in crate::server) mod tests {
         b.d.crown_agy_wakes.clear();
         push_agy_wake(&mut b, &longer, 0);
         push_agy_wake(&mut b, words, 0);
-        b.d.crown_agy_wakes[1].in_box = true;
+        b.d.crown_agy_wakes[1].seen = AgyBox::Held;
         assert_eq!(b.d.ack_agy_crown_wake(b.seat, &frame), Some(AgyReceipt::Alone));
         assert_eq!(b.d.crown_agy_wakes.len(), 1);
         assert_eq!(b.d.crown_agy_wakes[0].text, words);
         assert_eq!(woke_acts(&b).last(), Some(&Some(mesimon_core::crownact::words_key(&longer))));
     }
 
-    /// The review's case (T-1588): a paste that never reached the box, or
-    /// a template as short as `Review`, and then a person's own prompt that
-    /// leads with the same words. Nothing showed the paste in the box, so
-    /// the prompt is the person's alone: the wake stays unconfirmed and the
-    /// worker's hand it was about stays up.
+    /// The review's cases (T-1588): a paste that never reached the box, or
+    /// a template as short as `Review`, and a person's own prompt that
+    /// leads with the same words. `empty`: the read finds no paste.
+    /// `draft-visible-at-sample`: the read finds the person's draft.
+    /// `sampled-then-cleared`: the read finds the paste, a later read an
+    /// empty box no turn followed, and the person types their own prompt.
+    /// Each confirms nothing: the wake stays unconfirmed, its hand up.
     #[test]
     fn a_prompt_that_only_leads_with_a_dropped_wake_confirms_nothing() {
-        for (name, words, prompt) in [
-            ("agy-wake-template", "Review", "Review the release notes"),
-            (
-                "agy-wake-quoted",
-                "T-2 \"Do it\" raised a hand ∙ get_ticket key=T-2 for state and notes",
-                "T-2 \"Do it\" raised a hand ∙ get_ticket key=T-2 for state and notes\nwhy unconfirmed?",
-            ),
-        ] {
-            let (mut b, mut frame) = agy_wake_bed(name, words, 0);
+        let wake = "T-2 \"Do it\" raised a hand ∙ get_ticket key=T-2 for state and notes";
+        let quote = format!("{wake}\nwhy unconfirmed?");
+        let template = ("Review", "Review the release notes");
+        for (i, case) in [
+            ("empty", template.0, template.1, vec![""]),
+            ("empty-quoted", wake, quote.as_str(), vec![""]),
+            ("draft-visible-at-sample", template.0, template.1, vec![template.1]),
+            ("draft-quoted-at-sample", wake, quote.as_str(), vec![quote.as_str()]),
+            ("sampled-then-cleared", template.0, template.1, vec![template.0, ""]),
+            ("sampled-cleared-retyped", wake, quote.as_str(), vec![wake, "", quote.as_str()]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (name, words, prompt, reads) = case;
+            let (mut b, mut frame) = agy_wake_bed(&format!("agyw-{i}"), words, 0);
             let hand = raise_told_hand(&mut b);
             assert!(b.d.settle_owed(AGY_WAKE_MS));
             assert!(b.d.crown_agy_wakes[0].look, "{name}: the window's end has the box read");
-            assert!(!land_agy_box(&mut b, ""), "{name}: the paste is not in the box");
+            let mut at = AGY_WAKE_MS;
+            for read in reads {
+                at += 1_000;
+                land_agy_box(&mut b, read, at);
+            }
+            // Past the Enter's grace for a box read empty, with no turn.
+            b.d.settle_owed(at + AGY_WAKE_MS + 1);
+            assert_eq!(b.d.crown_agy_wakes[0].seen, AgyBox::Lost, "{name}");
             frame.payload["lastUserInput"] = prompt.into();
             b.d.on_hook(frame.clone());
             assert_eq!(b.d.crown_agy_wakes.len(), 1, "{name}");
@@ -4408,11 +4603,31 @@ pub(in crate::server) mod tests {
             assert_eq!(b.d.board.ticket(b.worker).unwrap().raised.as_ref(), Some(&hand), "{name}");
             assert!(woke_acts(&b).is_empty(), "{name}");
             assert_eq!(b.d.crown_cause, Some(mesimon_core::crownact::Cause::Person), "{name}");
-            // Unread, the same: no sample landed for a second wake.
-            push_agy_wake(&mut b, words, 0);
-            b.d.crown_agy_wakes.remove(0);
-            assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none(), "{name}");
         }
+    }
+
+    /// A restart restores a wake whose paste may sit in the box (T-1588
+    /// review): the next tick asks the sampler for the crown's box with no
+    /// other reason to, the read sees the paste, and the person's Enter
+    /// with their line confirms it.
+    #[test]
+    fn a_restored_wake_has_its_box_read_by_the_sampler() {
+        let words = "T-2 \"Do it\" delivered ∙ get_ticket key=T-2 for state and notes";
+        let (mut b, mut frame) = agy_wake_bed("agy-wake-restored", words, 0);
+        b.d.persist_crown();
+        let (ledger, _, barred) = crate::server::crownledger::load_or_recover(&b.d.paths);
+        assert!(!barred);
+        b.d.crown_agy_wakes.clear();
+        b.d.owed.clear();
+        b.d.pane_due = Default::default();
+        b.d.restore_crown(ledger);
+        let w = &b.d.crown_agy_wakes[0];
+        assert!(w.look && w.expires_ms.is_none() && w.seen == AgyBox::Unread);
+        land_agy_box(&mut b, words, 5_000);
+        assert_eq!(b.d.crown_agy_wakes[0].seen, AgyBox::Held);
+        frame.payload["lastUserInput"] = format!("{words}\ngo").into();
+        b.d.on_hook(frame);
+        assert!(b.d.crown_agy_wakes.is_empty());
     }
 
     /// T-1588's first hit: agy's invocation came 11.1 s after the paste.
