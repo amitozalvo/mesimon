@@ -1168,3 +1168,46 @@ fn pr_tip_on_the_inline_note_reads_current_details_without_reloading_words() {
     let moved = point(&app, "!66 in", 1);
     assert!(moved.join("\n").contains("│ group/web!66"), "{moved:?}");
 }
+
+#[test]
+fn a_pr_tip_with_three_rows_below_keeps_title_and_metadata_inks() {
+    use ratatui::{layout::Rect, widgets::Paragraph};
+
+    let mut app = reader_on(note_of(3), "See api!66", true);
+    set_pr_inventory(&mut app);
+    let title = "Fix 界 retry";
+    app.take_prs(vec![mesimon_core::command::PrItem { title: title.into(), ..tip_pr() }]);
+    app.prefs.crown_lightning = false;
+
+    let words = Rect::new(2, 20, 76, 4);
+    app.pointer.set(Some((7, 20)));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            let rows = crate::rich::render_all(
+                "See api!66",
+                words.width.into(),
+                &app.theme,
+                crate::rich::Newline::Space,
+            );
+            app.tip_area.replace(Some(super::super::TipArea::of(
+                words,
+                Some(ulid_n(3)),
+                std::rc::Rc::new(crate::rich::take_marked()),
+            )));
+            frame.render_widget(Paragraph::new(rows), words);
+            let marks = super::super::pick::paint(frame, &app);
+            super::super::tip::paint(frame, &app, &marks);
+        })
+        .unwrap();
+    let frame = terminal.backend().buffer();
+    let lines = lines_of(frame);
+    let (x, y) = spot(&lines, "Fix ");
+    let (metadata, _) = spot(&lines, "group/api!66 ∙ draft");
+    assert_eq!(y, 22, "{lines:?}");
+    assert_eq!(frame[(x + 4, y)].symbol(), "界");
+    assert_eq!(frame[(x + 4, y)].fg, app.theme.tip_title().fg.unwrap());
+    assert_eq!(frame[(x + title.width() as u16 - 1, y)].fg, app.theme.tip_title().fg.unwrap());
+    assert_eq!(frame[(x + title.width() as u16 + 1, y)].fg, app.theme.tip_meta().fg.unwrap());
+    assert_eq!(frame[(metadata, y)].fg, app.theme.tip_meta().fg.unwrap());
+}

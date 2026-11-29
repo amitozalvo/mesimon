@@ -5276,7 +5276,10 @@ fn pr_preview_deduplicates_two_clients_without_holding_the_writer_or_binding_a_p
     let prs = stub.join("prs.json");
     let log = stub.join("calls.log");
     write(&prs, "[]");
-    write(&stub.join("view.42.json"), &numbered_pr(42, "another", "", false));
+    write(
+        &stub.join("view.42.json"),
+        &numbered_pr(42, "another", "", false).replace("example/forge", "Example/Forge"),
+    );
     write(&stub.join("view.43.json"), "gone");
     write(&stub.join("view.45.json"), "limited");
     let Some(h) = Harness::boot_with_env(
@@ -5360,19 +5363,28 @@ fn pr_preview_deduplicates_two_clients_without_holding_the_writer_or_binding_a_p
     write(&hold, "");
     assert_eq!(read(&mut first, 42, true), PrPreview::Pending);
     wait_until(Duration::from_secs(2), "preview subprocess to start", || count("pr view 42 ") == 1);
-    assert_eq!(read(&mut second, 42, true), PrPreview::Pending);
+    let mixed_case = || Command::ReadPrPreview {
+        identity: PrIdentity::from_url("https://github.com/EXAMPLE/Forge/pull/42").unwrap(),
+        start: true,
+    };
+    assert!(matches!(
+        second.request(mixed_case()),
+        Response::PrPreview { preview: PrPreview::Pending }
+    ));
     assert_eq!(read(&mut second, 43, true), PrPreview::Busy);
     assert!(matches!(
         second.try_send_within(Principal::Local, Command::Snapshot, Duration::from_secs(1)),
         Some(Response::Board { .. })
     ));
     std::fs::remove_file(hold).unwrap();
-    wait_until(
-        Duration::from_secs(2),
-        "shared result",
-        || matches!(read(&mut second, 42, false), PrPreview::Hit { pr } if pr.pipeline == "passed"),
-    );
-    assert!(matches!(read(&mut first, 42, true), PrPreview::Hit { .. }));
+    wait_until(Duration::from_secs(2), "shared result", || {
+        matches!(read(&mut second, 42, false), PrPreview::Hit { pr }
+            if pr.pipeline == "passed" && pr.url == "https://github.com/Example/Forge/pull/42")
+    });
+    assert!(matches!(
+        first.request(mixed_case()),
+        Response::PrPreview { preview: PrPreview::Hit { .. } }
+    ));
     assert_eq!(count("pr view 42 "), 1);
 
     assert_eq!(read(&mut first, 43, true), PrPreview::Pending);

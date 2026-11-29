@@ -54081,3 +54081,13 @@ number can open the wrong project. Counted gh/glab fixtures exercise the lazy
 read, duplicate clients, timeout, cooldown and writer responsiveness. Frozen
 frames cover loaded, loading and fallback tips at 120×30 and 80×24. The
 interactive terminal check belongs to the standing verifier after merge.
+
+The cold review found that a reviewed external PR could add its project to
+every ticket's shorthand lookup. Qualified refs now check the source ticket's
+PRs first. Board-wide lookup comes from the inventory, with authored PRs as
+the fallback for an older daemon that supplies none. Project identity folds
+ASCII case across lookup, deduplication and the daemon cache while retaining
+the URL spelling. Inline code and link parsing stop at both kinds of source
+line break. Soft breaks become spaces before the text reaches a card or cell.
+Regression checks cover reviewed-project isolation, mixed-case worker replies
+and cache hits, and distinct title and metadata inks in the compact tip.

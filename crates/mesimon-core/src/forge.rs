@@ -20,6 +20,9 @@
 //! URL a script prints or a commit an agent fetched from a stranger's PR
 //! binds nothing.
 
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -890,12 +893,53 @@ pub fn iso_ms(v: Option<&Value>) -> u64 {
 
 /// The identity used by the link preview. URL fragments and queries belong
 /// to the browser destination, while metadata is about the base object.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// Keep the project's spelling for display and URLs. Identity comparisons
+/// and cache keys use ASCII case folding for the project path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrIdentity {
     pub forge: Forge,
     pub host: String,
     pub path: String,
     pub number: u64,
+}
+
+impl PartialEq for PrIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.forge == other.forge
+            && self.host == other.host
+            && self.number == other.number
+            && self.path.eq_ignore_ascii_case(&other.path)
+    }
+}
+
+impl Eq for PrIdentity {}
+
+impl PartialOrd for PrIdentity {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PrIdentity {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.forge, &self.host, self.number)
+            .cmp(&(other.forge, &other.host, other.number))
+            .then_with(|| {
+                self.path
+                    .bytes()
+                    .map(|byte| byte.to_ascii_lowercase())
+                    .cmp(other.path.bytes().map(|byte| byte.to_ascii_lowercase()))
+            })
+    }
+}
+
+impl Hash for PrIdentity {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.forge, &self.host, self.number, self.path.len()).hash(state);
+        for byte in self.path.bytes() {
+            byte.to_ascii_lowercase().hash(state);
+        }
+    }
 }
 
 impl PrIdentity {

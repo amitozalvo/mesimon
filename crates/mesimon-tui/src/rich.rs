@@ -231,6 +231,7 @@ fn plain_of(bs: &[Block]) -> String {
 /// `runs`' text, a link's target left out.
 fn push_plain(out: &mut String, runs: &[Run]) {
     for r in runs.iter().filter(|r| !r.emph.url) {
+        debug_assert!(!r.text.contains('\x0b'));
         out.push_str(&r.text);
     }
 }
@@ -835,7 +836,7 @@ fn target_runs(
             from = end;
         }
         offset += token.len();
-        if token.ends_with(['\n', '\x0b']) {
+        if token.ends_with(line_break) {
             line.clear();
         } else {
             line.push_str(token);
@@ -1127,13 +1128,24 @@ fn br_tag(chars: &[char], i: usize) -> Option<usize> {
 
 fn find_ticks(chars: &[char], from: usize, len: usize) -> Option<usize> {
     let mut i = from;
-    while i < chars.len() {
+    while i < chars.len() && !line_break(chars[i]) {
         if chars[i] == '`' && chars[i..].iter().take_while(|x| **x == '`').count() == len {
             return Some(i);
         }
         i += 1;
     }
     None
+}
+
+/// Both source line breaks close the search for inline markup. The
+/// soft break keeps prose context until it is painted as a space.
+fn line_break(ch: char) -> bool {
+    matches!(ch, '\n' | '\x0b')
+}
+
+fn inline_end(chars: &[char], from: usize, closing: char) -> Option<usize> {
+    let end = (from..chars.len()).find(|&i| chars[i] == closing || line_break(chars[i]))?;
+    (chars[end] == closing).then_some(end)
 }
 
 /// `[label](url)` / `![alt](url)` → the label, then the target in `dim3`.
@@ -1148,11 +1160,11 @@ fn link(
     selected: Option<&mesimon_core::links::Found>,
 ) -> Option<(Vec<Run>, usize)> {
     let open = if chars[i] == '!' { i + 1 } else { i };
-    let close = (open + 1..chars.len()).find(|k| chars[*k] == ']')?;
+    let close = inline_end(chars, open + 1, ']')?;
     if chars.get(close + 1) != Some(&'(') {
         return None;
     }
-    let end = (close + 2..chars.len()).find(|k| chars[*k] == ')')?;
+    let end = inline_end(chars, close + 2, ')')?;
     let label: String = chars[open + 1..close].iter().collect();
     let url: String = chars[close + 2..end].iter().collect();
     let url = url.trim().to_string();
@@ -1934,6 +1946,24 @@ mod tests {
         );
         // A quote keeps its mark: on a card it says the words are the person's.
         assert_eq!(super::plain("> fix it\n\nthe brief"), "> fix it\nthe brief");
+    }
+
+    #[test]
+    fn soft_line_breaks_leave_unfinished_code_and_links_as_prose() {
+        let command = "Run `cargo test\n--workspace` now";
+        assert_eq!(super::plain(command), "Run `cargo test --workspace` now");
+        assert!(mesimon_core::links::extract(command).is_empty());
+
+        let target = mesimon_core::attachment::target(ulid::Ulid::nil());
+        for (source, prose) in [
+            (format!("![first\nsecond]({target})"), format!("![first second]({target})")),
+            (format!("![first](\n{target})"), format!("![first]( {target})")),
+        ] {
+            assert_eq!(super::plain(&source), prose);
+            let runs = super::inline(&source.replace('\n', "\x0b"), None);
+            assert!(runs.iter().all(|run| !run.text.contains('\x0b')));
+            assert!(mesimon_core::links::extract(&source).is_empty());
+        }
     }
 
     #[test]

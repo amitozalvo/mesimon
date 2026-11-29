@@ -57,8 +57,17 @@ impl PrLinks {
     fn of(inventory: PrInventory, items: impl Iterator<Item = PrItem>) -> Self {
         let mut own = HashMap::<_, BTreeSet<_>>::new();
         let mut details = HashMap::<_, PrItem>::new();
+        let legacy_inventory = inventory.repositories.is_empty() && !inventory.complete;
+        let mut legacy_repositories = BTreeSet::new();
         for pr in items {
             let Some(id) = PrIdentity::from_url(&pr.url) else { continue };
+            if legacy_inventory && !pr.reviewed {
+                legacy_repositories.insert(PrRepository {
+                    host: id.host.clone(),
+                    path: id.path.clone(),
+                    forge: Some(id.forge),
+                });
+            }
             own.entry((pr.ticket, id.forge, id.number)).or_default().insert(id.clone());
             let value = details.entry(id).or_insert_with(|| pr.clone());
             if pr.updated_ms > value.updated_ms {
@@ -66,18 +75,17 @@ impl PrLinks {
             }
         }
         let mut projects = HashMap::<_, BTreeSet<_>>::new();
-        let repos = inventory.repositories.iter().chain(inventory.tickets.values()).cloned().chain(
-            details.keys().map(|id| PrRepository {
-                host: id.host.clone(),
-                path: id.path.clone(),
-                forge: Some(id.forge),
-            }),
-        );
+        let repos = inventory
+            .repositories
+            .iter()
+            .chain(inventory.tickets.values())
+            .chain(&legacy_repositories);
         for repo in repos {
             let Some(forge) = repo.forge else { continue };
-            let leaf = repo.path.rsplit('/').next().unwrap_or_default();
+            let path = repo.path.to_ascii_lowercase();
+            let leaf = path.rsplit('/').next().unwrap_or_default();
             projects.entry((forge, leaf.to_owned())).or_default().insert(repo.clone());
-            projects.entry((forge, repo.path.clone())).or_default().insert(repo);
+            projects.entry((forge, path)).or_default().insert(repo.clone());
         }
         Self { inventory, own, details, projects }
     }
@@ -95,10 +103,30 @@ impl PrLinks {
             };
             id.valid().then_some(id)
         };
+        let own = ticket.and_then(|id| self.own.get(&(id, reference.forge, reference.number)));
+        let matches = |path: &str| {
+            let name = if reference.project.contains('/') {
+                path
+            } else {
+                path.rsplit('/').next().unwrap_or_default()
+            };
+            name.eq_ignore_ascii_case(&reference.project)
+        };
+        let mut owned = own
+            .into_iter()
+            .flatten()
+            .filter(|id| reference.project.is_empty() || matches(&id.path));
+        if let Some(id) = owned.next() {
+            return if owned.next().is_some() {
+                Resolution::Unresolved(UnresolvedPr::Ambiguous)
+            } else {
+                Resolution::Resolved(id.clone())
+            };
+        }
         if !reference.project.is_empty() {
-            let found: Vec<_> = self
+            let found: BTreeSet<_> = self
                 .projects
-                .get(&(reference.forge, reference.project.clone()))
+                .get(&(reference.forge, reference.project.to_ascii_lowercase()))
                 .into_iter()
                 .flatten()
                 .filter_map(identify)
@@ -109,15 +137,6 @@ impl PrLinks {
                 _ => Resolution::Unresolved(UnresolvedPr::Ambiguous),
             };
         }
-        if let Some(found) =
-            ticket.and_then(|ticket| self.own.get(&(ticket, reference.forge, reference.number)))
-        {
-            return if found.len() == 1 {
-                Resolution::Resolved(found.first().expect("one identity").clone())
-            } else {
-                Resolution::Unresolved(UnresolvedPr::Ambiguous)
-            };
-        }
         if reference.guarded || (!reference.explicit && reference.forge == Forge::GitHub) {
             return Resolution::Plain;
         }
@@ -126,11 +145,20 @@ impl PrLinks {
                 .map_or(Resolution::Unresolved(UnresolvedPr::Unknown), Resolution::Resolved);
         }
         let repos = &self.inventory.repositories;
-        if self.inventory.complete && repos.len() == 1 {
-            return identify(repos.first().expect("one repository"))
-                .map_or(Resolution::Unresolved(UnresolvedPr::Unknown), Resolution::Resolved);
+        let single = repos.first().filter(|first| {
+            repos.iter().all(|repo| {
+                repo.host == first.host
+                    && repo.forge == first.forge
+                    && repo.path.eq_ignore_ascii_case(&first.path)
+            })
+        });
+        if self.inventory.complete {
+            if let Some(repo) = single {
+                return identify(repo)
+                    .map_or(Resolution::Unresolved(UnresolvedPr::Unknown), Resolution::Resolved);
+            }
         }
-        if repos.len() > 1 {
+        if !repos.is_empty() && single.is_none() {
             Resolution::Unresolved(UnresolvedPr::Ambiguous)
         } else if reference.explicit {
             Resolution::Unresolved(UnresolvedPr::Unknown)
@@ -182,7 +210,9 @@ impl App {
         }
         let items = self.all_prs().filter(|p| !p.reviewed || self.board.reviewed_prs).cloned();
         let links = PrLinks::of(inventory, items);
-        let changed = self.pr_links.inventory != links.inventory || self.pr_links.own != links.own;
+        let changed = self.pr_links.inventory != links.inventory
+            || self.pr_links.projects != links.projects
+            || self.pr_links.own != links.own;
         // Read the old selection before the affected caches are invalidated.
         let previous = changed.then(|| self.cursor_link()).flatten();
         self.pr_links = links;
@@ -459,6 +489,67 @@ mod tests {
         assert_eq!(resolve(&links, 3, "opened #482"), Resolution::Plain);
         assert_eq!(resolve(&links, 3, "#1 first choice"), Resolution::Plain);
         assert_eq!(resolve(&links, 3, "opened PR #482"), found(p482));
+    }
+
+    #[test]
+    fn reviewed_external_projects_resolve_only_from_the_source_tickets_own_prs() {
+        let repo = repo(Forge::GitHub, "github.com", "board/API");
+        let inventory = PrInventory {
+            complete: true,
+            repositories: [repo.clone()].into(),
+            tickets: [(Ulid(3), repo)].into(),
+        };
+        let external_tmux = "https://github.com/tmux/tmux/pull/99";
+        let external_api = "https://github.com/other-org/api/pull/99";
+        let reviewed = [external_tmux, external_api]
+            .map(|url| PrItem { reviewed: true, ..pr(2, url, "External review") });
+        let authored = pr(1, "https://github.com/legacy/tools/pull/4", "Authored");
+        let links = PrLinks::of(inventory, reviewed.clone().into_iter().chain([authored.clone()]));
+        let found = |url| Resolution::Resolved(PrIdentity::from_url(url).unwrap());
+
+        assert_eq!(resolve(&links, 3, "tmux/tmux#99"), Resolution::Path);
+        assert_eq!(resolve(&links, 3, "tmux/tmux#1234"), Resolution::Path);
+        assert_eq!(resolve(&links, 3, "other-org/api#99"), Resolution::Path);
+        assert_eq!(resolve(&links, 3, "legacy/tools#4"), Resolution::Path);
+        assert_eq!(resolve(&links, 3, "api#99"), found("https://github.com/board/API/pull/99"));
+        assert_eq!(resolve(&links, 2, "API#99"), found(external_api));
+        assert_eq!(resolve(&links, 2, "TMUX/TMUX#99"), found(external_tmux));
+        assert_eq!(resolve(&links, 2, "tmux/tmux#1234"), Resolution::Path);
+
+        let legacy = PrLinks::of(PrInventory::default(), reviewed.into_iter().chain([authored]));
+        assert_eq!(resolve(&legacy, 3, "tmux/tmux#99"), Resolution::Path);
+        assert_eq!(resolve(&legacy, 3, "api#99"), Resolution::Path);
+        assert_eq!(
+            resolve(&legacy, 3, "legacy/tools#5"),
+            found("https://github.com/legacy/tools/pull/5")
+        );
+    }
+
+    #[test]
+    fn project_casing_does_not_split_resolutions_details_or_browser_targets() {
+        let lower = "https://github.com/owner/repo/pull/9";
+        let upper = "https://github.com/Owner/Repo/pull/9";
+        let inventory = PrInventory {
+            complete: true,
+            repositories: [
+                repo(Forge::GitHub, "github.com", "Owner/Repo"),
+                repo(Forge::GitHub, "github.com", "owner/repo"),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let links = PrLinks::of(inventory, [pr(1, upper, "Mixed case")].into_iter());
+        let id = PrIdentity::from_url(lower).unwrap();
+        assert_eq!(links.details.get(&id).unwrap().url, upper);
+        assert_eq!(PrIdentity::from_url(upper).unwrap().url(), upper);
+
+        assert_eq!(resolve(&links, 2, "OWNER/REPO#9"), Resolution::Resolved(id.clone()));
+        assert_eq!(resolve(&links, 2, "repo#9"), Resolution::Resolved(id.clone()));
+        assert_eq!(resolve(&links, 2, "PR #9"), Resolution::Resolved(id));
+        let link =
+            TicketLink { label: None, text: upper.into(), target: LinkTarget::Url(upper.into()) };
+        assert!(link.matches_target(&LinkTarget::Url(lower.into())));
+        assert!(!link.matches_target(&LinkTarget::Url(format!("{lower}#comment"))));
     }
 
     struct Replies(Rc<RefCell<Vec<(u64, bool)>>>);
