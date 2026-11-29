@@ -3,10 +3,10 @@
  NEW NOTE
 
  See api!66
-   ╭───┴───────────╮
-   │ group/api!66  │
-   │ not found     │
-   ╰───────────────╯
+   ╭───┴────────────╮
+   │ group/api!66   │
+   │ not found      │
+   ╰─ ^click open ──╯
 
 
 

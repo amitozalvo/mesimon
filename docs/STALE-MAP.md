@@ -54449,3 +54449,35 @@ split included. Checks: `crownwake::` and `composer::` (118/118); `cargo ut --no
 (4,132 passed). Reruns: `codex::runtime::tests::working_relay_survives_descendant_eperm`
 failed in one `cargo ut` and `…_esrch` in the next, a different name each run. Each passed
 alone three times. Neither touches this diff.
+
+## A ctrl+click on a key under the pointer opens it (T-1594, 2026-11-30, the author: "hover on ticket id links cmd + click to open ticket id links ∙ cmd + click or appropriate modifier instead")
+
+**What changed.** Where T-1576's tip hangs from the pointer (the ticket page's conversation, the
+transcript dialog, the note reader), a press carrying Ctrl or Alt on that key opens what the tip
+names, as Enter on a walked key does: a ticket's page (a dialog under it closes), a pull request
+outside, an unresolved reference's reason in the status. The tip writes what it hangs from each
+frame (`App::tip_pointed`: row, first and last cell, the `TicketLink`); `on_mouse` acts on the
+press only when the press lands inside that run, so off the key, under a selection or any
+overlay that hides the tip, nothing opens. It acts on the press, not the release: a modified
+press starts no selection, so there is nothing to wait for. A plain click is unchanged (it may
+start a selection; a double-click still selects the word). The hover tip's bottom edge now says
+`^click open` where it used to be a plain rule (`tip::CLICK_KEYS`; the walked tip keeps `enter
+open`), so a short title's box is one cell wider and a box hung above makes room for the words
+as a walked one does.
+
+**Why not Cmd.** A terminal never reports Cmd to its program: the SGR mouse report has bits for
+Shift, Alt and Ctrl only, and iTerm2 keeps Cmd+click for its own URL opening. macOS may hand a
+ctrl+click on as a right-button press, so `Down(Right)` with Ctrl counts too. Alt is taken where
+a terminal passes it on (iTerm2 keeps Option+click for its own selection, so there it does not
+arrive). Not verified on the author's iTerm2 by hand: whether its ctrl+click reaches the board or
+opens its context menu is the one thing the tests cannot say.
+
+**Tests.** `a_ctrl_click_on_a_pointed_key_opens_its_ticket` (left+Ctrl, right+Ctrl, left+Alt;
+off the key and a plain click open nothing); `a_pointed_ticket_key_hangs_its_tip` now expects
+`^click open ──╯`; the tip's layout tests run both edge words. Goldens moved by the edge alone:
+`ticket_link_tip_hover_120x30`, `pr_tip_resolved_hover_{120x30,80x24}`,
+`pr_tip_missing_{120x30,80x24}` (one cell wider). TUI-only: `cargo ut`, `cargo build
+--workspace`; no e2e, no post-merge suite.
+
+**Owed:** a CHANGELOG line at the next bump. **Added:** Ctrl+click a ticket's key (or a pull
+request link) under the mouse to open it; its tooltip says so.

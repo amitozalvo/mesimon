@@ -16,7 +16,7 @@
                     ╭──┴───────────────╮
    The rest came lat│ Decay treatments │
                     │ TODO for >1y     │
-   The goldens did n╰──────────────────╯
+   The goldens did n╰─── ^click open ──╯
 
    Nothing else changed in the keys.
 

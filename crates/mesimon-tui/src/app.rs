@@ -2744,6 +2744,11 @@ pub struct App {
     /// The ticket whose tip is up and when it began to rise (T-1576), on
     /// the injected clock; `None` while no tip shows.
     pub tip_rise: std::cell::Cell<Option<(u64, u64)>>,
+    /// The link the pointer's tip hangs from (T-1594): its row, its first
+    /// and last cells and where it goes, what a ctrl+click there opens.
+    /// Written by the tip each frame; `None` while none hangs from the
+    /// pointer.
+    pub tip_pointed: std::cell::RefCell<Option<(u16, u16, u16, TicketLink)>>,
     /// The ticket whose page the conversations below belong to: another
     /// ticket's page drops them, the board in between does not.
     pub page_ticket: Option<ulid::Ulid>,
@@ -3394,6 +3399,7 @@ impl App {
             live_rect: std::cell::Cell::new(None),
             tip_area: std::cell::RefCell::new(None),
             tip_rise: std::cell::Cell::new(None),
+            tip_pointed: std::cell::RefCell::new(None),
             live_last: std::collections::HashMap::new(),
             live_paged: std::cell::RefCell::new(None),
             live_wait: std::cell::Cell::new(None),
@@ -6676,6 +6682,23 @@ impl App {
                 }
                 Ok(self.pointer.replace(Some(at)) != Some(at))
             }
+            // Ctrl+click on a key whose tip hangs from the pointer opens it
+            // (T-1594), as Enter does on a walked one. Cmd never reaches a
+            // terminal's program (a mouse report carries Shift, Alt and
+            // Ctrl alone), and macOS may turn a ctrl+click into a right
+            // one; Alt is taken where the terminal passes it on. On the
+            // press: there is no selection to start.
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+                if ev.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && self.pointed_link(at).is_some() =>
+            {
+                self.pointer.set(Some(at));
+                let link = self.pointed_link(at).expect("checked above");
+                self.person(|app| {
+                    app.open_pointed(link);
+                    Ok(())
+                })
+            }
             // A click acts on release, the way a button does, so the press
             // that starts a selection never presses anything.
             MouseEventKind::Down(MouseButton::Left) => {
@@ -6718,6 +6741,30 @@ impl App {
             MouseEventKind::ScrollDown => self.wheel(at, 1),
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             _ => Ok(false),
+        }
+    }
+
+    /// The link the last frame's tip hangs from the pointer, when `at` is
+    /// on its key (T-1594).
+    fn pointed_link(&self, at: (u16, u16)) -> Option<TicketLink> {
+        let pointed = self.tip_pointed.borrow();
+        let (y, x0, x1, link) = pointed.as_ref()?;
+        (at.1 == *y && (*x0..=*x1).contains(&at.0)).then(|| link.clone())
+    }
+
+    /// A ctrl+click's link opened (T-1594), the way Enter opens a walked
+    /// one: a ticket takes the screen, so a dialog under it closes; a pull
+    /// request opens outside; an unresolved reference says why.
+    fn open_pointed(&mut self, link: TicketLink) {
+        match link.target {
+            LinkTarget::UnresolvedPr { reason, .. } => self.status = reason.words().into(),
+            LinkTarget::Ticket(_) => {
+                if !matches!(self.mode, Mode::Normal) {
+                    self.mode = Mode::Normal;
+                }
+                self.open_link(link);
+            }
+            _ => self.open_link(link),
         }
     }
 

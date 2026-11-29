@@ -14,8 +14,8 @@
 //!   never on the key's own row;
 //! - the key lit while the pointer rests on it (a walked key keeps the
 //!   pick's own look);
-//! - `enter open` in the bottom edge while walked, a plain edge under the
-//!   pointer, where a click does nothing;
+//! - `enter open` in the bottom edge while walked, `^click open` under the
+//!   pointer (T-1594: a plain click still selects);
 //! - a rise from the receded ink in `TIP_RISE_MS`, with motion on.
 //!
 //! The box lives inside the surface's words (`App::tip_area`): below the
@@ -59,6 +59,8 @@ const MAX_W: u16 = 52;
 const MIN_W: u16 = 12;
 /// What Enter does on a walked key, in the bottom edge.
 const KEYS: &str = "enter open";
+/// What a ctrl+click does on the key under the pointer (T-1594).
+const CLICK_KEYS: &str = "^click open";
 
 /// The key a tip hangs from: its ticket, its row and its first and last
 /// cells, and whether it was walked to (the keys go in the edge) or is
@@ -73,11 +75,17 @@ struct Anchor {
 
 pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     want_keys(app);
-    let Some((target, scope_ticket, anchor, area)) = anchor(app, marks) else {
+    app.tip_pointed.replace(None);
+    let Some((link, scope_ticket, anchor, area)) = anchor(app, marks) else {
         app.set_pr_anchor(None);
         app.tip_rise.set(None);
         return;
     };
+    if !anchor.walked {
+        app.tip_pointed.replace(Some((anchor.y, anchor.x0, anchor.x1, link.clone())));
+    }
+    let target = link.target;
+    let edge = if anchor.walked { KEYS } else { CLICK_KEYS };
     let identity = match &target {
         LinkTarget::Url(url) => PrIdentity::from_url(url),
         _ => None,
@@ -94,9 +102,9 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     let chosen = match target {
         LinkTarget::Ticket(ticket) => app
             .ticket_tip(ticket)
-            .and_then(|(title, meta)| place(area.rect, anchor, &title, &meta, anchor.walked)),
+            .and_then(|(title, meta)| place(area.rect, anchor, &title, &meta, Some(edge))),
         LinkTarget::UnresolvedPr { ref spelling, reason } => {
-            place_pr(area.rect, anchor, false, "", spelling, reason.words(), "")
+            place_pr(area.rect, anchor, None, "", spelling, reason.words(), "")
         }
         _ if identity.is_some() => {
             let id = identity.as_ref().expect("recognized PR");
@@ -114,7 +122,7 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
                         place_pr(
                             area.rect,
                             anchor,
-                            true,
+                            Some(edge),
                             &scrub(&pr.title),
                             &label,
                             "",
@@ -122,10 +130,10 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
                         )
                     }
                     PrTip::Waiting => {
-                        place_pr(area.rect, anchor, true, "", &reference, "loading…", "")
+                        place_pr(area.rect, anchor, Some(edge), "", &reference, "loading…", "")
                     }
                     PrTip::Status(status) => {
-                        place_pr(area.rect, anchor, true, "", &reference, status, "")
+                        place_pr(area.rect, anchor, Some(edge), "", &reference, status, "")
                     }
                 };
             });
@@ -160,7 +168,7 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
     if !anchor.walked {
         light_key(buf, &app.theme, anchor);
     }
-    let keys = anchor.walked && !matches!(target, LinkTarget::UnresolvedPr { .. });
+    let keys = (!matches!(target, LinkTarget::UnresolvedPr { .. })).then_some(edge);
     draw(buf, app, &tip, keys, rise);
 }
 
@@ -213,7 +221,7 @@ fn want_keys(app: &App) {
 fn anchor(
     app: &App,
     marks: &super::pick::Marks,
-) -> Option<(LinkTarget, Option<ulid::Ulid>, Anchor, TipArea)> {
+) -> Option<(crate::app::TicketLink, Option<ulid::Ulid>, Anchor, TipArea)> {
     let area = app.tip_area.borrow().clone()?;
     if app.help
         || app.tag_armed.is_some()
@@ -233,7 +241,6 @@ fn anchor(
     match app.pick_drawn() {
         Some(None) => {
             let picked = app.picked_link()?;
-            let target = picked.target;
             let scope_ticket = app.picked_link_scope().or(area.ticket);
             // The renderer marks every place the picked target is written;
             // the tip hangs from the first, one contiguous run of it.
@@ -242,7 +249,7 @@ fn anchor(
             if !area.rect.contains(Position { x: x0, y }) {
                 return None;
             }
-            Some((target, scope_ticket, Anchor { y, x0, x1, walked: true }, area))
+            Some((picked, scope_ticket, Anchor { y, x0, x1, walked: true }, area))
         }
         Some(Some(_)) => None,
         None => {
@@ -274,7 +281,16 @@ fn anchor(
                     app.resolve_pr_ref(scope_ticket, reference)?
                 }
             };
-            Some((target, scope_ticket, Anchor { y: py, x0, x1, walked: false }, area))
+            // What a ctrl+click's status names it by: the key, the address
+            // or the reference as written.
+            let text = match (&target, area.keys.get(place as usize)) {
+                (_, Some(MarkedLink::Ticket(key))) => key.clone(),
+                (LinkTarget::Url(url), _) => url.clone(),
+                (LinkTarget::UnresolvedPr { spelling, .. }, _) => spelling.clone(),
+                _ => String::new(),
+            };
+            let link = crate::app::TicketLink { label: None, text, target };
+            Some((link, scope_ticket, Anchor { y: py, x0, x1, walked: false }, area))
         }
     }
 }
@@ -354,7 +370,7 @@ enum Row {
 /// two rows over the column row; then the title on one; then one row,
 /// `title ∙ COLUMN`. A surface with no room for even that, or too narrow
 /// for a frame and a few letters, hangs none.
-fn place(area: Rect, a: Anchor, title: &str, meta: &str, walked: bool) -> Option<Tip> {
+fn place(area: Rect, a: Anchor, title: &str, meta: &str, keys: Option<&str>) -> Option<Tip> {
     let max_w = MAX_W.min(area.width);
     if max_w < MIN_W {
         return None;
@@ -376,13 +392,13 @@ fn place(area: Rect, a: Anchor, title: &str, meta: &str, walked: bool) -> Option
             Row::Title,
         )],
     ];
-    place_rows(area, a, walked, max_w, shapes)
+    place_rows(area, a, keys, max_w, shapes)
 }
 
 fn place_pr(
     area: Rect,
     a: Anchor,
-    open: bool,
+    keys: Option<&str>,
     title: &str,
     meta: &str,
     status: &str,
@@ -425,13 +441,13 @@ fn place_pr(
     } else {
         (meta, Row::Meta)
     };
-    place_rows(area, a, a.walked && open, max_w, [full, two_lines, short, vec![one_line]])
+    place_rows(area, a, keys, max_w, [full, two_lines, short, vec![one_line]])
 }
 
 fn place_rows(
     area: Rect,
     a: Anchor,
-    keys: bool,
+    keys: Option<&str>,
     max_w: u16,
     shapes: impl IntoIterator<Item = Vec<(String, Row)>>,
 ) -> Option<Tip> {
@@ -440,9 +456,11 @@ fn place_rows(
     for rows in shapes {
         let h = rows.len() as u16 + 2;
         let words = rows.iter().map(|(t, _)| t.width()).max().unwrap_or(0) as u16;
-        // Room for ` enter open ` in the bottom edge on every box, a rule
-        // cell clear of each corner (`keys_at`), whichever way it hangs.
-        let w = (words + 4).max(KEYS.width() as u16 + 7).min(max_w);
+        // Room for the keys (` enter open `) in the bottom edge on every
+        // box, a rule cell clear of each corner (`keys_at`), whichever way
+        // it hangs.
+        let edge = keys.unwrap_or(KEYS).width() as u16;
+        let w = (words + 4).max(edge + 7).min(max_w);
         let below = if h <= below_room {
             true
         } else if h <= above_room {
@@ -451,8 +469,8 @@ fn place_rows(
             continue;
         };
         let mid = a.x0 + (a.x1 - a.x0) / 2;
-        let (x, w) = if keys && !below {
-            room_for_keys(area, a.x0, mid, w, max_w)
+        let (x, w) = if keys.is_some() && !below {
+            room_for_keys(area, a.x0, mid, w, max_w, edge)
         } else {
             (fit_x(area, a.x0, w), w)
         };
@@ -480,8 +498,8 @@ fn fit_x(area: Rect, x0: u16, w: u16) -> u16 {
 /// the first cell of ` enter open `, kept a rule cell clear of the corners
 /// and of the notch. Right-aligned as a dialog's keys are; left of the notch
 /// where that is the only room; `None` where neither side has it.
-fn keys_at(x: u16, w: u16, notch: Option<u16>) -> Option<u16> {
-    let seg = KEYS.width() as u16 + 2;
+fn keys_at(x: u16, w: u16, notch: Option<u16>, edge: u16) -> Option<u16> {
+    let seg = edge + 2;
     let right = (x + w).checked_sub(seg + 3).filter(|s| *s >= x + 2);
     let clear = |s: u16| notch.is_none_or(|n| n + 2 <= s || s + seg + 1 <= n);
     right
@@ -493,13 +511,13 @@ fn keys_at(x: u16, w: u16, notch: Option<u16>) -> Option<u16> {
 /// in: the box is widened, then moved, until ` enter open ` stands clear of
 /// the notch (T-1576 review: a short title dropped them). Where the surface
 /// is too narrow for both, the keys give way, never the notch.
-fn room_for_keys(area: Rect, x0: u16, mid: u16, w: u16, max_w: u16) -> (u16, u16) {
-    let seg = KEYS.width() as u16 + 2;
+fn room_for_keys(area: Rect, x0: u16, mid: u16, w: u16, max_w: u16, edge: u16) -> (u16, u16) {
+    let seg = edge + 2;
     let mut w = w;
     loop {
         let x = fit_x(area, x0, w);
         let notch = mid.clamp(x + 1, x + w - 2);
-        if keys_at(x, w, Some(notch)).is_some() {
+        if keys_at(x, w, Some(notch), edge).is_some() {
             return (x, w);
         }
         // Room right of the notch: the box reaches past it by the keys.
@@ -509,7 +527,10 @@ fn room_for_keys(area: Rect, x0: u16, mid: u16, w: u16, max_w: u16) -> (u16, u16
             // As wide as it goes: try the keys left of the notch, by moving
             // the box right so the notch sits past them.
             let x = (notch.saturating_sub(seg + 3)).max(area.left());
-            if x + w <= area.right() && keys_at(x, w, Some(notch)).is_some() && notch < x + w - 1 {
+            if x + w <= area.right()
+                && keys_at(x, w, Some(notch), edge).is_some()
+                && notch < x + w - 1
+            {
                 return (x, w);
             }
             return (fit_x(area, x0, w), w);
@@ -564,9 +585,10 @@ fn wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
 }
 
 /// The box onto the frame: its ground over every cell it covers, the
-/// frame, the notch, the words, the keys while walked, then the shadow;
-/// `rise` of the way back toward the receded ink while it comes up.
-fn draw(buf: &mut Buffer, app: &App, tip: &Tip, walked: bool, rise: f32) {
+/// frame, the notch, the words, the keys (`enter open` walked, `^click
+/// open` pointed), then the shadow; `rise` of the way back toward the
+/// receded ink while it comes up.
+fn draw(buf: &mut Buffer, app: &App, tip: &Tip, keys: Option<&str>, rise: f32) {
     let theme = &app.theme;
     let g = crate::glyphs::frame_set(theme.glyph_tier());
     let ground = theme.tip_ground();
@@ -636,16 +658,19 @@ fn draw(buf: &mut Buffer, app: &App, tip: &Tip, walked: bool, rise: f32) {
             cx += gw;
         }
     }
-    // The keys in the bottom edge while walked, as a dialog's are: two
-    // cells of rule before the corner. Not over the notch.
+    // The keys in the bottom edge, as a dialog's are: two cells of rule
+    // before the corner. Not over the notch.
     let notch_below = (!tip.below).then_some(tip.notch);
-    if let Some(s) = keys_at(x, w, notch_below).filter(|_| walked) {
-        let kx = s + 1;
-        put(buf, s, y + h - 1, " ", frame);
-        for (i, ch) in KEYS.chars().enumerate() {
-            put(buf, kx + i as u16, y + h - 1, ch.encode_utf8(&mut [0; 4]), theme.tip_keys());
+    if let Some(keys) = keys {
+        if let Some(s) = keys_at(x, w, notch_below, keys.width() as u16) {
+            let kx = s + 1;
+            put(buf, s, y + h - 1, " ", frame);
+            for (i, ch) in keys.chars().enumerate() {
+                let at = kx + i as u16;
+                put(buf, at, y + h - 1, ch.encode_utf8(&mut [0; 4]), theme.tip_keys());
+            }
+            put(buf, kx + keys.width() as u16, y + h - 1, " ", frame);
         }
-        put(buf, kx + KEYS.width() as u16, y + h - 1, " ", frame);
     }
     shadow(buf, theme, tip, rise);
 }
@@ -697,7 +722,7 @@ mod tests {
     }
 
     fn place_w(area: Rect, a: Anchor, title: &str, meta: &str) -> Option<Tip> {
-        place(area, a, title, meta, false)
+        place(area, a, title, meta, None)
     }
 
     fn anchor_at(x0: u16, x1: u16, y: u16) -> Anchor {
@@ -734,16 +759,19 @@ mod tests {
     fn a_walked_tip_above_keeps_its_keys_clear_of_the_notch() {
         let area = Rect { x: 0, y: 0, width: 120, height: 20 };
         let a = anchor_at(30, 32, 19);
-        let tip = place(area, a, "T", "TODO for 2d", true).unwrap();
-        assert!(!tip.below);
-        let at = keys_at(tip.rect.x, tip.rect.width, Some(tip.notch));
-        let s = at.expect("the keys fit");
-        let seg = KEYS.width() as u16 + 2;
-        assert!(tip.notch + 2 <= s || s + seg + 1 <= tip.notch, "{tip:?} keys at {s}");
-        assert_eq!(tip.notch, 31, "over the key");
-        // Unwalked the box keeps its own width.
-        let plain = place(area, a, "T", "TODO for 2d", false).unwrap();
-        assert!(plain.rect.width <= tip.rect.width);
+        for keys in [KEYS, CLICK_KEYS] {
+            let tip = place(area, a, "T", "TODO for 2d", Some(keys)).unwrap();
+            assert!(!tip.below);
+            let edge = keys.width() as u16;
+            let at = keys_at(tip.rect.x, tip.rect.width, Some(tip.notch), edge);
+            let s = at.expect("the keys fit");
+            let seg = edge + 2;
+            assert!(tip.notch + 2 <= s || s + seg + 1 <= tip.notch, "{tip:?} keys at {s}");
+            assert_eq!(tip.notch, 31, "over the key");
+            // With no keys the box keeps its own width.
+            let plain = place(area, a, "T", "TODO for 2d", None).unwrap();
+            assert!(plain.rect.width <= tip.rect.width);
+        }
     }
 
     /// Below its key the notch is in the top edge; a short title's box
@@ -751,9 +779,12 @@ mod tests {
     #[test]
     fn a_walked_tip_below_has_room_for_its_keys() {
         let area = Rect { x: 0, y: 0, width: 120, height: 20 };
-        let tip = place(area, anchor_at(30, 32, 2), "T", "TODO for 2d", true).unwrap();
-        assert!(tip.below);
-        assert!(keys_at(tip.rect.x, tip.rect.width, None).is_some(), "{tip:?}");
+        for keys in [KEYS, CLICK_KEYS] {
+            let tip = place(area, anchor_at(30, 32, 2), "T", "TODO for 2d", Some(keys)).unwrap();
+            assert!(tip.below);
+            let edge = keys.width() as u16;
+            assert!(keys_at(tip.rect.x, tip.rect.width, None, edge).is_some(), "{tip:?}");
+        }
     }
 
     #[test]
@@ -780,7 +811,7 @@ mod pr_layout_tests {
             place_pr(
                 Rect::new(0, 0, 76, height),
                 anchor,
-                true,
+                Some(KEYS),
                 "Fix retry ordering",
                 "group/api!66 ∙ draft",
                 "",

@@ -2,10 +2,12 @@
 //! a key naming another ticket hangs a small framed box with that ticket's
 //! title and column, its notch over the key. The frames the person
 //! approved: a frame, a notch, a raised ground, a shadow, the key lit,
-//! `enter open` in the edge only while walked.
+//! `enter open` in the edge while walked, `^click open` under the pointer
+//! (T-1594).
 
 use super::*;
 use mesimon_core::command::{Command, Response};
+use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 /// The page with the agent's last words naming `words`; T-3's page, with
 /// T-1 "Decay treatments" in TODO on the board.
@@ -125,8 +127,8 @@ fn a_pointed_ticket_key_hangs_its_tip() {
     let text = lines.join("\n");
     assert!(shows_tip(&lines), "{text}");
     assert_eq!(buf[(kx + 1, ky + 1)].symbol(), "┴", "{text}");
-    assert!(!lines[ky as usize + 4].contains("enter open"), "a plain edge:\n{text}");
-    assert!(lines[ky as usize + 4].contains("──╯"), "{text}");
+    assert!(!lines[ky as usize + 4].contains("enter open"), "{text}");
+    assert!(lines[ky as usize + 4].contains("^click open ──╯"), "what a click does:\n{text}");
     assert!(!lines.last().unwrap().contains("LINK"), "the footer is the page's:\n{text}");
     // The key is lit: underlined, on the hover ground.
     assert!(buf[(kx, ky)].modifier.contains(Modifier::UNDERLINED));
@@ -151,6 +153,50 @@ fn a_pointed_ticket_key_hangs_its_tip() {
     app.prefs.mouse = false;
     assert!(!shows_tip(&render(&app, 120, 30)));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+fn mouse_press(app: &mut App, button: MouseButton, mods: KeyModifiers, at: (u16, u16)) {
+    for kind in [MouseEventKind::Down(button), MouseEventKind::Up(button)] {
+        let ev = MouseEvent { kind, column: at.0, row: at.1, modifiers: mods };
+        app.on_mouse(ev).expect("mouse");
+    }
+}
+
+/// T-1594: a ctrl+click on the key under the pointer opens its ticket, as
+/// Enter on a walked key does; a plain click still opens nothing (it may
+/// start a selection), and a ctrl+click off the key opens nothing either.
+/// macOS may turn a ctrl+click into a right one, and Alt is taken too.
+#[test]
+fn a_ctrl_click_on_a_pointed_key_opens_its_ticket() {
+    let page = |app: &App| match app.screen {
+        Screen::Ticket { ticket, .. } => Some(ticket),
+        _ => None,
+    };
+    for (button, mods) in [
+        (MouseButton::Left, KeyModifiers::CONTROL),
+        (MouseButton::Right, KeyModifiers::CONTROL),
+        (MouseButton::Left, KeyModifiers::ALT),
+    ] {
+        let (mut app, path) = app_saying("tip-click", "The walk came from T-1, measured since.");
+        let lines = render(&app, 120, 30);
+        let (kx, ky) = spot(&lines, "T-1,");
+        // Off the key: nothing hangs, so nothing opens.
+        app.pointer.set(Some((kx + 8, ky)));
+        let _ = render(&app, 120, 30);
+        mouse_press(&mut app, button, mods, (kx + 8, ky));
+        assert_eq!(page(&app), Some(ulid_n(3)), "off the key");
+        // A plain click on the key opens nothing.
+        app.pointer.set(Some((kx + 1, ky)));
+        assert!(shows_tip(&render(&app, 120, 30)));
+        mouse_press(&mut app, MouseButton::Left, KeyModifiers::NONE, (kx + 1, ky));
+        assert_eq!(page(&app), Some(ulid_n(3)), "a plain click");
+        // With the modifier: T-1's page.
+        let _ = render(&app, 120, 30);
+        mouse_press(&mut app, button, mods, (kx + 1, ky));
+        assert_eq!(page(&app), Some(ulid_n(1)), "{button:?} {mods:?}");
+        assert!(app.selection.get().is_none());
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
 }
 
 /// The hover reads a key as the link finder does: a key inside a longer
@@ -1440,7 +1486,10 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
     next_link(&mut app);
     assert_eq!(app.picked_link().unwrap().copied().1, "T-2");
     let walked_act = lines_of(&risen(&mut app, 120, 30)).join("\n");
-    assert!(walked_act.contains("│ Fix T-1 validator"), "walked CrownAct header tips:\n{walked_act}");
+    assert!(
+        walked_act.contains("│ Fix T-1 validator"),
+        "walked CrownAct header tips:\n{walked_act}"
+    );
     app.let_go_link();
 
     // 2. `{ }` transcript dialog on `CrownAct` row: `T-2` in header walks & tips inside dialog.
@@ -1508,7 +1557,10 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
         "hand_rows keeps plain peek::wrap without markdown heading strip:\n{hand_frame}"
     );
     let hover_hand = point(&app, "for T-1", 4).join("\n");
-    assert!(hover_hand.contains("│ Decay treatments"), "standalone hand_rows T-1 tips:\n{hover_hand}");
+    assert!(
+        hover_hand.contains("│ Decay treatments"),
+        "standalone hand_rows T-1 tips:\n{hover_hand}"
+    );
     app.pointer.set(None);
     let _ = render(&app, 120, 30);
     next_link(&mut app);

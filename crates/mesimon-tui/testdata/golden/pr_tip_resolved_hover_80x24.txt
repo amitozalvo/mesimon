@@ -7,7 +7,7 @@
    │ Fix retry ordering                      │
    │ group/api!66 ∙ draft                    │
    │ CI passed ∙ approved ∙ deployed staging │
-   ╰─────────────────────────────────────────╯
+   ╰────────────────────────── ^click open ──╯
 
 
 
