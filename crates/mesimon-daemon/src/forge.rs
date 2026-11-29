@@ -35,6 +35,9 @@ use crate::paths::{FileStamp, Paths};
 
 /// How long one CLI call may take before its group is killed.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+/// A remote-only PR can leave no local trace even after its branch is
+/// deleted. Sweep idle workspace repositories at a lower cadence.
+pub const DISCOVER_EVERY: Duration = Duration::from_secs(300);
 /// `ssh -G`'s deadline (T-838): it runs once per
 /// SSH alias, and evaluates `Match exec` blocks of the person's own
 /// config, so a slow one must not hold the board for a CLI call's 20 s.
@@ -248,7 +251,7 @@ pub struct LegQuery {
     /// Local checkout sharing this leg's remote-tracking refs.
     pub repo: PathBuf,
     pub reflog: ReflogCache,
-    pub repo_path: String,
+    pub remote: Remote,
     /// Every path a PR of this repository may name (`State::repo_paths`,
     /// T-800): a commit made here binds a PR opened against the fork's
     /// upstream too.
@@ -271,6 +274,8 @@ pub struct TicketQuery {
     /// The ticket's own `msmn/` branch; empty for a ticket on the checkout
     /// (T-859), which is asked about for the PRs it named alone.
     pub branch: String,
+    /// A multi-repository workspace can have untouched sibling legs.
+    pub multi_repo: bool,
     pub legs: Vec<LegQuery>,
     /// The URLs the ticket's `pr create`s printed (T-739), as addresses.
     pub created: Vec<String>,
@@ -279,8 +284,8 @@ pub struct TicketQuery {
     /// holds. A PR found among these by itself alone is someone else's,
     /// and reads reviewed.
     pub theirs: Vec<String>,
-    /// Every repository the ticket's set can come from: its legs' remotes
-    /// and the ones its sessions' URLs name (T-795).
+    /// The repositories required for a whole read (T-795). Starts with
+    /// named and held PRs and gains the relevant legs in `prepare`.
     pub repos: Vec<Remote>,
     /// The ticket's set as the board holds it: a PR in it a full list did
     /// not name is read by itself (`unlisted`, T-800).
@@ -318,6 +323,8 @@ pub struct Query {
     pub repos: Vec<RepoQuery>,
     /// The repositories of the hosts in `probes`, listed after the probe.
     pub pending: Vec<PendingRepo>,
+    /// Idle repositories included for periodic remote-only discovery.
+    pub discovery: HashSet<String>,
     pub tickets: Vec<TicketQuery>,
     /// Whether a PR someone else opened may bind (`Board::reviewed_prs`,
     /// T-859): off, a named address no list holds is matched against the
@@ -715,6 +722,7 @@ pub struct Sample {
     pub reads_envs: bool,
     pub probes: Vec<(String, HostProbe)>,
     pub repos: Vec<RepoReport>,
+    pub discovery: HashSet<String>,
     /// Each queried ticket's set, newest first; a ticket with nothing bound
     /// is present with an empty set, so the writer can tell "read, none"
     /// from "not read".
@@ -763,18 +771,28 @@ pub struct Local {
 /// Separate clones of the same remote can have different refs.
 #[derive(Default)]
 struct RemoteRefs {
-    repos: HashMap<PathBuf, Option<RefsByOid>>,
+    repos: HashMap<PathBuf, Option<RefSnapshot>>,
 }
 
-type RefsByOid = HashMap<String, Vec<String>>;
+#[derive(Default)]
+struct RefSnapshot {
+    heads: HashMap<String, String>,
+    tracking_by_oid: HashMap<String, Vec<String>>,
+    tracking_by_branch: HashMap<String, Vec<(String, String)>>,
+}
 
 impl RemoteRefs {
-    fn read(repo: &Path) -> Option<RefsByOid> {
+    fn get(&mut self, repo: &Path) -> Option<&RefSnapshot> {
+        self.repos.entry(repo.to_owned()).or_insert_with(|| Self::read(repo)).as_ref()
+    }
+
+    fn read(repo: &Path) -> Option<RefSnapshot> {
         let output = crate::git::git(repo)
             .args([
                 "--no-optional-locks",
                 "for-each-ref",
                 "--format=%(objectname) %(refname)",
+                "refs/heads",
                 "refs/remotes",
             ])
             .stdin(Stdio::null())
@@ -784,28 +802,42 @@ impl RemoteRefs {
         if !output.status.success() {
             return None;
         }
-        let mut refs = RefsByOid::new();
+        let mut refs = RefSnapshot::default();
         for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if let Some((oid, name)) = line.trim().split_once(' ') {
-                refs.entry(oid.to_owned()).or_default().push(name.to_owned());
+            let Some((oid, name)) = line.split_once(' ') else { continue };
+            if let Some(branch) = name.strip_prefix("refs/heads/") {
+                refs.heads.insert(branch.to_owned(), oid.to_owned());
+            } else if let Some((_, branch)) =
+                name.strip_prefix("refs/remotes/").and_then(|tail| tail.split_once('/'))
+            {
+                refs.tracking_by_oid.entry(oid.to_owned()).or_default().push(name.to_owned());
+                refs.tracking_by_branch
+                    .entry(branch.to_owned())
+                    .or_default()
+                    .push((name.to_owned(), oid.to_owned()));
             }
         }
         Some(refs)
     }
 
-    /// Every remote-tracking ref at a commit in the leg's HEAD reflog,
-    /// including pushes made since the last pass with an unchanged HEAD.
-    fn pushed(&mut self, legs: &[LegQuery], logs: &[Arc<[Moved]>]) -> Option<Vec<String>> {
+    /// Remote refs at commits the worktree held, or naming the ticket's
+    /// branch outright (a push from another checkout may have a new tip).
+    fn pushed(
+        &mut self,
+        branch: &str,
+        legs: &[LegQuery],
+        logs: &[Option<Arc<[Moved]>>],
+    ) -> Option<Vec<String>> {
         let mut out = Vec::new();
         for (leg, log) in legs.iter().zip(logs) {
-            if log.is_empty() {
-                continue;
+            let refs = self.get(&leg.repo)?;
+            let repo = &leg.remote.path;
+            if let Some(tracked) = refs.tracking_by_branch.get(branch) {
+                out.extend(tracked.iter().map(|(name, oid)| format!("{repo} {name} {oid}")));
             }
-            let refs = self.repos.entry(leg.repo.clone()).or_insert_with(|| Self::read(&leg.repo));
-            let refs = refs.as_ref()?;
-            for oid in log.iter().map(|m| m.oid.as_str()) {
-                if let Some(names) = refs.get(oid) {
-                    out.extend(names.iter().map(|name| format!("{} {name} {oid}", leg.repo_path)));
+            for oid in log.as_deref()?.iter().map(|m| m.oid.as_str()) {
+                if let Some(names) = refs.tracking_by_oid.get(oid) {
+                    out.extend(names.iter().map(|name| format!("{repo} {name} {oid}")));
                 }
             }
         }
@@ -815,43 +847,80 @@ impl RemoteRefs {
     }
 }
 
-fn leg_logs(legs: &[LegQuery]) -> Vec<Arc<[Moved]>> {
+fn leg_logs(legs: &[LegQuery]) -> Vec<Option<Arc<[Moved]>>> {
     legs.iter().map(|l| l.reflog.read(&l.dir)).collect()
 }
 
 /// The look's half (T-761), on a worker: the legs' pushes and the tails.
 pub fn look(
+    branch: &str,
     legs: &[LegQuery],
     tails: &[(String, std::sync::Arc<crate::cost::Cursor>)],
     at_ms: u64,
 ) -> Local {
     Local {
         at_ms,
-        pushed: RemoteRefs::default().pushed(legs, &leg_logs(legs)),
+        pushed: RemoteRefs::default().pushed(branch, legs, &leg_logs(legs)),
         tail_opened: crate::cost::opened_in_tails(tails),
     }
 }
 
-/// The pass, on a worker thread.
-pub fn sample(mut q: Query, now_ms: u64) -> Sample {
-    let began = (Instant::now(), CALLS.with(std::cell::Cell::get));
-    let mut out = Sample { at_ms: now_ms, reads_envs: !q.envs.is_empty(), ..Default::default() };
+pub struct Prepared {
+    pub query: Query,
+    logs: Vec<Vec<Option<Arc<[Moved]>>>>,
+    basis: HashMap<ulid::Ulid, Basis>,
+    at_ms: u64,
+    began: Instant,
+}
+
+/// Judge the legs and the freshness basis from the same local Git reads
+/// before the writer reserves any forge calls.
+pub fn prepare(mut query: Query, at_ms: u64) -> Prepared {
+    // What each ticket had pushed, read before any list (T-761): a push
+    // after this read is one the lists may miss, so it must move the basis.
+    let began = Instant::now();
+    let mut logs = Vec::new();
+    let mut basis = HashMap::new();
+    let mut refs = RemoteRefs::default();
+    for t in &mut query.tickets {
+        let legs = leg_logs(&t.legs);
+        for (leg, log) in t.legs.iter().zip(&legs) {
+            let untouched = !leg.base_oid.is_empty()
+                && log.as_deref().is_some_and(|moves| !moves.iter().any(|m| m.wrote))
+                && refs.get(&leg.repo).is_some_and(|refs| {
+                    refs.heads.get(&t.branch) == Some(&leg.base_oid)
+                        && !refs.tracking_by_branch.contains_key(&t.branch)
+                });
+            if (!t.multi_repo || !untouched) && !t.repos.contains(&leg.remote) {
+                t.repos.push(leg.remote.clone());
+            }
+        }
+        let opened = t.named().map(|(u, _)| u.clone()).collect();
+        basis.insert(t.ticket, Basis { pushed: refs.pushed(&t.branch, &t.legs, &legs), opened });
+        logs.push(legs);
+    }
+    Prepared { query, logs, basis, at_ms, began }
+}
+
+/// The forge calls for the prepared pass, on a worker thread.
+pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
+    let Prepared { query: mut q, logs, basis, at_ms, began } = prepared;
+    let calls_before = CALLS.with(std::cell::Cell::get);
+    let mut out = Sample {
+        at_ms,
+        basis,
+        reads_envs: !q.envs.is_empty(),
+        discovery: std::mem::take(&mut q.discovery),
+        ..Default::default()
+    };
     let mut one = OneReads::default();
     for p in &q.probes {
         out.probes.push((p.host.clone(), probe_host(&p.host, &p.candidates)));
     }
     list_probed(&mut q, &out.probes);
-    // What each ticket had pushed, read before any list (T-761): a push
-    // after this read is one the lists may miss, so it must move the basis.
-    let mut logs = Vec::new();
-    let mut refs = RemoteRefs::default();
-    for t in &q.tickets {
-        out.repos_of.insert(t.ticket, t.repos.clone());
-        let legs = leg_logs(&t.legs);
-        let opened = t.named().map(|(u, _)| u.clone()).collect();
-        out.basis.insert(t.ticket, Basis { pushed: refs.pushed(&t.legs, &legs), opened });
-        logs.push(legs);
-    }
+    out.probes.retain(|(host, probe)| {
+        probe.lost.is_none() || q.tickets.iter().any(|t| t.repos.iter().any(|r| &r.host == host))
+    });
     let mut prs: Vec<Pr> = Vec::new();
     let mut full: HashSet<String> = HashSet::new();
     // GitLab's repositories are listed a host and an account at a time
@@ -899,6 +968,7 @@ pub fn sample(mut q: Query, now_ms: u64) -> Sample {
     let mut env_reads: HashMap<String, Vec<forge::EnvRead>> = HashMap::new();
     let mut carried: HashMap<CarriedKey, bool> = HashMap::new();
     for (t, logs) in q.tickets.iter().zip(logs) {
+        out.repos_of.insert(t.ticket, t.repos.clone());
         // Only the commits a leg wrote (T-796): the one it was cut at and
         // the ones a rebase, a pull or a reset brought in are the base's,
         // and under a fast-forward merge one of those is a merged PR's head.
@@ -909,13 +979,32 @@ pub fn sample(mut q: Query, now_ms: u64) -> Sample {
                 .iter()
                 .zip(logs)
                 .map(|(l, log)| {
-                    let wrote = log.iter().filter(|m| m.wrote).map(|m| m.oid.clone()).collect();
+                    let wrote = log
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|m| m.wrote)
+                        .map(|m| m.oid.clone())
+                        .collect();
                     (l.repo_paths.clone(), wrote)
                 })
                 .collect(),
             opened: t.named().map(|(u, _)| u.clone()).collect(),
         };
-        let mut bound: Vec<Pr> = prs.iter().filter(|p| forge::binds(p, &facts)).cloned().collect();
+        let mut bound: Vec<Pr> = prs
+            .iter()
+            .filter(|p| {
+                forge::binds(p, &facts)
+                    || t.held.iter().any(|old| {
+                        !old.reviewed
+                            && old.number == p.number
+                            && old.repo == p.repo
+                            && old.forge == p.forge
+                            && (old.url.is_empty() || forge::same_url(&old.url, &p.url))
+                    })
+            })
+            .cloned()
+            .collect();
         // A PR a full list cut off is read by itself, and keeps its last
         // reading where that read fails (T-800).
         // One whose state is final is its last reading (T-1317): nothing of
@@ -1052,8 +1141,8 @@ pub fn sample(mut q: Query, now_ms: u64) -> Sample {
         out.sets.insert(t.ticket, set);
     }
     out.carried = carried;
-    out.took = began.0.elapsed();
-    out.calls = CALLS.with(std::cell::Cell::get).wrapping_sub(began.1);
+    out.took = began.elapsed();
+    out.calls = CALLS.with(std::cell::Cell::get).wrapping_sub(calls_before);
     out
 }
 
@@ -1274,8 +1363,8 @@ pub fn list_probed(q: &mut Query, answered: &[(String, HostProbe)]) {
 /// that probe answers (`pending`, T-752) and with what it found, so a
 /// GitLab account that answers again lists its MRs on that pass (T-1067),
 /// never through the stale probe. A repository whose call failed waits out its
-/// backoff alone (T-800, a rate limit's included), unless the pass is a
-/// burst's (`burst`) for its ticket alone. A host lost, its GitLab account
+/// backoff alone (T-800, a rate limit's included). The minute owns the
+/// retry, including when a burst runs after the backoff. A host lost, its GitLab account
 /// unknown included, lists nothing (`HostProbe::reader`).
 pub fn split_repos(
     repos: &[(Remote, PathBuf)],
@@ -1286,7 +1375,8 @@ pub fn split_repos(
     let mut listed = Vec::new();
     let mut pending = Vec::new();
     for (remote, dir) in repos {
-        if !burst && state.backing_off(&remote.key()) {
+        let key = remote.key();
+        if state.backing_off(&key) || (burst && state.failed(&key)) {
             continue;
         }
         if probing.iter().any(|p| p.host == remote.host) {
@@ -1787,24 +1877,24 @@ struct SavedReflog {
 pub struct ReflogCache(Arc<Mutex<Option<SavedReflog>>>);
 
 impl ReflogCache {
-    fn read(&self, dir: &Path) -> Arc<[Moved]> {
+    fn read(&self, dir: &Path) -> Option<Arc<[Moved]>> {
         let saved = || self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !dir.is_dir() {
             saved().take();
-            return Arc::default();
+            return None;
         }
         // Stamp before running git. A concurrent append invalidates this
         // entry on the next read. Missing stamps and failed reads retry.
         let stamp = reflog_stamp(dir);
         if let Some(hit) = saved().as_ref().filter(|r| Some(&r.stamp) == stamp.as_ref()) {
-            return Arc::clone(&hit.moves);
+            return Some(Arc::clone(&hit.moves));
         }
-        let Some(moves) = read_reflog(dir) else { return Arc::default() };
+        let moves = read_reflog(dir)?;
         let moves = Arc::from(moves);
         if let Some(stamp) = stamp {
             *saved() = Some(SavedReflog { stamp, moves: Arc::clone(&moves) });
         }
-        moves
+        Some(moves)
     }
 }
 
@@ -2114,6 +2204,7 @@ pub struct State {
     /// Memory only: a restart asks git again, which is cheap.
     pub carried: HashMap<CarriedKey, bool>,
     pub last: Option<Instant>,
+    pub last_discovery: Option<Instant>,
     /// Unix ms of the last pass that answered, for the snapshot.
     pub last_ms: u64,
     pub inflight: bool,
@@ -4518,10 +4609,13 @@ mod tests {
         assert_eq!(keys(&q.repos), ["gitlab.lab/g/b"]);
         assert_eq!(q.repos[0].viewer.as_deref(), Some("me"));
 
-        // A burst reads its ticket's repositories whatever their backoff.
+        // The minute owns retries, including after the backoff expires.
+        for asked in s.asked.values_mut() {
+            *asked -= backoff();
+        }
         let (listed, pending) = split_repos(&repos, &probing, &s, true);
-        assert_eq!(keys(&listed), ["github.com/o/a", "github.com/o/limited"]);
-        assert_eq!(pend(&pending), ["gitlab.lab/g/b", "gitlab.lab/g/limited"]);
+        assert_eq!(keys(&listed), ["github.com/o/a"]);
+        assert_eq!(pend(&pending), ["gitlab.lab/g/b"]);
     }
 
     #[test]
@@ -4653,25 +4747,30 @@ mod tests {
         let legs = vec![LegQuery {
             repo: dir.clone(),
             reflog: Default::default(),
-            repo_path: "o/r".into(),
+            remote: Remote::parse("https://github.com/o/r").unwrap(),
             repo_paths: vec!["o/r".into()],
             dir: dir.clone(),
             base_oid: String::new(),
         }];
-        let now = |legs: &[LegQuery]| RemoteRefs::default().pushed(legs, &leg_logs(legs));
+        let now =
+            |legs: &[LegQuery]| RemoteRefs::default().pushed("msmn/T-1", legs, &leg_logs(legs));
         assert_eq!(now(&legs), Some(Vec::new()), "nothing pushed");
         std::fs::write(dir.join("a"), "b").unwrap();
         git(&["commit", "-qam", "two"]);
         let mut pass = RemoteRefs::default();
         assert_eq!(
-            pass.pushed(&legs, &leg_logs(&legs)),
+            pass.pushed("msmn/T-1", &legs, &leg_logs(&legs)),
             Some(Vec::new()),
             "a commit is not a push"
         );
         // A push updates the remote-tracking ref to the pushed commit.
         let tip = git(&["rev-parse", "HEAD"]);
         git(&["update-ref", "refs/remotes/origin/msmn/T-1", &tip]);
-        assert_eq!(pass.pushed(&legs, &leg_logs(&legs)), Some(vec![]), "one ref snapshot per pass");
+        assert_eq!(
+            pass.pushed("msmn/T-1", &legs, &leg_logs(&legs)),
+            Some(vec![]),
+            "one ref snapshot per pass"
+        );
         assert_eq!(now(&legs), Some(vec![format!("o/r refs/remotes/origin/msmn/T-1 {tip}")]));
         // A ref at a commit this worktree never held is someone else's.
         git(&["commit", "-q", "--allow-empty", "-m", "three"]);
@@ -4679,6 +4778,66 @@ mod tests {
         git(&["update-ref", "refs/remotes/origin/other", &other]);
         assert_eq!(now(&legs).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_reads_require_written_pushed_and_named_legs() {
+        use crate::testrepo::{init, read, run};
+
+        let root = tempfile::tempdir().unwrap();
+        let branch = "msmn/T-1-topic";
+        let leg = |name: &str| {
+            let repo = root.path().join(name);
+            let dir = root.path().join(format!("{name}-worktree"));
+            init(&repo, "file", "base");
+            let base_oid = read(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+            run(&repo, &["worktree", "add", "-qb", branch, dir.to_str().unwrap()]);
+            LegQuery {
+                repo,
+                reflog: Default::default(),
+                remote: Remote { host: "github.com".into(), path: format!("o/{name}") },
+                repo_paths: vec![format!("o/{name}")],
+                dir,
+                base_oid,
+            }
+        };
+        let written = leg("written");
+        let pushed = leg("pushed");
+        let named = leg("named");
+        let idle = leg("idle");
+        // A merged or reset ticket can have no commits ahead, despite its
+        // worktree's reflog still identifying its PR.
+        run(&written.dir, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        run(&written.dir, &["reset", "-q", "--hard", &written.base_oid]);
+        // A push from another checkout can advance the tracking ref to a
+        // commit the worktree has never seen, with its local HEAD unchanged.
+        run(&pushed.repo, &["commit", "-q", "--allow-empty", "-m", "remote work"]);
+        run(&pushed.repo, &["update-ref", &format!("refs/remotes/origin/{branch}"), "HEAD"]);
+        run(&idle.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+        let id = ulid::Ulid(1);
+        let query = Query {
+            tickets: vec![TicketQuery {
+                ticket: id,
+                branch: branch.into(),
+                multi_repo: true,
+                repos: vec![named.remote.clone()],
+                legs: vec![written.clone(), pushed.clone(), named.clone(), idle],
+                created: vec!["https://github.com/o/named/pull/42".into()],
+                theirs: Vec::new(),
+                held: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let sample = sample(prepare(query, 1), 1);
+        assert_eq!(sample.repos_of[&id], [named.remote, written.remote, pushed.remote]);
+        assert!(sample.basis[&id]
+            .pushed
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|r| { r.starts_with(&format!("o/pushed refs/remotes/origin/{branch} ")) }));
+        assert!(!read_whole(sample.repos_of.get(&id), &sample.repos, |_| false));
     }
 
     /// T-800: a full list (the account authored a hundred newer PRs in the
@@ -4785,6 +4944,7 @@ mod tests {
         let ticket = |held: &[Pr]| TicketQuery {
             ticket: ulid::Ulid::new(),
             branch: String::new(),
+            multi_repo: false,
             legs: Vec::new(),
             created: Vec::new(),
             theirs: Vec::new(),
@@ -4802,7 +4962,7 @@ mod tests {
             commit_pipelines,
             ..Default::default()
         };
-        let out = sample(q, 10 * SUPERSEDED_READ_MS);
+        let out = sample(prepare(q, 10 * SUPERSEDED_READ_MS), 10 * SUPERSEDED_READ_MS);
         let calls = std::fs::read_to_string(&log).unwrap_or_default();
         let reads: Vec<&str> = calls.lines().filter(|l| l.contains("merge_requests/")).collect();
         assert_eq!(reads, ["api --hostname gitlab.com projects/g%2Fr/merge_requests/7"], "{calls}");
@@ -4975,10 +5135,11 @@ mod tests {
         let t = TicketQuery {
             ticket: ulid::Ulid(9),
             branch: branch.into(),
+            multi_repo: false,
             legs: vec![LegQuery {
                 repo: dir.clone(),
                 reflog: Default::default(),
-                repo_path: "o/r".into(),
+                remote: Remote::parse("https://github.com/o/r").unwrap(),
                 repo_paths: vec!["o/r".into()],
                 dir: dir.clone(),
                 base_oid: base.clone(),
@@ -5113,7 +5274,7 @@ mod tests {
         let log = read_reflog(&dir).unwrap();
         assert_eq!(log.len(), 2, "{log:?}");
         assert!(log.iter().all(|m| m.oid.len() == 40 && m.wrote));
-        assert!(ReflogCache::default().read(&dir.join("nope")).is_empty());
+        assert!(ReflogCache::default().read(&dir.join("nope")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5150,12 +5311,12 @@ mod tests {
         git(&repo, &["worktree", "add", "-q", "-b", "msmn/T-1-x", wt.to_str().unwrap(), &cut]);
         let cache = ReflogCache::default();
         let written = |dir: &Path| -> Vec<String> {
-            cache.read(dir).iter().filter(|m| m.wrote).map(|m| m.oid.clone()).collect()
+            cache.read(dir).unwrap().iter().filter(|m| m.wrote).map(|m| m.oid.clone()).collect()
         };
-        let cut_log = cache.read(&wt);
+        let cut_log = cache.read(&wt).unwrap();
         assert!(!cut_log.is_empty(), "the cut is in the reflog");
         assert!(
-            Arc::ptr_eq(&cut_log, &cache.read(&wt)),
+            Arc::ptr_eq(&cut_log, &cache.read(&wt).unwrap()),
             "an unchanged linked worktree reuses its log"
         );
         assert_eq!(written(&wt), Vec::<String>::new(), "a fresh worktree wrote nothing");

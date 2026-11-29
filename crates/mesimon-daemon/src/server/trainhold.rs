@@ -145,7 +145,7 @@ impl Daemon {
         let gen = self.wt_gen;
         // What the forge would need to read again (T-761): the legs a forge
         // may read and the transcripts' tails, looked at beside the flags.
-        let forge_legs = self.look_legs(ticket);
+        let (branch, forge_legs) = self.look_legs(ticket);
         let tails = if forge_legs.is_empty() {
             Vec::new()
         } else {
@@ -160,8 +160,8 @@ impl Daemon {
         });
         let uncached = self.uncached_upstreams(&queries);
         self.off_writer(move || {
-            let local =
-                (!forge_legs.is_empty()).then(|| crate::forge::look(&forge_legs, &tails, now_ms()));
+            let local = (!forge_legs.is_empty())
+                .then(|| crate::forge::look(&branch, &forge_legs, &tails, now_ms()));
             // The board's sample's terms (`queue_worktree_flags`): the base
             // and the upstream filled in here where the writer had none.
             sample_terms(&mut queries, base.as_ref(), &uncached);
@@ -235,16 +235,15 @@ impl Daemon {
     }
 
     /// The legs of `ticket` a forge may read, for its look (T-761).
-    fn look_legs(&mut self, ticket: ulid::Ulid) -> Vec<crate::forge::LegQuery> {
+    fn look_legs(&mut self, ticket: ulid::Ulid) -> (String, Vec<crate::forge::LegQuery>) {
         // A board that merges into main reads no forge (T-810).
         if !self.through_prs() {
-            return Vec::new();
+            return Default::default();
         }
-        let legs = match self.worktrees.get(&ticket) {
-            Some(b) if !b.branch.is_empty() => self.binding_legs(b),
-            _ => return Vec::new(),
+        let Some(b) = self.worktrees.get(&ticket).filter(|b| !b.branch.is_empty()) else {
+            return Default::default();
         };
-        self.forge_legs(&legs)
+        (b.branch.clone(), self.forge_legs(&self.binding_legs(b)))
     }
 
     /// The train's static half of `train::lane`, before any flag: armed,

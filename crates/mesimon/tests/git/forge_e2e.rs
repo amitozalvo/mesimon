@@ -1958,6 +1958,12 @@ fn a_deployed_arrival_waits_for_every_repositorys_pr() {
     quiet(&mut c, id, sid);
     let tip = |name: &str| git(&container.join(name), &["rev-parse", "HEAD"]).trim().to_string();
     let (api_tip, web_tip) = (tip("api"), tip("web"));
+    // The PRs were opened from the ticket's published branches. Keep
+    // those tracking refs without changing either local worktree tip.
+    let tracking = format!("refs/remotes/origin/{}", wt.branch);
+    for (repo, tip) in [("api", &api_tip), ("web", &web_tip)] {
+        git(&root.join(repo), &["update-ref", &tracking, tip]);
+    }
 
     let mut review = c.board().column("REVIEW").unwrap().settings.clone();
     review.arrives_on = Arrival::Deployed;
@@ -4663,6 +4669,96 @@ fn calls(log: &Path, what: &str) -> usize {
 /// The stub's calls since the log was last cleared that hold `needle`.
 fn calls_with(log: &Path, needle: &str) -> usize {
     std::fs::read_to_string(log).unwrap_or_default().lines().filter(|l| l.contains(needle)).count()
+}
+
+#[test]
+fn minute_and_burst_reads_poll_only_relevant_workspace_legs() {
+    let name = "forge-idle-leg";
+    let (stub_dir, path_var) = gh_stub(name);
+    let prs_file = stub_dir.join("prs.json");
+    let spare = prs_file.with_extension("spare");
+    let log = stub_dir.join("gh.log");
+    write(&prs_file, "[]");
+    std::fs::write(
+        stub_dir.join("gh"),
+        &GH_STUB.replacen(
+            r#""pr list")"#,
+            r#""pr list")
+    if [ "$4" = github.com/example/spare ]; then
+      cat "${MSMN_GH_PRS%.json}.spare" 2>/dev/null || { echo 'TLS handshake timeout' >&2; exit 1; }
+      exit 0
+    fi"#,
+            1,
+        ),
+    )
+    .unwrap();
+    let Some(h) = Harness::boot_with_env(
+        name,
+        Some(SILENT_STUB),
+        &[
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+            ("MESIMON_FORGE_EVERY_MS", "12000"),
+            ("MESIMON_FORGE_BURST_MS", "50"),
+            ("PATH", &path_var),
+            ("MSMN_GH_PRS", &prs_file.display().to_string()),
+            ("MSMN_GH_LOG", &log.display().to_string()),
+        ],
+    ) else {
+        return;
+    };
+    for (leg, repo) in [("api", "forge"), ("tools", "spare")] {
+        let path = h.repo.join(leg);
+        init_repo(&path, "base.txt", "base\n");
+        git(&path, &["remote", "add", "origin", &format!("https://github.com/example/{repo}.git")]);
+    }
+    let mut c = h.client(name);
+    let (ticket, _, branch, container) = cut(&mut c, "one leg");
+    let api = container.join("api");
+    git(&api, &["commit", "-q", "--allow-empty", "-m", "api work"]);
+    let api_tip = git(&api, &["rev-parse", "HEAD"]);
+    through_prs(&mut c);
+    wait_until(Duration::from_secs(10), "the first minute pass", || {
+        forge_of(&mut c).sampled_at_ms > 0 && calls_with(&log, "github.com/example/forge") > 0
+    });
+    assert_eq!(calls_with(&log, "github.com/example/spare"), 0);
+
+    // The Summary owes a burst before the next minute. The spare
+    // repository would fail its list if the burst contacted it.
+    let owe = |c: &mut TestClient, number: u64| {
+        assert!(matches!(
+            c.request(Command::WriteNote {
+                ticket,
+                note: None,
+                text: format!("## Summary\nhttps://github.com/example/forge/pull/{number}\n"),
+                rev: None,
+            }),
+            Response::NoteWritten { .. }
+        ));
+    };
+    write(&prs_file, &format!("[{}]", numbered_pr(42, &branch, api_tip.trim(), false)));
+    owe(&mut c, 42);
+    wait_until(Duration::from_secs(8), "the burst to bind #42", || {
+        prs_of(&mut c).iter().any(|p| p.ticket == ticket && p.number == 42)
+    });
+    assert_eq!(calls_with(&log, "github.com/example/spare"), 0);
+    assert_eq!(forge_of(&mut c).trouble, None);
+
+    // A push from another checkout now names the spare leg's ticket
+    // branch. The local worktree stays clean and at its creation commit.
+    let tools_repo = h.repo.join("tools");
+    let tools = container.join("tools");
+    let cut = git(&tools, &["rev-parse", "HEAD"]);
+    git(&tools_repo, &["commit", "-q", "--allow-empty", "-m", "remote work"]);
+    let remote_tip = git(&tools_repo, &["rev-parse", "HEAD"]);
+    write(&spare, &format!("[{}]", numbered_pr(73, &branch, remote_tip.trim(), false)));
+    git(&tools_repo, &["update-ref", &format!("refs/remotes/origin/{branch}"), remote_tip.trim()]);
+    owe(&mut c, 43);
+    wait_until(Duration::from_secs(8), "the clean leg's remote PR to bind", || {
+        prs_of(&mut c).iter().any(|p| p.ticket == ticket && p.number == 73)
+    });
+    assert_eq!(git(&tools, &["rev-parse", "HEAD"]), cut);
+    let _ = c.request(Command::Shutdown);
+    std::fs::remove_dir_all(&stub_dir).unwrap();
 }
 
 /// T-895, the author's report: a PR named on a plain line under a ticket's

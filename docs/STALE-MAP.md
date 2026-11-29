@@ -54253,3 +54253,47 @@ same x are one place: the trail leaves by the left end, runs straight down (or u
 gutter and enters by the left end; a place at the screen's left edge, with no gutter there,
 uses its right one. Moves between places are unchanged, the fades included (they still sweep
 along the column order). Test: `glide::tests::a_move_within_a_stacked_place_stays_in_one_gutter`.
+
+## Forge reads follow the work in each workspace leg (T-1587, 2026-11-29)
+
+The minute and burst readers prepare each ticket's legs on a Git worker. A
+multi-repo leg is idle if its local branch still points at the cut, its HEAD
+reflog wrote no commit, and no remote-tracking ref names the ticket branch.
+The worker lists local and remote-tracking refs once per checkout and shares
+the reflog cache. Missing Git evidence, a moved local branch, a written
+commit even after reset, and a matching tracking ref even at an unseen tip
+all keep the leg required. The turn-end look also uses the branch's
+tracking refs in its freshness comparison. Single-repo tickets still list
+their repository on the regular cadence.
+
+Named and held PRs keep their trusted repositories required. The workspace's
+remotes still establish host trust even when a leg is idle. A read advances
+a ticket's freshness only after every required repository answers. The
+writer applies the burst floor to selected repositories and gives the
+minute ownership of retries. The backoff now starts when a failure reaches
+the board, since a serial pass could already have used up five minutes by
+then.
+
+A browser-opened PR can have no local trace, even after it merges and its
+source branch is deleted. The minute includes idle repositories in a
+discovery pass at five-minute intervals. Successful lists can bind
+remote-only PRs; discovery failures are logged without holding an otherwise
+complete ticket read or setting the board's forge banner.
+
+The simbly log shows a 247.4 s minute over 53 calls while the idle GitHub
+leg was already in backoff. GitLab groups lists by host and account, and
+the PR, pipeline, job and deployment follow-ups run serially. The slow-read
+line has aggregate timings, so it cannot attribute the remaining duration
+to individual calls. The log also shows bursts with ten repositories
+during GitHub backoff, and eleven after recovery. The old splitter allowed
+a bypass but the launcher already filtered the last known failures.
+
+Checks covered the active/idle request split on both Claude transport
+roads, a remote-tracking ref arriving at an unseen tip, discovery with no
+local trace, trusted Summary URLs, held PRs, and incomplete reads. The
+deployment fixture now records both published branches as tracking refs.
+The hooks pass had 45 green and that fixture passed on its rerun. Both
+changed e2e cases passed on mod. The unit suite passed 4,112 tests with
+99 ignored. Its sole failure, the known Codex relay test
+`working_relay_survives_descendant_esrch`, passed alone. Unix socket access
+was needed for the tmux fixtures. The post-merge workspace gate is due.

@@ -187,6 +187,103 @@ fn the_forge_skips_only_settled_archives() {
     assert!(b.d.forge_query(None).is_some(), "restored ticket");
 }
 
+#[test]
+fn idle_legs_keep_trusted_hosts_and_discover_remote_only_pull_requests() {
+    use super::{queued_person_push_tests, ForgeRead, Msg};
+    use crate::forge::{self, Cli, HostProbe};
+    use crate::testrepo::{init, read, run};
+    use crate::worktree::{Binding, BindingStatus, RepoBinding};
+    use mesimon_core::board::MergeInto;
+    use mesimon_core::Principal;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+    let id = d.board.sessions[0].ticket;
+    d.board.tickets.push(queued_person_push_tests::worker_ticket(id, "TODO", "A"));
+    d.board.merge_into = MergeInto::PullRequests;
+    let branch = "msmn/worker";
+    let checkout = d.paths.repo_root.clone();
+    d.forge.remotes.insert(checkout.clone(), None);
+    let path = dir.path().join("worker");
+    std::fs::create_dir(&path).unwrap();
+    let mut binding =
+        Binding::new(path.clone(), branch.into(), "".into(), "".into(), BindingStatus::Attached);
+    let gh = dir.path().join("gh");
+    std::fs::write(
+        &gh,
+        r#"#!/bin/sh
+echo '[{"number":17,"state":"OPEN","headRefName":"msmn/worker","headRefOid":"only-remotely","url":"https://forge.example/o/spare/pull/17"}]'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (name, host, bin) in
+        [("api", "github.com", "/bin/false".into()), ("spare", "forge.example", gh)]
+    {
+        let repo = checkout.join(name);
+        init(&repo, "base", "base");
+        let base = read(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        run(&repo, &["worktree", "add", "-qb", branch, path.join(name).to_str().unwrap()]);
+        binding.repos.push(RepoBinding {
+            name: name.into(),
+            base: "main".into(),
+            default_base: "main".into(),
+            base_oid: base.clone(),
+            branch_oid: base,
+        });
+        d.forge.remotes.insert(repo, Some(Remote { host: host.into(), path: format!("o/{name}") }));
+        d.forge.probes.insert(
+            host.into(),
+            HostProbe {
+                cli: Some(Cli { forge: Forge::GitHub, bin }),
+                at: Instant::now(),
+                viewer: None,
+                lost: None,
+            },
+        );
+    }
+    d.worktrees.insert(id, binding);
+    let minute = |d: &mut super::Daemon, at_ms| {
+        let query = d.forge_query(None).unwrap();
+        d.on_forge_prepared(ForgeRead::Minute(d.forge.gen), forge::prepare(query, at_ms));
+        loop {
+            if let Msg::ForgeSampled(_, sample) = rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                return sample;
+            }
+        }
+    };
+
+    assert!(d.forge_hosts().0.contains("forge.example"));
+    let sample = minute(&mut d, 1);
+    assert!(sample.repos.is_empty());
+    assert!(sample.repos_of[&id].is_empty());
+    d.on_forge_sampled(d.forge.gen, sample);
+    d.forge.last_discovery = Some(Instant::now() - forge::DISCOVER_EVERY);
+    let sample = minute(&mut d, 2);
+    assert_eq!(sample.discovery.len(), 2);
+    assert_eq!(sample.sets[&id][0].number, 17, "the branch exists only on the forge");
+    assert!(sample.repos.iter().any(|r| r.error.is_some()));
+    d.on_forge_sampled(d.forge.gen, sample);
+    assert_eq!(d.forge.trouble(), None, "the failed idle discovery is advisory");
+
+    d.forge.burst_inflight = true;
+    assert!(matches!(
+        d.write_note(
+            id,
+            None,
+            "## Summary\nhttps://forge.example/elsewhere/known/pull/18\n\nhttps://untrusted.example/o/r/pull/19\n".into(),
+            None,
+            &Principal::Local,
+        ),
+        mesimon_core::command::Response::NoteWritten { .. }
+    ));
+    let query = d.forge_query(None).unwrap();
+    let repositories: Vec<_> = query.tickets[0].repos.iter().map(Remote::key).collect();
+    assert_eq!(repositories, ["forge.example/elsewhere/known", "forge.example/o/spare"]);
+}
+
 fn column(b: &Bed) -> String {
     b.d.board.ticket(b.worker).unwrap().column.clone()
 }

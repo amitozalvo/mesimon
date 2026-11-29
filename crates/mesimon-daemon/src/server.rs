@@ -632,6 +632,7 @@ enum Msg {
     /// Daemon-owned Remote Control keep-awake state changed (T-1527).
     RemoteAwake(u64, mesimon_core::mesophon::RemoteAwake),
     ForgeRemotes(u64, Vec<(std::path::PathBuf, crate::forge::RemoteRead)>),
+    ForgePrepared(ForgeRead, crate::forge::Prepared),
     ForgeSampled(u64, crate::forge::Sample),
     PrPreviewRead(crate::forge::PreviewRead),
     AgyQueueHistory(uuid::Uuid, Sender<Result<Option<String>, String>>),
@@ -703,6 +704,12 @@ enum Msg {
     /// A crown's `sample_agent` read its worker's pane and transcript off
     /// this thread (T-973): which sample, and what it read.
     AgentSampled(u64, Box<crownsample::SampleRead>),
+}
+
+#[derive(Clone, Copy)]
+enum ForgeRead {
+    Minute(u64),
+    Burst { epoch: u64, floor: Duration, owed_only: bool },
 }
 
 pub struct Daemon {
@@ -2094,6 +2101,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::ClientGone(_) => "client gone".into(),
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
+            Msg::ForgePrepared(..) => "forge prepared".into(),
             Msg::ForgeSampled(..) => "forge sampled".into(),
             Msg::PrPreviewRead(..) => "PR preview read".into(),
             Msg::AgyQueueHistory(..) => "agy queued transcript".into(),
@@ -2189,6 +2197,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 }
             }
             Msg::ForgeRemotes(epoch, found) => d.forge_remotes_read(epoch, found),
+            Msg::ForgePrepared(road, prepared) => d.on_forge_prepared(road, prepared),
             Msg::ForgeSampled(gen, sample) => d.on_forge_sampled(gen, sample),
             Msg::PrPreviewRead(read) => d.pr_preview_read(read),
             Msg::AgyQueueHistory(id, reply) => {
@@ -13585,10 +13594,9 @@ impl Daemon {
         })
     }
 
-    /// The hosts a forge read reaches (T-797): those of the remotes of the
-    /// legs of every worktree a read asks about (`forge_query`'s), the only
-    /// hosts a CLI is pointed at, and whether every such leg's remote is
-    /// parsed yet; one that is not leaves the answer partial.
+    /// The trusted hosts (T-797) come from the board checkout and every
+    /// worktree's remotes, including idle legs. A remote that has yet to
+    /// be parsed leaves the host list partial.
     fn forge_hosts(&self) -> (std::collections::HashSet<String>, bool) {
         let (remotes, whole) = self.forge_board_remotes();
         (remotes.into_iter().map(|remote| remote.host.clone()).collect(), whole)
@@ -22904,9 +22912,8 @@ impl Daemon {
         let Some(query) = self.forge_query(None) else { return };
         self.forge.inflight = true;
         self.forge.gen = self.forge.gen.wrapping_add(1);
-        let gen = self.forge.gen;
-        self.forge_asked(&query);
-        self.off_writer(move || Msg::ForgeSampled(gen, crate::forge::sample(query, now_ms())));
+        let road = ForgeRead::Minute(self.forge.gen);
+        self.off_writer(move || Msg::ForgePrepared(road, crate::forge::prepare(query, now_ms())));
     }
 
     /// A turn's end's read (T-761): the owed tickets' repositories alone,
@@ -22928,30 +22935,8 @@ impl Daemon {
         if self.forge.burst_inflight || self.forge.owed.is_empty() {
             return;
         }
-        // A ticket with a repository whose call failed waits for the
-        // minute's backoff, as it did; the other owed tickets go without it
-        // (T-1317). A burst for it would leave that repository out, answer
-        // nothing and be asked again on every floor until the backoff.
-        let only: std::collections::HashSet<ulid::Ulid> =
-            self.forge.owed.keys().copied().filter(|t| !self.forge_fails(*t)).collect();
-        if only.is_empty() {
-            return;
-        }
-        self.launch_forge_burst(&only, Duration::from_millis(crate::forge::burst_ms()));
-    }
-
-    /// Whether a leg of `ticket` sits in a repository whose last forge call
-    /// failed (T-1317).
-    fn forge_fails(&self, ticket: ulid::Ulid) -> bool {
-        self.worktrees.get(&ticket).is_some_and(|b| {
-            self.binding_legs(b).iter().any(|leg| {
-                self.forge
-                    .remotes
-                    .get(&leg.repo)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|r| self.forge.failed(&r.key()))
-            })
-        })
+        let only = self.forge.owed.keys().copied().collect();
+        self.launch_forge_burst(&only, Duration::from_millis(crate::forge::burst_ms()), true);
     }
 
     /// A pipeline in flight's read (T-781), and a warm ticket's (T-895):
@@ -22981,7 +22966,7 @@ impl Daemon {
         if busy.is_empty() {
             return;
         }
-        self.launch_forge_burst(&busy, crate::forge::busy_every());
+        self.launch_forge_burst(&busy, crate::forge::busy_every(), false);
     }
 
     /// Whether a forge read names `ticket` (T-895): a worktree with a
@@ -22996,6 +22981,7 @@ impl Daemon {
         self.board.ticket(ticket).is_some()
             && !self.tearing_down.contains(&ticket)
             && (self.worktrees.get(&ticket).is_some_and(|b| !b.branch.is_empty())
+                || self.forge.sets.get(&ticket).is_some_and(|set| !set.is_empty())
                 || !self.named_prs(ticket).is_empty())
     }
 
@@ -23063,32 +23049,12 @@ impl Daemon {
         &mut self,
         only: &std::collections::HashSet<ulid::Ulid>,
         floor: Duration,
+        owed_only: bool,
     ) {
-        // The floor first, off the cached remotes (T-795): this is asked
-        // every tick, and a query walks the tickets and copies the settled
-        // commits. A leg's repository not due is one the query would hold.
-        let keys: Vec<String> = self
-            .worktrees
-            .iter()
-            .filter(|(t, _)| only.contains(t))
-            .flat_map(|(_, b)| self.binding_legs(b))
-            .filter_map(|leg| {
-                self.forge.remotes.get(&leg.repo).and_then(Option::as_ref).map(|r| r.key())
-            })
-            .collect();
-        if self.forge.burst_held(&keys, floor) {
-            return;
-        }
-        let Some(mut query) = self.forge_query(Some(only)) else { return };
-        query.repos.retain(|r| !self.forge.failed(&r.key()));
-        let keys: Vec<String> = query.repos.iter().map(|r| r.key()).collect();
-        if keys.is_empty() || self.forge.burst_held(&keys, floor) {
-            return;
-        }
+        let Some(query) = self.forge_query(Some(only)) else { return };
         self.forge.burst_inflight = true;
-        self.forge_asked(&query);
-        let epoch = self.forge.epoch;
-        self.off_writer(move || Msg::ForgeBurst(epoch, crate::forge::sample(query, now_ms())));
+        let road = ForgeRead::Burst { epoch: self.forge.epoch, floor, owed_only };
+        self.off_writer(move || Msg::ForgePrepared(road, crate::forge::prepare(query, now_ms())));
     }
 
     /// The repositories a read is about to ask, stamped for the floor.
@@ -23112,7 +23078,7 @@ impl Daemon {
             out.push(crate::forge::LegQuery {
                 repo: leg.repo.clone(),
                 reflog: self.forge.reflogs.entry(leg.path.clone()).or_default().clone(),
-                repo_path: remote.path.clone(),
+                remote: remote.clone(),
                 repo_paths: self.forge.repo_paths(&leg.repo),
                 dir: leg.path.clone(),
                 base_oid: leg.base_oid.clone(),
@@ -23224,7 +23190,7 @@ impl Daemon {
                 continue;
             }
             let named = self.named_prs(t);
-            if !named.is_empty() {
+            if !named.is_empty() || self.forge.sets.get(&t).is_some_and(|set| !set.is_empty()) {
                 tickets.push((t, String::new(), Vec::new(), named));
             }
         }
@@ -23240,106 +23206,40 @@ impl Daemon {
             // on the next bucket, not a whole cadence later (T-752).
             return None;
         }
-        // Every repository on the pass, by host and path, and where to run.
-        let mut repos: Vec<(mesimon_core::forge::Remote, std::path::PathBuf)> = Vec::new();
-        fn add_repo(
-            repos: &mut Vec<(mesimon_core::forge::Remote, std::path::PathBuf)>,
-            remote: mesimon_core::forge::Remote,
-            dir: std::path::PathBuf,
-        ) {
-            if !repos.iter().any(|(r, _)| *r == remote) {
-                repos.push((remote, dir));
-            }
-        }
-        // Every leg's remote parsed first (`forge_legs`), so a URL below is
-        // judged against the board's hosts whatever order the tickets come
-        // in (T-797): the pipeline gate waits on exactly these.
-        let leg_queries: Vec<Vec<crate::forge::LegQuery>> =
-            tickets.iter().map(|(_, _, legs, _)| self.forge_legs(legs)).collect();
         let (hosts, _) = self.forge_hosts();
         let mut queries = Vec::new();
-        for ((t, branch, legs, named), leg_queries) in tickets.into_iter().zip(leg_queries) {
-            // The repositories this ticket's set comes from: a pass that
-            // did not hear from every one did not read it (T-795).
-            let mut mine: Vec<mesimon_core::forge::Remote> = Vec::new();
-            for leg in legs {
-                if let Some(Some(remote)) = self.forge.remotes.get(&leg.repo) {
-                    mine.push(remote.clone());
-                    add_repo(&mut repos, remote.clone(), leg.repo.clone());
+        for (t, branch, legs, named) in tickets {
+            let multi_repo = legs.len() > 1;
+            let legs = self.forge_legs(&legs);
+            let held = self.forge.sets.get(&t).cloned().unwrap_or_default();
+            let NamedPrs { created, theirs, .. } = named;
+            // Named and held PRs keep their repositories in scope even
+            // after a squash, branch deletion or worktree reclamation.
+            // Only the board's own remotes establish trusted hosts.
+            let mut repos = Vec::new();
+            let urls = created.iter().chain(&theirs).chain(held.iter().map(|pr| &pr.url));
+            for remote in urls.filter_map(|url| mesimon_core::forge::repo_of_url(url)) {
+                if hosts.contains(&remote.host) && !repos.contains(&remote) {
+                    repos.push(remote);
                 }
             }
-            // A URL a session printed, acted on or wrote under a Summary
-            // (T-859) may name another repository of a host a leg's remote
-            // or the checkout's already reaches (the account's own forge),
-            // and never a host of its own: the transcript and the note are
-            // untrusted text, and no CLI is pointed at a host they name.
-            let NamedPrs { created, theirs, .. } = named;
-            for url in created.iter().chain(&theirs) {
-                if let Some(remote) = mesimon_core::forge::repo_of_url(url) {
-                    if hosts.contains(&remote.host) {
-                        mine.push(remote.clone());
-                        add_repo(&mut repos, remote, self.paths.repo_root.clone());
-                    }
+            for leg in &legs {
+                // Older held rows may have no usable URL.
+                if held.iter().any(|pr| pr.repo == leg.remote.path) && !repos.contains(&leg.remote)
+                {
+                    repos.push(leg.remote.clone());
                 }
             }
             queries.push(crate::forge::TicketQuery {
                 ticket: t,
                 branch,
-                legs: leg_queries,
+                multi_repo,
+                legs,
                 created,
                 theirs,
-                repos: mine,
-                held: self.forge.sets.get(&t).cloned().unwrap_or_default(),
+                repos,
+                held,
             });
-        }
-        // Which CLI reads each host: probed on the worker where unknown or
-        // stale; a host with no candidate binary at all is settled here.
-        let path = self.shell_env.path.clone();
-        let mut probes = Vec::new();
-        for (remote, _) in &repos {
-            let fresh = self.forge.probes.get(&remote.host).is_some_and(|p| !p.stale());
-            if fresh
-                || only.is_some()
-                || probes.iter().any(|p: &crate::forge::ProbeQuery| p.host == remote.host)
-            {
-                continue;
-            }
-            let candidates: Vec<crate::forge::Cli> = remote
-                .candidates()
-                .iter()
-                .filter_map(|f| crate::forge::find_cli(*f, path.as_deref()))
-                .collect();
-            // No CLI on PATH reads it: trouble with its fix, asked again on
-            // the backoff in case one was installed (T-810).
-            if candidates.is_empty() {
-                let missing =
-                    mesimon_core::forge::missing_trouble(&remote.host, remote.candidates());
-                self.forge.probes.insert(
-                    remote.host.clone(),
-                    crate::forge::HostProbe {
-                        cli: None,
-                        at: Instant::now(),
-                        viewer: None,
-                        lost: Some(missing),
-                    },
-                );
-                continue;
-            }
-            probes.push(crate::forge::ProbeQuery { host: remote.host.clone(), candidates });
-        }
-        // A repository no ticket reads any more says no trouble.
-        if only.is_none() {
-            self.forge.errors.retain(|(k, _)| repos.iter().any(|(r, _)| r.key() == *k));
-        }
-        let (repo_queries, pending) =
-            crate::forge::split_repos(&repos, &probes, &self.forge, only.is_some());
-        if probes.is_empty() && repo_queries.is_empty() {
-            // No forge reads this board: nothing to ask, and no pass to
-            // wait for.
-            if only.is_none() {
-                self.forge.last = Some(Instant::now());
-            }
-            return None;
         }
         // The environments some column waits for, so a deployment is read
         // only where one is asked for; and what earlier passes settled.
@@ -23354,9 +23254,6 @@ impl Daemon {
             }
         }
         Some(crate::forge::Query {
-            probes,
-            repos: repo_queries,
-            pending,
             tickets: queries,
             others: self.board.reviewed_prs,
             envs,
@@ -23364,7 +23261,128 @@ impl Daemon {
             deployed: self.forge.deployed.clone(),
             landed: self.forge.landed.clone(),
             carried: self.forge.carried.clone(),
+            ..Default::default()
         })
+    }
+
+    /// Reserve requests after Git has identified each ticket's relevant
+    /// legs. Both roads share the same floor and failure state on the writer.
+    fn on_forge_prepared(&mut self, road: ForgeRead, mut prepared: crate::forge::Prepared) {
+        if !self.through_prs() {
+            return;
+        }
+        let (floor, owed_only) = match road {
+            ForgeRead::Minute(gen) if gen == self.forge.gen => (None, false),
+            ForgeRead::Burst { epoch, floor, owed_only } if epoch == self.forge.epoch => {
+                (Some(floor), owed_only)
+            }
+            _ => return,
+        };
+        let query = &mut prepared.query;
+        let dirs: HashMap<_, _> = query
+            .tickets
+            .iter()
+            .flat_map(|t| &t.legs)
+            .map(|leg| (leg.remote.key(), &leg.repo))
+            .collect();
+        let mut keys = std::collections::HashSet::new();
+        let mut repos = Vec::new();
+        for ticket in &query.tickets {
+            // A required leg that failed leaves an owed ticket to the
+            // minute. Busy reads can still update its healthy pipelines.
+            if owed_only && ticket.repos.iter().any(|r| self.forge.failed(&r.key())) {
+                continue;
+            }
+            for remote in &ticket.repos {
+                let key = remote.key();
+                if keys.insert(key.clone()) {
+                    let dir = dirs.get(&key).copied().unwrap_or(&self.paths.repo_root);
+                    repos.push((remote.clone(), dir.clone()));
+                }
+            }
+        }
+        if let Some(floor) = floor {
+            let keys: Vec<_> = keys.into_iter().collect();
+            if self.forge.burst_held(&keys, floor) {
+                self.forge.burst_inflight = false;
+                return;
+            }
+        } else {
+            // A repository no ticket needs says no trouble. Idle legs
+            // still get a slower sweep for PRs opened entirely elsewhere.
+            self.forge.errors.retain(|(key, _)| keys.contains(key));
+            self.forge.probes.retain(|host, probe| {
+                probe.lost.is_none() || repos.iter().any(|(r, _)| &r.host == host)
+            });
+            let interval = crate::forge::DISCOVER_EVERY;
+            if self.forge.last_discovery.is_some_and(|last| last.elapsed() >= interval) {
+                for leg in query.tickets.iter().flat_map(|t| &t.legs) {
+                    let key = leg.remote.key();
+                    if !keys.contains(&key)
+                        && self.forge.asked.get(&key).is_none_or(|at| at.elapsed() >= interval)
+                        && query.discovery.insert(key)
+                    {
+                        repos.push((leg.remote.clone(), leg.repo.clone()));
+                    }
+                }
+            }
+            query.probes = self.forge_probes(&repos, &query.discovery);
+        }
+        (query.repos, query.pending) =
+            crate::forge::split_repos(&repos, &query.probes, &self.forge, floor.is_some());
+        if floor.is_some()
+            && query.repos.is_empty()
+            && query.tickets.iter().all(|t| !t.repos.is_empty())
+        {
+            self.forge.burst_inflight = false;
+            return;
+        }
+        self.forge_asked(query);
+        self.off_writer(move || {
+            let sample = crate::forge::sample(prepared, now_ms());
+            match road {
+                ForgeRead::Minute(gen) => Msg::ForgeSampled(gen, sample),
+                ForgeRead::Burst { epoch, .. } => Msg::ForgeBurst(epoch, sample),
+            }
+        });
+    }
+
+    fn forge_probes(
+        &mut self,
+        repos: &[(mesimon_core::forge::Remote, std::path::PathBuf)],
+        discovery: &std::collections::HashSet<String>,
+    ) -> Vec<crate::forge::ProbeQuery> {
+        let path = self.shell_env.path.as_deref();
+        let mut probes = Vec::new();
+        for (remote, _) in repos {
+            let fresh = self.forge.probes.get(&remote.host).is_some_and(|p| !p.stale());
+            if fresh || probes.iter().any(|p: &crate::forge::ProbeQuery| p.host == remote.host) {
+                continue;
+            }
+            let candidates: Vec<crate::forge::Cli> = remote
+                .candidates()
+                .iter()
+                .filter_map(|f| crate::forge::find_cli(*f, path))
+                .collect();
+            if candidates.is_empty() {
+                if !discovery.contains(&remote.key()) {
+                    let missing =
+                        mesimon_core::forge::missing_trouble(&remote.host, remote.candidates());
+                    self.forge.probes.insert(
+                        remote.host.clone(),
+                        crate::forge::HostProbe {
+                            cli: None,
+                            at: Instant::now(),
+                            viewer: None,
+                            lost: Some(missing),
+                        },
+                    );
+                }
+            } else {
+                probes.push(crate::forge::ProbeQuery { host: remote.host.clone(), candidates });
+            }
+        }
+        probes
     }
 
     /// A forge pass landed (T-739): the probes and the sets are taken, the
@@ -23372,11 +23390,15 @@ impl Daemon {
     /// the flags, and the train and the reclaim get the same look the git
     /// sample gives them.
     fn on_forge_sampled(&mut self, gen: u64, mut sample: crate::forge::Sample) {
-        self.forge.inflight = false;
         if gen != self.forge.gen || !self.through_prs() {
             return;
         }
-        self.forge.last = Some(Instant::now());
+        self.forge.inflight = false;
+        let now = Instant::now();
+        self.forge.last = Some(now);
+        if self.forge.last_discovery.is_none() || !sample.discovery.is_empty() {
+            self.forge.last_discovery = Some(now);
+        }
         self.forge_errors("minute", &sample);
         // The whole board's answers: what a deploy no longer runs goes.
         self.forge.carried = std::mem::take(&mut sample.carried);
@@ -23395,8 +23417,14 @@ impl Daemon {
             self.journal.line(&line);
         }
         for r in &sample.repos {
+            if sample.discovery.contains(&r.key) {
+                continue;
+            }
             self.forge.errors.retain(|(k, _)| *k != r.key);
             if let Some(e) = &r.error {
+                // A serial pass can run longer than the backoff. Give
+                // the failure a full interval once it reaches the board.
+                self.forge.asked.insert(r.key.clone(), Instant::now());
                 self.forge.errors.push((r.key.clone(), e.clone()));
             }
         }
