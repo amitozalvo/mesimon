@@ -561,7 +561,7 @@ export function Chat({ store, entry, agent, tail }) {
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;
   const empty = !chat
-    ? entry?.chatError || "Reading the conversation…"
+    ? entry?.chatError || (away ? "Conversation needs your terminal." : "Reading the conversation…")
     : held.length || chat.floor != null
       ? ""
       : "Nothing said yet.";

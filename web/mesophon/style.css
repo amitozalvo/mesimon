@@ -5574,22 +5574,31 @@ button.sent-bubble:hover {
   }
   .detail-head {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr);
     column-gap: 8px;
     row-gap: 6px;
-    align-items: center;
+    align-items: start;
     padding: 8px 12px 6px;
   }
-  .detail-head:not(:has(#ticket-more)) {
-    grid-template-columns: auto minmax(0, 1fr);
+  .detail-head:has(#needs-mark),
+  .detail-head:has(#ticket-more) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .detail-head:has(#needs-mark):has(#ticket-more) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
   .detail-head > .detail-title {
     display: contents;
   }
   .detail-head #back {
+    position: relative;
+    z-index: 1;
     grid-column: 1;
     grid-row: 1;
     margin: -6px 0 -6px -8px;
+  }
+  .detail-head .title-row {
+    align-self: center;
   }
   .detail-head .title-row,
   .detail-head #rename-form {
@@ -5597,8 +5606,15 @@ button.sent-bubble:hover {
     grid-row: 1;
     min-width: 0;
   }
+  .detail-head #needs-mark {
+    position: relative;
+    z-index: 1;
+    grid-row: 1;
+    margin: -6px 0;
+  }
   .detail-head #ticket-more {
-    grid-column: 3;
+    position: relative;
+    z-index: 1;
     grid-row: 1;
     margin: -6px -8px -6px 0;
   }
@@ -6141,6 +6157,7 @@ input[type="checkbox"][role="switch"]:checked::before {
     padding-bottom: 0;
   }
   .detail-head #back,
+  .detail-head #needs-mark,
   .detail-head #ticket-more {
     margin-top: 0;
     margin-bottom: 0;
@@ -6152,6 +6169,7 @@ input[type="checkbox"][role="switch"]:checked::before {
   padding-bottom: 0;
 }
 :root[data-keyboard="up"] .detail-head #back,
+:root[data-keyboard="up"] .detail-head #needs-mark,
 :root[data-keyboard="up"] .detail-head #ticket-more {
   margin-top: 0;
   margin-bottom: 0;

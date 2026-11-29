@@ -3030,9 +3030,15 @@ export class Store {
     this.entry.tier = tier;
     this.sync();
   }
-  // The tier the composer shows: its pick, else the running agent's, else the ticket's own.
+  // The tier the composer shows: its pick, else the ticket's own (including a
+  // pending switch), else the running agent's when the ticket names none in the ring.
   promptTier(ticket) {
-    return this.entry?.tier || ticket?.agent?.tier || ticket?.tier || "";
+    if (this.entry?.tier) return this.entry.tier;
+    const choices = this.tierChoices(ticket);
+    if (!choices.length) return ticket?.tier || ticket?.agent?.tier || "";
+    if (ticket?.tier && choices.some((t) => t.id === ticket.tier)) return ticket.tier;
+    if (ticket?.agent?.tier && choices.some((t) => t.id === ticket.agent.tier)) return ticket.agent.tier;
+    return "";
   }
   // Whether the next prompt restarts the agent on another tier.
   switchesTier(ticket) {

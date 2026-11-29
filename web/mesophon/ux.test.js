@@ -6336,6 +6336,17 @@ async function layoutBatch1Flow(browser, engineName) {
         noted: "stamp-s",
         agent: { session: "s-sleep", provider: "claude", state: "sleeping", since: 600, promptable: false },
       },
+      {
+        id: "t-empty",
+        key: "T-901",
+        title: "Agentless ticket with three tags on phone",
+        column: "TODO",
+        tags: [
+          { group: 1, name: "IMPROVEMENT", tint: 1 },
+          { group: 2, name: "RESEARCH", tint: 2 },
+        ],
+        agent: null,
+      },
     ];
     window.fixture.notes["t-worker"] = [
       { id: "nw-1", name: "Description", by: "you", at: now - 1000, rev: 1, text: "Initial brief" },
@@ -6552,6 +6563,27 @@ async function layoutBatch1Flow(browser, engineName) {
     assert.deepEqual(cardHandThemeFailures, []);
 
     await pressMode(page, "find");
+    // B2: on an agent-less phone ticket (375x667), `.chips-edit` negative margin must not steal `#back` or `#ticket-more`'s bottom 10px hit-box.
+    await page.locator('.ticket[data-id="t-empty"]').click();
+    await page.locator("#selection").waitFor({ state: "visible" });
+    const hitTargets = await page.evaluate(() => {
+      const back = document.querySelector("#back").getBoundingClientRect();
+      const more = document.querySelector("#ticket-more").getBoundingClientRect();
+      const atBackBottom = document.elementFromPoint(back.left + back.width / 2, back.bottom - 2)?.closest("button")?.id;
+      const atMoreBottom = document.elementFromPoint(more.left + more.width / 2, more.bottom - 2)?.closest("button")?.id;
+      return { atBackBottom, atMoreBottom };
+    });
+    assert.deepEqual(hitTargets, { atBackBottom: "back", atMoreBottom: "ticket-more" });
+    await page.locator("#back").click();
+
+    // Go offline (away) BEFORE opening t-sleep so neither its transcript nor its 3 notes are cached in memory.
+    await context.setOffline(true);
+    await page.evaluate(() => {
+      fixture.relayDown = true;
+      fixture.channel()?.close();
+    });
+    await until(page, () => document.querySelector("#shell")?.dataset.link !== "live");
+
     await page.locator('.ticket[data-id="t-sleep"]').click();
     await page.locator("#selection").waitFor({ state: "visible" });
     const shinCheck = await page.evaluate(() => {
@@ -6565,17 +6597,10 @@ async function layoutBatch1Flow(browser, engineName) {
     });
     assert.equal(shinCheck.z2Display, "none");
     assert(shinCheck.gap >= -0.5, `Sleeping shin-z does not overlap #selection (gap=${shinCheck.gap}px)`);
-
-    // Go offline (away) without having opened t-sleep's notes or transcript.
-    await context.setOffline(true);
-    await page.evaluate(() => {
-      fixture.relayDown = true;
-      fixture.channel()?.close();
-    });
-    await until(page, () => document.querySelector("#shell")?.dataset.link !== "live");
     assert.equal(await page.locator("#tab-terminal").isDisabled(), true, "tab-terminal disabled away");
     assert.equal(await page.locator("#tab-terminal").evaluate((el) => el.classList.contains("on")), false);
     assert.equal(await page.locator("#tab-chat").isVisible(), true, "KEPT_FEATURES.transcript keeps Chat tab away");
+    assert.equal(await page.locator("#chat .chat-empty").textContent(), "Conversation needs your terminal.");
     assert.equal(await page.locator("#tab-notes .tab-count").textContent(), "3", "unread collapsed notes badge shows 3");
 
     assert.deepEqual(errors, []);

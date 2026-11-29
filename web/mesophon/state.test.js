@@ -2170,7 +2170,7 @@ test("a list holding a hand's place shows the hand again on a resize instead of 
   assert.equal(node.scrollTop, 1200, "a follower is kept at the end");
 });
 
-test("promptTier falls back to running agent tier then blank default without triggering a tier switch (T-1597)", () => {
+test("promptTier keeps ticket.tier ahead of agent.tier for pending switches and falls back to agent.tier then blank default (T-1597)", () => {
   const board = new BoardState();
   board.update({
     title: "B",
@@ -2181,7 +2181,9 @@ test("promptTier falls back to running agent tier then blank default without tri
     ],
     tickets: [
       { id: "t-agent", key: "T-1", title: "Agent tier only", column: "TODO", agent: { session: "s1", provider: "claude", state: "working", tier: "opus" } },
-      { id: "t-none", key: "T-2", title: "No tier set", column: "TODO", agent: { session: "s2", provider: "claude", state: "working" } },
+      { id: "t-switch", key: "T-2", title: "Pending switch", column: "TODO", tier: "sonnet", agent: { session: "s2", provider: "claude", state: "working", tier: "opus" } },
+      { id: "t-stale", key: "T-3", title: "Removed ticket tier", column: "TODO", tier: "retired", agent: { session: "s3", provider: "claude", state: "working", tier: "opus" } },
+      { id: "t-none", key: "T-4", title: "No tier set", column: "TODO", agent: { session: "s4", provider: "claude", state: "working" } },
     ],
   });
   const store = Object.assign(Object.create(Store.prototype), {
@@ -2194,17 +2196,27 @@ test("promptTier falls back to running agent tier then blank default without tri
   assert.equal(store.promptTier(withAgentTier), "opus");
   assert.equal(store.switchesTier(withAgentTier), false);
 
+  // B1: pending tier switch on the wire (`ticket.tier !== agent.tier` with no local `entry.tier`) stays visible and switching.
+  const pendingSwitch = board.tickets[1];
+  assert.equal(store.promptTier(pendingSwitch), "sonnet");
+  assert.equal(store.switchesTier(pendingSwitch), true);
+
+  // A `ticket.tier` no longer in `tierChoices` falls back to `agent.tier`.
+  const staleTicketTier = board.tickets[2];
+  assert.equal(store.promptTier(staleTicketTier), "opus");
+  assert.equal(store.switchesTier(staleTicketTier), false);
+
   store.entry = { tier: "sonnet" };
   assert.equal(store.promptTier(withAgentTier), "sonnet");
   assert.equal(store.switchesTier(withAgentTier), true);
 
   store.entry = {};
-  const withoutTier = board.tickets[1];
+  const withoutTier = board.tickets[3];
   assert.equal(store.promptTier(withoutTier), "");
   assert.equal(store.switchesTier(withoutTier), false);
 });
 
-test("offline transcript capability persists via KEPT_FEATURES and viewOf falls back to details without chat or screen (T-1597)", async () => {
+test("offline transcript capability persists via KEPT_FEATURES and older hosts keep panes mounted without chat or screen (T-1597)", async () => {
   const { NoteBook, NoteMail } = await import("./notes.js");
   const book = new NoteBook();
   const board = new BoardState();
