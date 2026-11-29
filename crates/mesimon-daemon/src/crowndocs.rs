@@ -248,9 +248,9 @@ impl Sampler {
                         p.display()
                     ),
                 },
-                Some((Err(e), _)) => Response::Err {
-                    message: format!("could not read {}: {e}", scope.rail_label()),
-                },
+                Some((Err(e), _)) => {
+                    Response::Err { message: format!("could not read {}: {e}", scope.rail_label()) }
+                }
             },
         };
         (response, refresh)
@@ -1008,8 +1008,7 @@ mod tests {
         }
         let after = std::fs::metadata(&path).unwrap();
         assert_eq!(FileStamp::from_metadata(&before), FileStamp::from_metadata(&after));
-        let (answer, _) =
-            s.write(&paths, CrownScope::Global, "# Starter".into(), Some(rev));
+        let (answer, _) = s.write(&paths, CrownScope::Global, "# Starter".into(), Some(rev));
         assert!(
             matches!(&answer, Response::Err { message } if message.contains("changed on disk")),
             "{answer:?}"

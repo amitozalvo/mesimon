@@ -561,6 +561,13 @@ pub enum Command {
     /// All archived tickets, newest archive first, and their searchable PRs.
     /// A routine snapshot includes an archived ticket only while it has a pane.
     ArchivedTickets,
+    /// The archived tickets wearing these keys (T-1584): what a page or a
+    /// reader names that its snapshot lacks, a few hundred bytes instead of
+    /// the whole archive. A key no archived ticket wears is left out; past
+    /// `RESOLVE_KEYS_MAX` keys the rest go unanswered.
+    ResolveTicketKeys {
+        keys: Vec<String>,
+    },
     /// Several notes' bodies at once (T-882): the picker's corpus, asked for
     /// when `/` is first typed into and again for the notes a snapshot shows
     /// edited since. One round-trip for a board's worth, so a keystroke
@@ -1819,6 +1826,7 @@ impl Command {
             | ReadNotes { .. }
             | TicketSessions { .. }
             | ArchivedTickets
+            | ResolveTicketKeys { .. }
             | AgentGetTicket { .. }
             | AgentReadTicket { .. }
             | AgentReadAttachment { .. }
@@ -2550,6 +2558,10 @@ pub enum Response {
         /// The picker searches PRs across every archived ticket in the list.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prs: Vec<PrItem>,
+    },
+    /// ResolveTicketKeys' answer (T-1584): the archived tickets found.
+    TicketKeys {
+        found: Vec<KeyedTicket>,
     },
     /// ReadNote / AgentReadNote's answer: the body and its metadata.
     Note {
@@ -4156,6 +4168,20 @@ impl WorktreeItem {
     pub fn making(&self) -> bool {
         matches!(self.status.as_str(), "queued" | "provisioning")
     }
+}
+
+/// The most keys one `ResolveTicketKeys` answers (T-1584): a screen's
+/// worth and then some, never an unbounded read.
+pub const RESOLVE_KEYS_MAX: usize = 256;
+
+/// An archived ticket found by its key (T-1584): what a key's link and tip
+/// need, no more.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyedTicket {
+    pub key: String,
+    pub id: ulid::Ulid,
+    #[serde(default)]
+    pub title: String,
 }
 
 /// One pull request of a ticket, as the forge last said it (T-739). Words,

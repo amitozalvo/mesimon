@@ -775,3 +775,188 @@ fn a_plain_walk_keeps_no_table() {
     let _ = crate::rich::plain_inline("See T-3.");
     assert!(crate::rich::take_marked().is_empty(), "the plain walks marked nothing");
 }
+
+/// T-1584: `app_said`, its fake daemon's log kept, the conversation
+/// T-3's page shows ending with `words`.
+fn app_logged(name: &str, words: &str) -> (App, std::path::PathBuf, Sent) {
+    let said = serde_json::json!({ "uuid": words, "type": "assistant", "message": {
+        "role": "assistant", "content": [{ "type": "text", "text": words }] } })
+    .to_string();
+    let path = write_transcript(name, &format!("{said}\n"));
+    let mut b = fixture_archived();
+    attach_transcript(&mut b, &path);
+    let theme = crate::theme::Theme::new(Flavor::Graphite, Profile::TrueColor);
+    let (mut app, sent) = App::for_test_with(b, theme, |_| {});
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), live_shot(false)));
+    assert!(app.poll_page_transcript(), "the page opens the conversation");
+    app.now = || 1_000_000;
+    (app, path, sent)
+}
+
+type Sent = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+fn asked(sent: &Sent, command: &str) -> usize {
+    sent.borrow().iter().filter(|c| c.starts_with(command)).count()
+}
+
+/// T-1584: an active page's archived key, which the snapshot does not
+/// carry, is asked of the daemon by key once drawn; once found it walks
+/// with `^n` and tips `archived`, laid out again with no visit off the
+/// page, and the board itself never holds it.
+#[test]
+fn an_archived_key_on_an_active_page_walks_and_tips_once_resolved() {
+    let (mut app, path, sent) = app_logged("tip-resolve", "It replaced T-7, long gone.");
+    assert!(!point(&app, "T-7,", 0).join("\n").contains("Painted accent bar"), "not yet found");
+    assert!(app.poll_key_resolve(), "the drawn key is asked and found");
+    assert_eq!(asked(&sent, "ResolveTicketKeys"), 1);
+    let text = point(&app, "T-7,", 0).join("\n");
+    assert!(text.contains("│ Painted accent bar"), "{text}");
+    assert!(text.contains("│ archived"), "{text}");
+    // The walk reaches it: the page's messages were laid out again.
+    app.pointer.set(None);
+    next_link(&mut app);
+    let picked = app.picked_link().expect("a pick");
+    assert!(matches!(picked.target, crate::app::LinkTarget::Ticket(t) if t == ulid_n(7)));
+    let walked = render(&app, 120, 30).join("\n");
+    assert!(walked.contains("│ Painted accent bar"), "{walked}");
+    // No archive was read and the board holds no archived row.
+    assert_eq!(asked(&sent, "ArchivedTickets"), 0);
+    assert!(app.archive.is_none());
+    assert!(app.board.ticket(ulid_n(7)).is_none());
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// T-1584, E2 and E14: the key is asked once whatever the snapshots do,
+/// one landing between the ask and its answer included; a reconnect asks
+/// it again.
+#[test]
+fn a_resolved_key_is_not_asked_again_per_snapshot() {
+    let (mut app, path, sent) = app_logged("tip-resolve-snap", "It replaced T-7, long gone.");
+    let _ = render(&app, 120, 30);
+    for _ in 0..5 {
+        app.refresh().unwrap();
+        app.pump().unwrap();
+        let _ = render(&app, 120, 30);
+    }
+    assert_eq!(asked(&sent, "ResolveTicketKeys"), 1, "{:?}", sent.borrow());
+    assert_eq!(asked(&sent, "ArchivedTickets"), 0);
+    assert!(app.key_ticket("T-7").is_some());
+    // A daemon that went away and came back is asked afresh.
+    app.daemon_down = true;
+    app.refresh().unwrap();
+    assert!(app.key_ticket("T-7").is_none(), "the old daemon's word is dropped");
+    let _ = render(&app, 120, 30);
+    app.pump().unwrap();
+    assert_eq!(asked(&sent, "ResolveTicketKeys"), 2);
+    assert!(app.key_ticket("T-7").is_some());
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// T-1584, E10: the board asks nothing, however many keys its notes name.
+#[test]
+fn the_board_view_asks_no_keys() {
+    let (mut app, path, sent) = app_logged("tip-resolve-board", "It replaced T-7, long gone.");
+    app.screen = Screen::Board;
+    for _ in 0..3 {
+        let _ = render(&app, 120, 30);
+        app.pump().unwrap();
+    }
+    assert_eq!(asked(&sent, "ResolveTicketKeys"), 0);
+    assert_eq!(asked(&sent, "ArchivedTickets"), 0);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// T-1584, E3: a key no ticket wears is asked once and never again.
+#[test]
+fn an_unknown_key_is_asked_once() {
+    let (mut app, path, sent) = app_logged("tip-resolve-none", "It replaced T-404, long gone.");
+    for _ in 0..3 {
+        let _ = render(&app, 120, 30);
+        app.pump().unwrap();
+        app.refresh().unwrap();
+    }
+    assert_eq!(asked(&sent, "ResolveTicketKeys"), 1);
+    assert!(app.key_cache.get("T-404").is_some_and(|k| k.is_none()));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// T-1584, E5 and E12: the snapshot carrying a key takes it from the
+/// cache, its word now: a restored ticket tips its column, not `archived`.
+#[test]
+fn the_board_wins_over_the_key_cache() {
+    let (mut app, path, _) = app_logged("tip-resolve-restored", "It replaced T-7, long gone.");
+    let _ = render(&app, 120, 30);
+    assert!(app.poll_key_resolve());
+    assert!(app.key_cache.contains_key("T-7"));
+    app.client.request(mesimon_core::command::Command::UnarchiveTicket { id: ulid_n(7) }).unwrap();
+    app.refresh().unwrap();
+    assert!(!app.key_cache.contains_key("T-7"), "the board's to say");
+    let text = point(&app, "T-7,", 0).join("\n");
+    assert!(text.contains("│ Painted accent bar"), "{text}");
+    assert!(text.contains("│ DONE") && !text.contains("│ archived"), "{text}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// T-1584: the reader's note resolves an archived key as the page does.
+#[test]
+fn an_archived_key_in_the_reader_tips_once_resolved() {
+    let mut app = app_graphite(fixture_archived());
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let mut ed = editor_on(note_of(3), "Fix OSC-11 detection", "It replaced T-7, long gone.");
+    ed.reader = Some(crate::app::Reader::default());
+    ed.reading = true;
+    app.mode = Mode::Editor(ed);
+    app.now = || 1_000_000;
+    assert!(!point(&app, "T-7,", 0).join("\n").contains("Painted accent bar"));
+    assert!(app.poll_key_resolve());
+    let lines = point(&app, "T-7,", 0);
+    assert!(lines.join("\n").contains("│ Painted accent bar"), "{}", lines.join("\n"));
+    let Mode::Editor(ed) = &app.mode else { panic!() };
+    let links = app.reader_links(ed);
+    assert!(links.iter().any(|(_, l)| l.target == crate::app::LinkTarget::Ticket(ulid_n(7))));
+}
+
+/// T-1584: the page's own preview of a note, the description and a
+/// `CROWN.md` hangs a key's tip as the reader does (a one-line note
+/// included), the page's own key none, an archived one once found.
+#[test]
+fn the_pages_document_previews_hang_tips() {
+    use mesimon_core::command::{CrownDocMeta, CrownScope};
+    let mut b = fixture_archived();
+    b.crown = Some(ulid_n(3));
+    if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)) {
+        t.notes.push(note_meta(90, "Brief", "local"));
+        t.notes.push(note_meta(91, "Later", "local"));
+    }
+    let docs = vec![CrownDocMeta { scope: CrownScope::Board, rev: 1, modified_ms: Some(1) }];
+    let theme = crate::theme::Theme::new(Flavor::Graphite, Profile::TrueColor);
+    let (mut app, _) = App::for_test_with(b, theme, |fake| {
+        fake.crown_docs = docs.clone();
+        fake.crown_doc_bodies.insert(CrownScope::Board, "Run T-1 first.".into());
+        fake.notes.insert(ulid_n(90), "See T-1, T-3 and T-7.".into());
+        fake.notes.insert(ulid_n(91), "Then T-1.".into());
+    });
+    app.now = || 1_000_000;
+    app.open_page(ulid_n(3));
+    let rail = app.rail_rows(ulid_n(3));
+    let at = |want: &dyn Fn(&crate::app::RailRow) -> bool| rail.iter().position(want).unwrap();
+    let desc = at(&|r| matches!(r, crate::app::RailRow::Note(n) if n.id == ulid_n(90)));
+    let note = at(&|r| matches!(r, crate::app::RailRow::Note(n) if n.id == ulid_n(91)));
+    let crown = at(&|r| matches!(r, crate::app::RailRow::CrownDoc(_)));
+    for (idx, word) in [(desc, "T-1,"), (note, "T-1."), (crown, "T-1 first")] {
+        app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: idx };
+        app.poll_notes();
+        app.pump().unwrap();
+        let lines = point(&app, word, 0);
+        assert!(shows_tip(&lines), "{word}:\n{}", lines.join("\n"));
+    }
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: desc };
+    app.pointer.set(None);
+    assert!(!shows_tip(&point(&app, "T-3 and", 0)), "the page's own key");
+    let _ = render(&app, 120, 30);
+    app.poll_key_resolve();
+    assert!(app.key_ticket("T-7").is_some(), "the preview's archived key is asked");
+    let lines = point(&app, "T-7.", 0);
+    assert!(lines.join("\n").contains("│ Painted accent bar"), "{}", lines.join("\n"));
+}

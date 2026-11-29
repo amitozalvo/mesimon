@@ -2144,6 +2144,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::ReadNotes { .. }
         | Command::TicketSessions { .. }
         | Command::ArchivedTickets
+        | Command::ResolveTicketKeys { .. }
         | Command::WriteNote { .. }
         | Command::CreateCrownDoc { .. }
         | Command::WriteCrownDoc { .. }
@@ -4721,6 +4722,7 @@ mod tests {
             Command::ReadNotes { notes: vec![crate::command::NoteRef { ticket: t, note: t }] },
             Command::TicketSessions { ticket: t },
             Command::ArchivedTickets,
+            Command::ResolveTicketKeys { keys: vec!["T-1".into()] },
             Command::WriteNote { ticket: t, note: None, text: "x".into(), rev: None },
             Command::CreateCrownDoc { scope: crate::command::CrownScope::Global, text: "x".into() },
             Command::WriteCrownDoc {

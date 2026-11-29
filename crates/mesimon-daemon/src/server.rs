@@ -4403,6 +4403,7 @@ impl Daemon {
             Command::ReadNotes { notes } => self.read_notes(&notes),
             Command::TicketSessions { ticket } => self.ticket_sessions(ticket),
             Command::ArchivedTickets => self.archived_tickets(),
+            Command::ResolveTicketKeys { keys } => self.resolve_ticket_keys(&keys),
             Command::WriteNote { ticket, note, text, rev } => {
                 self.write_note(ticket, note, text, rev, &Principal::Local)
             }
@@ -18254,6 +18255,21 @@ impl Daemon {
         Response::Tickets { tickets: tickets.into_iter().cloned().collect(), prs }
     }
 
+    /// `Command::ResolveTicketKeys` (T-1584): the archived tickets wearing
+    /// the first `RESOLVE_KEYS_MAX` of `keys`; a live or unknown key is left
+    /// out, as the snapshot already answers the one and nothing the other.
+    fn resolve_ticket_keys(&self, keys: &[String]) -> Response {
+        use mesimon_core::command::{KeyedTicket, RESOLVE_KEYS_MAX};
+        let found = keys
+            .iter()
+            .take(RESOLVE_KEYS_MAX)
+            .filter_map(|key| self.board.ticket_by_key(key))
+            .filter(|t| t.is_archived())
+            .map(|t| KeyedTicket { key: t.short_key.clone(), id: t.id, title: t.title.clone() })
+            .collect();
+        Response::TicketKeys { found }
+    }
+
     /// `Command::TicketSessions` (T-804): one ticket's records, as the
     /// snapshot would carry them if it carried them all.
     fn ticket_sessions(&self, ticket: ulid::Ulid) -> Response {
@@ -28949,6 +28965,36 @@ mod done_gate_leg_tests {
         let Response::Sessions { cost, worktree, .. } = d.ticket_sessions(id) else { panic!() };
         assert_eq!(cost.as_ref(), costs.first());
         assert_eq!(worktree.unwrap().branch, "worker");
+    }
+
+    /// T-1584: only the archived tickets among the keys come back, and an
+    /// oversized ask is answered for its first `RESOLVE_KEYS_MAX` keys.
+    #[test]
+    fn resolve_ticket_keys_returns_archived_only() {
+        use mesimon_core::command::RESOLVE_KEYS_MAX;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let ticket = |key: &str, archived: bool| {
+            let mut t = queued_person_push_tests::worker_ticket(ulid::Ulid::new(), "TODO", "a");
+            t.short_key = key.into();
+            t.title = format!("about {key}");
+            if archived {
+                t.archived = Some(serde_json::from_value(serde_json::json!({"at": "@1"})).unwrap());
+            }
+            t
+        };
+        d.board.tickets.push(ticket("T-801", true));
+        d.board.tickets.push(ticket("T-802", false));
+        let keys = vec!["T-801".to_string(), "T-802".into(), "T-01".into()];
+        let Response::TicketKeys { found } = d.resolve_ticket_keys(&keys) else { panic!() };
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].key.as_str(), found[0].title.as_str()), ("T-801", "about T-801"));
+
+        // Past the cap the rest go unanswered, the archived one among them.
+        let mut long: Vec<String> = (0..RESOLVE_KEYS_MAX).map(|n| format!("T-9{n}")).collect();
+        long.push("T-801".into());
+        let Response::TicketKeys { found } = d.resolve_ticket_keys(&long) else { panic!() };
+        assert!(found.is_empty());
     }
 
     /// T-1301 (the simbly board's T-381, automations MR !4): the one

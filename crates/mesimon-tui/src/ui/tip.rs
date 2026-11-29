@@ -71,6 +71,7 @@ struct Anchor {
 }
 
 pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
+    want_keys(app);
     let found = anchor(app, marks);
     let Some((anchor, area)) = found else {
         app.tip_rise.set(None);
@@ -102,6 +103,22 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
         light_key(buf, &app.theme, anchor);
     }
     draw(buf, app, &tip, anchor.walked, rise);
+}
+
+/// The surface's keys neither the board nor the key cache knows, queued
+/// for `ResolveTicketKeys` (T-1584) once per table and board (a screen's
+/// keys, hashed each frame): an archived
+/// key in a note preview tips once its ticket is found.
+fn want_keys(app: &App) {
+    let Some(area) = app.tip_area.borrow().clone() else { return };
+    let seen = (crate::text::hash64(&*area.keys), app.live_keys);
+    if app.tip_wanted.get() == Some(seen) {
+        return;
+    }
+    app.tip_wanted.set(Some(seen));
+    for key in area.keys.iter() {
+        app.want_key(key);
+    }
 }
 
 /// Who owns a tip this frame, and from which key it hangs. Nothing over
@@ -152,7 +169,7 @@ fn anchor(app: &App, marks: &super::pick::Marks) -> Option<(Anchor, TipArea)> {
             // wears (`T-01`) hangs none, and one whose ticket arrived since
             // the words were laid out (an archive loaded) hangs its own.
             let key = area.keys.get(place as usize)?;
-            let ticket = app.board.ticket_by_key(key).map(|t| t.id)?;
+            let ticket = app.key_ticket(key)?;
             if Some(ticket) == area.ticket {
                 return None;
             }

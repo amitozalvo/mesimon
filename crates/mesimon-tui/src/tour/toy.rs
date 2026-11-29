@@ -309,6 +309,19 @@ impl World {
                 cost: None,
                 worktree: self.worktrees.iter().find(|w| w.ticket == ticket).cloned(),
             },
+            Command::ResolveTicketKeys { keys } => Response::TicketKeys {
+                found: keys
+                    .iter()
+                    .take(mesimon_core::command::RESOLVE_KEYS_MAX)
+                    .filter_map(|k| self.board.ticket_by_key(k))
+                    .filter(|t| t.is_archived())
+                    .map(|t| mesimon_core::command::KeyedTicket {
+                        key: t.short_key.clone(),
+                        id: t.id,
+                        title: t.title.clone(),
+                    })
+                    .collect(),
+            },
             Command::ArchivedTickets => Response::Tickets {
                 prs: self
                     .prs

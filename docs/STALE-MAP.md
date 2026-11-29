@@ -54008,3 +54008,51 @@ agent row and hands. Notes and both kinds of `CROWN.md` row still light under th
 take focus on click. The old all-row dwell switched the preview away from the conversation,
 and its test targeted index 3 in a fixture with only two session rows. The rail dwell runs on
 the regular tick. The board's card peek owns the separate frame-clock deadline.
+## Archived keys on an active page resolve by key, not by the archive (T-1584, 2026-11-29; plan rev 2 after T-1543's `REVISE PLAN`; the owner: "MUST NOT regress T-842 performance")
+
+**What changed.** On an active ticket page, the note reader and the transcript dialog, an
+archived ticket's key now links (`^n`/`^p` walk it) and tips (`archived`, no date), walked or
+pointed, without the archive. The reading surfaces queue the keys they draw that the board lacks
+(`App::want_key`, from `resolve_links` and from each tip table in `tip::want_keys`), and `pump`'s
+`poll_key_resolve` asks them of the daemon in one batch at a time: the new read
+`Command::ResolveTicketKeys { keys }` → `Response::TicketKeys { found: [KeyedTicket { key, id,
+title }] }`, archived tickets only, at most `RESOLVE_KEYS_MAX` (256) keys answered (the daemon
+caps it too). Answers live in `App::key_cache` (`None` = asked, not found), apart from
+`board.tickets`; `key_ticket` reads the board first and has no side effect, so the board view and
+`ticket_note_links` never ask. `ReadKey::Keys(epoch, batch hash)` (a fifth `Reads` slot) never
+uses `landing`, so a snapshot mid-read keeps its answer. The cache is dropped on a real reconnect
+(`daemon_down` → back), and `absorb` (`settle_key_cache`) drops every key the snapshot carries, so
+a key created, or restored and renamed, then archived, is asked afresh. A found key, or a change in
+the snapshot's key set, runs `links_dirty`: the page's messages and composed conversations, the
+reader's links and the transcript's are resolved again, with no leaving the page.
+
+**Opening one.** `open_link` and `ticket_tip` fall back to the cache by id. The page opened on a
+cache-only ticket wants the archive by T-842's own rule (one read, on the person's Enter);
+`clamp_screen` keeps it while the cache names it and no fresh archive has landed; an archive that
+lands without it evicts the entry (deleted or restored since), and a refused archive read runs
+`clamp_screen`, so the page leaves rather than strands.
+
+**Previews.** The page's `DocView::Note` (note and description), `DocView::Crown` and a lone
+reply (no conversation; over a live pane too) now write `tip_area` (`doc_tip_area`): the whole
+room from the window's first row (`budget`, or `top_n` over the pane), so a one-line note still
+has room, keys from `rendered_keys` (an unkeyed reply takes `take_marked` at its render), the
+page's own ticket hanging none. **This reverses T-1576's "Refuted / not built" line** ("the
+page's note and `CROWN.md` preview … get none") for those previews; the live pane, cards and
+peeks still get none.
+
+**Refuted.** `wants_archive` true on every page and reader (this ticket's first framing and
+T-1576's B2): one full `ArchivedTickets` read (~1 MB at 1,500 archived) per snapshot and every
+archived ticket laid into `board.tickets` on each `absorb`. Clearing the cache on `landing`: it
+is the per-snapshot sequence. `after_handover` as a reconnect: it is the pane focus's handover;
+a `U` re-exec starts a fresh `App`.
+
+**Tests.** `ui::tests::tip`: `an_archived_key_on_an_active_page_walks_and_tips_once_resolved`,
+`a_resolved_key_is_not_asked_again_per_snapshot` (five snapshots, then a reconnect),
+`the_board_view_asks_no_keys`, `an_unknown_key_is_asked_once`, `the_board_wins_over_the_key_cache`,
+`an_archived_key_in_the_reader_tips_once_resolved`, `the_pages_document_previews_hang_tips`
+(description, note, `CROWN.md`, own key, archived key); `app::tests::an_archived_link_opens_its_page_while_the_archive_loads`
+(lands, deleted, refused); daemon `resolve_ticket_keys_returns_archived_only` (with the cap).
+Mutations checked: no `links_dirty`, no preview `tip_area`, no `clamp_screen` keep, and no
+clamp on a refused read each fail them. `cargo fmt` also reformatted two pre-existing spots in
+`daemon/src/crowndocs.rs` (formatting only). `command.rs` changed: the full workspace suite runs
+after merge.

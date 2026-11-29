@@ -7,6 +7,10 @@ pub(super) enum ReadKey {
     Archive(u64),
     Held(ulid::Ulid, u64),
     Tail(TailKey),
+    /// A batch of ticket keys asked of `ResolveTicketKeys` (T-1584): the
+    /// reconnect epoch and the batch's hash, never the snapshot's sequence,
+    /// so a snapshot landing mid-read keeps its answer.
+    Keys(u64, u64),
 }
 impl ReadKey {
     fn slot(&self) -> usize {
@@ -15,6 +19,7 @@ impl ReadKey {
             Self::Archive(..) => 1,
             Self::Held(..) => 2,
             Self::Tail(..) => 3,
+            Self::Keys(..) => 4,
         }
     }
 }
@@ -23,7 +28,7 @@ impl ReadKey {
 pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pending ∙ draft kept";
 
 #[derive(Default)]
-pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 4]);
+pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 5]);
 
 /// One worker, with duplicate acknowledgements coalesced until the board
 /// reflects them. Navigation never waits for these incidental writes.

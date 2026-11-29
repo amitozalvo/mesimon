@@ -1550,7 +1550,9 @@ fn draw_preview(
                         app.summary_jump.set(None);
                     }
                 }
-                lines.extend(margin(window(app, Some(key), &rows, budget, width, false)));
+                let shown = window(app, Some(key), &rows, budget, width, false);
+                doc_tip_area(app, area, lines.len(), budget, rendered_keys(app));
+                lines.extend(margin(shown));
             }
         }
     } else if let Some(DocView::Crown { meta, text }) = doc_view {
@@ -1565,7 +1567,9 @@ fn draw_preview(
                 let width = (area.width as usize).saturating_sub(3);
                 let key = crown_doc_key(meta);
                 let rows = rendered(app, key, width, || text, Newline::Break);
-                lines.extend(margin(window(app, Some(key), &rows, budget, width, false)));
+                let shown = window(app, Some(key), &rows, budget, width, false);
+                doc_tip_area(app, area, lines.len(), budget, rendered_keys(app));
+                lines.extend(margin(shown));
             }
         }
     } else if let Some(DocView::CrownGhost { scope }) = doc_view {
@@ -1817,6 +1821,10 @@ fn draw_preview(
                     Some(rec.ticket),
                     page_keys(app),
                 )));
+            } else if doc.is_some() {
+                // A lone reply over the pane (T-1584): `rendered`'s table,
+                // the same room.
+                doc_tip_area(app, area, lines.len(), top_n, rendered_keys(app));
             }
             lines.extend((shown.len()..top_n).map(|_| Line::default()));
             if gutter {
@@ -1932,6 +1940,7 @@ fn draw_preview(
             // its foot; else the reply alone, keyed to the reply as well
             // as the session: a page into this reply must not open the
             // next one halfway down.
+            let mut reply_keys: Rc<Vec<String>> = Rc::default();
             let (key, rows, tail) = match record.and_then(|rec| conversation(app, rec, width)) {
                 // The conversation brings its gutter (`tail` marks it).
                 Some((key, rows)) => (Some(key), rows, true),
@@ -1939,12 +1948,13 @@ fn draw_preview(
                     let key = session.map(|s| doc_key(s, Some(text)));
                     let rows = match key {
                         Some(key) => rendered(app, key, width, || text, Newline::Space),
-                        None => std::rc::Rc::new(crate::rich::render_all(
-                            text,
-                            width,
-                            theme,
-                            Newline::Space,
-                        )),
+                        None => {
+                            let rows = crate::rich::render_all(text, width, theme, Newline::Space);
+                            // Its ticket marks' table, taken with its rows
+                            // (T-1584): no cache slot holds it.
+                            reply_keys = Rc::new(crate::rich::take_marked());
+                            Rc::new(rows)
+                        }
                     };
                     (key, rows, false)
                 }
@@ -1987,7 +1997,13 @@ fn draw_preview(
                     .and_then(|(key, rec)| foot_pill(app, rec.id, key, area.width as usize))
                     .map(|p| (y, p));
             } else {
-                lines.extend(margin(window(app, key, &rows, budget, width, false)));
+                let shown = window(app, key, &rows, budget, width, false);
+                let keys = match key {
+                    Some(_) => rendered_keys(app),
+                    None => Rc::clone(&reply_keys),
+                };
+                doc_tip_area(app, area, lines.len(), budget, keys);
+                lines.extend(margin(shown));
             }
             if working {
                 lines.push(Line::default());
@@ -4113,6 +4129,17 @@ pub(super) fn rendered_with_link<T: AsRef<str>>(
     let keys = Rc::new(crate::rich::take_marked());
     *slot = Some(RichCache { key, width, flavor, selected, rows: Rc::clone(&rows), keys });
     rows
+}
+
+/// A document's words on the page (T-1584): a note, the description,
+/// `CROWN.md`, a lone reply. The tip's room is the zone from the window's
+/// first row through its budget (a one-line note still has room for a box
+/// under its key), with the page's own ticket hanging none.
+fn doc_tip_area(app: &App, area: Rect, above: usize, budget: usize, keys: Rc<Vec<String>>) {
+    let y = area.y + above as u16;
+    let height = (budget as u16).min(area.bottom().saturating_sub(y));
+    let rect = Rect { x: area.x, y, width: area.width, height };
+    app.tip_area.replace(Some(crate::ui::TipArea::of(rect, app.ticket_page(), keys)));
 }
 
 /// The keys the rows `rendered` last returned name by place (T-1576): read
