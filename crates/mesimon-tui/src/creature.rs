@@ -2024,12 +2024,13 @@ const SMALL_CLOUD: Cloud = Cloud {
     pad: 10,
 };
 
-/// Beside the head, clear of the right stem (T-1575).
+/// Beside the head, clear of the right stem (T-1575); its dots a pixel in
+/// from either edge and a pixel apart.
 const MEDIUM_CLOUD: Cloud = Cloud {
     trail: &[],
     rows: &[".###..###.", "##########", "##########", "##########", "##########", ".###.####."],
     at: (18, 0),
-    dots: [(2, 2), (5, 2), (8, 2)],
+    dots: [(1, 2), (4, 2), (7, 2)],
     dot: 2,
     pad: 8,
 };
@@ -3344,6 +3345,29 @@ mod tests {
                 .filter(|p| **p == Some(Role::Glint))
                 .count();
             assert!(whites >= 4, "{size:?}: the eyes have whites to roll in");
+        }
+    }
+
+    /// Every dot sits inside its cloud: cloud on each side of it, so the last
+    /// dot does not touch the cloud's edge (T-1575).
+    #[test]
+    fn the_thought_cloud_s_dots_sit_inside_it() {
+        for c in [&SMALL_CLOUD, &MEDIUM_CLOUD] {
+            let ink = |x: i16, y: i16| {
+                usize::try_from(y)
+                    .ok()
+                    .and_then(|y| c.rows.get(y))
+                    .zip(usize::try_from(x).ok())
+                    .is_some_and(|(row, x)| row.as_bytes().get(x) == Some(&b'#'))
+            };
+            for &(x, y) in &c.dots {
+                for dy in 0..c.dot {
+                    assert!(ink(x - 1, y + dy) && ink(x + c.dot, y + dy), "dot at {x}: walled");
+                }
+                for dx in 0..c.dot {
+                    assert!(ink(x + dx, y - 1) && ink(x + dx, y + c.dot), "dot at {x}: roofed");
+                }
+            }
         }
     }
 

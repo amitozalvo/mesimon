@@ -53992,3 +53992,11 @@ derives it per read from the collection (borrowed when nothing is collected), so
 paste-clear, snapshot prune and a ticket's move or archive need no reindex. `column.settings.collapsed`
 and `pinned_columns()` are untouched. Refuted: caching it in `columns_pinned` (every collect mutation
 site would have to reindex).
+
+## The larger thought cloud's dots sit inside it (T-1575, 2026-11-29, the author: "thinking animation last dot is touching the edge of the thinking cloud")
+
+`MEDIUM_CLOUD`'s three 2-pixel dots were at columns 2, 5 and 8 of a 10-column cloud, so the last
+filled the cloud's right edge. They move a pixel left (1, 4, 7): a pixel of cloud on either side
+and between each, with no wider cloud, so the stage still fits the 34-column rail. The small cloud
+already had a pixel past its last dot and stays. `the_thought_cloud_s_dots_sit_inside_it` checks
+every dot of both clouds has cloud on all four sides.
