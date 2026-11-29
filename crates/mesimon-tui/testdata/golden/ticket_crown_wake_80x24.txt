@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui                                   ↯ T-5 +1
+
+ ♛ Fix OSC-11 detection
+ IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
+
+ ▎ the run: https://ci.test/9
+
+
+  SESSIONS                                                                   2
+
+ ⠋ ✻ claude                                                                >1y
+ ◦ $ bash                                                                  >1y
+  x sleep
+
+  NOTES                                                                      1
+
+  ♛ global CROWN.md                                                   none yet
+  ♛ board CROWN.md                                                    none yet
+  ≡ description                                                        you >1y
+  N new note
+
+
+
+ jk select session ∙ enter focus ∙ r rename ∙ d delete ∙ n describe      ? keys

@@ -1,0 +1,24 @@
+ TICKET (T-6)   mesimon › kanban-tui
+
+ Flaky e2e on runner
+ REVIEW for >1y ∙ created >1y ago
+
+
+  SESSIONS                                                                   5
+
+ ✓ ✻ claude ∙ quick                                                        >1y
+     next launch → coder
+ z > codex ∙ review-deep-dive                                              >1y
+     next launch → codex
+ ⠋ ᐱ agy                                                                   >1y
+ ✓ $ bash                                                                  >1y
+ ⠋ $ car[2Jgo                                                              >1y
+  x sleep
+
+
+
+
+
+
+
+ jk select session ∙ enter focus ∙ r rename ∙ d delete ∙ n describe      ? keys

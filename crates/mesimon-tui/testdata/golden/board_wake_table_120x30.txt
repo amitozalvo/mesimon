@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   7 tickets
+
+  TODO  2
+▋ Decay treatments                                              ftr                    claude                       >1y
+▋ Keymap validator                                                                     claude                       >1y
+
+  IN PROGRESS  2
+▋▎⠋ ♛ Fix OSC-11 detection                                      bug staging        ↯ ↗ claude                       >1y
+▋ ⠋ Adopt drawer import                                                                claude                       >1y
+
+  REVIEW  2
+▋▎⠑ Grapheme truncation                                         regr production a~ ↯   claude                       >1y
+▋ x Flaky e2e on runner                                                              ↗ claude                       >1y
+
+  DONE  1
+▋ z Painted accent bar                                          ftr                    claude                       >1y
+
+
+
+
+
+
+
+
+
+
+
+
+ T-3 Fix OSC-11 detection ∙ created >1y ago
+ enter ticket ∙ space ticket ∙ ^k ↗ links ∙ HJKL move card ∙ tab description                          esc menu ∙ ? keys

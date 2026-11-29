@@ -6303,29 +6303,28 @@ fn tagged_worktree() -> mesimon_core::command::WorktreeItem {
     }
 }
 
-/// A workspace binding's legs on the ticket page (T-368): the aggregate
-/// state reads after the name, and the legs with something to say sit
-/// between them — `root +1 ∙ api +3` here, `web` untouched and silent.
+/// A workspace binding on the ticket page (T-368, T-1589): the branch and
+/// the aggregate state only — the legs are `v`'s, and eleven of them were
+/// noise on the header.
 #[test]
-fn golden_ticket_workspace_wt_120() {
+fn golden_ticket_workspace_wt() {
     let mut app = app_graphite(fixture(false));
     app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
     app.worktrees = vec![workspace_worktree()];
-    let lines = render(&app, 120, 30);
-    let state = lines.iter().position(|l| l.contains("REVIEW")).expect("state row");
-    let row = &lines[state + 1];
-    assert!(
-        row.contains("⎇ msmn/T-5-grapheme-truncation ∙ root +1 ∙ api +3 ∙ 4 to merge"),
-        "{row:?}"
-    );
-    assert!(!row.contains("web"), "an untouched leg is silent: {row:?}");
-    golden("ticket_workspace_wt_120x30", &lines);
+    for (w, h) in [(120u16, 30u16), (80, 24)] {
+        let lines = render(&app, w, h);
+        let state = lines.iter().position(|l| l.contains("REVIEW")).expect("state row");
+        let row = &lines[state + 1];
+        assert!(row.starts_with(" ⎇ msmn/T-5-grapheme-truncation ∙ 4 to merge"), "{w}: {row:?}");
+        assert!(!row.contains("root") && !row.contains("api"), "{w}: no legs: {row:?}");
+        golden(&format!("ticket_workspace_wt_{w}x{h}"), &lines);
+    }
 }
 
-/// Only the legs with something to say are named, with the card's marks —
-/// and the ASCII tier's spellings of them.
+/// No leg is named on the branch row (T-1589), whatever it has to say, on
+/// either glyph tier: a conflict in any of them is the aggregate's.
 #[test]
-fn the_workspace_row_names_only_the_legs_with_something_to_say() {
+fn the_workspace_row_names_no_leg_and_keeps_their_aggregate() {
     use mesimon_core::command::WorktreeRepoItem;
     let mut app = app_graphite(fixture(false));
     app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
@@ -6365,25 +6364,20 @@ fn the_workspace_row_names_only_the_legs_with_something_to_say() {
         let state = lines.iter().position(|l| l.contains("REVIEW")).expect("state row");
         lines[state + 1].clone()
     };
+    let legs = ["api", "web", "infra", "ops", "docs"];
     let row = row_of(&app);
-    assert!(row.contains("∙ api ! ∙ web ✓ ∙ infra ↓ ∙ ops +2↓ ∙ branch shared!"), "{row:?}");
-    assert!(!row.contains("docs"), "{row:?}");
+    assert!(row.contains("⎇ msmn/T-5-grapheme-truncation ∙ branch shared!"), "{row:?}");
+    assert!(!legs.iter().any(|l| row.contains(l)), "{row:?}");
     app.theme = Theme::new(Flavor::Graphite, Profile::Mono);
     let row = row_of(&app);
-    assert!(
-        row.contains("api ! ")
-            && row.contains("web + ")
-            && row.contains("infra v ")
-            && row.contains("ops +2v"),
-        "{row:?}"
-    );
+    assert!(row.contains("branch shared!"), "{row:?}");
+    assert!(!legs.iter().any(|l| row.contains(l)), "{row:?}");
 }
 
-/// Nineteen legs fit no terminal: the legs give before the branch name,
-/// kept from the left with the rest counted, and the name still keeps its
-/// floor and the merge state is never cut.
+/// Many legs never reach the branch row (T-1589): at every width the name
+/// leads, the merge state is whole, and the row stays on the screen.
 #[test]
-fn the_workspace_row_drops_legs_before_the_branch_name() {
+fn the_workspace_row_keeps_the_branch_and_its_state_at_every_width() {
     use mesimon_core::command::WorktreeRepoItem;
     let mut app = app_graphite(fixture_tagged());
     app.screen = crate::app::Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
@@ -6405,13 +6399,8 @@ fn the_workspace_row_drops_legs_before_the_branch_name() {
         assert!(row.starts_with(" ⎇ msmn/T-3"), "{width}: {row:?}");
         assert!(row.contains("∙ 6 to merge"), "{width}: the merge state is never cut: {row:?}");
         assert!(row.trim_end().width() < width as usize, "{width}: off the edge: {row:?}");
-        assert!(row.contains("∙ service-0 +1"), "{width}: the first leg is kept: {row:?}");
-        if width <= 80 {
-            assert!(row.contains("∙ +"), "{width}: dropped legs are counted: {row:?}");
-        }
+        assert!(!row.contains("service-"), "{width}: no leg: {row:?}");
     }
-    let row = render(&app, 120, 30).into_iter().find(|l| l.contains("∙ 6 to merge")).unwrap();
-    assert!(row.contains("service-5 +1 ∙ 6 to merge"), "{row:?}");
 }
 
 /// T-5's workspace binding: the meta and two children, work in two of them.
@@ -13945,21 +13934,29 @@ fn golden_tiers_list_both_scopes_and_a_page() {
     golden("tier_edit_model_name_120x30", &rows);
 }
 
-/// The ticket page says what an unstarted ticket runs on beside `^r next`,
-/// and its empty seat's preview starts on it; a seated ticket owed a switch
-/// says from what to what with no `^r` hint (T-1269, T-1535), and on the
-/// board the open card wears the tier and the switch it owes.
+/// The tier is the SESSIONS rail's (T-1589): an unstarted ticket's offer
+/// names the tier a start takes with `^r` right under it, and its empty
+/// seat's preview starts on it; a seated ticket owed a switch says so on its
+/// session's row with no `^r` (T-1269, T-1535), and the state row names no
+/// tier at all. On the board the open card wears the tier and the switch.
 #[test]
 fn golden_the_ticket_and_the_card_wear_the_tier() {
     let mut app = tier_app();
     app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
     let rows = render(&app, 120, 30);
-    assert!(rows.iter().any(|r| r.contains("on coder ∙ ^r next")), "{rows:?}");
+    let state = rows.iter().find(|r| r.contains("created")).expect("state row");
+    assert!(!state.contains("coder") && !state.contains("^r"), "{state:?}");
+    let offer = rows.iter().position(|r| r.contains("+ agent session")).expect("offer");
+    assert!(rows[offer].trim_end().ends_with("on coder"), "{:?}", rows[offer]);
+    assert!(rows[offer + 1].contains("^r tier"), "^r right under the offer: {rows:?}");
     assert!(rows.iter().any(|r| r.contains("starts on coder")), "{rows:?}");
     golden("ticket_tier_120x30", &rows);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     let rows = render(&app, 120, 30);
-    assert!(rows.iter().any(|r| r.contains("on claude → coder at idle")), "{rows:?}");
+    let seat = rows.iter().position(|r| r.contains("✻ claude")).expect("the seat's row");
+    assert!(!rows[seat].contains("∙"), "a built-in tier is the provider's word: {rows:?}");
+    assert!(rows[seat + 1].contains("at idle → coder"), "{rows:?}");
+    assert!(!rows.iter().any(|r| r.contains("on claude")), "{rows:?}");
     assert!(!rows.iter().any(|r| r.contains("^r")), "seated page hides ^r: {rows:?}");
     app.screen = Screen::Board;
     app.cursor_col = 1;
@@ -21162,4 +21159,226 @@ fn a_collected_ticket_page_says_so_in_its_header() {
     app.screen = Screen::Ticket { ticket: ulid_n(2), rail_idx: 0 };
     let lines = render(&app, 120, 30);
     assert!(!lines[0].contains("collected"), "{:?}", lines[0]);
+}
+
+// ---- the wake mark (T-1589) ---------------------------------------------
+
+/// A crowned board with two wakes waiting: the crown's own (T-3, held for a
+/// person at its pane, carrying T-5's news), and the crown's words queued
+/// for T-5's agent, sent by the queue. T-3's and T-6's notes lead somewhere.
+fn wake_board(mut b: Board) -> App {
+    use mesimon_core::command::{Pending, PendingAction};
+    b.crown = Some(ulid_n(3));
+    for (id, note) in [(3, 90), (6, 91)] {
+        if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(id)) {
+            t.notes.push(note_meta(note, "Plan", "local"));
+        }
+    }
+    let mut app = app_graphite(b);
+    for note in [90, 91] {
+        app.remember_note(ulid_n(note), 1, Some("the run: https://ci.test/9".into()));
+    }
+    app.pending = vec![
+        Pending { by: Some("T-3".into()), sends: true, ..pending_ask(5, &["T-3"]) },
+        Pending {
+            action: PendingAction::CrownWake,
+            text: None,
+            held: Some("leave or 10m idle".into()),
+            news_from: vec!["T-5".into()],
+            ..pending_ask(3, &[])
+        },
+    ];
+    app
+}
+
+/// The open card says a wake waits with `↯` beside `↗` (T-1589), in the
+/// owed mark's grey — a step louder than `↗`, never the crown's tint — and
+/// the words the mark stands for leave its rows: the crown's held wake's
+/// two rows, the worker's `queued ∙ after T-3`. A card without links wears
+/// `↯` alone; the ASCII tier spells it `~`.
+#[test]
+fn golden_board_wake_open() {
+    let mut app = wake_board(fixture(false));
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    let rows = render(&app, 120, 30);
+    let columns = &rows[..rows.len() - 2];
+    assert!(columns.iter().any(|l| l.contains("↯ ↗  T-3")), "{rows:#?}");
+    assert!(
+        !columns.iter().any(|l| l.contains("crown wakes") || l.contains("10m idle")),
+        "{rows:#?}"
+    );
+    let at = columns.iter().position(|l| l.contains("↯ ↗  T-3")).unwrap();
+    let line = &rows[at];
+    let x = |s: &str| line[..line.find(s).unwrap()].width() as u16;
+    let buf = cells(&app, 120, 30);
+    let (bolt, link) = (&buf[(x("↯"), at as u16)], &buf[(x("↗"), at as u16)]);
+    assert_eq!(bolt.fg, app.theme.sel.dim2, "the owed mark's grey on the cursor card");
+    assert_eq!(link.fg, app.theme.sel.dim3, "`↗` keeps its faint ink");
+    assert!(!bolt.modifier.contains(Modifier::BOLD));
+    assert_ne!(Some(bolt.fg), app.theme.crown_text().fg, "never the crown's tint");
+    golden("board_wake_open_120x30", &rows);
+    golden("board_wake_open_80x24", &render(&app, 80, 24));
+    // The worker: its crown's words are counted, not said.
+    app.cursor_col = 2;
+    app.cursor_row = Some(0);
+    let rows = render(&app, 120, 30);
+    assert!(rows.iter().any(|l| l.trim_end().ends_with("↯  T-5")), "{rows:#?}");
+    assert!(!rows[..rows.len() - 2].iter().any(|l| l.contains("queued")), "{rows:#?}");
+    // ASCII: one cell each, `~` and `@`.
+    app.cursor_col = 1;
+    app.theme = Theme::new(Flavor::Graphite, Profile::Mono);
+    let rows = render(&app, 120, 30);
+    assert!(rows.iter().any(|l| l.contains("~ @  T-3")), "{rows:#?}");
+}
+
+/// A table row carries the marks in a slot before its tier (T-1589): the
+/// tier, bar and age columns stand where they did on every row, lit or not,
+/// tagged or not, and the cursor row's second line falls to the peek. Under
+/// 63 columns the row has no fields and so no slot: its second line keeps
+/// the wake's words, since nothing else says them.
+#[test]
+fn golden_board_wake_table() {
+    let mut app = wake_board(fixture_tagged());
+    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    for (w, h) in [(120u16, 30u16), (80, 24)] {
+        let rows = render(&app, w, h);
+        let tier_x: Vec<usize> = rows
+            .iter()
+            .filter(|l| l.starts_with('▋') && l.trim_end().ends_with(">1y"))
+            .map(|l| l.find("claude").map(|b| l[..b].width()).expect(l))
+            .collect();
+        assert!(tier_x.len() >= 6 && tier_x.windows(2).all(|p| p[0] == p[1]), "{w}: {rows:#?}");
+        let crown = rows.iter().find(|l| l.contains("Fix OSC-11")).unwrap();
+        assert!(crown.contains("↯ ↗ claude"), "{w}: {crown:?}");
+        let worker = rows.iter().find(|l| l.contains("Grapheme")).unwrap();
+        assert!(worker.contains("↯   claude"), "{w}: {worker:?}");
+        let links = rows.iter().find(|l| l.contains("Flaky")).unwrap();
+        assert!(links.contains("  ↗ claude"), "{w}: {links:?}");
+        assert!(!rows.iter().any(|l| l.contains("crown wakes")), "{w}: {rows:#?}");
+        golden(&format!("board_wake_table_{w}x{h}"), &rows);
+    }
+    let rows = render(&app, 60, 24);
+    assert!(!rows.iter().any(|l| l.contains('↯')), "{rows:#?}");
+    assert!(rows.iter().any(|l| l.contains("crown wakes")), "no slot, the words stay: {rows:#?}");
+}
+
+/// The search preview names no key, so an untagged card on the default
+/// tier drew no key row at all: its `↯` opens one (T-1589).
+#[test]
+fn golden_search_wake_120() {
+    let app = searching(wake_board(fixture(false)), "grapheme");
+    let rows = render(&app, 120, 30);
+    assert!(rows.iter().any(|l| l.trim_end().ends_with("↯ │")), "{rows:#?}");
+    golden("search_wake_120x30", &rows);
+}
+
+/// The crown's page (T-1589): its wake carrying T-5's news is the top-right
+/// corner's `↯ T-5 +1`, and the row under the title no longer says it. The
+/// worker's page counts the crown's words there (`♛ T-3 +1`) and does not
+/// say them either; `^y send now` stays in the footer, the keys' place.
+#[test]
+fn golden_ticket_crown_wake() {
+    let mut app = wake_board(fixture(false));
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    for (w, h) in [(120u16, 30u16), (80, 24)] {
+        let rows = render(&app, w, h);
+        assert!(rows[0].trim_end().ends_with("↯ T-5 +1"), "{w}: {:?}", rows[0]);
+        assert!(!rows.iter().any(|l| l.contains("crown wakes")), "{w}: {rows:#?}");
+        golden(&format!("ticket_crown_wake_{w}x{h}"), &rows);
+    }
+    app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    let rows = render(&app, 120, 30);
+    assert!(rows[0].trim_end().ends_with("♛ T-3 +1"), "{:?}", rows[0]);
+    assert!(!rows[..rows.len() - 1].iter().any(|l| l.contains("queued")), "{rows:#?}");
+    assert!(rows.last().is_some_and(|l| l.contains("^y send now")), "{:?}", rows.last());
+    // Behind the wake, the train's row is still said, without ask keys.
+    app.pending.push(mesimon_core::command::Pending {
+        action: mesimon_core::command::PendingAction::Merge,
+        text: None,
+        ..pending_ask(3, &["T-4"])
+    });
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let rows = render(&app, 120, 30);
+    let state = rows.iter().position(|l| l.contains("IN PROGRESS")).expect("state row");
+    assert_eq!(rows[state + 1].trim_end(), " auto-merge ∙ after T-4", "{rows:#?}");
+}
+
+/// Each session row names its provider and the tier it launched on, never
+/// the title the agent set (T-1589): a deleted tier by the name it launched
+/// under, never its id; a built-in by the provider's word alone; a shell by
+/// `bash` or its command, scrubbed. A pick the ticket moved to since is the
+/// row's second line, parked or not, and a 16-character tier is cut while
+/// the provider never is.
+#[test]
+fn golden_ticket_rail_tier() {
+    use mesimon_core::tier::ActiveTier;
+    let mut app = tier_app();
+    let board = std::sync::Arc::make_mut(&mut app.board);
+    if let Some(t) = board.tickets.iter_mut().find(|t| t.id == ulid_n(6)) {
+        t.tier = Some("01CODER".into());
+    }
+    board.sessions.retain(|s| s.ticket != ulid_n(6));
+    let idle = SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn };
+    let mut claude = session(61, ulid_n(6), SessionKind::Claude, idle.clone());
+    claude.tier = "01QUICK".into();
+    claude.title = Some("Fix the flaky runner once and for all".into());
+    let mut codex = session(62, ulid_n(6), SessionKind::Codex, SessionState::Sleeping);
+    codex.tier = "01GONE7Z9X4Q0RMWK3VJ8T2BNC".into();
+    codex.active_tier = Some(ActiveTier {
+        name: "review-deep-dive".into(),
+        model: None,
+        effort: Default::default(),
+    });
+    codex.title = Some("Codex's own summary".into());
+    let mut agy = session(63, ulid_n(6), SessionKind::Agy, SessionState::Running);
+    agy.title = Some("agy's own summary".into());
+    let mut shell = session(64, ulid_n(6), SessionKind::Bash, idle);
+    shell.title = Some("me@host: ~/code".into());
+    let mut build = session(65, ulid_n(6), SessionKind::Bash, SessionState::Running);
+    build.foreground = Some("car\u{1b}[2Jgo".into());
+    board.sessions.extend([claude, codex, agy, shell, build]);
+    app.screen = Screen::Ticket { ticket: ulid_n(6), rail_idx: 0 };
+    for (w, h) in [(120u16, 30u16), (80, 24)] {
+        let rows = render(&app, w, h);
+        let all = rows.join("\n");
+        for title in ["flaky runner", "own summary", "me@host"] {
+            assert!(!all.contains(title), "{w}: {title} drawn:\n{all}");
+        }
+        assert!(!all.contains("01GONE") && !all.contains('\u{1b}'), "{w}:\n{all}");
+        let row = |s: &str| {
+            rows.iter().position(|l| l.contains(s)).unwrap_or_else(|| panic!("{s}:\n{all}"))
+        };
+        assert!(rows[row("✻ claude ∙ quick") + 1].contains("next launch → coder"), "{all}");
+        let codex = row("> codex ∙ review-deep");
+        assert!(rows[codex + 1].contains("next launch → codex"), "{w}: parked too:\n{all}");
+        assert!(
+            rows[row("ᐱ agy") + 1].trim().is_empty() || !rows[row("ᐱ agy")].contains('∙'),
+            "{all}"
+        );
+        assert!(all.contains("$ bash") && all.contains("$ car"), "{all}");
+        if w == 120 {
+            assert!(
+                rows[codex].contains("> codex ∙ review-deep~"),
+                "cut, the provider whole:\n{all}"
+            );
+        }
+        golden(&format!("ticket_rail_tier_{w}x{h}"), &rows);
+    }
+}
+
+/// The empty seat's offer names the tier a start takes (T-1589), cut to the
+/// room the 30-cell rail leaves, `^r tier` right under it.
+#[test]
+fn the_offer_names_a_long_tier_inside_the_rail() {
+    let mut app = tier_app();
+    std::sync::Arc::make_mut(&mut app.board).tiers[0].name = "review-deep-dive".into();
+    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+    let rows = render(&app, 120, 30);
+    let offer = rows.iter().position(|r| r.contains("+ agent session")).expect("offer");
+    assert!(rows[offer].trim_end().ends_with("+ agent session  on review~"), "{:?}", rows[offer]);
+    assert!(rows[offer].width() <= 118, "inside the rail and its pad: {:?}", rows[offer]);
+    assert!(rows[offer + 1].trim() == "^r tier", "{:?}", rows[offer + 1]);
 }

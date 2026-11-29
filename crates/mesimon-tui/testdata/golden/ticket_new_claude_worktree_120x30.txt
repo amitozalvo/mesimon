@@ -1,14 +1,14 @@
  TICKET (T-2)   mesimon › kanban-tui
 
  Keymap validator
- TODO for >1y ∙ created >1y ago ∙ on claude ∙ ^r next
+ TODO for >1y ∙ created >1y ago
  ⎇ worktree
 
 
   PREVIEW                                                                                  SESSIONS                  0
 
-    no agent yet                                                                           + agent session
-
+    no agent yet                                                                           + agent session   on claude
+                                                                                           ^r tier
     enter start agent  ∙ the title waits in its box, unsent
 
     starts in a worktree of its own ∙ plan mode ∙ read tools

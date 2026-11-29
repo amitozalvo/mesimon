@@ -2,7 +2,7 @@
 
  Grapheme truncation
  REVIEW for >1y ∙ created >1y ago
- ⎇ msmn/T-5-grapheme-truncation ∙ root +1 ∙ api +3 ∙ 4 to merge ∙ m merge
+ ⎇ msmn/T-5-grapheme-truncation ∙ 4 to merge ∙ m merge
 
 
   PREVIEW                                                                                  SESSIONS                  1

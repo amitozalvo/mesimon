@@ -9904,12 +9904,20 @@ impl App {
     /// as one row where the whole fits and as two where it does not. A
     /// queued ask held for a person at its pane (T-966) comes the same way,
     /// `queued` over its reason.
-    pub(crate) fn card_owed(&self, ticket: ulid::Ulid) -> (Option<String>, Option<String>) {
-        let row = self.owed_words(ticket, true);
+    ///
+    /// `skip` (T-1589) is the card drawing its `↯`: the wakes that mark
+    /// stands for leave the row, and the next thing owed takes it
+    /// (`owed_pending`).
+    pub(crate) fn card_owed(
+        &self,
+        ticket: ulid::Ulid,
+        skip: bool,
+    ) -> (Option<String>, Option<String>) {
+        let row = self.owed_words(ticket, true, skip);
         let ships = !self.ticket_trust_ready(ticket)
             && self.unsent_of(ticket).is_none()
             && self.tier_owed_row(ticket).is_none()
-            && match self.pending_of(ticket) {
+            && match self.owed_pending(ticket, skip) {
                 Some(p) => {
                     use mesimon_core::command::PendingAction as A;
                     matches!(p.action, A::Merge | A::Rebase)
@@ -9932,7 +9940,59 @@ impl App {
     /// reopens, and a closed door with no sign is a ticket that silently
     /// never merges.
     pub(crate) fn pending_row(&self, ticket: ulid::Ulid) -> Option<String> {
-        self.owed_words(ticket, false)
+        self.owed_words(ticket, false, false)
+    }
+
+    /// The ticket page's owed row (T-1589): `pending_row`'s words without
+    /// the wakes its top-right corner already counts (`wake_said_elsewhere`),
+    /// and whether the queued ask's keys belong beside it: they act on the
+    /// ticket's first queued ask, so they ride only that ask's words or a
+    /// row that leads (trust, unsent).
+    pub(crate) fn page_owed_row(&self, ticket: ulid::Ulid) -> Option<(String, bool)> {
+        let words = self.owed_words(ticket, false, true)?;
+        let leads = self.board.pane_target(ticket).is_some_and(|s| s.agy_pane_review())
+            || self.ticket_trust_ready(ticket)
+            || self.unsent_of(ticket).is_some()
+            || self.tier_owed_row(ticket).is_some();
+        let keys = leads
+            || self.owed_pending(ticket, true).is_some_and(|p| p.is_queued_ask() && !p.in_flight);
+        Some((words, keys))
+    }
+
+    /// The pending row the owed words are about. Without `skip`, the
+    /// ticket's first, as it always was. With it (T-1589), the first the
+    /// page's corner does not already count (`wake_said_elsewhere`), never a
+    /// queued ask behind the ticket's first one (`^y` and `^u` act on that
+    /// one, `send_queued_ask`), and none when every row is said elsewhere:
+    /// the tasks row and the manual-merge words are then what is owed.
+    pub(crate) fn owed_pending(
+        &self,
+        ticket: ulid::Ulid,
+        skip: bool,
+    ) -> Option<&mesimon_core::command::Pending> {
+        let mut rows = self.pending.iter().filter(|p| p.ticket == ticket);
+        if !skip {
+            return rows.next();
+        }
+        let mut asked = false;
+        for p in rows {
+            let queued = p.is_queued_ask() && !p.in_flight;
+            if queued && std::mem::replace(&mut asked, true) {
+                continue;
+            }
+            if !wake_said_elsewhere(p) {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// Does the card wear `↯` (T-1589)? Exactly when the ticket page's
+    /// corner counts something still to land in this session
+    /// (`strike::waiting_label`): a crown's words, a linked board's, the
+    /// news the crown's wake carries.
+    pub(crate) fn wake_mark(&self, ticket: ulid::Ulid) -> bool {
+        self.pending.iter().any(|p| p.ticket == ticket && corner_counts(p))
     }
 
     /// The page's ask field just opened blank on `id` (T-1262): the words
@@ -9987,7 +10047,7 @@ impl App {
     /// `pending_row`'s words; `split` puts a newline in place of ` ∙ `
     /// between a held ask's or held wake's subject and its reason, where
     /// `card_owed` lets the card break them.
-    fn owed_words(&self, ticket: ulid::Ulid, split: bool) -> Option<String> {
+    fn owed_words(&self, ticket: ulid::Ulid, split: bool, skip: bool) -> Option<String> {
         // The agent stands on its folder trust dialog (T-844): nothing
         // starts until the folder is trusted, and the row asks the question
         // the dialog asks, the accept key beside it (`w confirm`). The
@@ -10009,7 +10069,7 @@ impl App {
         if let Some(row) = self.tier_owed_row(ticket) {
             return Some(row);
         }
-        let Some(p) = self.pending_of(ticket) else {
+        let Some(p) = self.owed_pending(ticket, skip) else {
             if let Some(row) = self.tasks_row(ticket) {
                 return Some(row);
             }
@@ -23302,6 +23362,28 @@ pub(crate) fn shared_team_fixture() -> mesimon_core::team::TeamInfo {
 
 /// Is the crown's wake held for a client in its pane (T-945), by the
 /// daemon's word for it: every hold but the draft's and a Codex box's Enter.
+/// Does this pending row add to the ticket page's corner count (T-1486,
+/// `strike::waiting_label`)? A crown's words or a linked board's queued
+/// for this ticket's agent, or a crown's wake carrying a ticket's news.
+pub(crate) fn corner_counts(p: &mesimon_core::command::Pending) -> bool {
+    (p.is_queued_ask() && (p.by.is_some() || p.from_board.is_some()))
+        || (p.action == mesimon_core::command::PendingAction::CrownWake && !p.news_from.is_empty())
+}
+
+/// A wake the corner already says and nothing waits on a person for
+/// (T-1589): the owed row, page and card alike, leaves it out. A held ask
+/// keeps its row (`^y` is the person's), so do an accept and a plan-mode
+/// launch (what the launch IS), and a wake agy never confirmed (it may not
+/// have landed). A wake or ask held only while a person is at the pane
+/// (`leave or 10m idle`, T-945 and T-966) goes by itself, and leaves too.
+pub(crate) fn wake_said_elsewhere(p: &mesimon_core::command::Pending) -> bool {
+    corner_counts(p)
+        && !p.is_held()
+        && !p.accept_plan
+        && !p.plan
+        && p.held.as_deref() != Some("unconfirmed")
+}
+
 fn held_for_a_client(why: &str) -> bool {
     !matches!(why, "after your draft" | "sending")
 }
@@ -32681,7 +32763,7 @@ mod tests {
         );
         assert!(app.ctx().ticket_trust_ready);
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("trust folder?"));
-        assert_eq!(app.card_owed(ulid::Ulid(1)).0.as_deref(), Some("trust folder?"));
+        assert_eq!(app.card_owed(ulid::Ulid(1), false).0.as_deref(), Some("trust folder?"));
         assert_eq!(
             mesimon_core::keymap::hint_for(Scope::Board, Verb::AcceptTrust, &app.ctx()),
             Some(("w", "confirm"))
@@ -32999,6 +33081,144 @@ mod tests {
         }
     }
 
+    /// The ticket page and the card leave out the wakes the page's corner
+    /// already counts (T-1589), row by row: a held ask, an accept, a
+    /// plan-mode launch and a wake agy never confirmed keep their words; a
+    /// wake with no news to count keeps its row; past a dropped row the next
+    /// thing owed is said, never a queued ask behind the first (`^y` acts on
+    /// that one); and the card's `↯` is lit exactly when the corner counts.
+    #[test]
+    fn the_page_and_the_card_drop_only_the_wakes_the_corner_counts() {
+        use mesimon_core::command::PendingAction::{Ask, CrownWake, Merge, Start};
+        use mesimon_core::command::{Pending, PendingAction};
+        let (mut app, _sent, _) = app_with_claude(SessionState::Running, false);
+        let t = ulid::Ulid(1);
+        let own = app.board.tickets[0].short_key.clone();
+        let pend = |action: PendingAction| Pending {
+            ticket: t,
+            action,
+            waits_on: Vec::new(),
+            asking: Vec::new(),
+            text: None,
+            in_flight: false,
+            by: None,
+            sends: false,
+            accept_plan: false,
+            plan: false,
+            held: None,
+            deliver: mesimon_core::command::Deliver::Idle,
+            person: None,
+            from_board: None,
+            news_from: Vec::new(),
+        };
+        let news = |held: Option<&str>| Pending {
+            waits_on: vec![own.clone()],
+            held: held.map(String::from),
+            news_from: vec!["T-12".into()],
+            ..pend(CrownWake)
+        };
+        let crowns = |sends: bool| Pending {
+            by: Some("T-411".into()),
+            sends,
+            waits_on: vec!["T-3".into()],
+            text: Some("commit it".into()),
+            ..pend(Ask)
+        };
+        let page = |app: &mut App, rows: Vec<Pending>| {
+            app.pending = rows;
+            // The card's mark is the corner's own rule, whatever the rows.
+            let corner = crate::strike::page_label(app, t, 0).is_some();
+            assert_eq!(app.wake_mark(t), corner, "{:?}", app.pending);
+            app.page_owed_row(t)
+        };
+        let words = |app: &mut App, rows: Vec<Pending>| page(app, rows).map(|(w, _)| w);
+
+        // The crown's wake carrying news: the corner says it, the row does
+        // not, nor the card drawing `↯`; the old row is still the words.
+        assert_eq!(words(&mut app, vec![news(None)]), None);
+        assert!(app.wake_mark(t));
+        assert_eq!(app.card_owed(t, true), (None, None));
+        assert_eq!(app.card_owed(t, false).0.as_deref(), Some("crown wakes ∙ after its turn"));
+        assert_eq!(app.pending_row(t).as_deref(), Some("crown wakes ∙ after its turn"));
+        // Held for a person at the crown's pane, or in a Codex box: the same.
+        assert_eq!(words(&mut app, vec![news(Some("leave or 10m idle"))]), None);
+        assert_eq!(words(&mut app, vec![news(Some("sending"))]), None);
+        // agy's paste with no receipt may not have landed: kept, `↯` lit.
+        assert_eq!(
+            words(&mut app, vec![news(Some("unconfirmed"))]).as_deref(),
+            Some("wake unconfirmed")
+        );
+        assert!(app.wake_mark(t));
+        // No news to count (an older daemon, a worker since deleted): the
+        // corner is blank, so the row stays and no `↯`.
+        let bare = Pending { news_from: Vec::new(), ..news(None) };
+        assert_eq!(
+            words(&mut app, vec![bare.clone()]).as_deref(),
+            Some("crown wakes ∙ after its turn")
+        );
+        assert!(!app.wake_mark(t));
+        assert_eq!(app.card_owed(t, true).0.as_deref(), Some("crown wakes ∙ after its turn"));
+
+        // A crown's words the board sends by the queue: dropped.
+        assert_eq!(words(&mut app, vec![crowns(true)]), None);
+        // Held for the person's `^y`: kept, its keys beside it.
+        assert_eq!(
+            page(&mut app, vec![crowns(false)]),
+            Some(("T-411 asks ∙ you send".into(), true))
+        );
+        assert!(app.wake_mark(t));
+        assert_eq!(app.card_owed(t, true).0.as_deref(), Some("T-411 asks ∙ you send"));
+        // What the launch IS keeps its row: an accept, a plan-mode turn.
+        let accept = Pending { accept_plan: true, ..crowns(true) };
+        assert_eq!(words(&mut app, vec![accept]).as_deref(), Some("queued ∙ accepts plan"));
+        let plan = Pending { plan: true, action: Start, ..crowns(true) };
+        assert_eq!(words(&mut app, vec![plan]).as_deref(), Some("starts ∙ plan mode"));
+        // Held only while a person is at its pane (T-966): goes by itself.
+        let person = Pending { person: Some("leave or 10m idle".into()), ..crowns(true) };
+        assert_eq!(words(&mut app, vec![person.clone()]), None);
+        // A linked board's words: dropped too.
+        let board = Pending { from_board: Some("relay".into()), ..pend(Ask) };
+        assert_eq!(words(&mut app, vec![board.clone()]), None);
+
+        // A person's own words are theirs: no corner, no `↯`, the row kept
+        // with its keys, held at their pane or not.
+        let mine = Pending { waits_on: vec!["T-3".into()], ..pend(Ask) };
+        assert_eq!(page(&mut app, vec![mine.clone()]), Some(("queued ∙ after T-3".into(), true)));
+        assert!(!app.wake_mark(t));
+        let mine_held = Pending { by: None, from_board: None, ..person };
+        assert_eq!(words(&mut app, vec![mine_held]).as_deref(), Some("queued ∙ leave or 10m idle"));
+        // An ask after its paste is the queue's own, its keys gone with it.
+        let flight = Pending { in_flight: true, ..pend(Ask) };
+        assert_eq!(page(&mut app, vec![flight]), Some(("queued ∙ sending".into(), false)));
+
+        // Past a dropped row, the next thing owed is said.
+        let merge = Pending { waits_on: vec!["T-3".into()], ..pend(Merge) };
+        assert_eq!(
+            page(&mut app, vec![news(None), merge.clone()]),
+            Some(("auto-merge ∙ after T-3".into(), false)),
+            "the train's row behind a wake is not swallowed, and no ask keys beside it"
+        );
+        assert_eq!(app.card_owed(t, true), (None, Some("auto-merge ∙ after T-3".into())));
+        assert_eq!(
+            words(&mut app, vec![board, bare]).as_deref(),
+            Some("crown wakes ∙ after its turn"),
+            "the board's words lit the corner; the wake with no news is still said"
+        );
+        // Never a queued ask behind the first: `^y` would send the other one.
+        assert_eq!(words(&mut app, vec![crowns(true), crowns(false)]), None);
+        assert_eq!(words(&mut app, vec![crowns(true), mine]), None);
+        // With every row dropped, what is owed without them: the tasks row.
+        if let Some(s) =
+            std::sync::Arc::make_mut(&mut app.board).sessions.iter_mut().find(|s| s.ticket == t)
+        {
+            s.state = SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn };
+            s.tasks_running = Some(2);
+        }
+        let tasks = words(&mut app, vec![news(None)]).unwrap_or_default();
+        assert!(tasks.starts_with("idle ∙ 2 tasks"), "{tasks:?}");
+        assert!(app.pending_row(t).is_some_and(|w| w.starts_with("crown wakes")), "today's words");
+    }
+
     /// The owed row's words, and the in-flight form.
     #[test]
     fn the_owed_row_names_what_it_waits_on() {
@@ -33137,7 +33357,7 @@ mod tests {
             "the ticket page's row, whole"
         );
         assert_eq!(
-            app.card_owed(ulid::Ulid(1)).0.as_deref(),
+            app.card_owed(ulid::Ulid(1), false).0.as_deref(),
             Some("crown wakes\nleave or 10m idle"),
             "the card's, its subject and reason apart"
         );
@@ -33145,7 +33365,7 @@ mod tests {
         app.pending[0].held = Some("sending".into());
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("crown wakes ∙ sending"));
         app.pending[0].held = Some("unconfirmed".into());
-        assert_eq!(app.card_owed(ulid::Ulid(1)).0.as_deref(), Some("wake unconfirmed"));
+        assert_eq!(app.card_owed(ulid::Ulid(1), false).0.as_deref(), Some("wake unconfirmed"));
         assert!(!app.ticket_held(ulid::Ulid(1)), "no ask to send or take back");
         // A queued ask a person at its pane holds (T-966): the daemon's word
         // for why, whole on the page and its subject over it on the card. It
@@ -33159,7 +33379,7 @@ mod tests {
             app.pending[0].person = Some(why.into());
             let whole = format!("queued ∙ {why}");
             assert_eq!(app.pending_row(ulid::Ulid(1)), Some(whole), "the ticket page's row");
-            assert_eq!(app.card_owed(ulid::Ulid(1)).0, Some(format!("queued\n{why}")));
+            assert_eq!(app.card_owed(ulid::Ulid(1), false).0, Some(format!("queued\n{why}")));
             assert!(app.ticket_queued(ulid::Ulid(1)));
             assert!(!app.ticket_held(ulid::Ulid(1)), "no send asked of the person");
         }

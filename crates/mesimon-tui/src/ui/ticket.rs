@@ -136,36 +136,6 @@ pub(super) fn created_clause(
     created_at_epoch_ms(&ticket.created_at).map(|ms| format!("{}{by}", age_created(now, ms)))
 }
 
-/// One clause per leg of a workspace binding with something to say
-/// (T-368): `api +3` ahead, `web ✓` landed, `root ↓` behind its base
-/// (`+2↓` when it is both), `infra !` shared. A leg with no commits and
-/// nothing against it is silent — on a workspace most legs are untouched,
-/// and naming them would bury the two that matter. Empty on a single-repo
-/// binding, which has no legs on the wire.
-fn leg_clauses(w: &mesimon_core::command::WorktreeItem, tier: glyphs::Tier) -> Vec<String> {
-    let (check, down) = (glyphs::merged_mark(tier), glyphs::behind_mark(tier));
-    w.repos
-        .iter()
-        .filter_map(|r| {
-            let label = if r.name.is_empty() { "root" } else { r.name.as_str() };
-            let mark = if r.conflict {
-                "!".to_string()
-            } else if r.merged {
-                check.to_string()
-            } else if r.needs_rebase && r.ahead > 0 {
-                format!("+{}{down}", r.ahead)
-            } else if r.needs_rebase {
-                down.to_string()
-            } else if r.ahead > 0 {
-                format!("+{}", r.ahead)
-            } else {
-                return None;
-            };
-            Some(format!("{label} {mark}"))
-        })
-        .collect()
-}
-
 /// How many pull requests the header lists before folding the rest into a
 /// count: the newest matter, and the header is not a list.
 const PR_ROWS: usize = 3;
@@ -430,19 +400,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         ident_spans.push(Span::styled(" ∙ ".to_string(), app.theme.dim3()));
         ident_spans.extend(words.into_iter().map(|(t, st)| Span::styled(t, st)));
     }
-    // The agent tier (T-443): what the ticket runs on, and while a switch is
-    // owed, from what to what — with `^r next` beside it while the seat is
-    // empty and tiers can cycle (T-1535; seated tickets pick in the ask
-    // field alone, T-1269).
-    if !ticket.is_archived() {
-        if let Some(clause) = app.tier_clause(ticket.id) {
-            let key =
-                keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::TierNext, &app.frame_ctx())
-                    .map(|(show, _)| format!(" ∙ {show} next"))
-                    .unwrap_or_default();
-            ident_spans.push(Span::styled(format!("{clause}{key}"), d2));
-        }
-    }
+    // The agent tier (T-443) is the SESSIONS rail's since T-1589: each
+    // session row names the tier it runs on and any switch owed, and the
+    // empty seat's offer the tier a start would take, `^r` under it.
     // The m flow's live reply (armed prompt, outcome, refusal) replaces the
     // resting branch-state hint for a beat — same spot, so the conversation
     // with the merge key happens in one place, never in the footer.
@@ -521,14 +481,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         } else {
             String::new()
         };
+        // A workspace binding's legs (T-368) are not listed here (T-1589:
+        // eleven repositories were noise): the state word is their
+        // aggregate, a conflict in any leg included, and `v` names each.
         wt_spans.push(Span::styled(format!(" ⎇ {}", w.branch), d1));
-        // The legs of a workspace binding with something to say (T-368):
-        // `api +3 ∙ web ✓ ∙ root ↓`. Drawn between the name and the state,
-        // in the detail's register, so the aggregate the state word gives
-        // reads first and the halves that make it up read after.
-        for clause in leg_clauses(w, app.theme.glyph_tier()) {
-            wt_spans.push(Span::styled(format!(" ∙ {clause}"), d2));
-        }
         if !state.is_empty() {
             let actionable = !w.merged
                 && w.status == "attached"
@@ -568,7 +524,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         QueuedAskPlacement::Box(ask) => Some(ask),
         _ => None,
     };
-    if let Some(row) = app.pending_row(ticket.id).filter(|_| ask_boxed.is_none()) {
+    // A wake the top-right corner already counts is not said again here
+    // (T-1589, `App::page_owed_row`).
+    if let Some((row, keys)) = app.page_owed_row(ticket.id).filter(|_| ask_boxed.is_none()) {
         let text = if wt_spans.is_empty() { format!(" {row}") } else { format!(" ∙ {row}") };
         // A partial pane redraw can lose the composer for one capture. With no
         // workspace row, borrow the band's padding: adding a row would refit
@@ -581,9 +539,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         spans.push(Span::styled(text, d2));
         // The send and the take-back beside the words, in the keymap's own
         // — `^y send` for a held ask (T-551), `send now` for one the queue
-        // would deliver anyway — and only while the keys are live here.
+        // would deliver anyway — and only while the keys are live here and
+        // the row is the ask they act on.
         let ctx = app.frame_ctx();
-        for b in super::ask_keys(app, &ctx) {
+        for b in super::ask_keys(app, &ctx).into_iter().filter(|_| keys) {
             spans.push(Span::styled(format!(" ∙ {} {}", b.show, (b.hint)(&ctx)), d2));
         }
     }
@@ -620,31 +579,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     }
     let ident = Line::from(ident_spans);
 
-    // The legs give before the name (T-368): the name is the row's identity
-    // and the legs are its detail, and nineteen of them do not fit any
-    // terminal. Kept from the left, the ones dropped counted as ` ∙ +N`,
-    // until the floor the name keeps plus what is left fits the row.
     let room = (area.width as usize).saturating_sub(1);
-    let n_legs = app.wt_item(ticket.id).map_or(0, |w| leg_clauses(w, app.theme.glyph_tier()).len());
-    if n_legs > 0 && wt_spans.len() > n_legs {
-        let legs_at = 1;
-        let fixed: usize = super::spans_width(&wt_spans[legs_at + n_legs..]);
-        let mut keep = n_legs;
-        loop {
-            let legs_w: usize = super::spans_width(&wt_spans[legs_at..legs_at + keep]);
-            let more = if keep < n_legs { format!(" ∙ +{}", n_legs - keep).width() } else { 0 };
-            if keep == 0 || WT_BRANCH_FLOOR + legs_w + more + fixed <= room {
-                break;
-            }
-            keep -= 1;
-        }
-        if keep < n_legs {
-            let dropped = n_legs - keep;
-            let style = wt_spans[legs_at].style;
-            wt_spans.drain(legs_at + keep..legs_at + n_legs);
-            wt_spans.insert(legs_at + keep, Span::styled(format!(" ∙ +{dropped}"), style));
-        }
-    }
     // The branch name fits the room the rest of ITS OWN row leaves, cut with
     // the `~` marker (never below its floor) rather than the line running off
     // the right edge — `truncate` never marks what fits. What the clause
@@ -4441,18 +4376,28 @@ fn draw_rail(
         let at = lines.len();
         let (g, reg) = glyphs::session_glyph(s, tier, app.spin_frame());
         let glyph_style = super::card::register_style(theme, reg);
-        // The session's own name (OSC-0 title, same as the tmux status bar's
-        // breadcrumb leaf) when it set one, else the kind word. A shell
-        // running a command is named by the command (T-366): `$ cargo` is
-        // what the row is about while it runs, and a shell's title is its
-        // prompt's, which says less.
-        let kind = s.foreground.as_deref().or(s.title.as_deref()).unwrap_or(s.kind.word());
-        // Row budget: glyph + " {mark} {name}" + ≥1 fill + age. An
-        // overflowing name on the selected row reveals itself marquee-style
-        // (same clock behaviour as the board's card title: reset on landing,
-        // one pass, rest truncated).
+        // A shell running a command is named by the command (T-366), and so
+        // is Claude running a `!` command in its composer (T-707): what the
+        // row is about while it runs. Otherwise the provider and the tier
+        // the seat launched on (T-1589): `claude ∙ opus`, `codex`, `bash`.
+        // Never the title an agent or a shell set for itself: it was the
+        // agent's summary of its conversation, and noise here.
+        let foreground = s.foreground.as_deref().map(|f| mesimon_core::text::scrub_cells(f, false));
+        let (head, tier_word) = match foreground {
+            Some(f) => (f, None),
+            None => (s.kind.word().to_string(), app.session_tier_word(s)),
+        };
+        // Row budget: glyph + " {mark} {name}" + ≥1 fill + age. What
+        // overflows is cut, and on the selected row revealed marquee-style
+        // (the board's card title's clock: reset on landing, one pass): the
+        // tier alone beside a provider, which is never cut, or the command.
         let budget = w.saturating_sub(9);
-        let overflow = kind.width().saturating_sub(budget);
+        let (cut_from, fixed) = match &tier_word {
+            Some(t) => (t.as_str(), head.width() + 3),
+            None => (head.as_str(), 0),
+        };
+        let room = budget.saturating_sub(fixed);
+        let overflow = cut_from.width().saturating_sub(room);
         let scroll = if selected && overflow > 0 {
             let ms = match app.rail_marquee.get() {
                 Some((id, epoch)) if id == s.id => epoch.elapsed().as_millis() as u64,
@@ -4465,8 +4410,16 @@ fn draw_rail(
         } else {
             0
         };
-        let kind =
-            if scroll > 0 { marquee_window(kind, budget, scroll) } else { truncate(kind, budget) };
+        let cut = if scroll > 0 {
+            marquee_window(cut_from, room, scroll)
+        } else {
+            truncate(cut_from, room)
+        };
+        let (head, tier_cut) = match tier_word {
+            Some(_) if room < 2 => (head, None),
+            Some(_) => (head, Some(cut)),
+            None => (cut, None),
+        };
         let mark = glyphs::kind_mark(s.kind, tier);
         let age = s
             .state_changed_at
@@ -4481,10 +4434,22 @@ fn draw_rail(
         } else {
             theme.base()
         };
-        let name = format!(" {mark} {kind}");
+        // The tier a step under the provider, never bold.
+        let tier_style = if selected {
+            Style::default().fg(theme.sel.dim1)
+        } else if !s.state.is_live() {
+            theme.dim2()
+        } else {
+            theme.dim1()
+        };
+        let name = format!(" {mark} {head}");
+        let tier_part = tier_cut.map(|t| format!(" ∙ {t}")).unwrap_or_default();
         let mut spans =
             vec![Span::styled(g.to_string(), glyph_style), Span::styled(name.clone(), name_style)];
-        let used: usize = 1 + name.width() + age.width() + 1;
+        if !tier_part.is_empty() {
+            spans.push(Span::styled(tier_part.clone(), tier_style));
+        }
+        let used: usize = 1 + name.width() + tier_part.width() + age.width() + 1;
         spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
         spans.push(Span::styled(age, theme.dim2()));
         let row_style = if selected { theme.selected_row() } else { Style::default() };
@@ -4521,6 +4486,12 @@ fn draw_rail(
                     badges.push(why);
                 }
                 badges.push("enter resumes");
+            }
+            // The tier switch the seat owes, or the tier its next launch
+            // takes (T-1589), last: an action word is never the one cut.
+            let tier_badge = app.session_tier_badge(ticket_id, s);
+            if let Some(b) = tier_badge.as_deref() {
+                badges.push(b);
             }
             if !badges.is_empty() {
                 let text = format!("    {}", truncate(&badges.join(" ∙ "), w.saturating_sub(4)));
@@ -4595,12 +4566,23 @@ fn draw_rail(
             theme.dim2()
         };
         let text = format!(" {name}");
-        let pad = w.saturating_sub(text.width());
+        // The tier a start would take (T-1589, the subtitle's `on <tier>`
+        // until then), right-aligned where the sessions' ages stand: the
+        // tier is cut to the room the offer leaves, two cells of gap.
+        let on = app.offer_tier_word(ticket_id).and_then(|t| {
+            let room = w.saturating_sub(text.width() + 2 + 3 + 1);
+            (room >= 3).then(|| format!("on {}", truncate(&t, room)))
+        });
+        let on_style = if selected { Style::default().fg(theme.sel.dim2) } else { theme.dim2() };
+        let on_w = on.as_ref().map_or(0, |o| o.width() + 1);
+        let pad = w.saturating_sub(text.width() + on_w);
         let row_style = if selected { theme.selected_row() } else { Style::default() };
-        lines.push(
-            Line::from(vec![Span::styled(text, style), Span::raw(" ".repeat(pad))])
-                .style(row_style),
-        );
+        let mut spans = vec![Span::styled(text, style), Span::raw(" ".repeat(pad))];
+        if let Some(on) = on {
+            spans.push(Span::styled(on, on_style));
+            spans.push(Span::raw(" "));
+        }
+        lines.push(Line::from(spans).style(row_style));
     }
 
     // What is left of the sessions' own keys: `s` only where a ticket may
@@ -4610,7 +4592,9 @@ fn draw_rail(
     // Under notes its row is kept when no key stands in it (T-975): `x`
     // shows on a session row alone, and the notes slid up a row under the
     // cursor as it crossed from the sessions into them.
-    let keys = trailer(&[keymap::Verb::Shell, keymap::Verb::Sleep]);
+    // `^r` first (T-1589), right under the offer whose tier it steps: live
+    // only on an unstarted ticket (T-1535).
+    let keys = trailer(&[keymap::Verb::TierNext, keymap::Verb::Shell, keymap::Verb::Sleep]);
     // The empty trailer's row keeps what is under it from sliding up as
     // the cursor leaves a session (T-975).
     if keys.is_empty() && has_notes {

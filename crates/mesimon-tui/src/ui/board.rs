@@ -371,7 +371,12 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         } else {
             Vec::new()
         };
-        let (owed_row, ship_row) = app.card_owed(t.id);
+        // `↯` (T-1589): drawn on the open card's key row, and on a table
+        // row only where its fields are; where it is drawn, the wakes it
+        // stands for leave the owed row.
+        let wake = app.wake_mark(t.id);
+        let (owed_row, ship_row) =
+            app.card_owed(t.id, wake && (!row || card::row_fields_drawn(ctx.width)));
         let render = |open: bool, peek: Option<&crate::peek::Peek>| {
             card::render(
                 &ctx,
@@ -409,6 +414,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 &brief,
                 pr_words.as_ref().map(|(w, running)| (w.as_str(), *running)),
                 app.ticket_note_links(t.id),
+                wake,
                 !left && app.moved_unseen(t.id),
                 glide,
                 // A move's trail is where the card was, not the card.

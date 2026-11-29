@@ -1,13 +1,13 @@
  TICKET (T-1)   mesimon › kanban-tui
 
  ♛ Decay treatments
- TODO for >1y ∙ created >1y ago ∙ on claude ∙ ^r next
+ TODO for >1y ∙ created >1y ago
 
 
   PREVIEW                                                                                  SESSIONS                  0
 
-    no agent yet                                                                           + agent session
-
+    no agent yet                                                                           + agent session   on claude
+                                                                                           ^r tier
     enter start agent  ∙ the title waits in its box, unsent
                                                                                            NOTES                     0
     starts in the checkout

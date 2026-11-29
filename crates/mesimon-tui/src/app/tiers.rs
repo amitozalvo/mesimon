@@ -357,30 +357,61 @@ impl App {
         })
     }
 
-    /// The ticket page's tier clause on the state row: the tier it runs,
-    /// and while a switch is owed, from what to what.
-    pub(crate) fn tier_clause(&self, ticket: ulid::Ulid) -> Option<String> {
+    /// The tier a SESSIONS rail row names after its provider (T-1589):
+    /// `claude ∙ opus`. The tier the seat launched on, by its current name
+    /// where it still resolves to this provider, else the name it launched
+    /// under (`active_tier`, kept when the tier is deleted). Never an id:
+    /// `tier_name` would hand back a deleted tier's ULID. None for a
+    /// built-in, which the provider's word already says, and for a record
+    /// that names none.
+    pub(crate) fn session_tier_word(&self, s: &SessionRecord) -> Option<String> {
+        let name = self
+            .tiers()
+            .get(&s.tier)
+            .filter(|t| Some(t.provider) == s.kind.provider())
+            .map(|t| t.name)
+            .or_else(|| s.active_tier.as_ref().map(|a| a.name.clone()))?;
+        let name = scrub_cells(&name, false);
+        (!name.is_empty() && !tier::is_builtin_id(&s.tier) && name != s.kind.word()).then_some(name)
+    }
+
+    /// A session row's tier badge (T-1589), what the subtitle's tier clause
+    /// said until then: the switch the seat owes (`at idle → opus`,
+    /// `switching to opus`), or the tier its next launch takes when the
+    /// ticket's pick moved since it launched (`next launch → opus`) — on
+    /// every agent row, parked, exited or from before tiers alike. None for
+    /// a pane the board only watches, which it never launches.
+    pub(crate) fn session_tier_badge(
+        &self,
+        ticket: ulid::Ulid,
+        s: &SessionRecord,
+    ) -> Option<String> {
+        if !s.kind.is_agent() || s.observe_only() {
+            return None;
+        }
+        let next = self.tiers().launch(ticket, s.kind);
+        let name = scrub_cells(&next.name, false);
+        if s.tier_wake {
+            return Some(format!("switching to {name}"));
+        }
+        // The tier last, so the rail's cut takes a long name's tail and
+        // never the words that say when.
+        if s.tier_owed && s.state.has_pane() {
+            return Some(format!("at idle → {name}"));
+        }
+        (launched(s) != next.id).then(|| format!("next launch → {name}"))
+    }
+
+    /// The tier the empty seat's offer names (T-1589): where the subtitle
+    /// said `on <tier>` — tiers in use, a ticket off the default, or an
+    /// unstarted one whose `^r` has somewhere to go.
+    pub(crate) fn offer_tier_word(&self, ticket: ulid::Ulid) -> Option<String> {
         let book = self.tiers();
         let want = book.of_ticket(ticket);
-        let seat = self.board.live_agent(ticket);
-        if seat.is_some_and(|r| r.tier_wake) {
-            return Some(format!(" ∙ switching to {}", want.name));
-        }
-        if let Some(rec) = seat.filter(|r| r.state.has_pane() && !r.tier.is_empty()) {
-            let from = launched(rec);
-            if from != want.id {
-                let from = self.tier_name(&from);
-                return Some(if rec.tier_owed {
-                    format!(" ∙ on {from} → {} at idle", want.name)
-                } else {
-                    format!(" ∙ on {from} ∙ {} from its next launch", want.name)
-                });
-            }
-        }
         (self.tiers_in_use()
             || want.id != book.default_tier().id
             || (self.unstarted(ticket) && book.cycle(None).len() > 1))
-            .then(|| format!(" ∙ on {}", want.name))
+            .then(|| scrub_cells(&want.name, false))
     }
 
     /// The empty seat's preview clause: which tier a start would run.

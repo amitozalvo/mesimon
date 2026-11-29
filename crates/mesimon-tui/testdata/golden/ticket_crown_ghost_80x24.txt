@@ -1,13 +1,13 @@
  TICKET (T-1)   mesimon › kanban-tui
 
  ♛ Decay treatments
-  FTR  ∙ TODO for >1y ∙ created >1y ago ∙ on claude ∙ ^r next
+  FTR  ∙ TODO for >1y ∙ created >1y ago
 
 
   SESSIONS                                                                   0
 
-  + agent session
-
+  + agent session                                                    on claude
+  ^r tier
 
   NOTES                                                                      0
 

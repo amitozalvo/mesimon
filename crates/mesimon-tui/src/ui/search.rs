@@ -385,7 +385,8 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
     let sessions: Vec<&SessionRecord> =
         app.board.sessions.iter().filter(|r| r.ticket == ticket.id && r.state.is_live()).collect();
     let painted_tags = crate::tags::painted(&app.board, &ticket.tags);
-    let (owed_row, ship_row) = app.card_owed(ticket.id);
+    let wake = app.wake_mark(ticket.id);
+    let (owed_row, ship_row) = app.card_owed(ticket.id, wake);
     let (mut lines, end) = card::render(
         &ctx,
         ticket,
@@ -430,6 +431,7 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
         &[],
         None,
         app.ticket_note_links(ticket.id),
+        wake,
         false,
         false,
         None,

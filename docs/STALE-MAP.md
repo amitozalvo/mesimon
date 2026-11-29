@@ -54091,3 +54091,71 @@ the URL spelling. Inline code and link parsing stop at both kinds of source
 line break. Soft breaks become spaces before the text reaches a card or cell.
 Regression checks cover reviewed-project isolation, mixed-case worker replies
 and cache hits, and distinct title and metadata inks in the compact tip.
+## Cards say `↯` for a pending wake; the rail names provider and tier; the ticket header drops wake, tier and repo noise (T-1589, 2026-11-29, the owner: "crown wakes ∙ after its turn … already in the top right corner", "never show the session title", "skip the repo list" on an 11-repo board)
+
+Decided on a RESEARCH proposal (two notes on the ticket, frames at 120×30 and 80×24), revised
+once after a cross-family stress-test (T-1543), go with the recommended defaults U1–U6.
+
+**Owed row** (`App::owed_words`, now walked by `owed_pending`). The page (`page_owed_row`) and
+the card (`card_owed(ticket, skip)`, `skip` = the card draws `↯`) leave out a pending row when it
+is `wake_said_elsewhere`, decided **per row**:
+- The rule is `corner_counts(p)`: a crown's or linked board's queued ask, or a `CrownWake` with
+  `news_from`, so exactly what `strike::waiting_label` counts. On top of that the row is not held,
+  not `accept_plan`/`plan`, and not `wake unconfirmed`.
+- A wake or ask held only while a person is at its pane (`leave or 10m idle`) leaves too (U2).
+- Past a dropped row the next one is said (the train's row, the tasks row, `auto-merge ∙ off`),
+  but never a queued ask behind the ticket's first: `^y`/`^u` act on that one (`send_queued_ask`
+  takes `position`).
+- The page's ask keys ride only the first queued ask's words or a leading row (trust, unsent).
+- `pending_row` (`skip = false`) is unchanged.
+
+**`↯`** (`glyphs::bolt`, ASCII `~`; `⚡` is an emoji and two cells) is lit by `App::wake_mark`,
+the corner's own rule:
+- **Open card:** on the key row before `↗`, as `↯ ↗  T-3`, in the owed mark's `quiet` grey
+  (`↗` stays `faint`). Never the crown's tint or bold. `meta_row` also opens for `links || wake`,
+  since the search preview names no key.
+- **Table row:** a four-cell slot before the tier inside `row_fields`, holding `↯` and now `↗`
+  too (U5). The tier column does not move. Under 63 columns there are no fields, so the row keeps
+  the wake's words.
+- **Board card sessions row:** the provider's word, never the title (U4).
+
+**Rail** (`draw_rail`). A row reads `{provider}` plus ` ∙ {tier}` in `dim1`; only the tier is
+cut or marqueed.
+- **The tier word** is `App::session_tier_word`: `Book::get(&s.tier)` filtered by provider, then
+  `active_tier.name`. It is never `tier_name`, which returns a deleted tier's ULID. A built-in
+  tier reads as the provider alone.
+- **`s.title` is never read.** A running foreground command still names the row, crossing
+  `scrub_cells`.
+- **Badges** come last on the second line, on every agent row: `at idle → opus`,
+  `next launch → opus`, `switching to opus`. The tier goes last because the rail is 29 cells wide,
+  not the 30 the proposal assumed, and `opus from its next launch` was cut.
+- **Empty seat:** the offer row reads `on {tier}`, cut to `w − 22`, and the trailer is
+  `[TierNext, Shell, Sleep]`, putting `^r tier` right under the offer.
+- **The subtitle's tier clause is gone** (`App::tier_clause` deleted).
+
+**Header.** `leg_clauses` and its give-loop are deleted. The branch row is `⎇ branch ∙
+{aggregate state}`, and the aggregate carries a leg's conflict (`worktree.rs` `any`).
+
+**Refuted.** Suppressing on `waiting_label(t).is_some()`: a board's ask lit the corner and hid a
+`CrownWake` with no news (B1). Reading only the first row: a dropped wake swallowed the train's
+row and the tasks row (B1). `⚡`.
+
+**Tests.**
+- `app`: `the_page_and_the_card_drop_only_the_wakes_the_corner_counts`, every row class and the
+  multi-row walk, asserting `wake_mark == page_label.is_some()`.
+- `ui`: `golden_board_wake_open` (inks, ASCII), `golden_board_wake_table` (tier x fixed,
+  tagged, the 60-column table keeps words), `golden_search_wake_120`, `golden_ticket_crown_wake`,
+  `golden_ticket_rail_tier` (titles, ULID and escape never drawn, the provider never cut),
+  `the_offer_names_a_long_tier_inside_the_rail`, `golden_ticket_workspace_wt` (+ 80×24).
+- The leg tests were rewritten to the new rule.
+
+Eleven goldens were reminted (the tier and offer rows, legs, and `board_held_open_120x30` gaining
+`↯`); ten are new. The negative controls `board_queued_*`, `board_tier_owed`, `ticket_held` and
+`ticket_queued` are byte-identical.
+
+`cargo ut --no-fail-fast` ran with one red, daemon
+`codex::runtime::tests::working_relay_survives_descendant_esrch`. It failed in both full runs
+under load and passed alone three times: a rerun, not this diff, which is TUI-only. No full
+workspace suite is owed. **Owed:** CHANGELOG lines at the next bump:
+- **Changed:** a ticket page no longer repeats a pending wake under its title; cards show `↯`.
+- **Changed:** the sessions list names each agent by provider and tier.

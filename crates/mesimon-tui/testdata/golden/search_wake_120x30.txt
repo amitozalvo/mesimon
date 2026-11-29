@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   7 tickets
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    1
+
+   D╭─ SEARCH ∙ 1/7 ───────────────────────────────────────────────────────────╮╭─ T-5 ────────────────────────────╮1y
+    │ › grapheme                                                               ││  ⠑ Grapheme truncation       >1y │
+   K│                                                                          ││                                ↯ │
+    │ T-5   Grapheme truncation                                         REVIEW ││                                  │
+    │                                                                          ││ REVIEW for >1y                   │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    │                                                                          ││                                  │
+    ╰───────────────── enter go to ticket ∙ tab live tickets only ∙ esc close ─╯╰──────────────────────────────────╯
+
+
+
+ SEARCH
