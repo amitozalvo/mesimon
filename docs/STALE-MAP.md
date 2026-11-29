@@ -54618,3 +54618,34 @@ the ticket's, and the pointer got no tip there.
   (with T-2 and linkless, with and without a transcript): no pick, and T-1 tips to the pointer.
   Back on h1, then to the session row: no pick. It failed on the tip before the change.
   `phase1_contract` 102, `tip` 53, `cargo ut --no-fail-fast` all green, no reruns.
+## Concise TUI `CrownAct` transcript headers and wake delta fail-closed follow-up (T-1586, 2026-11-30, owner follow-up `01M8MQJKTVP51A6C8NK5QQXQEJ` + cold review `HOLD`)
+
+- **TUI `CrownAct` headers omit inline titles; Mesophon retains them** (`crownact::lines_of_with`,
+  `ResolvedSubject`, `App::acts_for`): `App::acts_for` resolves live `board.ticket` and archived
+  `App::cached_ticket` (`key_cache`, without `ArchivedTickets`) with `show_title: false`, so TUI
+  `CrownAct` headers read `crown asked T-1597's agent`, `crown moved T-1586 to DONE`, `crown
+  started T-1595's agent on Opus`, etc., while keeping walkable/hoverable `T-1576` tips on the
+  key and keeping the new title inline on legacy `renamed` acts (`previous_title: None`, where
+  `detail` is the new title itself; modern `renamed` acts show `Before`/`After` in `body`). Truly
+  deleted `CrownAct` targets carry only a ULID on disk and continue to be skipped when neither
+  the board nor `key_cache` resolves them, while `show_title: true` retains `“Title”` for
+  `crownact::lines_of` — keeping Mesophon's `ActRow` phone headers titled (`server/mesophon.rs`,
+  where keys have no hover/walk tips, B2) and leaving `CrownAct`'s JSONL schema untouched.
+- **Wake delta parsing (`parse_wake`, `parse_wake_detail`) and `agy` wake slack**:
+  - Exact delta words (`merged since`, `nothing new to merge`, `hand since lowered`, `after a
+    restart`) run before `is_forge_edge_part` (and `is_forge_edge_part` excludes `merged since`)
+    so `"merged since"` sets `merged = true` (`delivered and merged` / `answered your ask ∙
+    merged`) instead of matching `"merged "` (B1).
+  - `split_changed_parts` splits on `", "` at paren depth `0` (and before known post-forge delta
+    tokens after a `cap_bytes`-cut unclosed `(` in `forge::job_word`), keeping matrix job names
+    (`Test (ubuntu-latest, stable)`) intact while failing closed (`None`) on any unknown bracket
+    part after `column …`, after a forge edge, or outside `worktree::merge_word`'s four
+    `merge_state` states (`N3`, `N5`).
+  - `place_acts` gives `SessionKind::Agy` `WOKE_CROWN` matching `AGY_WAKE_SLACK_MS = 60_000` so
+    pre-invocation compaction lag between `USER_INPUT` and `PRE_INVOCATION` does not miss the row.
+- **Checks:** `crownact::tests` (Mesophon vs TUI `CrownAct` headers, `merged since` on `Delivered`
+  and `Answered`, matrix/cut-paren forge jobs, fail-closed negative controls),
+  `crownwake::tests::all_wake_causes_round_trip_through_parse_wake_and_detail` (`merged since`
+  via `sampled_branch`, restart + background tasks + multi-leg `ahead` + matrix forge jobs;
+  `105` `crownwake::` tests), and `cargo ut --no-fail-fast` (`4,138` passed, `0` failed, `0`
+  reruns). No prompt/schema/wire change, so no live rig or post-merge full suite is owed.

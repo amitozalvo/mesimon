@@ -91,13 +91,34 @@ pub(crate) struct Crowned {
     pub wake: Option<Rc<Vec<mesimon_core::crownact::WakeEvent>>>,
 }
 
-// One crown act as a conversation places it (T-1162): core's, shared
-// with the phone's conversation (T-1264).
-pub(crate) use mesimon_core::crownact::{lines_of as acts_of, Line as ActLine};
+// One crown act as a conversation places it (T-1162): core's `lines_of`
+// keeps inline titles for the phone's conversation (T-1264), while the TUI
+// omits inline titles via `lines_of_with(..., show_title: false)`.
+pub(crate) use mesimon_core::crownact::{
+    lines_of_with as acts_of_with, Line as ActLine, ResolvedSubject,
+};
+
+#[cfg(test)]
+pub(crate) fn acts_of(
+    board: &mesimon_core::board::Board,
+    tiers: &mesimon_core::tier::Book,
+    acts: &[mesimon_core::crownact::CrownAct],
+    ticket: ulid::Ulid,
+) -> Vec<ActLine> {
+    acts_of_with(board, tiers, acts, ticket, |id| {
+        board.ticket(id).map(|t| ResolvedSubject {
+            key: t.short_key.clone(),
+            title: t.title.clone(),
+            show_title: false,
+        })
+    })
+}
 
 /// How long before an act a prompt it carried may be dated: the two
-/// clocks are the daemon's and the transcript's.
+/// clocks are the daemon's and the transcript's (`agy` records `woke_crown`
+/// on `PRE_INVOCATION`, which may trail `USER_INPUT` across compaction).
 const ACT_SLACK_MS: u64 = 5_000;
+const AGY_WAKE_SLACK_MS: u64 = 60_000;
 
 /// A raised hand among the messages (T-1155).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -944,11 +965,16 @@ impl Transcript {
                 wake,
             };
             if let Some(w) = a.words {
+                let slack = if self.kind == SessionKind::Agy && a.wake_detail.is_some() {
+                    AGY_WAKE_SLACK_MS
+                } else {
+                    ACT_SLACK_MS
+                };
                 let carried = out.iter().position(|m| {
                     m.kind == RowKind::Prompt
                         && m.crown.is_none()
                         && m.hand.is_none()
-                        && m.ms.is_none_or(|ms| ms + ACT_SLACK_MS >= a.ms)
+                        && m.ms.is_none_or(|ms| ms + slack >= a.ms)
                         && *keys
                             .entry((m.row, m.slice.clone()))
                             .or_insert_with(|| words_key(self.row_slice(m)))
@@ -970,7 +996,7 @@ impl Transcript {
                         if m.kind != RowKind::Prompt
                             || m.crown.is_some()
                             || m.hand.is_some()
-                            || !m.ms.is_none_or(|ms| ms + ACT_SLACK_MS >= a.ms)
+                            || !m.ms.is_none_or(|ms| ms + slack >= a.ms)
                         {
                             return None;
                         }
@@ -1524,9 +1550,9 @@ pub(crate) mod tests {
         assert_eq!(
             heads,
             vec![
-                ("crown started T-14 “Fix login”'s agent on Opus", false, None),
-                ("crown started T-14 “Fix login”'s agent", false, None),
-                ("crown merged T-14 “Fix login”'s branch", false, None),
+                ("crown started T-14's agent on Opus", false, None),
+                ("crown started T-14's agent", false, None),
+                ("crown merged T-14's branch", false, None),
                 ("the relay board's crown replied", true, None),
                 ("crown renamed T-14", false, None),
             ]
@@ -1903,8 +1929,8 @@ pub(crate) mod tests {
         t.set_acts(acts_of(&board, &book, &acts, crown), true);
         let _earlier = t.hold_back(2);
         let woke = "the board woke the crown".to_string();
-        let tagged = "crown tagged T-479 “Staging tester” MAINTENANCE".to_string();
-        let asked = "crown asked T-479 “Staging tester”'s agent".to_string();
+        let tagged = "crown tagged T-479 MAINTENANCE".to_string();
+        let asked = "crown asked T-479's agent".to_string();
         assert_eq!(
             heads(&t),
             [(woke, WAKE.into()), (tagged, String::new()), (asked, String::new())],

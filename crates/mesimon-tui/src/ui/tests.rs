@@ -16626,8 +16626,9 @@ fn the_crown_s_own_bolt_leaves_the_shin() {
     let lines = render(&app, 120, 30);
     let row = lines
         .iter()
-        .position(|l| l.contains("♛ crown moved T-1 “Decay treatments” to REVIEW"))
-        .unwrap_or_else(|| panic!("the act names the ticket: {lines:#?}"));
+        .position(|l| l.contains("♛ crown moved T-1 to REVIEW"))
+        .unwrap_or_else(|| panic!("the act names the ticket without inline title: {lines:#?}"));
+    assert!(!lines[row].contains("Decay treatments"), "live ticket title stays in tip, not inline");
     assert!(!lines[row + 1].contains("after you asked"), "no cause on its own page");
     assert!(!lines[0].contains("♛"), "no word in its header: {}", lines[0]);
     let buf = cells(&app, 120, 30);
@@ -16654,14 +16655,32 @@ fn a_long_title_shortens_inside_the_crown_s_row() {
         (a.crown, a.ticket) = (ulid_n(3), ulid_n(1));
     }
     acts.truncate(1);
+    // Ordinary `CrownAct` rows (`moved`) omit live inline titles completely;
+    // a legacy `renamed` act (`previous_title: None`) carries the new title
+    // inline and shortens it via `fit_title`.
+    acts.push(mesimon_core::crownact::CrownAct {
+        at_ms: acts[0].at_ms + 1_000,
+        crown: ulid_n(3),
+        ticket: ulid_n(1),
+        act: "renamed".into(),
+        detail: title.into(),
+        previous_title: None,
+        words: None,
+        cause: None,
+    });
     app.crown_acts.set(acts);
     let _ = app.poll_page_transcript();
     let lines = render(&app, 120, 30);
+    let moved_row = lines
+        .iter()
+        .find(|l| l.contains("♛ crown moved T-1 to REVIEW"))
+        .unwrap_or_else(|| panic!("moved row omits inline title: {lines:#?}"));
+    assert!(!moved_row.contains("Click the order"), "moved omits title: {moved_row}");
     let row = lines
         .iter()
-        .find(|l| l.contains("♛ crown moved T-1 “Click the order"))
-        .unwrap_or_else(|| panic!("the act's row: {lines:#?}"));
-    assert!(row.contains("” to REVIEW  >1y"), "the column and time stay: {row}");
+        .find(|l| l.contains("♛ crown renamed T-1 “Click the order"))
+        .unwrap_or_else(|| panic!("legacy rename row shortens new title: {lines:#?}"));
+    assert!(row.contains("”  >1y"), "closing quote and time stay: {row}");
     assert!(!row.contains("MR when ready"), "the title is what shortened: {row}");
     // The fit alone: a title met twice shortens in both places, and one
     // too long for any room is cut at the end like any row.

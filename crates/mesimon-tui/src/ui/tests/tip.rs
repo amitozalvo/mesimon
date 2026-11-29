@@ -1424,6 +1424,16 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
     attach_transcript(&mut b, &path);
     let acts = vec![
         CrownAct {
+            at_ms: T0 + 50_000,
+            crown: ulid_n(3),
+            ticket: ulid_n(2),
+            act: "renamed".into(),
+            detail: "Fix T-1 validator".into(),
+            previous_title: None,
+            words: None,
+            cause: None,
+        },
+        CrownAct {
             at_ms: T0 + 60_000,
             crown: ulid_n(3),
             ticket: ulid_n(2),
@@ -1461,22 +1471,28 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
     app.now = || 1_000_000;
 
     // 1. Crown's ticket page:
-    //    - Hovering `T-2` in `♛ crown moved T-2 “Fix T-1 validator” to DONE` hangs T-2's tip.
-    //    - Hovering `T-1` inside the quoted title `“Fix T-1 validator”` hangs NO tip (B2).
+    //    - `♛ crown moved T-2 to DONE` omits T-2's inline title, and hovering `T-2` hangs T-2's tip.
+    //    - Legacy `♛ crown renamed T-2 “Fix T-1 validator”` keeps the new title, tips `T-2`, and
+    //      hangs NO tip on `T-1` inside the quoted title (B2).
     //    - Hovering `!66` on `T-2  pipeline passed !66` resolves `T-2`'s MR and hangs its tip (B3).
-    let hover_act = point(&app, "moved T-2", 6).join("\n");
+    let page_frame = render(&app, 120, 30).join("\n");
+    assert!(
+        page_frame.contains("♛ crown moved T-2 to DONE"),
+        "CrownAct moved header omits inline title:\n{page_frame}"
+    );
+    let hover_act = point(&app, "moved T-2 to DONE", 6).join("\n");
     assert!(hover_act.contains("│ Fix T-1 validator"), "CrownAct target T-2 tips:\n{hover_act}");
     let hover_title_key = point(&app, "Fix T-1", 4).join("\n");
     assert!(
         !hover_title_key.contains("│ Decay treatments"),
-        "quoted title key inside CrownAct header must NOT tip:\n{hover_title_key}"
+        "quoted title key inside legacy rename header must NOT tip:\n{hover_title_key}"
     );
     let hover_pr = point(&app, "passed !66", 7).join("\n");
     assert!(hover_pr.contains("│ Fix retry ordering"), "worker-scoped !66 tips:\n{hover_pr}");
     app.pointer.set(None);
 
     //    - Walking `^n` from the bottom visits `!66` (resolving to T-2's MR URL),
-    //      then `T-2` on the wake row, then `T-2` on the `CrownAct` header!
+    //      then `T-2` on the wake row, then `T-2` on `moved`, then `T-2` on `renamed`!
     let _ = render(&app, 120, 30);
     next_link(&mut app);
     assert_eq!(app.picked_link().unwrap().copied().1, pr66.url);
@@ -1490,6 +1506,8 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
         walked_act.contains("│ Fix T-1 validator"),
         "walked CrownAct header tips:\n{walked_act}"
     );
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, "T-2");
     app.let_go_link();
 
     // 2. `{ }` transcript dialog on `CrownAct` row: `T-2` in header walks & tips inside dialog.

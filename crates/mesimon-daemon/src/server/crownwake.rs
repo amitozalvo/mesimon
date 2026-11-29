@@ -8550,6 +8550,118 @@ pub(in crate::server) mod tests {
             assert_eq!(parsed_detail[0].summary, want_summary, "{capped}");
         }
 
+        // Live modifier variants (`after a restart`, background tasks, multi-leg `ahead`,
+        // `needs_rebase → ahead`, `merged since`, and matrix/cut-paren forge job names)
+        // never fall back to verbatim prose.
+        let from_legs = Told {
+            tip: "1111111".into(),
+            merge: Some("needs_rebase"),
+            ahead: 1,
+            legs: vec![("api".into(), 1), ("web".into(), 0)],
+            column: "IN PROGRESS".into(),
+            forge: None,
+        };
+        let to_legs = Told {
+            tip: "3333333".into(),
+            merge: Some("ahead"),
+            ahead: 3,
+            legs: vec![("api".into(), 2), ("web".into(), 1)],
+            column: "REVIEW".into(),
+            forge: None,
+        };
+        b.d.board.ticket_mut(b.worker).unwrap().column = "REVIEW".into();
+        let restart_ans = CrownWake::new(
+            b.worker,
+            WakeCause::Answered,
+            Some(from_legs),
+            Some(to_legs.clone()),
+            Owed {
+                ask: Some(AskSaid { ask: ulid::Ulid(99), said: Said::Taken }),
+                tasks: Some(2),
+                late: true,
+                ..Owed::default()
+            },
+        );
+        let matrix_forge = CrownWake::new(
+            ulid::Ulid(900),
+            WakeCause::Forge,
+            Some(from.clone()),
+            Some(Told {
+                forge: Some(
+                    "pipeline failed #42: Test (ubuntu-latest, stable), pipeline failed #43: CI (ubuntu-latest"
+                        .into(),
+                ),
+                ..from.clone()
+            }),
+            Owed { late: true, ..Owed::default() },
+        );
+        *b.d.crown_wakes = vec![restart_ans, matrix_forge];
+        let variants_text = b.d.crown_wake_text();
+        let variants = mesimon_core::crownact::parse_wake(&variants_text, Some(&crown_key))
+            .unwrap_or_else(|| panic!("live modifier wake fell back to verbatim: {variants_text}"));
+        assert_eq!(variants.len(), 2, "{variants_text}");
+        assert_eq!(variants[0].summary, "answered your ask", "{variants_text}");
+        assert!(variants[0].qualifiers.contains(&"after a restart".to_string()), "{variants:?}");
+        assert!(
+            variants[0].qualifiers.contains(&"2 background tasks running".to_string()),
+            "{variants:?}"
+        );
+        assert!(
+            variants[1].summary.contains("Test (ubuntu-latest, stable)"),
+            "{variants:?}"
+        );
+        assert!(variants[1].summary.contains("CI (ubuntu-latest"), "{variants:?}");
+        assert!(variants[1].qualifiers.contains(&"after a restart".to_string()), "{variants:?}");
+
+        // `merged since` (T-1283): branch looked unmerged at turn-end (`needs_rebase` / `ahead`)
+        // and landed before the wake went out (`sampled_branch(..., true)`).
+        sampled_branch(&mut b, "3333333", true);
+        let deliv_merged_since = CrownWake::new(
+            b.worker,
+            WakeCause::Delivered,
+            Some(from.clone()),
+            Some(Told {
+                tip: "3333333".into(),
+                merge: Some("needs_rebase"),
+                ahead: 1,
+                legs: Vec::new(),
+                column: "DONE".into(),
+                forge: None,
+            }),
+            Owed::default(),
+        );
+        *b.d.crown_wakes = vec![deliv_merged_since];
+        let ms_text = b.d.crown_wake_text();
+        let ms_news = b.d.crown_wake_news();
+        assert!(ms_text.contains("merged since"), "{ms_text}");
+        let ms_parsed = mesimon_core::crownact::parse_wake(&ms_text, Some(&crown_key))
+            .expect("Delivered with merged since parses");
+        assert_eq!(ms_parsed[0].summary, "delivered and merged", "{ms_text}");
+        assert!(ms_parsed[0].qualifiers.is_empty(), "{ms_parsed:?}");
+        let ms_detail = mesimon_core::crownact::parse_wake_detail(&ms_news, Some(&crown_key))
+            .expect("Delivered detail with merged since parses");
+        assert_eq!(ms_detail[0].summary, "delivered and merged", "{ms_news}");
+        assert!(ms_detail[0].qualifiers.is_empty(), "{ms_detail:?}");
+
+        let ans_merged_since = CrownWake::new(
+            b.worker,
+            WakeCause::Answered,
+            Some(from.clone()),
+            Some(to_legs),
+            Owed {
+                ask: Some(AskSaid { ask: ulid::Ulid(100), said: Said::Taken }),
+                ..Owed::default()
+            },
+        );
+        *b.d.crown_wakes = vec![ans_merged_since];
+        let ans_ms_text = b.d.crown_wake_text();
+        assert!(ans_ms_text.contains("merged since"), "{ans_ms_text}");
+        let ans_ms = mesimon_core::crownact::parse_wake(&ans_ms_text, Some(&crown_key))
+            .expect("Answered with merged since parses");
+        assert_eq!(ans_ms[0].summary, "answered your ask", "{ans_ms_text}");
+        assert_eq!(ans_ms[0].qualifiers, vec!["merged".to_string()]);
+        sampled_branch(&mut b, "3333333", false);
+
         // Reversed unambiguous hostile title on earlier worker vs genuinely ambiguous
         // hostile title on trailing worker.
         let worker_key = b.d.board.ticket(b.worker).unwrap().short_key.clone();

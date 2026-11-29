@@ -4056,6 +4056,41 @@ impl App {
         links
     }
 
+    fn acts_version(&self) -> u64 {
+        let resolved_keys = self.key_cache.values().flatten().count();
+        crate::text::hash64((
+            self.crown_acts.version,
+            self.live_keys,
+            self.key_cache.len(),
+            resolved_keys,
+        ))
+    }
+
+    fn acts_for(&self, ticket: ulid::Ulid) -> Vec<crate::transcript::ActLine> {
+        crate::transcript::acts_of_with(
+            &self.board,
+            &self.tiers(),
+            &self.crown_acts.all(),
+            ticket,
+            |id| {
+                self.board
+                    .ticket(id)
+                    .map(|t| crate::transcript::ResolvedSubject {
+                        key: t.short_key.clone(),
+                        title: t.title.clone(),
+                        show_title: false,
+                    })
+                    .or_else(|| {
+                        self.cached_ticket(id).map(|k| crate::transcript::ResolvedSubject {
+                            key: k.key.clone(),
+                            title: k.title.clone(),
+                            show_title: false,
+                        })
+                    })
+            },
+        )
+    }
+
     /// Forget the resolved links: the next `transcript_links` read resolves
     /// them again.
     fn transcript_links_dirty(&self) {
@@ -4320,15 +4355,16 @@ impl App {
             session.map(|s| crate::transcript::hands_for(&self.board, s)).unwrap_or_default();
         changed |= t.set_person_hands(hands);
         let acts_moved = self.crown_acts.poll();
+        let version = self.acts_version();
+        let lines = (acts_moved
+            || self.transcript.as_ref().is_some_and(|t| t.acts_seen != Some(version)))
+        .then(|| {
+            let ticket = self.transcript.as_ref().expect("held above").ticket;
+            self.acts_for(ticket)
+        });
         let t = self.transcript.as_mut().expect("held above");
-        if acts_moved || t.acts_seen != Some(self.crown_acts.version) {
-            t.acts_seen = Some(self.crown_acts.version);
-            let lines = crate::transcript::acts_of(
-                &self.board,
-                &mesimon_core::tier::Book::new(&self.machine_tiers, &self.board),
-                &self.crown_acts.all(),
-                t.ticket,
-            );
+        if let Some(lines) = lines {
+            t.acts_seen = Some(version);
             changed |= t.set_acts(lines, true);
         }
         // A path can appear or vanish without either a message or a board
@@ -8230,17 +8266,13 @@ impl App {
             .collect();
         let mut changed = false;
         self.crown_acts.poll();
-        let version = self.crown_acts.version;
+        let version = self.acts_version();
         let newest = crate::transcript::session_of(&self.board, ticket).map(|s| s.id);
-        let lines =
-            self.page_transcripts.values().any(|t| t.acts_seen != Some(version)).then(|| {
-                crate::transcript::acts_of(
-                    &self.board,
-                    &self.tiers(),
-                    &self.crown_acts.all(),
-                    ticket,
-                )
-            });
+        let lines = self
+            .page_transcripts
+            .values()
+            .any(|t| t.acts_seen != Some(version))
+            .then(|| self.acts_for(ticket));
         for (id, kind, path, hand, hands) in records {
             let Some(t) = self.page_transcripts.get_mut(&id) else { continue };
             let mut moved = t.poll(path.as_deref().map(|p| (kind, p)));

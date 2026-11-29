@@ -104,12 +104,26 @@ pub fn words_head(act: &CrownAct) -> Option<String> {
 }
 
 /// How the ticket an act touched is named on the page reading it: `this
-/// ticket` on its own page, its key and title on the crown's.
+/// ticket` on its own page, its short key in the TUI (where keys carry
+/// walkable/hoverable tips), or `T-14 “Title”` on Mesophon (and when a caller
+/// opts into inline titles).
 pub struct Subject<'a> {
-    /// `this ticket`, or `T-14 “Fix login”`.
+    /// `this ticket`, `T-14`, or `T-14 “Title”`.
     pub name: &'a str,
-    /// `this ticket's`, or `T-14 “Fix login”'s` (T-1263: the key alone reads as an id).
+    /// `this ticket's`, `T-14's`, or `T-14 “Title”'s`.
     pub own: &'a str,
+}
+
+/// Resolved identity of an acted-on ticket for [`lines_of_with`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSubject {
+    pub key: String,
+    pub title: String,
+    /// Whether `lines_of_with` spells `“title”` inline after `key`: `true` on
+    /// Mesophon ([`lines_of`], where phone rows have no hover/walk tips) and
+    /// any caller supplying an inline fallback title; `false` on TUI live and
+    /// `key_cache`-resolved archived tickets.
+    pub show_title: bool,
 }
 
 /// The act as its row says it, without its time or its mark (`♛`, or
@@ -732,7 +746,9 @@ fn parse_outer_parens(rest: &str) -> Option<Option<String>> {
     Some(Some(inner.to_string()))
 }
 
-/// Match `""` or `" (<changed>)"` with balanced parentheses up to the final byte.
+/// Match `""` or `" (<changed>)"` up to the final byte, rejecting any early `)`
+/// (`depth < 0`) that would span across two separate parenthesized groups while
+/// allowing a trailing unclosed `(` from `cap_bytes` truncation inside `job_word`.
 fn parse_simple_parens(rest: &str) -> Option<Option<String>> {
     if rest.is_empty() {
         return Some(None);
@@ -751,7 +767,7 @@ fn parse_simple_parens(rest: &str) -> Option<Option<String>> {
             _ => {}
         }
     }
-    (depth == 0).then(|| Some(inner.to_string()))
+    Some(Some(inner.to_string()))
 }
 
 fn parse_escaped_quote(s: &str) -> Option<(String, &str)> {
@@ -805,6 +821,9 @@ fn is_leg_count(part: &str) -> bool {
 }
 
 fn is_forge_edge_part(part: &str) -> bool {
+    if part == "merged since" {
+        return false;
+    }
     if part == "reviewed here" {
         return true;
     }
@@ -825,13 +844,53 @@ fn is_forge_edge_part(part: &str) -> bool {
     FORGE_PREFIXES.iter().any(|p| part.starts_with(p))
 }
 
+/// Split `changed` on top-level `", "` (`depth == 0`), keeping commas inside
+/// parenthesized matrix job names (`Test (ubuntu-latest, stable)`) intact. If
+/// `forge::job_word` truncated a job name mid-parenthesis (`!rest.contains(')')`),
+/// still split before a trailing known top-level delta token (`after a restart`,
+/// `merged since`, `merge: …`, or another forge edge).
+fn split_changed_parts(changed: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let bytes = changed.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if bytes.get(idx + 1) == Some(&b' ') => {
+                let after = &changed[idx + 2..];
+                let unclosed_cut_boundary = depth > 0 && !after.contains(')') && {
+                    let next = after.split(", ").next().unwrap_or(after);
+                    next == "after a restart"
+                        || next == "merged since"
+                        || next.starts_with("merge: ")
+                        || is_forge_edge_part(next)
+                };
+                if depth == 0 || unclosed_cut_boundary {
+                    out.push(&changed[start..idx]);
+                    start = idx + 2;
+                    depth = 0;
+                    idx += 2;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    out.push(&changed[start..]);
+    out
+}
+
 fn apply_changed(
     cause: ParsedCause,
     changed: &str,
     summary: &mut String,
     qualifiers: &mut Vec<String>,
 ) -> Option<()> {
-    let parts: Vec<&str> = changed.split(", ").collect();
+    let parts = split_changed_parts(changed);
     let mut i = 0;
     let mut merged = false;
     let mut needs_rebase = false;
@@ -850,6 +909,10 @@ fn apply_changed(
         }
         in_ahead_legs = false;
 
+        if part == "after a restart" {
+            restart = true;
+            continue;
+        }
         if part == "hand since lowered" && cause == ParsedCause::Raised {
             qualifiers.push("lowered".into());
             continue;
@@ -857,12 +920,12 @@ fn apply_changed(
         if part == "nothing new to merge" {
             continue;
         }
-        if part == "after a restart" {
-            restart = true;
-            continue;
-        }
         if part == "merged since" {
             merged = true;
+            continue;
+        }
+        if is_forge_edge_part(part) {
+            forge_edges.push(part.to_string());
             continue;
         }
         if let Some(rest) = part.strip_prefix("ask ") {
@@ -884,11 +947,15 @@ fn apply_changed(
                 }
             } else if target == "merged" {
                 merged = true;
-            } else if target == "ahead" || target.starts_with("ahead ") {
+            } else if target == "clean" {
+                // `worktree::merge_word`'s fourth state; no extra qualifier needed.
+            } else if target == "ahead" || target.strip_prefix("ahead ").is_some_and(is_leg_count) {
                 answered_delivered = true;
                 if target.starts_with("ahead ") {
                     in_ahead_legs = true;
                 }
+            } else {
+                return None;
             }
             continue;
         }
@@ -930,10 +997,7 @@ fn apply_changed(
             qualifiers.push(part.to_string());
             continue;
         }
-        if !is_forge_edge_part(part) {
-            return None;
-        }
-        forge_edges.push(part.to_string());
+        return None;
     }
 
     match cause {
@@ -976,16 +1040,38 @@ fn apply_changed(
     Some(())
 }
 
-/// The acts `ticket`'s conversation says (T-1162), oldest first: on a
-/// worker's, what the crown did to it and why; on the crown's own, what it
-/// did to every other ticket and the words the board carried into it.
+/// The acts `ticket`'s conversation says (T-1162), oldest first, keeping inline
+/// worker titles on the crown's conversation (used by Mesophon's `ActRow`,
+/// where the phone has no hover/walk tips).
 pub fn lines_of(
     board: &crate::board::Board,
     tiers: &crate::tier::Book,
     acts: &[CrownAct],
     ticket: ulid::Ulid,
 ) -> Vec<Line> {
-    let crown_short = board.crown.and_then(|c| board.ticket(c)).map(|t| t.short_key.clone());
+    lines_of_with(board, tiers, acts, ticket, |id| {
+        board.ticket(id).map(|t| ResolvedSubject {
+            key: t.short_key.clone(),
+            title: t.title.clone(),
+            show_title: true,
+        })
+    })
+}
+
+/// [`lines_of`] with an explicit subject lookup so the TUI can omit inline
+/// titles on live and `key_cache`-resolved archived tickets (`show_title: false`)
+/// while retaining `“title”` when `show_title` is `true` (and keeping the new
+/// title inline on legacy `renamed` acts whose `detail` is the new title itself).
+pub fn lines_of_with(
+    board: &crate::board::Board,
+    tiers: &crate::tier::Book,
+    acts: &[CrownAct],
+    ticket: ulid::Ulid,
+    lookup: impl Fn(ulid::Ulid) -> Option<ResolvedSubject>,
+) -> Vec<Line> {
+    let crown_short = board
+        .crown
+        .and_then(|c| board.ticket(c).map(|t| t.short_key.clone()).or_else(|| lookup(c).map(|s| s.key)));
     let mut out = Vec::new();
     for a in acts {
         let own = a.crown == ticket;
@@ -1010,19 +1096,22 @@ pub fn lines_of(
         let mut title = String::new();
         let mut target_key = None;
         let subject = if own && a.ticket != ticket {
-            let Some(t) = board.ticket(a.ticket) else { continue };
-            target_key = Some(t.short_key.clone());
-            if previous.is_some() {
-                name = t.short_key.clone();
+            let Some(sub) = lookup(a.ticket) else { continue };
+            target_key = Some(sub.key.clone());
+            if sub.show_title && previous.is_none() && !sub.title.is_empty() {
+                name = format!("{} “{}”", sub.key, sub.title);
+                title = sub.title;
             } else {
-                name = format!("{} “{}”", t.short_key, t.title);
-                title = t.title.clone();
+                name = sub.key;
             }
             owns = format!("{name}'s");
             Subject { name: &name, own: &owns }
         } else {
             Subject { name: "this ticket", own: "this ticket's" }
         };
+        if a.act == "renamed" && previous.is_none() && !a.detail.is_empty() && title.is_empty() {
+            title = a.detail.clone();
+        }
         // Words this conversation holds: an ask into this ticket's, a road's
         // into the crown's own. The crown's ask to another ticket went into
         // that one's conversation, not its own (T-1289).
@@ -1033,7 +1122,13 @@ pub fn lines_of(
             None => (said.clone(), title),
         };
         let crown_key = own
-            .then(|| board.ticket(a.crown).map(|t| t.short_key.clone()).or_else(|| crown_short.clone()))
+            .then(|| {
+                board
+                    .ticket(a.crown)
+                    .map(|t| t.short_key.clone())
+                    .or_else(|| lookup(a.crown).map(|s| s.key))
+                    .or_else(|| crown_short.clone())
+            })
             .flatten();
         out.push(Line {
             ms: a.at_ms,
@@ -1091,15 +1186,30 @@ mod tests {
 
     #[test]
     fn every_touch_word_reads_as_a_persons_sentence() {
-        let there = Subject { name: "T-14 “Fix login”", own: "T-14's" };
+        let there = Subject { name: "T-14", own: "T-14's" };
+        let deleted = Subject { name: "T-999 “Fix login”", own: "T-999 “Fix login”'s" };
         let cases = [
             ("moved", "REVIEW", "crown moved this ticket to REVIEW"),
             ("renamed", "Fix login loop", "crown renamed this ticket “Fix login loop”"),
             ("tagged", "BUG", "crown tagged this ticket BUG"),
             ("untagged", "BUG", "crown took BUG off this ticket"),
+            ("note", "", "crown wrote a note on this ticket"),
+            ("workspace", "worktree", "crown set this ticket's workspace to worktree"),
+            ("archived", "", "crown archived this ticket"),
+            ("restored", "", "crown restored this ticket"),
             ("started", "Opus", "crown started this ticket's agent on Opus"),
+            ("woken", "", "crown woke this ticket's agent"),
+            ("parked", "", "crown parked this ticket's agent"),
+            ("watched", "", "crown watches this ticket"),
+            ("unwatched", "", "crown stopped watching this ticket"),
             ("merged", "main", "crown merged this ticket's branch into main"),
+            ("created", "", "crown filed this ticket"),
             ("held", "", "crown held this ticket out of the merge train"),
+            ("returned", "", "crown gave this ticket back to the merge train"),
+            ("close shell?", "", "crown asked to close this ticket's shell"),
+            ("accepted plan", "", "crown accepted this ticket's plan"),
+            ("answered", "yes", "crown answered this ticket's question"),
+            ("sent plan back", "revise", "crown sent this ticket's plan back"),
             ("asked", "", "crown asked this ticket's agent"),
         ];
         for (word, detail, want) in cases {
@@ -1107,7 +1217,15 @@ mod tests {
         }
         assert_eq!(
             sentence(&act("moved", "DONE"), &there).as_deref(),
-            Some("crown moved T-14 “Fix login” to DONE")
+            Some("crown moved T-14 to DONE")
+        );
+        assert_eq!(
+            sentence(&act("asked", ""), &there).as_deref(),
+            Some("crown asked T-14's agent")
+        );
+        assert_eq!(
+            sentence(&act("moved", "DONE"), &deleted).as_deref(),
+            Some("crown moved T-999 “Fix login” to DONE")
         );
         assert_eq!(
             sentence(&act(ASKED_BOARD, "relay"), &HERE).as_deref(),
@@ -1120,6 +1238,61 @@ mod tests {
             let s = sentence(&act(word, "x"), &HERE).unwrap();
             assert!(!s.contains('_'), "{s}");
         }
+
+        // `lines_of` (Mesophon phone) retains inline worker titles since phone
+        // rows have no hover/walk tips, whereas `lines_of_with(..., show_title: false)`
+        // (TUI) omits inline titles on live/archived tickets, keeps the new title
+        // on legacy `renamed` acts, omits it on modern `renamed` acts, and retains
+        // `“Title”` when `show_title: true`.
+        let mut board = crate::board::Board::default();
+        let crown = ulid::Ulid(1);
+        let worker = ulid::Ulid(2);
+        let gone = ulid::Ulid(3);
+        board.crown = Some(crown);
+        let tc: crate::board::Ticket = serde_json::from_value(serde_json::json!({
+            "id": crown, "short_key": "T-1", "title": "Crown", "column": "TODO",
+            "order": "a", "created_at": "@1",
+        }))
+        .unwrap();
+        let tw: crate::board::Ticket = serde_json::from_value(serde_json::json!({
+            "id": worker, "short_key": "T-14", "title": "Fix login", "column": "IN PROGRESS",
+            "order": "b", "created_at": "@1",
+        }))
+        .unwrap();
+        board.tickets = vec![tc, tw];
+        let tiers = crate::tier::MachineTiers::default();
+        let book = crate::tier::Book::new(&tiers, &board);
+        let acts = vec![
+            CrownAct { at_ms: 1, crown, ticket: worker, act: "asked".into(), detail: String::new(), previous_title: None, words: None, cause: None },
+            CrownAct { at_ms: 2, crown, ticket: worker, act: "renamed".into(), detail: "New title".into(), previous_title: None, words: None, cause: None },
+            CrownAct { at_ms: 3, crown, ticket: worker, act: "renamed".into(), detail: "Newer".into(), previous_title: Some("New title".into()), words: None, cause: None },
+            CrownAct { at_ms: 4, crown, ticket: gone, act: "moved".into(), detail: "DONE".into(), previous_title: None, words: None, cause: None },
+        ];
+        let phone_lines = lines_of(&board, &book, &acts, crown);
+        let phone_rows = crate::mesophon::ActRow::page(&phone_lines);
+        assert_eq!(phone_rows.len(), 3);
+        assert_eq!(phone_rows[0].text, "crown asked T-14 “Fix login”'s agent");
+        assert_eq!(phone_rows[1].text, "crown renamed T-14 “Fix login” “New title”");
+        assert_eq!(
+            (phone_rows[2].text.as_str(), phone_rows[2].body.as_str()),
+            ("crown renamed T-14", "Before  New title\nAfter   Newer")
+        );
+
+        let tui_lines = lines_of_with(&board, &book, &acts, crown, |id| {
+            if id == gone {
+                Some(ResolvedSubject { key: "T-999".into(), title: "Old title".into(), show_title: true })
+            } else {
+                board.ticket(id).map(|t| ResolvedSubject { key: t.short_key.clone(), title: t.title.clone(), show_title: false })
+            }
+        });
+        assert_eq!(tui_lines.len(), 4);
+        assert_eq!((tui_lines[0].head.as_str(), tui_lines[0].title.as_str()), ("crown asked T-14's agent", ""));
+        assert_eq!((tui_lines[1].head.as_str(), tui_lines[1].title.as_str()), ("crown renamed T-14 “New title”", "New title"));
+        assert_eq!((tui_lines[2].head.as_str(), tui_lines[2].title.as_str(), tui_lines[2].rename), ("crown renamed T-14", "", true));
+        assert_eq!(
+            (tui_lines[3].head.as_str(), tui_lines[3].title.as_str(), tui_lines[3].target_key.as_deref()),
+            ("crown moved T-999 “Old title” to DONE", "Old title", Some("T-999"))
+        );
     }
 
     #[test]
@@ -1399,5 +1572,87 @@ mod tests {
         assert_eq!(events[2].summary, "ran 10 min");
         assert!(events[3].summary.ends_with('…'), "{:?}", events[3]);
         assert_eq!(parse_wake_detail("not a wake detail", Some("T-1")), None);
+    }
+
+    #[test]
+    fn parse_wake_covers_restart_background_tasks_multi_leg_ahead_and_comma_forge_names() {
+        let raw = concat!(
+            r#"T-801 "Order sync" ended its turn after your ask went in, with 1 background task still running (ask 01M80000000000000000000000: taken, merge_state needs_rebase → ahead, ahead api 1 → 2, column REVIEW, after a restart, merge: crown); "#,
+            r#"T-802 "Webhooks" delivered (merge_state clean → ahead, ahead 2 → 3 over 2 repos, column REVIEW, pipeline failed #42: Test (ubuntu-latest, stable), after a restart, merge: person); "#,
+            r#"T-803 "CI matrix" has news from the forge (pipeline failed #42: Test (ubuntu-latest, stable), pipeline failed #43: CI (ubuntu-latest, after a restart); "#,
+            r#"T-804 "Clean worker" finished its turn (nothing new to merge, column IN PROGRESS, after a restart); "#,
+            r#"T-806 "Train merged" delivered (merge_state needs_rebase, merged since); "#,
+            r#"T-807 "Ask merged" ended its turn after your ask went in (ask 01M80000000000000000000000: taken, merge_state ahead, merged since)"#,
+            " ∙ get_ticket key=T-801, T-802, T-803, T-804, T-806, T-807 for state and notes"
+        );
+        let events = parse_wake(raw, Some("T-1")).expect("all live modifier shapes parse");
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[0].summary, "answered your ask");
+        assert_eq!(
+            events[0].qualifiers,
+            vec![
+                "delivered".to_string(),
+                "1 background task running".to_string(),
+                "after a restart".to_string(),
+            ]
+        );
+        assert_eq!(events[1].summary, "delivered");
+        assert_eq!(
+            events[1].qualifiers,
+            vec![
+                "merge: person".to_string(),
+                "pipeline failed #42: Test (ubuntu-latest, stable)".to_string(),
+                "after a restart".to_string(),
+            ]
+        );
+        assert_eq!(
+            events[2].summary,
+            "pipeline failed #42: Test (ubuntu-latest, stable), pipeline failed #43: CI (ubuntu-latest"
+        );
+        assert_eq!(events[2].qualifiers, vec!["after a restart".to_string()]);
+        assert_eq!(events[3].summary, "finished its turn");
+        assert_eq!(events[3].qualifiers, vec!["after a restart".to_string()]);
+        assert_eq!(events[4].summary, "delivered and merged");
+        assert!(events[4].qualifiers.is_empty(), "{:?}", events[4]);
+        assert_eq!(events[5].summary, "answered your ask");
+        assert_eq!(events[5].qualifiers, vec!["merged".to_string()]);
+
+        // Unconfirmed ask with `0 background tasks still running` and `after a restart`.
+        let unconfirmed = concat!(
+            r#"T-805 "Worker" ended a turn after ask 01M80000000000000000000000 was sent, with 0 background tasks still running; receipt unconfirmed (merge_state ahead api 1, web 1, after a restart)"#,
+            " ∙ get_ticket key=T-805 for state and notes"
+        );
+        let unconf_ev = parse_wake(unconfirmed, Some("T-1")).expect("unconfirmed + 0 tasks parses");
+        assert_eq!(unconf_ev[0].summary, "ended turn after ask");
+        assert_eq!(
+            unconf_ev[0].qualifiers,
+            vec![
+                "receipt unconfirmed".to_string(),
+                "delivered".to_string(),
+                "0 background tasks running".to_string(),
+                "after a restart".to_string(),
+            ]
+        );
+
+        // Fail-closed controls: unknown bracket parts after `column …`, after a
+        // forge edge, or inside `merge_state …` return `None` (verbatim fallback).
+        for bad in [
+            r#"T-14 "A" has news from the forge (column REVIEW, approved !1) ∙ get_ticket key=T-14 for state and notes"#,
+            r#"T-14 "A" has news from the forge (pipeline failed #42: lint, approved !1) ∙ get_ticket key=T-14 for state and notes"#,
+            r#"T-14 "A" delivered (merge_state open PR #42) ∙ get_ticket key=T-14 for state and notes"#,
+        ] {
+            assert_eq!(parse_wake(bad, Some("T-1")), None, "must fail closed: {bad}");
+        }
+
+        // An unescaped quote + `)` inside a worker title cannot bridge across two
+        // `(...)` groups via `parse_simple_parens` (`depth < 0` rejected).
+        let hostile_paren = concat!(
+            r#"T-14 "Fix "x" delivered (column A) bug" finished its turn (nothing new to merge)"#,
+            " ∙ get_ticket key=T-14 for state and notes"
+        );
+        let parsed = parse_wake(hostile_paren, Some("T-1")).expect("unique valid outer quote");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].summary, "finished its turn");
+        assert_eq!(parsed[0].title.as_deref(), Some(r#"Fix "x" delivered (column A) bug"#));
     }
 }
