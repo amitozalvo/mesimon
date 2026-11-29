@@ -288,7 +288,7 @@ impl Notifier {
 /// prompt back at the person who typed it says nothing, and says it as
 /// though the agent had.
 fn detail_for(board: &Board, ticket: ulid::Ulid, words: bool) -> Option<Detail> {
-    let title = board.ticket(ticket)?.title.clone();
+    let title = crate::rich::plain_inline(&board.ticket(ticket)?.title);
     let said = words
         .then(|| board.pane_target(ticket))
         .flatten()
@@ -298,7 +298,7 @@ fn detail_for(board: &Board, ticket: ulid::Ulid, words: bool) -> Option<Detail> 
         })
         .filter(|peek| peek.reply_key.is_some())
         .and_then(|peek| peek.text)
-        .map(|reply| crate::text::one_line(&reply))
+        .map(|reply| crate::text::one_line(&crate::rich::plain(&reply)))
         .unwrap_or_default();
     Some(Detail { title, said })
 }
@@ -440,7 +440,9 @@ impl Worker {
         let now = self.shared.now_ms();
         if let Some((board, holding)) = self.look() {
             let hush = Hush { train: &holding, crown_too: prefs.crown };
-            for e in self.differ.scan(&board, prefs.done, hush) {
+            for mut e in self.differ.scan(&board, prefs.done, hush) {
+                // A banner draws plain text: the agent's markdown goes.
+                e.why = crate::text::one_line(&crate::rich::plain(&e.why));
                 self.batch.offer(e, now);
             }
             self.board = Some(board);

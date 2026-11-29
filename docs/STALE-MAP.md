@@ -54328,3 +54328,6 @@ name for macOS's tmux socket limit. The final `cargo ut` passed 4,115 tests
 with 99 ignored and a clean fixture audit. The final hooks run superseded
 the earlier e2e run and passed all 46 forge cases. The updated case passed
 on mod. Both final e2e fixture audits were clean.
+## T-1591 notifications without markdown
+
+Banner text (the agent's reply, a raised hand's reason, the ticket title) passes `rich::plain`/`plain_inline` in `notifier.rs` before the coalescer, so `**`, backticks, `#` and list marks no longer show. Done in the TUI notifier because core has no markdown parser.
