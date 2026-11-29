@@ -54597,3 +54597,24 @@ hand with no link walks T-2; both widths, live pane on and off) and
 `of_two_hands_without_a_transcript_the_selected_ones_links_walk`. Both fail without the filter.
 TUI-only: `cargo ut`, `cargo build --workspace`; no e2e names the changed functions, no golden
 moved, no post-merge suite owed.
+
+## T-1595 review round 1 · A rail step lets the page's pick go
+
+The cold read (T-1543, Carbon) found the pick outliving its row. `page_link` is keyed to the
+asker's session, which every hand row of that asker and its session row share, and a rail step
+kept it. Picking T-1 on one hand and stepping to the next drew T-1 as the pick on a frame where
+`picked_link()` was already none (it was muted, off the walk), so its mark was `PICK_MARK`, not
+the ticket's, and the pointer got no tip there.
+
+- **Changed.** `rail_after` lets the pick go (`let_go_link`) when the cursor moves to another
+  row, as `page_selected`'s comment already promised. The held pick is found among every link
+  on screen (`page_visible(false, …)`), and the walk among the walkable ones (`true`), so what's
+  drawn as the pick is what Enter and `c` act on.
+- **Not changed.** `X` keeps the pick. The row stays under the cursor, and the pick was made on
+  it. The review's "never draw a muted pick" is answered by the agreement above: a muted link is
+  picked only through the fallback (no link of the hand's on screen), and stays the pick until
+  let go, as every pick does (T-1192).
+- **Tests.** `phase1_contract::a_rail_step_lets_the_hands_pick_go`: h1's T-1 picked, then to h2
+  (with T-2 and linkless, with and without a transcript): no pick, and T-1 tips to the pointer.
+  Back on h1, then to the session row: no pick. It failed on the tip before the change.
+  `phase1_contract` 102, `tip` 53, `cargo ut --no-fail-fast` all green, no reruns.

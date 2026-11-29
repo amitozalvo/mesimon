@@ -5884,7 +5884,7 @@ impl App {
 
     /// `Ctx::ticket_links`: the ticket page draws a link on screen.
     fn page_links_on_screen(&self) -> bool {
-        self.page_visible(|on| on.next().is_some()).unwrap_or(false)
+        self.page_visible(true, |on| on.next().is_some()).unwrap_or(false)
     }
 
     /// Draw-side write of whether the page's description has rows to fold
@@ -8338,14 +8338,17 @@ impl App {
     /// The zone's links on the rows the last draw showed, in reading
     /// order, each with its index in the document's list.
     fn page_visible_links(&self) -> Vec<(usize, PageLink)> {
-        self.page_visible(|on| on.map(|(i, l)| (i, l.clone())).collect()).unwrap_or_default()
+        self.page_visible(true, |on| on.map(|(i, l)| (i, l.clone())).collect()).unwrap_or_default()
     }
 
     /// `read` over the zone's links on the rows the last draw showed,
     /// borrowed: the per-frame asks (any link on screen, the selected one)
-    /// clone none they do not keep. `None` with no document drawn.
+    /// clone none they do not keep. `None` with no document drawn. `walk`
+    /// keeps only those `^n` steps through (T-1595); the held pick is found
+    /// among them all, as the conversation draws it.
     fn page_visible<R>(
         &self,
+        walk: bool,
         read: impl FnOnce(&mut dyn Iterator<Item = (usize, &PageLink)>) -> R,
     ) -> Option<R> {
         let v = self.preview.view.get();
@@ -8355,7 +8358,7 @@ impl App {
         let shown = |l: &PageLink| l.row >= v.offset && l.row <= last;
         // A selected hand's links are the walk while one is on screen; the
         // muted conversation around it is walked only where it has none.
-        let focused = doc.links.iter().any(|l| shown(l) && !l.muted);
+        let focused = walk && doc.links.iter().any(|l| shown(l) && !l.muted);
         let mut on =
             doc.links.iter().enumerate().filter(|(_, l)| shown(l) && !(focused && l.muted));
         Some(read(&mut on))
@@ -8390,7 +8393,7 @@ impl App {
             *held = None;
         }
         let (_, at) = held.as_ref()?;
-        self.page_visible(|mut on| {
+        self.page_visible(false, |mut on| {
             Iterator::find(&mut on, |(_, l)| l.at == *at).map(|(i, l)| (i, l.clone()))
         })
         .flatten()
@@ -11932,6 +11935,12 @@ impl App {
             (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) if ticket == *now => {
                 if was != *rail_idx {
                     self.hand_left.borrow_mut().take();
+                    // A pick is the row's it was made on (T-1595): a hand's
+                    // and its asker's session share a conversation, not a
+                    // pick, so the landed row's Enter and tips are its own.
+                    if self.page_link.borrow().is_some() {
+                        self.let_go_link();
+                    }
                     // The move that read an ask's conversation landed here.
                     let reading = matches!(self.rail_row(),
                         Some(RailRow::Session(s)) if self.page_reading.get() == Some(s.id));

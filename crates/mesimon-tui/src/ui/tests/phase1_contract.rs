@@ -382,3 +382,80 @@ fn of_two_hands_without_a_transcript_the_selected_ones_links_walk() {
         }
     }
 }
+
+/// T-1595 review: a pick belongs to the row it was made on. Stepping to
+/// another hand of the same asker, linked or not, or to its session lets
+/// it go, so Enter is the landed row's and the old key tips to the pointer.
+#[test]
+fn a_rail_step_lets_the_hands_pick_go() {
+    for (second, transcript) in [
+        ("Close T-2 after?", false),
+        ("Close it after?", false),
+        ("Close T-2 after?", true),
+        ("Close it after?", true),
+    ] {
+        let mut b = board(2, false);
+        let t = b.ticket_mut(ulid_n(5)).unwrap();
+        t.open_hands[0].reason = "Keep T-1 as it is?".into();
+        t.open_hands[1].reason = second.into();
+        let mut path = None;
+        if transcript {
+            let rows: String = ["Keep T-1 as it is?", second]
+                .iter()
+                .enumerate()
+                .map(|(n, reason)| {
+                    let row = json!({
+                        "uuid": format!("r{n}"), "type": "assistant",
+                        "timestamp": format!("2024-11-07T10:0{n}:00Z"),
+                        "message": {"role": "assistant", "content": [{
+                            "type": "tool_use", "id": format!("r{n}"),
+                            "name": "mcp__mesimon__raise_hand", "input": {"reason": reason}
+                        }]}
+                    });
+                    format!("{row}\n")
+                })
+                .collect();
+            let p = write_transcript(&format!("hand-step-{}", second.len()), &rows);
+            b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+                Some(p.to_string_lossy().into_owned());
+            path = Some(p);
+        }
+        let mut app = app_graphite(b);
+        hand_rail::open_ticket(&mut app);
+        app.poll_page_transcript();
+        app.now = || 1_000_000;
+        let case = format!("{second:?} transcript={transcript}");
+
+        select_open_hand(&mut app, "h1");
+        let _ = render(&app, 120, 30);
+        next_link(&mut app);
+        assert_eq!(app.picked_link().map(|l| l.copied().1.to_string()).as_deref(), Some("T-1"));
+
+        select_open_hand(&mut app, "h2");
+        let frame = render(&app, 120, 30);
+        assert!(app.picked_link().is_none(), "{case}: the pick followed onto h2");
+        // The old key is plain words again: the pointer tips it.
+        let (x, y) = frame
+            .iter()
+            .enumerate()
+            .filter_map(|(y, l)| l.find("Keep T-1").map(|i| (l[..i].width(), y)))
+            .min()
+            .expect("h1's words on screen");
+        app.pointer.set(Some((x as u16 + 5, y as u16)));
+        let hover = render(&app, 120, 30).join("\n");
+        assert!(hover.contains("│ Decay treatments"), "{case}: T-1 tips on h2:\n{hover}");
+        app.pointer.set(None);
+
+        // And on the session's row, Enter is the row's.
+        select_open_hand(&mut app, "h1");
+        let _ = render(&app, 120, 30);
+        next_link(&mut app);
+        assert!(app.picked_link().is_some(), "{case}");
+        select_first_session(&mut app);
+        let _ = render(&app, 120, 30);
+        assert!(app.picked_link().is_none(), "{case}: the pick followed onto the session");
+        if let Some(p) = path {
+            std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+        }
+    }
+}
