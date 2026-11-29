@@ -21219,6 +21219,13 @@ fn golden_board_wake_open() {
     assert_ne!(Some(bolt.fg), app.theme.crown_text().fg, "never the crown's tint");
     golden("board_wake_open_120x30", &rows);
     golden("board_wake_open_80x24", &render(&app, 80, 24));
+    // With `p` off the cursor card draws no key row, so no `↯`: the words
+    // stay (the wake is never said nowhere).
+    app.peek = false;
+    let rows = render(&app, 120, 30);
+    assert!(!rows[..rows.len() - 2].iter().any(|l| l.contains('↯')), "{rows:#?}");
+    assert!(rows.iter().any(|l| l.contains("crown wakes")), "{rows:#?}");
+    app.peek = true;
     // The worker: its crown's words are counted, not said.
     app.cursor_col = 2;
     app.cursor_row = Some(0);

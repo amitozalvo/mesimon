@@ -373,10 +373,14 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         };
         // `↯` (T-1589): drawn on the open card's key row, and on a table
         // row only where its fields are; where it is drawn, the wakes it
-        // stands for leave the owed row.
+        // stands for leave the owed row. A card `p` left closed draws no
+        // key row (the card opens for `open` or an armed snooze, as
+        // `card::render` does), so there the words stay.
         let wake = app.wake_mark(t.id);
-        let (owed_row, ship_row) =
-            app.card_owed(t.id, wake && (!row || card::row_fields_drawn(ctx.width)));
+        let snooze = app.snooze_row(t.id);
+        let wake_drawn =
+            if row { card::row_fields_drawn(ctx.width) } else { open || snooze.is_some() };
+        let (owed_row, ship_row) = app.card_owed(t.id, wake && wake_drawn);
         let render = |open: bool, peek: Option<&crate::peek::Peek>| {
             card::render(
                 &ctx,
@@ -394,7 +398,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 app.doomed(t.id),
                 app.archiving(t.id),
                 unseen,
-                app.snooze_row(t.id).as_deref(),
+                snooze.as_deref(),
                 app.owed(t.id),
                 owed_row.as_deref(),
                 ship_row.as_deref(),

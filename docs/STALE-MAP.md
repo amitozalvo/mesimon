@@ -54114,6 +54114,9 @@ the corner's own rule:
 - **Open card:** on the key row before `↗`, as `↯ ↗  T-3`, in the owed mark's `quiet` grey
   (`↗` stays `faint`). Never the crown's tint or bold. `meta_row` also opens for `links || wake`,
   since the search preview names no key.
+- **A cursor card `p` left closed:** no key row is drawn, so `skip` is
+  `open || snooze.is_some()`, the card's own test, and the wake keeps its words there (cold-read
+  B1).
 - **Table row:** a four-cell slot before the tier inside `row_fields`, holding `↯` and now `↗`
   too (U5). The tier column does not move. Under 63 columns there are no fields, so the row keeps
   the wake's words.
