@@ -597,6 +597,20 @@ pub(super) struct Entering {
     pub(super) parked: bool,
 }
 
+/// How long an agy crown's pasted wake waits for its receipt before it
+/// reads `unconfirmed` (T-1588). Of 450 agy wakes delivered on two boards,
+/// 99% had their invocation within 11.2 s of the paste and the slowest
+/// healthy one 15.4 s; twice that is the bound.
+pub(super) const AGY_WAKE_MS: u64 = 30_000;
+
+/// The wake's owed entry, and so its `AgyWake`, waits `AGY_WAKE_MS` from
+/// the paste rather than `INFLIGHT_MS`.
+pub(super) fn agy_wake_window(owed: &mut crate::server::Owed) {
+    if let Some(at) = owed.expires.as_mut() {
+        *at += AGY_WAKE_MS - INFLIGHT_MS;
+    }
+}
+
 /// agy can accept tmux's keys without starting the prompt. Keep the sentence
 /// and its news until a matching invocation or a keyed read accounts for it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -613,6 +627,31 @@ pub(super) struct AgyWake {
     /// holding up later news or sending a second copy.
     #[serde(default)]
     pub(super) expires_ms: Option<u64>,
+}
+
+/// What an agy invocation's input says of a wake pasted as `text`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AgyReceipt {
+    /// The wake's words alone: the board's paste and its Enter.
+    Alone,
+    /// The wake's words, then a person's (T-1588): the paste stayed in the
+    /// box and the person typed beside it. The turn is theirs too.
+    WithPerson,
+}
+
+/// `words`, an invocation's `lastUserInput`, as a receipt of the wake
+/// `text`: the same words, or those words first and a person's after a
+/// break. Trailing blanks are the box's, not the words'.
+pub(super) fn agy_wake_receipt(text: &str, words: &str) -> Option<AgyReceipt> {
+    let (text, words) = (text.trim_end(), words.trim_end());
+    if text.is_empty() {
+        return None;
+    }
+    if words == text {
+        return Some(AgyReceipt::Alone);
+    }
+    let rest = words.strip_prefix(text)?;
+    rest.starts_with(char::is_whitespace).then_some(AgyReceipt::WithPerson)
 }
 
 pub(super) fn agy_wake_composer_ready(screen: &mesimon_backend_tmux::InputScreen) -> bool {
@@ -3548,6 +3587,9 @@ impl Daemon {
             self.crown_wake_failed(crown, id);
             return true;
         }
+        if let Some(owed) = self.owed.get_mut(&id) {
+            agy_wake_window(owed);
+        }
         let owed = &self.owed[&id];
         let hands = telling
             .raised
@@ -3573,29 +3615,40 @@ impl Daemon {
 
     /// Only the first invocation, naming the original pane and the wake's
     /// words, is a receipt. A later model call or another prompt is not.
-    pub(super) fn ack_agy_crown_wake(&mut self, id: uuid::Uuid, frame: &HookFrame) -> bool {
+    /// The words may be the wake followed by a person's own lines (T-1588):
+    /// a paste that met a turn agy was starting stays in its box, and the
+    /// person's next Enter sends both. Exactly one wake must match, an
+    /// exact one before one that leads.
+    pub(super) fn ack_agy_crown_wake(
+        &mut self,
+        id: uuid::Uuid,
+        frame: &HookFrame,
+    ) -> Option<AgyReceipt> {
         if frame.event != crate::agents::agy::PRE_INVOCATION
             || frame.payload["invocationNum"].as_u64() != Some(0)
         {
-            return false;
+            return None;
         }
         let (Some(pane), Some(words), Some(crown)) =
             (frame.pane.as_deref(), frame.payload["lastUserInput"].as_str(), self.board.crown)
         else {
-            return false;
+            return None;
         };
         if self.pane_of(id).as_deref() != Some(pane) {
-            return false;
+            return None;
         }
-        let mut matches = self
-            .crown_agy_wakes
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| w.session == id && w.pane == pane && w.text == words);
-        let Some((index, _)) = matches.next() else { return false };
-        if matches.next().is_some() {
-            return false;
-        }
+        let receipt = [AgyReceipt::Alone, AgyReceipt::WithPerson].into_iter().find_map(|kind| {
+            let mut matches = self.crown_agy_wakes.iter().enumerate().filter(|(_, w)| {
+                w.session == id && w.pane == pane && agy_wake_receipt(&w.text, words) == Some(kind)
+            });
+            let first = matches.next().map(|(index, _)| index);
+            match (first, matches.next()) {
+                (Some(index), None) => Some(Some((index, kind))),
+                (Some(_), Some(_)) => Some(None),
+                (None, _) => None,
+            }
+        });
+        let (index, kind) = receipt.flatten()?;
         let AgyWake { delivery, mut telling, text, wakes, hands, .. } =
             self.crown_agy_wakes.remove(index);
         if self.owed.get(&id).is_some_and(|o| o.receipt_id == delivery) {
@@ -3616,7 +3669,7 @@ impl Daemon {
         let news = self.apply_telling(telling, &wakes);
         self.crown_said(crown, &news);
         self.wake_landed(crown, &wakes);
-        true
+        Some(kind)
     }
 
     pub(super) fn expire_agy_crown_wakes(&mut self, now: u64) -> bool {
@@ -4054,7 +4107,7 @@ pub(in crate::server) mod tests {
             road: mesimon_core::road::Road::Hooks,
             payload: serde_json::json!({"invocationNum": 0, "lastUserInput": "another prompt"}),
         };
-        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+        assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
         assert!(!b.d.ack_prompt_hook(b.crown, b.seat, &frame));
         frame.payload["lastUserInput"] = words.into();
         b.d.on_observed_hook(frame.clone(), true);
@@ -4074,17 +4127,137 @@ pub(in crate::server) mod tests {
         assert_eq!(wake.unwrap().held.as_deref(), Some(WAKE_UNCONFIRMED));
         assert_eq!(b.d.crown_wake_blocked(b.crown), Some(WakeHold::Busy));
         frame.payload["invocationNum"] = 1.into();
-        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+        assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
         frame.payload["invocationNum"] = 0.into();
         frame.pane = Some("100:%4".into());
-        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+        assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
         frame.pane = Some(pane);
         let new_hand = mesimon_core::board::Raised { at: "@2".into(), ..old_hand };
         b.d.board.ticket_mut(b.worker).unwrap().raised = Some(new_hand.clone());
         b.d.on_hook(frame.clone());
         assert!(b.d.crown_agy_wakes.is_empty());
         assert_eq!(b.d.board.ticket(b.worker).unwrap().raised.as_ref(), Some(&new_hand));
-        assert!(!b.d.ack_agy_crown_wake(b.seat, &frame));
+        assert!(!b.d.prompts_heard.contains_key(&b.seat), "the wake alone is nobody's prompt");
+        assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
+    }
+
+    #[test]
+    fn agy_wake_receipts_take_the_wake_then_a_persons_lines() {
+        let wake = "T-1 \"Do it\" finished its turn ∙ get_ticket key=T-1 for state and notes";
+        let receipt = |words: &str| agy_wake_receipt(wake, words);
+        assert_eq!(receipt(wake), Some(AgyReceipt::Alone));
+        assert_eq!(receipt(&format!("{wake}\n")), Some(AgyReceipt::Alone));
+        assert_eq!(receipt(&format!("{wake}\ngo")), Some(AgyReceipt::WithPerson));
+        assert_eq!(receipt(&format!("{wake}\r\ngo\n")), Some(AgyReceipt::WithPerson));
+        assert_eq!(receipt(&format!("{wake} ok")), Some(AgyReceipt::WithPerson));
+        // Not the wake's words first, or not all of them.
+        assert_eq!(receipt(&format!("{wake}s")), None);
+        assert_eq!(receipt(&format!("go\n{wake}")), None);
+        assert_eq!(receipt(&wake[..wake.len() - 5]), None);
+        assert_eq!(receipt("another prompt"), None);
+        assert_eq!(agy_wake_receipt("", "go"), None);
+    }
+
+    /// An agy crown seat with one wake pasted as `words` at `at`, its owed
+    /// entry `agy_wake_window`'s, as `send_agy_crown_wake` leaves it.
+    fn agy_wake_bed(
+        name: &str,
+        words: &str,
+        at: u64,
+    ) -> (crate::server::crownask::ledger_tests::Bed, HookFrame) {
+        let mut b = crate::server::crownask::ledger_tests::bed(name);
+        let seat = &mut b.d.board.sessions[0];
+        seat.ticket = b.crown;
+        seat.kind = SessionKind::Agy;
+        let pane = seat.pane_key.clone().unwrap();
+        push_agy_wake(&mut b, words, at);
+        let frame = HookFrame {
+            session: b.seat.to_string(),
+            event: crate::agents::agy::PRE_INVOCATION.into(),
+            reason: None,
+            pane: Some(pane),
+            road: mesimon_core::road::Road::Hooks,
+            payload: serde_json::json!({"invocationNum": 0, "lastUserInput": words}),
+        };
+        (b, frame)
+    }
+
+    fn push_agy_wake(b: &mut crate::server::crownask::ledger_tests::Bed, words: &str, at: u64) {
+        let mut owed = crate::server::Owed::pasted(b.crown, Ack::CROWN_WAKE, at);
+        agy_wake_window(&mut owed);
+        let wake = CrownWake::new(b.worker, WakeCause::Delivered, None, None, Default::default());
+        b.d.crown_agy_wakes.push(AgyWake {
+            delivery: owed.receipt_id,
+            session: b.seat,
+            pane: b.d.board.sessions[0].pane_key.clone().unwrap(),
+            text: words.into(),
+            wakes: vec![wake],
+            telling: Telling::default(),
+            hands: Vec::new(),
+            expires_ms: owed.expires,
+        });
+        b.d.owed.insert(b.seat, owed);
+    }
+
+    fn agy_wake_held(b: &crate::server::crownask::ledger_tests::Bed) -> Option<String> {
+        let wake = b.d.pending_items().into_iter().find(|p| p.action == PendingAction::CrownWake);
+        wake.and_then(|w| w.held)
+    }
+
+    /// T-1588's four hits: the paste met a turn agy was starting from the
+    /// person's queued words and stayed in the box, and the person's next
+    /// Enter sent it with their own line. That invocation confirms the wake
+    /// and is the person's prompt too; a task's repeat of it is neither.
+    #[test]
+    fn a_wake_left_in_agys_box_is_confirmed_by_the_persons_enter() {
+        let words = "T-2 \"Do it\" delivered ∙ get_ticket key=T-2 for state and notes";
+        let (mut b, mut frame) = agy_wake_bed("agy-wake-coalesced", words, 0);
+        frame.payload["lastUserInput"] = "the person's queued words".into();
+        b.d.on_hook(frame.clone());
+        assert!(b.d.settle_owed(AGY_WAKE_MS));
+        assert_eq!(agy_wake_held(&b).as_deref(), Some(WAKE_UNCONFIRMED));
+        frame.payload["lastUserInput"] = format!("{words}\ngo").into();
+        b.d.on_observed_hook(frame.clone(), true);
+        assert_eq!(b.d.crown_agy_wakes.len(), 1, "a task wake repeats the previous input");
+        let heard = b.d.prompts_heard.get(&b.seat).copied();
+        b.d.on_hook(frame.clone());
+        assert!(b.d.crown_agy_wakes.is_empty(), "the wake and the person's line went in");
+        assert_eq!(agy_wake_held(&b), None);
+        assert_eq!(b.d.prompts_heard.get(&b.seat).copied(), Some(heard.unwrap_or(0) + 1));
+        // Two copies of one sentence: neither is the one the box sent.
+        push_agy_wake(&mut b, words, 0);
+        push_agy_wake(&mut b, words, 0);
+        assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
+        // An exact copy is the receipt before one its words lead.
+        let longer = format!("{words}\ngo");
+        b.d.crown_agy_wakes.clear();
+        push_agy_wake(&mut b, &longer, 0);
+        push_agy_wake(&mut b, words, 0);
+        assert_eq!(b.d.ack_agy_crown_wake(b.seat, &frame), Some(AgyReceipt::Alone));
+        assert_eq!(b.d.crown_agy_wakes.len(), 1);
+        assert_eq!(b.d.crown_agy_wakes[0].text, words);
+    }
+
+    /// T-1588's first hit: agy's invocation came 11.1 s after the paste.
+    /// It reads `sending` past `INFLIGHT_MS` and lands; a paste that never
+    /// starts a turn still reads `unconfirmed` at `AGY_WAKE_MS`.
+    #[test]
+    fn a_slow_agy_start_is_still_sending_and_a_lost_paste_is_unconfirmed() {
+        let words = "T-2 \"Do it\" delivered ∙ get_ticket key=T-2 for state and notes";
+        let (mut b, frame) = agy_wake_bed("agy-wake-slow", words, 0);
+        assert!(!b.d.settle_owed(INFLIGHT_MS));
+        assert!(!b.d.settle_owed(15_400));
+        assert_eq!(agy_wake_held(&b).as_deref(), Some(WAKE_SENDING));
+        assert_eq!(b.d.crown_wake_blocked(b.crown), Some(WakeHold::Ack));
+        b.d.on_hook(frame.clone());
+        assert!(b.d.crown_agy_wakes.is_empty());
+        assert!(b.d.owed.is_empty(), "the receipt settles the paste");
+        let at = 20_000;
+        push_agy_wake(&mut b, words, at);
+        assert!(!b.d.settle_owed(at + AGY_WAKE_MS - 1));
+        assert!(b.d.settle_owed(at + AGY_WAKE_MS));
+        assert_eq!(agy_wake_held(&b).as_deref(), Some(WAKE_UNCONFIRMED));
+        assert!(b.d.owed.is_empty());
     }
 
     #[test]

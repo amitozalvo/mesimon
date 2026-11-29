@@ -54349,3 +54349,35 @@ under it. T-1586 (`IMPROVEMENT` + `RESEARCH`, Blue, stopped on a plan) showed th
 - **Refuted:** two equal tints counting once (the test says two equal tints are two blocks, kept);
   colourless tags (already skipped by `blocks`); the prompt field, plan field and every side-by-side
   column height (a sweep over 8..40 rows found no foot without its hang there).
+## agy crown wakes: the person's Enter confirms a wake left in the box; a 30 s window (T-1588, 2026-11-29)
+
+The reported board's crown (agy) showed `wake unconfirmed` five times in an hour. Its native
+history refuted the filed reading that agy took each wake at once and that a coalesced
+input broke the match. In four hits, the person's words were queued in agy during a turn.
+agy turned them into a new step right after its `Stop`, and the daemon declared idle about
+1.5 s after that `Stop`, before the invocation. It read an empty, idle box and pasted the
+wake. The invocation 1.4–4 s later was the person's words. The wake stayed in agy's box,
+so `unconfirmed` was true. Minutes later the person typed a line under it and pressed
+Enter. That step is `{wake}\n{their line}`. The exact match refused it, and the attempt
+stayed on the crown card for good. The fifth hit was a slow start: the wake's own
+invocation came 11.1 s after the paste, past the 10 s window. Of 450 agy wakes delivered on
+two boards, 99% had their invocation within 11.2 s, and the slowest healthy one took 15.4 s.
+
+`ack_agy_crown_wake` now also takes the wake's words followed by a person's after a
+whitespace break (`agy_wake_receipt`). The words must still come first and whole, from the
+original pane and the first invocation, and exactly one wake must match, an exact one
+before one that leads. Such a turn is the person's prompt too: it counts in
+`prompts_heard` and lowers a hand on the crown ticket, as a typed prompt does, and its cause
+is Person. An agy crown wake's owed entry and `AgyWake` wait `AGY_WAKE_MS` (30 s), not
+`INFLIGHT_MS`. Refuted: extending the window on an `AgyTitle` turn-start edge. agy redraws
+its title within 10–15 ms of every paste, including all four box-stranded hits, so the
+edge says nothing about which words started the turn. Still open: the paste race
+itself. Nothing on the hook stream says agy is starting queued words between its `Stop`
+and the invocation. Holding an agy crown's wake for a few seconds after a `Stop` would
+avoid the race. It is not built here.
+
+Checks: `cargo ut`; `agy_e2e::` (61/61). The new unit tests failed with the old exact match
+and the 10 s window, by mutation. `agy_crown_keeps_an_unconfirmed_delivery_across_restart`
+now waits 45 s for the expiry, not 15. Rerun: `a_person_can_park_an_agy_plan_and_resume_the_conversation`
+failed once in the first file run and passed alone and in the second. No full workspace suite
+is owed: no file on that list changed.

@@ -2617,7 +2617,8 @@ fn agy_crown_keeps_an_unconfirmed_delivery_across_restart() {
     });
     std::fs::write(h.dir.join("ignore-next-submit"), "").unwrap();
     person_leaves(&sock, &seat.sid16(), person);
-    wait_until(Duration::from_secs(15), "the crown paste expired", || {
+    // An agy crown's wake waits 30 s for its invocation (T-1588).
+    wait_until(Duration::from_secs(45), "the crown paste expired", || {
         feed_count(h, "paste_unacked", crown) == 1
     });
     let ignored: Vec<String> = bed.jsonl("agy-ignored-submit.jsonl");

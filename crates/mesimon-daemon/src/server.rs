@@ -7313,13 +7313,16 @@ impl Daemon {
                         .as_str()
                         .or(frame.payload["lastUserInput"].as_str());
                     let agy_wake = self.ack_agy_crown_wake(id, &frame);
-                    if agy_wake {
+                    if agy_wake.is_some() {
                         self.frame_words = words.map(str::to_owned);
+                        dirty = true;
                     }
                     self.crown_prompted(t);
-                    if agy_wake {
+                    // A wake the person sent on with their own lines
+                    // (T-1588) is their prompt as well: the reads below
+                    // that stand for a person take it.
+                    if agy_wake == Some(crownwake::AgyReceipt::Alone) {
                         automatic_prompt = true;
-                        dirty = true;
                     } else if let Some(delivery) = self.take_board_prompt(id, words) {
                         automatic_prompt = true;
                         if self.owed.get(&id).is_some_and(|o| o.receipt_id == delivery) {
