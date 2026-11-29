@@ -208,6 +208,35 @@ impl StripeEnd {
     }
 }
 
+/// Close a stripe whose second tag is not on screen (T-1592): a `▁` foot
+/// whose row under it does not open on the `▀` hang, because the window
+/// ends there or the row is something else, goes back to the bar's whole
+/// cell. `lines` are the rows as drawn, the first tag's colour is the foot's
+/// ground.
+pub(crate) fn whole_unhung_feet(lines: &mut [Line<'static>]) {
+    let opens = |line: &Line<'static>, glyph: &str| {
+        line.spans
+            .iter()
+            .find(|s| !s.content.is_empty())
+            .is_some_and(|s| s.content.starts_with(glyph))
+    };
+    for i in 0..lines.len() {
+        if !opens(&lines[i], "▁") || lines.get(i + 1).is_some_and(|next| opens(next, "▀")) {
+            continue;
+        }
+        let Some(at) = lines[i].spans.iter().position(|s| !s.content.is_empty()) else { continue };
+        let ground = lines[i].spans[at].style.bg.unwrap_or(Color::Reset);
+        let cell = Span::styled(" ", Style::default().bg(ground));
+        let rest: String = lines[i].spans[at].content.chars().skip(1).collect();
+        if rest.is_empty() {
+            lines[i].spans[at] = cell;
+        } else {
+            lines[i].spans[at].content = rest.into();
+            lines[i].spans.insert(at, cell);
+        }
+    }
+}
+
 /// Put `cell` in the line's first cell, splitting a wider first span; the
 /// rest of the row stays where it was. A row that opens on a wide glyph is
 /// left alone rather than widened or cut.
@@ -323,6 +352,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A foot whose hang is not on screen is a whole bar again (T-1592).
+    #[test]
+    fn a_foot_without_its_hang_is_a_whole_bar() {
+        let theme = Theme::new(Flavor::Blue, Profile::TrueColor);
+        let worn = tags(2);
+        let end = StripeEnd::new(&theme, &worn, theme.bg).unwrap();
+        let row = || {
+            let mut l = Line::from(vec![
+                bar_spans(&theme, ' ', Style::default(), &worn, TagLevel::Rest).remove(0),
+                Span::raw(" Clean"),
+            ]);
+            end.foot(&mut l);
+            l
+        };
+        let mut gap = Line::default();
+        end.hang(&mut gap);
+        let mut hung = vec![row(), gap];
+        whole_unhung_feet(&mut hung);
+        assert_eq!(hung[0].spans[0].content, "▁", "the hang is there, the foot stays");
+        let mut clipped = vec![row()];
+        whole_unhung_feet(&mut clipped);
+        assert_eq!(clipped[0].spans[0].content, " ");
+        assert_eq!(clipped[0].spans[0].style.bg, Some(theme.pip(0)));
+        assert_eq!(clipped[0].width(), row().width());
     }
 
     /// The second tag ends the stripe: the last row keeps its bottom eighth

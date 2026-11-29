@@ -1090,6 +1090,9 @@ fn draw_flat(f: &mut Frame, area: Rect, app: &App, ci: usize, name: &str, flat: 
         }
     }
 
+    // A foot whose hang the window clips (T-1592) is a whole bar again.
+    let shown = out.len().min(usize::from(area.height));
+    crate::tags::whole_unhung_feet(&mut out[..shown]);
     f.render_widget(Paragraph::new(out), area);
     if let Some((row, rows, dx)) = shaken_rows {
         // `LPAD`, `GUT` and `RPAD` are each a cell, so one cell either way is

@@ -54331,3 +54331,15 @@ on mod. Both final e2e fixture audits were clean.
 ## T-1591 notifications without markdown
 
 Banner text (the agent's reply, a raised hand's reason, the ticket title) passes `rich::plain`/`plain_inline` in `notifier.rs` before the coalescer, so `**`, backticks, `#` and list marks no longer show. Done in the TUI notifier because core has no markdown parser.
+## A foot with no hang on screen is a whole bar (T-1592, 2026-11-30, the author: single visible tag should render a full block)
+
+A card wearing two coloured tags (T-1159) ended its bar with `▁`, the second tag's `▀` hanging in the row
+under it. T-1586 (`IMPROVEMENT` + `RESEARCH`, Blue, stopped on a plan) showed the `▁` gap with no hang.
+
+- **Fix:** `draw_flat` runs `tags::whole_unhung_feet` over the rows the window shows: a `▁` foot whose next
+  row does not open on `▀` goes back to the whole cell in the first tag's colour. Covers the hang falling
+  outside the area or being replaced, whatever the cause.
+- **Refuted:** two equal tints counting once (the test says two equal tints are two blocks, kept);
+  colourless tags (already skipped by `blocks`); the model of the hang for a prompt field, plan field and
+  every column height (a sweep over 8..40 rows found a foot without its hang nowhere), so the exact
+  state that lost the hang in T-1586 was not reproduced.
