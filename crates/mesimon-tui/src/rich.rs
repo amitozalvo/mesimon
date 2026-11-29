@@ -525,10 +525,7 @@ const MARK_PLACES: u32 = 1 << 17;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum MarkedLink {
     Ticket(String),
-    Forge {
-        reference: mesimon_core::links::ForgeRef,
-        scope_key: Option<String>,
-    },
+    Forge { reference: mesimon_core::links::ForgeRef, scope_key: Option<String> },
     PrUrl(String),
 }
 

@@ -1216,8 +1216,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 unheld_blocks_picked(app, ticket_id, width, rail_h as usize),
             )),
         };
-        let need =
-            hand_layout.as_ref().and_then(|(_, l)| l.span.as_ref()).map_or(0, |s| s.len() as u16 + 1);
+        let need = hand_layout
+            .as_ref()
+            .and_then(|(_, l)| l.span.as_ref())
+            .map_or(0, |s| s.len() as u16 + 1);
         // The rail keeps the rows its cursor's hand needs first (it scrolls
         // around that row in what it has), the preview the rest.
         let reserve = if reading.is_some() {
@@ -1244,8 +1246,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         ) as u16;
         let top = rail_y + rail_used + 1;
         let room = (rail_y + rail_h).saturating_sub(top) as usize;
-        if let (true, true, Some((key, layout))) =
-            (asked.is_none(), reading.is_none(), hand_layout)
+        if let (true, true, Some((key, layout))) = (asked.is_none(), reading.is_none(), hand_layout)
         {
             // The selected hand stays on screen: what `X` lowers is shown.
             let rows = bind_hand_view(app, key, layout, room, false);
@@ -3140,7 +3141,9 @@ fn conversation(
                 Vec::new()
             } else {
                 match selected_found {
-                    Some(sel) => crate::rich::render_all_with_link(clean, width, theme, newline, sel),
+                    Some(sel) => {
+                        crate::rich::render_all_with_link(clean, width, theme, newline, sel)
+                    }
                     None => crate::rich::render_all(clean, width, theme, newline),
                 }
             };
@@ -3267,6 +3270,7 @@ fn conversation(
                 at: (m.key, j),
                 link: link.clone(),
                 scope_ticket: entry.link_scopes.get(j).copied().flatten(),
+                muted: false,
             });
         }
         // Each message's ticket marks name places in its own table, kept
@@ -3275,7 +3279,8 @@ fn conversation(
         let table = tables.len() as u32;
         match source {
             Some(sel) => {
-                let (finished, marked) = finish(m, &crate::peek::sanitize(text), newline, Some(sel));
+                let (finished, marked) =
+                    finish(m, &crate::peek::sanitize(text), newline, Some(sel));
                 tables.push(Rc::new(marked));
                 rows.extend(finished);
             }
@@ -3294,8 +3299,12 @@ fn conversation(
     rows.pop();
     // The open hand the person is on (phase 1) stands out: its head and
     // every wrapped word keep the needs-you ink, and the rest of the
-    // conversation, other asks included, is muted, still readable.
+    // conversation, other asks included, is muted, still readable, its
+    // links too (T-1595).
     if let Some(focus) = focus {
+        for l in &mut links {
+            l.muted = !focus.contains(&l.row);
+        }
         for (i, row) in rows.iter_mut().enumerate() {
             if !focus.contains(&i) {
                 for span in &mut row.spans {
@@ -3423,12 +3432,7 @@ fn unheld_blocks(app: &App, ticket: ulid::Ulid, width: usize, room: usize) -> Ve
     bind_hand_view(app, key, layout, room, false)
 }
 
-fn unheld_blocks_picked(
-    app: &App,
-    ticket: ulid::Ulid,
-    width: usize,
-    room: usize,
-) -> HandLayout {
+fn unheld_blocks_picked(app: &App, ticket: ulid::Ulid, width: usize, room: usize) -> HandLayout {
     let hands = crate::transcript::unheld_hands(&app.board, ticket);
     let named: Vec<_> =
         hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(""))).collect();
@@ -3616,12 +3620,8 @@ fn hand_rows(
     // not; the `›` stays the open hand `X` would lower.
     let reading = app.reading_hand(ticket).or_else(|| picked.map(str::to_string));
     let owner = app.page_link_owner();
-    let selected_link = app
-        .page_link
-        .borrow()
-        .as_ref()
-        .filter(|(of, _)| Some(*of) == owner)
-        .map(|(_, at)| *at);
+    let selected_link =
+        app.page_link.borrow().as_ref().filter(|(of, _)| Some(*of) == owner).map(|(_, at)| *at);
     let now = mesimon_core::clock::now_ms();
     let mut rows: Vec<Line<'static>> = Vec::new();
     let mut doc_links: Vec<crate::app::PageLink> = Vec::new();
@@ -3680,6 +3680,7 @@ fn hand_rows(
                     at: ((0, idx), j),
                     link: link.clone(),
                     scope_ticket: None,
+                    muted: false,
                 });
             }
             rows.extend(body_lines);
@@ -3691,8 +3692,12 @@ fn hand_rows(
             }
         }
     });
-    // The open hand the person is on stands out; the others are muted.
+    // The open hand the person is on stands out; the others are muted,
+    // their links too (T-1595).
     if let Some(focus) = focus {
+        for l in &mut doc_links {
+            l.muted = !focus.contains(&l.row);
+        }
         for (i, row) in rows.iter_mut().enumerate() {
             if !focus.contains(&i) {
                 for s in &mut row.spans {
@@ -4297,7 +4302,9 @@ pub(super) fn rendered_with_link<T: AsRef<str>>(
             return Vec::new();
         }
         match sel {
-            Some(target) => crate::rich::render_all_with_link(src, width, &app.theme, newline, target),
+            Some(target) => {
+                crate::rich::render_all_with_link(src, width, &app.theme, newline, target)
+            }
             None => crate::rich::render_all(src, width, &app.theme, newline),
         }
     })

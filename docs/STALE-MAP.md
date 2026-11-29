@@ -54571,3 +54571,29 @@ and from the visit's cache while a big board omits them (`detail_omitted`, `comp
   - The full matrix: 109 of 110. The one red was webkit desktop `notes` on a "ResizeObserver
     loop completed" page error, the flake recorded above under 47404's run. It passed alone at
     all three webkit sizes (named rerun).
+
+## `^n` walks the selected hand's links (T-1595, 2026-11-30, "links walk / hover should work inside selected raise hand in ticket page")
+
+**The bug.** With a NEEDS YOU row selected, the page mutes the conversation around the hand,
+but `^n` still walked every link in the window from the bottom up. On the crown's page (agy,
+T-1534's hand naming T-1598) the first three presses picked T-1588, T-1493 and T-1493 again in the
+muted messages under the hand, and the hand's own key came fourth. A live pick on a muted link also
+hides every other tip (T-1576: a walk shows only its own), so the hand's keys looked dead to the
+pointer as well.
+
+**Changed.** `PageLink::muted` is set where the focus dims rows: `conversation` (the asker's
+transcript) and `hand_rows` (a session with no transcript, standalone and unheld hands). The
+walk (`App::page_visible`) takes only unmuted links while any is on screen. A hand with no link of
+its own leaves the muted words walkable. The session's row and an unselected page are unchanged.
+The pointer's hover was already right everywhere, muted rows included; it is untouched.
+
+**Refuted.** That hover or walk failed inside the hand's rows themselves: probes at 120×30 and
+80×24, with and without the live pane, with and without a transcript, and on the crown's real agy
+transcript tail all tipped and walked the hand's key once nothing below it was a live ticket.
+
+**Tests.** `phase1_contract::a_selected_hands_links_are_the_walk` (a hand over 16 later prompts
+naming T-2: `^n` picks T-1 and tips it, then none; the wide session row still walks T-2 first; a
+hand with no link walks T-2; both widths, live pane on and off) and
+`of_two_hands_without_a_transcript_the_selected_ones_links_walk`. Both fail without the filter.
+TUI-only: `cargo ut`, `cargo build --workspace`; no e2e names the changed functions, no golden
+moved, no post-merge suite owed.

@@ -286,3 +286,99 @@ mod last_read;
 
 #[path = "hand_invariant.rs"]
 mod hand_invariant;
+
+/// T-1595: with a hand selected, the conversation around it is muted and
+/// `^n` walks the hand's own links, not the muted messages under it; the
+/// walked key hangs its tip. A hand with no link leaves the walk the
+/// window's, and the session's row walks the whole window as before.
+#[test]
+fn a_selected_hands_links_are_the_walk() {
+    fn app_with(reason: &str, live: bool) -> (App, std::path::PathBuf) {
+        let mut b = board(1, false);
+        b.ticket_mut(ulid_n(5)).unwrap().open_hands[0].reason = reason.into();
+        let mut rows = vec![json!({
+            "uuid": "one", "type": "assistant", "timestamp": "2024-11-07T10:00:00Z",
+            "message": {"role": "assistant", "content": [{
+                "type": "tool_use", "id": "one", "name": "mcp__mesimon__raise_hand",
+                "input": {"reason": reason}
+            }]}
+        })];
+        for n in 0..16 {
+            rows.push(json!({
+                "uuid": format!("prompt-{n}"), "type": "user",
+                "timestamp": format!("2024-11-07T10:02:{n:02}Z"),
+                "message": {"role": "user", "content": format!("Review proof {n} with T-2.")}
+            }));
+        }
+        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        let path = write_transcript(&format!("hand-walk-{live}-{}", reason.len()), &text);
+        b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+            Some(path.to_string_lossy().into_owned());
+        let mut app = app_graphite(b);
+        hand_rail::open_ticket(&mut app);
+        app.poll_page_transcript();
+        if live {
+            app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+        }
+        app.now = || 1_000_000;
+        (app, path)
+    }
+    let walked = |app: &App| app.picked_link().map(|l| l.copied().1.to_string());
+    for (w, h) in [(120u16, 30u16), (80, 24)] {
+        for live in [false, true] {
+            let (mut app, path) = app_with("Merge after T-1 lands?", live);
+            select_open_hand(&mut app, "h1");
+            let _ = render(&app, w, h);
+            next_link(&mut app);
+            assert_eq!(walked(&app).as_deref(), Some("T-1"), "{w}x{h} live={live}");
+            let _ = cells(&app, w, h);
+            app.now = || 1_000_000 + 10 * crate::theme::TIP_RISE_MS;
+            let tip = lines_of(&cells(&app, w, h)).join("\n");
+            assert!(tip.contains("│ Decay treatments"), "{w}x{h} live={live}:\n{tip}");
+            // Its only link: past it, none, never a muted one.
+            next_link(&mut app);
+            assert_eq!(walked(&app), None, "{w}x{h} live={live}");
+
+            // On the wide page's session row the window is the walk, newest
+            // first (the narrow one previews that row otherwise).
+            if w >= 120 {
+                select_first_session(&mut app);
+                let _ = render(&app, w, h);
+                next_link(&mut app);
+                assert_eq!(walked(&app).as_deref(), Some("T-2"), "{w}x{h} live={live}");
+            }
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+            // A hand with no link of its own: the muted words still walk.
+            let (mut app, path) = app_with("Merge it now?", live);
+            select_open_hand(&mut app, "h1");
+            let _ = render(&app, w, h);
+            next_link(&mut app);
+            assert_eq!(walked(&app).as_deref(), Some("T-2"), "{w}x{h} live={live}");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+}
+
+/// T-1595 on the rows a conversation with no transcript draws: of two
+/// hands, the selected one's link is walked, not the muted other's.
+#[test]
+fn of_two_hands_without_a_transcript_the_selected_ones_links_walk() {
+    let mut b = board(2, false);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    t.open_hands[0].reason = "Keep T-1 as it is?".into();
+    t.open_hands[1].reason = "Close T-2 after?".into();
+    for (w, h) in [(120u16, 30u16), (80, 24)] {
+        let mut app = app_graphite(b.clone());
+        hand_rail::open_ticket(&mut app);
+        app.now = || 1_000_000;
+        for (id, key) in [("h1", "T-1"), ("h2", "T-2")] {
+            select_open_hand(&mut app, id);
+            let _ = render(&app, w, h);
+            next_link(&mut app);
+            assert_eq!(app.picked_link().map(|l| l.copied().1.to_string()).as_deref(), Some(key));
+            next_link(&mut app);
+            assert!(app.picked_link().is_none(), "{w}x{h} {id}: walked past its hand");
+        }
+    }
+}

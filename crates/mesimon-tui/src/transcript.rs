@@ -2151,7 +2151,8 @@ pub(crate) mod tests {
                 .expect("ticket"),
             );
         }
-        let raw_wake = "T-841 \"Reuse archived items\" raised its hand: \"Proposal ready for review\"; \
+        let raw_wake =
+            "T-841 \"Reuse archived items\" raised its hand: \"Proposal ready for review\"; \
             T-803 \"Disable deliveries\" has news from the forge (pipeline passed !192) ∙ \
             get_ticket key=T-841, T-803 for state and notes";
         let detail = "T-841 raised its hand; \
@@ -2217,7 +2218,11 @@ pub(crate) mod tests {
         assert_eq!(t.text(landed), raw_wake);
         assert_eq!(t.copy_text(landed), raw_wake);
         assert_eq!(
-            landed.crown.as_ref().and_then(|c| c.wake.as_deref()).and_then(|w| w[0].quote.as_deref()),
+            landed
+                .crown
+                .as_ref()
+                .and_then(|c| c.wake.as_deref())
+                .and_then(|w| w[0].quote.as_deref()),
             Some("Proposal ready for review")
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2303,7 +2308,8 @@ pub(crate) mod tests {
         for text in [&quoted, &fenced] {
             t.rows = vec![timed(20, RowKind::Prompt, text, 2_050)];
             t.set_acts(acts_of(&board, &book, &acts, crown), false);
-            let prompts: Vec<_> = t.messages().iter().filter(|m| m.kind == RowKind::Prompt).collect();
+            let prompts: Vec<_> =
+                t.messages().iter().filter(|m| m.kind == RowKind::Prompt).collect();
             assert_eq!(prompts.len(), 1);
             assert!(prompts[0].crown.is_none());
             assert_eq!(t.text(prompts[0]), text.as_str());
@@ -2333,11 +2339,9 @@ pub(crate) mod tests {
         let w1 = ulid::Ulid(841);
         let w2 = ulid::Ulid(803);
         let mut board = mesimon_core::board::Board::default();
-        for (id, key, title) in [
-            (crown, "T-1", "Crown"),
-            (w1, "T-841", "Archived items"),
-            (w2, "T-803", "Deliveries"),
-        ] {
+        for (id, key, title) in
+            [(crown, "T-1", "Crown"), (w1, "T-841", "Archived items"), (w2, "T-803", "Deliveries")]
+        {
             board.tickets.push(
                 serde_json::from_value(serde_json::json!({
                     "id": id, "short_key": key, "title": title, "column": "TODO",

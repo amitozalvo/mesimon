@@ -1799,6 +1799,9 @@ pub(crate) struct PageLink {
     pub at: LinkAt,
     pub link: TicketLink,
     pub scope_ticket: Option<ulid::Ulid>,
+    /// Drawn muted around the selected hand (phase 1): `^n` walks the
+    /// hand's own links while any of them is on screen (T-1595).
+    pub muted: bool,
 }
 
 /// A conversation link's place: its message's key and its place among
@@ -8349,8 +8352,12 @@ impl App {
         let doc = self.page_doc.borrow();
         let doc = doc.as_ref().filter(|d| Some(d.key) == v.key)?;
         let last = v.offset + v.page;
+        let shown = |l: &PageLink| l.row >= v.offset && l.row <= last;
+        // A selected hand's links are the walk while one is on screen; the
+        // muted conversation around it is walked only where it has none.
+        let focused = doc.links.iter().any(|l| shown(l) && !l.muted);
         let mut on =
-            doc.links.iter().enumerate().filter(|(_, l)| l.row >= v.offset && l.row <= last);
+            doc.links.iter().enumerate().filter(|(_, l)| shown(l) && !(focused && l.muted));
         Some(read(&mut on))
     }
 
