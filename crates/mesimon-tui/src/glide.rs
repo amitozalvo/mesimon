@@ -12,7 +12,8 @@
 //!   straight lines through the gaps alone — out of the card's end into the
 //!   gutter beside its column, along the gutter, along the empty row under
 //!   the column headers when a column lies between, down the gutter beside
-//!   the one it went to and into the card — never over a card;
+//!   the one it went to and into the card — never over a card; between
+//!   the two columns of a stacked pair, straight up or down their gutter;
 //! - **in**: the card fades in where it went, along the move, and the ghost
 //!   goes with that; a card that was open lands as its title row alone and
 //!   opens a row at a time;
@@ -131,13 +132,25 @@ fn ease(t: f32) -> f32 {
 /// card's), through the gaps alone. `corridor` is the empty row under the
 /// column headers, taken when a column lies between the two. Every run is
 /// straight, along a card's title row only in the gap beside its column.
+/// Two columns in one place (a stacked pair, T-1465) share their gutter:
+/// the trail goes straight up or down the left one (the right one for a
+/// place at the screen's edge), never round by the corridor (T-1590).
 pub(crate) fn route(from: &CardSpot, to: &CardSpot, right: bool, corridor: u16) -> Vec<(i32, i32)> {
     let row = |y: u16| i32::from(y) * 4 + 1;
     let col = |x: i32| x * 2;
     let (fx, fw, tx, tw) =
         (i32::from(from.x), i32::from(from.width), i32::from(to.x), i32::from(to.width));
-    let (exit, gs, gt, entry) =
-        if right { (fx + fw - 1, fx + fw, tx - 1, tx) } else { (fx, fx - 1, tx + tw, tx + tw - 1) };
+    // Which side of each card the trail leaves or enters by: (its end
+    // cell, the gutter cell beside it).
+    let left = |x: i32, _: i32| (x, x - 1);
+    let right_of = |x: i32, w: i32| (x + w - 1, x + w);
+    let (out_left, in_left) = match (fx == tx, right) {
+        (true, _) => (fx > 0, fx > 0),
+        (false, true) => (false, true),
+        (false, false) => (true, false),
+    };
+    let (exit, gs) = if out_left { left(fx, fw) } else { right_of(fx, fw) };
+    let (entry, gt) = if in_left { left(tx, tw) } else { right_of(tx, tw) };
     let (ys, yt) = (row(from.y), row(to.y));
     let mut pts = vec![(col(exit), ys), (col(gs), ys)];
     if gs == gt {
@@ -346,6 +359,22 @@ mod tests {
         }));
         assert_eq!(dots.first(), Some(&(122, 25)));
         assert_eq!(dots.last(), Some(&(118, 17)));
+    }
+
+    /// A stacked pair's two columns share a place (T-1465): a move between
+    /// them runs straight down (or up) the gutter on their left, never out
+    /// to the right and back across the column by the corridor (T-1590).
+    #[test]
+    fn a_move_within_a_stacked_place_stays_in_one_gutter() {
+        // IN PROGRESS's card down to the column stacked under it, at row 14.
+        let corners = route(&spot(31, 4), &spot(31, 14), true, 3);
+        assert_eq!(corners, vec![(62, 17), (60, 17), (60, 57), (62, 57)]);
+        // And back up.
+        let corners = route(&spot(31, 14), &spot(31, 4), false, 3);
+        assert_eq!(corners, vec![(62, 57), (60, 57), (60, 17), (62, 17)]);
+        // A place at the screen's left edge has no gutter there: the right one.
+        let corners = route(&spot(0, 4), &spot(0, 14), true, 3);
+        assert_eq!(corners, vec![(56, 17), (58, 17), (58, 57), (56, 57)]);
     }
 
     /// The lit stretch enters at the start, only moves forward, reaches the

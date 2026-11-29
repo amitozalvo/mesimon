@@ -54243,3 +54243,13 @@ Running `rich::render_all` markdown reflow on `hand_rows` (`open_first` budgets 
   goldens changed.
 - `cargo ut --no-fail-fast` (4,120 passed, 0 failed, 0 reruns) and `agy_e2e::` (61 passed, 0
   failed). No prompt/schema/wire change, so no live rig or post-merge full suite is owed.
+## A move within a stacked place runs straight down its gutter (T-1590, 2026-11-30, the author: "card move animation path takes unnecessary longer path when dest column is below source ∙ goes right and then circles back left, should stay left and go up / down")
+
+`glide::route` knew two directions, right and left, from the columns' order. A stacked pair
+(T-1465) puts the lower column in its upper's place, next in order, so a move down read as
+"right": out of the card's right end into the right gutter, up to the corridor under the
+headers, back over the column to the left gutter and down into the card. Now two cards at the
+same x are one place: the trail leaves by the left end, runs straight down (or up) the left
+gutter and enters by the left end; a place at the screen's left edge, with no gutter there,
+uses its right one. Moves between places are unchanged, the fades included (they still sweep
+along the column order). Test: `glide::tests::a_move_within_a_stacked_place_stays_in_one_gutter`.
