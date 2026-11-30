@@ -196,6 +196,7 @@ pub fn lane(t: &Ticket, r: &Reading) -> Option<Lane> {
         || t.manual_merge
         || !t.effective_execution_policy().allows_automation()
         || t.hand_raised()
+        || t.answer_pending()
     {
         return None;
     }

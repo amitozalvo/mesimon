@@ -97,6 +97,7 @@ impl Daemon {
             || self.board.ticket(ticket).is_none_or(|t| {
                 t.is_archived()
                     || t.hand_raised()
+                    || t.answer_pending()
                     || !t.effective_execution_policy().allows_automation()
             })
             || !self.session_takes_words(park.0)

@@ -267,7 +267,7 @@ impl AgentAdapter for Claude {
     }
 
     fn conversation_key(&self, record: &SessionRecord) -> Option<String> {
-        Some(record.claude_session_id.unwrap_or(record.id).to_string())
+        mesimon_core::board::SessionKind::Claude.conversation_key(record)
     }
 
     fn history_missing(&self, record: &SessionRecord) -> bool {

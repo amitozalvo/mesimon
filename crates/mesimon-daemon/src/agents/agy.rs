@@ -50,7 +50,8 @@
 
 mod history;
 pub mod spinner;
-pub(crate) use history::confirms_dispatch;
+pub(crate) use history::{confirms_dispatch, locate_ask};
+pub use history::{hand_receipt, native_hand_record, NativeHandRecord};
 
 use std::path::{Path, PathBuf};
 
@@ -471,6 +472,12 @@ fn prepare(context: &LaunchContext<'_>, trusted: &[String]) -> Result<(PathBuf, 
         let eager = eager_tools(context.tools, context.brief, context.crowned);
         if !eager.is_empty() {
             config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"] = Value::Object(eager);
+        }
+        // agy's lazy schema files are shared across sessions and Mesimon
+        // versions. Publish this seat's answerable-hand schema directly.
+        if matches!(context.tools, AgentTools::Annotate | AgentTools::Full) {
+            config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"]["raise_hand"] =
+                json!({"eager": true});
         }
         write_private(&mcp, &config)?;
     } else if let Err(e) = std::fs::remove_file(&mcp) {
@@ -1049,7 +1056,7 @@ impl AgentAdapter for Agy {
     }
 
     fn conversation_key(&self, record: &SessionRecord) -> Option<String> {
-        record.agy_conversation_id.clone()
+        mesimon_core::board::SessionKind::Agy.conversation_key(record)
     }
 
     /// No id is no conversation: agy mints one at the first prompt. A known
@@ -2128,7 +2135,10 @@ mod tests {
         assert_eq!(pair(&args, "--sock"), [paths.orch_sock().display().to_string()]);
         assert_eq!(pair(&args, "--session"), [ctx.session.to_string()]);
         assert_eq!(pair(&args, "--tools"), [AgentTools::Full.word()]);
-        assert_eq!(server["tools"], json!({"get_ticket": {"eager": true}}));
+        assert_eq!(
+            server["tools"],
+            json!({"get_ticket": {"eager": true}, "raise_hand": {"eager": true}})
+        );
         use std::os::unix::fs::PermissionsExt;
         let mode =
             std::fs::metadata(dir.join(".agents/mcp_config.json")).unwrap().permissions().mode();
@@ -2153,7 +2163,10 @@ mod tests {
         let hooks = read_json(&dir.join(".agents/hooks.json"));
         assert_eq!(hooks["mesimon"]["SessionStart"].as_array().unwrap().len(), 1);
         let config = read_json(&dir.join(".agents/mcp_config.json"));
-        assert!(config["mcpServers"][mesimon_core::mcp::SERVER_NAME].get("tools").is_none());
+        assert_eq!(
+            config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"],
+            json!({"raise_hand": {"eager": true}})
+        );
 
         // T-1511: a crowned agy seat marks the core crown MCP tools eager even
         // when the worker brief is off, narrowed to what the column admits.

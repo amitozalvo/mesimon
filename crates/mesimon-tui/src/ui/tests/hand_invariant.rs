@@ -68,6 +68,7 @@ fn closed_rows_no_rail() -> Board {
     for n in 1..=5 {
         t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
             hand: mesimon_core::person_hand::OpenHand {
+                details: Default::default(),
                 id: format!("old-{n}"),
                 at_ms: original.at_ms - 600_000 + n * 60_000,
                 by: original.by.clone(),

@@ -99,6 +99,7 @@ fn codex_external_opaque_identity_survives_provider_switch_and_restart_without_f
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         });

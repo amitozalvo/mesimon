@@ -5586,3 +5586,229 @@ fn pr_preview_reads_gitlabs_head_pipeline_in_one_call() {
     drop(h);
     let _ = std::fs::remove_dir_all(stub);
 }
+
+#[test]
+fn phase2_permission_reads_the_named_reviewed_pr_at_acceptance_and_again_at_dispatch() {
+    use serde_json::{json, Value};
+    let files = TestFixture::new("answer-forge-cli");
+    let dir = &files.dir;
+    let gh = dir.join("gh");
+    write(&gh, GH_STUB);
+    std::fs::set_permissions(gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let prs = dir.join("prs.json");
+    let view = dir.join("view.43.json");
+    let log = dir.join("calls.log");
+    let head = "71bc".repeat(10);
+    let later = "71bc".to_owned() + &"df".repeat(18);
+    write(&prs, "[]");
+    write(&view, &numbered_pr(43, "other/work", &head, false));
+    let Some(h) = Harness::boot_with_env(
+        "answer-forge",
+        Some(RECORDING_STUB),
+        &[
+            ("PATH", &path),
+            ("MSMN_GH_PRS", prs.to_str().unwrap()),
+            ("MSMN_GH_LOG", log.to_str().unwrap()),
+            ("MESIMON_NOTIFY", "off"),
+            ("MESIMON_SOUND", "off"),
+            ("MESIMON_FORGE_EVERY_MS", "600000"),
+        ],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "hello\n");
+    git(&h.repo, &["remote", "add", "origin", "https://github.com/example/forge.git"]);
+    let mut c = h.client("answer-forge");
+    c.open_to_new("TODO");
+    through_prs(&mut c);
+    let t = c.create_ticket("Review the export change");
+    let s = c.spawn_claude(t);
+    h.prompt_turn(&mut c, s);
+    let url = "https://github.com/example/forge/pull/43";
+    let words = format!("Post my review on PR #43 at {head}.");
+    let mut shim = Shim::start(&h.paths.orch_sock(), s);
+    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    shim.notify("notifications/initialized");
+    let open = |shim: &mut Shim, reason: &str| {
+        let ask = shim.call_ok("raise_hand",json!({"reason":reason,
+            "operation":uuid::Uuid::new_v4(),"ask":{"kind":"decision","why":"The checks passed.",
+            "url":url,"options":[words,"Hold the review."],"forge_target":{
+            "forge":"github","project":"example/forge","number":43,"head_oid":head,"action":"review"}}}));
+        ask["id"].as_str().unwrap().to_owned()
+    };
+    let answer = |id: &str| {
+        serde_json::from_value(json!({"cmd":"send_hand_answers","ticket":t,
+        "operation":uuid::Uuid::new_v4(),"answers":[{"id":id,"revision":1,"kind":"answer","text":words}]})).unwrap()
+    };
+    // A new decision for each case. Only the stub forge changes after the raise.
+    for (reason, changed) in [
+        ("Post the style review?", numbered_pr(43, "other/work", &later, false)),
+        ("Post the accessibility review?", closed_pr(43, "other/work", &head)),
+        ("Post the validation review?", "gone".into()),
+        ("Post the export review?", numbered_pr(44, "other/work", &head, false)),
+        (
+            "Post the import review?",
+            numbered_pr(43, "other/work", &head, false).replace("example/forge", "other/forge"),
+        ),
+    ] {
+        write(&view, &numbered_pr(43, "other/work", &head, false));
+        let id = open(&mut shim, reason);
+        write(&view, &changed);
+        assert!(matches!(c.request(answer(&id)), Response::Err { .. }));
+        assert!(!h.got().contains(&words));
+    }
+    write(&view, &numbered_pr(43, "other/work", &head, false));
+    let id = open(&mut shim, "Post the final review?");
+    let receipt = serde_json::to_value(c.request(answer(&id))).unwrap();
+    assert_eq!(receipt["status"], "queued");
+    write(&view, &numbered_pr(43, "other/work", &later, false));
+    h.end_turn(&mut c, s);
+    wait_until(
+        Duration::from_secs(15),
+        "the exact head changed before queued permission left",
+        || {
+            let view: Value = shim.call_ok("get_ticket", json!({}));
+            view["open_hands"].as_array().unwrap().iter().any(|h| {
+                h["id"] == id && h["status"] == "stale" && h["responses"][0]["text"] == words
+            })
+        },
+    );
+    assert!(!h.got().contains(&words));
+    let calls = std::fs::read_to_string(log).unwrap();
+    assert!(calls.lines().any(|l| l.starts_with("pr view 43")), "{calls}");
+    assert!(!calls.lines().any(|l| l.starts_with("pr review") || l.starts_with("pr merge")));
+    assert!(prs_of(&mut c).iter().all(|p| p.ticket != t || p.reviewed));
+}
+
+#[test]
+fn phase2_files_link_preserves_the_typed_grant_across_both_live_forge_reads() {
+    copied_review_permission("github.com", "example/forge");
+}
+
+#[test]
+fn phase2_reserved_project_names_guard_grants_at_acceptance_and_dispatch() {
+    copied_review_permission("github.com", "example/pull");
+    copied_review_permission("gitlab.example.com", "group/pull/9/merge_requests/project");
+}
+
+fn copied_review_permission(host: &str, project: &str) {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    let cli = TestFixture::new("review-tab-cli");
+    let github = host == "github.com";
+    let (forge, bin, stub, route, tab) = if github {
+        ("github", "gh", GH_STUB, "pull", "files")
+    } else {
+        ("gitlab", "glab", GLAB_STUB, "-/merge_requests", "diffs")
+    };
+    let executable = cli.dir.join(bin);
+    write(&executable, stub);
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let prs = cli.dir.join("prs.json");
+    let mr = cli.dir.join("mr");
+    let view = cli.dir.join(if github { "view.43.json" } else { "mr.43" });
+    let log = cli.dir.join("calls.log");
+    let head = "37".repeat(20);
+    let url = format!("https://{host}/{project}/{route}/43");
+    let tab_url = format!("{url}/{tab}#diff");
+    let set_head = |head: &str| {
+        let row = if github {
+            numbered_pr(43, "other/work", head, false).replace("example/forge", project)
+        } else {
+            json!({"iid":43,"web_url":url,"state":"opened","source_branch":"other/work",
+                "target_branch":"main","sha":head,"draft":false,"detailed_merge_status":"mergeable"}).to_string()
+        };
+        write(&view, &row);
+    };
+    write(&prs, "[]");
+    set_head(&head);
+    let path = format!("{}:{}", cli.dir.display(), std::env::var("PATH").unwrap());
+    let Some(h) = Harness::boot_with_env(
+        "files-link",
+        Some(RECORDING_STUB),
+        &[
+            ("PATH", &path),
+            ("MSMN_GH_PRS", prs.to_str().unwrap()),
+            ("MSMN_GH_LOG", log.to_str().unwrap()),
+            ("MSMN_GLAB_MRS", prs.to_str().unwrap()),
+            ("MSMN_GLAB_MR", mr.to_str().unwrap()),
+            ("MSMN_GLAB_LOG", log.to_str().unwrap()),
+            ("MESIMON_NOTIFY", "off"),
+            ("MESIMON_SOUND", "off"),
+            ("MESIMON_FORGE_EVERY_MS", "600000"),
+        ],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, "a.txt", "file");
+    git(&h.repo, &["remote", "add", "origin", &format!("https://{host}/{project}.git")]);
+    let mut c = h.client("files-link");
+    c.open_to_new("TODO");
+    through_prs(&mut c);
+    let t = c.create_ticket("Review file changes");
+    let sid = c.spawn_claude(t);
+    h.prompt_turn(&mut c, sid);
+    let mut shim = Shim::start(&h.paths.orch_sock(), sid);
+    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    shim.notify("notifications/initialized");
+    let unbound = shim.call_ok(
+        "raise_hand",
+        json!({"reason":"Review this change?",
+        "ask":{"kind":"decision","why":"CI passed.","url":tab_url,"options":["Grant","Hold"]}}),
+    );
+    let send = |id: &serde_json::Value, text: &str| {
+        serde_json::from_value(
+            json!({"cmd":"send_hand_answers","ticket":t,"operation":uuid::Uuid::new_v4(),
+        "answers":[{"id":id,"revision":1,"kind":"answer","text":text}]}),
+        )
+        .unwrap()
+    };
+    assert!(matches!(c.request(send(&unbound["id"], "Grant")), Response::Err { .. }), "{tab_url}");
+    assert!(c
+        .board()
+        .ticket(t)
+        .unwrap()
+        .open_hands
+        .iter()
+        .find(|hand| hand.id == unbound["id"].as_str().unwrap())
+        .unwrap()
+        .responses
+        .is_empty());
+    let unsupported = shim.call_ok(
+        "raise_hand",
+        json!({"reason":"Review the linked resource?",
+        "ask":{"kind":"decision","why":"CI passed.","url":format!("{url}/unknown"),
+               "options":["Grant","Hold"]}}),
+    );
+    assert!(matches!(c.request(send(&unsupported["id"], "Grant")), Response::Err { .. }));
+    let job = if github { "actions/runs" } else { "-/jobs" };
+    let wrong_project = format!("https://{host}/{project}/another/{job}/73");
+    let denied = shim.call_err(
+        "raise_hand",
+        json!({"reason":"Release the reviewed revision?",
+        "ask":{"kind":"step","why":"Staging awaits this release.","url":wrong_project,
+        "forge_target":{"forge":forge,"project":project,"number":43,"head_oid":head,
+        "action":"release","run":73,"environment":"staging"}}}),
+    );
+    assert!(denied.contains("resource") || denied.contains("exact run"), "{denied}");
+    let grant = format!("Post my review on PR #43 at {head}.");
+    let r = shim.call_ok(
+        "raise_hand",
+        json!({"reason":"Post the review?","ask":{"kind":"decision",
+        "why":"The checks passed.","url":tab_url,
+        "options":["Keep reading",grant],"forge_target":{"forge":forge,"project":project,
+        "number":43,"head_oid":head,"action":"review","grant":grant}}}),
+    );
+    assert!(matches!(c.request(send(&r["id"], &grant)), Response::HandReceipt { .. }));
+    set_head(&"38".repeat(20));
+    h.end_turn(&mut c, sid);
+    wait_until(
+        Duration::from_secs(15),
+        "the changed review head holds the copied-tab grant",
+        || c.board().ticket(t).unwrap().open_hands.iter().any(|hand| hand.status == "stale"),
+    );
+    assert!(!h.got().contains(&grant));
+    let calls = std::fs::read_to_string(log).unwrap();
+    assert!(!calls.lines().any(|l| l.starts_with("pr review") || l.starts_with("pr merge")));
+}

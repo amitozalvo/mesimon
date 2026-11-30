@@ -5638,3 +5638,97 @@ mod tests {
         assert_eq!(set[0].merged_ms, 0, "an older file names no merge time");
     }
 }
+
+/// Fresh read for a ticket-page permission. The authenticated CLI is used only
+/// against the checkout's own remote. A changed identity or an unreadable run holds it.
+pub(crate) fn verify_ask(
+    repo: &Path,
+    path: Option<&str>,
+    ask: &mesimon_core::person_hand::AskSpec,
+) -> bool {
+    let Some(target) = &ask.forge_target else { return false };
+    let Some(remote) = remote_of(repo, "HEAD") else { return false };
+    let Some(forge) = Forge::from_word(&target.forge) else { return false };
+    let Some(resource) = ask.url.as_deref().and_then(|url| forge::permission_resource(url).ok())
+    else {
+        return false;
+    };
+    if resource.forge != forge
+        || resource.run != (target.action == "release")
+        || Some(resource.number) != (if resource.run { target.run } else { Some(target.number) })
+    {
+        return false;
+    }
+    let url = resource.url;
+    if resource.project != target.project
+        || remote.path != resource.project
+        || !url.starts_with(&format!("https://{}/{}/", remote.host, remote.path))
+    {
+        return false;
+    }
+    let Some(cli) = find_cli(forge, path) else { return false };
+    let q = RepoQuery { remote, cli, viewer: None, dir: repo.into() };
+    let Ok(pr) = read_one(&q, target.number) else { return false };
+    if !pr.state.is_open()
+        || pr.head_oid != target.head_oid
+        || !forge::url_names(&pr.url, &target.project, target.number)
+    {
+        return false;
+    }
+    if target.action != "release" {
+        return forge::same_url(&pr.url, &url);
+    }
+    let (Some(run), Some(env)) = (target.run, &target.environment) else { return false };
+    let read = |path: &str| {
+        q.api(path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    };
+    match forge {
+        Forge::GitLab => read(&format!("projects/{}/jobs/{run}", q.project())).is_some_and(|job| {
+            job["id"] == run
+                && job["commit"]["id"] == target.head_oid
+                && job["web_url"] == url
+                && job["environment"]["name"] == *env
+        }),
+        Forge::GitHub => {
+            let path = format!("repos/{}/actions/runs/{run}", q.remote.path);
+            github_release_waits(&path, run, &target.head_oid, &url, env, read)
+        }
+    }
+}
+
+/// A workflow's name cannot identify a release environment. The run's own
+/// pending deployments bind the environment to this exact head and URL.
+fn github_release_waits(
+    path: &str,
+    run: u64,
+    head: &str,
+    url: &str,
+    environment: &str,
+    read: impl Fn(&str) -> Option<serde_json::Value>,
+) -> bool {
+    read(path).is_some_and(|r| r["id"] == run && r["head_sha"] == head && r["html_url"] == url)
+        && read(&format!("{path}/pending_deployments")).is_some_and(|rows| {
+            rows.as_array().is_some_and(|envs| {
+                envs.iter().any(|item| item["environment"]["name"] == environment)
+            })
+        })
+}
+
+#[cfg(test)]
+mod release_answer {
+    use super::github_release_waits;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_requested_workflow_run_head_and_pending_environment_can_match() {
+        let read = |path: &str| match path {
+            "runs/73" => Some(json!({"id":73,"head_sha":"reviewed","html_url":"run-url"})),
+            "runs/73/pending_deployments" => Some(json!([{"environment":{"name":"staging"}}])),
+            _ => None,
+        };
+        assert!(github_release_waits("runs/73", 73, "reviewed", "run-url", "staging", read));
+        assert!(!github_release_waits("runs/73", 73, "another", "run-url", "staging", read));
+        assert!(!github_release_waits("runs/73", 73, "reviewed", "run-url", "production", read));
+        assert!(!github_release_waits("runs/74", 74, "reviewed", "run-url", "staging", read));
+    }
+}

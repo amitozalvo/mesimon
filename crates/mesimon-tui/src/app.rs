@@ -20777,6 +20777,7 @@ impl App {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: true,
             uploads: Vec::new(),
         });
@@ -20898,6 +20899,7 @@ impl App {
             accept_plan,
             plan,
             tier,
+            recipient: None,
             resend: false,
             uploads,
         };
@@ -24339,6 +24341,7 @@ mod tests {
         let mut b = board_three_columns();
         b.tickets[0].woke_at = Some("@100".into());
         b.tickets[0].open_hands = vec![mesimon_core::person_hand::OpenHand {
+            details: Default::default(),
             id: "h1".into(),
             by: "agent:x".into(),
             at_ms: 100_000,
@@ -37686,6 +37689,7 @@ mod tests {
         for id in [1u128, 2] {
             b.tickets.iter_mut().find(|t| t.id == ulid::Ulid(id)).unwrap().open_hands =
                 vec![mesimon_core::person_hand::OpenHand {
+                    details: Default::default(),
                     id: format!("h{id}"),
                     by: "agent:x".into(),
                     at_ms: 100_000,

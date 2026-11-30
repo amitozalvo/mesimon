@@ -1014,6 +1014,7 @@ mod tests {
                 reply(
                     &mut reader,
                     Response::Hello {
+                        bound_prompts: false,
                         version,
                         daemon_pid: 123,
                         build: "0.0.1".into(),
@@ -1050,6 +1051,7 @@ mod tests {
                 // A client that gave up has hung up: the late answer may
                 // meet a closed socket.
                 let hello = serde_json::to_string(&Response::Hello {
+                    bound_prompts: false,
                     version: PROTOCOL_VERSION,
                     daemon_pid: 7,
                     build: String::new(),
@@ -1080,6 +1082,7 @@ mod tests {
             reply(
                 &mut reader,
                 Response::Hello {
+                    bound_prompts: false,
                     version: 99,
                     daemon_pid: 123,
                     build: String::new(),
@@ -1285,6 +1288,7 @@ mod tests {
                 }
             };
             let hello = Response::Hello {
+                bound_prompts: false,
                 version: PROTOCOL_VERSION,
                 daemon_pid: 123,
                 build: "0.0.1".into(),

@@ -86,6 +86,7 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
         accept_plan: false,
         plan: true,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {
@@ -108,6 +109,7 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
             accept_plan: false,
             plan: true,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -156,6 +158,7 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
         accept_plan: false,
         plan: true,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {
@@ -199,6 +202,7 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
             accept_plan: false,
             plan: true,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),

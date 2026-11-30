@@ -303,6 +303,7 @@ fn a_prompt_with_a_picture_keeps_it_with_the_ticket_and_links_it_in_the_words() 
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads,
     };
@@ -400,6 +401,7 @@ fn queued_files_survive_restart_and_ticket_lifecycle_with_a_clean_worktree() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads,
     };
@@ -519,6 +521,7 @@ fn queued_start_keeps_its_file_and_words_across_daemon_restart() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: vec![upload],
     });

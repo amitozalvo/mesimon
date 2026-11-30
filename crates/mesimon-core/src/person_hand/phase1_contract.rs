@@ -6,7 +6,13 @@ const B: Uuid = Uuid::from_u128(2);
 const AUTHOR: &str = "agent:00000000-0000-0000-0000-000000000001";
 
 fn hand(id: &str, reason: &str, at_ms: u64) -> OpenHand {
-    OpenHand { id: id.into(), by: AUTHOR.into(), at_ms, reason: reason.into() }
+    OpenHand {
+        id: id.into(),
+        by: AUTHOR.into(),
+        at_ms,
+        reason: reason.into(),
+        ..Default::default()
+    }
 }
 
 fn pair() -> PersonHands {

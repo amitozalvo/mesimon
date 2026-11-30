@@ -1,0 +1,199 @@
+//! Phase 2 through the MCP executable, the local socket, a private pane and restart.
+use crate::common::*;
+use mesimon_core::command::{Command, Response};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn shim(h: &Harness, sid: uuid::Uuid) -> Shim {
+    let mut s = Shim::start(&h.paths.orch_sock(), sid);
+    s.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    s.notify("notifications/initialized");
+    s
+}
+
+fn typed(s: &mut Shim, reason: &str) -> String {
+    let r = s.call_ok(
+        "raise_hand",
+        json!({"reason":reason,"ask":{
+        "kind":"question","why":"The export needs a destination."
+    },"operation":uuid::Uuid::new_v4()}),
+    );
+    assert_eq!((&r["revision"], &r["route"]), (&json!(1), &json!("person")), "{r}");
+    r["id"].as_str().unwrap().to_owned()
+}
+
+fn submit(t: ulid::Ulid, id: &str, op: uuid::Uuid, words: &str) -> Command {
+    serde_json::from_value(json!({"cmd":"send_hand_answers","ticket":t,"operation":op,
+        "answers":[{"id":id,"revision":1,"kind":"clarify","text":words}]}))
+    .unwrap()
+}
+
+fn status(shim: &mut Shim, id: &str) -> Value {
+    let view = shim.call_ok("get_ticket", json!({}));
+    view["open_hands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["id"] == id)
+        .expect("the asker retains its outstanding clarification")
+        .clone()
+}
+
+#[test]
+fn old_shim_receipt_and_typed_dedup_withdrawal_and_replacement_share_the_real_writer() {
+    let Some(h) = Harness::boot_with_env(
+        "answer-shim",
+        Some(SILENT_STUB),
+        &[("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("answer-shim");
+    c.open_to_new("TODO");
+    let t = c.create_ticket("Export destination");
+    let sid = c.spawn_claude(t);
+    let mut s = shim(&h, sid);
+    let legacy = s.call_ok("raise_hand", json!({"reason":"Review the log"}));
+    assert_eq!(legacy["status"], "opened");
+    assert_eq!(legacy["stays"], "This hand stays until the person lowers it or you withdraw it.");
+    assert!(legacy.get("revision").is_none());
+    let old = typed(&mut s, "Where should the CSV go?");
+    assert_eq!(typed(&mut s, "Where should the CSV go?"), old);
+    assert!(!s.call_err("lower_hand", json!({"id":old})).is_empty());
+    assert!(!s
+        .call_err("raise_hand", json!({"id":old,"reason":"Silently change destination?"}))
+        .is_empty());
+    let change = json!({"id":old,"revision":1,"operation":uuid::Uuid::new_v4(),
+                        "reason":"The CSV export was cancelled."});
+    let withdrawn = s.call_ok("lower_hand", change.clone());
+    assert_eq!(withdrawn["status"], "withdrawn");
+    assert_eq!(s.call_ok("lower_hand", change), withdrawn);
+    let next = typed(&mut s, "Where should the PDF go?");
+    assert_ne!(old, next);
+    let view = s.call_ok("get_ticket", json!({}));
+    let ids: Vec<_> = view["open_hands"].as_array().unwrap().iter().map(|h| &h["id"]).collect();
+    assert_eq!(ids, [&legacy["id"], &json!(next)]);
+    assert!(matches!(
+        c.request(submit(t, &old, uuid::Uuid::new_v4(), "Yesterday's answer")),
+        Response::Err { .. }
+    ));
+    let closed =
+        serde_json::to_value(c.board().ticket(t).unwrap()).unwrap()["closed_hands"].clone();
+    assert!(closed
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["id"] == old && h["withdrawal_reason"] == "The CSV export was cancelled."));
+}
+
+// The fixture records complete input lines but never reports a native acceptance.
+// The only positive receipt is the matching UserPromptSubmit supplied by this test.
+#[test]
+fn retry_across_restart_before_and_after_pane_io_needs_correlated_evidence_or_explicit_resend() {
+    let Some(h) = Harness::boot_with_env(
+        "answer-restart",
+        Some(RECORDING_STUB),
+        &[("MESIMON_CLAUDE_ROAD", "hooks"), ("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("answer-restart");
+    c.open_to_new("TODO");
+    let t = c.create_ticket("Export destination");
+    let sid = c.spawn_claude(t);
+    let mut s = shim(&h, sid);
+    let id = typed(&mut s, "Where should the CSV go?");
+    // Submit the board's prefilled title, leaving a clean input line in the recording pane.
+    let target = c.board().session(sid).unwrap().sid16();
+    assert!(tmux(&h.paths.tmux_sock())
+        .args(["send-keys", "-t", &target, "Enter"])
+        .status()
+        .unwrap()
+        .success());
+    h.prompt_turn(&mut c, sid);
+    let words = "Which destinations are private?";
+    let op = uuid::Uuid::new_v4();
+    let queued = serde_json::to_value(c.request(submit(t, &id, op, words))).unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(status(&mut s, &id)["responses"][0]["text"], words);
+    assert!(!h.got().contains(words));
+    drop(s);
+    drop(c);
+    h.restart();
+    let mut c = h.client("answer-retry");
+    let mut s = shim(&h, sid);
+    assert_eq!(serde_json::to_value(c.request(submit(t, &id, op, words))).unwrap(), queued);
+    h.one_turn(&mut c, sid);
+    let copies = || h.got().lines().filter(|l| *l == words).count();
+    wait_until(Duration::from_secs(12), "exact submitted words in original pane", || copies() == 1);
+    assert_ne!(status(&mut s, &id)["status"], "waiting", "pane write alone is not a receipt");
+    drop(s);
+    drop(c);
+    h.restart();
+    let mut c = h.client("answer-uncertain");
+    let mut s = shim(&h, sid);
+    assert_eq!(status(&mut s, &id)["status"], "delivery_unknown");
+    h.one_turn(&mut c, sid);
+    assert_eq!(serde_json::to_value(c.request(submit(t, &id, op, words))).unwrap(), queued);
+    assert_eq!(copies(), 1, "neither restart, idle nor operation replay resends");
+    let retry = serde_json::from_value(json!({"cmd":"resend_hand_answers","ticket":t,
+        "previous_operation":op,"operation":uuid::Uuid::new_v4(),"accept_duplicate":true}))
+    .unwrap();
+    assert!(!matches!(c.request(retry), Response::Err { .. }));
+    wait_until(Duration::from_secs(12), "confirmed resend", || copies() == 2);
+    hook_send(
+        &h.paths.hook_sock(),
+        &sid.to_string(),
+        "UserPromptSubmit",
+        &json!({"prompt":words}).to_string(),
+    );
+    wait_until(Duration::from_secs(8), "matching native receipt", || {
+        status(&mut s, &id)["status"] == "waiting"
+    });
+    assert_eq!(copies(), 2);
+}
+
+#[test]
+fn two_local_clients_answer_the_same_revision_one_response_is_durable_and_private_to_the_asker() {
+    let Some(h) = Harness::boot_with_env(
+        "answer-race",
+        Some(SILENT_STUB),
+        &[("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut first = h.client("first");
+    let mut second = h.client("second");
+    first.open_to_new("TODO");
+    let t = first.create_ticket("Accounting export");
+    let sid = first.spawn_claude(t);
+    let mut s = shim(&h, sid);
+    let id = typed(&mut s, "Which destination?");
+    h.prompt_turn(&mut first, sid);
+    let gate = std::sync::Barrier::new(2);
+    let race = |client: &mut TestClient, text: &str| {
+        let command = submit(t, &id, uuid::Uuid::new_v4(), text);
+        gate.wait();
+        (text.to_owned(), serde_json::to_value(client.request(command)).unwrap())
+    };
+    let responses = std::thread::scope(|scope| {
+        let a = scope.spawn(|| race(&mut first, "Which account?"));
+        let b = race(&mut second, "Which ledger?");
+        [a.join().unwrap(), b]
+    });
+    let winners: Vec<_> = responses.iter().filter(|(_, r)| r["status"] == "queued").collect();
+    let losers: Vec<_> = responses.iter().filter(|(_, r)| r["resp"] == "err").collect();
+    assert_eq!(winners.len(), 1, "{responses:?}");
+    assert_eq!(losers.len(), 1, "{responses:?}");
+    h.restart();
+    let mut s = shim(&h, sid);
+    let hand = status(&mut s, &id);
+    assert_eq!(hand["responses"].as_array().unwrap().len(), 1);
+    assert_eq!(hand["responses"][0]["text"], winners[0].0);
+    let mut c = h.client("unrelated");
+    let other = c.create_ticket("Different accountant");
+    let mut stranger = shim(&h, c.spawn_claude(other));
+    let view = stranger.call_ok("get_ticket", json!({}));
+    assert!(!view.to_string().contains(&id));
+    assert!(!view.to_string().contains(&winners[0].0));
+}

@@ -339,7 +339,10 @@ fn watches_switched_off_stay_off_for_the_next_raise_after_restart() {
         // Start from the files the completed command left, before a maintenance tick.
         let mut next = restart(d);
         assert!(!next.board.crown_watches);
-        let reply = next.handle_agent(s, Command::AgentHand { id: None, reason: "Next?".into() });
+        let reply = next.handle_agent(
+            s,
+            Command::AgentHand { id: None, reason: "Next?".into(), edit: Default::default() },
+        );
         assert!(matches!(reply, Response::AgentHandReceipt { .. }), "{reply:?}");
         assert!(next.board.ticket(t).unwrap().open_hands.iter().any(|h| h.reason == "Next?"));
     });

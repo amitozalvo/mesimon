@@ -253,9 +253,25 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         ToolCall::TagTicket { name, group, remove, key } => {
             Command::AgentTagTicket { name, group, remove, key }
         }
-        ToolCall::RaiseHand { reason } => Command::AgentHand { reason, id: None },
-        ToolCall::ReplaceHand { id, reason } => Command::AgentHand { reason, id: Some(id) },
-        ToolCall::LowerHand { id } => Command::AgentLowerHand { id },
+        ToolCall::TypedHand { id, reason, mut edit } => {
+            edit.operation.get_or_insert_with(uuid::Uuid::new_v4);
+            Command::AgentHand { id, reason, edit }
+        }
+        ToolCall::WithdrawAsk { id, reason, revision, operation } => Command::AgentLowerHand {
+            id,
+            reason: Some(reason),
+            revision: Some(revision),
+            operation: Some(operation.unwrap_or_else(uuid::Uuid::new_v4)),
+        },
+        ToolCall::RaiseHand { reason } => {
+            Command::AgentHand { reason, id: None, edit: Default::default() }
+        }
+        ToolCall::ReplaceHand { id, reason } => {
+            Command::AgentHand { reason, id: Some(id), edit: Default::default() }
+        }
+        ToolCall::LowerHand { id } => {
+            Command::AgentLowerHand { id, revision: None, reason: None, operation: None }
+        }
     };
     let env = Envelope { principal: Principal::Agent { session }, command };
     match ask(sock, &env) {
@@ -339,6 +355,18 @@ fn render(resp: Response) -> Value {
         }
         // A hand for the person (phase 1): its id, the words as kept, what
         // happened, its age, this session's open count and how long it stays.
+        Response::HandReceipt { receipt } => {
+            let mut answer = json!(receipt);
+            if receipt.route == "person"
+                && matches!(
+                    receipt.status.as_str(),
+                    "opened" | "renewed" | "updated" | "already_open"
+                )
+            {
+                answer["follow_up"] = json!("A clarification from the person arrives here as a prompt. If the ask still stands, raise_hand with this id, the current revision from get_ticket and the clarified ask makes it answerable again. If resolved, lower_hand with what changed withdraws it.");
+            }
+            text(&answer)
+        }
         Response::AgentHandReceipt {
             id,
             reason,

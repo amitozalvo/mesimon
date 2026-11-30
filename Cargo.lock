@@ -899,6 +899,7 @@ name = "mesimon-core"
 version = "0.1.0-beta.24.unstable.1"
 dependencies = [
  "nucleo-matcher",
+ "percent-encoding",
  "serde",
  "serde_json",
  "similar",

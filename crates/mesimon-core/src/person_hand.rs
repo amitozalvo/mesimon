@@ -15,6 +15,8 @@ pub struct OpenHand {
     pub at_ms: u64,
     #[serde(default)]
     pub reason: String,
+    #[serde(flatten, default)]
+    pub details: AskState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +35,167 @@ pub struct PersonHands {
     pub open_hands: Vec<OpenHand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_hands: Vec<ClosedHand>,
+}
+
+impl std::ops::Deref for OpenHand {
+    type Target = AskState;
+    fn deref(&self) -> &Self::Target {
+        &self.details
+    }
+}
+
+impl OpenHand {
+    pub fn needs_person(&self) -> bool {
+        self.ask.is_none()
+            || matches!(self.status.as_str(), "open" | "unsafe_input" | "asker_unavailable")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<AskSpec>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conversation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub responses: Vec<HandResponse>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<OpenHand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<Occurrence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<HandOperation>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub withdrawal_reason: String,
+}
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Occurrence {
+    #[serde(default)]
+    pub conversation: String,
+    #[serde(default)]
+    pub step_index: usize,
+    #[serde(default)]
+    pub reply_step_index: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSpec {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Supporting material only. A link here does not identify a forge operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_target: Option<ForgeTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgeTarget {
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub head_oid: String,
+    #[serde(default)]
+    pub action: String,
+    /// The exact offered choice that grants this operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recipient {
+    #[serde(default)]
+    pub session: Uuid,
+    #[serde(default)]
+    pub conversation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerInput {
+    pub id: String,
+    pub revision: u64,
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandResponse {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub operation: Uuid,
+    #[serde(default)]
+    pub recipient: Option<Recipient>,
+    #[serde(default)]
+    pub position: usize,
+    #[serde(default)]
+    pub queued_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HandReceipt {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub revision: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub route: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOperation {
+    #[serde(default)]
+    pub operation: Uuid,
+    #[serde(default)]
+    pub request: String,
+    #[serde(default)]
+    pub receipt: HandReceipt,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<AskSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<Uuid>,
 }
 
 pub enum Change<'a> {
@@ -102,12 +265,13 @@ impl PersonHands {
         self.open_hands.iter().filter(|h| h.by == by).count()
     }
 
-    fn close(&mut self, index: usize, closed_by: String, now_ms: u64) {
+    pub fn close(&mut self, index: usize, closed_by: String, now_ms: u64) {
         let hand = self.open_hands.remove(index);
         self.closed_hands.push(ClosedHand { hand, closed_by, closed_ms: now_ms });
-        if self.closed_hands.len() > MAX_CLOSED {
-            let extra = self.closed_hands.len() - MAX_CLOSED;
-            self.closed_hands.drain(..extra);
+        if self.closed_hands.iter().filter(|h| h.hand.ask.is_none()).count() > MAX_CLOSED {
+            if let Some(i) = self.closed_hands.iter().position(|h| h.hand.ask.is_none()) {
+                self.closed_hands.remove(i);
+            }
         }
     }
 
@@ -127,16 +291,26 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
         Change::Raise { asker, fresh_id, reason } => {
             let reason = words(reason)?;
             let by = author(asker);
-            if let Some(h) = hands.open_hands.iter().find(|h| h.by == by && h.reason == reason) {
+            if let Some(h) = hands
+                .open_hands
+                .iter()
+                .find(|h| h.ask.is_none() && h.by == by && h.reason == reason)
+            {
                 return Ok(Outcome::AlreadyOpen {
                     id: h.id.clone(),
                     age_secs: age_secs(h.at_ms, now_ms),
                 });
             }
-            if hands.open_hands.len() >= MAX_OPEN {
+            if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
                 return Err(Refusal::Full { oldest: hands.open_hands[0].id.clone() });
             }
-            hands.open_hands.push(OpenHand { id: fresh_id.into(), by, at_ms: now_ms, reason });
+            hands.open_hands.push(OpenHand {
+                id: fresh_id.into(),
+                by,
+                at_ms: now_ms,
+                reason,
+                ..Default::default()
+            });
             Ok(Outcome::Added)
         }
         Change::Replace { asker, id, reason } => {

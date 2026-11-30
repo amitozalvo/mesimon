@@ -79,6 +79,7 @@ fn an_empty_session_rail_shows_the_open_hand_after_earlier_closures() {
         let at_ms = original.at_ms + n * 60_000;
         t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
             hand: mesimon_core::person_hand::OpenHand {
+                details: Default::default(),
                 id: format!("proof-{n}"),
                 at_ms,
                 by: original.by.clone(),

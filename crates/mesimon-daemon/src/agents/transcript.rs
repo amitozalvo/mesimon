@@ -71,6 +71,9 @@ pub struct Ask {
     /// The longest row, cut past it: `TRANSCRIPT_ROW_MAX_BYTES` unless said
     /// (the board's dialog reads a long reply whole, T-921).
     pub row_max: Option<usize>,
+    /// Local histories can end at the closing brace of the last record.
+    /// A partial object still waits at the previous cursor.
+    pub complete_final_object: bool,
 }
 
 const WINDOW: u64 = 64 * 1024;
@@ -85,7 +88,7 @@ const SCAN_MAX: u64 = 8 * 1024 * 1024;
 pub fn page(
     path: &Path,
     ask: Ask,
-    rows: &dyn Fn(u64, &serde_json::Value) -> Vec<TranscriptRow>,
+    mut rows: impl FnMut(u64, &serde_json::Value) -> Vec<TranscriptRow>,
 ) -> std::io::Result<Page> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -114,7 +117,7 @@ pub fn page(
         let line_rows: Vec<TranscriptRow> = if oversized || line.len() > LINE_MAX {
             Vec::new()
         } else {
-            parse(start, line, rows).into_iter().map(|r| r.capped(row_max)).collect()
+            parse(start, line, &mut rows).into_iter().map(|r| r.capped(row_max)).collect()
         };
         if !line_rows.is_empty() {
             let size: usize =
@@ -132,6 +135,14 @@ pub fn page(
         false
     };
 
+    let complete_tail = |line: &[u8], oversized: bool| {
+        ask.complete_final_object
+            && top == len
+            && !oversized
+            && line.len() <= LINE_MAX
+            && line.trim_ascii_start().starts_with(b"{")
+            && serde_json::from_slice::<serde::de::IgnoredAny>(line).is_ok()
+    };
     'walk: while pos > floor {
         if top - pos >= SCAN_MAX && end.is_some() {
             break;
@@ -153,7 +164,10 @@ pub fn page(
             }
             let start = lo + i as u64 + 1;
             match end {
-                // The bytes after the last newline are not a whole record.
+                None if complete_tail(&joined[i + 1..line_end], oversized) => {
+                    take(start, &joined[i + 1..line_end], false, &mut from);
+                    end = Some(top);
+                }
                 None => end = Some(start),
                 Some(_) => {
                     if take(start, &joined[i + 1..line_end], oversized, &mut from) {
@@ -175,6 +189,9 @@ pub fn page(
     // The walk reached `floor`, a record's start: what is left is a whole
     // line, if a newline was ever seen above it. A full page leaves it for
     // the page before.
+    if pos == floor && end.is_none() && complete_tail(&carry, oversized) {
+        end = Some(top);
+    }
     if !stopped && pos == floor && end.is_some() {
         take(floor, &carry, oversized, &mut from);
     }
@@ -188,7 +205,7 @@ pub fn page(
 fn parse(
     start: u64,
     line: &[u8],
-    rows: &dyn Fn(u64, &serde_json::Value) -> Vec<TranscriptRow>,
+    rows: &mut dyn FnMut(u64, &serde_json::Value) -> Vec<TranscriptRow>,
 ) -> Vec<TranscriptRow> {
     if line.iter().all(u8::is_ascii_whitespace) {
         return Vec::new();
@@ -254,6 +271,26 @@ mod tests {
         assert_eq!(page.end as usize, text.rfind('\n').unwrap() + 1, "the half record waits");
         assert_eq!((page.from, page.next_before), (0, None));
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_final_object_can_complete_before_its_delimiter_without_replaying_a_row() {
+        use std::io::Write;
+        let p = tmp("final-object", r#"{"say":"first""#);
+        let ask = |after| Ask { after, complete_final_object: true, ..Default::default() };
+        assert_eq!(page(&p, ask(None), says).unwrap().end, 0);
+        let mut writer = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        writer.write_all(b"}").unwrap();
+        let first = page(&p, ask(None), says).unwrap();
+        assert_eq!(words(&first.rows), ["first"]);
+        assert_eq!(page(&p, Ask::default(), says).unwrap().end, 0);
+        writeln!(writer).unwrap();
+        write!(writer, "{}", serde_json::json!({"say":"second"})).unwrap();
+        let next = page(&p, ask(Some(first.end)), says).unwrap();
+        assert_eq!(words(&next.rows), ["second"]);
+        assert_eq!(next.rows[0].at, first.end + 1);
+        assert_eq!(words(&page(&p, ask(None), says).unwrap().rows), ["first", "second"]);
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 
     /// A phone gets a long reply cut and marked; a reader that asks for more

@@ -78,6 +78,13 @@ impl Daemon {
         let Some(t) = self.board.ticket(ticket) else {
             return Response::Err { message: "no such ticket".into() };
         };
+        let target = match &edit {
+            Edit::Raise { id, .. } => *id,
+            Edit::Lower { id } | Edit::Withdraw { id } => Some(*id),
+        };
+        if target.is_some_and(|id| t.open_hands.iter().any(|h| h.id == id && h.ask.is_some())) {
+            return answers::error("this ask needs its typed action and revision");
+        }
         let now = now_ms();
         match (edit, asker) {
             (Edit::Raise { reason, id: None }, Some(asker)) => {
@@ -188,6 +195,11 @@ impl Daemon {
         let reason = hands.open(&id).map(|h| h.reason.clone()).unwrap_or_default();
         let open_count = hands.count_for(asker) as u64;
         if status == "opened" {
+            if let (Some(dest), Some(hand)) =
+                (self.hand_recipient(asker), hands.open_hands.iter_mut().find(|h| h.id == id))
+            {
+                hand.details.conversation = dest.conversation;
+            }
             if let Err(message) = self.save_person_hands(ticket, hands) {
                 return Response::Err { message };
             }
@@ -281,6 +293,7 @@ mod refusal_words {
                 by: String::new(),
                 at_ms: 0,
                 reason: "Which date?".into(),
+                ..Default::default()
             }],
             closed_hands: Vec::new(),
         };
@@ -291,3 +304,6 @@ mod refusal_words {
         assert!(message.contains("Oldest: h1 — Which date? You can"), "{message}");
     }
 }
+
+mod answers;
+pub(super) mod delivery;

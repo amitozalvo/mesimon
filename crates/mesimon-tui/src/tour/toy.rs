@@ -579,6 +579,7 @@ impl World {
                 refuse("on your own board this opens the agent's session")
             }
             Command::Hello { .. } => Response::Hello {
+                bound_prompts: false,
                 version: mesimon_core::command::PROTOCOL_VERSION,
                 daemon_pid: 0,
                 build: String::new(),

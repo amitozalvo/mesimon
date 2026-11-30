@@ -6842,7 +6842,11 @@ fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         closed_by: None,
         closed_ms: None,
     };
-    let open = t.open_hands.iter().filter(|h| h.by == by).map(row);
+    let open = t
+        .open_hands
+        .iter()
+        .filter(|h| h.by == by && h.needs_person() && h.status != "asker_unavailable")
+        .map(row);
     let closed = t.closed_hands.iter().filter(|c| c.hand.by == by).map(|c| api::HandRow {
         closed_by: Some(if c.closed_by == by { "agent" } else { "person" }.into()),
         closed_ms: Some(c.closed_ms),
@@ -13295,6 +13299,7 @@ mod board_fit_tests {
             let t = &mut d.board.tickets[n as usize - 1];
             let by = author(rec.id);
             t.open_hands.push(OpenHand {
+                details: Default::default(),
                 id: "open".into(),
                 by: by.clone(),
                 at_ms: 100,
@@ -13303,6 +13308,7 @@ mod board_fit_tests {
             t.closed_hands = (0..MAX_CLOSED)
                 .map(|i| ClosedHand {
                     hand: OpenHand {
+                        details: Default::default(),
                         id: format!("h-{i}"),
                         by: by.clone(),
                         at_ms: i as u64,
@@ -13430,6 +13436,7 @@ mod board_fit_tests {
         let id = t.id;
         t.closed_hands.push(ClosedHand {
             hand: OpenHand {
+                details: Default::default(),
                 by: author(d.board.sessions[0].id),
                 id: "resolved".into(),
                 reason: "Close the loop".into(),
@@ -16107,5 +16114,23 @@ mod t1527_remote_awake_tests {
             "live foreground `!` command must count as active work for remote keep-awake"
         );
         d.control.remote_awake_shutdown();
+    }
+}
+
+#[cfg(test)]
+mod answer_projection {
+    use super::*;
+    #[test]
+    fn delivered_asks_leave_the_phone_open_rows_without_removing_legacy_notices() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (d, _, _rx) = crate::server::queued_person_push_tests::daemon(dir.path());
+        let s = &d.board.sessions[0];
+        let mut t = crate::server::queued_person_push_tests::worker_ticket(s.ticket, "REVIEW", "a");
+        let by = mesimon_core::person_hand::author(s.id);
+        t.open_hands=serde_json::from_value(serde_json::json!([
+            {"id":"done","reason":"Paper?","at_ms":1,"by":by,"ask":{"kind":"question","why":"Quote"},"status":"delivered"},
+            {"id":"legacy","reason":"Printer online","at_ms":2,"by":by}
+        ])).unwrap();
+        assert_eq!(phone_hands(&t, s).into_iter().map(|r| r.id).collect::<Vec<_>>(), ["legacy"]);
     }
 }

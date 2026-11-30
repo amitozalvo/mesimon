@@ -728,6 +728,7 @@ fn starts_with_any_status_line(footer: &str) {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -1005,6 +1006,7 @@ fn queued_start_keeps_first_provider_even_when_its_words_are_replaced() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -1020,6 +1022,7 @@ fn queued_start_keeps_first_provider_even_when_its_words_are_replaced() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -1152,6 +1155,7 @@ fn lost_codex_observation_holds_the_checkout_and_recovers_without_duplicate_subm
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -1196,6 +1200,7 @@ fn sleeping_codex_holds_checkout_and_refuses_wake_until_worker_stops() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -1426,6 +1431,7 @@ fn daemon_handover_keeps_sent_codex_prompt_held_without_pressing_enter_again() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -1472,6 +1478,7 @@ fn steer(c: &mut TestClient, ticket: ulid::Ulid, text: &str) -> Response {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     })
@@ -1515,6 +1522,7 @@ fn codex_local_plan_waits_for_main_and_for_the_attached_client_to_leave() {
     let original = std::fs::read(&raw).unwrap_or_default();
     assert!(matches!(
         c.request(Command::PromptSession {
+            recipient: None,
             ticket,
             text: String::new(),
             queued: true,
@@ -2058,6 +2066,7 @@ fn daemon_handover_keeps_unpasted_codex_words_and_sends_them_once() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -2277,6 +2286,7 @@ fn uncertain_cleanup_requires_new_human_acknowledgement_and_retains_old_evidence
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -2687,6 +2697,7 @@ fn plan_ask(c: &mut TestClient, ticket: ulid::Ulid, text: &str, queued: bool) ->
         accept_plan: false,
         plan: true,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     })
@@ -2818,4 +2829,52 @@ fn a_codex_plan_mode_never_seen_leaves_the_words_unsubmitted() {
     assert!(!rec.codex_plan_owed && !rec.pending_submit && !rec.pending_prefill, "{rec:?}");
     assert_eq!(fed(&h, "codex_plan_unconfirmed", t), 1);
     assert!(c.board().live_agent(t).is_some_and(|s| !mesimon_core::quiet::is_working(s)));
+}
+
+/// The October idle composer held a placeholder with its caret at column two.
+/// Drive the MCP raise, local clarification, tmux bytes and native turn receipt.
+#[test]
+fn phase2_codex_clarification_reaches_the_original_idle_thread_once() {
+    let Some(h) = Fixture::boot("codexhand") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let t = ticket(&mut c, "Prepare the order", None);
+    let Response::Spawned { id, .. } = c.request(Command::SpawnSession {
+        ticket: t,
+        kind: SessionKind::Codex,
+        submit_prompt: true,
+        plan: false,
+    }) else {
+        panic!("spawn")
+    };
+    c.await_state(id, "original task started", |s| *s == SessionState::Running);
+    h.control(id,json!({"state":{"state":"idle","stop_reason":"end_turn"},"screen":"Original conversation\r\n› Ask Codex to do anything","cursor":[2,1]}));
+    c.await_state(id, "original thread idle", |s| matches!(s, SessionState::Idle { .. }));
+    let original = session(&mut c, id).codex_thread_id.unwrap();
+    let mut shim = Shim::start(&h.paths.orch_sock(), id);
+    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    shim.notify("notifications/initialized");
+    let raised=shim.call_ok("raise_hand",json!({"reason":"Which stock?","ask":{"kind":"question","why":"The total depends on the paper."},"operation":uuid::Uuid::new_v4()}));
+    let words = "What does each paper cost?";
+    let command = serde_json::from_value(
+        json!({"cmd":"send_hand_answers","ticket":t,"operation":uuid::Uuid::new_v4(),
+        "answers":[{"id":raised["id"],"kind":"clarify","revision":1,"text":words}]}),
+    )
+    .unwrap();
+    assert!(matches!(c.request(command), Response::HandReceipt { .. }));
+    let input = h.owner.dir.join(format!("{id}.input"));
+    wait_until(Duration::from_secs(15), "literal reached the original composer", || {
+        std::fs::read_to_string(&input).unwrap_or_default().contains(words)
+    });
+    // The stand-in records raw stdin. Report the painted paste just as Codex
+    // does before the daemon is allowed to press Enter.
+    h.control(
+        id,
+        json!({"screen":format!("Original conversation\r\n› {words}"),"cursor":[words.len()+2,1]}),
+    );
+    wait_until(Duration::from_secs(15), "original native turn received the follow-up", || {
+        c.board().ticket(t).unwrap().open_hands.iter().any(|h| h.status == "waiting")
+    });
+    assert_eq!(session(&mut c, id).codex_thread_id.as_ref(), Some(&original));
+    assert_eq!(std::fs::read_to_string(&input).unwrap().matches(words).count(), 1);
 }

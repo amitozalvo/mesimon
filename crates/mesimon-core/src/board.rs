@@ -62,6 +62,16 @@ pub enum SessionKind {
 }
 
 impl SessionKind {
+    /// The provider's native conversation identifier for this session record.
+    pub fn conversation_key(self, record: &SessionRecord) -> Option<String> {
+        match self {
+            Self::Claude => Some(record.claude_session_id.unwrap_or(record.id).to_string()),
+            Self::Codex => record.codex_thread_id.clone().filter(|id| !id.is_empty()),
+            Self::Agy => record.agy_conversation_id.clone(),
+            Self::Bash => None,
+        }
+    }
+
     pub fn is_agent(self) -> bool {
         self.provider().is_some()
     }
@@ -810,6 +820,11 @@ impl SessionRecord {
             SessionKind::Agy => self.agy_background_tasks,
             _ => self.background_tasks.count(),
         }
+    }
+
+    pub fn prompt_recipient(&self) -> Option<crate::person_hand::Recipient> {
+        let conversation = self.kind.conversation_key(self).filter(|id| !id.is_empty())?;
+        Some(crate::person_hand::Recipient { session: self.id, conversation })
     }
 
     /// Whether this record's pane reports through the mod (T-577): a mod
@@ -2965,13 +2980,30 @@ impl Ticket {
     /// An agent asked for a person and nobody has answered yet (T-107): the
     /// other ticket-level way to wear needs-you.
     pub fn hand_raised(&self) -> bool {
-        self.raised.is_some() || !self.open_hands.is_empty()
+        self.raised.is_some() || self.open_hands.iter().any(|h| h.needs_person())
+    }
+
+    /// Work retained by an answer after the person's active hand leaves the rail.
+    pub fn answer_pending(&self) -> bool {
+        self.open_hands.iter().any(|h| {
+            h.ask.is_some()
+                && matches!(
+                    h.status.as_str(),
+                    "queued"
+                        | "sending"
+                        | "waiting"
+                        | "delivery_unknown"
+                        | "asker_unavailable"
+                        | "stale"
+                        | "unsafe_input"
+                )
+        })
     }
 
     /// The words a card shows for the ticket's hands: the oldest open hand
     /// for the person, else the crown's worker mark.
     pub fn hand_reason(&self) -> Option<&str> {
-        match self.open_hands.first() {
+        match self.open_hands.iter().find(|h| h.needs_person()) {
             Some(h) => Some(h.reason.as_str()),
             None => self.raised.as_ref().map(|r| r.reason.as_str()),
         }
@@ -2979,7 +3011,7 @@ impl Ticket {
 
     /// How many open hands for the person follow the oldest.
     pub fn hand_more(&self) -> usize {
-        self.open_hands.len().saturating_sub(1)
+        self.open_hands.iter().filter(|h| h.needs_person()).count().saturating_sub(1)
     }
 
     /// The person's hands as one record, for [`crate::person_hand::change`].
@@ -3024,8 +3056,16 @@ impl Ticket {
         }
         let at =
             self.open_hands.iter().position(|h| h.at_ms > at_ms).unwrap_or(self.open_hands.len());
-        self.open_hands
-            .insert(at, crate::person_hand::OpenHand { id, by: r.by, at_ms, reason: r.reason });
+        self.open_hands.insert(
+            at,
+            crate::person_hand::OpenHand {
+                id,
+                by: r.by,
+                at_ms,
+                reason: r.reason,
+                ..Default::default()
+            },
+        );
         true
     }
 

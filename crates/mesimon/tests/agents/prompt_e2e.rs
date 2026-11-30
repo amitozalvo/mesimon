@@ -287,6 +287,7 @@ fn a_blank_ask_at_a_seat_that_never_took_a_prompt_sends_the_brief() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     };
@@ -815,6 +816,7 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend,
             uploads: Vec::new(),
         })
@@ -1127,6 +1129,7 @@ fn a_command_refused_for_an_undrawn_box_keeps_the_queued_ask() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         })

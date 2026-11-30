@@ -43,6 +43,19 @@ pub const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03
 /// Phase 1 raised it to 880 for `get_ticket`'s own-hands sentence alone.
 pub const MAX_TOOL_BYTES: usize = 880;
 
+/// `raise_hand` alone carries the typed ask's schema beside its own description
+/// (T-1606, the person's decision): about 190 more tokens on every session.
+pub const RAISE_HAND_MAX_BYTES: usize = 1600;
+
+/// The serialized-definition ceiling for one tool by name.
+pub fn tool_cap(name: &str) -> usize {
+    if name == "raise_hand" {
+        RAISE_HAND_MAX_BYTES
+    } else {
+        MAX_TOOL_BYTES
+    }
+}
+
 /// JSON-RPC: the method is not implemented. Used for every method mesimon
 /// deliberately does not answer.
 pub const METHOD_NOT_FOUND: i64 = -32601;
@@ -910,10 +923,38 @@ pub fn tools() -> Vec<Value> {
                         "type": "string",
                         "description": "One line shown on the board.",
                     },
+                    "ask": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "description": "notice, decision, question or step. Acknowledging \
+                                                a notice sends no answer or permission.",
+                            },
+                            "why": { "type": "string" },
+                            "options": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Exact decision choices. A chosen one may be \
+                                                followed by one line, `Note: …`, from the person.",
+                            },
+                            "url": { "type": "string" },
+                            "context_url": { "type": "string", "description": "Context only." },
+                            "recommend": { "type": "string" },
+                            "forge_target": {
+                                "type": "object",
+                                "description": "forge, project, number, head_oid, action, grant \
+                                                (exact choice); release: run, environment.",
+                            },
+                        },
+                        "required": ["kind", "why"],
+                    },
                     "id": {
                         "type": "string",
                         "description": "Optional. This session's open hand id to reword in place.",
                     },
+                    "revision": { "type": "integer" },
+                    "operation": { "type": "string" },
                 },
                 "required": ["reason"],
                 "additionalProperties": false,
@@ -921,11 +962,15 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "lower_hand",
-            "description": "Withdraws one of this session's open hands for the person by id.",
+            "description": "Withdraws this conversation's stale hand. An answerable ask also takes \
+                            its current revision and what changed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "The hand's id, from raise_hand or get_ticket." },
+                    "revision": { "type": "integer" },
+                    "reason": { "type": "string", "description": "What changed so this ask is resolved." },
+                    "operation": { "type": "string" },
                 },
                 "required": ["id"],
                 "additionalProperties": false,
@@ -1494,6 +1539,17 @@ pub enum ToolCall {
         remove: bool,
         key: Option<String>,
     },
+    TypedHand {
+        id: Option<String>,
+        reason: String,
+        edit: crate::person_hand::HandEdit,
+    },
+    WithdrawAsk {
+        id: String,
+        revision: u64,
+        operation: Option<uuid::Uuid>,
+        reason: String,
+    },
     RaiseHand {
         reason: String,
     },
@@ -1901,6 +1957,11 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             if reason.is_empty() {
                 return Err("reason is empty".into());
             }
+            if ["ask", "revision", "operation"].iter().any(|key| args.get(key).is_some()) {
+                let edit = serde_json::from_value(args.clone())
+                    .map_err(|e| format!("invalid ask: {e}"))?;
+                return Ok(ToolCall::TypedHand { reason, id: opt_word(args, "id")?, edit });
+            }
             match args.get("id") {
                 None | Some(Value::Null) => Ok(ToolCall::RaiseHand { reason }),
                 Some(Value::String(id)) if !id.trim().is_empty() => {
@@ -1916,6 +1977,17 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
                 .ok_or("lower_hand requires a hand's id string")?;
+            if ["reason", "revision", "operation"].iter().any(|key| args.get(key).is_some()) {
+                return Ok(ToolCall::WithdrawAsk {
+                    id: id.into(),
+                    revision: args["revision"]
+                        .as_u64()
+                        .ok_or("withdrawal needs the current revision")?,
+                    reason: opt_word(args, "reason")?.ok_or("withdrawal needs what changed")?,
+                    operation: serde_json::from_value(args["operation"].clone())
+                        .map_err(|e| format!("invalid operation: {e}"))?,
+                });
+            }
             Ok(ToolCall::LowerHand { id: id.to_string() })
         }
         other => Err(format!("unknown tool: {other}")),
@@ -2163,7 +2235,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::LowerHand { .. }
         // The person's lower of one selected hand (phase 1): an asker
         // withdraws through `AgentLowerHand`, never this.
-        | Command::LowerHandById { .. }
+        | Command::SendHandAnswers { .. } | Command::CancelUndeliveredHandAnswers { .. } | Command::ResendHandAnswers { .. } | Command::LowerHandById { .. }
         // Picked up at the desk is a person opening the page (T-497): an
         // agent's own start already says it started.
         | Command::OpenedTicket { .. }
@@ -2530,8 +2602,19 @@ mod tests {
                 "tag_ticket",
             ),
             (Command::AgentRaiseHand { reason: "x".into() }, "raise_hand"),
-            (Command::AgentHand { reason: "x".into(), id: None }, "raise_hand"),
-            (Command::AgentLowerHand { id: "x".into() }, "lower_hand"),
+            (
+                Command::AgentHand { reason: "x".into(), id: None, edit: Default::default() },
+                "raise_hand",
+            ),
+            (
+                Command::AgentLowerHand {
+                    id: "x".into(),
+                    revision: None,
+                    operation: None,
+                    reason: None,
+                },
+                "lower_hand",
+            ),
             (
                 Command::AgentMoveTicket {
                     to_column: "X".into(),
@@ -3296,7 +3379,8 @@ mod tests {
         for t in tools() {
             let bytes = serde_json::to_string(&t).unwrap().len();
             let name = t["name"].as_str().unwrap();
-            assert!(bytes <= MAX_TOOL_BYTES, "{name} is {bytes} bytes, cap is {MAX_TOOL_BYTES}");
+            let cap = tool_cap(name);
+            assert!(bytes <= cap, "{name} is {bytes} bytes, cap is {cap}");
         }
     }
 
@@ -3657,7 +3741,10 @@ mod tests {
         }
         assert_eq!(lint_tool_text(description), Ok(()));
         let bytes = serde_json::to_string(tool).unwrap().len();
-        assert!(bytes <= MAX_TOOL_BYTES, "raise_hand is {bytes} bytes, cap is {MAX_TOOL_BYTES}");
+        assert!(
+            bytes <= RAISE_HAND_MAX_BYTES,
+            "raise_hand is {bytes} bytes, cap is {RAISE_HAND_MAX_BYTES}"
+        );
     }
 
     /// T-582: a plan past the brief stays a person's, said in the tool, the
@@ -4102,7 +4189,11 @@ mod tests {
                 }
             }
             let bytes = serde_json::to_vec(t).unwrap().len();
-            assert!(bytes <= MAX_TOOL_BYTES, "{} is {bytes} bytes", t["name"]);
+            assert!(
+                bytes <= tool_cap(t["name"].as_str().unwrap()),
+                "{} is {bytes} bytes",
+                t["name"]
+            );
         }
         for words in [
             "A workspace is worktree (the ticket's own branch, merged later)",
@@ -4200,7 +4291,8 @@ mod tests {
             }
             lint_tool_text(description).unwrap();
             let bytes = serde_json::to_vec(tool).unwrap().len();
-            assert!(bytes <= MAX_TOOL_BYTES, "{name} is {bytes} bytes, cap is {MAX_TOOL_BYTES}");
+            let cap = tool_cap(name);
+            assert!(bytes <= cap, "{name} is {bytes} bytes, cap is {cap}");
         }
     }
 
@@ -4428,7 +4520,12 @@ mod tests {
             },
             Command::AgentAskBoard { board: "relay".into(), text: "x".into() },
             Command::AgentSampleTicket { key: "T-1".into() },
-            Command::AgentLowerHand { id: "h".into() },
+            Command::AgentLowerHand {
+                id: "h".into(),
+                revision: None,
+                operation: None,
+                reason: None,
+            },
         ];
         for c in &allowed {
             assert!(agent_allows(c), "{c:?} should be in the tier");
@@ -4701,6 +4798,7 @@ mod tests {
                 accept_plan: false,
                 plan: false,
                 tier: None,
+                recipient: None,
                 resend: false,
                 uploads: Vec::new(),
             },

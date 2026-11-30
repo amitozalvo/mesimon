@@ -170,7 +170,11 @@ mod tests {
     fn mismatched_readers_can_still_raise_a_hand() {
         for protocol in [0, MCP_PROTOCOL + 1] {
             let mut legacy = Command::AgentRaiseHand { reason: "protocol mismatch".into() };
-            let mut current = Command::AgentHand { id: None, reason: "protocol mismatch".into() };
+            let mut current = Command::AgentHand {
+                edit: Default::default(),
+                id: None,
+                reason: "protocol mismatch".into(),
+            };
             assert!(prepare(protocol, &mut legacy).is_ok());
             assert!(prepare(protocol, &mut current).is_ok());
         }

@@ -55,8 +55,10 @@ fn watched(d: &mut Daemon, t: ulid::Ulid) {
 fn current_raise_on_a_watched_ticket_wakes_the_crown() {
     with_hand(|d, ticket, session| {
         watched(d, ticket);
-        let reply =
-            d.handle_agent(session, Command::AgentHand { reason: "Review?".into(), id: None });
+        let reply = d.handle_agent(
+            session,
+            Command::AgentHand { reason: "Review?".into(), id: None, edit: Default::default() },
+        );
         assert!(matches!(reply, Response::AgentRaised { .. }), "{reply:?}");
         let t = d.board.ticket(ticket).unwrap();
         assert_eq!(t.open_hands.len(), 1);
@@ -77,8 +79,10 @@ fn putting_the_crown_back_on_cannot_silence_an_already_addressed_person_hand() {
         d.board.sessions[0].started_by = Some(ulid::Ulid(2));
         let mut notifier = Differ::default();
         notifier.scan(&d.board, false, Hush::default());
-        let reply =
-            d.handle_agent(session, Command::AgentHand { reason: "Ready?".into(), id: None });
+        let reply = d.handle_agent(
+            session,
+            Command::AgentHand { reason: "Ready?".into(), id: None, edit: Default::default() },
+        );
         assert!(matches!(reply, Response::AgentHandReceipt { status, .. } if status == "opened"));
         watched(d, ticket);
         let words: Vec<_> = notifier

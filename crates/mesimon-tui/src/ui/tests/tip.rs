@@ -1561,6 +1561,7 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
     //    keeps `peek::wrap` plain-text wrapping (literal `# heading`, B6) while `T-1` walks & tips!
     std::sync::Arc::make_mut(&mut app.board).ticket_mut(ulid_n(4)).unwrap().open_hands.push(
         mesimon_core::person_hand::OpenHand {
+            details: Default::default(),
             id: "h-plain".into(),
             at_ms: T0 + 90_000,
             by: String::new(),

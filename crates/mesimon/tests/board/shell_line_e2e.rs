@@ -108,6 +108,7 @@ fn a_shell_line_is_pasted_and_acked_off_the_screen_on_every_road() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -257,6 +258,7 @@ fn an_agent_s_shell_line_and_shell_title_are_refused() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {

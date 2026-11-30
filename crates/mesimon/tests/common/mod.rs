@@ -480,6 +480,7 @@ impl TestClient {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         })

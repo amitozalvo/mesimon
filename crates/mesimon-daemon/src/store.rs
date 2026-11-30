@@ -100,6 +100,7 @@ pub const TICKET_SCHEMA: u32 = 7;
 /// skips that ticket with its future-version notice and leaves the file
 /// alone rather than dropping the asks; any other ticket stays v7.
 pub const TICKET_SCHEMA_HANDS: u32 = 8;
+pub const TICKET_SCHEMA_ANSWERS: u32 = 9;
 /// `tiers.toml`, the machine's agent tiers (T-443) — one file under the
 /// state root that every board's daemon reads and writes. Its own counter,
 /// on the same doctrine: newer than ours is left untouched and not written.
@@ -751,9 +752,9 @@ fn load_ticket(tp: &Path, notices: &mut Vec<Notice>) -> Option<Ticket> {
             Err(e) => e.to_string(),
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, TICKET_SCHEMA_HANDS) {
+                match verdict(found as u32, TICKET_SCHEMA_ANSWERS) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(tp, n, TICKET_SCHEMA_HANDS));
+                        notices.push(future_notice(tp, n, TICKET_SCHEMA_ANSWERS));
                         return None;
                     }
                     Verdict::Load => match v.try_into::<TicketFile>() {
@@ -1355,7 +1356,14 @@ pub(crate) fn ticket_path(paths: &Paths, short_key: &str) -> std::path::PathBuf 
 pub fn save_ticket(paths: &Paths, t: &Ticket) -> Result<()> {
     let path = ticket_path(paths, &t.short_key);
     std::fs::create_dir_all(path.parent().expect("a ticket file has a directory"))?;
-    let schema_version = if t.open_hands.is_empty() && t.closed_hands.is_empty() {
+    let schema_version = if t
+        .open_hands
+        .iter()
+        .chain(t.closed_hands.iter().map(|c| &c.hand))
+        .any(|h| h.ask.is_some())
+    {
+        TICKET_SCHEMA_ANSWERS
+    } else if t.open_hands.is_empty() && t.closed_hands.is_empty() {
         TICKET_SCHEMA
     } else {
         TICKET_SCHEMA_HANDS
@@ -2653,6 +2661,7 @@ by = "local"
             by: "agent:00000000-0000-0000-0000-000000000000".into(),
             at_ms: 1_788_046_500_000,
             reason: "which auth provider?".into(),
+            ..Default::default()
         }];
         save_ticket(&paths, &native).unwrap();
         let s = std::fs::read_to_string(ticket_path(&paths, &native.short_key)).unwrap();

@@ -974,6 +974,7 @@ fn the_crown_lets_one_agent_edit_the_others() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {
@@ -1407,6 +1408,7 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {
@@ -1531,6 +1533,7 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {
@@ -6821,6 +6824,7 @@ fn the_crown_sends_immediately_into_a_working_turn() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -6848,6 +6852,7 @@ fn the_crown_sends_immediately_into_a_working_turn() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),
@@ -6901,6 +6906,7 @@ fn the_crown_sends_immediately_into_a_working_turn() {
                 accept_plan: false,
                 plan: false,
                 tier: None,
+                recipient: None,
                 resend: false,
                 uploads: Vec::new(),
             }),
@@ -10347,6 +10353,7 @@ fn a_worker_idle_with_background_tasks_takes_words_and_the_crown_is_told() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {
@@ -17088,6 +17095,7 @@ fn receipt_boundary(case: &str) {
                     accept_plan: false,
                     plan: false,
                     tier: None,
+                    recipient: None,
                     resend: false,
                     uploads: Vec::new(),
                 }),
@@ -17589,7 +17597,7 @@ fn a_hand_covers_a_commit_before_it_but_a_commit_after_it_wakes_the_crown() {
         assert!(matches!(
             c.send(
                 Principal::Agent { session: ws },
-                Command::AgentHand { reason: reason.into(), id: None },
+                Command::AgentHand { reason: reason.into(), id: None, edit: Default::default() },
             ),
             Response::AgentRaised { .. }
         ));

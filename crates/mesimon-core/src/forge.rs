@@ -2009,6 +2009,116 @@ pub fn repo_of_url(url: &str) -> Option<Remote> {
     Remote::parse(&format!("https://{repo}"))
 }
 
+/// Ordinary links do not identify a forge permission. A resource-shaped
+/// link with an unsupported route must still pass the permission gate.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResourceError {
+    OrdinaryLink,
+    Unverified,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PermissionResource {
+    pub url: String,
+    pub forge: Forge,
+    pub number: u64,
+    pub run: bool,
+    pub project: String,
+}
+
+pub fn ask_resource_url(url: &str) -> Option<(String, Forge, u64, bool)> {
+    let r = permission_resource(url).ok()?;
+    Some((r.url, r.forge, r.number, r.run))
+}
+
+/// Split the project from the review or run route before reading its number.
+/// Keep an unsupported resource distinct from an ordinary link at the writer.
+pub fn permission_resource(url: &str) -> Result<PermissionResource, ResourceError> {
+    use ResourceError::{OrdinaryLink, Unverified};
+    let address = url.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+    let (scheme, rest) = address.split_once("://").ok_or(Unverified)?;
+    let (host, path) = rest.split_once('/').ok_or(OrdinaryLink)?;
+    let decoded =
+        percent_encoding::percent_decode_str(path).decode_utf8().map_err(|_| Unverified)?;
+    let parts: Vec<_> = decoded.split('/').collect();
+    if host.is_empty()
+        || host.contains(['@', '%', '\\'])
+        || !matches!(scheme, "https" | "http")
+        || decoded.contains(['%', '\\'])
+        || parts.iter().any(|s| matches!(*s, "" | "." | ".."))
+    {
+        return Err(Unverified);
+    }
+    // A GitLab namespace can contain GitHub route words. Its first /-/
+    // delimits the project, including projects named merge_requests or jobs.
+    let github_host = host.eq_ignore_ascii_case("github.com");
+    let separator = parts.iter().position(|s| *s == "-");
+    let legacy_mr = parts.iter().rposition(|s| *s == "merge_requests");
+    let (cut, ix, forge, run) = match (separator, legacy_mr, parts.as_slice()) {
+        (Some(cut), _, _) if parts.get(cut + 1) == Some(&"merge_requests") => {
+            (cut, cut + 2, Forge::GitLab, false)
+        }
+        (Some(cut), _, _) if parts.get(cut + 1) == Some(&"jobs") => {
+            (cut, cut + 2, Forge::GitLab, true)
+        }
+        // Older GitLab links omit /-/. A route word in a nested project's
+        // name stays in the project when followed by the real MR route.
+        (None, Some(cut), _) if !github_host && cut >= 2 => (cut, cut + 1, Forge::GitLab, false),
+        (_, _, [_, _, "pull", ..]) => (2, 3, Forge::GitHub, false),
+        (_, _, [_, _, "actions", "runs", ..]) => (2, 4, Forge::GitHub, true),
+        (None, Some(cut), _) if !github_host => (cut, cut + 1, Forge::GitLab, false),
+        _ => return Err(OrdinaryLink),
+    };
+    if cut == 0
+        || path != decoded
+        || (forge == Forge::GitHub && host.eq_ignore_ascii_case("gitlab.com"))
+        || (forge == Forge::GitLab && github_host)
+    {
+        return Err(Unverified);
+    }
+    let segment = *parts.get(ix).ok_or(Unverified)?;
+    let id = if run {
+        segment
+    } else {
+        segment.strip_suffix(".diff").or_else(|| segment.strip_suffix(".patch")).unwrap_or(segment)
+    };
+    let number = id
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0 && id.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or(Unverified)?;
+    let tail = &parts[ix + 1..];
+    let positive =
+        |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok_and(|n| n > 0);
+    let supported = tail.is_empty()
+        || id == segment
+            && match (forge, run, tail) {
+                (Forge::GitHub, false, ["files" | "commits" | "checks"])
+                | (Forge::GitLab, false, ["diffs" | "commits" | "pipelines"])
+                | (Forge::GitLab, true, ["artifacts", ..]) => true,
+                (Forge::GitHub, true, ["job" | "attempts", n]) => positive(n),
+                (Forge::GitHub, true, ["attempts", a, "job", n]) => positive(a) && positive(n),
+                _ => false,
+            };
+    if !supported {
+        return Err(Unverified);
+    }
+    let project = parts[..cut].join("/");
+    let marker = match (forge, run) {
+        (Forge::GitLab, false) => "-/merge_requests",
+        (Forge::GitLab, true) => "-/jobs",
+        (Forge::GitHub, false) => "pull",
+        (Forge::GitHub, true) => "actions/runs",
+    };
+    Ok(PermissionResource {
+        url: format!("{scheme}://{host}/{project}/{marker}/{number}"),
+        forge,
+        number,
+        run,
+        project,
+    })
+}
+
 /// The PR number a URL names, and which forge's shape it has.
 pub fn pr_number_of(url: &str) -> Option<(Forge, u64)> {
     let path = url.split_once("://")?.1;
@@ -2026,6 +2136,46 @@ pub fn pr_number_of(url: &str) -> Option<(Forge, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permissions_bind_only_the_project_and_supported_resource_route() {
+        for (url, project, number, run) in [
+            ("https://github.com/pull/pull/pull/43/files", "pull/pull", 43, false),
+            (
+                "https://g.example/jobs/merge_requests/7/pull/-/jobs/73/artifacts/browse",
+                "jobs/merge_requests/7/pull",
+                73,
+                true,
+            ),
+            (
+                "https://g.example/group/merge_requests/42/project/merge_requests/8.patch",
+                "group/merge_requests/42/project",
+                8,
+                false,
+            ),
+            ("https://github.com/actions/runs/actions/runs/73/job/9", "actions/runs", 73, true),
+        ] {
+            let r = permission_resource(url).unwrap();
+            assert_eq!((r.project.as_str(), r.number, r.run), (project, number, run));
+        }
+        for url in [
+            "https://github.com/example/pull/pull/bad/files",
+            "https://github.com/example/pull/pull/43/files/pull/44",
+            "https://example.com/owner/proj/pull/43/-/other",
+            "https://git.example/g/p/-/jobs/9/../10",
+            "https://git.example/g/p/-/jobs/9%2fartifacts",
+            "https://github.com/example/pull/%70ull/43/files",
+        ] {
+            assert_eq!(permission_resource(url), Err(ResourceError::Unverified), "{url}");
+        }
+        for url in [
+            "https://example.org/reading%20list",
+            "https://github.com/example/pull/issues/43",
+            "https://git.example/g/p/-/blob/main/merge_requests/43",
+        ] {
+            assert_eq!(permission_resource(url), Err(ResourceError::OrdinaryLink), "{url}");
+        }
+    }
 
     fn pr(repo: &str, number: u64, state: PrState, head: &str, updated: u64) -> Pr {
         Pr {

@@ -243,6 +243,7 @@ fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
         accept_plan: false,
         plan: false,
         tier: Some("01QUICK".into()),
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {
@@ -266,6 +267,7 @@ fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
         accept_plan: false,
         plan: false,
         tier: Some("01CODER".into()),
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     }) {

@@ -30,6 +30,7 @@ fn selecting_the_ninth_hand_on_a_narrow_page_shows_its_words() {
     let hands = &mut b.ticket_mut(ulid_n(5)).unwrap().open_hands;
     for i in 2..=9 {
         hands.push(mesimon_core::person_hand::OpenHand {
+            details: Default::default(),
             id: format!("h{i}"),
             reason: format!("Question {i}?"),
             at_ms: hands[0].at_ms + i,
@@ -170,6 +171,7 @@ fn an_off_rail_ask_cannot_take_a_different_askers_native_call() {
         SessionState::Exited { reason: ExitReason::Dismissed },
     ));
     b.ticket_mut(t).unwrap().open_hands = vec![mesimon_core::person_hand::OpenHand {
+        details: Default::default(),
         id: "off".into(),
         by: format!("agent:{dismissed}"),
         at_ms: SECOND + 100,

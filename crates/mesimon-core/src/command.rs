@@ -16,6 +16,8 @@ use crate::Principal;
 // forward-version barriers so a downgraded writer cannot erase provider data.
 pub const PROTOCOL_VERSION: u32 = 2;
 
+pub const ASKER_UNAVAILABLE: &str = "The original agent is unavailable.";
+
 /// A build fingerprint for the executable a process runs from: the mtime (ms
 /// since epoch) and length of that file, read when the process started. Not a
 /// content hash — hashing a 30 MB debug binary on every connect is not free,
@@ -368,6 +370,9 @@ pub enum Command {
     /// subsequence of the text the user typed; past `PROMPT_MAX_BYTES` it is
     /// refused in words, never cut (T-896).
     PromptSession {
+        /// A person's reply opened on a specific asking session. Absent on ordinary ticket asks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipient: Option<crate::person_hand::Recipient>,
         ticket: ulid::Ulid,
         text: String,
         /// Wait for idle and a quiet checkout, including approvals and questions.
@@ -647,6 +652,23 @@ pub enum Command {
     /// by `j`-ing past it would be a hand nobody read.
     LowerHand {
         id: ulid::Ulid,
+    },
+    /// The person's answers to typed asks (phase 2): one operation, its
+    /// answers in order, for one asking conversation.
+    SendHandAnswers {
+        ticket: ulid::Ulid,
+        operation: uuid::Uuid,
+        answers: Vec<crate::person_hand::AnswerInput>,
+    },
+    CancelUndeliveredHandAnswers {
+        ticket: ulid::Ulid,
+        operation: uuid::Uuid,
+    },
+    ResendHandAnswers {
+        ticket: ulid::Ulid,
+        operation: uuid::Uuid,
+        previous_operation: uuid::Uuid,
+        accept_duplicate: bool,
     },
     /// The person lowers one selected hand (phase 1): the ticket and the
     /// hand's id, so neither a newer hand nor an equal clock retargets it.
@@ -1631,12 +1653,20 @@ pub enum Command {
     /// withdraws it, or with `id` this session's words replaced in place.
     /// `AgentRaiseHand` keeps the older receipt for older readers.
     AgentHand {
+        #[serde(flatten, default)]
+        edit: crate::person_hand::HandEdit,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
     /// `lower_hand` (phase 1): withdraw one of this session's open hands.
     AgentLowerHand {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<uuid::Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
         id: String,
     },
     /// `mesimon mod-bridge`'s long poll (T-574), not a tool: the commands
@@ -1894,6 +1924,7 @@ impl Command {
             SeenTicket { id } | LowerHand { id } | OpenedTicket { id } => {
                 m(Mutate, false, Some(*id))
             }
+            SendHandAnswers { ticket,.. } | ResendHandAnswers {ticket,..} | CancelUndeliveredHandAnswers {ticket,..} => m(Mutate,false,Some(*ticket)),
             LowerHandById { ticket, .. } => m(Action::LowerHand, false, Some(*ticket)),
             // Chrome over the panes, not the board's history: the feed says
             // what the board did, and where the status line sits is neither.
@@ -2121,6 +2152,7 @@ mod meta_tests {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }
@@ -2228,6 +2260,9 @@ pub enum Response {
     Hello {
         version: u32,
         daemon_pid: u32,
+        /// This connection checks the optional original recipient on prompt_session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bound_prompts: bool,
         /// The daemon's own CARGO_PKG_VERSION (docs/02 §5.2's `server_build`).
         /// Empty = a daemon predating this field.
         #[serde(default)]
@@ -2691,6 +2726,10 @@ pub enum Response {
     /// `AgentHand`'s receipt (phase 1): the hand's id, the words as kept,
     /// `opened`, `already_open` or `replaced`, whole seconds since it was
     /// raised, this session's open count on the ticket and how long it stays.
+    HandReceipt {
+        #[serde(flatten)]
+        receipt: crate::person_hand::HandReceipt,
+    },
     AgentHandReceipt {
         id: String,
         reason: String,
@@ -3145,6 +3184,10 @@ pub struct AgentTicketView {
     /// Absent on a keyed read of another ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_hands: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_asks: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_route: Option<String>,
     /// How full the ticket's agent's context window is (T-969), on the
     /// crown's reads while `Board::crown_context` is on: the transcript's
     /// last request against its model's window (`core::context`). Absent
@@ -5153,6 +5196,8 @@ mod tests {
             background: None,
             state: None,
             open_hands: None,
+            ask_route: None,
+            resolved_asks: Vec::new(),
             context: None,
             context_about: None,
             cost: None,
@@ -5254,6 +5299,7 @@ mod tests {
     #[test]
     fn hello_roundtrips_with_identity() {
         let h = Response::Hello {
+            bound_prompts: false,
             version: PROTOCOL_VERSION,
             daemon_pid: 4711,
             build: "0.1.0-alpha.1".into(),

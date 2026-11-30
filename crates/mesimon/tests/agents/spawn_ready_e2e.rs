@@ -271,6 +271,7 @@ fn a_box_holding_other_text_holds_the_brief_until_the_wait_runs_out() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: true,
             uploads: Vec::new(),
         })
@@ -333,6 +334,7 @@ fn a_give_up_is_marked_and_the_resend_clears_the_box_once() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: true,
             uploads: Vec::new(),
         })

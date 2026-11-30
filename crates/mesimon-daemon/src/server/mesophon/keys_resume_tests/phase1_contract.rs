@@ -173,3 +173,20 @@ fn an_unpaired_device_and_a_revoked_owner_channel_cannot_lower_a_hand() {
 
 #[path = "cold_read.rs"]
 mod cold_read;
+
+#[test]
+fn phase2_old_paired_owner_may_lower_only_the_ordinary_hand() {
+    let (_dir, mut d, _rx, t, s) = bed(true);
+    let legacy = json!({"id":"legacy","by":format!("agent:{s}"),"at_ms":1000,"reason":"Print?"});
+    let typed = json!({"id":"typed","by":format!("agent:{s}"),"at_ms":2000,"reason":"Which paper?",
+        "revision":1,"conversation":s,"status":"open","ask":{"kind":"question","why":"The printer is waiting."}});
+    seed(&mut d, t, json!([legacy, typed]));
+    let mut phone = Phone::connect(&mut d);
+    assert_eq!(phone.send(&mut d, select(t, "legacy")), json!({"result":"edited","ticket":t}));
+    let path = store::ticket_path(&d.paths, "T-1");
+    let before = std::fs::read(&path).unwrap();
+    let rejected = phone.send(&mut d, select(t, "typed"));
+    assert_eq!(rejected["result"], "rejected", "{rejected}");
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert_eq!(d.board.ticket(t).unwrap().open_hands[0].id, "typed");
+}

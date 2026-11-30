@@ -457,6 +457,7 @@ fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
     // the ticket in IN PROGRESS.
     assert!(matches!(
         c.request(Command::PromptSession {
+            recipient: None,
             ticket: t,
             text: "queued follow-up over timer".into(),
             queued: true,
@@ -584,6 +585,7 @@ fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
     // agy's open composer and leaves review cleanly.
     assert!(matches!(
         c.request(Command::PromptSession {
+            recipient: None,
             ticket: t,
             text: "go".into(),
             queued: true,
@@ -713,6 +715,7 @@ fn an_agy_seat_takes_words_by_its_box_and_wakes_into_its_conversation() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     };
@@ -1587,6 +1590,7 @@ fn board_and_phone_review_the_artifact_file_and_send_changes_after_rejection() {
             accept_plan: false,
             plan: true,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: vec![],
         }),
@@ -1905,6 +1909,7 @@ fn narrow_review_ordinary_ask_guards_panel_and_draft_then_sends_into_empty_compo
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: vec![],
     };
@@ -2022,6 +2027,7 @@ fn review_lifetime_idle_after_an_offline_native_approval_releases_the_next_ask()
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: vec![],
     });

@@ -43,7 +43,8 @@ impl Daemon {
         let id = self.prompt_target(ticket)?;
         let owed = self.owed.get(&id)?;
         let staged = owed.parked.is_none() && self.board.session(id)?.agy_startup.is_some();
-        (owed.sent_at.is_none() && (owed.steer.is_some() || staged)).then_some(owed.receipt_id)
+        (owed.sent_at.is_none() && (owed.reply_to.is_some() || owed.steer.is_some() || staged))
+            .then_some(owed.receipt_id)
     }
 
     /// Success bookkeeping for a send accepted by the dispatch. A pending
@@ -83,6 +84,125 @@ impl Daemon {
         self.after_paste(ticket, move |d, pasted| {
             d.feed.board(by, if pasted { sent } else { failed }, Some(ticket));
         });
+    }
+
+    pub(super) fn prompt_asking_session(
+        &mut self,
+        ticket: ulid::Ulid,
+        dest: &mesimon_core::person_hand::Recipient,
+        text: &str,
+    ) -> Response {
+        use mesimon_core::command::ASKER_UNAVAILABLE;
+        let Some(rec) = self
+            .board
+            .pane_target(ticket)
+            .filter(|r| r.prompt_recipient().as_ref() == Some(dest) && !r.observe_only())
+        else {
+            return Response::Err { message: ASKER_UNAVAILABLE.into() };
+        };
+        let id = rec.id;
+        let Some(key) = rec.pane_key.clone() else {
+            return Response::Err { message: ASKER_UNAVAILABLE.into() };
+        };
+        if !self.session_idle(id)
+            || rec.agy_starting()
+            || rec.on_agy_sign_in()
+            || rec.agy_review_count > 0
+            || rec.agy_parked_review.is_some()
+            || self.owed.contains_key(&id)
+            || self.queued.iter().any(|q| q.ticket == ticket)
+            || self.fill_pending(id)
+            || self.control_dialog_request(id).is_some()
+        {
+            return Response::Err {
+                message: "The original agent is busy. Your reply stays here.".into(),
+            };
+        }
+        let words = match mesimon_core::command::sanitize_prompt(text) {
+            Ok(Some(words)) => words,
+            Ok(None) => return Response::Err { message: "nothing to send".into() },
+            Err(message) => return Response::Err { message },
+        };
+        let (sid, kind) = (rec.sid16(), rec.kind);
+        let owed = Owed {
+            reply_to: Some((dest.clone(), key.clone())),
+            sent_at: None,
+            ..Owed::pasted(ticket, Ack::PROMPT, now_ms())
+        };
+        let receipt = owed.receipt_id;
+        self.owed.insert(id, owed);
+        let (result, wait) = channel();
+        if let Some(calls) = &mut self.steer_calls {
+            calls.push(wait);
+        }
+        let backend = self.backend.clone();
+        let tx = self.tx.clone();
+        let dest = dest.clone();
+        std::thread::spawn(move || {
+            let outcome = backend
+                .reply_to_pane(&sid, &key, &words, |pane, pasted| {
+                    // Codex detects a bracketed paste asynchronously. Submit only after
+                    // its composer shows the paste, and never automatically retry Enter.
+                    if pasted && kind == SessionKind::Codex {
+                        std::thread::sleep(Duration::from_millis(codex::STEER_READ_GAP_MS));
+                    }
+                    let screen = backend.capture_input_screen(pane)?;
+                    let ready = match (kind, pasted) {
+                        (SessionKind::Agy, false) => {
+                            crate::agents::claude::composer::empty_agy_input(&screen)
+                        }
+                        (SessionKind::Agy, true) => {
+                            crate::agents::claude::composer::agy_input_active(&screen)
+                        }
+                        (SessionKind::Codex, true) => codex::steer_holds(&screen, Some(&words)),
+                        (_, false) => person_hands::delivery::answer_box_empty(kind, &screen),
+                        (_, true) => {
+                            crate::agents::read_box(kind, &screen)
+                                != crate::agents::claude::composer::Composer::Absent
+                        }
+                    };
+                    anyhow::ensure!(ready, "check the original agent’s composer before sending");
+                    check(&tx, id, receipt).map_err(anyhow::Error::msg)
+                })
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Msg::AskerReplied(
+                Attempt { session: id, receipt, result, bound: None },
+                ticket,
+                dest,
+                outcome,
+            ));
+        });
+        Response::Ok
+    }
+
+    pub(super) fn asker_replied(
+        &mut self,
+        job: Attempt,
+        ticket: ulid::Ulid,
+        dest: mesimon_core::person_hand::Recipient,
+        mut result: Result<(), String>,
+    ) {
+        // Enter is already finished. Its native receipt can reach the writer
+        // before the worker's completion. Neither ordering owes another key.
+        if let Some(owed) = self.owed.get_mut(&job.session).filter(|o| o.receipt_id == job.receipt)
+        {
+            if result.is_ok() {
+                owed.sent_at = Some(now_ms());
+            } else {
+                self.drop_owed(job.session);
+            }
+        }
+        if result.is_err()
+            && self.board.pane_target(ticket).and_then(SessionRecord::prompt_recipient)
+                != Some(dest)
+        {
+            result = Err(mesimon_core::command::ASKER_UNAVAILABLE.into());
+        }
+        for apply in self.steer_effects.remove(&job.receipt).unwrap_or_default() {
+            apply(self, result.is_ok());
+        }
+        let _ = job.result.send(result);
+        self.broadcast();
     }
 
     pub(super) fn codex_steer(
@@ -219,6 +339,23 @@ impl Daemon {
             .session(id)
             .filter(|r| r.state.has_pane() && !r.codex_stopping)
             .ok_or("the pane changed before delivery")?;
+        if let Some((dest, key)) = self.owed.get(&id).and_then(|o| o.reply_to.as_ref()) {
+            if self.board.pane_target(rec.ticket).and_then(SessionRecord::prompt_recipient).as_ref()
+                != Some(dest)
+                || rec.pane_key.as_ref() != Some(key)
+                || rec.observe_only()
+            {
+                return Err(mesimon_core::command::ASKER_UNAVAILABLE.into());
+            }
+            if !self.session_idle(id)
+                || rec.on_agy_sign_in()
+                || rec.agy_review_count > 0
+                || rec.agy_parked_review.is_some()
+                || self.control_dialog_request(id).is_some()
+            {
+                return Err("the original agent is busy".into());
+            }
+        }
         if let Some(stamp) = self.owed.get(&id).and_then(|o| o.staged_queue) {
             if self.pending_staged_dispatch(rec, stamp).is_none() {
                 return Err("the original queued message or its destination changed".into());
@@ -333,6 +470,41 @@ pub(super) fn reply_after_pastes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_reply_rechecks_native_conversation_before_input_on_the_same_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = super::super::queued_person_push_tests::daemon(dir.path());
+        let rec = &mut d.board.sessions[0];
+        rec.kind = SessionKind::Agy;
+        rec.agy_conversation_id = Some("original".into());
+        let dest = rec.prompt_recipient().unwrap();
+        let id = rec.id;
+        let ticket = rec.ticket;
+        let key = String::from("123:%1");
+        rec.pane_key = Some(key.clone());
+        let owed = Owed {
+            reply_to: Some((dest.clone(), key.clone())),
+            ..Owed::pasted(ticket, Ack::PROMPT, now_ms())
+        };
+        let receipt = owed.receipt_id;
+        d.owed.insert(id, owed);
+        assert!(d.steer_allowed(id, receipt).is_ok());
+        d.board.sessions[0].pane_key = Some("123:%2".into());
+        assert_eq!(
+            d.steer_allowed(id, receipt).unwrap_err(),
+            mesimon_core::command::ASKER_UNAVAILABLE
+        );
+        d.board.sessions[0].pane_key = Some(key);
+        d.board.sessions[0].agy_conversation_id = Some("replacement".into());
+        assert_eq!(
+            d.steer_allowed(id, receipt).unwrap_err(),
+            mesimon_core::command::ASKER_UNAVAILABLE
+        );
+        assert!(
+            matches!(d.prompt_asking_session(ticket, &dest, "original only"), Response::Err { message } if message == mesimon_core::command::ASKER_UNAVAILABLE)
+        );
+    }
 
     #[test]
     fn a_persons_prompt_drops_the_pending_crown_ask_even_if_its_paste_later_succeeds() {

@@ -680,6 +680,50 @@ impl TmuxBackend {
         self.send_enter(sid16)
     }
 
+    /// Submit a reply only on this tmux server's original, unattached physical pane.
+    /// Recheck the writer's session and the provider's composer at both input edges.
+    pub fn reply_to_pane(
+        &self,
+        sid: &str,
+        key: &str,
+        text: &str,
+        mut permit: impl FnMut(&str, bool) -> Result<()>,
+    ) -> Result<()> {
+        let (pid, pane) = key.split_once(':').ok_or_else(|| anyhow::anyhow!("unknown pane"))?;
+        anyhow::ensure!(
+            pid.parse::<u32>().is_ok()
+                && pane.strip_prefix('%').is_some_and(|n| n.parse::<u32>().is_ok())
+                && sid.len() == 16
+                && sid.bytes().all(|b| b.is_ascii_hexdigit()),
+            "unknown pane"
+        );
+        let original = format!("#{{==:{},{key}}}", conf::PANE_KEY);
+        let session = format!("#{{==:#{{session_name}},{sid}}}");
+        let free = "#{&&:#{==:#{session_attached},0},#{==:#{pane_in_mode},0}}";
+        let guard = format!("#{{&&:{original},#{{&&:{session},{free}}}}}");
+        let send = |command: String| -> Result<()> {
+            let result = self.run(&[
+                "if-shell",
+                "-F",
+                "-t",
+                pane,
+                &guard,
+                &command,
+                "display-message -p unavailable",
+            ])?;
+            anyhow::ensure!(result.trim().is_empty(), "original pane is attached or unavailable");
+            Ok(())
+        };
+        permit(pane, false)?;
+        let buf = self.load_paste_buffer(text)?;
+        if let Err(e) = send(format!("paste-buffer -p -d -b {buf} -t {pane}")) {
+            let _ = self.run(&["delete-buffer", "-b", &buf]);
+            return Err(e);
+        }
+        permit(pane, true)?;
+        send(format!("send-keys -t {pane} Enter"))
+    }
+
     /// Bracketed input without submission. The provider owns readiness and
     /// the delay before Enter; native Codex paste detection needs that gap.
     pub fn paste_input(&self, sid16: &str, text: &str) -> Result<()> {

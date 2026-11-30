@@ -117,6 +117,7 @@ fn prompt(c: &mut TestClient, ticket: ulid::Ulid, text: &str, resend: bool) -> R
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend,
         uploads: Vec::new(),
     })
@@ -404,6 +405,7 @@ fn a_queued_ask_waits_for_a_late_bridge_and_goes_down_the_mod() {
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     });
@@ -630,4 +632,62 @@ fn a_submit_held_after_a_stop_with_no_empty_box_is_kept_unsent() {
     assert!(!h.got().contains("mesimon-894 kept words"), "nothing pasted");
     assert!(!h.feed().contains("prompt_pasted_after_refusal"));
     let _ = c.request(Command::KillSession { id: sid });
+}
+
+#[test]
+fn phase2_two_answers_are_one_exact_native_submission_and_a_third_hand_remains_open() {
+    let Some(h) = Harness::boot_bare(
+        "answer-batch",
+        Some(READER),
+        &[MOD, ("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("answer-batch");
+    let ticket = c.create_ticket("Export invoice lines");
+    let sid = spawn(&mut c, ticket, true);
+    wait_bridge(&h, sid);
+    session_start(&h.paths.hook_sock(), sid);
+    wait_until(Duration::from_secs(10), "initial native submit", || {
+        !frames(&h, sid, "submit").is_empty()
+    });
+    h.prompt_turn(&mut c, sid);
+    let mut shim = Shim::start(&h.paths.orch_sock(), sid);
+    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    shim.notify("notifications/initialized");
+    let [a, b, cost] = ["Amount format?", "Reference field?", "Maximum file size?"].map(|q| {
+        let h = shim.call_ok(
+            "raise_hand",
+            json!({"reason":q,"operation":uuid::Uuid::new_v4(),
+            "ask":{"kind":"question","why":"The importer uses a fixed profile."}}),
+        );
+        h["id"].as_str().unwrap().to_owned()
+    });
+    let op = uuid::Uuid::new_v4();
+    let wire = json!({"cmd":"send_hand_answers","ticket":ticket,"operation":op,
+        "answers":[{"id":a,"kind":"answer","revision":1,"text":"Integer cents"},
+                   {"id":b,"kind":"answer","revision":1,"text":"Invoice number"}]});
+    let before = frames(&h, sid, "submit");
+    let submit = || serde_json::from_value(wire.clone()).expect("semantic batch");
+    let receipt = serde_json::to_value(c.request(submit())).unwrap();
+    assert_eq!(receipt["status"], "queued");
+    assert_eq!(frames(&h, sid, "submit"), before, "held during the busy turn");
+    h.end_turn(&mut c, sid);
+    wait_until(Duration::from_secs(12), "batch reached the originating native bridge", || {
+        frames(&h, sid, "submit").len() > before.len()
+    });
+    let batch = frames(&h, sid, "submit").split_off(before.len());
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["text"], "Integer cents\nInvoice number");
+    assert_eq!(serde_json::to_value(c.request(submit())).unwrap(), receipt);
+    let view = shim.call_ok("get_ticket", json!({}));
+    let active: Vec<_> = view["open_hands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["status"] == "open")
+        .map(|h| h["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(active, [cost]);
+    assert_eq!(frames(&h, sid, "submit").len(), before.len() + 1);
 }

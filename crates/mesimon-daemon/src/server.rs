@@ -554,8 +554,24 @@ struct WorktreeSample {
 }
 
 enum Msg {
+    AnswerLocated(ulid::Ulid, String, u64, mesimon_core::person_hand::Occurrence),
+    AnswerProbed(person_hands::delivery::Batch, Option<String>, person_hands::delivery::Probe),
+    AnswerUnknown(person_hands::delivery::Batch),
+    AnswerChecked(
+        Envelope,
+        Vec<person_hands::delivery::ForgeCheck>,
+        Sender<ClientReply>,
+        Arc<Mutex<UnixStream>>,
+        bool,
+    ),
     SteerCheck(uuid::Uuid, ulid::Ulid, Sender<Result<(), String>>),
     SteerPasted(steer::Attempt, Result<(), String>),
+    AskerReplied(
+        steer::Attempt,
+        ulid::Ulid,
+        mesimon_core::person_hand::Recipient,
+        Result<(), String>,
+    ),
     SteerPressed(uuid::Uuid, ulid::Ulid),
     TicketGates(Box<gate_reads::ViewRead>),
     TeardownChecked(Teardown, gate_reads::BranchQuery, Vec<gate_reads::LegRead>),
@@ -1177,6 +1193,9 @@ pub struct Daemon {
     /// The wake a Codex crown's box holds and has not entered (T-918,
     /// `crownwake::Entering`): told at its Enter, owed again if the box
     /// never sends it. Kept in `crown.json`.
+    answer_probes: std::collections::HashSet<uuid::Uuid>,
+    answer_attempts: HashMap<uuid::Uuid, Instant>,
+    verified_answers: Vec<person_hands::delivery::ForgeCheck>,
     crown_wake_entering: Tracked<Option<crownwake::Entering>>,
     /// The crown's wakes whose `submit` frame its bridge took (T-990): told
     /// at the take, as a paste is at the paste, and kept by frame only for
@@ -1916,6 +1935,7 @@ pub fn run(paths: Paths) -> Result<()> {
     d.restore_crown(crown_ledger);
     // A v7 `[raised]` the crown does not claim is a hand for the person.
     d.adopt_unclaimed_hands();
+    d.recover_answers();
     d.resume_crown_entering();
     for (id, status) in found_dead {
         d.hear_found_dead(id, status);
@@ -2067,6 +2087,11 @@ pub fn run(paths: Paths) -> Result<()> {
             matches!(&msg, Msg::Hook { frame, .. } if frame.event == "UserPromptSubmit"),
         );
         let what: std::borrow::Cow<'static, str> = match &msg {
+            Msg::AnswerLocated(..)
+            | Msg::AnswerProbed(..)
+            | Msg::AnswerUnknown(..)
+            | Msg::AnswerChecked(..) => "ticket answer".into(),
+            Msg::AskerReplied(..) => "reply to asking session".into(),
             Msg::SteerCheck(..) | Msg::SteerPasted(..) | Msg::SteerPressed(..) => {
                 "codex steer".into()
             }
@@ -2127,8 +2152,29 @@ pub fn run(paths: Paths) -> Result<()> {
         };
         d.tick_slowest = ("", Duration::ZERO);
         match msg {
+            Msg::AnswerLocated(ticket, id, ms, location) => {
+                d.record_answer_location(ticket, &id, ms, location)
+            }
+            Msg::AnswerProbed(batch, key, probe) => d.answer_probed(batch, key, probe),
+            Msg::AnswerUnknown(batch) => d.answer_unknown(batch),
+            Msg::AnswerChecked(env, specs, reply, stream, ok) => {
+                let resp = if ok {
+                    d.verified_answers = specs;
+                    let r = d.handle(env, &stream);
+                    d.verified_answers.clear();
+                    r
+                } else {
+                    Response::Err {
+                        message: "the named forge target changed or could not be verified".into(),
+                    }
+                };
+                d.session_reply(reply, resp, None, false);
+            }
             Msg::SteerCheck(id, receipt, answer) => {
                 let _ = answer.send(d.steer_allowed(id, receipt));
+            }
+            Msg::AskerReplied(job, ticket, dest, result) => {
+                d.asker_replied(job, ticket, dest, result)
             }
             Msg::SteerPasted(job, result) => d.steer_pasted(job, result),
             Msg::SteerPressed(id, receipt) => d.steer_pressed(id, receipt),
@@ -2245,6 +2291,25 @@ pub fn run(paths: Paths) -> Result<()> {
                 merge_reads.push((d.merge_target_gen, env, protocol, reply, stream));
             }
             Msg::Request(env, protocol, reply, stream) => {
+                if let (Principal::Local, Command::SendHandAnswers { ticket, operation, answers }) =
+                    (&env.principal, &env.command)
+                {
+                    let specs = d.answer_targets(*ticket, *operation, answers);
+                    if !specs.is_empty() {
+                        let repo = d.paths.repo_root.clone();
+                        let path = d.shell_env.path.clone();
+                        let tx = d.tx.clone();
+                        std::thread::spawn(move || {
+                            let ok = person_hands::delivery::check_targets(
+                                &repo,
+                                path.as_deref(),
+                                &specs,
+                            );
+                            let _ = tx.send(Msg::AnswerChecked(env, specs, reply, stream, ok));
+                        });
+                        continue;
+                    }
+                }
                 // The mod's bridge poll is no tool call, so it tells no crown.
                 let caller = match (&env.principal, &env.command) {
                     (_, Command::ModNext { .. }) => None,
@@ -2643,6 +2708,9 @@ impl Daemon {
             peer_seq: 0,
             peer_wait: None,
             crown_wakes: Default::default(),
+            answer_probes: Default::default(),
+            answer_attempts: Default::default(),
+            verified_answers: Vec::new(),
             crown_wake_entering: Default::default(),
             crown_wakes_taken: Default::default(),
             crown_agy_wakes: Default::default(),
@@ -3078,6 +3146,8 @@ impl Ack {
     /// `Pending::in_flight` row and the ask receipts read.
     const QUEUED: Ack =
         Ack { by: "automation", word: "queued_ask_delivered", board_authored: false };
+    const HAND_ANSWER: Ack =
+        Ack { by: "user", word: "hand_answer_submitted", board_authored: true };
     const BACKGROUND_TASK: Ack =
         Ack { by: "automation", word: "background_task_notice", board_authored: true };
     /// The board's sentence to the crown landed (T-414).
@@ -3105,8 +3175,12 @@ enum WakeBox {
 /// until the ack; a PASTED entry went in with its own Enter and only waits,
 /// `INFLIGHT_MS`, before the checkout stops counting it as busy.
 struct Owed {
+    /// A separate manual reply has one dispatch and no automatic replay.
+    reply_to: Option<(mesimon_core::person_hand::Recipient, String)>,
     /// The original queue entry stays durable through native receipt.
     staged_queue: Option<u64>,
+    /// The durable outbox operation whose words this Codex paste carries.
+    hand_answer: Option<(uuid::Uuid, String)>,
     /// Identity of this delivery across its launch-to-mod conversion (T-1042).
     receipt_id: ulid::Ulid,
     ticket: ulid::Ulid,
@@ -3332,6 +3406,8 @@ impl Owed {
         Owed {
             receipt_id: ulid::Ulid::new(),
             staged_queue: None,
+            hand_answer: None,
+            reply_to: None,
             ticket,
             parked: None,
             presses: 0,
@@ -4219,6 +4295,7 @@ impl Daemon {
             // should say which one. `Board` when there is no target: the
             // command is about to refuse anyway, and inventing a session id
             // to authorize against would be the wrong kind of tidy.
+            Command::PromptSession { recipient: Some(dest), .. } => Resource::Session { id: dest.session },
             Command::PromptSession { ticket, .. } => match self.prompt_target(*ticket) {
                 Some(id) => Resource::Session { id },
                 None => Resource::Board,
@@ -4235,7 +4312,7 @@ impl Daemon {
             // Growing a ticket a shell is changing the ticket (T-366).
             | Command::AdoptTerminal { ticket, .. }
             // A hand lowered is one ticket's (phase 1).
-            | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
+            | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
             _ => Resource::Board,
         };
         if let Decision::Deny { reason } = authorize(&env.principal, &meta.action, &resource) {
@@ -4278,6 +4355,7 @@ impl Daemon {
                     };
                 }
                 Response::Hello {
+                    bound_prompts: true,
                     version: PROTOCOL_VERSION,
                     daemon_pid: std::process::id(),
                     build: Self::build(),
@@ -4343,7 +4421,7 @@ impl Daemon {
             Command::MergeToAgent { id, request } => {
                 self.merge_to_agent(id, request, &Principal::Local, Ack::PROMPT)
             }
-            Command::PromptSession { ticket, resend: true, .. } => self.resend_unsent(ticket),
+            Command::PromptSession { ticket, recipient: None, resend: true, .. } => self.resend_unsent(ticket),
             Command::PromptSession {
                 ticket,
                 text,
@@ -4352,18 +4430,26 @@ impl Daemon {
                 accept_plan,
                 plan,
                 tier,
-                resend: false,
+                recipient,
+                resend,
                 uploads,
             } => {
                 // Pictures (T-853) are kept with the ticket before the words
                 // go, and let go again when the send is refused.
                 let owner = crate::attachments::Owner::stream(stream);
+                let ordinary = recipient.is_none();
                 let send = |d: &mut Self, text: String| {
+                    if let Some(dest) = recipient {
+                        if queued || immediately || accept_plan || plan || tier.is_some() || resend {
+                            return Response::Err { message: "Send the reply directly to the original agent.".into() };
+                        }
+                        return d.prompt_asking_session(ticket, &dest, &text);
+                    }
                     d.prompt_session(ticket, text, queued, immediately, accept_plan, plan, tier)
                 };
                 // A send that wakes a parked seat now is the person's wake
                 // (T-1091); a queued one wakes it later, on the drain's road.
-                let parked = (!queued).then(|| self.parked_agent(ticket)).flatten();
+                let parked = (ordinary && !queued).then(|| self.parked_agent(ticket)).flatten();
                 let resp = match self.with_pictures(&owner, ticket, text, &uploads, send, |r| {
                     matches!(r, Response::Err { .. })
                 }) {
@@ -4437,6 +4523,10 @@ impl Daemon {
                 self.snooze_ticket(id, until, needs_you)
             }
             Command::SeenTicket { id } => self.seen_ticket(id),
+            Command::SendHandAnswers {ticket,operation,answers} if matches!(env.principal,Principal::Local) => self.send_hand_answers(ticket,operation,answers),
+            Command::ResendHandAnswers{ticket,operation,previous_operation,accept_duplicate} if matches!(env.principal,Principal::Local)=>self.resend_answers(ticket,previous_operation,operation,accept_duplicate),
+            Command::CancelUndeliveredHandAnswers {ticket, operation} if matches!(env.principal,Principal::Local) => self.cancel_undelivered_answers(ticket,operation),
+            Command::CancelUndeliveredHandAnswers {..} | Command::ResendHandAnswers {..} | Command::SendHandAnswers {..} => Response::Err{message:"answer unavailable".into()},
             Command::LowerHand { id } => self.lower_hand(id),
             Command::LowerHandById { ticket, hand } => self.edit_person_hand(
                 &env.principal,
@@ -6208,6 +6298,9 @@ impl Daemon {
                 // owed on this pane, a turn began.
                 let submitted_ask = self.owed.get(&id).filter(|_| submitted).and_then(|o| o.ask);
                 if board_submit {
+                    if self.owed.get(&id).is_some_and(|o| o.hand_answer.is_some()) {
+                        self.answer_evidence(id, None, None, true);
+                    }
                     if self.owed.get(&id).is_some_and(|o| o.ack.board_authored) {
                         self.settle_prompt(id, None, true);
                     }
@@ -6638,7 +6731,13 @@ impl Daemon {
             .sessions
             .iter()
             .filter(|s| self.codex_input_waiting(s) || (self.steering(s.id) && s.state.has_pane()))
-            .map(|s| s.sid16())
+            .map(|s| {
+                self.owed
+                    .get(&s.id)
+                    .and_then(|o| o.hand_answer.as_ref())
+                    .map(|(_, pane)| pane.clone())
+                    .unwrap_or_else(|| s.sid16())
+            })
             .collect();
         for sid in due {
             self.pane_due.screen(&sid);
@@ -6667,6 +6766,10 @@ impl Daemon {
             .collect();
         let mut dirty = false;
         for id in ids {
+            if !self.codex_answer_dispatch_allowed(id) {
+                dirty = true;
+                continue;
+            }
             if !self.control_delivery_allowed(id) {
                 continue;
             }
@@ -6682,6 +6785,12 @@ impl Daemon {
             }
             let Some(rec) = self.board.session(id) else { continue };
             let sid = rec.sid16();
+            let hand_pane = self
+                .owed
+                .get(&id)
+                .and_then(|o| o.hand_answer.as_ref())
+                .map(|(_, pane)| pane.clone());
+            let input = hand_pane.as_deref().unwrap_or(&sid);
             let ticket = rec.ticket;
             let pending_prefill = rec.pending_prefill;
             let mut submit = rec.pending_submit;
@@ -6691,7 +6800,7 @@ impl Daemon {
                 .state_changed_at
                 .unwrap_or(0)
                 .max(self.owed.get(&id).map_or(0, |o| o.screen_after));
-            let Some(screen) = self.screen_since(&sid, after).cloned() else { continue };
+            let Some(screen) = self.screen_since(input, after).cloned() else { continue };
             let Some(view) = self.codex_view(id, &screen) else { continue };
             let screen = view.into_owned();
             let side = rec.codex_has_side_chats;
@@ -6786,10 +6895,14 @@ impl Daemon {
                     match self.codex_wake_box(id, &sid) {
                         WakeBox::Ours => {}
                         WakeBox::Wait => {
-                            self.want_person(&sid);
+                            self.want_person(input);
                             continue;
                         }
                         WakeBox::Theirs => {
+                            if self.fail_parked_answer(id) {
+                                dirty = true;
+                                continue;
+                            }
                             self.codex_input_due.remove(&id);
                             self.control_cancel(id);
                             self.drop_owed(id);
@@ -6808,7 +6921,7 @@ impl Daemon {
                         }
                     }
                 }
-                if submit && self.backend.send_enter(&sid).is_ok() {
+                if submit && self.backend.send_enter(input).is_ok() {
                     if let Some(owed) = self.owed.get_mut(&id).filter(|o| o.sent_shell().is_some())
                     {
                         owed.expires = None;
@@ -6824,6 +6937,9 @@ impl Daemon {
                         rec.observation_hold = true;
                     }
                     dirty = true;
+                } else if submit && self.fail_parked_answer(id) {
+                    dirty = true;
+                    continue;
                 } else if submit && self.owed.get(&id).and_then(Owed::sent_shell).is_some() {
                     self.release_codex_shell(id, ticket);
                     dirty = true;
@@ -6837,10 +6953,17 @@ impl Daemon {
             // on a sample whose clients and box were read together, after
             // the box was last seen, with nobody in the pane and no draft.
             if board_words
-                && (self.person_read_at(&sid).is_none_or(|at| at < after)
-                    || self.person_hold(id).is_some())
+                && (self.person_read_at(input).is_none_or(|at| at < after)
+                    || if hand_pane.is_some() {
+                        self.attached.contains(&sid)
+                    } else {
+                        self.person_hold(id).is_some()
+                    })
             {
-                self.want_person(&sid);
+                self.want_person(input);
+                continue;
+            }
+            if hand_pane.is_some() && crate::agents::codex::composer_holds_text(&screen) {
                 continue;
             }
             let parked = self.owed.get(&id).and_then(|o| o.parked.as_ref());
@@ -6925,7 +7048,8 @@ impl Daemon {
                     dirty = true;
                     continue;
                 }
-            } else if !text.is_empty() && self.backend.paste_input(&sid, &text).is_err() {
+            } else if !text.is_empty() && self.backend.paste_input(input, &text).is_err() {
+                dirty |= self.fail_parked_answer(id);
                 continue;
             }
             let wake = self.crown_wake_owed(id);
@@ -7693,8 +7817,10 @@ impl Daemon {
             .owed
             .iter()
             .filter_map(|(id, o)| {
-                if self.board.session(*id).is_some_and(|s| s.codex_dispatch.is_some())
-                    && o.sent_at.is_some()
+                // The durable hand outbox owns recovery and explicit resend.
+                if o.hand_answer.is_some()
+                    || (self.board.session(*id).is_some_and(|s| s.codex_dispatch.is_some())
+                        && o.sent_at.is_some())
                 {
                     return None;
                 }
@@ -8268,6 +8394,7 @@ impl Daemon {
             // The turn a crown's expectation times (T-973), whoever owns the
             // frame: after a restart, the ask's own record is gone.
             self.expect_entered(id, fid);
+            self.answer_evidence(id, None, Some(fid), false);
             // Whose frame it is, resolved before any effect (T-936), by seat,
             // frame and live pane: the crown's submitted wake, the delivery
             // its owed entry holds, a crown ask whose owed window has passed
@@ -10242,13 +10369,46 @@ impl Daemon {
                         view.key_about = Some(mesimon_core::mcp::KEY_ABOUT.to_string());
                         // This session's own open hands, oldest first, an
                         // empty list when none (phase 1).
-                        view.open_hands = self.board.ticket(ticket).map(|t| {
-                            mesimon_core::person_hand::for_asker(
-                                &t.person_hands(),
-                                session,
-                                now_ms(),
-                            )
-                        });
+                        if let Some(t) = self.board.ticket(ticket) {
+                            let me = self.hand_recipient(session);
+                            let own = |h: &&mesimon_core::person_hand::OpenHand| {
+                                h.by == by.note_author()
+                                    && (h.ask.is_none()
+                                        || me
+                                            .as_ref()
+                                            .is_some_and(|r| r.conversation == h.conversation))
+                            };
+                            let row = |h: &mesimon_core::person_hand::OpenHand| {
+                                let mut v = serde_json::json!({"id":h.id,"reason":h.reason,"age_secs":mesimon_core::person_hand::age_secs(h.at_ms,now_ms())});
+                                if let Some(a) = &h.ask {
+                                    v["ask"] = serde_json::json!(a);
+                                    v["revision"] = h.revision.into();
+                                    v["status"] = h.status.clone().into();
+                                    v["responses"] = serde_json::json!(h.responses);
+                                    v["route"] = "person".into();
+                                }
+                                v
+                            };
+                            view.open_hands =
+                                Some(t.open_hands.iter().filter(own).map(row).collect());
+                            view.resolved_asks = t
+                                .closed_hands
+                                .iter()
+                                .map(|c| &c.hand)
+                                .filter(own)
+                                .filter(|h| h.ask.is_some())
+                                .rev()
+                                .take(16)
+                                .map(row)
+                                .collect();
+                            if matches!(tier, AgentTools::Full | AgentTools::Annotate) {
+                                view.ask_route = Some(if self.hand_is_the_crowns(ticket) {
+                                    "For a choice or step that still needs the crown, raise_hand on this ticket wakes the crown with the ask. An ordinary finished turn already reads as done."
+                                } else {
+                                    "For a choice or step that still needs the person, raise_hand collects their answer on this ticket. A decision takes reason and ask with kind \"decision\", why, and options (the exact choices). With reason alone the ticket shows the words with no choices. A native questionnaire or a question repeated in chat asks them a second time. An ordinary finished turn already reads as done."
+                                }.into());
+                            }
+                        }
                         view.crowned = Some(self.board.is_crowned(ticket));
                         if full
                             && self.board.is_crowned(ticket)
@@ -11491,12 +11651,26 @@ impl Daemon {
                 let by = Principal::Agent { session };
                 self.agent_raise_hand(&by, ticket, &reason)
             }
-            Command::AgentHand { reason, id } => {
+            Command::AgentHand { reason, id, edit } if edit != Default::default() => {
+                self.typed_hand(session, ticket, id, reason, edit)
+            }
+            Command::AgentHand { reason, id, .. } => {
                 let by = Principal::Agent { session };
                 let edit = person_hands::Edit::Raise { reason: &reason, id: id.as_deref() };
                 self.edit_person_hand(&by, ticket, edit)
             }
-            Command::AgentLowerHand { id } => {
+            Command::AgentLowerHand { id, revision, operation, reason }
+                if revision.is_some() || operation.is_some() || reason.is_some() =>
+            {
+                self.typed_hand(
+                    session,
+                    ticket,
+                    Some(id),
+                    reason.unwrap_or_default(),
+                    mesimon_core::person_hand::HandEdit { ask: None, operation, revision },
+                )
+            }
+            Command::AgentLowerHand { id, .. } => {
                 let by = Principal::Agent { session };
                 self.edit_person_hand(&by, ticket, person_hands::Edit::Withdraw { id: &id })
             }
@@ -12572,13 +12746,18 @@ impl Daemon {
         else {
             return WakeBox::Wait;
         };
-        let Some(at) = self.person_read_at(sid).filter(|at| *at >= pasted_at) else {
+        let input = self
+            .owed
+            .get(&id)
+            .and_then(|o| o.hand_answer.as_ref())
+            .map_or(sid, |(_, pane)| pane.as_str());
+        let Some(at) = self.person_read_at(input).filter(|at| *at >= pasted_at) else {
             return WakeBox::Wait;
         };
-        if self.active_clients.contains_key(sid) {
+        if self.active_clients.contains_key(sid) || (input != sid && self.attached.contains(sid)) {
             return WakeBox::Wait;
         }
-        let Some((_, screen)) = self.screens.get(sid) else { return WakeBox::Wait };
+        let Some((_, screen)) = self.screens.get(input) else { return WakeBox::Wait };
         use crate::agents::codex::{composer_holds_text, composer_shows, input_ready};
         if road::is_shell(&ours) && crate::agents::codex::shell_box_shows(screen, &ours) {
             return WakeBox::Ours;
@@ -14193,6 +14372,8 @@ impl Daemon {
             background: self.agent_background(id),
             state: self.agent_state_view(id),
             open_hands: None,
+            ask_route: None,
+            resolved_asks: Vec::new(),
             context: None,
             context_about: None,
             cost: None,
@@ -19893,6 +20074,7 @@ impl Daemon {
     }
 
     fn drain_queue(&mut self) -> bool {
+        self.drain_hand_answers();
         // Nothing queued ranks nothing (T-838): the order sorts every
         // column's tickets, once a second.
         if self.queued.is_empty() {
@@ -24134,8 +24316,11 @@ impl Daemon {
         }
         // The newest screen of each pane, for the composer reads; a pane
         // gone takes its screen with it.
-        let paned: std::collections::HashSet<String> =
+        let mut paned: std::collections::HashSet<String> =
             self.board.sessions.iter().filter(|r| r.state.has_pane()).map(|r| r.sid16()).collect();
+        paned.extend(
+            self.owed.values().filter_map(|o| o.hand_answer.as_ref().map(|(_, pane)| pane.clone())),
+        );
         self.screens.retain(|sid, _| paned.contains(sid));
         // A queued ask's pane whose clients and box this sample read together
         // (T-966): the box a release past an idle client waits on.
@@ -27004,6 +27189,7 @@ mod queued_person_push_tests {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: vec![],
         };

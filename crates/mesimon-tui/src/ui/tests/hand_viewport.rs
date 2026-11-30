@@ -167,6 +167,7 @@ fn proof_reader(id: &str) -> App {
     let mut b = proofs(3);
     let t = b.ticket_mut(ulid_n(5)).unwrap();
     let ask = |id: &str, reason: &str, at_ms| mesimon_core::person_hand::OpenHand {
+        details: Default::default(),
         id: id.into(),
         reason: reason.into(),
         by: format!("agent:{}", uuid_n(51)),

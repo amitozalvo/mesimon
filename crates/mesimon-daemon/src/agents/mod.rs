@@ -194,7 +194,7 @@ pub fn read_transcript(
     ask: transcript::Ask,
 ) -> Option<transcript::Page> {
     let adapter = adapter(provider)?;
-    transcript::page(path, ask, &|at, v| adapter.rows(path, at, v)).ok()
+    transcript::page(path, ask, |at, v| adapter.rows(path, at, v)).ok()
 }
 
 pub fn read_transcript_reply(
@@ -222,8 +222,20 @@ pub fn transcript_file(provider: SessionKind, path: &Path) -> std::path::PathBuf
 pub fn read_transcript_reply_at(
     provider: SessionKind,
     path: &Path,
+    ask: transcript::Ask,
+    conversation: Option<&str>,
+) -> Option<mesimon_core::mesophon::Reply> {
+    read_transcript_reply_observing(provider, path, ask, conversation, |_, _| {})
+}
+
+/// Observe local provider evidence in the same bounded read as the rows,
+/// including tool results that have no display row of their own.
+pub fn read_transcript_reply_observing(
+    provider: SessionKind,
+    path: &Path,
     mut ask: transcript::Ask,
     conversation: Option<&str>,
+    mut observe: impl FnMut(u64, &serde_json::Value),
 ) -> Option<mesimon_core::mesophon::Reply> {
     let name = transcript::conversation(&path.to_string_lossy());
     if conversation != Some(name.as_str()) {
@@ -232,7 +244,13 @@ pub fn read_transcript_reply_at(
             ask.before = None;
         }
     }
-    read_transcript(provider, path, ask).map(|page| mesimon_core::mesophon::Reply::Transcript {
+    let adapter = adapter(provider)?;
+    let page = transcript::page(path, ask, |at, value| {
+        observe(at, value);
+        adapter.rows(path, at, value)
+    })
+    .ok()?;
+    Some(mesimon_core::mesophon::Reply::Transcript {
         conversation: name,
         rows: page.rows,
         from: page.from,

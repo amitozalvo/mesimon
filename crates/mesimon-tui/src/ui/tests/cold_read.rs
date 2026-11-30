@@ -101,6 +101,7 @@ fn conversation_with_hand(
 ) -> String {
     let mut b = fixture(false);
     b.ticket_mut(ulid_n(3)).unwrap().open_hands = vec![mesimon_core::person_hand::OpenHand {
+        details: Default::default(),
         id: "h1".into(),
         by: format!("agent:{}", uuid_n(31)),
         at_ms,

@@ -2390,6 +2390,7 @@ impl Daemon {
             // A launch's words that reached no agent (T-570) are still owed
             // to it, by the seat's resend or the restart's (T-722).
             words: owed(false)
+                || self.board.ticket(worker).is_some_and(|t| t.answer_pending())
                 || self.queued.iter().any(|q| q.ticket == worker)
                 || agent.is_some_and(|s| s.unsent_words().is_some()),
             turn: working && !dialog,

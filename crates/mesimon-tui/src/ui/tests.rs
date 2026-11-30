@@ -7487,6 +7487,7 @@ fn golden_transcript_dialog_hand_120() {
     let (mut app, dir) = app_transcript("dialog-hand");
     // A board-only hand for the person (phase 1): no call in the file.
     let raised = mesimon_core::person_hand::OpenHand {
+        details: Default::default(),
         id: "h1".into(),
         by: format!("agent:{}", uuid_n(31)),
         at_ms: 100_000,
@@ -16284,6 +16285,7 @@ fn golden_ticket_live_hand_120() {
     // A hand for the person (phase 1), by the conversation's own agent.
     let words = "The proposal is up. Ship the hybrid view, or measure more first?";
     let raised = mesimon_core::person_hand::OpenHand {
+        details: Default::default(),
         id: "h1".into(),
         by: format!("agent:{}", uuid_n(31)),
         at_ms: 100_000,

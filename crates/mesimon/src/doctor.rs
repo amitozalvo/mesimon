@@ -2187,7 +2187,7 @@ mod tests {
         print_mcp(&dir).unwrap();
         for t in mesimon_core::mcp::tools() {
             let bytes = serde_json::to_string(&t).unwrap().len();
-            assert!(bytes <= mesimon_core::mcp::MAX_TOOL_BYTES);
+            assert!(bytes <= mesimon_core::mcp::tool_cap(t["name"].as_str().unwrap()));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

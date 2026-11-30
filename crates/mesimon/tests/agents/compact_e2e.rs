@@ -76,6 +76,7 @@ fn ask(c: &mut TestClient, ticket: ulid::Ulid, text: &str, queued: bool) -> Resp
         accept_plan: false,
         plan: false,
         tier: None,
+        recipient: None,
         resend: false,
         uploads: Vec::new(),
     })

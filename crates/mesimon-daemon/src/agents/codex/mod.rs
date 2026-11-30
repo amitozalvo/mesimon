@@ -775,7 +775,7 @@ impl AgentAdapter for Codex {
     }
 
     fn conversation_key(&self, record: &mesimon_core::board::SessionRecord) -> Option<String> {
-        record.codex_thread_id.clone().filter(|id| !id.is_empty())
+        mesimon_core::board::SessionKind::Codex.conversation_key(record)
     }
 
     fn history_missing(&self, _record: &mesimon_core::board::SessionRecord) -> bool {

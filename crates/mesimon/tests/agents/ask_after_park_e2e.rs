@@ -92,6 +92,7 @@ fn asking_again_after_parking_by_hand_moves_the_card_to_in_progress() {
             accept_plan: false,
             plan: false,
             tier: None,
+            recipient: None,
             resend: false,
             uploads: Vec::new(),
         }),

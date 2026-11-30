@@ -472,6 +472,98 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
     None
 }
 
+/// Local evidence for the page, including receipts with no visible row.
+#[derive(Clone, Debug)]
+pub enum NativeHandRecord {
+    Call { step: usize },
+    Receipt { step: usize, id: String, revision: u64 },
+}
+
+pub fn native_hand_record(value: &Value) -> Option<NativeHandRecord> {
+    let step = usize::try_from(value["step_index"].as_u64()?).ok()?;
+    if let Some((id, revision)) = hand_receipt(value) {
+        return Some(NativeHandRecord::Receipt { step, id, revision });
+    }
+    // A saved step alone cannot distinguish several calls on that step.
+    let [call] = calls_of(value) else { return None };
+    hand_arguments(call)?;
+    Some(NativeHandRecord::Call { step })
+}
+
+fn hand_arguments(call: &Value) -> Option<&Value> {
+    let (tool, args) = mcp_call(call)?;
+    (call["args"]["ServerName"] == "mesimon" && mesimon_core::mesophon::is_raise_hand(tool))
+        .then_some(args)
+}
+
+/// The receipt that establishes an occurrence. Earlier logs omit status;
+/// current receipts distinguish openings from edits and duplicate raises.
+pub fn hand_receipt(step: &Value) -> Option<(String, u64)> {
+    if !is_step(step, "MODEL", "GENERIC") || step["status"] != "DONE" {
+        return None;
+    }
+    step["content"]
+        .as_str()?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .find_map(|r| {
+            (r["route"] == "person"
+                && (r.get("status").is_none()
+                    || matches!(r["status"].as_str(), Some("opened" | "renewed"))))
+            .then(|| Some((r["id"].as_str()?.to_owned(), r["revision"].as_u64()?)))?
+        })
+}
+
+/// Identify this conversation's submitted call. Step indices are agy's own;
+/// the board clock alone cannot distinguish two calls in the same second.
+pub(crate) fn locate_ask(
+    path: &Path,
+    hand: &mesimon_core::person_hand::OpenHand,
+) -> Option<mesimon_core::person_hand::Occurrence> {
+    let len = path.metadata().ok()?.len();
+    let text = crate::agents::claude::tail::window_text(path, len, TAIL_BYTES_MAX)?;
+    let mut previous_reply = None;
+    let mut pending = std::collections::HashMap::new();
+    for step in text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        let Some(index) = step["step_index"].as_u64() else { continue };
+        if let Some(location) = pending.remove(&index) {
+            if hand_receipt(&step).is_some_and(|(id, rev)| id == hand.id && rev == hand.revision) {
+                return Some(location);
+            }
+        }
+        if is_step(&step, "USER_EXPLICIT", "USER_INPUT") {
+            previous_reply = None;
+        }
+        if !is_step(&step, "MODEL", "PLANNER_RESPONSE") {
+            continue;
+        }
+        if step["content"].as_str().is_some_and(|words| !words.trim().is_empty()) {
+            previous_reply = Some(index as usize);
+        }
+        for (n, call) in calls_of(&step).iter().enumerate() {
+            let Some(args) = hand_arguments(call) else { continue };
+            if args["reason"] == hand.reason
+                && if hand.revision == 1 {
+                    args["id"].is_null()
+                        && step_ms(&step).is_some_and(|ms| ms.abs_diff(hand.at_ms) < 60_000)
+                } else {
+                    args["id"] == hand.id && args["revision"].as_u64() == Some(hand.revision - 1)
+                }
+            {
+                pending.insert(
+                    index + 1 + n as u64,
+                    mesimon_core::person_hand::Occurrence {
+                        conversation: hand.conversation.clone(),
+                        step_index: index as usize,
+                        reply_step_index: previous_reply,
+                    },
+                );
+            }
+        }
+    }
+    None
+}
+
 /// Chat folds a "Write <file>" label into its count of written files. A
 /// model can give that summary to a command as well as a file tool.
 fn write_label(call: &Value, label: &str) -> bool {
@@ -867,5 +959,32 @@ mod tests {
                 (RowKind::Reply, "Fixed in `live.rs`.".into()),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod hand_identity {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_the_call_with_the_board_receipt_identifies_a_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.jsonl");
+        let time = "2024-11-07T10:00:00Z";
+        let hand=serde_json::from_value(json!({"id":"paper","at_ms":1730973600000u64,"by":"agent:test","reason":"Which stock?","conversation":"print","revision":1})).unwrap();
+        let call = |i| json!({"step_index":i,"created_at":time,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"mesimon","ToolName":"raise_hand","Arguments":{"reason":"Which stock?"}}}]});
+        let result = |i, content| json!({"step_index":i,"source":"MODEL","type":"GENERIC","status":"DONE","content":content});
+        let yes = json!({"id":"paper","revision":1,"route":"person"}).to_string();
+        let rows = [
+            call(1),
+            result(2, "bad options"),
+            call(3),
+            result(4, &yes),
+            call(5),
+            result(6, "already withdrawn"),
+        ];
+        std::fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n"))
+            .unwrap();
+        assert_eq!(locate_ask(&path, &hand).unwrap().step_index, 3);
     }
 }

@@ -182,7 +182,7 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
         let hand = compatibility_call(
             &mut c,
             sid,
-            Command::AgentHand { reason: reason.into(), id: None },
+            Command::AgentHand { reason: reason.into(), id: None, edit: Default::default() },
             protocol,
         );
         assert_eq!(hand["resp"], "agent_hand_receipt", "{hand}");

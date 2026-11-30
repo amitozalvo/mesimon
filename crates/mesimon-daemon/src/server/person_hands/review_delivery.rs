@@ -1,0 +1,373 @@
+//! End-of-probe and native dispatch are different writer events.
+use super::*;
+use crate::server::queued_person_push_tests::{daemon, worker_ticket};
+use mesimon_core::board::{MergeInto, TrainReach};
+use mesimon_core::person_hand::HandEdit;
+use mesimon_core::train::{lane, Lane, Reading, Seat, WtFlags};
+use serde_json::json;
+
+#[test]
+fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expiry() {
+    for change in ["thread", "pane", "deadline"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
+        let s = &mut d.board.sessions[0];
+        let (ticket, sid) = (s.ticket, s.id);
+        s.kind = SessionKind::Codex;
+        s.codex_thread_id = Some("original".into());
+        s.pane_key = Some("%1".into());
+        s.confidence = Confidence::High;
+        d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+        d.queued.clear();
+        let reading = Reading {
+            merge_into: MergeInto::Main,
+            reach: TrainReach::Merge,
+            seat: Seat::Idle,
+            flags: &WtFlags { attached: true, ahead: 1, ..Default::default() },
+            base_tip: "main",
+            asked: None,
+            conflict_asked: false,
+            fused: false,
+        };
+        assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), Some(Lane::Merge));
+        let edit: HandEdit = serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":{"kind":"question","why":"The total depends on it."}})).unwrap();
+        let Response::HandReceipt { receipt } =
+            d.typed_hand(sid, ticket, None, "Which stock?".into(), edit)
+        else {
+            panic!("ask")
+        };
+        let op = Uuid::new_v4();
+        let answer = |words: &str| AnswerInput {
+            id: receipt.id.clone(),
+            revision: 1,
+            kind: "clarify".into(),
+            text: words.into(),
+        };
+        assert!(matches!(
+            d.send_hand_answers(ticket, Uuid::new_v4(), vec![answer("/plan")]),
+            Response::Err { .. }
+        ));
+        assert!(matches!(
+            d.send_hand_answers(ticket, op, vec![answer("/tmp/export.csv")]),
+            Response::HandReceipt { .. }
+        ));
+        assert!(!d.board.ticket(ticket).unwrap().hand_raised());
+        assert!(d.pending_on(ticket, None).words);
+        assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
+        let batch = d.batch(ticket, op).unwrap();
+        d.answer_probed(batch, Some("%1".into()), Probe::Pane("%1".into()));
+        assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "/tmp/export.csv");
+        assert!(d.codex_answer_dispatch_allowed(sid));
+        assert!(
+            !d.hand_over_owed(),
+            "typed words must never escape through automatic restart resend"
+        );
+        assert!(d.board.sessions[0].unsent.is_none());
+        match change {
+            "thread" => d.board.sessions[0].codex_thread_id = Some("replacement".into()),
+            "pane" => d.board.sessions[0].pane_key = Some("%2".into()),
+            _ => {
+                d.answer_attempts.insert(op, Instant::now() - Duration::from_secs(31));
+            }
+        }
+        // An Enter timer left by a paste must be invalidated too.
+        d.codex_input_due.insert(sid, 0);
+        d.codex_ready.insert(sid);
+        d.drive_codex_inputs(now_ms());
+        d.drain_hand_answers();
+        assert!(d.owed.get(&sid).is_none());
+        assert!(d.codex_input_due.get(&sid).is_none());
+        assert!(!d.board.sessions[0].pending_submit);
+        assert_eq!(d.board.ticket(ticket).unwrap().open_hands[0].status, "delivery_unknown");
+        d.drain_hand_answers();
+        assert!(d.answer_operations("queued").is_empty());
+        assert!(d.answer_operations("sending").is_empty());
+        assert_eq!(d.board.ticket(ticket).unwrap().open_hands[0].responses.len(), 1);
+    }
+}
+
+#[test]
+fn selected_forge_grant_needs_its_own_full_revision_but_a_hold_or_ordinary_link_does_not() {
+    let head = "71bc".repeat(10);
+    let grant = "You may merge MR !42 at 71bc.";
+    let hold = "Hold MR !42.";
+    let mut spec = json!({"kind":"decision","why":"CI passed.","url":"https://git.example/shop/-/merge_requests/42","options":[grant,hold]});
+    let ask = |v: &serde_json::Value| serde_json::from_value::<AskSpec>(v.clone()).unwrap();
+    let unbound = ask(&spec);
+    let check = forge_check(&unbound, "answer", grant).unwrap();
+    assert!(!check.bound());
+    assert!(!permitted_choice(&unbound, grant));
+    assert!(forge_check(&unbound, "answer", hold).is_none());
+    assert!(forge_check(&unbound, "clarify", "What happened?").is_none());
+    spec["forge_target"] =
+        json!({"forge":"gitlab","project":"shop","number":42,"action":"merge","head_oid":head});
+    spec["options"][1] = json!(format!("Grant at {head}."));
+    let bound = ask(&spec);
+    assert!(!forge_check(&bound, "answer", grant).unwrap().bound());
+    assert!(permitted_choice(&bound, &bound.options[1]));
+    assert!(!permitted_choice(&bound, &format!("{head}a")));
+    spec["forge_target"] = serde_json::Value::Null;
+    spec["url"] = json!("https://example.org/paper/catalogue");
+    assert!(forge_check(&ask(&spec), "answer", grant).is_none());
+}
+
+#[test]
+fn the_writer_refuses_url_only_permission_and_can_send_its_literal_hold() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, _, _rx) = daemon(dir.path());
+    let s = &mut d.board.sessions[0];
+    let (t, id) = (s.ticket, s.id);
+    s.claude_session_id = Some(Uuid::new_v4());
+    d.board.tickets.push(worker_ticket(t, "REVIEW", "a"));
+    let words = "You may merge MR !42 at 71bc.";
+    let hold = "Hold MR !42.";
+    let ask = json!({"kind":"decision","why":"CI passed.","url":"https://git.example/shop/-/merge_requests/42","options":[words,hold]});
+    let edit = serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":ask})).unwrap();
+    let Response::HandReceipt { receipt } =
+        d.typed_hand(id, t, None, "May I merge MR !42?".into(), edit)
+    else {
+        panic!("raise")
+    };
+    let answer = |text: &str| AnswerInput {
+        id: receipt.id.clone(),
+        revision: 1,
+        kind: "answer".into(),
+        text: text.into(),
+    };
+    let op = Uuid::new_v4();
+    let grant = vec![answer(words)];
+    let checks = d.answer_targets(t, op, &grant);
+    assert!(!check_targets(&d.paths.repo_root, None, &checks));
+    assert!(matches!(d.send_hand_answers(t, op, grant), Response::Err { .. }));
+    assert!(d.board.ticket(t).unwrap().open_hands[0].responses.is_empty());
+    let decline = vec![answer(hold)];
+    assert!(d.answer_targets(t, op, &decline).is_empty());
+    assert!(matches!(d.send_hand_answers(t, op, decline), Response::HandReceipt { .. }));
+    assert_eq!(d.batch(t, op).unwrap().words, hold);
+}
+
+#[test]
+fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
+    use std::process::Command as Process;
+    if Process::new("tmux").arg("-V").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, _, _rx) = daemon(dir.path());
+    let s = &mut d.board.sessions[0];
+    let (ticket, sid, name) = (s.ticket, s.id, s.sid16());
+    s.kind = SessionKind::Codex;
+    s.codex_thread_id = Some("original".into());
+    s.confidence = Confidence::High;
+    d.codex_ready.insert(sid);
+    d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+    d.queued.clear();
+    // The daemon fixture gives the backend this private socket.
+    struct Server(std::path::PathBuf);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = Process::new("tmux").arg("-S").arg(&self.0).arg("kill-server").output();
+        }
+    }
+    let server = Server(dir.path().join("tmux.sock"));
+    let tm = |args: &[&str]| {
+        let got = Process::new("tmux").arg("-S").arg(&server.0).args(args).output().unwrap();
+        assert!(got.status.success(), "tmux {args:?}: {}", String::from_utf8_lossy(&got.stderr));
+        String::from_utf8(got.stdout).unwrap().trim().to_owned()
+    };
+    let sink = "stty raw -echo && exec cat > \"$1\"";
+    let original_path = dir.path().join("original");
+    let other_path = dir.path().join("other");
+    let pane = tm(&[
+        "-f",
+        "/dev/null",
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-s",
+        &name,
+        "sh",
+        "-c",
+        sink,
+        "sh",
+        original_path.to_str().unwrap(),
+    ]);
+    let other = tm(&[
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        &pane,
+        "sh",
+        "-c",
+        sink,
+        "sh",
+        other_path.to_str().unwrap(),
+    ]);
+    let key = d.backend.pane_key(&name).unwrap();
+    d.board.sessions[0].pane_key = Some(key.clone());
+    let edit: HandEdit = serde_json::from_value(
+        json!({"operation":Uuid::new_v4(),"ask":{"kind":"question","why":"Print order."}}),
+    )
+    .unwrap();
+    let Response::HandReceipt { receipt } =
+        d.typed_hand(sid, ticket, None, "Which stock?".into(), edit)
+    else {
+        panic!("open")
+    };
+    let op = Uuid::new_v4();
+    let words = "Compare the paper prices";
+    assert!(matches!(
+        d.send_hand_answers(
+            ticket,
+            op,
+            vec![AnswerInput {
+                id: receipt.id,
+                revision: 1,
+                kind: "clarify".into(),
+                text: words.into()
+            }]
+        ),
+        Response::HandReceipt { .. }
+    ));
+    let verified = steer::target(&d.backend, &name, Some(&key)).unwrap();
+    d.answer_probed(d.batch(ticket, op).unwrap(), Some(key), Probe::Pane(verified));
+    // Freeze a good sample and switch the physical pane in each window.
+    let sample = |d: &mut Daemon, text: &str| {
+        let at = now_ms();
+        d.attached_at = at;
+        d.screens.insert(
+            pane.clone(),
+            (
+                at,
+                mesimon_backend_tmux::InputScreen {
+                    lines: vec![format!("› {text}")],
+                    cursor: Some((if text == words { words.len() + 2 } else { 2 }, 0)),
+                },
+            ),
+        );
+    };
+    let contents = |expected: &[u8]| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until
+            && std::fs::read(&original_path).unwrap_or_default() != expected
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read(&original_path).unwrap(), expected);
+        assert!(std::fs::read(&other_path).unwrap().is_empty());
+    };
+    sample(&mut d, "Ask Codex to do anything");
+    tm(&["select-pane", "-t", &other]);
+    assert!(d.drive_codex_inputs(now_ms()));
+    contents(words.as_bytes());
+    tm(&["select-pane", "-t", &pane]);
+    sample(&mut d, words);
+    tm(&["select-pane", "-t", &other]);
+    assert!(d.drive_codex_inputs(now_ms() + 1000));
+    contents(format!("{words}\r").as_bytes());
+}
+
+#[test]
+fn copied_forge_tabs_guard_the_grant_but_a_supporting_link_carries_no_permission() {
+    for (url, canonical) in [
+        ("https://github.com/org/shop/pull/42.diff", "https://github.com/org/shop/pull/42"),
+        (
+            "https://git.example/org/shop/merge_requests/42.patch",
+            "https://git.example/org/shop/-/merge_requests/42",
+        ),
+        (
+            "https://github.com/org/shop/pull/42/files?view=split#diff",
+            "https://github.com/org/shop/pull/42",
+        ),
+        (
+            "https://git.example/org/shop/-/merge_requests/42/diffs",
+            "https://git.example/org/shop/-/merge_requests/42",
+        ),
+        (
+            "https://github.com/org/shop/actions/runs/73/job/456",
+            "https://github.com/org/shop/actions/runs/73",
+        ),
+        (
+            "https://git.example/org/shop/-/jobs/73/artifacts/browse",
+            "https://git.example/org/shop/-/jobs/73",
+        ),
+    ] {
+        assert_eq!(mesimon_core::forge::ask_resource_url(url).unwrap().0, canonical);
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
+        let s = &mut d.board.sessions[0];
+        let (ticket, sid) = (s.ticket, s.id);
+        s.claude_session_id = Some(Uuid::new_v4());
+        d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+        let mut propose = |spec, reason: &str, choice: &str, bound: bool| {
+            let edit =
+                serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":spec})).unwrap();
+            let Response::HandReceipt { receipt } =
+                d.typed_hand(sid, ticket, None, reason.into(), edit)
+            else {
+                panic!("raise {url}")
+            };
+            let op = Uuid::new_v4();
+            let answers = vec![AnswerInput {
+                id: receipt.id.clone(),
+                revision: 1,
+                kind: "answer".into(),
+                text: choice.into(),
+            }];
+            let checks = d.answer_targets(ticket, op, &answers);
+            if bound {
+                assert_eq!(checks.len(), 1);
+                assert!(!check_targets(&d.paths.repo_root, None, &checks));
+                assert!(matches!(d.send_hand_answers(ticket, op, answers), Response::Err { .. }));
+                assert!(d
+                    .board
+                    .ticket(ticket)
+                    .unwrap()
+                    .open_hands
+                    .iter()
+                    .find(|h| h.id == receipt.id)
+                    .unwrap()
+                    .responses
+                    .is_empty());
+            } else {
+                assert!(checks.is_empty());
+                assert!(matches!(
+                    d.send_hand_answers(ticket, op, answers),
+                    Response::HandReceipt { .. }
+                ));
+                assert_eq!(d.batch(ticket, op).unwrap().words, choice);
+                assert!(d.batch(ticket, op).unwrap().checks.is_empty());
+            }
+        };
+        propose(
+            json!({"kind":"decision","why":"CI passed.","url":url,"options":["Grant","Hold"]}),
+            "May I merge MR !42?",
+            "Grant",
+            true,
+        );
+        propose(
+            json!({"kind":"decision","why":"The caption is printed.","context_url":url,"options":["Winter","Winter catalogue"]}),
+            "Which wording belongs on the cover?",
+            "Winter",
+            false,
+        );
+    }
+}
+
+#[test]
+fn the_typed_grant_identifies_the_selection_independently_of_its_position() {
+    let head = "da".repeat(20);
+    let yes = format!("Use the reviewed revision {head}");
+    let other = "Request another review";
+    let spec: AskSpec = serde_json::from_value(json!({"kind":"decision","why":"CI passed.",
+        "url":"https://github.com/org/shop/pull/42/files","options":[other,yes],
+        "forge_target":{"project":"org/shop","number":42,"forge":"github","head_oid":head,"action":"merge","grant":yes}})).unwrap();
+    assert!(forge_check(&spec, "answer", &yes).unwrap().bound());
+    assert!(forge_check(&spec, "answer", other).is_none());
+    assert!(forge_check(&spec, "clarify", &yes).is_none());
+}

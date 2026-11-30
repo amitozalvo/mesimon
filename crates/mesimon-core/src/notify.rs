@@ -743,7 +743,7 @@ impl Differ {
                 }
                 raised.insert(key);
             }
-            for h in &t.open_hands {
+            for h in t.open_hands.iter().filter(|h| h.needs_person()) {
                 let key = (t.id, h.id.clone());
                 if !self.raised.contains(&key) {
                     events.push(Event::person_hand(t.id, t.short_key.clone(), &h.id, &h.reason));

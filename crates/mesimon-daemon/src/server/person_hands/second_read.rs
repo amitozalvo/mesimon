@@ -21,9 +21,18 @@ fn refused_asker_writes_preserve_the_file_memory_notifications_and_feed() {
         let feed = std::fs::read(d.paths.activity_log()).unwrap();
         std::fs::create_dir(path.with_extension("tmp")).unwrap();
         for command in [
-            Command::AgentHand { reason: "New?".into(), id: None },
-            Command::AgentHand { reason: "Changed?".into(), id: Some("legacy".into()) },
-            Command::AgentLowerHand { id: "legacy".into() },
+            Command::AgentHand { reason: "New?".into(), id: None, edit: Default::default() },
+            Command::AgentHand {
+                reason: "Changed?".into(),
+                id: Some("legacy".into()),
+                edit: Default::default(),
+            },
+            Command::AgentLowerHand {
+                id: "legacy".into(),
+                revision: None,
+                operation: None,
+                reason: None,
+            },
         ] {
             let reply = d.handle_agent(s, command);
             assert!(
@@ -258,11 +267,143 @@ fn a_refused_first_raise_never_lights_the_card() {
         let mut differ = Differ::default();
         differ.scan(&d.board, true, Hush::default());
         assert_eq!(d.board.needs_you_count(now_ms()), 0);
-        let response = d.handle_agent(s, Command::AgentHand { reason: "First?".into(), id: None });
+        let response = d.handle_agent(
+            s,
+            Command::AgentHand { reason: "First?".into(), id: None, edit: Default::default() },
+        );
         assert!(matches!(response, Response::Err { .. }));
         assert_eq!(d.board.needs_you_count(now_ms()), 0);
         assert!(differ.scan(&d.board, true, Hush::default()).is_empty());
         assert_eq!(d.board_version, version);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    });
+}
+
+#[test]
+fn own_ask_route_follows_the_live_claim_and_write_tier() {
+    with_hand(|d, worker, sid| {
+        let crown = ulid::Ulid(2);
+        let mut holder = worker_ticket(crown, "TODO", "b");
+        holder.short_key = "T-2".into();
+        d.board.tickets.push(holder);
+        d.board.crown = Some(crown);
+        for tier in [AgentTools::Annotate, AgentTools::Full, AgentTools::Read] {
+            d.board.column_mut("IN PROGRESS").unwrap().settings.agent_tools = tier;
+            for claimed in [true, false] {
+                if claimed {
+                    d.crown_watched.insert(worker);
+                } else {
+                    d.crown_watched.remove(&worker);
+                }
+                let Response::AgentTicket { ticket } =
+                    d.handle_agent(sid, Command::AgentGetTicket { full: false })
+                else {
+                    panic!("own read refused")
+                };
+                if tier == AgentTools::Read {
+                    assert!(ticket.ask_route.is_none());
+                } else {
+                    let route = ticket.ask_route.unwrap();
+                    let recipient = if claimed { "the crown" } else { "the person" };
+                    assert!(route.contains(&format!("still needs {recipient}")), "{route}");
+                    assert!(route.contains("ordinary finished turn already reads as done"));
+                    assert!(mesimon_core::mcp::lint_tool_text(&route).is_ok());
+                }
+            }
+        }
+        d.board.crown = Some(worker);
+        d.board.column_mut("IN PROGRESS").unwrap().settings.agent_tools = AgentTools::Full;
+        let Response::AgentTicket { ticket } = d.handle_agent(
+            sid,
+            Command::AgentReadTicket { key: "T-2".into(), full: true, plan: false },
+        ) else {
+            panic!("crown read refused")
+        };
+        assert!(ticket.ask_route.is_none());
+    });
+}
+
+#[test]
+fn cancelling_the_unattempted_batch_keeps_its_destination_and_releases_the_ticket() {
+    use mesimon_core::board::{MergeInto, TrainReach};
+    use mesimon_core::person_hand::AnswerInput;
+    use mesimon_core::train::{lane, Lane, Reading, Seat, WtFlags};
+    with_hand(|d, ticket, sid| {
+        // This fixture imports a legacy open hand. Only the typed batch
+        // should count when checking completion.
+        let t = d.board.ticket_mut(ticket).unwrap();
+        t.open_hands.clear();
+        t.column = "REVIEW".into();
+        let reading = Reading {
+            merge_into: MergeInto::Main,
+            reach: TrainReach::Merge,
+            seat: Seat::Idle,
+            flags: &WtFlags { attached: true, ahead: 1, ..Default::default() },
+            base_tip: "main",
+            asked: None,
+            conflict_asked: false,
+            fused: false,
+        };
+        assert_eq!(lane(t, &reading), Some(Lane::Merge));
+        let original = uuid::Uuid::new_v4();
+        d.board.sessions[0].claude_session_id = Some(original);
+        let op = uuid::Uuid::new_v4();
+        let mut answers = Vec::new();
+        for words in ["First choice?", "Second choice?"] {
+            let edit = serde_json::from_value(json!({"operation":uuid::Uuid::new_v4(),"ask":{"kind":"question","why":"The person chooses."}})).unwrap();
+            let Response::HandReceipt { receipt } =
+                d.typed_hand(sid, ticket, None, words.into(), edit)
+            else {
+                panic!("raise")
+            };
+            answers.push(AnswerInput {
+                id: receipt.id,
+                revision: 1,
+                kind: "answer".into(),
+                text: words.into(),
+            });
+        }
+        assert!(matches!(d.send_hand_answers(ticket, op, answers), Response::HandReceipt { .. }));
+        let cmd = Command::CancelUndeliveredHandAnswers { ticket, operation: op };
+        let local = |d: &mut Daemon, cmd: Command| {
+            let (stream, _peer) = UnixStream::pair().unwrap();
+            d.handle(
+                Envelope { principal: Principal::Local, command: cmd },
+                &Arc::new(Mutex::new(stream)),
+            )
+        };
+        assert!(
+            matches!(local(d, cmd.clone()), Response::Err { .. }),
+            "a live queued batch cannot be cancelled this way"
+        );
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        d.drain_hand_answers();
+        assert!(d.board.ticket(ticket).unwrap().hand_raised());
+        assert!(d.pending_on(ticket, None).words);
+        assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
+        d.board.sessions[0].claude_session_id = Some(original);
+        assert!(matches!(d.handle_agent(sid, cmd.clone()), Response::Err { .. }));
+        assert!(matches!(local(d, cmd.clone()), Response::Ok));
+        assert!(matches!(local(d, cmd), Response::Ok));
+        d.drain_hand_answers();
+        let t = d.board.ticket(ticket).unwrap();
+        assert!(!t.answer_pending() && !t.hand_raised());
+        assert!(!d.pending_on(ticket, None).words);
+        assert!(d.owed.get(&sid).is_none());
+        assert_eq!(lane(t, &reading), Some(Lane::Merge));
+        let saved = store::load(&d.paths).unwrap();
+        let t = saved.board.ticket(ticket).unwrap();
+        assert_eq!(t.closed_hands.len(), 2);
+        for (closed, words) in t.closed_hands.iter().rev().zip(["First choice?", "Second choice?"])
+        {
+            assert_eq!(closed.hand.status, "cancelled");
+            let r = closed.hand.responses.last().unwrap();
+            assert_eq!(r.text, words);
+            let dest = r.recipient.as_ref().unwrap();
+            assert_eq!(
+                (dest.session, dest.conversation.as_str()),
+                (sid, original.to_string().as_str())
+            );
+        }
     });
 }
