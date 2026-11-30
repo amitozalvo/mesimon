@@ -55400,3 +55400,20 @@ Verified: `cargo ut` green, no rerun (the first run, before the tag change, also
 `wasm32-unknown-unknown`; `relay_sign_in_e2e::`; `git diff --check`. The two-sibling revoke test
 was red with the unit tag (one of two sent). `mesophon.json` gained a defaulted field, a state
 file's schema, so the post-merge workspace suite is owed (the crown batches it).
+
+Cold review (round 1, T-1543 Carbon), two blockers and a polish item, each blocker pinned by a
+test that fails with its fix undone (checked by mutation). **A phone with a grant on two
+computers came back after it was withdrawn:** the tombstone named only this host's grant, so the
+sibling's own grant stayed live and was adopted here once the sibling woke. Withdrawing a browser
+now drops every grant it holds here and tombstones every live seat grant for its device; a fresh
+pairing under a new grant still spreads (`a_browser_withdrawn_here_does_not_come_back_by_a_siblings_grant`).
+A pairing by code replaces the device's older grant here, its connection closed
+(`a_browser_paired_again_here_holds_one_grant`). **The seat read before Remote Control was on
+paired nothing at enable:** `Enable` now applies the cached seat
+(`the_seat_read_before_remote_control_was_on_pairs_its_browsers_at_enable`). Also: the snapshot's
+browsers are sorted before the dedup; a computer no longer certified in the seat leaves the
+snapshot and gets no `RevokeControlPeer`; a sibling without presence yet is named by the board's
+verified members. Still uncovered: a sibling's pre-link grant this host never read, which a
+device-level tombstone would cover at the cost of blocking a later fresh pairing. Verified:
+`cargo ut` green, no rerun; `cargo build --workspace`; `cargo test -p mesimon-web`;
+`relay_sign_in_e2e::`; `git diff --check`.

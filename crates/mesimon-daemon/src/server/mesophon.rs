@@ -762,6 +762,14 @@ impl Daemon {
                         return fail("could not save Mesophon state");
                     }
                     self.control.stored = Some(s);
+                    // The seat may have been read before Remote Control was
+                    // on here (T-1620): its browsers connect at once.
+                    let seat = SharedSeatControl {
+                        hosts: self.control.seat.hosts.clone(),
+                        peers: self.control.seat.peers.clone(),
+                    };
+                    self.control_apply_seat_control(&seat);
+                    self.control_changed();
                 }
                 self.control.retry = Instant::now();
                 self.control_tick();
@@ -838,14 +846,25 @@ impl Daemon {
                     return fail("invalid grant");
                 };
                 let withdrawn = s.grants.iter().find(|g| g.id == id).cloned();
-                s.grants.retain(|g| g.id != id);
+                // Every grant the browser holds here goes with it (T-1620):
+                // one kept would be the seat's way back for it.
+                let device = withdrawn.as_ref().map(|g| g.device);
+                let gone: Vec<BoardId> = s
+                    .grants
+                    .iter()
+                    .filter(|g| g.id == id || Some(g.device) == device)
+                    .map(|g| g.id)
+                    .collect();
+                s.grants.retain(|g| !gone.contains(&g.id));
                 if self.control_save(&s).is_err() {
                     return fail("could not save revocation");
                 }
                 self.control.stored = Some(s);
-                self.control_revoke(id);
-                self.control.high.remove(&id);
-                self.control.receipts.remove(&id);
+                for id in &gone {
+                    self.control_revoke(*id);
+                    self.control.high.remove(id);
+                    self.control.receipts.remove(id);
+                }
                 self.control_publish();
                 self.control_drive_remote_awake();
                 if let Some(g) = withdrawn {
@@ -1256,11 +1275,20 @@ impl Daemon {
                 public,
                 name: mesimon_core::text::scrub_text(&name).chars().take(64).collect(),
             };
+            // A browser pairing again holds one grant here (T-1620).
+            let replaced: Vec<BoardId> =
+                s.grants.iter().filter(|o| o.device == device).map(|o| o.id).collect();
+            s.grants.retain(|o| o.device != device);
             s.grants.push(g.clone());
             if self.control_save(&s).is_err() {
                 return None;
             }
             self.control.stored = Some(s);
+            for id in replaced {
+                self.control_revoke(id);
+                self.control.high.remove(&id);
+                self.control.receipts.remove(&id);
+            }
             self.control.invite = None;
             self.control_publish();
             Some(g)
@@ -6849,6 +6877,7 @@ impl Daemon {
             self.control.seat.peers.iter().filter(|p| p.revoked).cloned().collect();
         if let (Some(s), Some(public)) = (&self.control.stored, self.control_host_public()) {
             let mut browsers: Vec<String> = s.grants.iter().map(|g| g.device.to_hex()).collect();
+            browsers.sort();
             browsers.dedup();
             hosts.push(SharedControlHost {
                 host: s.host.to_hex(),
@@ -6872,9 +6901,10 @@ impl Daemon {
             }
         }
         let me = hosts.first().map(|h| h.host.clone());
-        hosts.extend(
-            self.control.seat.hosts.iter().filter(|h| Some(&h.host) != me.as_ref()).cloned(),
-        );
+        let sibling = |h: &&SharedControlHost| {
+            Some(&h.host) != me.as_ref() && self.control_sibling(&h.host).is_some()
+        };
+        hosts.extend(self.control.seat.hosts.iter().filter(sibling).cloned());
         for p in &self.control.seat.peers {
             if !peers.iter().any(|q| q.grant == p.grant) {
                 peers.push(p.clone());
@@ -7037,17 +7067,25 @@ impl Daemon {
         if self.control_seat_board().is_none() {
             return;
         }
-        let grant = g.id.to_hex();
-        self.control.seat.peers.retain(|p| p.grant != grant);
-        self.control.seat.peers.insert(
-            0,
-            SharedControlPeer {
-                device: g.device.to_hex(),
+        // Every live grant the seat holds for the browser, not only this
+        // one: a sibling's own pairing of it would bring it back here.
+        let device = g.device.to_hex();
+        let mut grants = vec![g.id.to_hex()];
+        for p in &self.control.seat.peers {
+            if !p.revoked && p.device == device && !grants.contains(&p.grant) {
+                grants.push(p.grant.clone());
+            }
+        }
+        self.control.seat.peers.retain(|p| !grants.contains(&p.grant));
+        for grant in grants.into_iter().rev() {
+            let tomb = SharedControlPeer {
+                device: device.clone(),
                 grant,
                 revoked: true,
                 ..Default::default()
-            },
-        );
+            };
+            self.control.seat.peers.insert(0, tomb);
+        }
         let mut kept = 0;
         self.control.seat.peers.retain(|p| {
             kept += usize::from(p.revoked);
@@ -7061,6 +7099,7 @@ impl Daemon {
             .seat
             .hosts
             .iter()
+            .filter(|h| self.control_sibling(&h.host).is_some())
             .filter_map(|h| BoardId::parse(&h.control_board))
             .collect();
         for board in boards {
@@ -7163,6 +7202,9 @@ impl Daemon {
             }
         }
         for p in &mut hosts {
+            if p.display_name.trim().is_empty() {
+                p.display_name = self.control_member_name(&p.device).unwrap_or_default();
+            }
             p.display_name = mesimon_core::text::scrub_text(&p.display_name);
             let Some(h) = self.control.seat.hosts.iter().find(|h| h.host == p.device) else {
                 continue;
@@ -7206,12 +7248,24 @@ impl Daemon {
         DeviceId::parse(target).is_some_and(|t| Some(t) == me)
     }
 
+    /// A computer's name as the board's verified members list it, for a
+    /// sibling whose presence has not said yet.
+    fn control_member_name(&self, device: &str) -> Option<String> {
+        let state = self.team_state()?;
+        state.verified_members.get(device).map(|m| m.display_name.clone())
+    }
+
     /// The refusal of a start meant for another computer, naming it.
     fn control_elsewhere(&self, target: &str) -> String {
-        let name = DeviceId::parse(target)
-            .map(|id| id.to_hex())
-            .and_then(|id| self.control.seat_presence.iter().find(|p| p.device == id))
-            .map(|p| mesimon_core::text::scrub_text(&p.display_name))
+        let id = DeviceId::parse(target).map(|id| id.to_hex());
+        let presence = id
+            .as_ref()
+            .and_then(|id| self.control.seat_presence.iter().find(|p| p.device == *id))
+            .map(|p| p.display_name.clone())
+            .filter(|n| !n.trim().is_empty());
+        let name = presence
+            .or_else(|| self.control_member_name(id.as_deref()?))
+            .map(|n| mesimon_core::text::scrub_text(&n))
             .filter(|n| !n.trim().is_empty());
         match name {
             Some(name) => format!("this computer starts agents only on itself: start it on {name}"),
@@ -16961,6 +17015,10 @@ mod seat_control_tests {
             snap.peers.iter().map(|p| (p.grant.as_str(), p.revoked)).collect();
         assert_eq!(grants, vec![(old.to_hex().as_str(), true), (b.grant.to_hex().as_str(), false)]);
         assert_eq!(snap.peers[1].sign, hex::encode(&b.phone.public().sign));
+        // A computer released from the seat is no sibling of the snapshot.
+        let state = b.d.team_state_for_test().as_mut().unwrap();
+        state.verified_owners.remove(&desk.id().to_hex());
+        assert_eq!(b.d.control_seat_snapshot().hosts.len(), 1);
     }
 
     /// Withdrawn on the desk while this Mac slept: on its next read of the
@@ -17080,6 +17138,21 @@ mod seat_control_tests {
             "this computer's own id starts here: {:?}",
             receipts.get(&3)
         );
+        // Before its presence says, the verified members name it.
+        b.d.control_set_peer_presence(vec![]);
+        b.d.team_state_for_test().as_mut().unwrap().verified_members.insert(
+            desk.id().to_hex(),
+            crate::team::state::VerifiedMember {
+                public: desk.public(),
+                display_name: "Desk".into(),
+                role: Role::Owner,
+                active: true,
+            },
+        );
+        assert_eq!(
+            b.d.control_elsewhere(&desk.id().to_hex()),
+            "this computer starts agents only on itself: start it on Desk"
+        );
     }
 
     /// The shelf holds the seat's facts for every paired browser, and each
@@ -17114,5 +17187,96 @@ mod seat_control_tests {
             peers: vec![peer_entry(&b.phone, b.grant, false)],
         });
         assert_ne!(b.d.control_seat_key(), before, "a new pin seals the board again");
+    }
+
+    /// A phone paired on both computers before they were linked holds a
+    /// grant on each. Withdrawn here, both are withdrawn for the seat: the
+    /// desk's own grant never brings it back here, and the desk drops it
+    /// too. A fresh pairing later is the seat's again.
+    #[test]
+    fn a_browser_withdrawn_here_does_not_come_back_by_a_siblings_grant() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let (desk_board, desk_grant) = (BoardId::random(), BoardId::random());
+        let phone = b.phone.public();
+        let desks = |grant: BoardId, revoked: bool| SharedSeatControl {
+            hosts: vec![host_entry(&desk, desk_board, &[phone.id()])],
+            peers: vec![SharedControlPeer {
+                device: phone.id().to_hex(),
+                name: "Phone".into(),
+                sign: hex::encode(&phone.sign),
+                kex: hex::encode(&phone.kex),
+                grant: grant.to_hex(),
+                revoked,
+            }],
+        };
+        let before = desks(desk_grant, false);
+        b.d.control_apply_seat_control(&before);
+        assert_eq!(grants(&b.d), vec![(b.grant, phone.id())], "this host's pairing wins");
+
+        let Response::Mesophon { .. } =
+            b.d.control_local(LocalAction::Revoke { grant: b.grant.to_hex() })
+        else {
+            panic!("revoke")
+        };
+        let snap = b.d.control_seat_snapshot();
+        for grant in [b.grant, desk_grant] {
+            assert!(
+                snap.peers.iter().any(|p| p.grant == grant.to_hex() && p.revoked),
+                "the seat withdraws {grant:?}"
+            );
+        }
+        assert!(!snap.peers.iter().any(|p| !p.revoked && p.device == phone.id().to_hex()));
+        // The desk, awake again, still lists its grant: nothing comes back.
+        b.d.control_apply_seat_control(&before);
+        assert!(grants(&b.d).is_empty(), "the revoked phone boomeranged back");
+
+        // Paired again on the desk, under a new grant: that one is the seat's.
+        let fresh = BoardId::random();
+        b.d.control_apply_seat_control(&desks(fresh, false));
+        assert_eq!(grants(&b.d), vec![(fresh, phone.id())]);
+    }
+
+    /// Paired again here by code, a browser holds one grant: the older one
+    /// goes, its connection with it.
+    #[test]
+    fn a_browser_paired_again_here_holds_one_grant() {
+        let mut b = bed(&[]);
+        let code = InviteCode::mint(&b.host.public());
+        let proof = hex::encode(&code.proof(&b.phone.public()));
+        b.d.control.invite =
+            Some(Invite { code, expires: Instant::now() + Duration::from_secs(60) });
+        let g = b.d.control_accept(b.phone.id(), "Phone".into(), b.phone.public(), Some(proof));
+        let g = g.unwrap();
+        assert_ne!(g.id, b.grant);
+        assert_eq!(grants(&b.d), vec![(g.id, b.phone.id())]);
+        assert!(b.d.control.peers.is_empty(), "the older grant's connection closed");
+    }
+
+    /// The seat read before Remote Control was on here: once it is, the
+    /// phone the desk paired connects at once, with no code.
+    #[test]
+    fn the_seat_read_before_remote_control_was_on_pairs_its_browsers_at_enable() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        b.d.control.stored = None;
+        let _ = std::fs::remove_file(b.d.paths.state_dir.join("mesophon.json"));
+        let (tablet, tablet_grant) = (DeviceKeys::generate(), BoardId::random());
+        b.d.control_apply_seat_control(&SharedSeatControl {
+            hosts: vec![host_entry(&desk, BoardId::random(), &[tablet.id()])],
+            peers: vec![peer_entry(&tablet, tablet_grant, false)],
+        });
+        assert!(b.d.control.stored.is_none());
+        assert_eq!(b.d.control.seat.hosts.len(), 1, "kept in memory meanwhile");
+        let Response::Mesophon { info } = b.d.control_local(LocalAction::Enable) else {
+            panic!("enable")
+        };
+        assert!(info.enabled);
+        assert_eq!(grants(&b.d), vec![(tablet_grant, tablet.id())]);
+        let saved: Stored = serde_json::from_slice(
+            &std::fs::read(b.d.paths.state_dir.join("mesophon.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.grants.len(), 1, "saved with the grant");
     }
 }
