@@ -71,7 +71,8 @@ pub const HOSTED_RELAY: &str = "relay.mesimon.dev:443";
 pub const CHECKOUT_URL: &str = "https://mesimon.dev/relay/";
 
 /// Whether board sharing runs at all: only with `MESIMON_TEAMS=1`, in every
-/// build, until T-655 and T-656 land. Off, the TUI offers no `Publish this
+/// build, until the Phase F security remediation (T-1612) is re-verified and
+/// signed off by both independent audits. Off, the TUI offers no `Publish this
 /// board` or `Join a board` row, `mesimon join` is not a command, and the
 /// daemon refuses a share or a join and syncs no board it already shares or
 /// joined. Remote Control is not behind it: it signs in to the same relay but
@@ -242,6 +243,12 @@ pub struct SharedBoard {
     pub next_key: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_fingerprint: Option<RepoFingerprint>,
+    /// The owner keeps note bodies on its own computers (titles only,
+    /// T-1627): every owner computer withholds them. Absent (an older
+    /// owner's record) is unknown, and a newly linked owner withholds until
+    /// the board says `Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_withheld: Option<bool>,
 }
 
 /// What names the board's repository without a path: a linked computer
@@ -348,6 +355,13 @@ pub struct SharedAttachmentManifest {
 /// stays well under a sealed record's cap.
 pub const ATTACHMENT_CHUNK_BYTES: usize = 96 * 1024;
 
+/// The most chunks one attachment's manifest may name: a whole 10 MiB file
+/// at [`ATTACHMENT_CHUNK_BYTES`] is 107, with room to spare.
+pub const ATTACHMENT_MAX_CHUNKS: u16 = 112;
+const _: () = assert!(
+    crate::attachment::MAX_BYTES.div_ceil(ATTACHMENT_CHUNK_BYTES) <= ATTACHMENT_MAX_CHUNKS as usize
+);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedAttachmentChunk {
     /// The manifest's `sha256`.
@@ -406,6 +420,11 @@ pub struct SharedSeatPresence {
     pub at_ms: u64,
     #[serde(default)]
     pub tickets: Vec<SharedSeatRun>,
+    /// The host holds more tickets than one presence lists (T-1627): a
+    /// ticket it leaves out may still be its own, so every sibling refuses
+    /// a start until a presence that lists them all.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub overflow: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +503,11 @@ pub struct SharedControlPeer {
     /// Withdrawn: every host of the seat drops this grant.
     #[serde(default, skip_serializing_if = "is_false")]
     pub revoked: bool,
+    /// Epoch ms (T-1627): when the browser was paired, on a live entry, or
+    /// withdrawn, on a revoked one. A host adopts a pairing only past the
+    /// browser's latest withdrawal; absent is 0, before any.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at_ms: u64,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -990,6 +1014,7 @@ mod tests {
                 title: "b".into(),
                 next_key: 42,
                 repo_fingerprint: Some(RepoFingerprint { roots: vec!["c0ffee".into()] }),
+                notes_withheld: Some(true),
             }),
             SharedObject::Members(SharedMembers {
                 members: vec![],
@@ -1029,6 +1054,7 @@ mod tests {
                     state: "working".into(),
                     ..Default::default()
                 }],
+                overflow: true,
             }),
             SharedObject::SeatControl(SharedSeatControl {
                 hosts: vec![SharedControlHost {
@@ -1045,6 +1071,7 @@ mod tests {
                     kex: "77".repeat(32),
                     grant: "88".repeat(16),
                     revoked: true,
+                    at_ms: 7,
                 }],
             }),
         ];

@@ -406,7 +406,9 @@ def main():
                 teams["seats"][target] = {target}
                 return {"kind": "ok"}
             if kind == "join":
-                hashed = sha256(b"mesimon-team invite v1\x00", bytes.fromhex(req["secret"])).hex()
+                # Invite v2 (T-1627): the join carries the claim id, never the
+                # secret, and the relay finds the invite by its hash.
+                hashed = sha256(b"mesimon-team invite-id-hash v2\x00", bytes.fromhex(req["secret"])).hex()
                 for bid, board in boards.items():
                     invite = board["invites"].get(hashed)
                     if invite and not invite.get("used") and invite["expires"] > time.time():
@@ -477,11 +479,19 @@ def main():
             if kind == "revoke_control_peer":
                 if not writer(board, dev, owner=True):
                     return err("denied")
-                # Only a control board a computer of the caller's own seat runs.
+                # Only a control board a computer of the caller's own seat
+                # runs, bound to this team board by its host (T-1627), or one
+                # a seat sibling just revoked from this board ran: its
+                # browsers are withdrawn from it after it left the seat.
                 with mu:
                     h = state["hosts"].get(req["control_board"])
                     host = h["device"] if h else None
-                    if host is None or host not in seat_of(dev):
+                    if host is None or h.get("team_board") != board_id:
+                        return err("denied")
+                    sibling = host in seat_of(dev)
+                    hm = board["members"].get(host)
+                    revoked_sibling = hm is not None and hm["role"] == "owner" and hm["status"] != "active"
+                    if not (sibling or revoked_sibling):
                         return err("denied")
                     purge_control_peer(req["control_board"], req["browser"])
                 return {"kind": "ok"}
@@ -720,6 +730,8 @@ def main():
                         h["device"] = dev
                         h["invites"] = set(wire.get("invites", []))
                         h["devices"] = set(wire.get("devices", []))
+                        # The team board this control board serves (T-1627).
+                        h["team_board"] = wire.get("team_board")
                         # A browser no longer listed loses its shelf, as the
                         # relay forgets a board's browsers (T-698).
                         for d in [d for d in h["shelves"] if d not in h["devices"]]:

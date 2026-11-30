@@ -19,7 +19,9 @@ pub enum Tag {
     Keys,
     Invite,
     Join,
-    Revoke,
+    /// By the removed device (hex): one in flight each (T-1627), so a
+    /// second removal is never dropped behind the first.
+    Revoke(String),
     Unshare,
     Leave,
     Boards,
@@ -42,8 +44,9 @@ pub enum Tag {
     /// This computer letting itself go from its seat on sign-out: best
     /// effort, its answer read by no one.
     ReleaseSelf,
-    /// By the sibling's Remote Control board (hex): one in flight each.
-    RevokeControlPeer(String),
+    /// By the sibling's Remote Control board and the browser (hex): one in
+    /// flight per pair (T-1627).
+    RevokeControlPeer(String, String),
     /// The seat vault's put, by operation id (hex): a compare-and-swap of
     /// its own, never the outbox, whose wraps differ at every seal.
     Vault(String),

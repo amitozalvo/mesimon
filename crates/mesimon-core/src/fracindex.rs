@@ -21,6 +21,13 @@ fn mid(a: usize, b: usize) -> Option<usize> {
     }
 }
 
+/// Whether `key` is an order key this board could have made (T-1627): its
+/// digits only, never empty, at most 64 bytes. What a teammate's record
+/// says of an order is taken only when it is one.
+pub fn is_valid(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| DIGITS.contains(&b))
+}
+
 /// A key strictly between `a` and `b` (lexicographically). `""` = unbounded.
 /// Precondition: `a < b` when both are non-empty.
 pub fn between(a: &str, b: &str) -> String {

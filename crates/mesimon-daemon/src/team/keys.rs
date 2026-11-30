@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// larger jump is refused, and the seat's lowest owner republishes its own.
 pub const MAX_KEY_BATCH: u64 = 64;
 
+/// The highest ticket number a board takes (T-1627): a record naming one
+/// past it is refused, and allocation ends there rather than wrap or spin.
+pub const MAX_KEY_NUMBER: u64 = u32::MAX as u64;
+
 /// The number a `T-<n>` key names.
 pub fn canonical_number(key: &str) -> Option<u64> {
     key.strip_prefix(KEY_PREFIX).and_then(|n| n.parse().ok()).filter(|n| *n > 0)
@@ -27,16 +31,29 @@ pub fn canonical_key(n: u64) -> String {
 /// to accept: never backwards, at most [`MAX_KEY_BATCH`] at once, any first
 /// value. A record with no counter (`0`, an older build's) moves nothing.
 pub fn accepts_next_key(prev: u64, next: u64) -> bool {
-    next == 0 || prev == 0 || (next >= prev && next - prev <= MAX_KEY_BATCH)
+    next == 0
+        || (next <= MAX_KEY_NUMBER
+            && (prev == 0 || (next >= prev && next - prev <= MAX_KEY_BATCH)))
 }
 
-/// The first number past `after` that `taken` does not hold.
-pub fn pick_number(after: u64, taken: impl Fn(u64) -> bool) -> u64 {
-    let mut n = after.saturating_add(1);
-    while taken(n) {
-        n = n.saturating_add(1);
+/// Whether an owner's ticket record naming number `k` may be learned and
+/// move the counter (T-1627): within the board's range, so no number an
+/// owner names leaves the counter where allocation cannot go on.
+pub fn accepts_canonical(k: u64) -> bool {
+    k > 0 && k <= MAX_KEY_NUMBER
+}
+
+/// The first number past `after` that `taken` does not hold; `None` once
+/// past [`MAX_KEY_NUMBER`] (T-1627): exhaustion is said, never a spin.
+pub fn pick_number(after: u64, taken: impl Fn(u64) -> bool) -> Option<u64> {
+    let mut n = after.checked_add(1)?;
+    while n <= MAX_KEY_NUMBER {
+        if !taken(n) {
+            return Some(n);
+        }
+        n += 1;
     }
-    n
+    None
 }
 
 /// The lowest of the seat's owner computers by device id: the one that
@@ -99,7 +116,21 @@ mod tests {
         assert_eq!(canonical_number("T-12"), Some(12));
         assert_eq!(canonical_number("T-0"), None);
         assert_eq!(canonical_number("P-3hvtrs8y"), None);
-        assert_eq!(pick_number(4, |n| n == 5 || n == 6), 7);
+        assert_eq!(pick_number(4, |n| n == 5 || n == 6), Some(7));
+        assert!(!accepts_next_key(0, u64::MAX), "past the board's range");
+    }
+
+    /// ASTRA (T-1627): an owner's number past the range or far past the
+    /// counter is refused, and a counter at the end allocates nothing,
+    /// never spins.
+    #[test]
+    fn allocation_is_checked_and_ends_at_the_range() {
+        assert_eq!(pick_number(u64::MAX, |_| true), None);
+        assert_eq!(pick_number(MAX_KEY_NUMBER, |_| false), None);
+        assert_eq!(pick_number(MAX_KEY_NUMBER - 1, |n| n == MAX_KEY_NUMBER), None);
+        assert!(accepts_canonical(900) && accepts_canonical(MAX_KEY_NUMBER));
+        assert!(!accepts_canonical(MAX_KEY_NUMBER + 1) && !accepts_canonical(u64::MAX));
+        assert!(!accepts_canonical(0));
     }
 
     #[test]

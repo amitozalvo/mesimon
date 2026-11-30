@@ -95,6 +95,26 @@ fn disk_rev(bytes: &[u8], disk_bytes: u64) -> u64 {
     mesimon_core::crowndoc::disk_rev(bytes, disk_bytes)
 }
 
+/// The board doc's directory, `<repo>/.mesimon`, is a real directory or not
+/// there yet (T-1627): never a symlink, which would carry a read, a write or
+/// an unlink of `CROWN.md` out of the repository. The global doc's directory
+/// is the daemon's own and is made private by `own_private_dir`.
+fn real_parent(scope: CrownScope, path: &Path) -> std::io::Result<()> {
+    if scope != CrownScope::Board {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or_else(|| std::io::Error::other("missing parent directory"))?;
+    match std::fs::symlink_metadata(parent) {
+        Ok(md) if md.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(std::io::Error::other(format!(
+            "{} is not a directory (a symlink is refused)",
+            parent.display()
+        ))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// `path` opened for reading when it is a regular file, both by its name
 /// and by the descriptor opened without following a symlink.
 fn open_regular(path: PathBuf) -> Option<(PathBuf, std::fs::File, std::fs::Metadata)> {
@@ -142,9 +162,12 @@ impl Sampler {
     }
 
     fn refresh_inner(&mut self, paths: &Paths, force: Option<CrownScope>) -> Refresh {
+        // A board doc behind a symlinked `.mesimon` reads as none (T-1627).
+        let board = paths.board_crown_file();
+        let board = real_parent(CrownScope::Board, &board).is_ok().then_some(board);
         let targets = [
             (CrownScope::Global, paths.global_crown_file()),
-            (CrownScope::Board, Some(paths.board_crown_file())),
+            (CrownScope::Board, board),
         ];
         let next_stamps = [
             targets[0].1.as_deref().and_then(FileStamp::of_regular),
@@ -213,6 +236,10 @@ impl Sampler {
     /// via `WriteCrownDoc` while oversize (`> 32 KiB`) and non-regular files
     /// are refused with a clear message.
     pub fn read(&mut self, paths: &Paths, scope: CrownScope) -> (Response, Refresh) {
+        if let Some(Err(e)) = paths.crown_file_for(scope).map(|p| real_parent(scope, &p)) {
+            let message = format!("could not read {}: {e}", scope.rail_label());
+            return (Response::Err { message }, Refresh::default());
+        }
         // An explicit read opens the file afresh (T-1557): a `chmod` moves
         // none of `FileStamp`'s fields, so the stamp alone would answer with
         // bytes the daemon can no longer read. The tick keeps its stamps.
@@ -270,6 +297,10 @@ impl Sampler {
         let Some(path) = paths.crown_file_for(scope) else {
             return (Response::Err { message: "global state directory unavailable".into() }, pre);
         };
+        if let Err(e) = real_parent(scope, &path) {
+            let message = format!("could not write {}: {e}", scope.rail_label());
+            return (Response::Err { message }, pre);
+        }
         if let Some(message) = note_size_error(&text) {
             return (Response::Err { message }, pre);
         }
@@ -341,6 +372,10 @@ impl Sampler {
         let Some(path) = paths.crown_file_for(scope) else {
             return (Response::Err { message: "global state directory unavailable".into() }, pre);
         };
+        if let Err(e) = real_parent(scope, &path) {
+            let message = format!("could not write {}: {e}", scope.rail_label());
+            return (Response::Err { message }, pre);
+        }
         if let Ok(md) = std::fs::symlink_metadata(&path) {
             if !md.file_type().is_file() {
                 return (
@@ -388,7 +423,7 @@ impl Sampler {
         }
         let sanitized = sanitize_note(&text);
         if sanitized.trim().is_empty() {
-            if let Err(e) = remove_if_present(&path) {
+            if let Err(e) = remove_if_present(scope, &path) {
                 return (
                     Response::Err {
                         message: format!("could not delete {}: {e}", scope.rail_label()),
@@ -438,7 +473,8 @@ fn merge_refresh(a: Refresh, b: Refresh) -> Refresh {
     }
 }
 
-fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+fn remove_if_present(scope: CrownScope, path: &Path) -> anyhow::Result<()> {
+    real_parent(scope, path)?;
     match std::fs::symlink_metadata(path) {
         Ok(md) if !md.file_type().is_file() => {
             anyhow::bail!("{} is not a regular file", path.display());
@@ -478,7 +514,12 @@ fn stage(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<Option<(P
     let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
     match scope {
         CrownScope::Global => own_private_dir(parent)?,
-        CrownScope::Board => std::fs::create_dir_all(parent)?,
+        CrownScope::Board => {
+            real_parent(scope, path)?;
+            std::fs::create_dir_all(parent)?;
+            // Made by now: still a real directory, not one swapped in.
+            real_parent(scope, path)?;
+        }
     }
     if let Ok(md) = std::fs::symlink_metadata(path) {
         if !md.file_type().is_file() {
@@ -1014,6 +1055,36 @@ mod tests {
             "{answer:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "real");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// ASTRA-H (T-1627): a `.mesimon` that is a symlink carries no read, no
+    /// write and no unlink of the board's `CROWN.md` out of the repository.
+    #[test]
+    fn a_symlinked_board_directory_is_refused_for_every_operation() {
+        let (base, paths) = temp_paths("symdir");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("CROWN.md");
+        std::fs::write(&victim, "not the board's\n").unwrap();
+        std::fs::remove_dir_all(&paths.board_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, &paths.board_dir).unwrap();
+        let mut s = Sampler::default();
+        s.refresh(&paths);
+        assert!(s.meta(CrownScope::Board).is_none(), "nothing read through the link");
+        assert!(matches!(s.read(&paths, CrownScope::Board).0, Response::Err { .. }));
+        let (w, _) = s.write(&paths, CrownScope::Board, "clobber".into(), None);
+        assert!(matches!(w, Response::Err { .. }), "{w:?}");
+        let (d, _) = s.write(&paths, CrownScope::Board, String::new(), None);
+        assert!(matches!(d, Response::Err { .. }), "{d:?}");
+        std::fs::remove_file(&victim).unwrap();
+        let (c, _) = s.create(&paths, CrownScope::Board, "planted".into());
+        assert!(matches!(c, Response::Err { .. }), "{c:?}");
+        assert!(!victim.exists(), "nothing created through the link");
+        std::fs::write(&victim, "not the board's\n").unwrap();
+        let (d, _) = s.write(&paths, CrownScope::Board, String::new(), None);
+        assert!(matches!(d, Response::Err { .. }));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not the board's\n");
         let _ = std::fs::remove_dir_all(base);
     }
 }

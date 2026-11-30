@@ -70,11 +70,33 @@ pub fn with_authority(body: &RecordBody, a: Authority) -> RecordBody {
 
 /// A ticket's tags as they cross: scrubbed, capped, never an empty name.
 pub fn shared_tags(tags: &[TagRef]) -> Vec<TagRef> {
+    // A tag's name as the board's own rule caps it (T-1627): one line,
+    // scrubbed, `TAG_MAX_BYTES` at most.
     tags.iter()
-        .map(|t| TagRef { name: scrub_text(&t.name), group: t.group })
-        .filter(|t| !t.name.trim().is_empty() && t.group <= 9)
+        .filter_map(|t| {
+            let name = mesimon_core::board::sanitize_tag(&scrub_text(&t.name))?;
+            Some(TagRef { name, group: t.group })
+        })
+        .filter(|t| t.group <= 9)
         .take(MAX_TICKET_TAGS)
         .collect()
+}
+
+/// A record's `member:<name>` author word with its name scrubbed and capped
+/// (T-1627); any other word as it is, its own `by` used in its place by the
+/// caller.
+pub fn member_word(word: &str) -> Option<String> {
+    let name = word.strip_prefix("member:")?;
+    let name = mesimon_core::text::scrub_cells(name, false);
+    Some(format!("member:{}", mesimon_core::text::cap_bytes(&name, 64).trim()))
+}
+
+/// A record's `created_at` as this board stores one (T-1627): a short
+/// stamp of digits and a timestamp's punctuation, else `None`.
+pub fn valid_stamp(stamp: &str) -> bool {
+    !stamp.is_empty()
+        && stamp.len() <= 40
+        && stamp.bytes().all(|b| b.is_ascii_alphanumeric() || b"@:+-._".contains(&b))
 }
 
 /// `notes` off is the owner's "titles only" share: the ticket goes out with
@@ -197,6 +219,9 @@ pub fn project(board: &Board, view: &View<'_>) -> BTreeMap<ObjectId, RecordBody>
                 title: view.title.to_owned(),
                 next_key: view.next_key,
                 repo_fingerprint: view.fingerprint.cloned(),
+                // Titles only, said on the board (T-1627): a linked owner
+                // computer withholds note bodies as this one does.
+                notes_withheld: Some(!view.notes),
             })),
         );
         out.insert(

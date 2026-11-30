@@ -21,7 +21,14 @@ pub struct VerifiedSeat {
     /// publishes on, so every reader checks the chain from its own anchors.
     /// A certificate this device cannot reach is still another's chain.
     pub certs: Vec<SeatCert>,
+    /// The revocations this chain accepted, and only those (T-1627): one
+    /// it ignored (a stranger's, one for another board, one past its
+    /// signer's own revocation) is never kept, so it cannot poison
+    /// [`crate::team::state::TeamState::revoked_devices`].
     pub revocations: Vec<SeatRevocation>,
+    /// Device (hex) → the epoch its accepted revocation cut it at: the
+    /// effective cutoffs, those this device already held included.
+    pub cutoffs: BTreeMap<String, u32>,
     /// Every device the chain reached, owner now or not, and the epochs it
     /// held the seat's authority over: what a key it wrapped at an earlier
     /// epoch is judged by after it was revoked.
@@ -149,7 +156,28 @@ pub fn verify_owner_graph(
             (id.to_hex(), Tenure { public: *public, from: *from, until })
         })
         .collect();
-    Ok(VerifiedSeat { owners, certs, revocations, tenure })
+    let effective =
+        revocations.into_iter().filter(|r| admits(r, board, &reach, &accepted)).collect();
+    let cutoffs = accepted.iter().map(|(id, at)| (id.to_hex(), *at)).collect();
+    Ok(VerifiedSeat { owners, certs, revocations: effective, tenure, cutoffs })
+}
+
+/// Whether `r` counts against `reach` and the cutoffs `accepted`: for this
+/// board, by a reached device other than its target, dated after its signer
+/// entered and before its signer's own cutoff, and signed by it.
+fn admits(
+    r: &SeatRevocation,
+    board: BoardId,
+    reach: &Reach,
+    accepted: &BTreeMap<DeviceId, u32>,
+) -> bool {
+    let Some((by, by_epoch)) = reach.get(&r.by) else { return false };
+    let by_revoked_at = accepted.get(&r.by).copied().unwrap_or(u32::MAX);
+    r.board == board
+        && r.by != r.revoked
+        && r.new_epoch > *by_epoch
+        && r.new_epoch < by_revoked_at
+        && r.verify(by).is_ok()
 }
 
 type Reach = BTreeMap<DeviceId, (DevicePublic, u32)>;
@@ -158,6 +186,10 @@ type Reach = BTreeMap<DeviceId, (DevicePublic, u32)>;
 /// accepted (device → the epoch it was revoked at). Accepting one can cut a
 /// certificate its target issued later, which can cut a revoker: recomputed
 /// from the roots each round until it settles. `None` if it never does.
+///
+/// The cutoffs this device already accepted (`known.cutoffs`) hold in every
+/// round (T-1627): a directory that leaves a revocation out cannot bring
+/// back a certificate its target issued past it.
 fn settle(
     roots: &BTreeMap<String, DevicePublic>,
     entry: &BTreeMap<DeviceId, u32>,
@@ -166,19 +198,12 @@ fn settle(
     certs: &[SeatCert],
     revocations: &[SeatRevocation],
 ) -> Option<(Reach, BTreeMap<DeviceId, u32>)> {
-    let mut accepted: BTreeMap<DeviceId, u32> = BTreeMap::new();
+    let mut accepted: BTreeMap<DeviceId, u32> = known.cutoffs.clone();
     for _ in 0..=2 * MAX_SEAT_HISTORY {
         let reach = reachable(roots, entry, known, board, certs, &accepted);
-        let mut next: BTreeMap<DeviceId, u32> = BTreeMap::new();
+        let mut next: BTreeMap<DeviceId, u32> = known.cutoffs.clone();
         for r in revocations {
-            let Some((by, by_epoch)) = reach.get(&r.by) else { continue };
-            let by_revoked_at = accepted.get(&r.by).copied().unwrap_or(u32::MAX);
-            if r.board != board
-                || r.by == r.revoked
-                || r.new_epoch <= *by_epoch
-                || r.new_epoch >= by_revoked_at
-                || r.verify(by).is_err()
-            {
+            if !admits(r, board, &reach, &accepted) {
                 continue;
             }
             let at = next.entry(r.revoked).or_insert(r.new_epoch);
@@ -228,6 +253,10 @@ pub struct Known {
     /// The board's genesis owner, entered at 0: the one root no
     /// certificate names.
     pub genesis: Option<DevicePublic>,
+    /// Device → the epoch an accepted revocation cut it at, as this device
+    /// saved them (`TeamState::revocation_cutoffs`): they hold whatever a
+    /// directory carries.
+    pub cutoffs: BTreeMap<DeviceId, u32>,
 }
 
 impl Known {
@@ -591,7 +620,7 @@ mod tests {
         assert_eq!(owners(&v), ids(&[&s.a, &s.b, &s.c]));
         // An entry this device saved is never moved, even with the
         // admitting certificate left out of the directory.
-        let known = Known { entered: [(s.b.id().to_hex(), 2)].into(), genesis: None };
+        let known = Known { entered: [(s.b.id().to_hex(), 2)].into(), ..Known::default() };
         let selfish = SeatCert::sign(&s.b, s.board, s.b.public(), 0, 1);
         let dir = members(&[selfish], &[backdated]);
         let v = verify_owner_graph(&anchors(&[&s.a, &s.b]), &known, &none, s.board, &dir, s.b.id())
@@ -627,7 +656,7 @@ mod tests {
         }
         // The genesis owner known to this device is 0 whatever the
         // directory names as its genesis.
-        let known = Known { entered: BTreeMap::new(), genesis: Some(s.a.public()) };
+        let known = Known { genesis: Some(s.a.public()), ..Known::default() };
         let mut lying = dir.clone();
         lying.genesis_owner = Some(z.id().to_hex());
         let v =
@@ -728,5 +757,48 @@ mod tests {
             verify_owner_graph_t(&anchors(&[&s.a]), &known, s.board, &members(&[], &[]), s.a.id()),
             Err(SeatError::NoOwner)
         );
+    }
+
+    /// ASTRA-H (T-1627): a revocation the chain ignores is never returned,
+    /// so a stranger's word cannot mark the genesis owner revoked here.
+    #[test]
+    fn an_ignored_revocation_is_never_returned() {
+        let s = seat();
+        let x = DeviceKeys::generate();
+        let ab = SeatCert::sign(&s.a, s.board, s.b.public(), 0, 1);
+        let stranger = SeatRevocation::sign(&x, s.board, s.a.id(), 3, 2).unwrap();
+        let other_board = SeatRevocation::sign(&s.b, BoardId::random(), s.a.id(), 3, 2).unwrap();
+        let real = SeatRevocation::sign(&s.a, s.board, s.b.id(), 2, 3).unwrap();
+        let dir = members(&[ab], &[stranger, other_board, real.clone()]);
+        let none = BTreeSet::new();
+        let v = verify_owner_graph_t(&anchors(&[&s.a]), &none, s.board, &dir, s.a.id()).unwrap();
+        assert_eq!(v.revocations, vec![real], "only the accepted one");
+        assert_eq!(v.cutoffs, [(s.b.id().to_hex(), 2)].into());
+        assert_eq!(owners(&v), ids(&[&s.a]));
+    }
+
+    /// ASTRA-H (T-1627): a cutoff this device already accepted holds in
+    /// every traversal. A directory that leaves the revocation out brings
+    /// back neither the revoked device nor what it certified past it.
+    #[test]
+    fn a_known_cutoff_holds_when_a_directory_omits_its_revocation() {
+        let s = seat();
+        let ab = SeatCert::sign(&s.a, s.board, s.b.public(), 0, 1);
+        let bc = SeatCert::sign(&s.b, s.board, s.c.public(), 3, 2);
+        let omitted = members(&[ab, bc], &[]);
+        let none = BTreeSet::new();
+        let open = verify_owner_graph_t(&anchors(&[&s.a]), &none, s.board, &omitted, s.a.id());
+        assert_eq!(owners(&open.unwrap()), ids(&[&s.a, &s.b, &s.c]), "without the cutoff");
+        let known = Known {
+            genesis: Some(s.a.public()),
+            cutoffs: [(s.b.id(), 2)].into(),
+            ..Known::default()
+        };
+        let revoked: BTreeSet<DeviceId> = [s.b.id()].into();
+        let v = verify_owner_graph(&anchors(&[&s.a]), &known, &revoked, s.board, &omitted, s.a.id())
+            .unwrap();
+        assert_eq!(owners(&v), ids(&[&s.a]), "B and the C it certified past its cutoff");
+        assert_eq!(v.cutoffs, [(s.b.id().to_hex(), 2)].into());
+        assert_eq!(v.tenure[&s.b.id().to_hex()].until, 2);
     }
 }

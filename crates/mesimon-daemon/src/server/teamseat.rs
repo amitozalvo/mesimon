@@ -140,6 +140,11 @@ fn known_seat(state: &TeamState) -> verify::Known {
     verify::Known {
         entered: state.seat_tenure.iter().map(|(id, t)| (id.clone(), t.from)).collect(),
         genesis,
+        cutoffs: state
+            .revocation_cutoffs
+            .iter()
+            .filter_map(|(id, at)| Some((DeviceId::parse(id)?, *at)))
+            .collect(),
     }
 }
 
@@ -186,10 +191,16 @@ pub(super) fn commit_directory(
             state.seat_certs.push(c);
         }
     }
+    // Only the revocations the chain accepted (T-1627), and their cutoffs
+    // apart: one it ignored is never kept, so it can neither mark a device
+    // revoked here nor be republished as this device's word.
     for r in checked.seat.revocations {
         if !state.revocations.contains(&r) {
             state.revocations.push(r);
         }
+    }
+    for (id, at) in &checked.seat.cutoffs {
+        state.cut(id, *at);
     }
     // An entry epoch, once known, never moves (a directory can neither
     // backdate nor forward-date it), and a later directory may add a
@@ -235,6 +246,7 @@ pub(super) fn revoke_seat_owner(
     };
     let id = device.to_hex();
     state.revocations.push(revocation);
+    state.cut(&id, epoch);
     state.verified_owners.remove(&id);
     state.trust_anchors.remove(&id);
     if let Some(t) = state.seat_tenure.get_mut(&id) {
@@ -391,72 +403,196 @@ impl Daemon {
         Response::Ok
     }
 
-    /// Withdraw a browser another computer of the seat paired to its Remote
-    /// Control board for this team board. Remote Control's seat road (E1)
-    /// is its caller.
-    #[allow(dead_code)]
-    pub(in crate::server) fn team_revoke_control_peer(
+    /// Owe the relay these withdrawals (T-1627): each browser from a seat
+    /// computer's Remote Control board, saved before any is sent, and sent
+    /// again every pull until the relay acknowledges it. False if the debt
+    /// could not be saved.
+    pub(in crate::server) fn team_owe_control_revokes(
         &mut self,
-        control_board: BoardId,
-        browser: DeviceId,
-    ) {
-        if let Some(team_board) = self.team.board() {
+        owed: &[(BoardId, DeviceId)],
+    ) -> bool {
+        let Some(state) = self.team.state.as_mut() else { return owed.is_empty() };
+        let before = state.owed_control_revokes.clone();
+        for (board, browser) in owed {
+            state.owed_control_revokes.insert((board.to_hex(), browser.to_hex()));
+        }
+        if state.owed_control_revokes == before {
+            self.team_drain_control_revokes();
+            return true;
+        }
+        if !self.team_save() {
+            if let Some(state) = self.team.state.as_mut() {
+                state.owed_control_revokes = before;
+            }
+            return false;
+        }
+        self.team_drain_control_revokes();
+        true
+    }
+
+    /// Every withdrawal still owed, one call per pair in flight.
+    pub(super) fn team_drain_control_revokes(&mut self) {
+        let Some(team_board) = self.team.board() else { return };
+        let owed: Vec<(String, String)> = self
+            .team
+            .state
+            .as_ref()
+            .map(|s| s.owed_control_revokes.iter().cloned().collect())
+            .unwrap_or_default();
+        for (board, browser) in owed {
+            let (Some(control_board), Some(device)) =
+                (BoardId::parse(&board), DeviceId::parse(&browser))
+            else {
+                continue;
+            };
             self.team.call(
-                Tag::RevokeControlPeer(control_board.to_hex()),
-                Request::RevokeControlPeer { team_board, control_board, browser },
+                Tag::RevokeControlPeer(board, browser),
+                Request::RevokeControlPeer { team_board, control_board, browser: device },
             );
         }
     }
 
-    /// Every certified co-owner the relay's roster lists as left or revoked,
-    /// with no revocation here yet: revoked now. Whether any was.
-    pub(super) fn team_revoke_phantom_owners(&mut self, keys: &DeviceKeys, board: BoardId) -> bool {
-        let Some(state) = self.team.state.as_mut() else { return false };
-        let revoked = state.revoked_devices();
-        let phantoms: Vec<DeviceId> = state
-            .verified_owners
-            .keys()
-            .filter_map(|id| DeviceId::parse(id))
-            .filter(|d| {
-                *d != keys.id()
-                    && !revoked.contains(d)
-                    && state
-                        .members
-                        .iter()
-                        .any(|m| m.device == *d && m.status != MemberStatus::Active)
+    /// The relay's answer to one owed withdrawal: acknowledged (or the board
+    /// or browser is gone there), the debt is paid; otherwise it stays owed.
+    pub(super) fn team_on_control_revoke(
+        &mut self,
+        board: String,
+        browser: String,
+        result: Result<Wire, ErrorCode>,
+    ) {
+        match result {
+            Ok(_) | Err(ErrorCode::NotFound) => {
+                if let Some(state) = self.team.state.as_mut() {
+                    if state.owed_control_revokes.remove(&(board, browser)) {
+                        self.team.state_dirty = true;
+                    }
+                }
+            }
+            Err(code) => self.team.error = Some(format!("withdrawing a browser: {code}")),
+        }
+    }
+
+    /// Owe the relay this member's or seat computer's removal (T-1627):
+    /// saved with the removal, sent again every pull until acknowledged.
+    pub(super) fn team_drain_revokes(&mut self) {
+        let Some(board) = self.team.board() else { return };
+        let owed: Vec<String> = self
+            .team
+            .state
+            .as_ref()
+            .map(|s| s.owed_revokes.iter().cloned().collect())
+            .unwrap_or_default();
+        for id in owed {
+            let Some(device) = DeviceId::parse(&id) else { continue };
+            self.team.call(Tag::Revoke(id), Request::Revoke { board, device });
+        }
+    }
+
+    /// The relay's answer to one owed removal.
+    pub(super) fn team_on_revoked(&mut self, id: String, result: Result<Wire, ErrorCode>) {
+        match result {
+            // Refused for good (this computer may not remove there): no
+            // longer owed, and said.
+            Err(code @ (ErrorCode::Denied | ErrorCode::InvalidRequest)) => {
+                if let Some(state) = self.team.state.as_mut() {
+                    state.owed_revokes.remove(&id);
+                }
+                self.team.state_dirty = true;
+                self.team.fail("removing", code);
+            }
+            Ok(_) | Err(ErrorCode::NotFound) => {
+                if let Some(state) = self.team.state.as_mut() {
+                    state.owed_revokes.remove(&id);
+                }
+                self.team.state_dirty = true;
+                if self.team.busy == Some("removing") {
+                    self.team.busy = None;
+                }
+                self.team.rotate_after_members = true;
+                self.team.want_members = true;
+            }
+            Err(code) => self.team.fail("removing", code),
+        }
+    }
+
+    /// Certified co-owners the relay's roster lists as left or revoked, or
+    /// a seat listing left out twice running, with no revocation here yet.
+    /// The relay's word alone never revokes (FABLE-M7, T-1627): a signed
+    /// revocation is permanent, so the person is told and decides, through
+    /// Sharing's remove.
+    pub(super) fn team_note_seat_suspects(&mut self, suspects: BTreeSet<String>) {
+        if suspects == self.team.seat_suspects {
+            return;
+        }
+        self.team.seat_suspects = suspects;
+        self.notices.retain(|n| n.kind != "team_seat_suspect");
+        let Some(state) = self.team.state.as_ref() else { return };
+        let names: Vec<String> = self
+            .team
+            .seat_suspects
+            .iter()
+            .map(|id| {
+                state
+                    .verified_members
+                    .get(id)
+                    .map(|m| mesimon_core::text::scrub_text(&m.display_name))
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| format!("computer {}", &id[..id.len().min(8)]))
             })
             .collect();
-        let mut any = false;
-        for device in phantoms {
-            any |= revoke_seat_owner(state, keys, board, device);
+        if names.is_empty() {
+            return;
         }
-        if !any {
-            return false;
+        for id in &self.team.seat_suspects {
+            self.feed.board_detail("relay", "team_seat_suspect", "noticed", id);
         }
-        // As a removal does: the content goes out again under this owner.
-        for published in state.published.values_mut() {
-            published.digest.clear();
-        }
-        self.team.note_revs.clear();
-        self.team.vault_owed = true;
-        self.team.state_dirty = true;
-        self.team_save()
+        self.notices.push(Notice::new(
+            "team_seat_suspect",
+            format!(
+                "the relay no longer lists {} in this board's seat ∙ it still is one of its owners ∙ \
+                 Remove it in Esc › Sharing if it is lost or gone",
+                names.join(", ")
+            ),
+        ));
+    }
+
+    /// Every certified co-owner the relay's roster lists as left or revoked,
+    /// with no revocation here yet: noticed, never revoked by itself.
+    pub(super) fn team_see_phantom_owners(&mut self, keys: &DeviceKeys) {
+        let Some(state) = self.team.state.as_ref() else { return };
+        let revoked = state.revoked_devices();
+        let mut phantoms: BTreeSet<String> = state
+            .verified_owners
+            .keys()
+            .filter(|id| {
+                DeviceId::parse(id).is_some_and(|d| {
+                    d != keys.id()
+                        && !revoked.contains(&d)
+                        && state
+                            .members
+                            .iter()
+                            .any(|m| m.device == d && m.status != MemberStatus::Active)
+                })
+            })
+            .cloned()
+            .collect();
+        phantoms.extend(self.team.seat_absent_twice.iter().cloned());
+        self.team_note_seat_suspects(phantoms);
     }
 
     /// A certified co-owner the seat no longer lists in two readings running
     /// (T-1617's edge: a computer that signed out released its place, and
-    /// stayed a certified owner of the board): revoked here, the key
-    /// rotated, so the computer linked in its place makes three owners, not
-    /// four. One reading is never enough: a listing taken before a link was
-    /// confirmed leaves the new computer out. A confirmation still owed, or
-    /// a listing that leaves this computer out, revokes nothing.
+    /// stayed a certified owner of the board): noticed for the person, who
+    /// removes it if it is gone (FABLE-M7, T-1627). One reading is never
+    /// enough: a listing taken before a link was confirmed leaves the new
+    /// computer out. A confirmation still owed, or a listing that leaves
+    /// this computer out, notices nothing.
     pub(super) fn team_revoke_released_owners(&mut self) {
         let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) else { return };
         let me = keys.id();
         let listed: BTreeSet<String> =
             self.team.seat_devices.iter().map(|d| d.device.to_hex()).collect();
         let Some(state) = self.team.state.as_ref() else { return };
-        let Some(board) = state.board_id() else { return };
         if !state.is_attested_same_seat(&me)
             || !listed.contains(&me.to_hex())
             || self.team.grant.is_some()
@@ -464,6 +600,8 @@ impl Daemon {
             || self.team.inflight.iter().any(|t| matches!(t, Tag::ConfirmLink(_)))
         {
             self.team.seat_absent.clear();
+            self.team.seat_absent_twice.clear();
+            self.team_see_phantom_owners(&keys);
             return;
         }
         let revoked = state.revoked_devices();
@@ -474,41 +612,10 @@ impl Daemon {
             .filter(|id| DeviceId::parse(id).is_some_and(|d| !revoked.contains(&d)))
             .cloned()
             .collect();
-        let gone: Vec<DeviceId> = absent
-            .intersection(&self.team.seat_absent)
-            .filter_map(|id| DeviceId::parse(id))
-            .collect();
+        self.team.seat_absent_twice =
+            absent.intersection(&self.team.seat_absent).cloned().collect();
         self.team.seat_absent = absent;
-        if gone.is_empty() {
-            return;
-        }
-        let Some(state) = self.team.state.as_mut() else { return };
-        let mut any = false;
-        for device in gone {
-            any |= revoke_seat_owner(state, &keys, board, device);
-        }
-        if !any {
-            return;
-        }
-        for published in state.published.values_mut() {
-            published.digest.clear();
-        }
-        self.team.note_revs.clear();
-        self.team.vault_owed = true;
-        self.team.state_dirty = true;
-        self.team.seat_absent.clear();
-        if self.team_save() {
-            self.feed.board_detail(
-                "mesimon",
-                "team_seat_released",
-                "revoked",
-                "a computer that left the seat",
-            );
-            // As a phantom owner's revocation: rotated once the relay's
-            // member list is read again.
-            self.team.rotate_after_members = true;
-            self.team.want_members = true;
-        }
+        self.team_see_phantom_owners(&keys);
     }
 
     // ---- results -------------------------------------------------------------
@@ -635,6 +742,9 @@ impl Daemon {
             matched: false,
         });
         state.link_sas = Some(claim.code.sas_code(board, &granter.public, &keys.public()));
+        // Note bodies stay here until the board's own record says the owner
+        // shares them (T-1627): titles only is the safe default.
+        state.notes_withheld = true;
         state.members = vec![granter];
         self.team.state = Some(state);
         if !self.team_save() {
@@ -681,6 +791,18 @@ impl Daemon {
     pub(super) fn team_on_link_confirmed(&mut self, id: &str, result: Result<Wire, ErrorCode>) {
         match result {
             Ok(_) => self.team_seat_admit(id),
+            // A transient failure keeps the confirmation (T-1627): it is
+            // asked again at the next pull, and the relay answers a repeat
+            // as done. Only the relay's refusal of the link itself drops it.
+            Err(
+                code @ (ErrorCode::Unavailable
+                | ErrorCode::Capacity
+                | ErrorCode::StaleRevision
+                | ErrorCode::Unknown),
+            ) => {
+                self.team.busy = None;
+                self.team.error = Some(format!("linking: {code}; trying again"));
+            }
             Err(code) => {
                 if let Some(state) = self.team.state.as_mut() {
                     state.confirmed_links.remove(id);
@@ -700,6 +822,9 @@ impl Daemon {
     /// board key, and publish the directory and the vault that name it.
     pub(super) fn team_seat_admit(&mut self, id: &str) {
         let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) else { return };
+        // Nothing of the admission is kept unless all of it is saved: the
+        // confirmation stays owed until the certificate is (T-1627).
+        let before = self.team.state.clone();
         let pending_name = self
             .team
             .pending_links
@@ -748,6 +873,7 @@ impl Daemon {
         self.team.busy = None;
         self.team.state_dirty = true;
         if !self.team_save() {
+            self.team.state = before;
             return;
         }
         self.team_link_notice();
@@ -805,13 +931,20 @@ impl Daemon {
     }
 
     pub(super) fn team_on_capabilities(&mut self, result: Result<Wire, ErrorCode>) {
+        let before = self.team.caps;
         self.team.caps = match result {
             Ok(Wire::TeamCapabilities { frame_safe_sync, seat_plane, link_v2, .. }) => {
                 Some(Capabilities { frame_safe_sync, seat_plane, link_v2 })
             }
             Err(ErrorCode::InvalidRequest) => Some(Capabilities::default()),
+            // A transient failure: asked again at the next pull (T-1627).
             _ => None,
         };
+        // Known now: the notes that waited on it (never marked sent) are
+        // projected again.
+        if before.is_none() && self.team.caps.is_some() {
+            self.team_after_broadcast();
+        }
     }
 
     // ---- the snapshot ----------------------------------------------------------
@@ -925,16 +1058,46 @@ impl Daemon {
         if self.team.head_seq.is_none_or(|head| state.cursor < head) {
             return;
         }
+        // An epoch a vault on the relay already covers has its key (T-1627):
+        // it is recovered from that vault (this computer's own wrap of it
+        // included) or handed over by a holder, never minted a second time.
+        // A key staged for a put is reused, so a put the relay took whose
+        // answer was lost goes again with the same bytes.
         let staged = state.pending_seat_key();
-        let candidate: BTreeMap<u32, SeatKey> = (0..=epoch)
-            .map(|e| {
-                let key = state
-                    .seat_key(e)
-                    .or_else(|| staged.as_ref().filter(|(s, _)| *s == e).map(|(_, k)| k.clone()))
-                    .unwrap_or_else(SeatKey::generate);
-                (e, key)
-            })
-            .collect();
+        let mut candidate: BTreeMap<u32, SeatKey> = BTreeMap::new();
+        let mut minted = false;
+        for e in 0..=epoch {
+            let key = match state.seat_key(e) {
+                Some(key) => key,
+                // Its holders' to hand over: a vault short of this computer
+                // is owed by whichever holder reads it.
+                None if state.seat_epoch_established(e) => return,
+                None => match state.staged_seat_key(e).or_else(|| {
+                    staged.as_ref().filter(|(s, _)| *s == e).map(|(_, k)| k.clone())
+                }) {
+                    Some(key) => key,
+                    None => {
+                        minted = true;
+                        SeatKey::generate()
+                    }
+                },
+            };
+            candidate.insert(e, key);
+        }
+        if minted {
+            let Some(state) = self.team.state.as_mut() else { return };
+            for (e, key) in &candidate {
+                if state.seat_key(*e).is_none() {
+                    state.staged_seat_keys.insert(*e, mesimon_team::hex::encode(key.bytes()));
+                }
+            }
+            if !self.team_save() {
+                if let Some(state) = self.team.state.as_mut() {
+                    state.staged_seat_keys.clear();
+                }
+                return;
+            }
+        }
         self.team_put_vault(epoch, board_key, candidate);
     }
 
@@ -989,6 +1152,7 @@ impl Daemon {
             {
                 for (e, key) in &put.keys {
                     state.add_seat_key(*e, key);
+                    state.staged_seat_keys.remove(e);
                 }
                 if state
                     .pending_seat_key
@@ -997,6 +1161,8 @@ impl Daemon {
                 {
                     state.pending_seat_key = None;
                 }
+                let top = put.keys.keys().next_back().copied();
+                state.seat_vault_epoch = state.seat_vault_epoch.max(top);
                 state.remember_revision(&receipt.object.to_hex(), receipt.revision);
                 self.team.state_dirty = true;
             }
@@ -1036,10 +1202,13 @@ impl Daemon {
             return ApplyOutcome::Rejected;
         }
         let me = keys.id().to_hex();
+        // This computer's own vault, read back (T-1627): the put landed but
+        // its answer was lost. Only its wraps from itself are taken.
+        let own = record.record.author == keys.id();
         let mut learned = BTreeMap::new();
         for shared in &vault.wraps {
             let Some(w) = mirror::<SharedWrappedKey, WrappedKey>(shared) else { continue };
-            if shared.recipient != me || w.epoch > vault.epoch {
+            if shared.recipient != me || w.epoch > vault.epoch || (own && w.sender != keys.id()) {
                 continue;
             }
             let Some(sender) = state.verified_owners.get(&w.sender.to_hex()) else { continue };
@@ -1049,8 +1218,23 @@ impl Daemon {
         }
         let old = state.clone();
         for (e, key) in &learned {
-            state.add_seat_key(*e, key);
+            // An epoch's key never changes (T-1627): different bytes for one
+            // this computer holds are a vault it refuses.
+            if !state.add_seat_key(*e, key) {
+                *state = old;
+                self.feed.board_detail(
+                    "mesimon",
+                    "team_seat_key_refused",
+                    "refused",
+                    &format!("a vault named another key for seat epoch {e}"),
+                );
+                return ApplyOutcome::Rejected;
+            }
+            state.staged_seat_keys.remove(e);
         }
+        state.seat_vault_epoch = state.seat_vault_epoch.max(Some(vault.epoch));
+        // A candidate for an epoch this vault covers lost the race.
+        state.staged_seat_keys.retain(|e, _| *e > vault.epoch);
         if state.pending_seat_key.as_ref().is_some_and(|(e, _)| state.seat_keys.contains_key(e)) {
             state.pending_seat_key = None;
         }

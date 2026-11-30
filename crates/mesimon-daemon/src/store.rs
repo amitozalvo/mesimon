@@ -1429,7 +1429,9 @@ pub fn rekey_tickets(
             for (from, t) in moves.iter().take(i) {
                 let _ = restore(from, t);
             }
-            return Err((Vec::new(), e));
+            // Where each ticket really is now, a rollback that failed
+            // included (T-1627): never reported as unmoved when it moved.
+            return Err(settle_rekeys(&base, moves, e));
         }
     }
     let mut landed = Vec::new();
@@ -1443,16 +1445,52 @@ pub fn rekey_tickets(
         }
     }
     let Some(e) = failure else { return Ok(()) };
-    // One that can go back does; one whose old key another took meanwhile
-    // stays aside naming its new key, which the next `load` lands: it is at
-    // its new key as far as the board is concerned.
-    let renamed = (0..moves.len())
-        .filter(|i| {
-            let (from, t) = &moves[*i];
-            landed.contains(i) || base.join(from).exists() || restore(from, t).is_err()
-        })
-        .collect();
-    Err((renamed, e))
+    // One that can go back does; the rest are settled where they stand.
+    for (i, (from, t)) in moves.iter().enumerate() {
+        if !landed.contains(&i) && !base.join(from).exists() {
+            let _ = restore(from, t);
+        }
+    }
+    Err(settle_rekeys(&base, moves, e))
+}
+
+/// Where a failed rename left each ticket (T-1627): a directory still aside
+/// is landed at the key its file names now, before any other write can make
+/// a second directory for it; the indices at their new key are returned,
+/// and one that stays aside is named in the error.
+fn settle_rekeys(
+    base: &Path,
+    moves: &[(String, Ticket)],
+    e: anyhow::Error,
+) -> (Vec<usize>, anyhow::Error) {
+    let holds = |key: &str, id: ulid::Ulid| {
+        std::fs::read_to_string(base.join(key).join("ticket.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<TicketFile>(&text).ok())
+            .is_some_and(|f| f.ticket.id == id)
+    };
+    let mut renamed = Vec::new();
+    let mut stranded = Vec::new();
+    for (i, (from, t)) in moves.iter().enumerate() {
+        let aside = base.join(format!("{REKEY_PREFIX}{}", t.id));
+        if aside.exists() {
+            let mut notices = Vec::new();
+            let _ = finish_rekey(&aside, base, &mut notices);
+        }
+        if holds(&t.short_key, t.id) {
+            renamed.push(i);
+        } else if !holds(from, t.id) {
+            stranded.push(format!("{from} → {}", t.short_key));
+        }
+    }
+    if stranded.is_empty() {
+        return (renamed, e);
+    }
+    let e = e.context(format!(
+        "a rename could not be undone and was left aside ({}); restart mesimon to land it",
+        stranded.join(", ")
+    ));
+    (renamed, e)
 }
 
 /// A ticket directory left aside by a rename that did not finish: landed
@@ -2202,6 +2240,47 @@ pub(crate) mod tests {
         let l = load(&paths).unwrap();
         assert_eq!(l.board.ticket(three.id).unwrap().short_key, "T-3");
         assert_eq!(l.board.ticket(seven.id).unwrap().short_key, "T-7");
+        cleanup(&dir, &paths);
+    }
+
+    /// ASTRA (T-1627): a rename whose rollback failed is settled at once:
+    /// a directory left aside lands at the key its file names and is reported
+    /// as renamed, and one that cannot land is named in the error, never
+    /// reported as still at its old key.
+    #[test]
+    fn a_failed_rekey_rollback_is_settled_and_named() {
+        let (dir, paths) = scratch("rekey-settle");
+        write(
+            &dir.join(".mesimon/board/columns.toml"),
+            "next_key = 9\n[[columns]]\nname = \"TODO\"\norder = \"a0\"\n",
+        );
+        for key in ["T-3", "T-4"] {
+            write(
+                &dir.join(format!(".mesimon/board/tickets/{key}/ticket.toml")),
+                &ticket_body(key, "TODO"),
+            );
+        }
+        let board = load(&paths).unwrap().board;
+        let [three, four] = ["T-3", "T-4"].map(|k| board.ticket_by_key(k).unwrap().clone());
+        let base = dir.join(".mesimon/board/tickets");
+        // T-3 left aside naming T-5, its rollback failed: it lands.
+        let moved = Ticket { short_key: "T-5".into(), ..three.clone() };
+        let aside = base.join(format!("{REKEY_PREFIX}{}", three.id));
+        std::fs::rename(base.join("T-3"), &aside).unwrap();
+        save_ticket_at(&aside.join("ticket.toml"), &moved).unwrap();
+        let (renamed, _) =
+            settle_rekeys(&base, &[("T-3".into(), moved)], anyhow::anyhow!("phase two failed"));
+        assert_eq!(renamed, vec![0]);
+        assert!(base.join("T-5/ticket.toml").exists() && !aside.exists());
+        // T-4 left aside naming T-5, which is taken now: named in the error.
+        let blocked = Ticket { short_key: "T-5".into(), ..four.clone() };
+        let aside = base.join(format!("{REKEY_PREFIX}{}", four.id));
+        std::fs::rename(base.join("T-4"), &aside).unwrap();
+        save_ticket_at(&aside.join("ticket.toml"), &blocked).unwrap();
+        let (renamed, e) =
+            settle_rekeys(&base, &[("T-4".into(), blocked)], anyhow::anyhow!("phase two failed"));
+        assert!(renamed.is_empty());
+        assert!(format!("{e:#}").contains("left aside (T-4 → T-5)"), "{e:#}");
         cleanup(&dir, &paths);
     }
 

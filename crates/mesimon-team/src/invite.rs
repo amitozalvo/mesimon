@@ -1,24 +1,29 @@
 //! The invite code (T-334 reads it on screen, T-335 types it in).
 //!
 //! `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`: 20 bytes in Crockford base32.
-//! Twelve bytes are a one-time secret the relay knows only by hash; eight
-//! bytes commit to the owner's device id. The code travels out of band (a
-//! chat message, a call), which is exactly the channel a fingerprint ceremony
-//! would need — so the ceremony is free. The joiner checks the owner's key
-//! against the hint; the owner checks the joiner's key against a proof keyed
-//! by the secret. A relay in the middle can do neither.
+//! Twelve bytes are a one-time secret; eight bytes commit to the owner's
+//! device id. The code travels out of band (a chat message, a call), which is
+//! exactly the channel a fingerprint ceremony would need — so the ceremony is
+//! free. The joiner checks the owner's key against the hint; the owner checks
+//! the joiner's key against a proof. A relay in the middle can do neither.
+//!
+//! v2 (T-1627): no byte of the secret crosses the wire. Two keys derive from
+//! it by HKDF-SHA256: `claim_id`, which a join sends and the relay knows only
+//! by hash, and `mac_key`, which keys the joiner's proof and never leaves the
+//! two ends. A relay that saw the claim id still cannot forge a proof.
 use crate::crypto::{DevicePublic, Transcript};
+use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// The relay computes this over a redeemed secret to find the invite.
-pub fn hash_secret(secret: &[u8; 12]) -> [u8; 32] {
+/// The relay computes this over a redeemed claim id to find the invite.
+pub fn hash_secret(claim_id: &[u8; 12]) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"mesimon-team invite v1\0");
-    h.update(secret);
+    h.update(b"mesimon-team invite-id-hash v2\0");
+    h.update(claim_id);
     h.finalize().into()
 }
 
@@ -33,6 +38,8 @@ pub struct InviteCode {
     secret: [u8; 12],
     #[zeroize(skip)]
     owner_hint: [u8; 8],
+    claim_id: [u8; 12],
+    mac_key: [u8; 32],
 }
 
 impl InviteCode {
@@ -41,17 +48,34 @@ impl InviteCode {
         use rand::RngCore;
         let mut secret = [0u8; 12];
         rand::rngs::OsRng.fill_bytes(&mut secret);
-        Self { secret, owner_hint: owner.hint() }
+        let code = Self::from_parts(secret, owner.hint());
+        secret.zeroize();
+        code
     }
 
-    /// What the relay stores: it can recognise the secret without holding it.
+    fn from_parts(secret: [u8; 12], owner_hint: [u8; 8]) -> Self {
+        let hk = Hkdf::<Sha256>::new(Some(b"mesimon-team invite v2"), &secret);
+        let mut code = Self { secret, owner_hint, claim_id: [0; 12], mac_key: [0; 32] };
+        // Outputs this short never exceed HKDF's limit; expand cannot fail.
+        let _ = hk.expand(b"invite-id", &mut code.claim_id);
+        let _ = hk.expand(b"invite-mac", &mut code.mac_key);
+        code
+    }
+
+    /// What the relay stores: it can recognise the claim id without holding it.
     pub fn secret_hash(&self) -> [u8; 32] {
-        hash_secret(&self.secret)
+        hash_secret(&self.claim_id)
     }
 
-    /// The secret itself, sent once to the relay when the code is redeemed.
+    /// What a join sends: the claim id, never the secret, so the relay
+    /// learns nothing that keys the proof.
     pub fn secret(&self) -> &[u8; 12] {
-        &self.secret
+        &self.claim_id
+    }
+
+    /// The same claim id by its v2 name.
+    pub fn claim_id(&self) -> &[u8; 12] {
+        &self.claim_id
     }
 
     /// Does the key the relay handed the joiner match what the owner typed
@@ -63,25 +87,23 @@ impl InviteCode {
     /// The joiner's proof that whoever redeemed the secret holds `joiner`.
     /// The owner, who minted the secret, recomputes it before wrapping a key.
     pub fn proof(&self, joiner: &DevicePublic) -> [u8; 32] {
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).unwrap_or_else(|_| {
-            // HMAC accepts any key length; the error branch is unreachable.
-            Hmac::<Sha256>::new_from_slice(&[0u8; 12]).expect("hmac key")
-        });
-        let mut t = Transcript::new(b"mesimon-team join v1");
-        t.bytes(&joiner.sign);
-        t.bytes(&joiner.kex);
-        mac.update(&t.finish());
-        mac.finalize().into_bytes().into()
+        self.claim_mac(joiner).finalize().into_bytes().into()
     }
 
     /// Check the endpoint proof without a timing-dependent byte comparison.
     pub fn verifies_proof(&self, joiner: &DevicePublic, proof: &[u8]) -> bool {
-        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&self.secret) else { return false };
-        let mut transcript = Transcript::new(b"mesimon-team join v1");
-        transcript.bytes(&joiner.sign);
-        transcript.bytes(&joiner.kex);
-        mac.update(&transcript.finish());
-        mac.verify_slice(proof).is_ok()
+        self.claim_mac(joiner).verify_slice(proof).is_ok()
+    }
+
+    fn claim_mac(&self, joiner: &DevicePublic) -> Hmac<Sha256> {
+        // HMAC accepts any key length: the 32-byte key never fails.
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.mac_key)
+            .unwrap_or_else(|_| unreachable!("hmac takes a 32-byte key"));
+        let mut t = Transcript::new(b"mesimon-team invite-claim v2");
+        t.bytes(&joiner.sign);
+        t.bytes(&joiner.kex);
+        mac.update(&t.finish());
+        mac
     }
 
     pub fn encode(&self) -> String {
@@ -140,7 +162,10 @@ impl InviteCode {
         let mut owner_hint = [0u8; 8];
         secret.copy_from_slice(&bytes[..12]);
         owner_hint.copy_from_slice(&bytes[12..]);
-        Ok(Self { secret, owner_hint })
+        bytes.zeroize();
+        let code = Self::from_parts(secret, owner_hint);
+        secret.zeroize();
+        Ok(code)
     }
 }
 
@@ -187,5 +212,36 @@ mod tests {
         assert_ne!(InviteCode::mint(&owner).proof(&joiner), proof);
         assert_ne!(code.secret_hash(), InviteCode::mint(&owner).secret_hash());
         assert_eq!(format!("{code:?}"), "InviteCode([REDACTED])");
+    }
+
+    /// FABLE-H1: what the relay sees of a join (the claim id) neither is the
+    /// secret nor keys the proof, so a relay that saw it cannot forge a
+    /// joiner's proof for keys of its own.
+    #[test]
+    fn the_claim_id_on_the_wire_forges_no_proof() {
+        let owner = DeviceKeys::generate().public();
+        let joiner = DeviceKeys::generate().public();
+        let relay = DeviceKeys::generate().public();
+        let code = InviteCode::mint(&owner);
+        assert_ne!(code.secret(), &code.secret, "the wire carries a derived id");
+        assert_eq!(code.secret(), code.claim_id());
+        assert_eq!(code.secret_hash(), hash_secret(code.claim_id()));
+        // A relay that keys the proof with what it saw: refused.
+        let mut forged = <Hmac<Sha256> as Mac>::new_from_slice(code.secret()).unwrap();
+        let mut t = Transcript::new(b"mesimon-team invite-claim v2");
+        t.bytes(&relay.sign);
+        t.bytes(&relay.kex);
+        forged.update(&t.finish());
+        let forged: [u8; 32] = forged.finalize().into_bytes().into();
+        assert!(!code.verifies_proof(&relay, &forged));
+        // The v1 construction over the claim id: refused too.
+        let mut v1 = <Hmac<Sha256> as Mac>::new_from_slice(code.secret()).unwrap();
+        let mut t = Transcript::new(b"mesimon-team join v1");
+        t.bytes(&relay.sign);
+        t.bytes(&relay.kex);
+        v1.update(&t.finish());
+        let v1: [u8; 32] = v1.finalize().into_bytes().into();
+        assert!(!code.verifies_proof(&relay, &v1));
+        assert!(code.verifies_proof(&joiner, &code.proof(&joiner)));
     }
 }

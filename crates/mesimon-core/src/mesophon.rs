@@ -664,6 +664,14 @@ pub struct Ticket {
     /// Fingerprint of the ticket's full details, independent of live previews.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_stamp: Option<String>,
+    /// The seat computer that holds the ticket, device id hex (T-1627), as
+    /// this host resolves it: where a start, a prompt or a letter for it
+    /// goes. On a board of the person's own seat, for a paired browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_device: Option<String>,
+    /// Since when that computer holds it, epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_since_ms: Option<u64>,
 }
 
 /// A card's hands (phase 1): the oldest open reason and the rest's count.
@@ -1249,6 +1257,11 @@ pub enum Reply {
         /// This host's display name, beside `team_board`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_name: Option<String>,
+        /// The seat computers revoked from this board's seat, device ids
+        /// hex (T-1627): a paired browser marks its pairings to them
+        /// revoked at once. Beside `team_board`; absent where none is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        revoked_hosts: Vec<String>,
     },
     TicketDetail {
         ticket: Box<Ticket>,
@@ -1732,6 +1745,7 @@ mod tests {
             team_board: None,
             host_device: None,
             host_name: None,
+            revoked_hosts: vec![],
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(
@@ -1870,6 +1884,8 @@ mod tests {
         let bare = Ticket {
             detail_omitted: false,
             detail_stamp: None,
+            holder_device: None,
+            holder_since_ms: None,
             file_tools_off: false,
             queued: None,
             queue: None,
@@ -2214,6 +2230,8 @@ mod tests {
         let ticket = |queue| Ticket {
             detail_omitted: false,
             detail_stamp: None,
+            holder_device: None,
+            holder_since_ms: None,
             file_tools_off: false,
             queued: Some("next".into()),
             queue,

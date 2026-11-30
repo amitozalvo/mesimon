@@ -55734,3 +55734,77 @@ before Studio was known. `peersRead` now marks a read that settled (a failed one
 alone strands nothing), cleared beside `peersLoaded`, and gates it. Pinned by a cold-reload test
 with Studio kept, red when `peersLoaded` is checked instead. 139 state/assets tests; UX
 `cluster,shelf,mail-prompt,forget,kept,navigation` (28/28); `git diff --check`.
+## Teams: Phase F security remediation, mesimon crates (T-1627, 2026-11-30)
+
+Part of T-1612 (R2): every Rust finding from audits T-1566 (Fable) and T-1624 (Astra). The relay
+(R1, T-1626) and Mesophon (R3) land apart; the wire contracts below are locked with them. The
+Teams gate (`MESIMON_TEAMS=1`) is unchanged until both audits re-verify.
+
+Wire contracts. **Invite v2** (FABLE-H1): `InviteCode` derives `claim_id` (12 bytes,
+`expand("invite-id")`) and `mac_key` (`expand("invite-mac")`) by HKDF-SHA256 (salt `mesimon-team
+invite v2`); `Join.secret` carries the claim id, `MintInvite.secret_hash` and a phone's `Pair.hash`
+are `SHA256("mesimon-team invite-id-hash v2\0" ‖ claim_id)`, and the proof is
+`HMAC(mac_key, Transcript("mesimon-team invite-claim v2", sign, kex))`, so a relay that saw the
+claim id forges nothing (`the_claim_id_on_the_wire_forges_no_proof`). The phone pairs with the
+same code type, so the Wasm built from `mesimon-web` at release keeps both ends matched; an older
+build's invite codes and Wasm do not interoperate. `Wire::Host.team_board` (optional) binds a
+Remote Control board to its owned team board for `RevokeControlPeer`. `Reply::Board.revoked_hosts`
+and `Ticket.holder_device`/`holder_since_ms` reach a paired browser on the person's own seat's
+board.
+
+What changed, each pinned by a test named in the diff:
+
+- **Effective revocation cutoffs** (ASTRA-H): `verify_owner_graph` returns only the revocations
+  its chain accepted, and `team.json` keeps `revocation_cutoffs` apart from the history and feeds
+  them into every traversal (`Known.cutoffs`), so a stranger's revocation never marks a device
+  revoked and a directory that omits one brings back nothing it cut. `revoked_devices()` reads the
+  cutoffs. A file from before is migrated by re-checking its stored revocations against its own
+  `seat_tenure`.
+- **A seat-key epoch never changes** (ASTRA-H): `add_seat_key` refuses other bytes for a held
+  epoch (a sibling's vault naming them is rejected); `seat_vault_epoch` marks what a vault on the
+  relay covers, which is never minted again here; a candidate is saved (`staged_seat_keys`) before
+  its put, and this computer's own vault record is read back so a put whose answer was lost is
+  recovered from its own wrap.
+- **The relay's word revokes nothing** (FABLE-M7): a co-owner the roster lists as left, or two seat
+  listings leave out, raises the `team_seat_suspect` notice; only the person's removal signs.
+  Removals are owed per device (`Tag::Revoke(device)`, `owed_revokes`) until acknowledged.
+  Refuted: auto-revoking on two listings (T-1617's fix) is kept as a notice, since a revocation is
+  permanent and the listing is the relay's.
+- **Owed withdrawals** (FABLE-M1/M2 + ASTRA-H): `owed_control_revokes` in `team.json`, keyed
+  (control board, browser), `Tag::RevokeControlPeer(board, browser)`, drained every pull. Removing a
+  seat Mac first owes a withdrawal of every browser on its Remote Control board. A browser revoked
+  here owes the siblings' withdrawals before `mesophon.json` saves the unpair, and the grants and
+  the seat's tombstones save in one write (a failed save restores the seat copy). Kept in
+  `team.json`, not the seat cache: it exists whenever a sibling is revoked, Remote Control on here
+  or not.
+- **Per-browser withdrawal watermark** (FABLE-M2): `SharedControlPeer.at_ms` (pairing or
+  withdrawal time), `Grant.paired_ms` and `SeatCache.withdrawn` (uncapped): a pairing from at or
+  before a browser's latest withdrawal is never adopted or kept, however many tombstones rolled
+  off; an explicit pairing after it is.
+- **ConfirmLink** stays saved on a transient error; admission keeps nothing unless all of it saved.
+- **Repository gate first**: before a claimed link matched, only the directory, the vault and the
+  board record are read; seat records and chunks wait encrypted, nothing staged.
+- **`CROWN.md`**: a symlinked `<repo>/.mesimon` refuses read, write, create and unlink.
+- **Keys**: a provisional key another ticket holds, or a directory on disk, defers the record;
+  `pick_number` is checked and ends at `MAX_KEY_NUMBER` (u32::MAX); an owner's canonical number past
+  it is refused; only an owner's number is the published authority (FABLE-M8).
+- **Titles only travels**: `SharedBoard.notes_withheld`; a linked owner withholds until the board
+  says `Some(false)`. **Presence overflow**: `SharedSeatPresence.overflow` past `MAX_RUNS`, and a
+  sibling's overflow refuses every start here.
+- **Mediums**: `note_tickets` keeps a note's first ticket past deletion (a cross-ticket note taints
+  the target, the seat leader re-sends the note); per-author deferred quota (128 records / 2 MiB)
+  and a week's TTL, named, without pausing the board; staged chunks capped at 16 MiB per author with
+  a week's expiry, shared chunks kept while another attachment waits on them, and `assembled`
+  reuses verified local bytes; tombstones and queued corrections carry the taint; a note naming an
+  attachment waits for `TeamCapabilities` (asked again each pull); a failed rekey rollback is
+  settled at once and named; member names, column names, tag names, the `member:` suffix, `order`
+  and `created_at` are scrubbed or checked; `ATTACHMENT_MAX_CHUNKS = 112` in core, used by
+  `attachment_sync`. `docs/PROMISES.md`'s `.mesimon/` row says `CROWN.md` syncs among the person's
+  own linked computers; the gate comment in `core/team.rs` names T-1612's sign-off.
+
+Tests changed by decision: the two auto-revoke tests now pin the notice and the person's removal;
+the vault test pins the refused replacement; the withdrawn-browser test pins the watermark; the
+note test pins the taint on the target ticket.
+
+`team.json` and `mesophon.json` gained defaulted fields: the full workspace suite is owed after
+merge.

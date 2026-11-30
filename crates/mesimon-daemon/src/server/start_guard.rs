@@ -19,6 +19,15 @@ pub(super) fn refusal(key: &str, host: &str, awake: bool) -> String {
     )
 }
 
+/// The refusal where a sibling's presence overflowed: it may hold the ticket.
+pub(super) fn overflow_refusal(key: &str, host: &str) -> String {
+    format!(
+        "{key} may be held on {host}: it holds more tickets than its presence lists, \
+         and a start here could run a second agent for one. It starts once {host} \
+         holds fewer."
+    )
+}
+
 impl Daemon {
     /// Why a start of `ticket` here is refused: another of the person's
     /// computers holds it. `None` where nothing does, or where the person
@@ -27,9 +36,14 @@ impl Daemon {
         if self.seat_takeover_armed(ticket) {
             return None;
         }
-        let (host, awake) =
-            self.seat_remote_owner(ticket).or_else(|| self.seat_test_hold(ticket))?;
         let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
+        let Some((host, awake)) =
+            self.seat_remote_owner(ticket).or_else(|| self.seat_test_hold(ticket))
+        else {
+            // A sibling holding more than its presence lists may hold this
+            // one too (T-1627): refused until it lists them all.
+            return self.seat_overflowing().map(|host| overflow_refusal(&key, &host));
+        };
         Some(refusal(&key, &host, awake))
     }
 
@@ -92,5 +106,7 @@ mod tests {
         assert!(asleep.starts_with("T-7 is held on Studio (asleep)"), "{asleep}");
         assert!(!asleep.contains("over"), "no road past it is offered: {asleep}");
         assert!(refusal("T-7", "Studio", true).contains("(running)"));
+        let overflow = super::overflow_refusal("T-7", "Studio");
+        assert!(overflow.starts_with("T-7 may be held on Studio"), "{overflow}");
     }
 }

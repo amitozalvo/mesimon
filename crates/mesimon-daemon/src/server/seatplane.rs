@@ -86,6 +86,30 @@ impl Daemon {
         Some((self.seat_host_name(p), seat_plane::awake(p, seat_plane::now_ms())))
     }
 
+    /// A sibling whose presence says it holds more tickets than it lists
+    /// (T-1627), by name: any ticket may be its own.
+    pub(in crate::server) fn seat_overflowing(&self) -> Option<String> {
+        let state = self.team.state.as_ref()?;
+        let siblings = self.seat_siblings();
+        state
+            .seat_presence
+            .iter()
+            .find(|(id, p)| p.overflow && siblings.iter().any(|s| s == *id))
+            .map(|(_, p)| self.seat_host_name(p))
+    }
+
+    /// Who holds `ticket` across the seat, this computer included: its
+    /// device id hex and since when, epoch ms (T-1627). What a paired
+    /// browser routes a start, a prompt or a letter for it by.
+    pub(in crate::server) fn seat_holder(&self, ticket: ulid::Ulid) -> Option<(String, u64)> {
+        if let Some(p) = self.seat_remote_holder(ticket) {
+            let since = p.tickets.iter().find(|r| r.ticket == ticket).map_or(0, |r| r.since_ms);
+            return Some((p.host.clone(), since));
+        }
+        let since = self.seat_local_since(ticket)?;
+        Some((self.seat_me()?.to_hex(), since))
+    }
+
     fn seat_remote_holder(&self, ticket: ulid::Ulid) -> Option<&SharedSeatPresence> {
         let state = self.team.state.as_ref()?;
         let siblings = self.seat_siblings();
@@ -190,7 +214,7 @@ impl Daemon {
 
     /// What this computer holds now: each ticket with a session record or a
     /// worktree here.
-    fn seat_my_runs(&mut self) -> (Vec<SharedSeatRun>, bool) {
+    fn seat_my_runs(&mut self) -> (Vec<SharedSeatRun>, bool, bool) {
         let mut runs: Vec<SharedSeatRun> = Vec::new();
         let mut running = false;
         for s in self.board.sessions.iter().filter(|s| s.kind.is_agent() && s.state.is_live()) {
@@ -236,6 +260,7 @@ impl Daemon {
                 }),
             }
         }
+        let overflow = seat_plane::overflows(&runs);
         let mut runs = seat_plane::normalise_runs(runs);
         let now = seat_plane::now_ms();
         if let Some(state) = self.team.state.as_mut() {
@@ -246,7 +271,7 @@ impl Daemon {
             }
             self.team.state_dirty |= before != state.seat_held_since;
         }
-        (runs, running)
+        (runs, running, overflow)
     }
 
     /// The person took `ticket` over here: this computer is its latest
@@ -277,7 +302,9 @@ impl Daemon {
         Some(match &body.object {
             SharedObject::SeatCrownDoc(d) => digest_of(&d.body),
             SharedObject::SeatHands(h) => digest_of(h),
-            SharedObject::SeatPresence(p) => digest_of(&(&p.display_name, &p.tickets)),
+            SharedObject::SeatPresence(p) => {
+                digest_of(&(&p.display_name, &p.tickets, p.overflow))
+            }
             SharedObject::SeatControl(c) => digest_of(
                 &self.seat_control_own_part(&normalise_control(c.clone()), self.seat_me()?),
             ),
@@ -435,10 +462,10 @@ impl Daemon {
 
         // This computer's presence: on any change to what it holds, and on
         // a heartbeat only while one of its sessions runs.
-        let (runs, running) = self.seat_my_runs();
+        let (runs, running, overflow) = self.seat_my_runs();
         let name = self.team.device.as_ref().map(|d| d.display_name.clone()).unwrap_or_default();
         let presence_id = ObjectId::seat_presence(me);
-        let comparable = digest_of(&(&name, &runs));
+        let comparable = digest_of(&(&name, &runs, overflow));
         let now = seat_plane::now_ms();
         let synced = self
             .team
@@ -455,6 +482,7 @@ impl Daemon {
                 display_name: name,
                 at_ms: now,
                 tickets: runs,
+                overflow,
             }));
             if self.seat_offer(presence_id, comparable, body, beat && !moved) {
                 self.team.presence_sent_ms = now;
@@ -689,6 +717,8 @@ impl Daemon {
             return Ok(());
         }
         let mut p = p.clone();
+        // More than a presence lists is an overflow, whatever it says.
+        p.overflow |= seat_plane::overflows(&p.tickets);
         p.tickets = seat_plane::normalise_runs(p.tickets);
         state.seat_presence.insert(p.host.clone(), p);
         self.seat_presence_changed();

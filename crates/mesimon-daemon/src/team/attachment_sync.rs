@@ -25,9 +25,46 @@ use mesimon_team::crypto::{DeviceId, ObjectId};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-/// The most chunks one attachment is cut into: a 10 MiB file.
-pub const MAX_CHUNKS: u16 = MAX_BYTES.div_ceil(ATTACHMENT_CHUNK_BYTES) as u16;
-const _: () = assert!(MAX_BYTES.div_ceil(ATTACHMENT_CHUNK_BYTES) <= u16::MAX as usize);
+/// The most chunks one attachment's manifest may name: a whole 10 MiB file
+/// fits (core's [`mesimon_core::team::ATTACHMENT_MAX_CHUNKS`], T-1627).
+pub const MAX_CHUNKS: u16 = mesimon_core::team::ATTACHMENT_MAX_CHUNKS;
+const _: () = assert!(MAX_BYTES.div_ceil(ATTACHMENT_CHUNK_BYTES) <= MAX_CHUNKS as usize);
+
+/// The most bytes of chunks one author outside the seat may have waiting
+/// here (FABLE-M5, T-1627), and how long a waiting chunk is kept.
+pub const MAX_STAGED_PER_AUTHOR: u64 = 16 * 1024 * 1024;
+pub const STAGED_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// The bytes `author`'s chunks take in `dir`, every chunk past
+/// [`STAGED_TTL`] removed on the way, whoever's it is.
+pub fn staged_by(dir: &Path, author: DeviceId) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let now = std::time::SystemTime::now();
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let Ok(md) = entry.metadata() else { continue };
+        if !md.is_file() {
+            continue;
+        }
+        let old = md
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > STAGED_TTL);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+            continue;
+        }
+        let mut head = [0u8; 16];
+        let ok = std::fs::File::open(entry.path())
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+            .is_ok();
+        if ok && head == author.0 {
+            total += md.len();
+        }
+    }
+    total
+}
 
 /// How many chunks of a file this many bytes long.
 pub fn chunk_count(size: usize) -> u16 {
@@ -258,7 +295,9 @@ mod tests {
         let author = DeviceKeys::generate().id();
         let (meta, bytes) = file(MAX_BYTES);
         let m = manifest(&meta, &bytes);
-        assert_eq!(m.chunks, MAX_CHUNKS);
+        assert_eq!(usize::from(m.chunks), MAX_BYTES.div_ceil(ATTACHMENT_CHUNK_BYTES));
+        assert!(m.chunks <= MAX_CHUNKS, "a whole 10 MiB file fits the cap");
+        assert!(read_manifest(&m).is_some());
         let chunk = serde_json::to_vec(&chunk_body(&m, &bytes, 0)).unwrap();
         assert!(chunk.len() + 16 <= mesimon_team::crypto::MAX_RECORD_BYTES, "{}", chunk.len());
         assert_eq!(assemble(dir.path(), author, &m, |_| false).unwrap(), None, "nothing staged");
@@ -310,5 +349,27 @@ mod tests {
             assert!(read_manifest(&bad).is_none(), "{bad:?}");
         }
         assert_eq!(decode_hex(&encode_hex(&[0, 1, 254, 255])), Some(vec![0, 1, 254, 255]));
+    }
+
+    /// FABLE-M5 (T-1627): what one author has waiting is measured by its
+    /// own chunks, and a chunk past its week is let go on the way.
+    #[test]
+    fn staged_bytes_are_counted_per_author_and_old_ones_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (DeviceKeys::generate().id(), DeviceKeys::generate().id());
+        let write = |name: &str, author: DeviceId, len: usize| {
+            let mut bytes = author.0.to_vec();
+            bytes.resize(len, 0);
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        };
+        write("one", a, 100);
+        write("two", a, 50);
+        write("three", b, 70);
+        assert_eq!(staged_by(dir.path(), a), 150);
+        assert_eq!(staged_by(dir.path(), b), 70);
+        let old = std::fs::File::options().write(true).open(dir.path().join("one")).unwrap();
+        old.set_modified(std::time::SystemTime::now() - STAGED_TTL * 2).unwrap();
+        assert_eq!(staged_by(dir.path(), a), 50);
+        assert!(!dir.path().join("one").exists());
     }
 }

@@ -44,6 +44,12 @@ pub enum Wire {
         board: BoardId,
         invites: Vec<String>,
         devices: Vec<DeviceId>,
+        /// The team board this Remote Control board serves, on a board
+        /// shared as an owned team board (T-1627): the relay binds the two,
+        /// so a seat sibling may withdraw a browser from this board only
+        /// in that team board's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_board: Option<BoardId>,
     },
     Pair {
         hash: String,

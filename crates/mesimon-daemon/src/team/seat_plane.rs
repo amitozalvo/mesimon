@@ -82,6 +82,14 @@ pub fn owner_of<'a>(
     }
 }
 
+/// Whether a computer holds more tickets than one presence lists
+/// (T-1627): the presence then says `overflow`, and a sibling refuses every
+/// start rather than miss a ticket the cap left out.
+pub fn overflows(runs: &[SharedSeatRun]) -> bool {
+    let tickets: std::collections::BTreeSet<ulid::Ulid> = runs.iter().map(|r| r.ticket).collect();
+    tickets.len() > MAX_RUNS
+}
+
 /// A presence's runs in one order, capped, for a digest that moves only
 /// when what the computer holds moves.
 pub fn normalise_runs(mut runs: Vec<SharedSeatRun>) -> Vec<SharedSeatRun> {
@@ -208,6 +216,7 @@ mod tests {
             host: "aa".into(),
             display_name: "Studio".into(),
             at_ms: 1_000,
+            overflow: false,
             tickets: vec![SharedSeatRun {
                 ticket,
                 state: "asleep".into(),

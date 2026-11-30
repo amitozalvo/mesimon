@@ -1235,6 +1235,7 @@ fn a_seat_plane_record_is_refused_before_any_write() {
             display_name: "Studio".into(),
             at_ms: 1,
             tickets: vec![],
+            overflow: false,
         }));
     let record = b.record_by(&b.author, object, 1, 0, body);
     assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Rejected);
@@ -1715,7 +1716,8 @@ fn a_missing_seat_key_is_healed_by_compare_and_swap_and_holds_seat_edits() {
     let scope = RecordScope { board: b.board(), object, revision: 1 };
     crypto::open(&minted.as_record_key(), scope, &record, &me.public()).unwrap();
 
-    // A sibling's later vault replaces the key with its own.
+    // A sibling's later vault naming another key for the same epoch is
+    // refused (ASTRA-H, T-1627): an epoch's seat key never changes.
     let sibling = DeviceKeys::generate();
     let state = b.d.team.state.as_mut().unwrap();
     state.verified_owners.insert(sibling.id().to_hex(), sibling.public());
@@ -1735,9 +1737,64 @@ fn a_missing_seat_key_is_healed_by_compare_and_swap_and_holds_seat_edits() {
         revision + 1,
         &RecordBody::new(SharedObject::SeatVault(vault)),
     );
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Rejected);
+    assert_eq!(b.state().seat_key(0), Some(minted), "the epoch's key never moves");
+    assert_ne!(b.state().seat_key(0), Some(theirs));
+}
+
+/// ASTRA-H (T-1627): a seat key for an epoch a vault on the relay already
+/// covers is never minted again here. A computer missing it waits for a
+/// holder; the keys of a put whose answer was lost are recovered from its
+/// own wrap in the vault, never replaced.
+#[test]
+fn an_established_seat_epoch_is_recovered_never_minted_again() {
+    let mut b = Bed::owner();
+    let me = b.local();
+    b.d.team.head_seq = Some(b.state().cursor);
+    b.d.team_heal_vault();
+    let put = b.d.team.vault.as_ref().unwrap();
+    let (op, revision) = (put.operation.clone(), put.revision);
+    let minted = put.keys[&0].clone();
+    assert_eq!(b.state().staged_seat_key(0), Some(minted.clone()), "saved before the put");
+    // The relay took the put; its answer was lost.
+    b.answer(Tag::Vault(op), Err(ErrorCode::Unavailable));
+    assert!(b.state().seat_key(0).is_none());
+    b.d.team.inflight.clear();
+    b.d.team_heal_vault();
+    let again = b.d.team.vault.as_ref().unwrap();
+    assert_eq!(again.keys[&0], minted, "the retry carries the same key");
+    b.d.team.vault = None;
+    // The vault read back is this computer's own: its wrap is recovered.
+    let w = crypto::wrap_seat_key(&minted, 0, b.board(), &me, &me.public());
+    let vault = SharedSeatVault {
+        epoch: 0,
+        wraps: vec![serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap()],
+    };
+    let key0 = b.state().key(0).unwrap();
+    let record = b.sealed(
+        &me,
+        &key0,
+        0,
+        ObjectId(SEAT_VAULT_OBJECT),
+        revision,
+        &RecordBody::new(SharedObject::SeatVault(vault)),
+    );
     assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied);
-    assert_eq!(b.state().seat_key(0), Some(theirs));
-    assert!(b.d.team.vault_owed, "a vault that leaves an owner out is owed again");
+    assert_eq!(b.state().seat_key(0), Some(minted));
+    assert!(b.state().staged_seat_keys.is_empty());
+    assert_eq!(b.state().seat_vault_epoch, Some(0));
+    // The key lost here: established, so nothing is minted; a holder hands
+    // it over.
+    b.d.team.state.as_mut().unwrap().seat_keys.clear();
+    b.d.team.inflight.clear();
+    b.d.team_heal_vault();
+    assert!(b.d.team.vault.is_none(), "an established epoch is never minted again");
+    // And add_seat_key refuses other bytes for a held epoch.
+    let state = b.d.team.state.as_mut().unwrap();
+    let held = SeatKey::generate();
+    assert!(state.add_seat_key(0, &held));
+    assert!(!state.add_seat_key(0, &SeatKey::generate()));
+    assert_eq!(state.seat_key(0), Some(held));
 }
 
 // ---- cold review of T-1617 ---------------------------------------------------
@@ -1907,11 +1964,13 @@ fn an_offline_member_catches_up_across_two_rotations_by_different_owners() {
     assert!(!b.d.team.want_keys);
 }
 
-/// Item 4: a certified co-owner the relay lists as left (it refused the
-/// board's repository) or revoked is revoked here too, and the key rotates,
-/// so its certificate never counts toward a full seat again.
+/// FABLE-M7 (T-1627): a certified co-owner the relay lists as left or
+/// revoked is the person's to remove: the relay's word alone signs no
+/// permanent revocation and rotates nothing; the person is told. Their
+/// removal then revokes, and the relay's `Revoke` is owed per device until
+/// acknowledged.
 #[test]
-fn a_co_owner_the_relay_lists_as_left_is_revoked_and_the_key_rotates() {
+fn a_co_owner_the_relay_lists_as_left_is_noticed_and_removed_only_by_the_person() {
     let mut b = Bed::owner();
     let me = b.local();
     let board = b.board();
@@ -1941,18 +2000,41 @@ fn a_co_owner_the_relay_lists_as_left_is_revoked_and_the_key_rotates() {
     rows.push(row(&laptop, MemberStatus::Active));
     b.d.team_accept_members(rows.clone());
     let state = b.state();
+    assert!(state.is_seat_owner(&stranger.id()), "the relay's word revokes nothing");
+    assert!(state.revocations.is_empty() && state.revocation_cutoffs.is_empty());
+    assert!(!b.requests().iter().any(|(t, _)| *t == Tag::Rotate));
+    assert!(b.d.notices.iter().any(|n| n.kind == "team_seat_suspect"), "the person is told");
+    // The person removes it: signed, cut, and the relay's removal owed.
+    let Response::Ok = b.d.team_revoke(stranger.id().to_hex()) else { panic!("removal") };
+    let state = b.state();
     assert!(!state.is_seat_owner(&stranger.id()));
-    assert!(state.is_seat_owner(&laptop.id()), "an active sibling stays");
     let revocation = state.revocations.iter().find(|r| r.revoked == stranger.id()).unwrap();
     revocation.verify(&me.public()).unwrap();
     assert_eq!(revocation.new_epoch, 1);
-    assert!(!state.verified_members[&stranger.id().to_hex()].active);
-    assert!(b.requests().iter().any(|(t, _)| *t == Tag::Rotate));
-    // Once is enough: the next member list revokes nothing more.
-    let count = b.state().revocations.len();
+    assert_eq!(state.revocation_cutoffs[&stranger.id().to_hex()], 1);
+    assert!(state.owed_revokes.contains(&stranger.id().to_hex()));
+    assert!(!b.d.notices.iter().any(|n| n.kind == "team_seat_suspect"));
+    assert!(b
+        .requests()
+        .iter()
+        .any(|(t, _)| *t == Tag::Revoke(stranger.id().to_hex())));
+    // A second removal is never dropped behind the first: its own tag.
+    let Response::Ok = b.d.team_revoke(laptop.id().to_hex()) else { panic!("removal") };
+    assert!(b.requests().iter().any(|(t, _)| *t == Tag::Revoke(laptop.id().to_hex())));
+    // A transient failure keeps it owed; the next pull sends it again.
+    b.answer(Tag::Revoke(stranger.id().to_hex()), Err(ErrorCode::Unavailable));
+    assert!(b.state().owed_revokes.contains(&stranger.id().to_hex()));
+    b.restart_state();
+    assert!(b.state().owed_revokes.contains(&stranger.id().to_hex()), "durable");
     b.d.team.inflight.clear();
-    b.d.team_accept_members(rows);
-    assert_eq!(b.state().revocations.len(), count);
+    b.d.team_drain_revokes();
+    assert!(b
+        .requests()
+        .iter()
+        .any(|(t, _)| *t == Tag::Revoke(stranger.id().to_hex())));
+    b.answer(Tag::Revoke(stranger.id().to_hex()), Ok(Wire::Ok));
+    assert!(!b.state().owed_revokes.contains(&stranger.id().to_hex()), "acknowledged");
+    assert!(b.d.team.rotate_after_members && b.d.team.want_members);
 }
 
 // ---- the shared plane (T-1619) ----------------------------------------------
@@ -2651,9 +2733,16 @@ fn a_note_stays_on_its_ticket_and_a_saved_taint_wins_over_the_ticket_file() {
     assert!(b.d.board.ticket(t).unwrap().notes.iter().any(|n| n.id == note));
     assert!(b.d.board.ticket(other).unwrap().notes.is_empty());
     assert_eq!(store::read_note(&b.d.paths, &key, note).unwrap(), "mine");
+    // The ticket the note was carried to is tainted for it (FABLE-M3,
+    // T-1627), and the note stays the first ticket's after both are gone.
+    assert!(b.state().tainted_tickets.contains(&other));
+    assert_eq!(b.state().note_tickets.get(&note), Some(&t));
+    b.d.board.tickets.retain(|x| x.id != t);
+    let r = b.record_by(&laptop, ObjectId::from(note), 2, 0, project::note_body(other, "x".into()));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "a deleted note moves nowhere");
 
-    b.d.team.state.as_mut().unwrap().tainted_tickets.insert(other);
-    assert_eq!(b.d.board.ticket(other).unwrap().execution_policy, ExecutionPolicy::LocalAutomation);
+    // The ticket file says otherwise: the saved taint wins.
+    b.d.board.ticket_mut(other).unwrap().execution_policy = ExecutionPolicy::LocalAutomation;
     b.d.team_reconcile_taint();
     assert_eq!(b.d.board.ticket(other).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
     let saved = store::load(&b.d.paths).unwrap().board;
@@ -2704,6 +2793,7 @@ impl Bed {
             display_name: "Studio".into(),
             at_ms,
             tickets,
+            overflow: false,
         };
         self.seat_record(
             by,
@@ -2936,11 +3026,12 @@ fn an_asleep_lowest_owner_hands_the_seat_s_lead_to_the_next() {
 }
 
 /// T-1617's edge: a computer that signed out released its place in the
-/// seat and stayed a certified owner, so linking its replacement named
-/// four. Two seat listings without it revoke it and rotate; one does not
-/// (a listing read before a confirmation leaves the new computer out).
+/// seat and stayed a certified owner. Two seat listings without it are the
+/// relay's word, not the person's (FABLE-M7, T-1627): it is noticed, never
+/// revoked by itself; one listing notices nothing (a listing read before a
+/// confirmation leaves the new computer out).
 #[test]
-fn a_co_owner_released_from_the_seat_is_revoked_before_its_replacement_links() {
+fn a_co_owner_released_from_the_seat_is_noticed_never_revoked_by_itself() {
     let mut b = Bed::owner().sharing();
     let me = b.local();
     let board = b.board();
@@ -2962,19 +3053,13 @@ fn a_co_owner_released_from_the_seat_is_revoked_before_its_replacement_links() {
     };
     let listing = Wire::SeatDevices { limit: 3, devices: vec![entry(&me), entry(&laptop)] };
     b.answer(Tag::SeatDevices, Ok(listing.clone()));
-    assert!(b.state().is_seat_owner(&desk.id()), "one listing is not enough");
+    assert!(!b.d.notices.iter().any(|n| n.kind == "team_seat_suspect"), "one listing");
     b.answer(Tag::SeatDevices, Ok(listing.clone()));
     let state = b.state();
-    assert!(!state.is_seat_owner(&desk.id()), "released: revoked");
-    assert!(state.is_seat_owner(&laptop.id()));
-    state
-        .revocations
-        .iter()
-        .find(|r| r.revoked == desk.id())
-        .unwrap()
-        .verify(&me.public())
-        .unwrap();
-    assert!(b.d.team.rotate_after_members && b.d.team.want_members);
+    assert!(state.is_seat_owner(&desk.id()), "never revoked on the relay's word");
+    assert!(state.revocations.is_empty());
+    assert!(!b.d.team.rotate_after_members);
+    assert!(b.d.notices.iter().any(|n| n.kind == "team_seat_suspect"), "the person is told");
     // A link being confirmed holds it: the new computer may not be listed yet.
     let phone = DeviceKeys::generate();
     let state = b.d.team.state.as_mut().unwrap();
@@ -3279,4 +3364,357 @@ fn an_unknown_delivery_to_a_sibling_s_asker_is_resent_here() {
     let answer = b.d.resend_answers(t, old, uuid::Uuid::new_v4(), true);
     assert!(matches!(answer, Response::HandReceipt { .. }), "{answer:?}");
     assert_eq!(b.d.board.ticket(t).unwrap().open_hands[0].status, "queued");
+}
+
+// ---- Phase F security remediation (T-1627) -------------------------------------
+
+/// ASTRA-H: a confirmation the relay could not answer stays saved, and is
+/// asked again; only the relay's refusal of the link drops it.
+#[test]
+fn a_transient_confirmation_failure_keeps_the_confirmation() {
+    let mut b = Bed::owner();
+    b.d.team_grant_with(RepoFingerprint::default());
+    b.d.team_on_link_minted(Ok(Wire::LinkMinted { expires_at: now_secs() + 600 }));
+    let code = b.d.team.grant.as_ref().unwrap().code.clone();
+    let laptop = DeviceKeys::generate();
+    let mut rows = b.state().members.clone();
+    rows.push(pending_row(&laptop, code.claimer_proof(&laptop.public())));
+    b.d.team_accept_members(rows);
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    let id = laptop.id().to_hex();
+    assert!(matches!(b.d.team_confirm_link(id.clone()), Response::Ok));
+    for code in [ErrorCode::Unavailable, ErrorCode::Capacity, ErrorCode::Unknown] {
+        b.answer(Tag::ConfirmLink(id.clone()), Err(code));
+        assert!(b.state().confirmed_links.contains_key(&id), "{code:?} keeps it");
+    }
+    b.restart_state();
+    assert!(b.state().confirmed_links.contains_key(&id), "saved");
+    b.answer(Tag::ConfirmLink(id.clone()), Err(ErrorCode::LinkInvalid));
+    assert!(b.state().confirmed_links.is_empty(), "the relay refused the link itself");
+}
+
+/// ASTRA-H: before a claimed link's repository matched, an attachment chunk
+/// waits encrypted: nothing of it is staged on disk.
+#[test]
+fn a_claimed_link_stages_no_chunk_before_the_repository_matched() {
+    let mut b = Bed::new();
+    let granter = DeviceKeys::from_seed(*b.author.seed());
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.role = Role::Owner.word().into();
+        state.awaiting_repo = Some(AwaitingRepo {
+            fingerprint: RepoFingerprint { roots: vec!["aa".into()] },
+            allow_empty_repo: false,
+            matched: false,
+        });
+        state.link_sas = Some("ABC-DEF".into());
+    }
+    let bytes = vec![7u8; 100];
+    let meta = mesimon_core::attachment::Attachment {
+        id: ulid::Ulid::new(),
+        kind: mesimon_core::attachment::Kind::File {
+            name: "a.bin".into(),
+            mime_type: mesimon_core::attachment::FileType::Unknown,
+        },
+        bytes: bytes.len(),
+        width: 0,
+        height: 0,
+    };
+    let m = attachment_sync::manifest(&meta, &bytes);
+    let named = attachment_sync::read_manifest(&m).unwrap();
+    let object = attachment_sync::chunk_object(granter.id(), &named.sha256, 0);
+    let r = b.record_by(&granter, object, 1, 0, attachment_sync::chunk_body(&m, &bytes, 0));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Deferred);
+    assert!(!attachment_sync::stage_dir(&b.d.paths.state_dir).exists(), "nothing on disk");
+    // Matched, but no directory names this computer yet: still waits.
+    b.d.team.state.as_mut().unwrap().awaiting_repo.as_mut().unwrap().matched = true;
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Deferred);
+    assert!(!attachment_sync::stage_dir(&b.d.paths.state_dir).exists());
+}
+
+/// FABLE-M6 + ASTRA-H: a ULID whose tail names another ticket's provisional
+/// key never writes over that ticket's file.
+#[test]
+fn a_provisional_key_collision_never_overwrites_another_ticket() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let first = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(first), 1, 0, ticket("first")));
+    let key = b.d.board.ticket(first).unwrap().short_key.clone();
+    assert_eq!(key, mesimon_core::team::provisional_key(first));
+    let twin = ulid::Ulid(first.0 ^ (1u128 << 100));
+    assert_eq!(mesimon_core::team::provisional_key(twin), key, "the same tail");
+    let r = b.record_by(&laptop, ObjectId::from(twin), 1, 0, ticket("second"));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Deferred);
+    assert!(b.d.board.ticket(twin).is_none());
+    let saved = store::load(&b.d.paths).unwrap().board;
+    let on_disk = saved.tickets.iter().find(|t| t.short_key == key).unwrap();
+    assert_eq!((on_disk.id, on_disk.title.as_str()), (first, "first"));
+}
+
+/// FABLE-M1 + ASTRA-H: a browser's withdrawal from a sibling's Remote
+/// Control board is owed durably per (board, browser) until the relay says
+/// it is done.
+#[test]
+fn an_owed_control_withdrawal_survives_failure_and_restart_until_acknowledged() {
+    let mut b = Bed::owner();
+    let (desk_board, laptop_board) = (BoardId::random(), BoardId::random());
+    let phone = DeviceKeys::generate().id();
+    let tablet = DeviceKeys::generate().id();
+    assert!(b.d.team_owe_control_revokes(&[(desk_board, phone), (laptop_board, phone)]));
+    assert!(b.d.team_owe_control_revokes(&[(desk_board, tablet)]));
+    let tags: Vec<Tag> = b.requests().into_iter().map(|(t, _)| t).collect();
+    for (board, browser) in [(desk_board, phone), (laptop_board, phone), (desk_board, tablet)] {
+        assert!(tags.contains(&Tag::RevokeControlPeer(board.to_hex(), browser.to_hex())));
+    }
+    let one = (desk_board.to_hex(), phone.to_hex());
+    b.answer(Tag::RevokeControlPeer(one.0.clone(), one.1.clone()), Err(ErrorCode::Unavailable));
+    assert!(b.state().owed_control_revokes.contains(&one));
+    b.restart_state();
+    assert_eq!(b.state().owed_control_revokes.len(), 3, "durable");
+    b.d.team.inflight.clear();
+    b.d.team_drain_control_revokes();
+    assert_eq!(b.requests().len(), 3, "retried");
+    b.answer(Tag::RevokeControlPeer(one.0.clone(), one.1.clone()), Ok(Wire::Ok));
+    assert!(!b.state().owed_control_revokes.contains(&one), "acknowledged");
+    assert_eq!(b.state().owed_control_revokes.len(), 2);
+}
+
+/// ASTRA-H: the owner's titles-only choice reaches every computer of its
+/// seat; a newly linked one withholds until the board says otherwise.
+#[test]
+fn the_titles_only_choice_travels_on_the_board_record() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let board = |withheld: Option<bool>| {
+        RecordBody::new(SharedObject::Board(SharedBoard {
+            title: "b".into(),
+            notes_withheld: withheld,
+            ..Default::default()
+        }))
+    };
+    b.apply(b.record_by(&laptop, project::board_id(), 1, 0, board(Some(true))));
+    assert!(b.state().notes_withheld);
+    b.apply(b.record_by(&laptop, project::board_id(), 2, 0, board(None)));
+    assert!(b.state().notes_withheld, "an older owner's record says nothing");
+    b.apply(b.record_by(&laptop, project::board_id(), 3, 0, board(Some(false))));
+    assert!(!b.state().notes_withheld);
+    // This computer's own board record says its choice.
+    b.d.team.state.as_mut().unwrap().notes_withheld = true;
+    b.d.team_after_broadcast();
+    let Some(RecordBody { object: SharedObject::Board(sent), .. }) =
+        b.outbound(project::board_id())
+    else {
+        panic!("the board record goes out")
+    };
+    assert_eq!(sent.notes_withheld, Some(true));
+}
+
+/// ASTRA-H: a sibling holding more tickets than its presence lists refuses
+/// every start here, whichever ticket.
+#[test]
+fn an_overflowing_sibling_presence_refuses_every_start() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("free")));
+    assert!(b.d.seat_start_refusal(t).is_none());
+    let p = SharedSeatPresence {
+        host: studio.id().to_hex(),
+        display_name: "Studio".into(),
+        at_ms: crate::team::seat_plane::now_ms(),
+        tickets: vec![],
+        overflow: true,
+    };
+    let r = b.seat_record(
+        &studio,
+        &seat,
+        ObjectId::seat_presence(studio.id()),
+        1,
+        SharedObject::SeatPresence(p),
+    );
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let refusal = b.d.seat_start_refusal(t).expect("refused");
+    assert!(refusal.contains("may be held on Studio"), "{refusal}");
+    // More runs than a presence lists read as an overflow whatever it says.
+    let runs: Vec<SharedSeatRun> = (0..=crate::team::seat_plane::MAX_RUNS)
+        .map(|_| SharedSeatRun { ticket: ulid::Ulid::new(), state: "idle".into(), ..Default::default() })
+        .collect();
+    assert!(crate::team::seat_plane::overflows(&runs));
+}
+
+/// ASTRA-H: where a ticket is held across the seat, as a paired browser
+/// routes by it.
+#[test]
+fn the_seat_names_each_tickets_holder_and_since_when() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("held")));
+    assert_eq!(b.d.seat_holder(t), None);
+    let run = SharedSeatRun {
+        ticket: t,
+        state: "asleep".into(),
+        has_session: true,
+        since_ms: 42,
+        ..Default::default()
+    };
+    let now = crate::team::seat_plane::now_ms();
+    let r = b.presence(&studio, &seat, 1, now, vec![run]);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert_eq!(b.d.seat_holder(t), Some((studio.id().to_hex(), 42)));
+}
+
+/// FABLE-M4: one member outside the seat holds back only its share; past it,
+/// its records go, named, and the board keeps syncing for everyone else.
+#[test]
+fn one_authors_deferred_records_are_capped_without_pausing_the_board() {
+    let mut b = Bed::new();
+    let eve = DeviceKeys::generate();
+    b.with_writer(&eve, Role::Contributor);
+    let theirs = |b: &Bed| {
+        b.record_by(&eve, ObjectId::random(), 1, 0, ticket("held"))
+    };
+    for _ in 0..MAX_AUTHOR_RECORDS {
+        let r = theirs(&b);
+        b.d.team.state.as_mut().unwrap().pending_records.push(PendingRecord::deferred(r));
+    }
+    let r = theirs(&b);
+    assert!(!b.d.team_can_retain(&r), "past the author's share");
+    assert!(!b.d.team.retention_full, "nobody else's sync pauses");
+    assert!(b.d.team.error.as_deref().unwrap().contains("Kai"), "named");
+    let owners = b.record(ulid::Ulid::new(), 1, 0, ticket("owner's"));
+    assert!(b.d.team_can_retain(&owners), "the owner's still waits");
+    // A record held past its week is let go.
+    let state = b.d.team.state.as_mut().unwrap();
+    for p in &mut state.pending_records {
+        p.deferred_ms = 1;
+    }
+    b.d.team_expire_pending();
+    assert!(b.state().pending_records.is_empty());
+}
+
+/// FABLE-M5: one author outside the seat keeps at most its share of chunks
+/// waiting; and the same bytes sent again under a new id are made from the
+/// copy already kept, whose chunks are gone.
+#[test]
+fn staged_chunks_are_capped_per_author_and_kept_bytes_are_reused() {
+    use mesimon_core::attachment::{Attachment, FileType, Kind};
+    let mut b = Bed::new();
+    let eve = DeviceKeys::generate();
+    b.with_writer(&eve, Role::Contributor);
+    let dir = attachment_sync::stage_dir(&b.d.paths.state_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut filler = eve.id().0.to_vec();
+    filler.resize(attachment_sync::MAX_STAGED_PER_AUTHOR as usize, 0);
+    std::fs::write(dir.join("filler"), &filler).unwrap();
+    let bytes = vec![3u8; 64];
+    let file = |id| Attachment {
+        id,
+        kind: Kind::File { name: "a.bin".into(), mime_type: FileType::Unknown },
+        bytes: bytes.len(),
+        width: 0,
+        height: 0,
+    };
+    let meta = file(ulid::Ulid::new());
+    let m = attachment_sync::manifest(&meta, &bytes);
+    let named = attachment_sync::read_manifest(&m).unwrap();
+    let object = attachment_sync::chunk_object(eve.id(), &named.sha256, 0);
+    let r = b.record_by(&eve, object, 1, 0, attachment_sync::chunk_body(&m, &bytes, 0));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "past the author's share");
+    std::fs::remove_file(dir.join("filler")).unwrap();
+
+    // Kept once on one ticket; the same bytes under a new id on another.
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("first")));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    crate::attachments::save(&b.d.paths, &key, &meta, &bytes).unwrap();
+    b.d.team.state.as_mut().unwrap().assembled.insert(m.sha256.clone(), (t, meta.id));
+    let u = ulid::Ulid::new();
+    b.apply(b.record(u, 1, 0, ticket("second")));
+    let again = file(ulid::Ulid::new());
+    let m2 = attachment_sync::manifest(&again, &bytes);
+    b.d.team.state.as_mut().unwrap().awaiting_attachments.push(
+        crate::team::state::AwaitingAttachment {
+            ticket: u,
+            note: ulid::Ulid::new(),
+            author: b.author.id().to_hex(),
+            manifest: m2,
+        },
+    );
+    b.d.team_assemble_attachments();
+    let ukey = b.d.board.ticket(u).unwrap().short_key.clone();
+    let (_, back) = crate::attachments::read(&b.d.paths, &ukey, again.id).unwrap();
+    assert_eq!(back, bytes, "made from the kept copy");
+    assert!(b.state().awaiting_attachments.is_empty());
+}
+
+/// ASTRA: a tombstone of a tainted ticket says so, as its live record did.
+#[test]
+fn a_tainted_tickets_tombstone_carries_the_taint() {
+    let mut b = Bed::owner().sharing();
+    let gone = ulid::Ulid::new();
+    let hex = ObjectId::from(gone).to_hex();
+    let state = b.d.team.state.as_mut().unwrap();
+    state.tainted_tickets.insert(gone);
+    state.published.insert(
+        hex,
+        Published { revision: 3, digest: "d".into(), kind: "ticket".into(), by: None },
+    );
+    b.d.team_after_broadcast();
+    let Some(RecordBody { object: SharedObject::Ticket(stone), .. }) =
+        b.outbound(ObjectId::from(gone))
+    else {
+        panic!("a tombstone goes out")
+    };
+    assert!(stone.deleted && stone.tainted);
+}
+
+/// ASTRA: a note naming an attachment waits until the relay said what it
+/// serves, rather than go without it for good.
+#[test]
+fn a_note_with_an_attachment_waits_for_the_relays_capabilities() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let id = ulid::Ulid::new();
+    let (_, note) = local_note(&mut b, &laptop, &format!("[f](mesimon-attachment:{id})"));
+    b.d.team.caps = None;
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(note)).is_none(), "held for the answer");
+    b.answer(
+        Tag::Capabilities,
+        Ok(Wire::TeamCapabilities {
+            version: 1,
+            frame_safe_sync: true,
+            seat_plane: true,
+            link_v2: true,
+        }),
+    );
+    assert!(b.outbound(ObjectId::from(note)).is_some(), "projected once known");
+}
+
+/// ASTRA + FABLE-L4: what a teammate's record names is scrubbed and checked
+/// before it is stored: its maker's name, its order and its date.
+#[test]
+fn a_teammates_ticket_words_are_scrubbed_and_checked() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    let body = RecordBody::new(SharedObject::Ticket(mesimon_core::team::SharedTicket {
+        title: "x".into(),
+        column: "TODO".into(),
+        order: "!!not an order".into(),
+        created_at: "<script>".into(),
+        created_by: "member:Eve\u{1b}[31m\u{202e}".into(),
+        tags: vec![mesimon_core::board::TagRef { name: "a\u{1b}]8;;x".repeat(20), group: 1 }],
+        ..Default::default()
+    }));
+    b.apply(b.record(t, 1, 0, body));
+    let made = b.d.board.ticket(t).unwrap();
+    assert!(mesimon_core::fracindex::is_valid(&made.order), "{}", made.order);
+    assert_ne!(made.created_at, "<script>");
+    assert!(!made.created_by.contains('\u{1b}') && !made.created_by.contains('\u{202e}'));
+    assert!(made.created_by.starts_with("member:Eve"));
+    assert!(made.tags.iter().all(|tag| tag.name.len() <= mesimon_core::board::TAG_MAX_BYTES
+        && !tag.name.contains('\u{1b}')));
 }

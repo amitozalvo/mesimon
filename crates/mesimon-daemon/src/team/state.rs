@@ -51,6 +51,10 @@ pub struct PendingRecord {
     pub local_intermediate: Vec<String>,
     #[serde(default)]
     pub applied_at: Option<String>,
+    /// When it was first held back, epoch ms (T-1627): one from outside the
+    /// seat waits at most a week. 0 from an older build: kept as before.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub deferred_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +74,7 @@ impl PendingRecord {
             local_after: None,
             local_intermediate: Vec::new(),
             applied_at: None,
+            deferred_ms: crate::team::seat_plane::now_ms(),
         }
     }
 
@@ -206,6 +211,13 @@ pub struct TeamState {
     pub seat_certs: Vec<SeatCert>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revocations: Vec<SeatRevocation>,
+    /// Device id (hex) → the epoch an accepted revocation cut it at
+    /// (T-1627): the effective cutoffs, kept apart from the history above
+    /// and applied on every directory this device checks, so a directory
+    /// that leaves a revocation out brings nothing it cut back. Only an
+    /// accepted revocation ever writes here, and an entry only moves earlier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revocation_cutoffs: BTreeMap<String, u32>,
     /// Every seat device a verified chain reached, and the epochs it held
     /// the seat's authority over (S1): a key it wrapped inside that span is
     /// still the epoch's after it was revoked.
@@ -214,6 +226,16 @@ pub struct TeamState {
     /// epoch → seat key, hex. A seat device's alone: a teammate never has one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_keys: BTreeMap<u32, String>,
+    /// The highest epoch a seat vault the relay holds covers, as this
+    /// computer read or put it (T-1627): a seat key at or below it is
+    /// established, and is never minted again here, only recovered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_vault_epoch: Option<u32>,
+    /// The seat keys a vault put carries, saved before the put goes
+    /// (T-1627): a put the relay took whose answer was lost is retried with
+    /// the same keys, never a second mint for the same epoch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub staged_seat_keys: BTreeMap<u32, String>,
     /// A rotation's board key until the relay accepts its `PutKeys` (A3):
     /// never in `keys` before, so a sibling's concurrent rotation wins
     /// cleanly and this one is dropped.
@@ -293,6 +315,26 @@ pub struct TeamState {
     pub seat_crown_ms: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub seat_crown_digest: String,
+    // ---- owed to the relay (T-1627) ----------------------------------------
+    /// Members and seat computers the person removed whose `Revoke` the
+    /// relay has not acknowledged, by device id hex: retried every pull.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub owed_revokes: BTreeSet<String>,
+    /// Browsers withdrawn from a seat sibling's Remote Control board whose
+    /// `RevokeControlPeer` the relay has not acknowledged, as
+    /// (control board, browser), hex: retried every pull.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub owed_control_revokes: BTreeSet<(String, String)>,
+    /// Every note → the ticket it was first seen on (T-1627), kept after
+    /// either is deleted: a record moving a note to another ticket is
+    /// refused even once the note is gone from the board.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub note_tickets: BTreeMap<ulid::Ulid, ulid::Ulid>,
+    /// Each attachment assembled here, by its bytes' SHA-256 hex → (ticket,
+    /// attachment id) (FABLE-M5, T-1627): the same file sent again under a
+    /// new id is made from this verified copy once its chunks are gone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assembled: BTreeMap<String, (ulid::Ulid, ulid::Ulid)>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -378,6 +420,13 @@ impl TeamState {
             seat_held_since: BTreeMap::new(),
             seat_crown_ms: 0,
             seat_crown_digest: String::new(),
+            revocation_cutoffs: BTreeMap::new(),
+            seat_vault_epoch: None,
+            staged_seat_keys: BTreeMap::new(),
+            owed_revokes: BTreeSet::new(),
+            owed_control_revokes: BTreeSet::new(),
+            note_tickets: BTreeMap::new(),
+            assembled: BTreeMap::new(),
         }
     }
 
@@ -485,16 +534,64 @@ impl TeamState {
         self.verified_owners.keys().map(String::as_str)
     }
 
-    /// Every device a seat revocation names: never an owner again.
+    /// Every device an accepted seat revocation cut: never an owner again.
+    /// Only effective cutoffs count (T-1627), never a revocation a chain
+    /// ignored.
     pub fn revoked_devices(&self) -> std::collections::BTreeSet<DeviceId> {
-        self.revocations.iter().map(|r| r.revoked).collect()
+        self.revocation_cutoffs.keys().filter_map(|id| DeviceId::parse(id)).collect()
+    }
+
+    /// Record an accepted cutoff: it only ever moves earlier.
+    pub fn cut(&mut self, device: &str, epoch: u32) {
+        let at = self.revocation_cutoffs.entry(device.to_owned()).or_insert(epoch);
+        *at = (*at).min(epoch);
+    }
+
+    /// The revocations this file holds that its own seat history accepts
+    /// (the migration of a file from before T-1627, whose history kept every
+    /// revocation a directory carried): by a device whose saved tenure has
+    /// its keys and covers the epoch, for this board, signed by it.
+    fn effective_history(&self) -> Vec<SeatRevocation> {
+        let Some(board) = self.board_id() else { return Vec::new() };
+        self.revocations
+            .iter()
+            .filter(|r| {
+                r.board == board
+                    && r.by != r.revoked
+                    && self.seat_tenure.get(&r.by.to_hex()).is_some_and(|t| {
+                        t.public.id() == r.by
+                            && t.from < r.new_epoch
+                            && r.new_epoch < t.until
+                            && r.verify(&t.public).is_ok()
+                    })
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn seat_key(&self, epoch: u32) -> Option<SeatKey> {
         self.seat_keys.get(&epoch).and_then(|k| hex::decode::<32>(k)).map(SeatKey::from_bytes)
     }
-    pub fn add_seat_key(&mut self, epoch: u32, key: &SeatKey) {
-        self.seat_keys.insert(epoch, hex::encode(key.bytes()));
+    /// Take a seat key for `epoch`. An epoch's key never changes once held
+    /// (T-1627): different bytes for one already here are refused (false).
+    pub fn add_seat_key(&mut self, epoch: u32, key: &SeatKey) -> bool {
+        let hexed = hex::encode(key.bytes());
+        match self.seat_keys.get(&epoch) {
+            Some(held) => *held == hexed,
+            None => {
+                self.seat_keys.insert(epoch, hexed);
+                true
+            }
+        }
+    }
+    /// A seat key a vault put carries, saved before the put.
+    pub fn staged_seat_key(&self, epoch: u32) -> Option<SeatKey> {
+        self.staged_seat_keys.get(&epoch).and_then(|k| hex::decode::<32>(k)).map(SeatKey::from_bytes)
+    }
+    /// Whether a vault the relay holds already covers `epoch`: its key is
+    /// another holder's to hand over, never this computer's to mint.
+    pub fn seat_epoch_established(&self, epoch: u32) -> bool {
+        self.seat_vault_epoch.is_some_and(|v| epoch <= v)
     }
     pub fn pending_board_key(&self) -> Option<(u32, BoardKey)> {
         let (epoch, key) = self.pending_board_key.as_ref()?;
@@ -640,6 +737,15 @@ impl TeamState {
                 if state.is_owner() {
                     state.genesis_owner.get_or_insert(id);
                 }
+            }
+        }
+        // A file from before the effective cutoffs (T-1627): only the
+        // revocations its own seat history accepts are kept, and they are
+        // the cutoffs. One a directory merely carried poisons nothing.
+        if state.revocation_cutoffs.is_empty() && !state.revocations.is_empty() {
+            state.revocations = state.effective_history();
+            for r in state.revocations.clone() {
+                state.cut(&r.revoked.to_hex(), r.new_epoch);
             }
         }
         state.schema_version = TEAM_SCHEMA;
@@ -878,5 +984,29 @@ mod tests {
         assert_eq!(back.current_epoch(), Some(1));
         assert_eq!(back.key(1), state.key(1));
         assert!(back.content_only && !back.is_owner());
+    }
+
+    /// ASTRA-H (T-1627): a file from before the effective cutoffs keeps only
+    /// the revocations its own seat history accepts; one a directory merely
+    /// carried (a stranger's, naming the genesis owner) marks no one revoked.
+    #[test]
+    fn a_file_from_before_cutoffs_keeps_only_revocations_its_seat_accepts() {
+        use mesimon_team::crypto::DeviceKeys;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.json");
+        let owner = DeviceKeys::generate();
+        let laptop = DeviceKeys::generate();
+        let stranger = DeviceKeys::generate();
+        let board = BoardId::random();
+        let mut state = TeamState::new(board, Role::Owner, false, "Amit".into());
+        state.pin_owner(owner.public(), "Amit".into());
+        let real = SeatRevocation::sign(&owner, board, laptop.id(), 2, 1).unwrap();
+        let poison = SeatRevocation::sign(&stranger, board, owner.id(), 2, 1).unwrap();
+        state.revocations = vec![real.clone(), poison];
+        state.save(&path).unwrap();
+        let loaded = TeamState::load(&path).unwrap().unwrap();
+        assert_eq!(loaded.revocations, vec![real]);
+        assert_eq!(loaded.revoked_devices(), [laptop.id()].into());
+        assert_eq!(loaded.revocation_cutoffs[&laptop.id().to_hex()], 2);
     }
 }
