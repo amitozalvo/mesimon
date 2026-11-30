@@ -281,6 +281,18 @@ pub struct TeamState {
     /// a sibling's is never echoed back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_digests: BTreeMap<String, String>,
+    /// When this computer began holding each ticket it holds, epoch ms:
+    /// what its presence says, and a takeover moves to now.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_held_since: BTreeMap<ulid::Ulid, u64>,
+    /// When the board `CROWN.md` here last changed, epoch ms, and the
+    /// digest of the text that date is for: a sibling's doc taken keeps the
+    /// sibling's date, an edit here the file's, a deletion the moment it was
+    /// found. What last writer wins compares.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seat_crown_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seat_crown_digest: String,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -363,6 +375,9 @@ impl TeamState {
             published_authority: BTreeMap::new(),
             seat_presence: BTreeMap::new(),
             seat_digests: BTreeMap::new(),
+            seat_held_since: BTreeMap::new(),
+            seat_crown_ms: 0,
+            seat_crown_digest: String::new(),
         }
     }
 

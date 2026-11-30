@@ -11271,12 +11271,10 @@ impl Daemon {
                 if let Some(message) = self.crown_budget_refusal() {
                     return Response::Err { message };
                 }
-                // Another of the person's computers holds it (T-1612 D2):
-                // refused before its workspace or tier moves here.
-                if matches!(start, crown::Start::Spawn { .. }) {
-                    if let Some(message) = self.seat_start_refusal(target, Some(ticket)) {
-                        return Response::Err { message };
-                    }
+                // Another of the person's computers holds it (T-1612 D2): a
+                // start or a wake, refused before its workspace or tier moves.
+                if let Some(message) = self.seat_start_refusal(target) {
+                    return Response::Err { message };
                 }
                 // The crown's tier (T-584), judged before anything changes:
                 // one it may name, and not over a person's own start.
@@ -22430,7 +22428,7 @@ impl Daemon {
         }
         // Another of the person's computers holds the ticket, awake or with
         // its lid closed (T-1612 D2): a second agent is never started here.
-        if let Some(message) = self.seat_start_refusal(ticket, started_by) {
+        if let Some(message) = self.seat_start_refusal(ticket) {
             return Response::Err { message };
         }
         // A provisional key names no pane, branch or worktree (T-1619).
@@ -25106,6 +25104,12 @@ impl Daemon {
         let Some(mut rec) = self.board.session(id).cloned() else {
             return Response::Err { message: "no such session".into() };
         };
+        // A wake, a resume, a prompt to a parked agent, the crown's wake, the
+        // phone's: none runs this computer's agent over one another of the
+        // person's computers holds since (T-1621 review). A takeover alone.
+        if let Some(message) = self.seat_start_refusal(rec.ticket) {
+            return Response::Err { message };
+        }
         if !rec.kind.is_agent() {
             return Response::Err { message: "only agent sessions resume".into() };
         }

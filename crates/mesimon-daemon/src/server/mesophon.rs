@@ -6951,6 +6951,17 @@ impl Daemon {
                 host_kex: Some(hex::encode(&public.kex)),
             });
         }
+        // A sibling the incoming copy leaves out is kept as last read (T-1621
+        // review): a third computer that wrote before it read the seat must
+        // not drop a closed-lid sibling's board and pins.
+        for h in &self.control.seat.hosts {
+            if Some(&h.host) != me.map(|m| m.to_hex()).as_ref()
+                && !hosts.iter().any(|o| o.host == h.host)
+                && self.control_sibling(&h.host).is_some()
+            {
+                hosts.push(h.clone());
+            }
+        }
         // Withdrawn first, the incoming before the remembered.
         let mut peers: Vec<SharedControlPeer> = Vec::new();
         let mut withdraw: Vec<BoardId> = Vec::new();
@@ -6982,7 +6993,8 @@ impl Daemon {
         let listed: HashSet<&str> =
             hosts.iter().flat_map(|h| h.browsers.iter().map(String::as_str)).collect();
         let mut adopt: Vec<Grant> = Vec::new();
-        for p in incoming.peers.iter().filter(|p| !p.revoked) {
+        let kept = self.control.seat.peers.iter().filter(|p| !p.revoked);
+        for p in incoming.peers.iter().filter(|p| !p.revoked).chain(kept) {
             let (Some(device), Some(grant)) =
                 (DeviceId::parse(&p.device), BoardId::parse(&p.grant))
             else {
@@ -17278,5 +17290,46 @@ mod seat_control_tests {
         )
         .unwrap();
         assert_eq!(saved.grants.len(), 1, "saved with the grant");
+        // And this host's side is in the seat's object from now on: the
+        // outgoing pass sends it, its own part having moved.
+        let snap = b.d.control_seat_snapshot();
+        assert!(snap.hosts.iter().any(|h| h.host == b.host.id().to_hex()), "{snap:?}");
+        assert!(snap.peers.iter().any(|p| p.grant == tablet_grant.to_hex()));
+    }
+
+    /// T-1621 review: a third computer that wrote the seat's object before it
+    /// read it leaves the closed-lid desk out; the desk's board and pins
+    /// stay here, and so does the browser it paired.
+    #[test]
+    fn a_seat_copy_that_leaves_a_sibling_out_keeps_it() {
+        let (desk, laptop) = (DeviceKeys::generate(), DeviceKeys::generate());
+        let mut b = bed(&[&desk, &laptop]);
+        let (tablet, tablet_grant) = (DeviceKeys::generate(), BoardId::random());
+        let desk_board = BoardId::random();
+        b.d.control_apply_seat_control(&SharedSeatControl {
+            hosts: vec![host_entry(&desk, desk_board, &[tablet.id()])],
+            peers: vec![peer_entry(&tablet, tablet_grant, false)],
+        });
+        b.d.control_apply_seat_control(&SharedSeatControl {
+            hosts: vec![host_entry(&laptop, BoardId::random(), &[])],
+            peers: vec![],
+        });
+        let hosts: Vec<String> = b.d.control.seat.hosts.iter().map(|h| h.host.clone()).collect();
+        assert!(
+            hosts.contains(&desk.id().to_hex()) && hosts.contains(&laptop.id().to_hex()),
+            "{hosts:?}"
+        );
+        assert!(b
+            .d
+            .control
+            .seat
+            .peers
+            .iter()
+            .any(|p| p.grant == tablet_grant.to_hex() && !p.revoked));
+        let snap = b.d.control_seat_snapshot();
+        assert!(snap
+            .hosts
+            .iter()
+            .any(|h| h.host == desk.id().to_hex() && h.control_board == desk_board.to_hex()));
     }
 }

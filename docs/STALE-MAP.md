@@ -55645,3 +55645,39 @@ Verified: `cargo ut` green, no rerun; `cargo build --workspace`; `py_compile fak
 alone twice: a rerun); `ci/rig_test.py`; live rig `SG1` on Opus 5.5, PASS (one `start_agent`, no
 agent, "held on Studio (asleep)"); `git diff --check`. `team.json`'s schema and `server.rs`
 changed, so the full workspace suite is owed after merge.
+
+Cold review (round 1, T-1543 Carbon), two blockers, three fixes and a nit, each pinned:
+
+1. **`seat_digests` moved at the enqueue**, so an edit made while that object's put was in flight
+   (a release, `SeatPresence` with no tickets) was marked sent and never went, and a put refused
+   as stale went again with its pre-pull body. Now only an accepted put (`seat_accepted`) or a
+   sibling's record taken moves the digest; a dirty entry is projected again at its receipt; a
+   stale seat edit is dropped and, once the sibling's record is taken (which drops queued edits of
+   that object), the merge goes. A body already queued as it stands is not requeued, so no churn
+   (`a_release_made_while_a_presence_is_in_flight_goes_after_its_receipt`,
+   `a_stale_seat_edit_goes_again_merged_with_the_sibling_s`).
+2. **Two holders after a takeover.** `SharedSeatRun.since_ms` (defaulted) and `team.json`
+   `seat_held_since`: a ticket held on two computers is the later holder's, this one included, so
+   after a takeover the laptop wears no studio badge and starts again freely; the takeover moves
+   its date to now (and wakes this computer's own parked agent rather than starting a second). A
+   hold not yet recorded counts as the oldest, so doubt refuses. The guard now also sits in
+   `resume_session_with_cleanup_ack`, which every wake, resume, prompt to a parked agent, crown
+   `Start::Wake` and phone launch reaches, and the crown's road checks a wake as it does a start
+   (`the_later_holder_of_a_ticket_held_twice_owns_it_on_both_computers`; the e2e opens the
+   studio's lid after the takeover and its resume and start are refused naming the laptop). The
+   refusal has one form, with no takeover sentence (the crown's words were already that).
+3. **CROWN.md** is last writer wins by date alone: `seat_crown_ms` dates the text
+   `seat_crown_digest` names: a sibling's doc taken keeps the sibling's date, an edit the file's
+   time, a deletion the moment it was found. The doc is refreshed before each pass
+   (`the_crown_doc_is_last_writer_wins_and_a_deletion_is_dated`).
+4. `asker_unavailable` and `unsafe_input` rank with `delivery_unknown`; `resend_answers` takes an
+   asker on a sibling as `send_hand_answers` does.
+5. `control_apply_seat_control` keeps a sibling the incoming copy leaves out, and the browsers it
+   paired (`a_seat_copy_that_leaves_a_sibling_out_keeps_it`, red with the union removed); a late
+   enable adopts the cached seat and its own part goes out.
+6. `MESIMON_TEST_SEAT_HOLD` is in `DAEMON_SEAMS`; `heartbeat_ms` is at least 250 ms; the seat pass
+   also runs at the end of every broadcast (re-entry guarded, never while a record is applied).
+
+Verified: `cargo ut` green, no rerun; `cargo build --workspace`; `py_compile`; the five board
+e2e files together (9, green), `phase2_answers_e2e::` (3), `crown_e2e::` (129, green), no rerun;
+`git diff --check`. The rig's SG1 was not run again: the crown's refusal words are unchanged.

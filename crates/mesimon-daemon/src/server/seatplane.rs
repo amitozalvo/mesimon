@@ -75,18 +75,54 @@ impl Daemon {
     /// The sibling that holds `ticket` (its session or its worktree), by its
     /// latest presence, and whether it is awake. Asleep or offline, it still
     /// holds it.
+    ///
+    /// Two computers can both hold it (one took it over while the other's
+    /// lid was closed): the later holder's it is, this computer included.
     pub(in crate::server) fn seat_remote_owner(
         &self,
         ticket: ulid::Ulid,
     ) -> Option<(String, bool)> {
+        let p = self.seat_remote_holder(ticket)?;
+        Some((self.seat_host_name(p), seat_plane::awake(p, seat_plane::now_ms())))
+    }
+
+    fn seat_remote_holder(&self, ticket: ulid::Ulid) -> Option<&SharedSeatPresence> {
         let state = self.team.state.as_ref()?;
         let siblings = self.seat_siblings();
-        let p = seat_plane::owner_of(
+        let me = self.seat_me().map(|d| d.to_hex()).unwrap_or_default();
+        let mine = self.seat_local_since(ticket).map(|since| (since, me.as_str()));
+        seat_plane::owner_of(
             &state.seat_presence,
             |id| siblings.iter().any(|s| s == id),
             ticket,
-        )?;
-        Some((self.seat_host_name(p), seat_plane::awake(p, seat_plane::now_ms())))
+            mine,
+        )
+    }
+
+    /// When this computer began holding `ticket`, where it holds it now: a
+    /// hold not yet recorded (the pass after a start records it) is the
+    /// oldest, so a doubt refuses rather than starts a second agent.
+    fn seat_local_since(&self, ticket: ulid::Ulid) -> Option<u64> {
+        let session = self
+            .board
+            .sessions
+            .iter()
+            .any(|s| s.ticket == ticket && s.kind.is_agent() && s.state.is_live());
+        let worktree = self.worktrees.get(&ticket).is_some_and(|b| {
+            matches!(
+                b.status,
+                worktree::BindingStatus::Attached
+                    | worktree::BindingStatus::Provisioning
+                    | worktree::BindingStatus::Queued
+            )
+        });
+        (session || worktree).then(|| {
+            self.team
+                .state
+                .as_ref()
+                .and_then(|s| s.seat_held_since.get(&ticket).copied())
+                .unwrap_or(0)
+        })
     }
 
     fn seat_host_name(&self, p: &SharedSeatPresence) -> String {
@@ -108,25 +144,26 @@ impl Daemon {
     pub(super) fn seat_remote_runs(&self) -> Vec<TeamRemoteRun> {
         let Some(state) = self.team.state.as_ref() else { return Vec::new() };
         let now = seat_plane::now_ms();
-        let mut runs = Vec::new();
-        for id in self.seat_siblings() {
-            let Some(p) = state.seat_presence.get(&id) else { continue };
-            let awake = seat_plane::awake(p, now);
-            for r in p.tickets.iter().filter(|r| r.owned()) {
-                if self.board.ticket(r.ticket).is_none()
-                    || runs.iter().any(|o: &TeamRemoteRun| o.ticket == r.ticket.to_string())
-                {
-                    continue;
-                }
-                runs.push(TeamRemoteRun {
-                    ticket: r.ticket.to_string(),
-                    device: id.clone(),
+        let mut tickets: Vec<ulid::Ulid> = state
+            .seat_presence
+            .values()
+            .flat_map(|p| p.tickets.iter().filter(|r| r.owned()).map(|r| r.ticket))
+            .collect();
+        tickets.sort();
+        tickets.dedup();
+        tickets
+            .into_iter()
+            .filter(|t| self.board.ticket(*t).is_some())
+            .filter_map(|t| {
+                let p = self.seat_remote_holder(t)?;
+                Some(TeamRemoteRun {
+                    ticket: t.to_string(),
+                    device: p.host.clone(),
                     host: self.seat_host_name(p),
-                    awake,
-                });
-            }
-        }
-        runs
+                    awake: seat_plane::awake(p, now),
+                })
+            })
+            .collect()
     }
 
     /// The seat's other computers as Remote Control lists them.
@@ -153,7 +190,7 @@ impl Daemon {
 
     /// What this computer holds now: each ticket with a session record or a
     /// worktree here.
-    fn seat_my_runs(&self) -> (Vec<SharedSeatRun>, bool) {
+    fn seat_my_runs(&mut self) -> (Vec<SharedSeatRun>, bool) {
         let mut runs: Vec<SharedSeatRun> = Vec::new();
         let mut running = false;
         for s in self.board.sessions.iter().filter(|s| s.kind.is_agent() && s.state.is_live()) {
@@ -176,6 +213,7 @@ impl Daemon {
                 state: state.into(),
                 has_session: true,
                 has_worktree: false,
+                since_ms: 0,
             });
         }
         for (ticket, b) in &self.worktrees {
@@ -194,10 +232,31 @@ impl Daemon {
                     state: "idle".into(),
                     has_session: false,
                     has_worktree: true,
+                    since_ms: 0,
                 }),
             }
         }
-        (seat_plane::normalise_runs(runs), running)
+        let mut runs = seat_plane::normalise_runs(runs);
+        let now = seat_plane::now_ms();
+        if let Some(state) = self.team.state.as_mut() {
+            let before = state.seat_held_since.clone();
+            state.seat_held_since.retain(|t, _| runs.iter().any(|r| r.ticket == *t));
+            for r in &mut runs {
+                r.since_ms = *state.seat_held_since.entry(r.ticket).or_insert(now);
+            }
+            self.team.state_dirty |= before != state.seat_held_since;
+        }
+        (runs, running)
+    }
+
+    /// The person took `ticket` over here: this computer is its latest
+    /// holder from now, and says so at once.
+    pub(in crate::server) fn seat_took_over(&mut self, ticket: ulid::Ulid) {
+        if let Some(state) = self.team.state.as_mut() {
+            state.seat_held_since.insert(ticket, seat_plane::now_ms());
+            self.team.state_dirty = true;
+        }
+        self.team_seat_outgoing();
     }
 
     /// The seat plane is on: this computer is a verified owner of its own
@@ -211,26 +270,120 @@ impl Daemon {
             && !self.seat_siblings().is_empty()
     }
 
-    /// Queue `body` at `id` if its comparable part (`digest`) moved since
-    /// this computer last sent or took it.
-    fn seat_offer(&mut self, id: ObjectId, digest: String, body: RecordBody) -> bool {
+    /// What of a seat object's body is compared, sent to sent: a presence
+    /// without its clock, the doc without its date, this computer's own
+    /// part of the Remote Control.
+    pub(super) fn seat_comparable(&self, body: &RecordBody) -> Option<String> {
+        Some(match &body.object {
+            SharedObject::SeatCrownDoc(d) => digest_of(&d.body),
+            SharedObject::SeatHands(h) => digest_of(h),
+            SharedObject::SeatPresence(p) => digest_of(&(&p.display_name, &p.tickets)),
+            SharedObject::SeatControl(c) => digest_of(
+                &self.seat_control_own_part(&normalise_control(c.clone()), self.seat_me()?),
+            ),
+            _ => return None,
+        })
+    }
+
+    /// Queue `body` at `id` if its comparable part (`digest`) moved from
+    /// what the seat has (`seat_digests`, moved only by an accepted put or
+    /// a sibling's record taken). Back at what the seat has, a queued edit
+    /// not yet in flight is let go. `force` sends a presence's heartbeat.
+    fn seat_offer(&mut self, id: ObjectId, digest: String, body: RecordBody, force: bool) -> bool {
         let in_flight = self.team.put_inflight().map(str::to_owned);
-        let Some(state) = self.team.state.as_mut() else { return false };
         let hex = id.to_hex();
-        if state.seat_digests.get(&hex) == Some(&digest) {
+        let queued = self.team.state.as_ref().and_then(|s| {
+            s.outbox.iter().find(|o| o.object == hex).map(|o| {
+                (
+                    in_flight.as_deref() == Some(o.operation.as_str()),
+                    o.dirty,
+                    self.seat_comparable(&o.body),
+                )
+            })
+        });
+        let Some(state) = self.team.state.as_mut() else { return false };
+        if !force && state.seat_digests.get(&hex) == Some(&digest) {
+            if matches!(queued, Some((false, ..))) {
+                state.outbox.retain(|o| o.object != hex);
+                self.team.state_dirty = true;
+            }
             return false;
         }
+        match queued {
+            // Already going as it stands.
+            Some((false, _, Some(d))) if d == digest && !force => return false,
+            Some((true, true, _)) => return false,
+            _ => {}
+        }
         state.enqueue(id, body, in_flight.as_deref());
-        state.seat_digests.insert(hex, digest);
         self.team.state_dirty = true;
         true
     }
 
+    /// A seat object's put was accepted: the seat has that body now. An edit
+    /// made while it was in flight is projected again at once.
+    pub(super) fn seat_accepted(&mut self, entry: &crate::team::state::Outbound, newest: bool) {
+        if newest {
+            let digest = self.seat_comparable(&entry.body);
+            if let Some(state) = self.team.state.as_mut() {
+                if let Some(d) = digest {
+                    state.seat_digests.insert(entry.object.clone(), d);
+                }
+                self.team.state_dirty = true;
+            }
+        }
+        if entry.dirty || !newest {
+            self.team_seat_outgoing();
+        }
+    }
+
+    /// The board's `CROWN.md` as this computer has it, and when it last
+    /// changed (`seat_crown_ms` for the text `seat_crown_digest` names): a
+    /// file changed since is dated by its time, a file gone since by now.
+    fn seat_crown_local(&mut self) -> (String, u64, Option<u64>) {
+        let (text, mtime, rev) = match self.crown_docs.body(CrownScope::Board) {
+            Some((meta, text)) => (text.to_owned(), meta.modified_ms.unwrap_or(0), Some(meta.rev)),
+            None => (String::new(), 0, None),
+        };
+        let digest = digest_of(&text);
+        let Some(state) = self.team.state.as_mut() else { return (text, 0, rev) };
+        if state.seat_crown_digest != digest {
+            let had =
+                !state.seat_crown_digest.is_empty() && state.seat_crown_digest != digest_of(&"");
+            let ms = if !text.is_empty() {
+                mtime
+            } else if had {
+                seat_plane::now_ms()
+            } else {
+                0
+            };
+            state.seat_crown_digest = digest;
+            state.seat_crown_ms = ms;
+            self.team.state_dirty = true;
+        }
+        let ms = state.seat_crown_ms;
+        (text, ms, rev)
+    }
+
+    /// Whether the seat has, or is being sent, this object.
+    fn seat_known(&self, id: ObjectId) -> bool {
+        let hex = id.to_hex();
+        self.team.state.as_ref().is_some_and(|s| {
+            s.seat_digests.contains_key(&hex) || s.outbox.iter().any(|o| o.object == hex)
+        })
+    }
+
     /// One pass of the outgoing diff, on the tick's pull.
     pub(super) fn team_seat_outgoing(&mut self) {
-        if !self.seat_plane_on() {
+        if self.team.seat_passing || self.team.applying || !self.seat_plane_on() {
             return;
         }
+        self.team.seat_passing = true;
+        self.seat_outgoing_pass();
+        self.team.seat_passing = false;
+    }
+
+    fn seat_outgoing_pass(&mut self) {
         let Some(me) = self.seat_me() else { return };
         // A computer that left the seat holds nothing here any more.
         let siblings = self.seat_siblings();
@@ -242,19 +395,16 @@ impl Daemon {
 
         // The board's CROWN.md: only a doc this computer has, or had.
         let doc = ObjectId(SEAT_CROWN_DOC_OBJECT);
-        let (text, edited_ms) = match self.crown_docs.body(CrownScope::Board) {
-            Some((meta, text)) => (text.to_owned(), meta.modified_ms.unwrap_or(0)),
-            None => (String::new(), 0),
-        };
-        let known =
-            self.team.state.as_ref().is_some_and(|s| s.seat_digests.contains_key(&doc.to_hex()));
+        self.refresh_crown_docs();
+        let (text, edited_ms, _) = self.seat_crown_local();
+        let known = self.seat_known(doc);
         if (known || !text.is_empty()) && text.len() <= MAX_OBJECT_BYTES {
             let digest = digest_of(&text);
             let body = RecordBody::new(SharedObject::SeatCrownDoc(SharedCrownDoc {
                 body: text,
                 edited_ms,
             }));
-            self.seat_offer(doc, digest, body);
+            self.seat_offer(doc, digest, body, false);
         }
 
         // Each ticket's hands.
@@ -267,11 +417,7 @@ impl Daemon {
                     hands: t.person_hands(),
                     raised: t.raised.clone(),
                 };
-                let known = self
-                    .team
-                    .state
-                    .as_ref()
-                    .is_some_and(|s| s.seat_digests.contains_key(&id.to_hex()));
+                let known = self.seat_known(id);
                 let empty = hands.raised.is_none()
                     && hands.hands.open_hands.is_empty()
                     && hands.hands.closed_hands.is_empty();
@@ -283,7 +429,7 @@ impl Daemon {
                 offers.push((id, digest_of(&hands), hands));
             }
             for (id, digest, hands) in offers {
-                self.seat_offer(id, digest, RecordBody::new(SharedObject::SeatHands(hands)));
+                self.seat_offer(id, digest, RecordBody::new(SharedObject::SeatHands(hands)), false);
             }
         }
 
@@ -294,12 +440,13 @@ impl Daemon {
         let presence_id = ObjectId::seat_presence(me);
         let comparable = digest_of(&(&name, &runs));
         let now = seat_plane::now_ms();
-        let known = self
+        let synced = self
             .team
             .state
             .as_ref()
             .and_then(|s| s.seat_digests.get(&presence_id.to_hex()).cloned());
-        let moved = known.as_ref() != Some(&comparable) && (known.is_some() || !runs.is_empty());
+        let moved = synced.as_ref() != Some(&comparable)
+            && (self.seat_known(presence_id) || !runs.is_empty());
         let beat =
             running && now.saturating_sub(self.team.presence_sent_ms) >= seat_plane::heartbeat_ms();
         if moved || beat {
@@ -309,10 +456,7 @@ impl Daemon {
                 at_ms: now,
                 tickets: runs,
             }));
-            if let Some(state) = self.team.state.as_mut() {
-                state.seat_digests.remove(&presence_id.to_hex());
-            }
-            if self.seat_offer(presence_id, comparable, body) {
+            if self.seat_offer(presence_id, comparable, body, beat && !moved) {
                 self.team.presence_sent_ms = now;
             }
         }
@@ -327,6 +471,7 @@ impl Daemon {
                 ObjectId(SEAT_CONTROL_OBJECT),
                 digest,
                 RecordBody::new(SharedObject::SeatControl(snapshot)),
+                false,
             );
         }
         // Siblings' presence only ages: the board's badges move as it does.
@@ -421,22 +566,31 @@ impl Daemon {
         {
             return ApplyOutcome::Deferred;
         }
-        let pending = state.outbox.iter().any(|o| o.object == hex);
         let old = self.team.state.clone();
+        // Nothing goes out while the sibling's record is taken: this
+        // computer's edits are projected again against it afterwards.
+        self.team.applying = true;
         let applied = match &body.object {
-            SharedObject::SeatCrownDoc(doc) => self.seat_take_crown_doc(&hex, doc, pending),
+            SharedObject::SeatCrownDoc(doc) => self.seat_take_crown_doc(&hex, doc),
             SharedObject::SeatHands(h) => self.seat_take_hands(&hex, h),
             SharedObject::SeatPresence(p) => self.seat_take_presence(p),
             SharedObject::SeatControl(c) => self.seat_take_control(&hex, c),
             _ => Ok(()),
         };
+        self.team.applying = false;
         if let Err(e) = applied {
             self.team.state = old;
             self.team.error = Some(format!("applying the seat's {}: {e}", kind_of(body)));
             return ApplyOutcome::Deferred;
         }
+        let in_flight = self.team.put_inflight().map(str::to_owned);
         let state = self.team.state.as_mut().expect("sharing state");
         state.remember_revision(&hex, record.revision);
+        // A queued edit of this object was made against the older revision:
+        // it goes, and the next pass projects this computer's state again.
+        state
+            .outbox
+            .retain(|o| o.object != hex || in_flight.as_deref() == Some(o.operation.as_str()));
         state.published.insert(
             hex,
             Published {
@@ -451,45 +605,41 @@ impl Daemon {
             self.team.state = old;
             return ApplyOutcome::Deferred;
         }
+        self.team_seat_outgoing();
         ApplyOutcome::Applied
     }
 
-    /// The sibling's `CROWN.md`, unless this computer's own is newer: an
-    /// edit of its own waiting to go, or a file changed here after the
-    /// sibling's was. Written to the board's file only.
-    fn seat_take_crown_doc(
-        &mut self,
-        hex: &str,
-        doc: &SharedCrownDoc,
-        pending: bool,
-    ) -> Result<(), String> {
+    /// The sibling's `CROWN.md` against this computer's, by last writer:
+    /// the later `edited_ms` (then the larger text, the same pick on both
+    /// computers) is the doc, written to the board's file only. An empty
+    /// doc deletes the file.
+    fn seat_take_crown_doc(&mut self, hex: &str, doc: &SharedCrownDoc) -> Result<(), String> {
         let theirs = sanitize_note(&doc.body);
         let theirs = theirs.strip_suffix('\n').unwrap_or(&theirs).to_owned();
         if theirs.len() > MAX_OBJECT_BYTES {
             return Ok(());
         }
         self.refresh_crown_docs();
-        let (mine, mine_ms, rev) = match self.crown_docs.body(CrownScope::Board) {
-            Some((meta, text)) => (text.to_owned(), meta.modified_ms.unwrap_or(0), Some(meta.rev)),
-            None => (String::new(), 0, None),
-        };
-        let last = self.team.state.as_ref().and_then(|s| s.seat_digests.get(hex).cloned());
-        let changed_here =
-            last.as_ref() != Some(&digest_of(&mine)) && (last.is_some() || !mine.is_empty());
+        let (mine, mine_ms, rev) = self.seat_crown_local();
+        // What the seat has now is theirs, whichever is kept here.
+        self.seat_mark(hex, digest_of(&theirs));
         if mine == theirs {
-            self.seat_mark(hex, digest_of(&theirs));
             return Ok(());
         }
-        if pending || (changed_here && mine_ms > doc.edited_ms) {
-            // Ours goes over it; the outgoing diff sends it.
+        if (mine_ms, digest_of(&mine)) > (doc.edited_ms, digest_of(&theirs)) {
+            // Ours is the later: the outgoing pass sends it over theirs.
             return Ok(());
         }
         let (resp, _) = self.crown_docs.write(&self.paths, CrownScope::Board, theirs.clone(), rev);
         if let Response::Err { message } = resp {
             return Err(message);
         }
+        self.refresh_crown_docs();
+        if let Some(state) = self.team.state.as_mut() {
+            state.seat_crown_digest = digest_of(&theirs);
+            state.seat_crown_ms = doc.edited_ms;
+        }
         self.crown_rules.forget(None);
-        self.seat_mark(hex, digest_of(&theirs));
         self.feed.board_detail("mesimon", "team_seat_crown_doc", "applied", "board CROWN.md");
         self.broadcast();
         Ok(())

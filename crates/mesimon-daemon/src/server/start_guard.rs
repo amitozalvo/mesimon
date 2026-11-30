@@ -10,37 +10,27 @@
 //! `Principal::Local` alone): no agent, rule or phone can ask for it.
 use super::*;
 
-/// The refusal's words. The crown's say what the board does and stop; a
-/// person's also name the takeover, which is theirs alone.
-pub(super) fn refusal(key: &str, host: &str, awake: bool, crown: bool) -> String {
+/// The refusal's words: what the board does, and where the ticket starts.
+pub(super) fn refusal(key: &str, host: &str, awake: bool) -> String {
     let state = crate::team::seat_plane::state_word(awake);
-    let base = format!(
+    format!(
         "{key} is held on {host} ({state}): its session or worktree is on that computer, \
          and a start here would run a second agent for it. It starts or wakes on {host}."
-    );
-    if crown {
-        base
-    } else {
-        format!("{base} Taking it over on this computer is a separate confirmation.")
-    }
+    )
 }
 
 impl Daemon {
     /// Why a start of `ticket` here is refused: another of the person's
     /// computers holds it. `None` where nothing does, or where the person
     /// confirmed taking it over.
-    pub(super) fn seat_start_refusal(
-        &self,
-        ticket: ulid::Ulid,
-        started_by: Option<ulid::Ulid>,
-    ) -> Option<String> {
+    pub(super) fn seat_start_refusal(&self, ticket: ulid::Ulid) -> Option<String> {
         if self.seat_takeover_armed(ticket) {
             return None;
         }
         let (host, awake) =
             self.seat_remote_owner(ticket).or_else(|| self.seat_test_hold(ticket))?;
         let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
-        Some(refusal(&key, &host, awake, started_by.is_some()))
+        Some(refusal(&key, &host, awake))
     }
 
     /// `MESIMON_TEST_SEAT_HOLD` (the rig's SG1): a JSON file naming tickets,
@@ -57,7 +47,9 @@ impl Daemon {
     }
 
     /// `Command::SpawnSessionTakeover`: the person's start of a ticket
-    /// another computer holds, here. That computer keeps what it has.
+    /// another computer holds, here: this computer's own parked agent for it
+    /// wakes, or a new one starts. From then this computer is its latest
+    /// holder, so the other refuses its own wake.
     pub(super) fn spawn_session_takeover(
         &mut self,
         ticket: ulid::Ulid,
@@ -70,12 +62,21 @@ impl Daemon {
         } else {
             kind
         };
+        let from = self.seat_remote_owner(ticket).map(|(h, _)| h).unwrap_or_default();
+        let parked = self
+            .board
+            .live_agent(ticket)
+            .filter(|s| kind.is_agent() && matches!(s.state, SessionState::Sleeping))
+            .map(|s| s.id);
         self.seat_arm_takeover(Some(ticket));
-        let answer = self.spawn_session(ticket, kind, submit_prompt, None, None, plan);
+        let answer = match parked {
+            Some(id) => self.resume_session_in(id, false, plan),
+            None => self.spawn_session(ticket, kind, submit_prompt, None, None, plan),
+        };
         self.seat_arm_takeover(None);
-        if matches!(answer, Response::Spawned { .. }) {
-            let detail = self.seat_remote_owner(ticket).map(|(h, _)| h).unwrap_or_default();
-            self.feed.board_detail("person", "seat_takeover", "started", &detail);
+        if matches!(answer, Response::Spawned { .. } | Response::Provisioning) {
+            self.seat_took_over(ticket);
+            self.feed.board_detail("person", "seat_takeover", "started", &from);
         }
         answer
     }
@@ -86,11 +87,10 @@ mod tests {
     use super::refusal;
 
     #[test]
-    fn the_refusal_names_the_computer_and_its_state_and_offers_no_road_to_the_crown() {
-        let crown = refusal("T-7", "Studio", false, true);
-        assert!(crown.starts_with("T-7 is held on Studio (asleep)"), "{crown}");
-        assert!(!crown.contains("over"), "the crown is offered no takeover: {crown}");
-        let person = refusal("T-7", "Studio", true, false);
-        assert!(person.contains("(running)") && person.contains("Taking it over"), "{person}");
+    fn the_refusal_names_the_computer_and_its_state_and_offers_no_takeover() {
+        let asleep = refusal("T-7", "Studio", false);
+        assert!(asleep.starts_with("T-7 is held on Studio (asleep)"), "{asleep}");
+        assert!(!asleep.contains("over"), "no road past it is offered: {asleep}");
+        assert!(refusal("T-7", "Studio", true).contains("(running)"));
     }
 }

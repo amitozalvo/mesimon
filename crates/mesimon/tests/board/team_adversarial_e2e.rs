@@ -167,5 +167,36 @@ fn lid_close_duplicate_guard_and_confidentiality_e2e() {
         plan: false,
     });
     assert!(matches!(took, Response::Spawned { .. }), "{took:?}");
-    drop(a);
+    // The laptop is the later holder now: no badge, and its own follow-up
+    // start meets no refusal of the studio's.
+    wait_until(LONG, "the laptop's own hold supersedes the studio's", || {
+        remote_run(&mut b, t).is_none()
+    });
+    let again = b.client.request(Command::SpawnSession {
+        ticket: t,
+        kind: mesimon_core::board::SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    });
+    if let Response::Err { message } = &again {
+        assert!(!message.contains("held on"), "{message}");
+    }
+    // The studio's lid opens: its own older agent is refused its resume.
+    let mut a = rig.start(a.name, a.home.clone(), a.repo.clone());
+    wait_until(LONG, "the studio reads the laptop holding it", || {
+        remote_run(&mut a, t).is_some_and(|r| r.host == "Laptop")
+    });
+    err_containing(
+        a.client.request(Command::ResumeSession { id: sid, confirm: true }),
+        "held on Laptop",
+    );
+    err_containing(
+        a.client.request(Command::SpawnSession {
+            ticket: t,
+            kind: mesimon_core::board::SessionKind::Claude,
+            submit_prompt: false,
+            plan: false,
+        }),
+        "held on Laptop",
+    );
 }

@@ -185,6 +185,8 @@ pub(super) struct TeamCtx {
     /// Co-owners the last seat listing left out: one the next listing leaves
     /// out too released its place (signed out) and is revoked here.
     seat_absent: BTreeSet<String>,
+    /// A seat-plane pass is running: a broadcast inside it starts none.
+    seat_passing: bool,
     /// Sharing on for a unit test, which never sets `MESIMON_TEAMS`.
     #[cfg(test)]
     sharing_on: bool,
@@ -276,6 +278,7 @@ impl TeamCtx {
             seat_asleep: 0,
             takeover: None,
             seat_absent: BTreeSet::new(),
+            seat_passing: false,
             #[cfg(test)]
             sharing_on: false,
         }
@@ -1776,7 +1779,10 @@ impl Daemon {
                     }
                     _ => {}
                 }
-                if state.revision(&entry.object).is_none_or(|r| receipt.revision > r) {
+                let seat_object =
+                    receipt.object.is_seat_plane() && receipt.object != ObjectId(SEAT_VAULT_OBJECT);
+                let newest = state.revision(&entry.object).is_none_or(|r| receipt.revision > r);
+                if newest {
                     state.remember_revision(&entry.object, receipt.revision);
                     if let Some(a) = project::Authority::of(&entry.body) {
                         state
@@ -1796,7 +1802,7 @@ impl Daemon {
                             },
                         );
                     }
-                } else {
+                } else if !seat_object {
                     // The incoming record was held off for this local edit.
                     // Keep that edit queued against the newer floor, including
                     // notes whose cached local rev will not trigger a diff.
@@ -1806,6 +1812,11 @@ impl Daemon {
                 self.team.synced_at_ms = Some(now_ms());
                 if self.team.sync_word == "error" {
                     self.team.sync_word = "synced";
+                }
+                // The seat has this body now (T-1621 review): only an accepted
+                // put moves what the seat plane compares against.
+                if seat_object {
+                    self.seat_accepted(&entry, newest);
                 }
                 // A confirmation waits for the board's own record to land.
                 self.team_drive_confirm();
@@ -1836,7 +1847,14 @@ impl Daemon {
             }
             Err(ErrorCode::StaleRevision) => {
                 // Someone else got there first: pull, apply theirs, then this
-                // entry goes again against the revision it now sees.
+                // entry goes again against the revision it now sees. A seat
+                // object's is let go instead: projected again once theirs is
+                // taken, it goes merged, never as it was before the pull.
+                let id = ObjectId::parse(&state.outbox[at].object);
+                if id.is_some_and(|id| id.is_seat_plane() && id != ObjectId(SEAT_VAULT_OBJECT)) {
+                    state.outbox.remove(at);
+                    self.team.state_dirty = true;
+                }
                 self.team.last_pull = 0;
             }
             Err(ErrorCode::StaleEpoch) => self.team.want_keys = true,
@@ -2106,6 +2124,8 @@ impl Daemon {
         if changed {
             self.team.state_dirty = true;
         }
+        // The seat plane's own diff, at once rather than on the next pull.
+        self.team_seat_outgoing();
     }
 
     // ---- incoming: a record becomes board state ---------------------------

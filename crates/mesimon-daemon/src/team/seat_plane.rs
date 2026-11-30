@@ -36,7 +36,7 @@ pub fn awake(p: &SharedSeatPresence, now: u64) -> bool {
 /// [`HEARTBEAT_MS`], or a third of a shorter awake window: three beats
 /// fit in it whatever it is.
 pub fn heartbeat_ms() -> u64 {
-    HEARTBEAT_MS.min(awake_ms() / 3)
+    HEARTBEAT_MS.min(awake_ms() / 3).max(250)
 }
 
 /// [`AWAKE_MS`], or `MESIMON_SEAT_AWAKE_MS` for an e2e that closes a lid
@@ -57,18 +57,29 @@ pub fn state_word(awake: bool) -> &'static str {
     }
 }
 
-/// A ticket's sibling owner, by its latest presence: the first, by device
-/// id, of `siblings` whose presence lists the ticket as owned.
+/// A ticket's holder among `siblings`, by their latest presence: of every
+/// one whose presence lists the ticket as owned, the latest to begin holding
+/// it (`since_ms`, then the device id), unless `mine` (when this computer
+/// began holding it, where it does) is later still. A quiet presence holds
+/// as a fresh one does.
 pub fn owner_of<'a>(
     presence: &'a BTreeMap<String, SharedSeatPresence>,
     siblings: impl Fn(&str) -> bool,
     ticket: ulid::Ulid,
+    mine: Option<(u64, &str)>,
 ) -> Option<&'a SharedSeatPresence> {
-    presence
+    let (since, p) = presence
         .iter()
         .filter(|(id, _)| siblings(id))
-        .map(|(_, p)| p)
-        .find(|p| p.tickets.iter().any(|r| r.ticket == ticket && r.owned()))
+        .filter_map(|(id, p)| {
+            let r = p.tickets.iter().find(|r| r.ticket == ticket && r.owned())?;
+            Some(((r.since_ms, id.as_str()), p))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))?;
+    match mine {
+        Some(m) if m >= since => None,
+        _ => Some(p),
+    }
 }
 
 /// A presence's runs in one order, capped, for a digest that moves only
@@ -84,10 +95,12 @@ pub fn normalise_runs(mut runs: Vec<SharedSeatRun>) -> Vec<SharedSeatRun> {
 /// earlier one when two computers' copies meet.
 fn status_rank(status: &str) -> u8 {
     match status {
-        "" | "open" | "unsafe_input" | "asker_unavailable" => 0,
+        "" | "open" => 0,
         "queued" => 1,
         "sending" => 2,
-        "stale" | "delivery_unknown" => 3,
+        // A delivery judged at the asker's end: never put back to queued
+        // by the answering computer's older copy.
+        "stale" | "delivery_unknown" | "asker_unavailable" | "unsafe_input" => 3,
         _ => 4,
     }
 }
@@ -200,14 +213,79 @@ mod tests {
                 state: "asleep".into(),
                 has_session: true,
                 has_worktree: false,
+                since_ms: 500,
             }],
         };
         let mut all = BTreeMap::new();
         all.insert("aa".to_string(), p);
-        let owner = owner_of(&all, |_| true, ticket).unwrap();
+        let owner = owner_of(&all, |_| true, ticket, None).unwrap();
         assert!(!awake(owner, 1_000 + AWAKE_MS + 1), "quiet past 90 s");
         assert!(awake(owner, 1_000 + AWAKE_MS));
-        assert!(owner_of(&all, |id| id != "aa", ticket).is_none(), "a computer left the seat");
-        assert!(owner_of(&all, |_| true, ulid::Ulid::new()).is_none());
+        assert!(
+            owner_of(&all, |id| id != "aa", ticket, None).is_none(),
+            "a computer left the seat"
+        );
+        assert!(owner_of(&all, |_| true, ulid::Ulid::new(), None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use mesimon_core::person_hand::AskState;
+
+    fn copy(status: &str) -> SharedSeatHands {
+        SharedSeatHands {
+            ticket: ulid::Ulid::nil(),
+            hands: PersonHands {
+                open_hands: vec![OpenHand {
+                    id: "a".into(),
+                    details: AskState { revision: 1, status: status.into(), ..Default::default() },
+                    ..Default::default()
+                }],
+                closed_hands: vec![],
+            },
+            raised: None,
+        }
+    }
+
+    /// A verdict the asker's computer reached (unavailable, unsafe words) is
+    /// never put back to queued by the answering computer's copy.
+    #[test]
+    fn the_asker_s_verdict_outranks_a_queued_copy() {
+        for verdict in ["asker_unavailable", "unsafe_input"] {
+            let merged = merge_hands(&copy("queued"), &copy(verdict), true);
+            assert_eq!(merged.hands.open_hands[0].status, verdict);
+            let merged = merge_hands(&copy(verdict), &copy("queued"), false);
+            assert_eq!(merged.hands.open_hands[0].status, verdict);
+        }
+    }
+
+    /// Of two holders the later is the owner, this computer included.
+    #[test]
+    fn the_later_holder_owns_a_ticket_held_twice() {
+        let t = ulid::Ulid::new();
+        let run = |since_ms| SharedSeatRun {
+            ticket: t,
+            state: "asleep".into(),
+            has_session: true,
+            has_worktree: false,
+            since_ms,
+        };
+        let mut all = BTreeMap::new();
+        for (id, since) in [("aa", 100), ("bb", 200)] {
+            all.insert(
+                id.to_string(),
+                SharedSeatPresence {
+                    host: id.into(),
+                    tickets: vec![run(since)],
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(owner_of(&all, |_| true, t, None).unwrap().host, "bb");
+        assert_eq!(owner_of(&all, |_| true, t, Some((150, "cc"))).unwrap().host, "bb");
+        assert!(owner_of(&all, |_| true, t, Some((300, "cc"))).is_none(), "this one is later");
+        assert!(heartbeat_ms() >= 250);
     }
 }

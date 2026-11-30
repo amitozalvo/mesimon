@@ -423,6 +423,11 @@ pub struct SharedSeatRun {
     /// The host holds the ticket's worktree.
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_worktree: bool,
+    /// When the host began holding it, epoch ms (T-1621 review): of two
+    /// computers that both hold a ticket (one took it over while the
+    /// other's lid was closed), the later holder's it is. Absent: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub since_ms: u64,
 }
 
 impl SharedSeatRun {

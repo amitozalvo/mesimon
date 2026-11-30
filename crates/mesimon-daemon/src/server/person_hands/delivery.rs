@@ -404,7 +404,10 @@ impl Daemon {
         let Some(b) = self.batch(t, old) else {
             return super::answers::error("previous operation unavailable");
         };
-        if !accept || !self.asker_available(&b) {
+        // The asker on another of the person's computers (T-1621 review):
+        // the resend waits in the hands for that computer, as a send does.
+        let remote = self.seat_remote_recipient(t, b.dest.session, &b.dest.conversation).is_some();
+        if !accept || !(self.asker_available(&b) || remote) {
             return super::answers::error(
                 "resend requires duplicate confirmation and the original asker",
             );
