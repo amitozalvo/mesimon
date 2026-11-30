@@ -173,6 +173,10 @@ pub(crate) struct PersonHand {
     /// A typed ask (T-1607): `reason` is its question, its reason and its
     /// link, a line each.
     pub typed: bool,
+    /// An earlier occurrence of a renewed ask (T-1607): the ask's id, which
+    /// its `→ latest ask` row leads to. Its own `id` is `<id>@<ms>`, so it
+    /// is never the selected hand.
+    pub latest: Option<String>,
 }
 
 impl PersonHand {
@@ -184,7 +188,36 @@ impl PersonHand {
             reason: ask_words(h),
             closed,
             typed: h.ask.is_some(),
+            latest: None,
         }
+    }
+
+    /// `h` and its earlier occurrences (T-1607): each revision the asker
+    /// renewed away from, at its own time, closed as renewed, so a
+    /// conversation pairs each with its own call.
+    pub(crate) fn occurrences(
+        h: &mesimon_core::person_hand::OpenHand,
+        closed: Option<String>,
+    ) -> Vec<Self> {
+        let mut out = vec![Self::of(h, closed)];
+        let mut seen = vec![h.at_ms];
+        let now = mesimon_core::clock::now_ms();
+        for (i, old) in h.history.iter().enumerate() {
+            if seen.contains(&old.at_ms) {
+                continue;
+            }
+            seen.push(old.at_ms);
+            let next = h.history.get(i + 1).map_or(h.at_ms, |n| n.at_ms);
+            out.push(PersonHand {
+                id: format!("{}@{}", h.id, old.at_ms),
+                ms: old.at_ms,
+                reason: ask_words(old),
+                closed: Some(format!("renewed {}", crate::ui::transcript_when(Some(next), now))),
+                typed: old.ask.is_some(),
+                latest: Some(h.id.clone()),
+            });
+        }
+        out
     }
 
     pub(crate) fn up(&self) -> bool {
@@ -266,7 +299,9 @@ pub(crate) fn delivered_to(
     session: uuid::Uuid,
 ) -> Vec<Delivered> {
     let Some(t) = board.ticket(ticket) else { return Vec::new() };
-    let mut sent: Vec<(u64, u64, usize, String)> = Vec::new();
+    // One message per operation: two operations that sent the same words
+    // (a resent question, two equal step reports) are two prompts.
+    let mut sent: Vec<(u64, uuid::Uuid, u64, usize, String)> = Vec::new();
     let hands = t
         .open_hands
         .iter()
@@ -283,23 +318,23 @@ pub(crate) fn delivered_to(
                 words.push_str("\nNote: ");
                 words.push_str(n);
             }
-            if !sent.iter().any(|(k, _, p, w)| *k == key && *p == r.position && *w == words) {
-                sent.push((key, ms, r.position, words));
+            if !sent.iter().any(|(_, op, _, p, _)| *op == r.operation && *p == r.position) {
+                sent.push((ms, r.operation, key, r.position, words));
             }
         }
     }
-    sent.sort_by_key(|(k, ms, p, _)| (*ms, *k, *p));
-    let mut out: Vec<Delivered> = Vec::new();
-    for (key, ms, _, words) in sent {
-        match out.iter_mut().find(|d| d.key == key) {
-            Some(d) => {
+    sent.sort_by_key(|(ms, op, _, p, _)| (*ms, *op, *p));
+    let mut out: Vec<(uuid::Uuid, Delivered)> = Vec::new();
+    for (ms, op, key, _, words) in sent {
+        match out.iter_mut().find(|(o, _)| *o == op) {
+            Some((_, d)) => {
                 d.shown.push('\n');
                 d.shown.push_str(&words);
             }
-            None => out.push(Delivered { key, sent_ms: ms, shown: words }),
+            None => out.push((op, Delivered { key, sent_ms: ms, shown: words })),
         }
     }
-    out
+    out.into_iter().map(|(_, d)| d).collect()
 }
 
 impl From<Vec<PersonHand>> for BoardHands {
@@ -350,14 +385,19 @@ pub(crate) fn person_hands_of(
         .iter()
         .filter_map(|h| {
             let a = whose(&h.by)?;
-            let hand = PersonHand::of(h, None);
-            Some((hand, a))
+            Some(PersonHand::occurrences(h, None).into_iter().map(move |o| (o, a)))
         })
-        .chain(t.closed_hands.iter().filter_map(|c| {
-            let a = whose(&c.hand.by)?;
-            let hand = PersonHand::of(&c.hand, Some(clause(c, a)));
-            Some((hand, a))
-        }))
+        .flatten()
+        .chain(
+            t.closed_hands
+                .iter()
+                .filter_map(|c| {
+                    let a = whose(&c.hand.by)?;
+                    let all = PersonHand::occurrences(&c.hand, Some(clause(c, a)));
+                    Some(all.into_iter().map(move |o| (o, a)))
+                })
+                .flatten(),
+        )
         .collect();
     // Raise order (`person_hand::raise_order`), so a closed row keeps its
     // place.
@@ -693,18 +733,15 @@ pub(crate) fn unheld_hands(board: &mesimon_core::board::Board, ticket: ulid::Uli
         .open_hands
         .iter()
         .filter(|h| off(&h.by))
-        .map(|h| {
-            let hand = PersonHand::of(h, None);
-            (hand, asker_of(board, &h.by))
+        .flat_map(|h| {
+            let asker = asker_of(board, &h.by);
+            PersonHand::occurrences(h, None).into_iter().map(move |o| (o, asker))
         })
-        .chain(t.closed_hands.iter().filter(|c| off(&c.hand.by)).map(|c| {
+        .chain(t.closed_hands.iter().filter(|c| off(&c.hand.by)).flat_map(|c| {
             let asker = asker_of(board, &c.hand.by);
             let word = asker.word("").filter(|w| !w.is_empty()).unwrap_or("its agent");
-            let hand = PersonHand::of(
-                &c.hand,
-                Some(closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, word)),
-            );
-            (hand, asker)
+            let clause = closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, word);
+            PersonHand::occurrences(&c.hand, Some(clause)).into_iter().map(move |o| (o, asker))
         }))
         .collect();
     out.sort_by(|(a, _), (b, _)| raise_order(a).cmp(&raise_order(b)));
@@ -1877,6 +1914,7 @@ pub(crate) mod tests {
             reason: reason.into(),
             closed: None,
             typed: false,
+            latest: None,
         };
         held.set_person_hands(vec![
             native("h1", 2_000, "first ask, reworded"),
@@ -1910,6 +1948,7 @@ pub(crate) mod tests {
             reason: "Auth0 or cookie?".into(),
             closed: None,
             typed: false,
+            latest: None,
         };
         assert!(t.set_person_hands(vec![hand.clone()]));
         assert!(!t.set_person_hands(vec![hand.clone()]), "the same hand moves nothing");

@@ -248,10 +248,33 @@ impl App {
         kept
     }
 
-    /// How many answers are kept on this page.
+    /// How many answers are kept on this page, for asks still open.
     pub(crate) fn kept_count(&self) -> usize {
         let Some(t) = self.ticket_page() else { return 0 };
-        self.answers.kept.iter().filter(|k| k.ticket == t).count()
+        self.answers
+            .kept
+            .iter()
+            .filter(|k| k.ticket == t && self.open_hand(&k.answer.id).is_some())
+            .count()
+    }
+
+    /// Lets go of the kept answers whose ask `next` no longer holds open
+    /// (withdrawn, lowered, the ticket gone), saying so: nothing kept
+    /// stands for an ask that cannot take it.
+    pub(crate) fn prune_kept(&mut self, next: &Board) {
+        let before = self.answers.kept.len();
+        self.answers.kept.retain(|k| {
+            next.ticket(k.ticket).is_some_and(|t| t.open_hands.iter().any(|h| h.id == k.answer.id))
+        });
+        let dropped = before - self.answers.kept.len();
+        if dropped > 0 {
+            self.answers.batch_retry = None;
+            self.status = if dropped == 1 {
+                "a kept answer was dropped: its ask closed".into()
+            } else {
+                format!("{dropped} kept answers were dropped: their asks closed")
+            };
+        }
     }
 
     /// The asks of `h`'s conversation still unanswered besides `h`: neither
@@ -414,6 +437,10 @@ impl App {
         c.answer_kept = s.kept && c.answer_confirm;
         c.answer_clarifiable = Self::answerable(h) && !stale;
         c.answer_writing = s.step == Step::Write;
+        // A link picked on the sheet holds the pick's keys (`Scope::Link`).
+        if s.link.is_some() {
+            c.link_picked = true;
+        }
     }
 
     /// The sheet's scope while it is open on this page.
@@ -562,8 +589,12 @@ impl App {
             })
             .cloned()
             .or_else(|| {
-                let k = self.answers.kept.iter().find(|k| k.ticket == ticket)?;
-                self.open_hand(&k.answer.id).cloned()
+                self.answers
+                    .kept
+                    .iter()
+                    .filter(|k| k.ticket == ticket)
+                    .find_map(|k| self.open_hand(&k.answer.id))
+                    .cloned()
             });
         let Some(h) = anchor else { return };
         let group = self.kept_group(&h);
@@ -862,6 +893,17 @@ impl App {
             }
             return self.sheet_key(code, mods).map(|()| true);
         }
+        // `b` sends what was kept wherever the footer offers it: any row of
+        // the page, the conversation scrolled or not.
+        if code == KeyCode::Char('b')
+            && mods.is_empty()
+            && self.kept_count() > 0
+            && self.scope() == Scope::Ticket
+        {
+            self.send_kept();
+            self.ctx_dirty();
+            return Ok(true);
+        }
         let Some(id) = self.selected_hand(ticket).map(str::to_string) else { return Ok(false) };
         let Some(h) = self.open_hand(&id).cloned() else { return Ok(false) };
         let plain = mods.is_empty();
@@ -898,11 +940,6 @@ impl App {
                 }
                 Ok(true)
             }
-            KeyCode::Char('b') if plain && self.kept_count() > 0 => {
-                self.send_kept();
-                self.ctx_dirty();
-                Ok(true)
-            }
             // A typed ask is answered, never lowered from here.
             KeyCode::Char('X') if h.ask.is_some() => Ok(true),
             _ => Ok(false),
@@ -931,6 +968,18 @@ impl App {
                     sh.note = crate::text::one_line(buf.as_str()).trim().to_string();
                     sh.note_edit = None;
                     sh.cursor = 0;
+                    // A kept answer's note is the kept answer's: the batch
+                    // sends what the sheet shows.
+                    if sh.kept {
+                        let (ticket, id) = (sh.ticket, sh.id.clone());
+                        let note = Some(sh.note.clone()).filter(|n| !n.is_empty());
+                        for k in &mut self.answers.kept {
+                            if k.ticket == ticket && k.answer.id == id {
+                                k.answer.note = note.clone();
+                            }
+                        }
+                        self.answers.batch_retry = None;
+                    }
                 }
                 (KeyCode::Char('u'), KeyModifiers::CONTROL) => buf.kill_to_start(),
                 (KeyCode::Char('w'), KeyModifiers::CONTROL) => buf.delete_word_back(),
@@ -1022,6 +1071,12 @@ impl App {
                 let up = code == KeyCode::Char('p');
                 sh.link = walk_stop(sh.link, links.len(), up);
             }
+            // The picked link's `c` copies it, as a pick's does anywhere.
+            KeyCode::Char('c') if mods.is_empty() && s.link.is_some() => {
+                if let Some(url) = s.link.and_then(|i| links.get(i)) {
+                    self.status = crate::clipboard::copy_status("link", url);
+                }
+            }
             KeyCode::Enter if s.link.is_some() && mods.is_empty() => {
                 if let Some(url) = s.link.and_then(|i| links.get(i)) {
                     self.open_outside(url.clone());
@@ -1080,6 +1135,29 @@ impl App {
         }
         self.ctx_dirty();
         Ok(())
+    }
+
+    /// The asks the page's `→ latest ask` rows lead to, in the order the
+    /// last frame showed them.
+    pub(crate) fn visible_latest(&self) -> Vec<String> {
+        self.page_visible(false, |on| {
+            on.filter_map(|(_, l)| match &l.link.target {
+                LinkTarget::Ask(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// A click on a `→ latest ask` row: the rail's cursor goes to that ask.
+    pub(crate) fn point_latest(&mut self, i: usize) -> Result<bool> {
+        let Some(id) = self.visible_latest().get(i).cloned() else { return Ok(false) };
+        self.person(|app| {
+            app.let_go_link();
+            app.focus_answer(&id);
+            Ok(())
+        })
     }
 
     /// A click on a sheet row: the cursor goes there and the row acts.

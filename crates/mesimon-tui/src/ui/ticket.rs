@@ -3469,6 +3469,19 @@ fn conversation_body(
             }
             answers::lit_body(app, &mut rows[body_at..]);
         }
+        // An earlier occurrence of a renewed ask leads to the latest one.
+        if let Some(id) = hand.and_then(|h| h.latest.as_ref()) {
+            let at = (m.key, entry.links.len());
+            let picked = selected == Some(at);
+            links.push(crate::app::PageLink {
+                row: rows.len(),
+                at,
+                link: answers::latest_link(id),
+                scope_ticket: None,
+                muted: false,
+            });
+            rows.push(answers::latest_row(theme, picked));
+        }
         row_table.resize(rows.len(), table);
         if focused {
             focus = Some(focus_from..rows.len());
@@ -3736,6 +3749,7 @@ fn alone_rows(
                     reason: hand.reason.clone(),
                     closed: None,
                     typed: false,
+                    latest: None,
                 },
             },
             None,
@@ -3883,6 +3897,17 @@ fn hand_rows(
                 });
             }
             rows.extend(body_lines);
+            if let Some(id) = &h.latest {
+                let at = ((0, idx), found.len());
+                doc_links.push(crate::app::PageLink {
+                    row: rows.len(),
+                    at,
+                    link: answers::latest_link(id),
+                    scope_ticket: None,
+                    muted: false,
+                });
+                rows.push(answers::latest_row(theme, selected_link == Some(at)));
+            }
             if !h.id.is_empty() && reading.as_deref() == Some(h.id.as_str()) {
                 span = Some(start..rows.len());
             }
@@ -4074,6 +4099,7 @@ fn standalone_hands(
             reason: r.reason.clone(),
             closed: None,
             typed: false,
+            latest: None,
         };
         let order = crate::transcript::raise_order(&mark);
         let at = hands

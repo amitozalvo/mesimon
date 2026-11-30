@@ -26,6 +26,29 @@ fn bar(theme: &crate::theme::Theme) -> Span<'static> {
     Span::styled(format!("{} ", bar_char(theme)), bar_style(theme))
 }
 
+/// The words an earlier occurrence's `→ latest ask` row says.
+pub(crate) const LATEST_WORDS: &str = "latest ask";
+
+/// The link an earlier occurrence of a renewed ask leads by.
+pub(super) fn latest_link(id: &str) -> crate::app::TicketLink {
+    crate::app::TicketLink {
+        label: None,
+        text: LATEST_WORDS.into(),
+        target: crate::app::LinkTarget::Ask(id.to_string()),
+    }
+}
+
+/// An earlier occurrence's `→ latest ask` row, the pick's ink while picked.
+pub(super) fn latest_row(theme: &crate::theme::Theme, picked: bool) -> Line<'static> {
+    let arrow = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "->" } else { "→" };
+    let style = if picked {
+        theme.selected_row().fg(theme.sel.base).add_modifier(Modifier::BOLD)
+    } else {
+        theme.dim1().add_modifier(Modifier::UNDERLINED)
+    };
+    Line::from(vec![Span::raw(GUTTER), Span::styled(format!("{arrow} {LATEST_WORDS}"), style)])
+}
+
 /// What a lit ask's head says Enter finds, and the key at its right.
 fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
     let who = app.asker_word(h);
@@ -123,12 +146,19 @@ pub(super) fn lit_stamp(app: &App, id: Option<&str>) -> u64 {
 /// bar, and the bar's column.
 fn lit_rows(f: &mut Frame, app: &App, area: Rect) -> Option<(u16, std::ops::Range<u16>)> {
     let buf = f.buffer_mut();
-    let glyph = bar_char(&app.theme).to_string();
+    let theme = &app.theme;
+    let glyph = bar_char(theme).to_string();
+    // The bar stands in the gutter's first cell, in the needs-you ink where
+    // the profile has colour: a bold `|` or `▎` a line of words begins with
+    // is never it.
+    let inked = |c: &ratatui::buffer::Cell| {
+        theme.profile == crate::theme::Profile::Mono || c.fg == theme.attn
+    };
     let mut found: Option<(u16, u16, u16)> = None;
     for y in area.y..area.bottom() {
-        let x = (area.x..area.x.saturating_add(3).min(area.right())).find(|&x| {
+        let x = Some(area.x).filter(|&x| {
             let c = &buf[(x, y)];
-            c.symbol() == glyph && c.modifier.contains(Modifier::BOLD)
+            c.symbol() == glyph && c.modifier.contains(Modifier::BOLD) && inked(c)
         });
         match (x, &mut found) {
             (Some(x), None) => found = Some((x, y, y + 1)),
@@ -137,6 +167,29 @@ fn lit_rows(f: &mut Frame, app: &App, area: Rect) -> Option<(u16, std::ops::Rang
         }
     }
     found.map(|(x, from, to)| (x, from..to))
+}
+
+/// The `→ latest ask` rows on screen, each the pointer's (T-1607): in the
+/// order drawn, as `App::visible_latest` lists their asks.
+fn latest_hits(f: &mut Frame, app: &App, area: Rect) {
+    let buf = f.buffer_mut();
+    let mut n = 0;
+    for y in area.y..area.bottom() {
+        let row: String = (area.x..area.right()).map(|x| buf[(x, y)].symbol()).collect();
+        let Some(at) = row.find(LATEST_WORDS) else { continue };
+        let lead = row[..at].width() as u16;
+        if lead > 5 {
+            continue;
+        }
+        let rect = Rect {
+            x: area.x,
+            y,
+            width: (lead + LATEST_WORDS.width() as u16).min(area.width),
+            height: 1,
+        };
+        app.hits.borrow_mut().record(rect, crate::mouse::Target::Latest(n));
+        n += 1;
+    }
 }
 
 /// Recedes every cell of `area` but those of `keep` (a row range across
@@ -169,6 +222,7 @@ fn recede(
 pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, two_zone: bool) {
     let screen = f.area();
     let Some(preview) = preview else { return };
+    latest_hits(f, app, preview);
     let lit = lit_rows(f, app, preview);
     let keep_x = preview.x..preview.right();
     if app.sheet_hand().is_none() {
@@ -395,7 +449,7 @@ fn sheet_body(
                 app,
                 r,
                 i,
-                i == s.cursor.min(rows.len().saturating_sub(1)),
+                s.link.is_none() && i == s.cursor.min(rows.len().saturating_sub(1)),
                 width,
             ));
         }
@@ -608,8 +662,9 @@ fn sheet_body(
                             continue;
                         }
                     }
-                    let selected =
-                        s.note_edit.is_none() && i == s.cursor.min(rows.len().saturating_sub(1));
+                    let selected = s.note_edit.is_none()
+                        && s.link.is_none()
+                        && i == s.cursor.min(rows.len().saturating_sub(1));
                     lines.extend(row_lines(app, r, i, selected, width));
                 }
             }
@@ -619,8 +674,18 @@ fn sheet_body(
         lines.push(blank());
         lines.extend(words_lines(&app.answers.error, width, theme.err_text(), " "));
     }
-    let cursor_line =
-        lines.iter().position(|d| d.row == Some(s.cursor)).or(caret.map(|(y, _)| y)).unwrap_or(0);
+    // The line kept in view: a picked link's, else the cursor's row's.
+    let picked = s.link.and_then(|i| crate::app::App::sheet_links(h).get(i).cloned());
+    let link_line = picked.and_then(|url| {
+        let head: String = url.chars().take(24).collect();
+        lines.iter().position(|d| {
+            d.line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>().contains(&head)
+        })
+    });
+    let cursor_line = link_line
+        .or_else(|| lines.iter().position(|d| d.row == Some(s.cursor)))
+        .or(caret.map(|(y, _)| y))
+        .unwrap_or(0);
     (title_words, lines, caret, cursor_line)
 }
 
@@ -680,7 +745,11 @@ fn draw_sheet(
         .min(usize::from(if two_zone { zone.width } else { screen.width }).saturating_sub(4));
     let (title_words, lines, caret, cursor_line) = sheet_body(app, s, h, inner_w, !two_zone);
     let (area, hung) = placed(app, screen, zone, lit.clone(), lines.len() as u16, two_zone);
-    let scope = app.sheet_scope().unwrap_or(mesimon_core::keymap::Scope::Answer);
+    let scope = if s.link.is_some() {
+        mesimon_core::keymap::Scope::Link
+    } else {
+        app.sheet_scope().unwrap_or(mesimon_core::keymap::Scope::Answer)
+    };
     let inner_w = usize::from(area.width.saturating_sub(2));
     let tail = super::super::dialog::keys(app, scope, &theme.rest, inner_w.saturating_sub(4));
     let inner = super::super::dialog::frame(
@@ -727,6 +796,45 @@ fn draw_sheet(
         if y >= first && y < first + room {
             let at = (inner.x + x.min(inner.width.saturating_sub(1)), inner.y + (y - first) as u16);
             f.set_cursor_position(at);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Flavor, Profile, Theme};
+
+    /// The lit rows are the gutter's bar alone: a bold bar glyph a line of
+    /// words begins with, or one in another ink, is never taken for it.
+    #[test]
+    fn the_lit_rows_are_the_gutters_needs_you_bar_alone() {
+        for profile in [Profile::TrueColor, Profile::Mono] {
+            let app = App::for_test(Default::default(), Theme::new(Flavor::Graphite, profile));
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
+            let area = Rect { x: 1, y: 1, width: 30, height: 8 };
+            let mut found = None;
+            terminal
+                .draw(|f| {
+                    let theme = &app.theme;
+                    let glyph = bar_char(theme).to_string();
+                    let buf = f.buffer_mut();
+                    // A content line two cells in, bold in the needs-you ink.
+                    buf[(area.x + 2, 2)].set_symbol(&glyph).set_style(bar_style(theme));
+                    // One in the gutter, bold, another ink (a tag's stripe).
+                    if theme.has_colour() {
+                        buf[(area.x, 3)]
+                            .set_symbol(&glyph)
+                            .set_style(theme.base().add_modifier(Modifier::BOLD));
+                    }
+                    for y in 5..7 {
+                        buf[(area.x, y)].set_symbol(&glyph).set_style(bar_style(theme));
+                    }
+                    found = lit_rows(f, &app, area);
+                })
+                .unwrap();
+            assert_eq!(found, Some((area.x, 5..7)), "{profile:?}");
         }
     }
 }

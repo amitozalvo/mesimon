@@ -55107,9 +55107,8 @@ receded page, and nothing unsent ever drawn in the conversation. [Contract](phas
 - **Clean rows.** A delivered answer's prompt is found by its `wire_key` (`crownact::words_key`
   of the whole message) near its `sent_ms` and shows the person's words and `Note: …` instead of
   the delivered bytes (`transcript::delivered_to`, `Transcript::place_answers`), on the page and
-  in the `{ }` dialog, for Claude, Codex and agy. Not done: `reply_step_index` is not read (the
-  key and the window decide), and an earlier occurrence of a renewed ask carries no
-  `→ latest ask` link.
+  in the `{ }` dialog, for Claude, Codex and agy. `reply_step_index` is not read (the key and
+  the window decide; the cold read ruled it no blocker).
 - **Demo.** `ci/demo/testboard answerable-asks` is offline (scripted agents): two decisions on
   one ticket so Keep ends in `Send both`, a question, a step and a notice on another, and a hand
   of words alone; `--check` asserts the kinds (`expect … kinds`). The scripted agent now keeps a
@@ -55121,3 +55120,16 @@ receded page, and nothing unsent ever drawn in the conversation. [Contract](phas
   under `testdata/golden/person_hands/`, each read; `cargo ut` green (4242);
   `ci/demo/testboard answerable-asks --check` 3/3 on this branch's binary. TUI, keymap and demo
   only: no post-merge workspace suite is owed.
+- **Cold read (T-1543), six fixes.** A renewed ask's earlier revisions (`history`) are
+  occurrences of their own (`PersonHand::occurrences`, id `<id>@<ms>`, closed `renewed …`), so a
+  conversation pairs its first call with the first raise and the renewal lands after the question
+  back, flushed or not; each leads on by a `→ latest ask` row (`LinkTarget::Ask`, walked with
+  `^n ^p`, clicked through `Target::Latest`) to `focus_answer`. `b` sends what was kept from any row
+  of the page, and a kept answer whose ask closed is dropped on the next snapshot and said
+  (`prune_kept`), never a phantom. A note edited on a reopened kept answer is the kept answer's.
+  Delivered answers group by operation, so two operations sending the same words are two
+  prompts; the `{ }` dialog breaks a typed ask's lines as the page does. A link picked on the sheet
+  holds the pick's keys (`c` copies, Esc lets go), no row wears the cursor meanwhile, and the
+  sheet scrolls to keep it in view. The lit-row scan reads the gutter's first cell in the
+  needs-you ink alone. Each pinned by a `phase2_answers` test (or `ticket::answers`' own) that
+  fails with its fix reverted; no golden moved.

@@ -73,6 +73,7 @@ fn personal(id: &str, millis: u64, reason: &str) -> PersonHand {
         reason: reason.into(),
         closed: None,
         typed: false,
+        latest: None,
     }
 }
 

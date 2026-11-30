@@ -880,3 +880,266 @@ fn a_delivered_answer_reads_as_the_persons_words() {
         }
     }
 }
+
+// ---- review fixes (T-1543's cold read) -------------------------------------
+
+const RENEWED: &str = "Which paper, now that the silk is 300 gsm?";
+const ASKED: &str = "Is the silk heavier?";
+/// The paper ask's first raise, the question back, the renewal.
+const T1: u64 = 1730973600000;
+const T_ASKED: u64 = 1730973660000;
+const T2: u64 = 1730973720000;
+
+fn iso(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil from days (Howard Hinnant's), for the fixture's ISO stamps.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+fn agy_call(step: usize, ms: u64, reason: &str) -> Value {
+    json!({"step_index":step,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+        "created_at":iso(ms),"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"mesimon",
+        "ToolName":"raise_hand","Arguments":{"reason":reason}}}]})
+}
+
+fn agy_prompt(step: usize, ms: u64, words: &str) -> Value {
+    json!({"step_index":step,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",
+        "created_at":iso(ms),"content":format!("<USER_REQUEST>\n{words}\n</USER_REQUEST>")})
+}
+
+/// The paper ask renewed after the person's question back, with the agy
+/// conversation as far as `flushed` says: the renewal's own call landed in
+/// the file, or not yet.
+fn renewed_board(flushed: bool) -> Board {
+    use mesimon_core::crownact::words_key;
+    let words = format!("{ASKED}\n> {PAPER}\n{}", mesimon_core::person_hand::CLARIFY_TAIL);
+    let mut lines = vec![agy_call(0, T1, PAPER), agy_prompt(1, T_ASKED, &words)];
+    if flushed {
+        lines.push(agy_call(2, T2, RENEWED));
+    }
+    let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let path = write_transcript(&format!("renewed-{flushed}"), &jsonl);
+    let mut old = paper();
+    old.as_object_mut().unwrap().remove("status");
+    let mut h = paper();
+    h["at_ms"] = json!(T2);
+    h["reason"] = json!(RENEWED);
+    h["revision"] = json!(3);
+    h["history"] = json!([old]);
+    h["responses"] = json!([{"kind":"clarify","text":ASKED,"revision":1,"operation":uuid_n(9),
+        "position":0,"queued_ms":T_ASKED - 2000,"recipient":{"session":uuid_n(51),"conversation":"cat-51"},
+        "wire_key":words_key(&words).to_string(),"sent_ms":T_ASKED - 1000}]);
+    let mut b = snapshot(vec![h, run()]);
+    let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    rec.transcript_path = Some(path.display().to_string());
+    b
+}
+
+/// The conversation zone's rows of the wide page, the rail cut off.
+fn zone(p: &Page) -> Vec<String> {
+    let lines = p.lines();
+    let rail = rail_heading_x(&lines).saturating_sub(1) as usize;
+    lines.iter().map(|l| l.chars().take(rail).collect::<String>().trim_end().to_string()).collect()
+}
+
+fn row_of(rows: &[String], needle: &str) -> usize {
+    rows.iter().position(|r| r.contains(needle)).unwrap_or_else(|| panic!("{needle}: {rows:#?}"))
+}
+
+#[test]
+fn a_renewed_ask_keeps_its_first_raise_above_the_question_back_and_leads_to_the_latest() {
+    for flushed in [false, true] {
+        let mut p = Page::new(renewed_board(flushed), (120, 30));
+        select_first_session(&mut p.app);
+        let rows = zone(&p);
+        let (first, back, latest) =
+            (row_of(&rows, PAPER), row_of(&rows, ASKED), row_of(&rows, RENEWED));
+        assert!(first < back && back < latest, "flushed {flushed}: {rows:#?}");
+        let link = row_of(&rows, "→ latest ask");
+        assert!(first < link && link < back, "the first raise leads on: {rows:#?}");
+        assert!(rows[first - 1].contains("renewed"), "its head says so: {rows:#?}");
+        // The question back reads as the person asked it, never quoted.
+        assert!(!rows.iter().any(|r| r.contains("withdraw it if resolved")), "{rows:#?}");
+        // `^n` walks to it, Enter goes to the ask.
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        p.enter();
+        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"), "flushed {flushed}");
+        p.untouched();
+        // A click does too.
+        select_first_session(&mut p.app);
+        let at = spot_of(&p.lines(), "latest ask");
+        click(&mut p.app, at);
+        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+    }
+}
+
+#[test]
+fn b_sends_what_was_kept_from_any_row_of_the_page() {
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.enter();
+    p.press(KeyCode::Char('2'));
+    p.press(KeyCode::Down);
+    p.press(KeyCode::Down);
+    p.enter();
+    p.press(KeyCode::Esc);
+    select_first_session(&mut p.app);
+    assert_eq!(p.app.selected_hand(ulid_n(5)), None);
+    let footer = p.lines().last().unwrap().clone();
+    assert!(footer.contains("b send kept now"), "{footer}");
+    p.press(KeyCode::Char('b'));
+    p.sent(json!([answer("paper", "answer", SILK)]));
+}
+
+#[test]
+fn a_kept_answer_whose_ask_closed_is_dropped_and_said() {
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.enter();
+    p.press(KeyCode::Char('2'));
+    p.press(KeyCode::Down);
+    p.press(KeyCode::Down);
+    p.enter();
+    p.press(KeyCode::Esc);
+    assert_eq!(p.app.kept_count(), 1);
+    // The asker withdraws the paper ask.
+    let mut b = snapshot(vec![run()]);
+    let mut closed = paper();
+    closed["closed_by"] = json!(format!("agent:{}", uuid_n(51)));
+    closed["closed_ms"] = json!(1730973900000u64);
+    b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+        serde_json::from_value(json!([closed])).unwrap();
+    p.refresh(b);
+    assert!(p.app.answers.kept.is_empty(), "no phantom kept answer");
+    assert!(p.app.status.contains("kept answer was dropped"), "{}", p.app.status);
+    assert!(!p.lines().last().unwrap().contains("b send kept"));
+    p.press(KeyCode::Char('b'));
+    p.untouched();
+}
+
+#[test]
+fn a_kept_answers_edited_note_is_the_one_sent() {
+    for (edit, want) in [("Heavier stock", Some("Heavier stock")), ("", None)] {
+        let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+        p.enter();
+        p.press(KeyCode::Char('2'));
+        p.press(KeyCode::Char('n'));
+        p.typed("First thought");
+        p.enter();
+        p.press(KeyCode::Down);
+        p.press(KeyCode::Down);
+        p.enter();
+        p.press(KeyCode::Esc);
+        // Reopened as kept, the note rewritten, the sheet closed.
+        p.press(KeyCode::Up);
+        p.enter();
+        p.press(KeyCode::Char('n'));
+        p.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        p.typed(edit);
+        p.enter();
+        p.press(KeyCode::Esc);
+        p.press(KeyCode::Esc);
+        p.press(KeyCode::Char('b'));
+        let a = match want {
+            Some(n) => noted("paper", "answer", SILK, n),
+            None => answer("paper", "answer", SILK),
+        };
+        p.sent(json!([a]));
+    }
+}
+
+#[test]
+fn two_operations_with_the_same_words_are_two_delivered_prompts() {
+    use mesimon_core::crownact::words_key;
+    let words = "I’ve done it";
+    let at = |ms: u64| iso(ms);
+    let lines = [
+        json!({"uuid":"u1","type":"user","timestamp":at(T1 + 1000),
+            "message":{"role":"user","content":words}}),
+        json!({"uuid":"u2","type":"user","timestamp":at(T2 + 1000),
+            "message":{"role":"user","content":words}}),
+    ];
+    let path =
+        write_transcript("two-ops", &lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+    let mut h = step();
+    h["status"] = json!("waiting");
+    let response = |op: u128, ms: u64| {
+        json!({"kind":"done","text":words,"revision":1,"operation":uuid_n(op),"position":0,
+            "queued_ms":ms - 10,"recipient":{"session":uuid_n(51),"conversation":"cat-51"},
+            "wire_key":words_key(words).to_string(),"sent_ms":ms})
+    };
+    h["responses"] = json!([response(9, T1), response(10, T2)]);
+    let mut b = snapshot(vec![h]);
+    let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    rec.kind = SessionKind::Claude;
+    rec.transcript_path = Some(path.display().to_string());
+    let rec = rec.clone();
+    let delivered = crate::transcript::delivered_to(&b, ulid_n(5), uuid_n(51));
+    assert_eq!(delivered.len(), 2, "{delivered:?}");
+    let t = crate::transcript::Transcript::open_with(
+        &rec,
+        None,
+        crate::transcript::hands_for(&b, &rec),
+    )
+    .unwrap();
+    let prompts: Vec<_> =
+        t.messages().iter().filter(|m| m.kind == mesimon_core::mesophon::RowKind::Prompt).collect();
+    assert_eq!(prompts.len(), 2);
+}
+
+#[test]
+fn the_transcript_dialog_breaks_a_typed_asks_lines_as_the_page_does() {
+    let mut p = Page::new(renewed_board(true), (120, 30));
+    p.press(KeyCode::Esc);
+    assert!(matches!(p.app.screen, Screen::Board));
+    p.press(KeyCode::Char('{'));
+    p.app.poll_page_transcript();
+    let lines = p.lines();
+    assert!(matches!(p.app.mode, Mode::Transcript { .. }), "{}", lines.join("\n"));
+    // The why reads on a line of its own, after the question's.
+    let why = lines.iter().find(|l| l.contains(PAPER_WHY.split(';').next().unwrap()));
+    let why = why.unwrap_or_else(|| panic!("{}", lines.join("\n")));
+    assert!(!why.contains(RENEWED) && !why.contains(PAPER), "{why}");
+}
+
+#[test]
+fn a_picked_link_on_the_sheet_copies_lets_go_and_stays_in_view() {
+    let options: Vec<String> = (1..=9).map(|n| format!("Stock number {n}")).collect();
+    let h = hand(
+        "stock",
+        "Which stock for the cover?",
+        json!({"kind":"decision","why":"The printer lists nine stocks for the cover.",
+               "url":"https://example.com/stocks","options":options}),
+        1730973600000,
+    );
+    let mut p = Page::new(snapshot(vec![h]), (80, 24));
+    p.enter();
+    // The cursor on the last choice: the sheet scrolls, the link out of view.
+    for _ in 0..8 {
+        p.press(KeyCode::Down);
+    }
+    assert!(p.text().contains("❯ 9  Stock number 9"), "{}", p.text());
+    assert!(!p.text().contains("https://example.com/stocks"), "{}", p.text());
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    let text = p.text();
+    assert!(text.contains("https://example.com/stocks"), "the pick is in view: {text}");
+    assert!(text.contains("esc let go") && text.contains("c copy"), "{text}");
+    assert!(!text.contains("❯ 9"), "no row is the cursor's while a link is picked: {text}");
+    crate::clipboard::COPIED.with(|c| c.borrow_mut().clear());
+    p.press(KeyCode::Char('c'));
+    let copied = crate::clipboard::COPIED.with(|c| c.borrow().clone());
+    assert_eq!(copied, vec!["https://example.com/stocks".to_string()]);
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().step, crate::app::hand_answers::Step::Choose);
+    p.press(KeyCode::Esc);
+    assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.link.is_none()), "Esc lets go");
+    assert!(p.text().contains("❯ 9  Stock number 9"), "the cursor is back");
+    p.untouched();
+}

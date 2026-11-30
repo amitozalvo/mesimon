@@ -156,7 +156,9 @@ fn words(
     // as the ticket page reads a reply; a notice in the quiet ink; a raised
     // hand's in the needs-you colour (T-1155).
     let prompt = super::ticket::persons(m);
-    let newline = if m.kind == RowKind::Prompt { Newline::Break } else { Newline::Space };
+    // A typed ask's question, reason and link are a line each (T-1607).
+    let typed = t.person_hand(m).is_some_and(|h| h.typed);
+    let newline = if m.kind == RowKind::Prompt || typed { Newline::Break } else { Newline::Space };
     let key = crate::transcript::doc_key(m);
     let (rows, body_keys) = if t.is_rename(m) {
         (

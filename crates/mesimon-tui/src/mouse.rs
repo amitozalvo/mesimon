@@ -69,6 +69,9 @@ pub(crate) enum Target {
     Shin,
     /// A row of the answer sheet (T-1607), by its index among the rows.
     Answer(usize),
+    /// An earlier occurrence's `→ latest ask` row (T-1607), by its place
+    /// among those the page shows.
+    Latest(usize),
 }
 
 impl Target {

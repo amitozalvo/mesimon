@@ -1823,6 +1823,9 @@ pub enum LinkTarget {
     /// A shell fence's command (T-1141): the row's `text` is it, and `c`
     /// copies it. Nothing opens one.
     Command,
+    /// A renewed ask's latest occurrence (T-1607), by the ask's id: opening
+    /// it puts the rail's cursor on that ask.
+    Ask(String),
 }
 
 /// One row of the links dialog: the markdown label when there was one,
@@ -1961,6 +1964,7 @@ impl TicketLink {
             LinkTarget::Ticket(_) => "ticket",
             LinkTarget::File { .. } => "file",
             LinkTarget::Command => "command",
+            LinkTarget::Ask(_) => "ask",
         }
     }
 }
@@ -5435,6 +5439,7 @@ impl App {
         let archive_changed = self.lay_archive(&mut board);
         self.lay_held(&mut board);
         self.note_lowered_hands(&board);
+        self.prune_kept(&board);
         let held = self.rail_key();
         self.prune_collect(&board);
         self.board = Arc::new(board);
@@ -7002,6 +7007,7 @@ impl App {
             Target::Body { x0, y0, top } => self.point_body(at, (x0, y0), top),
             Target::Lane(_) => Ok(false),
             Target::Answer(i) => self.point_answer(i),
+            Target::Latest(i) => self.point_latest(i),
             Target::Shin => {
                 self.shin_blink = Some(Instant::now());
                 Ok(true)
@@ -8484,7 +8490,7 @@ impl App {
     /// clone none they do not keep. `None` with no document drawn. `walk`
     /// keeps only those `^n` steps through (T-1595); the held pick is found
     /// among them all, as the conversation draws it.
-    fn page_visible<R>(
+    pub(crate) fn page_visible<R>(
         &self,
         walk: bool,
         read: impl FnOnce(&mut dyn Iterator<Item = (usize, &PageLink)>) -> R,
@@ -21906,6 +21912,10 @@ impl App {
         match link.target {
             // Enter is unbound on one (T-1141); the first-link road skips them.
             LinkTarget::Command => self.status = "c copies the command".into(),
+            LinkTarget::Ask(id) => {
+                self.let_go_link();
+                self.focus_answer(&id);
+            }
             LinkTarget::Url(url) => self.open_outside(url),
             LinkTarget::UnresolvedPr { reason, .. } => self.status = reason.words().into(),
             LinkTarget::Attachment { ticket, attachment } => {
