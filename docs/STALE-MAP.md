@@ -55329,6 +55329,28 @@ its self-release only once the local sign-out can no longer be refused. Verified
 green, no rerun; `cargo build --workspace`; `team_link_e2e::` and `relay_sign_in_e2e::`;
 `git diff --check`.
 
+Cold review (round 3, T-1543 Carbon), two blockers. **`pin_owner` pinned every inviter as the
+genesis owner** (round 2): a teammate invited by a co-owner linked at epoch `e` froze that
+co-owner as genesis with tenure from 0. Only a board this computer shared pins its genesis
+owner and tenure now; a joiner pins its inviter as an anchor and learns both from its first
+verified directory. **A newcomer that trusts a later co-owner reached neither the active genesis
+owner nor its other branches**, so the desk linked by the laptop, or a teammate the laptop
+invited, refused every directory naming the studio as an owner. `verify_owner_graph` now also
+roots the seat at the genesis owner the directory names, at 0, when its author is an
+unrevoked owner from this device's anchors alone and a causal chain from that genesis reaches
+an anchor: a stranger forging a genesis of its own is no author the anchors vouch for, and a
+genesis that revoked the author still leaves it none. `fake_relay.py`'s invite answers with the
+owner that minted it (C2). Pinned by
+`a_newcomer_trusting_a_co_owner_verifies_the_active_genesis_owner_too` (red with the vouch
+condition dropped), `only_the_sharer_pins_the_genesis_owner`, and the e2e
+`a_co_owner_links_and_invites_while_the_genesis_owner_stays_e2e` (red with the `pin_owner` guard
+dropped). Verified: `cargo ut` green, no rerun; `cargo build --workspace`; `py_compile`; all four
+`team_link_e2e::` with `relay_sign_in_e2e::`; `git diff --check`.
+
+Left for a later slice: a computer that signs out leaves its seat on the relay and stays a
+certified owner of the board, so a later link can name four owners (`TooMany`); and a directory
+whose author a newcomer has not verified yet is deferred until one it can verify arrives.
+
 Verified: after the review, `cargo ut` green with no rerun; `cargo build --workspace`;
 `py_compile fake_relay.py`; `team_link_e2e::` (both) and `relay_sign_in_e2e::` together;
 `git diff --check`. First round: `cargo ut` (one red, `agents::codex::runtime::tests::working_relay_survives_descendant_esrch`,

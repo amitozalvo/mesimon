@@ -571,3 +571,86 @@ fn cold_join_and_offline_contributor_tentative_catchup_e2e() {
     assert_eq!(after.membership_revision, before.membership_revision);
     assert!(titles(&mut kai).contains(&"after the loss".to_string()));
 }
+
+/// A teammate joins from `inviter`'s invite: its joined board's daemon,
+/// under `name`'s home, reading the board.
+fn join_from(rig: &Rig, inviter: &mut Mac, name: &'static str, board_hex: &str) -> Mac {
+    ok(inviter.client.request(Command::MintInvite { role: "contributor".into() }));
+    let mut invite = None;
+    wait_until(LONG, "an invite", || {
+        invite = team(&mut inviter.client).board.and_then(|b| b.invite);
+        invite.is_some()
+    });
+    let base = rig.dir().join(name.to_lowercase());
+    fs::create_dir_all(&base).unwrap();
+    let mut joiner = rig.mac(name, base);
+    let joined = joiner.home.join(".local/state/mesimon/team/boards").join(board_hex);
+    fs::create_dir_all(&joined).unwrap();
+    fs::set_permissions(&joined, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    rig.paths(&joiner.home, &joined);
+    ok(joiner.client.request(Command::JoinBoard { code: invite.unwrap() }));
+    let mut root = None;
+    wait_until(LONG, &format!("{name} joins"), || {
+        root = team(&mut joiner.client).boards.into_iter().find_map(|b| b.root);
+        root.is_some()
+    });
+    let home = joiner.home.clone();
+    rig.stop(joiner);
+    rig.start(name, home, root.unwrap())
+}
+
+#[test]
+fn a_co_owner_links_and_invites_while_the_genesis_owner_stays_e2e() {
+    if !require_tmux() {
+        return;
+    }
+    let rig = Rig::new("team-co-owner");
+    let origin = repository(&rig.dir().join("studio"), "root");
+    let mut a = rig.mac("Studio", origin.clone());
+    share(&mut a);
+    a.client.create_ticket("from the studio");
+    settled(&mut a);
+    let board_hex = team(&mut a.client).board.unwrap().board;
+    let mut b = rig.mac("Laptop", clone(&origin, &rig.dir().join("laptop")));
+    let code = mint(&mut a);
+    let b_id = claim(&mut a, &mut b, &code);
+    ok(a.client.request(Command::TeamConfirmLink { device: b_id.clone() }));
+    wait_until(LONG, "the laptop is linked", || linked(&mut b));
+    wait_until(LONG, "the laptop opens the board", || {
+        titles(&mut b).contains(&"from the studio".to_string())
+    });
+
+    // The laptop links the desk; the studio stays active. The desk trusts
+    // the laptop alone and verifies the studio through the chain.
+    let mut c = rig.mac("Desk", clone(&origin, &rig.dir().join("desk")));
+    let code = mint(&mut b);
+    let c_id = claim(&mut b, &mut c, &code);
+    ok(b.client.request(Command::TeamConfirmLink { device: c_id.clone() }));
+    wait_until(LONG, "the desk is linked", || linked(&mut c));
+    wait_until(LONG, "the desk opens the board", || {
+        titles(&mut c).contains(&"from the studio".to_string())
+    });
+    let a_dev = mesimon_team::crypto::DeviceId::parse(&device_id(&mut a)).unwrap();
+    let b_dev = mesimon_team::crypto::DeviceId::parse(&b_id).unwrap();
+    let desk = rig.state(&c);
+    assert!(desk.is_attested_same_seat(&a_dev) && desk.is_attested_same_seat(&b_dev));
+    assert_eq!(desk.genesis_owner.as_deref(), Some(a_dev.to_hex().as_str()));
+
+    // The laptop invites a teammate, who trusts the laptop and learns the
+    // studio as the board's genesis owner from the directory.
+    let mut m = join_from(&rig, &mut b, "Mira", &board_hex);
+    wait_until(LONG, "Mira reads the board", || {
+        titles(&mut m).contains(&"from the studio".to_string())
+    });
+    let mira = rig.state(&m);
+    assert!(mira.is_seat_owner(&a_dev) && mira.is_seat_owner(&b_dev));
+    assert_eq!(mira.genesis_owner.as_deref(), Some(a_dev.to_hex().as_str()), "not the inviter");
+
+    // The studio's next edit reaches every one of them.
+    a.client.create_ticket("after the links");
+    for (who, mac) in [("desk", &mut c), ("Mira", &mut m), ("laptop", &mut b)] {
+        wait_until(LONG, &format!("the {who} has the studio's edit"), || {
+            titles(mac).contains(&"after the links".to_string())
+        });
+    }
+}

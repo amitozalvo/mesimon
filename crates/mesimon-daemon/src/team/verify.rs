@@ -106,14 +106,71 @@ pub fn verify_owner_graph(
     let revocations = seat_revocations(&members.revocations)?;
     let genesis = known.genesis.or_else(|| directory_genesis(anchors, members));
     let entry = entry_epochs(anchors, known, genesis, board, &certs);
-    // Revocations accepted so far: device → the epoch it was revoked at.
-    // Accepting one can cut a certificate its target issued later, which can
-    // cut a revoker: recompute from the anchors each round until it settles.
+    let (mut reach, mut accepted) =
+        settle(anchors, &entry, known, board, &certs, &revocations).ok_or(SeatError::Unsettled)?;
+    // A computer that trusts a later co-owner (it was linked or invited by
+    // it) reaches neither the genesis owner nor its other branches from
+    // that anchor alone. When the directory's author is an owner this
+    // device's anchors already vouch for, the genesis owner it names roots
+    // the seat too, provided a causal chain from it reaches an anchor: so an
+    // active ancestor and a sibling branch verify alongside, while a
+    // stranger forging a genesis of its own reaches no anchor's trust.
+    let vouched = reach.contains_key(&author)
+        && !accepted.contains_key(&author)
+        && !revoked.contains(&author);
+    if let Some(g) = genesis.filter(|g| !anchors.contains_key(&g.id().to_hex())) {
+        if vouched && reaches_an_anchor(g, anchors, board, &certs) {
+            let mut roots = anchors.clone();
+            roots.insert(g.id().to_hex(), g);
+            let mut entry = entry.clone();
+            entry.insert(g.id(), 0);
+            (reach, accepted) = settle(&roots, &entry, known, board, &certs, &revocations)
+                .ok_or(SeatError::Unsettled)?;
+        }
+    }
+    let owners: BTreeMap<String, DevicePublic> = reach
+        .iter()
+        .filter(|(id, _)| !accepted.contains_key(id) && !revoked.contains(id))
+        .map(|(id, (public, _))| (id.to_hex(), *public))
+        .collect();
+    if owners.is_empty() {
+        return Err(SeatError::NoOwner);
+    }
+    if owners.len() > MAX_SEAT_DEVICES {
+        return Err(SeatError::TooMany);
+    }
+    if !owners.contains_key(&author.to_hex()) {
+        return Err(SeatError::Author);
+    }
+    let tenure = reach
+        .iter()
+        .map(|(id, (public, from))| {
+            let until = accepted.get(id).copied().unwrap_or(u32::MAX);
+            (id.to_hex(), Tenure { public: *public, from: *from, until })
+        })
+        .collect();
+    Ok(VerifiedSeat { owners, certs, revocations, tenure })
+}
+
+type Reach = BTreeMap<DeviceId, (DevicePublic, u32)>;
+
+/// The seat's fixed point from `roots`: who is reached, and the revocations
+/// accepted (device → the epoch it was revoked at). Accepting one can cut a
+/// certificate its target issued later, which can cut a revoker: recomputed
+/// from the roots each round until it settles. `None` if it never does.
+fn settle(
+    roots: &BTreeMap<String, DevicePublic>,
+    entry: &BTreeMap<DeviceId, u32>,
+    known: &Known,
+    board: BoardId,
+    certs: &[SeatCert],
+    revocations: &[SeatRevocation],
+) -> Option<(Reach, BTreeMap<DeviceId, u32>)> {
     let mut accepted: BTreeMap<DeviceId, u32> = BTreeMap::new();
     for _ in 0..=2 * MAX_SEAT_HISTORY {
-        let reach = reachable(anchors, &entry, known, board, &certs, &accepted);
+        let reach = reachable(roots, entry, known, board, certs, &accepted);
         let mut next: BTreeMap<DeviceId, u32> = BTreeMap::new();
-        for r in &revocations {
+        for r in revocations {
             let Some((by, by_epoch)) = reach.get(&r.by) else { continue };
             let by_revoked_at = accepted.get(&r.by).copied().unwrap_or(u32::MAX);
             if r.board != board
@@ -128,32 +185,38 @@ pub fn verify_owner_graph(
             *at = (*at).min(r.new_epoch);
         }
         if next == accepted {
-            let owners: BTreeMap<String, DevicePublic> = reach
-                .iter()
-                .filter(|(id, _)| !accepted.contains_key(id) && !revoked.contains(id))
-                .map(|(id, (public, _))| (id.to_hex(), *public))
-                .collect();
-            if owners.is_empty() {
-                return Err(SeatError::NoOwner);
-            }
-            if owners.len() > MAX_SEAT_DEVICES {
-                return Err(SeatError::TooMany);
-            }
-            if !owners.contains_key(&author.to_hex()) {
-                return Err(SeatError::Author);
-            }
-            let tenure = reach
-                .iter()
-                .map(|(id, (public, from))| {
-                    let until = accepted.get(id).copied().unwrap_or(u32::MAX);
-                    (id.to_hex(), Tenure { public: *public, from: *from, until })
-                })
-                .collect();
-            return Ok(VerifiedSeat { owners, certs, revocations, tenure });
+            return Some((reach, accepted));
         }
         accepted = next;
     }
-    Err(SeatError::Unsettled)
+    None
+}
+
+/// Whether a causal chain from `genesis` reaches one of the anchors, keys
+/// and all.
+fn reaches_an_anchor(
+    genesis: DevicePublic,
+    anchors: &BTreeMap<String, DevicePublic>,
+    board: BoardId,
+    certs: &[SeatCert],
+) -> bool {
+    let mut walk: Reach = [(genesis.id(), (genesis, 0))].into();
+    loop {
+        let mut grew = false;
+        for c in certs {
+            let Some(issuer) = walk.get(&c.issuer).copied() else { continue };
+            if causal(c, board, &issuer) && !walk.contains_key(&c.subject.id()) {
+                walk.insert(c.subject.id(), (c.subject, c.issued_epoch));
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    anchors
+        .iter()
+        .any(|(id, p)| p.id().to_hex() == *id && walk.get(&p.id()).is_some_and(|(w, _)| w == p))
 }
 
 /// What this device already knows of the seat, which no directory moves.
@@ -571,6 +634,73 @@ mod tests {
             verify_owner_graph(&anchors(&[&s.a, &s.b]), &known, &none, s.board, &lying, s.a.id())
                 .unwrap();
         assert_eq!(owners(&v), ids(&[&s.a]));
+    }
+
+    /// The directory lists `keys` as a member, keys and all.
+    fn listing(mut m: SharedMembers, keys: &DeviceKeys) -> SharedMembers {
+        m.members.push(mesimon_core::team::SharedMember {
+            device: keys.id().to_hex(),
+            sign: mesimon_team::hex::encode(&keys.public().sign),
+            kex: mesimon_team::hex::encode(&keys.public().kex),
+            display_name: "Amit".into(),
+            role: "owner".into(),
+            active: true,
+        });
+        m
+    }
+
+    /// A computer linked or invited by co-owner B trusts B alone. B's
+    /// directory names the genesis owner A, still active, and A's other
+    /// branch D: both verify alongside B, since B (whom the newcomer trusts)
+    /// signed it and A's chain reaches B. A stranger forging a genesis of its
+    /// own does not, and A revoking B leaves B no author.
+    #[test]
+    fn a_newcomer_trusting_a_co_owner_verifies_the_active_genesis_owner_too() {
+        let s = seat();
+        let none = BTreeSet::new();
+        let d = DeviceKeys::generate();
+        let ab = SeatCert::sign(&s.a, s.board, s.b.public(), 0, 1);
+        let b_only = anchors(&[&s.b]);
+        // B links C.
+        let bc = SeatCert::sign(&s.b, s.board, s.c.public(), 0, 2);
+        let dir = listing(genesis(members(&[ab.clone(), bc.clone()], &[]), &s.a), &s.a);
+        let v = verify_owner_graph_t(&b_only, &none, s.board, &dir, s.b.id()).unwrap();
+        assert_eq!(owners(&v), ids(&[&s.a, &s.b, &s.c]));
+        assert_eq!(v.tenure[&s.a.id().to_hex()].from, 0);
+        // B invites a teammate: the seat is A and B.
+        let dir = listing(genesis(members(&[ab.clone()], &[]), &s.a), &s.a);
+        let v = verify_owner_graph_t(&b_only, &none, s.board, &dir, s.b.id()).unwrap();
+        assert_eq!(owners(&v), ids(&[&s.a, &s.b]));
+        // A's other branch, A -> D.
+        let ad = SeatCert::sign(&s.a, s.board, d.public(), 0, 3);
+        let dir = listing(genesis(members(&[ab.clone(), ad], &[]), &s.a), &s.a);
+        let v = verify_owner_graph_t(&b_only, &none, s.board, &dir, s.b.id()).unwrap();
+        assert_eq!(owners(&v), ids(&[&s.a, &s.b, &d]));
+        // Without the genesis owner named, B's anchor alone is all there is.
+        let dir = members(&[ab.clone(), bc.clone()], &[]);
+        let v = verify_owner_graph_t(&b_only, &none, s.board, &dir, s.b.id()).unwrap();
+        assert_eq!(owners(&v), ids(&[&s.b, &s.c]));
+
+        // A rogue forges a genesis that certifies B and itself, and signs.
+        let (fake, rogue) = (DeviceKeys::generate(), DeviceKeys::generate());
+        let forged = [
+            SeatCert::sign(&fake, s.board, s.b.public(), 0, 1),
+            SeatCert::sign(&fake, s.board, rogue.public(), 0, 1),
+        ];
+        let dir = listing(genesis(members(&forged, &[]), &fake), &fake);
+        assert_eq!(
+            verify_owner_graph_t(&b_only, &none, s.board, &dir, rogue.id()),
+            Err(SeatError::Author),
+            "B never vouched for the rogue"
+        );
+
+        // A revokes B: B's directory saying so leaves B no authority.
+        let a_cuts_b = SeatRevocation::sign(&s.a, s.board, s.b.id(), 1, 4).unwrap();
+        let dir = listing(genesis(members(&[ab, bc], &[a_cuts_b]), &s.a), &s.a);
+        assert_eq!(
+            verify_owner_graph_t(&b_only, &none, s.board, &dir, s.b.id()),
+            Err(SeatError::Author)
+        );
     }
 
     #[test]

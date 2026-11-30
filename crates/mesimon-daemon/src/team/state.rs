@@ -296,17 +296,23 @@ impl TeamState {
     }
 
     /// The owner this device trusts first: itself on a board it shared, the
-    /// owner its invite names on a board it joined. It anchors the seat, as
-    /// its genesis owner: entered at epoch 0, which no directory moves.
+    /// owner its invite names on a board it joined. It anchors the seat; on
+    /// a board this computer shared it is the genesis owner, entered at
+    /// epoch 0, which no directory moves.
     pub fn pin_owner(&mut self, public: DevicePublic, display_name: String) {
         let id = public.id().to_hex();
         self.verified_owner = Some(id.clone());
-        self.genesis_owner.get_or_insert_with(|| id.clone());
-        self.seat_tenure.entry(id.clone()).or_insert(crate::team::verify::Tenure {
-            public,
-            from: 0,
-            until: u32::MAX,
-        });
+        // Only the board this computer shared has it for its genesis owner.
+        // A joiner's inviter may be a co-owner linked later: the genesis
+        // owner and every entry epoch come from its first verified directory.
+        if self.is_owner() {
+            self.genesis_owner.get_or_insert_with(|| id.clone());
+            self.seat_tenure.entry(id.clone()).or_insert(crate::team::verify::Tenure {
+                public,
+                from: 0,
+                until: u32::MAX,
+            });
+        }
         self.trust_anchors.insert(id.clone(), public);
         self.verified_owners.insert(id.clone(), public);
         self.verified_members
@@ -699,6 +705,22 @@ mod tests {
         );
         state.save(&path).unwrap();
         assert!(!TeamState::load(&path).unwrap().unwrap().needs_rejoin);
+    }
+
+    /// The board this computer shared pins itself as the genesis owner at
+    /// epoch 0; a joiner pins its inviter as an anchor only (it may be a
+    /// co-owner linked later) and learns the rest from its first directory.
+    #[test]
+    fn only_the_sharer_pins_the_genesis_owner() {
+        let keys = mesimon_team::crypto::DeviceKeys::generate();
+        let mut owned = TeamState::new(BoardId::random(), Role::Owner, false, "O".into());
+        owned.pin_owner(keys.public(), "O".into());
+        assert_eq!(owned.genesis_owner, Some(keys.id().to_hex()));
+        assert_eq!(owned.seat_tenure[&keys.id().to_hex()].from, 0);
+        let mut joined = TeamState::new(BoardId::random(), Role::Contributor, true, "O".into());
+        joined.pin_owner(keys.public(), "O".into());
+        assert!(joined.genesis_owner.is_none() && joined.seat_tenure.is_empty());
+        assert!(joined.trust_anchors.contains_key(&keys.id().to_hex()));
     }
 
     #[test]

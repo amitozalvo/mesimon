@@ -342,8 +342,9 @@ def main():
                         board["members"][dev] = {"public": info["public"], "name": info["name"],
                                                  "role": invite["role"], "status": "active",
                                                  "standing": "active", "epochs": set(), "proof": req["proof"]}
+                        inviter = invite.get("owner", board["genesis"])
                         return {"kind": "joined", "board": bid, "role": invite["role"],
-                                "owner": member_json(board, board["genesis"])}
+                                "owner": member_json(board, inviter)}
                 return err("invite_invalid")
             if kind == "claim_link":
                 hashed = sha256(b"mesimon-team link-id-hash v2\x00", bytes.fromhex(req["claim_id"])).hex()
@@ -415,7 +416,10 @@ def main():
                 del boards[board_id]
                 return {"kind": "ok"}
             if kind == "mint_invite":
-                board["invites"][req["secret_hash"]] = {"role": req["role"], "expires": time.time() + INVITE_TTL}
+                # The owner that minted it is the one the joiner hears of: a
+                # co-owner's code names the co-owner (C2).
+                board["invites"][req["secret_hash"]] = {"role": req["role"], "owner": dev,
+                                                        "expires": time.time() + INVITE_TTL}
                 return {"kind": "invite_minted", "invite": secrets.token_hex(16),
                         "expires_at": int(time.time()) + INVITE_TTL}
             if kind == "mint_link":
