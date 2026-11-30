@@ -255,11 +255,16 @@ export class BoardState {
       column_descriptions: this.columnDescriptions,
       ...(this.closedColumns.length && { closed_columns: this.closedColumns }),
       allowed_tags: this.allowedTags.map(({ group, name, tint }) => ({ group, name, tint })),
-      tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created }) => ({
+      tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created,
+        holder_device, holder_since_ms }) => ({
         id,
         key,
         title,
         column,
+        // Which computer holds its session (T-1628), so a cold reload
+        // routes as the daemons said.
+        ...(typeof holder_device === "string" && /^[0-9a-f]+$/i.test(holder_device) && { holder_device }),
+        ...(Number.isFinite(holder_since_ms) && holder_since_ms > 0 && { holder_since_ms }),
         // Who wears the crown is a fact of the board (T-623); what it last
         // did is news, shown live and never kept.
         ...(crown === true && { crown }),

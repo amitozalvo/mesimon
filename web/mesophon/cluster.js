@@ -372,7 +372,10 @@ export class Cluster {
   lead(base) {
     if (this.hosts.size <= 1) return base;
     const key = leadOf(this.list().filter((h) => h.live), this.primary);
-    return (key && this.hosts.get(key)?.conn) || base;
+    if (key) return this.hosts.get(key)?.conn || base;
+    // The paired computer removed (T-1628): never its stopped socket while
+    // another remains, asleep or not.
+    return (this.revoked(this.primary) && this.list()[0]?.conn) || base;
   }
   get anyLive() {
     return this.list().some((h) => h.live);

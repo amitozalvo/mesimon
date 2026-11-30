@@ -237,6 +237,9 @@ export class Store {
     this.cluster = new Cluster((key) => this.makePeer(key));
     this.peerLists = new Map();
     this.peersLoaded = new Set();
+    // Per board, the computers dropped for good (T-1628): control boards
+    // and devices, each board's own.
+    this.revokedPeers = new Map();
     // The computer a start goes to when several are awake (sticky).
     this.startOn = undefined;
   }
@@ -593,6 +596,7 @@ export class Store {
       this.boards.delete(at);
       this.peerLists.delete(at);
       this.peersLoaded.delete(at);
+      this.revokedPeers.delete(at);
       this.peerSigs?.delete(at);
       drops.push(this.forgetRemembered(at));
       if (this.composer.board === at) this.composer = emptyDraft(undefined);
@@ -1650,6 +1654,14 @@ export class Store {
       }
     }
     opened.sort((a, b) => Number(b.kind === "board") - Number(a.kind === "board"));
+    // A shelved board under this computer's seal names the seat's removed
+    // computers as a live one does (T-1628).
+    let cut = false;
+    for (const item of opened)
+      if (item.kind === "board" && Array.isArray(item.board.revoked_hosts) && item.board.revoked_hosts.length)
+        cut = this.revokeHosts(key, item.board) || cut;
+    if (!this.active || this.active.revoked || this.cluster.revoked(key) ||
+      (key !== this.active.pin.board && !this.cluster.host(key))) return this.sync();
     if (this.cluster.size <= 1) {
       for (const item of opened) this.takeShelved(item);
       this.sync();
@@ -1664,7 +1676,8 @@ export class Store {
     let grew = false;
     for (const item of merged.filter((i) => i.kind === "board"))
       grew = this.cluster.remembered(item.host, item.board, item.at) || grew;
-    const whole = grew && this.cluster.merged();
+    // A removed computer's tickets and sessions leave the board at once.
+    const whole = (grew || cut) && this.cluster.merged();
     if (whole) {
       // Laid even when an older computer's board is the one that arrived:
       // it adds its tickets and sessions to the newer one's.
@@ -2690,7 +2703,7 @@ export class Store {
     clearAlerts();
     this.pairReady = false;
     this.cluster.stop(this.base);
-    this.revokedPeers?.clear();
+    this.peerRetries?.clear();
     this.emit();
     this.base.connect(undefined, code);
   }
@@ -2735,8 +2748,10 @@ export class Store {
     if (this.kept) return;
     // The paired computer was removed from the seat (T-1628): never reached
     // again; the board's other computers carry it.
-    if (chosen.hostRevoked) this.base.stop();
-    else this.base.connect(chosen);
+    if (chosen.hostRevoked) {
+      this.base.stop();
+      if (this.strandIfAlone()) return;
+    } else this.base.connect(chosen);
     this.mailbox?.want(true);
     if (this.mailbox?.ready) this.mailReady();
   }
@@ -2745,7 +2760,8 @@ export class Store {
     this.base.stop();
     this.peerLists.clear();
     this.peersLoaded.clear();
-    this.revokedPeers?.clear();
+    this.revokedPeers.clear();
+    this.peerRetries?.clear();
     this.sessions.entries.clear();
     this.sessions.targets.clear();
     this.boards.clear();
@@ -2812,7 +2828,7 @@ export class Store {
   // Whether a computer was removed from the seat (T-1628): the paired one
   // marked so, or another this page dropped for it.
   goneHost(key) {
-    return !!key && (this.cluster.revoked(key) || (!this.cluster.host(key) && !!this.revokedPeers?.has(key)));
+    return !!key && (this.cluster.revoked(key) || (!this.cluster.host(key) && this.revokedOf().has(key)));
   }
   // The pin away-mail is sealed to: never a removed computer's.
   sealPin(key) {
@@ -2832,7 +2848,7 @@ export class Store {
       Browser: this.Browser,
       identity: this.identity,
       save: () => this.save(),
-      onState: (state) => this.onPeerState(key, state),
+      onState: (state, message) => this.onPeerState(key, state, message),
       onReady: () => this.onPeerReady(key),
       onReply: (reply, original, id) => this.onReply(reply, original, id, key),
       onLost: () => this.onPeerLost(key),
@@ -2843,6 +2859,7 @@ export class Store {
   openCluster(chosen) {
     this.cluster.stop(this.base);
     this.shelves = new Map();
+    this.peerRetries?.clear();
     this.cluster.preferred = this.startOn;
     this.joinPeers(chosen);
     if (chosen.hostRevoked) this.cluster.revoke(chosen.pin.board, this.base);
@@ -2867,13 +2884,15 @@ export class Store {
     }
     // A forget while the read was out wins over what it found.
     if (!this.peersLoaded.has(id)) return;
-    for (const key of Array.isArray(saved?.revoked) ? saved.revoked : []) (this.revokedPeers ||= new Set()).add(key);
+    for (const key of Array.isArray(saved?.revoked) ? saved.revoked : [])
+      if (typeof key === "string") this.revokedOf(id).add(key);
     if (!this.peerLists.has(id) && Array.isArray(saved?.peers))
       this.peerLists.set(id, saved.peers.filter((p) => typeof p?.device === "string" && typeof p.name === "string" &&
-        !this.peerRevoked(p)));
+        !this.peerRevoked(p, id)));
     if (this.active !== chosen) return;
     // The computers first: what follows is about them.
     this.joinPeers(chosen);
+    if (this.strandIfAlone()) return;
     // Each computer's last board, so a reload shows the board at once.
     for (const [key, kept] of Object.entries(saved?.boards || {}))
       if (kept?.snapshot && Number.isFinite(kept.at)) this.cluster.remembered(key, kept.snapshot, kept.at);
@@ -2899,7 +2918,7 @@ export class Store {
         boards[h.key] = { snapshot: kept.snapshot(), at: h.at };
       }
     const value = { peers, boards, owners: Object.fromEntries(this.cluster.owners),
-      ...(this.revokedPeers?.size ? { revoked: [...this.revokedPeers] } : {}) };
+      ...(this.revokedOf(id).size ? { revoked: [...this.revokedOf(id)] } : {}) };
     const signature = JSON.stringify(value);
     if (this.peerSigs?.get(id) === signature) return;
     (this.peerSigs ||= new Map()).set(id, signature);
@@ -2916,7 +2935,7 @@ export class Store {
       }
     if (changed) this.persist();
     const id = chosen.pin.board;
-    const peers = peersOf(reply, chosen.pin.relay).filter((p) => !this.peerRevoked(p));
+    const peers = peersOf(reply, chosen.pin.relay).filter((p) => !this.peerRevoked(p, id));
     const stable = (list) => JSON.stringify(list.map(({ device, name, pin }) => [device, name, pin || null]));
     const before = this.peerLists.get(id) || [];
     this.peerLists.set(id, peers);
@@ -2958,12 +2977,16 @@ export class Store {
     h.conn.request({ op: "snapshot" });
     this.receipts();
   }
-  onPeerState(key, state) {
+  onPeerState(key, state, message) {
     // A computer that revoked this browser is dropped from the board: the
     // others keep it (T-1618). A frame that did not verify is no word from
     // that computer: it is reached again, never dropped for it (T-1628).
     if (state === "revoked") this.forgetPeer(key);
     else if (state === "unverified") this.retryPeer(key);
+    // The paired computer removed (T-1628): the others' tries are the
+    // page's while none is awake, so it reads away and peeks their shelves.
+    else if (this.active?.hostRevoked && !this.cluster.anyLive && ["connecting", "reconnecting", "loading"].includes(state))
+      this.onState(state, message);
     else this.emit();
   }
   // Again after a pause that grows with each failure in a row, while the
@@ -3019,8 +3042,9 @@ export class Store {
     // A computer that revoked this browser stays dropped, whatever the
     // paired one still names, until this board is paired again: by its
     // control board and its device. So does a pairing made on it (T-1628).
-    (this.revokedPeers ||= new Set()).add(key);
-    if (h.device) this.revokedPeers.add(h.device.toLowerCase());
+    const revoked = this.revokedOf(id);
+    revoked.add(key);
+    if (h.device) revoked.add(h.device.toLowerCase());
     const pairing = this.identity?.boards.find((b) => b.pin.board === key);
     if (pairing && !pairing.revoked) {
       pairing.revoked = true;
@@ -3028,12 +3052,20 @@ export class Store {
     }
     this.persistPeers(id);
     this.dropRevokedMail();
+    if (this.strandIfAlone()) return;
     if (this.live) this.refresh();
     this.sync();
   }
-  peerRevoked(p) {
-    return !!this.revokedPeers && (this.revokedPeers.has(p.pin?.board) ||
-      (typeof p.device === "string" && this.revokedPeers.has(p.device.toLowerCase())));
+  // The computers board `id` dropped for good.
+  revokedOf(id = this.active?.pin.board) {
+    if (!id) return new Set();
+    let set = this.revokedPeers.get(id);
+    if (!set) this.revokedPeers.set(id, (set = new Set()));
+    return set;
+  }
+  peerRevoked(p, id) {
+    const revoked = this.revokedOf(id);
+    return revoked.has(p.pin?.board) || (typeof p.device === "string" && revoked.has(p.device.toLowerCase()));
   }
   // The seat removed these computers (T-1628): a board answer names each
   // one's device (`revoked_hosts`). Each is cut off at once and for good:
@@ -3041,25 +3073,36 @@ export class Store {
   // away-mail is sent or sealed to it again. The paired computer too: the
   // board goes on over those that remain. A computer never speaks for its
   // own removal.
-  revokeHosts(reply) {
+  revokeHosts(key, reply) {
     const id = this.active?.pin.board;
-    const self = typeof reply.host_device === "string" ? reply.host_device.toLowerCase() : undefined;
-    const gone = new Set(reply.revoked_hosts.filter((d) => typeof d === "string" && /^[0-9a-f]+$/i.test(d))
+    const named = typeof reply.host_device === "string" ? reply.host_device : this.cluster.host(key)?.device;
+    const self = typeof named === "string" ? named.toLowerCase() : undefined;
+    const gone = new Set((Array.isArray(reply.revoked_hosts) ? reply.revoked_hosts : [])
+      .filter((d) => typeof d === "string" && /^[0-9a-f]+$/i.test(d))
       .map((d) => d.toLowerCase()).filter((d) => d !== self));
-    if (!id || !gone.size) return;
+    if (!id || !gone.size) return false;
     // The board's other pairings this page has not reached.
     let marked = false;
     for (const b of pairingsOf(this.identity.boards, this.active, this.peersFor))
       if (b !== this.active && !b.revoked && typeof b.device === "string" && gone.has(b.device.toLowerCase()))
         marked = b.revoked = true;
     if (marked) this.persist();
-    for (const d of gone) (this.revokedPeers ||= new Set()).add(d);
+    const revoked = this.revokedOf(id);
+    for (const d of gone) revoked.add(d);
+    let cut = false;
     for (const h of [...this.cluster.hosts.values()])
-      if (!h.revoked && typeof h.device === "string" && gone.has(h.device.toLowerCase())) this.revokeHost(h.key);
+      if (!h.revoked && typeof h.device === "string" && gone.has(h.device.toLowerCase())) {
+        cut = true;
+        this.revokeHost(h.key);
+        // The last computer gone: the board is revoked as a whole.
+        if (this.active?.pin.board !== id || this.active.revoked) return true;
+      }
     this.persistPeers(id);
+    return cut;
   }
   revokeHost(key) {
     const id = this.active?.pin.board;
+    this.shelves?.delete(key);
     if (key !== id) return this.forgetPeer(key);
     this.active.hostRevoked = true;
     this.persist();
@@ -3067,6 +3110,17 @@ export class Store {
     // Its loss is the board's like any computer's (`onBaseLost`).
     this.base.stop();
     this.dropRevokedMail();
+    this.strandIfAlone();
+  }
+  // The paired computer removed and no other computer left to carry the
+  // board, once its computers are known (T-1628): the board is revoked as
+  // a whole, as when its computer revokes this browser. Whether it was.
+  strandIfAlone() {
+    const chosen = this.active;
+    if (!chosen?.hostRevoked || chosen.revoked || this.cluster.list().length) return false;
+    if (this.storage?.readPeers && !this.peersLoaded.has(chosen.pin.board)) return false;
+    this.onState("revoked", "Access revoked. Pair again from another of your computers to restore access.");
+    return true;
   }
   // Away-mail for a computer the seat removed: what still waits in this
   // browser is given back, and what waits at the relay is withdrawn there
@@ -3148,7 +3202,7 @@ export class Store {
   // which the seat removed (T-1628).
   clusterGone() {
     const board = this.active?.pin.board;
-    return [...(this.cluster.revoked(board) ? [board] : []), ...(this.revokedPeers || [])];
+    return [...(this.cluster.revoked(board) ? [board] : []), ...this.revokedOf(board)];
   }
   onRerouted(wire) {
     const reroute = this.rerouting.get(wire.id);
@@ -3358,7 +3412,7 @@ export class Store {
       // A computer the seat removed says nothing more (T-1628); one that
       // remains may name those removed.
       if (this.cluster.revoked(key)) return;
-      if (Array.isArray(reply.revoked_hosts) && reply.revoked_hosts.length) this.revokeHosts(reply);
+      if (Array.isArray(reply.revoked_hosts) && reply.revoked_hosts.length && this.revokeHosts(key, reply) && this.active?.revoked) return;
       // A board on several computers is one board (T-1618); a board on one
       // is that computer's answer, as before.
       if (this.cluster.size > 1 || key !== this.active?.pin.board || reply.team_board || reply.peer_hosts?.length) {

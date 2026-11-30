@@ -55714,3 +55714,16 @@ Verified: `node --test state.test.js assets.test.js` (132, green); the five new 
 old `cluster.js`/`store.js`; targeted UX `shelf,mail-prompt,forget,refused`; the full `ux.test.js`
 matrix, one red (webkit tablet `terminal`, a `ResizeObserver loop` page error), green alone on a
 named rerun; `git diff --check`.
+
+Cold review (T-1543): `revokedPeers` is a per-board `Map` (`revokedOf(id)`), cleared by
+`forgetBoard` for each pairing of the row, so a device removed on one board is still reached on
+another. A shelved board under a computer's seal honours `revoked_hosts` too, and the shelf board
+is re-merged at once. With the paired computer removed, `Cluster.lead` falls to a remaining
+computer, never the stopped socket, and that computer's `connecting`/`reconnecting`/`loading`
+are the page's while none is awake, so it reads away and peeks the right shelf. With no computer
+left once its peers are known (`strandIfAlone`, live or on reload), the pairing is `revoked` and
+the page goes to pairing. `BoardState.snapshot()` keeps a hex `holder_device` and a positive
+`holder_since_ms`. `peerRetries` clears on `openCluster`, `pair` and `forget`; `revokeHosts`
+takes the answering computer's known device as "self" when its board omits `host_device`.
+Verified: 138 state/assets tests, the six new ones red on the previous commit; UX
+`cluster,shelf,mail-prompt,forget,kept,navigation` (28/28); `git diff --check`.

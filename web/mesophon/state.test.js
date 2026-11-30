@@ -3375,3 +3375,118 @@ test("a frame that did not verify does not drop a sibling pairing; Revoked does 
   store.joinPeers(entry);
   assert.equal(store.cluster.host(HEX("c")), undefined, "not reached again");
 });
+
+// ---- T-1628 cold review (T-1543) ---------------------------------------------
+test("a computer dropped on one board is still reached on another; forgetting the board lets its list go (T-1628 review 1)", async (t) => {
+  const { store, b, entry, peers } = seat(t);
+  store.onReply(boardOf([card("u1", working("s1"))], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio],
+    revoked_hosts: [HEX("b")] }));
+  assert.equal(store.cluster.host(HEX("c")), undefined);
+  assert.equal(b.online, false);
+  // Another board, on other computers, that also lists that device.
+  const other = { pin: { board: "ctl-x", relay: "wss://relay" }, title: "Other" };
+  store.identity.boards.push(other);
+  store.active = other;
+  store.openCluster(other);
+  store.onReply(boardOf([card("x1", null)], { team_board: HEX("8"), host_device: HEX("9"), peer_hosts: [studio] }));
+  assert(store.cluster.host(HEX("c")), "board X still reaches it");
+  assert.notEqual(peers.get(HEX("c")), b);
+  assert.equal(store.revokedOf("ctl-x").size, 0);
+  assert(store.revokedOf("ctl-a").has(HEX("b")));
+  t.mock.method(store, "showPairing", () => {});
+  t.mock.method(store, "detail", () => {});
+  store.active = entry;
+  await store.forgetBoard("ctl-a");
+  assert.equal(store.revokedPeers.has("ctl-a"), false);
+});
+
+// MacBook and Studio both asleep, the board read from their shelves.
+function asleepSeat(t, opts) {
+  const ctx = seat(t, opts);
+  const { store, base, b, mail } = ctx;
+  base.online = false;
+  base.onLost();
+  b.online = false;
+  store.onPeerLost(HEX("c"));
+  store.onState("reconnecting", "Reconnecting…");
+  assert.equal(store.live, false);
+  store.crypto.shelf = (pin, item) => JSON.stringify(JSON.parse(item).body);
+  mail.length = 0;
+  return ctx;
+}
+const shelved = (tickets, at, extra = {}) => ({ body: { kind: "board", at, board: boardOf(tickets, extra) } });
+
+test("a shelved board's revoked_hosts drops the paired computer while all are asleep (T-1628 review 2a)", (t) => {
+  const { store, entry } = asleepSeat(t);
+  const now = Date.now() + 1000;
+  store.onMail({ kind: "shelf", board: "ctl-a", items: [shelved([card("u1", working("s1")), card("u2", null)], now)], last: true });
+  assert.equal(store.board.tickets.find((x) => x.id === "u1").agent?.session, "s1");
+  store.onMail({ kind: "shelf", board: HEX("c"), items: [shelved([card("u1", null), card("u2", working("s2"))], now + 10,
+    { host_device: HEX("b"), revoked_hosts: [HEX("a")] })], last: true });
+  assert.equal(entry.hostRevoked, true);
+  assert.equal(store.cluster.revoked("ctl-a"), true);
+  assert.deepEqual(store.board.tickets.map((x) => [x.id, x.agent?.session]), [["u1", undefined], ["u2", "s2"]],
+    "MacBook's session leaves the shelved board");
+  assert.deepEqual(store.clusterKeys, [HEX("c")]);
+  // MacBook's own shelf is not read again.
+  store.onMail({ kind: "shelf", board: "ctl-a", items: [shelved([card("u1", working("s1"))], now + 20)], last: true });
+  assert.equal(store.board.tickets.find((x) => x.id === "u1").agent?.session, undefined);
+});
+
+test("the paired computer removed and Studio asleep: the page reads away over Studio and peeks its shelf (T-1628 review 2b)", (t) => {
+  const { store, base, b, mail } = seat(t);
+  store.onReply(boardOf([card("u2", working("s2"))], { host_device: HEX("b"), revoked_hosts: [HEX("a")] }), undefined, undefined, HEX("c"));
+  assert.equal(store.live, true);
+  b.online = false;
+  store.onPeerLost(HEX("c"));
+  assert.equal(store.connection, b, "never MacBook's stopped socket");
+  assert.notEqual(store.connection, base);
+  mail.length = 0;
+  store.onPeerState(HEX("c"), "reconnecting", "Reconnecting…");
+  assert.equal(store.down, true);
+  assert.equal(store.phase, "reconnecting");
+  assert.deepEqual(mail.filter((f) => f.kind === "peek").map((f) => f.board), [HEX("c")], "Studio's shelf, not MacBook's");
+});
+
+test("the paired computer removed and no other left: the board is revoked, live or on reload (T-1628 review 2c)", async (t) => {
+  const { store, entry } = seat(t);
+  t.mock.method(store, "detail", () => {});
+  store.screen = "shell";
+  store.onReply(boardOf([card("u2", working("s2"))], { host_device: HEX("b"), revoked_hosts: [HEX("a")] }), undefined, undefined, HEX("c"));
+  assert.equal(store.screen === "pair", false, "Studio carries the board");
+  store.onPeerState(HEX("c"), "revoked");
+  assert.equal(entry.revoked, true);
+  assert.equal(store.screen, "pair");
+  // A reload of a board whose paired computer was removed and that knows no other.
+  const ctx = clusterStore(t);
+  t.mock.method(ctx.store, "detail", () => {});
+  ctx.entry.hostRevoked = true;
+  ctx.store.openBoard(ctx.entry);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(ctx.entry.revoked, true);
+  assert.equal(ctx.store.screen, "pair");
+  assert.equal(ctx.base.connects.length, 0, "never reached");
+});
+
+test("a kept board keeps who holds each session, so a cold reload routes as the daemons said (T-1628 review 3)", () => {
+  const board = new BoardState();
+  board.update(boardOf([card("u1", working("s2"), takenOver()), card("u2", null, { holder_device: "nope", holder_since_ms: -1 })]));
+  const kept = board.snapshot().tickets;
+  assert.deepEqual([kept[0].holder_device, kept[0].holder_since_ms], [HEX("b"), 2000]);
+  assert.equal("holder_device" in kept[1] || "holder_since_ms" in kept[1], false);
+  const again = new BoardState();
+  again.update(board.snapshot());
+  const hosts = [{ key: "A", device: HEX("a"), live: true, at: 30, reply: { tickets: [card("u1", null, { stopped: { session: "s1" } })] } },
+    { key: "B", device: HEX("b"), live: false, at: 10, reply: { tickets: again.tickets } }];
+  assert.equal(ownerOf("u1", hosts), "B");
+});
+
+test("a board that omits its own device still never speaks for its removal; retries start afresh per board (T-1628 review 4)", (t) => {
+  const { store, b } = seat(t);
+  store.onReply(boardOf([card("u2", working("s2"))], { revoked_hosts: [HEX("b")] }), undefined, undefined, HEX("c"));
+  assert(store.cluster.host(HEX("c")), "Studio's own board does not remove Studio");
+  assert.equal(b.online, true);
+  store.peerRetries = new Map([[HEX("c"), 4]]);
+  store.openCluster(store.active);
+  assert.equal(store.peerRetries.size, 0);
+});
