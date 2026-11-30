@@ -56,17 +56,32 @@ const together = (a, b, peersFor) =>
   (!!a.team && a.team === b.team) ||
   peersFor(a).some((p) => p.pin?.board === b.pin.board) ||
   peersFor(b).some((p) => p.pin?.board === a.pin.board);
+// The pairings that are one board, whatever order they were paired in:
+// linked through any chain of shared team boards and named computers.
+function components(boards, peersFor) {
+  const groups = [];
+  for (const b of boards) {
+    const joined = groups.filter((g) => g.some((x) => together(x, b, peersFor)));
+    const into = joined[0] || [];
+    if (!joined.length) groups.push(into);
+    for (const g of joined.slice(1)) {
+      into.push(...g);
+      groups.splice(groups.indexOf(g), 1);
+    }
+    into.push(b);
+  }
+  // Each in the boards' own order.
+  return groups.map((g) => boards.filter((b) => g.includes(b)));
+}
 export function groupBoards(boards = [], peersFor = named) {
-  const rows = [];
-  for (const b of boards) if (!rows.some((r) => together(r, b, peersFor))) rows.push(b);
-  return rows;
+  return components(boards, peersFor).map((g) => g[0]).sort((a, b) => boards.indexOf(a) - boards.indexOf(b));
 }
 
 // The pairings of one board: `entry` and every other pairing the switcher
 // shows as the same row, newest last.
 export function pairingsOf(boards = [], entry, peersFor = named) {
   if (!entry) return [];
-  return boards.filter((b) => together(entry, b, peersFor));
+  return components(boards.includes(entry) ? boards : [...boards, entry], peersFor).find((g) => g.includes(entry)) || [entry];
 }
 
 // The computers a board is reached on, at most three: the pairing opened,
@@ -187,17 +202,18 @@ export function hostChips(hosts) {
 }
 
 // What every computer left at the relay while all are asleep (T-698), as one
-// shelf: the newest board, and per ticket (and session) the newest notes and
-// conversation, whichever computer wrote them. Each item keeps its `host`.
+// shelf: each computer's newest board (the store merges them as live ones),
+// and per ticket (and session) the newest notes and conversation, whichever
+// computer wrote them. Each item keeps its `host`.
 export function mergeShelves(shelves) {
-  let board;
+  const boards = new Map();
   const notes = new Map();
   const pages = new Map();
   for (const { host, items } of shelves)
     for (const item of items || []) {
       const it = { ...item, host };
       if (it.kind === "board") {
-        if (!board || it.at > board.at) board = it;
+        if (!boards.has(host) || it.at > boards.get(host).at) boards.set(host, it);
       } else if (it.kind === "notes") {
         if (!notes.has(it.ticket) || it.at > notes.get(it.ticket).at) notes.set(it.ticket, it);
       } else if (it.kind === "transcript") {
@@ -205,7 +221,7 @@ export function mergeShelves(shelves) {
         if (!pages.has(k) || it.at > pages.get(k).at) pages.set(k, it);
       }
     }
-  return [...(board ? [board] : []), ...notes.values(), ...pages.values()];
+  return [...[...boards.values()].sort((a, b) => b.at - a.at), ...notes.values(), ...pages.values()];
 }
 
 // Away-mail that waits on a computer while another is awake to take it live
@@ -290,10 +306,12 @@ export class Cluster {
     if (typeof reply.host_name === "string" && reply.host_name.trim()) h.name = reply.host_name.trim();
   }
   // A computer's board from memory or the shelf: known, not awake.
+  // Whether it was newer than what the page held for that computer.
   remembered(key, reply, at) {
     const h = this.hosts.get(key);
-    if (!h || (h.reply && h.at >= at)) return;
+    if (!h || (h.reply && h.at >= at)) return false;
     Object.assign(h, { reply, at, fresh: false });
+    return true;
   }
   lost(key) {
     const h = this.hosts.get(key);

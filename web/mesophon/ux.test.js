@@ -3875,7 +3875,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
     window.fixture.features.push("start", "transcript", "keys");
     window.fixture.tickets[5].agent = null;
     window.fixture.peer = {
-      board: "d".repeat(32), device: "b".repeat(32), name: "Studio", up: true, requests: [],
+      board: "d".repeat(32), device: "b".repeat(32), name: "Studio", up: false, requests: [],
       tickets: [{ id: "studio-1", key: "T-500", title: "Runs on the studio", column: "IN PROGRESS",
         agent: { session: "studio-session", provider: "claude", state: "working", promptable: true } }],
     };
@@ -3903,8 +3903,18 @@ async function clusterFlow(browser, engineName, size, viewport) {
     await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
-    // Studio is reached with no second code, and both are marked, in ink.
+    // Studio asleep and never read: MacBook names it as running studio-1,
+    // so that ticket says so and offers no start of a second agent here.
+    await chipsAre(["MacBook · Needs you", "Studio · Asleep"]);
+    await page.evaluate(() => (location.hash = "board=board-a&ticket=studio-1"));
+    await until(page, () => document.querySelector("#host-asleep")?.textContent.includes("Studio · Asleep"));
+    assert.equal(await page.locator("#detail .start-agent").count(), 0, "no Start for a session on an asleep computer");
+    assert.equal(await page.locator("#agent-state").count(), 0, "no \"No agent\" for it either");
+    assert(await page.locator("#send").isDisabled());
+    // Studio wakes: reached with no second code, and both are marked, in ink.
+    await page.evaluate(() => (fixture.peer.up = true));
     await chipsAre(["MacBook · Needs you", "Studio · Running"]);
+    await overview();
     assert.equal(await page.locator('.ticket[data-id="studio-1"]').locator("visible=true").count(), 1, "one card, from both computers");
     const colours = await page.evaluate(() => [...document.querySelectorAll("#host-chips .host-chip")].map((c) => getComputedStyle(c).color));
     for (const c of colours) {

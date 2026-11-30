@@ -2647,8 +2647,12 @@ test("pairings of one team board are one switcher row; forget reaches each of th
   const peers = new Map([["ctl-a", [{ device: "c", name: "Studio", pin: { board: "ctl-c" } }]]]);
   const peersFor = (e) => peers.get(e.pin.board) || [];
   assert.deepEqual(groupBoards([a, other, b, legacy, found], peersFor), [a, other, legacy]);
-  assert.deepEqual(pairingsOf([a, other, b, legacy, found], b, peersFor), [a, b], "b's row holds a and b");
+  assert.deepEqual(pairingsOf([a, other, b, legacy, found], b, peersFor), [a, b, found], "b's row holds a, b and what a named");
   assert.deepEqual(pairingsOf([a, other, b, legacy, found], a, peersFor), [a, b, found], "a also named c");
+  // Whatever order they were paired in: b links to a by team, a to c by name.
+  assert.deepEqual(groupBoards([b, a, found], peersFor), [b], "one row, transitively");
+  assert.deepEqual(groupBoards([found, other, b, a], peersFor), [found, other]);
+  assert.deepEqual(pairingsOf([b, a, found], found, peersFor), [b, a, found]);
   assert.deepEqual(groupBoards([other, legacy]), [other, legacy], "boards on one computer are as they were");
 });
 
@@ -2725,8 +2729,9 @@ test("every computer's shelf is one: the newest board, notes and page whoever wr
       { kind: "notes", at: 2, ticket: "t2" }, { kind: "transcript", at: 8, ticket: "t1", session: "s" }] },
   ]);
   assert.deepEqual(merged.map((i) => [i.kind, i.host, i.at, i.ticket]), [
-    ["board", "B", 7, undefined], ["notes", "A", 9, "t1"], ["notes", "B", 2, "t2"], ["transcript", "B", 8, "t1"],
-  ]);
+    ["board", "B", 7, undefined], ["board", "A", 5, undefined], ["notes", "A", 9, "t1"], ["notes", "B", 2, "t2"],
+    ["transcript", "B", 8, "t1"],
+  ], "every computer's newest board, the newest first");
 });
 
 test("away-mail on an asleep computer is withdrawn there before an awake one takes it live (T-1618)", () => {
@@ -2746,7 +2751,7 @@ test("away-mail on an asleep computer is withdrawn there before an awake one tak
 function fakeConnection(name, online = false) {
   return {
     name, online, incarnation: `inc-${name}`, next: 1, pending: new Map(), sent: [], connects: [],
-    features: ["start", "keys", "transcript", "preview", "park", "move", "lower_hand_by_id", "create", "notes", "permission"],
+    features: ["start", "keys", "transcript", "preview", "park", "move", "lower_hand_by_id", "create", "notes", "pictures", "permission"],
     connect(entry) { this.connects.push(entry); },
     stop() { this.online = false; },
     tick() {},
@@ -2756,6 +2761,11 @@ function fakeConnection(name, online = false) {
       const id = this.next++;
       this.pending.set(id, { body, context });
       this.sent.push(body);
+      if (body.op === "upload" && this.answersUploads)
+        queueMicrotask(() => {
+          this.pending.delete(id);
+          context({ result: "uploaded", upload: `${name}-up-${id}` });
+        });
       return id;
     },
   };
@@ -3026,4 +3036,132 @@ test("a computer that revokes this browser leaves the board; forgetting the boar
   assert.deepEqual(dropped.sort(), ["ctl-a", "ctl-b2"]);
   assert.equal(store.cluster.size, 0);
   assert.equal(store.peerLists.size, 0);
+});
+
+// Two computers awake, the paired one running more agents than Studio.
+function twoAwake(t, opts) {
+  const ctx = clusterStore(t, opts);
+  const { store, peers } = ctx;
+  store.onReply(boardOf([card("u1", working("s1")), card("u3", working("s3")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+  const b = peers.get(HEX("c"));
+  b.online = true;
+  store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+  return { ...ctx, b };
+}
+
+test("shelves arriving newest first, and in several frames, still make the whole board (T-1618 review 1)", (t) => {
+  const { store, base, mail } = clusterStore(t);
+  store.onReply(boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  base.online = false;
+  store.onBaseLost();
+  store.onState("reconnecting", "Reconnecting…");
+  store.down = true;
+  mail.length = 0;
+  store.peeks.again();
+  store.peekShelf();
+  assert.deepEqual(mail.filter((f) => f.kind === "peek").map((f) => f.board), ["ctl-a", HEX("c")]);
+  store.crypto.shelf = (pin, item) => JSON.stringify(JSON.parse(item).body);
+  const now = Date.now() + 1000;
+  const shelfBoard = (tickets, at) => ({ body: { kind: "board", at, board: boardOf(tickets) } });
+  // Studio's newer board first, in two frames: its board, then its notes.
+  store.onMail({ kind: "shelf", board: HEX("c"), items: [shelfBoard([card("u2", working("s2")), card("u3", null)], now + 200)], last: false });
+  store.onMail({ kind: "shelf", board: HEX("c"), items: [{ body: { kind: "notes", at: now + 210, ticket: "u2", notes: { result: "notes", notes: [] } } }], last: true });
+  assert.deepEqual(store.shelves.get(HEX("c")).map((i) => i.kind), ["board", "notes"], "the second frame adds to the first");
+  // Then MacBook's older one: its tickets and session join, not dropped.
+  store.onMail({ kind: "shelf", board: "ctl-a", items: [shelfBoard([card("u1", working("s1")), card("u2", null)], now + 100)], last: true });
+  assert.deepEqual(store.board.tickets.map((t) => [t.id, t.agent?.session]), [["u2", "s2"], ["u3", undefined], ["u1", "s1"]]);
+  assert.equal(store.board.receivedAt, now + 200, "as of the newest");
+  assert.equal(store.board.shelved, true);
+  assert.equal(store.via("u1"), base, "u1 is MacBook's session");
+  // A new peek starts that computer's shelf afresh.
+  store.peeks.again();
+  store.peekShelf();
+  assert.equal(store.shelves.has(HEX("c")), false);
+});
+
+test("a pictured start goes, pieces and start, to the one computer picked; a pictured ticket and note keep theirs (T-1618 review 2)", async (t) => {
+  const { store, base, b } = twoAwake(t);
+  b.answersUploads = base.answersUploads = true;
+  t.mock.method(store, "showChat", () => {});
+  store.board.selected = "new";
+  store.sync();
+  const entry = store.entry;
+  entry.draft = "look at [Image #1]";
+  const pictures = [{ n: 1, bytes: new Uint8Array([1, 2, 3]) }];
+  entry.pictures = pictures;
+  assert.equal(store.startHost(store.board.current), HEX("c"), "Studio is picked");
+  await store.sendPicturedPrompt(entry, pictures, true);
+  assert.deepEqual(base.sent.filter((r) => ["upload", "start"].includes(r.op)), [], "nothing went to MacBook");
+  const start = b.sent.find((r) => r.op === "start");
+  assert(b.sent.some((r) => r.op === "upload"), "the pieces went to Studio");
+  assert.equal(start.uploads.length, 1);
+  assert(start.uploads[0].startsWith(`${HEX("c")}-up-`), "the start names Studio's own upload");
+  // A session on an asleep computer takes no pieces at all.
+  b.online = false;
+  store.onPeerLost(HEX("c"));
+  store.board.selected = "u2";
+  store.sync();
+  const asleep = store.entry;
+  asleep.draft = "and [Image #1]";
+  const uploads = b.sent.length;
+  await store.sendPicturedPrompt(asleep, [{ n: 1, bytes: new Uint8Array([4]) }], false);
+  assert.equal(b.sent.length, uploads);
+  assert.equal(base.sent.filter((r) => r.op === "upload").length, 0, "nor to MacBook instead");
+  assert.match(asleep.delivery, /Studio · Asleep/);
+  // A live ticket and a note keep the computer their pieces went to.
+  b.online = true;
+  store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+  base.online = false;
+  store.onBaseLost();
+  assert.equal(store.connection, b);
+  const draft = store.draft();
+  store.fileTicket("ctl-a", draft, { title: "Live", description: "", column: "TODO", tags: [] });
+  assert.equal(store.sent.forBoard("ctl-a").at(-1).host, HEX("c"), "its receipt is Studio's");
+  store.active.notes = true; // the host said it keeps notes when last live
+  assert.equal(store.sendNote("ctl-a", { ticket: "u2", text: "note", uploads: ["x"], conn: b }), "");
+  assert.equal(store.noteMail.forBoard("ctl-a").at(-1).host, HEX("c"));
+  assert.equal(b.sent.at(-1).op, "write_note");
+});
+
+test("an ask in flight ends only with its own computer, and so do the edits sent there (T-1618 review 2, 3)", (t) => {
+  const { store, base, b } = twoAwake(t);
+  // An upload asked of Studio, and a park on Studio's session.
+  let ended;
+  store.ask({ op: "upload" }, b).catch((e) => (ended = e));
+  store.parkAgent("u2");
+  assert.equal(b.sent.at(-1).op, "park");
+  assert(store.editWaiting(store.board.tickets.find((x) => x.id === "u2"), "park"));
+  store.moveTicket("u1", "DONE");
+  assert(store.editWaiting(store.board.tickets.find((x) => x.id === "u1"), "move"));
+  // MacBook goes: Studio's ask and park go on; MacBook's move is unknown.
+  base.online = false;
+  store.onBaseLost();
+  assert.equal(store.asking?.conn, b, "the upload to Studio still waits");
+  assert(store.editWaiting(store.board.tickets.find((x) => x.id === "u2"), "park"), "Studio's park waits");
+  assert(!store.editWaiting(store.board.tickets.find((x) => x.id === "u1"), "move"), "MacBook's move is let go");
+  // MacBook is back and Studio goes: now they end.
+  base.online = true;
+  store.onReply(boardOf([card("u1", working("s1")), card("u3", working("s3")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  b.online = false;
+  store.onPeerLost(HEX("c"));
+  assert.equal(store.asking, undefined);
+  assert(!store.editWaiting(store.board.tickets.find((x) => x.id === "u2"), "park"));
+  return Promise.resolve().then(() => assert.match(String(ended), /dropped/));
+});
+
+test("a ticket whose session is on an unseen asleep computer offers no start, wake or resume (T-1618 review 4)", (t) => {
+  const { store, peers } = clusterStore(t);
+  // MacBook names Studio as running u5; Studio itself was never reached.
+  store.onReply(boardOf([card("u5", null)], { team_board: HEX("7"), host_device: HEX("a"),
+    peer_hosts: [{ ...studio, tickets: ["u5"] }] }));
+  assert(peers.get(HEX("c")));
+  const u5 = store.board.tickets[0];
+  assert.equal(u5.agent, null, "no card of Studio's to read its agent from");
+  assert.equal(store.ownerAsleep(u5).name, "Studio");
+  assert.equal(store.composerStarts(u5), false);
+  assert.equal(store.canComposeStart, false);
+  assert.equal(store.startAgent("u5"), false, "never a second agent on MacBook");
 });

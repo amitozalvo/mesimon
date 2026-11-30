@@ -741,10 +741,11 @@ export function HostChips({ store }) {
 // nothing reads as sent to it, and never sent to another computer instead.
 function HostAsleep({ store, ticket }) {
   const asleep = store.ownerAsleep(ticket);
-  if (!asleep || !ticket.agent) return null;
+  if (!asleep) return null;
   return html`<p id="host-asleep" class="agent-line host-line" role="status">
     <span class="host-chip" data-state="asleep">${asleep.name} · Asleep</span>
-    <span>Its agent runs there. ${store.mailsPrompt(ticket) ? "Words you write wait at the relay for it." : "Live actions wait until it wakes."}</span></p>`;
+    <span>${ticket.agent ? "Its agent runs there." : "Its session is there; this page has not read it yet."}
+      ${store.mailsPrompt(ticket) ? "Words you write wait at the relay for it." : "Starts and live actions wait until it wakes."}</span></p>`;
 }
 
 // Where a start goes when two or more computers are awake (T-1618): a
@@ -795,7 +796,10 @@ export function Detail({ store, bp }) {
   const since = store.board && stateAge(store.board, agent);
   const start = store.startOf(ticket);
   // The seat a start reaches (T-510): empty, or a parked agent it wakes.
-  const seatOpen = !!ticket && (!agent || asleep);
+  // A session on an asleep computer (T-1618) is its: no start, wake or
+  // resume from here, which would put a second agent on another computer.
+  const hostAsleep = !!store.ownerAsleep(ticket);
+  const seatOpen = !!ticket && (!agent || asleep) && !hostAsleep;
   // The panes (T-701): the transcript, then the notes in their order, the
   // description first, and a note on its way last. Which one is shown is
   // the store's, so a swipe, the bar and Back agree.
@@ -856,7 +860,7 @@ export function Detail({ store, bp }) {
           <div class="detail-scroll">
             <${CrownLine} store=${store} ticket=${ticket} />
             ${ticket && html`<${HostAsleep} store=${store} ticket=${ticket} />`}
-            ${store.stopped(ticket) && html`<${StoppedLine} store=${store} ticket=${ticket} />`}
+            ${store.stopped(ticket) && !hostAsleep && html`<${StoppedLine} store=${store} ticket=${ticket} />`}
             ${agent?.startup_notice && html`<p class="agent-line" role="status">${agent.startup_notice}</p>`}
             ${agent?.state === "stopping" && html`<div id="stopping-line" class="agent-line stopping-line" role="status">
               <p><${Icon} name="spinner" size=${15} width=${2.4} cls="spin" /><b>Stopping…</b></p>

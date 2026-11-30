@@ -884,12 +884,13 @@ export class Store {
   // takes a blank start, and a tier only when it changes the ticket's.
   // Answers whether the request left (T-709): the composer clears its draft
   // only then.
-  startAgent(id, text = "", tier = "", uploads = []) {
+  startAgent(id, text = "", tier = "", uploads = [], conn = undefined) {
     const board = this.active?.pin.board;
     const ticket = this.board?.tickets.find((t) => t.id === id);
     if (!board || !this.startable(ticket) || !this.canStart || startWaiting(this.startOf(ticket))) return false;
     const wakes = ticket.agent?.state === "sleeping";
     return this.launch(board, ticket, text, tier, uploads, {
+      conn,
       op: "start",
       kind: wakes ? "wake" : "start",
       dropped: "Not started: the connection dropped. Try again when your terminal is back.",
@@ -899,7 +900,7 @@ export class Store {
   // The one road a start, a wake and a resume leave by: the words, the tier
   // and the pictures ride only when there are any, and `extra` is what the
   // op names beside the ticket (a resume's session).
-  launch(board, ticket, text, tier, uploads, { op, extra = {}, kind, dropped, saying }) {
+  launch(board, ticket, text, tier, uploads, { conn, op, extra = {}, kind, dropped, saying }) {
     const id = ticket.id;
     // A wake or a resume goes to the computer the session is on, and says so
     // when it sleeps; a fresh start to the computer picked (T-1618).
@@ -909,8 +910,7 @@ export class Store {
       this.emit();
       return false;
     }
-    const on = !route && op === "start" ? this.startHost(ticket) : undefined;
-    const c = (on && this.cluster.host(on)?.conn) || this.via(id);
+    const c = conn || this.targetOf(ticket, op === "start");
     const prompt = text.trim();
     const pick = tierPick(this, ticket, tier);
     const command = c.request(
@@ -936,6 +936,7 @@ export class Store {
   // Over a stopped agent (T-1208) the press resumes its conversation with
   // the words, on a host that resumes.
   composerStarts(ticket) {
+    if (this.ownerAsleep(ticket)) return false;
     return (this.startsAgents && this.startable(ticket)) || (this.stopped(ticket) && this.resumes);
   }
   // A start asked from the field shows where its agent will speak (T-1208):
@@ -1051,11 +1052,12 @@ export class Store {
   get canResume() {
     return this.live && !!this.connection?.features?.includes("resume") && this.boardAllows("resume");
   }
-  resumeAgent(id, text = "", tier = "", uploads = []) {
+  resumeAgent(id, text = "", tier = "", uploads = [], conn = undefined) {
     const board = this.active?.pin.board;
     const ticket = this.board?.tickets.find((t) => t.id === id);
     if (!board || !this.stopped(ticket) || !this.canResume || startWaiting(this.startOf(ticket))) return false;
     return this.launch(board, ticket, text, tier, uploads, {
+      conn,
       op: "resume",
       extra: { session: ticket.agent.session },
       kind: "resume",
@@ -1149,7 +1151,7 @@ export class Store {
       return false;
     }
     this.editError = "";
-    const item = this.edits.sent(command, { board, ticket: ticket.id, key: ticket.key, op, patch, ...extra });
+    const item = this.edits.sent(command, { board, ticket: ticket.id, key: ticket.key, op, patch, ...extra, host: this.keyOf(c) });
     this.board.tickets = this.edits.wear(board, this.board.tickets, [item]);
     this.sync();
     return true;
@@ -1445,7 +1447,9 @@ export class Store {
   // links them (T-670), which the host files whole or not at all.
   async sendPicturedTicket(board, draft, ticket, pictures) {
     const current = () => this.composer === draft;
-    const ids = await this.sendPictures(draft, pictures, undefined, current);
+    // The pieces and the ticket go to one computer (T-1618).
+    const conn = this.connection;
+    const ids = await this.sendPictures(draft, pictures, undefined, current, conn);
     if (!ids || !current()) return;
     const description = linked(ticket.description, ids);
     if (new TextEncoder().encode(description).length > DESCRIPTION_MAX_BYTES) {
@@ -1453,14 +1457,14 @@ export class Store {
       this.emit();
       return;
     }
-    this.fileTicket(board, draft, ticket, description, [...ids.values()]);
+    this.fileTicket(board, draft, ticket, description, [...ids.values()], conn);
   }
   // Sent live. Sent keeps the words as written, without the pictures'
   // links: the host lets a refused ticket's pictures go.
-  fileTicket(board, draft, ticket, description = ticket.description, uploads = []) {
+  fileTicket(board, draft, ticket, description = ticket.description, uploads = [], conn = this.connection) {
     const item = this.sent.add(board, ticket);
     this.startWhenLanded(draft, item);
-    const c = this.connection;
+    const c = conn;
     const id = c.request(
       { op: "create", ...ticket, description, tags: ticket.tags.map(({ group, name }) => ({ group, name })),
         ...(uploads.length ? { uploads } : {}) },
@@ -1474,6 +1478,8 @@ export class Store {
       return;
     }
     this.sent.sent(item, id, c.incarnation);
+    // Its receipt is that computer's to give (T-1618).
+    if (this.cluster.size > 1) item.host = this.keyOf(c);
     if (draft.replaces) this.sent.remove(draft.replaces);
     // The column stays for the next one; a run of tickets often shares it.
     dropThumbs(draft);
@@ -1611,7 +1617,12 @@ export class Store {
   peekShelf() {
     const board = this.active?.pin.board;
     if (!board || this.live || !this.down || this.kept || !this.mailbox?.ready) return;
-    for (const key of this.clusterKeys) if (this.peeks.want(key)) this.mailbox.send({ kind: "peek", board: key });
+    for (const key of this.clusterKeys)
+      if (this.peeks.want(key)) {
+        // A new peek's frames replace what the last one gave for that computer.
+        this.shelves?.delete(key);
+        this.mailbox.send({ kind: "peek", board: key });
+      }
   }
   // The computer new away-mail is sealed for: the board's lead.
   get mailLead() {
@@ -1640,12 +1651,25 @@ export class Store {
     }
     // Every computer's shelf as one (T-1618): the boards merged as live
     // ones are, the newest notes and conversation page whoever wrote them.
-    (this.shelves ||= new Map()).set(key, opened);
-    const merged = mergeShelves([...this.shelves].map(([host, items]) => ({ host, items })));
-    for (const item of merged.filter((i) => i.kind === "board")) this.cluster.remembered(item.host, item.board, item.at);
-    const board = merged.find((i) => i.kind === "board");
-    const whole = board && this.cluster.merged();
-    if (whole) this.takeShelved({ kind: "board", at: board.at, board: whole.reply });
+    // A shelf comes in frames: each adds to what that computer gave.
+    const shelves = (this.shelves ||= new Map());
+    shelves.set(key, [...(shelves.get(key) || []), ...opened]);
+    const merged = mergeShelves([...shelves].map(([host, items]) => ({ host, items })));
+    let grew = false;
+    for (const item of merged.filter((i) => i.kind === "board"))
+      grew = this.cluster.remembered(item.host, item.board, item.at) || grew;
+    const whole = grew && this.cluster.merged();
+    if (whole) {
+      // Laid even when an older computer's board is the one that arrived:
+      // it adds its tickets and sessions to the newer one's.
+      const at = Math.max(...this.cluster.list().map((h) => h.at || 0));
+      if (!this.board) {
+        this.board = new BoardState(this.active.selected);
+        this.boards.set(this.active.pin.board, this.board);
+      }
+      this.board.update(whole.reply, { cached: true, at, shelved: true });
+      this.rememberBoard();
+    }
     for (const item of merged.filter((i) => i.kind !== "board")) this.takeShelved(item);
     this.sync();
   }
@@ -2320,6 +2344,8 @@ export class Store {
   }
   // One request answered as a promise, for an upload's pieces in turn. A
   // dropped connection answers nothing, so it rejects the one waiting.
+  // `asking` is bound to the connection the ask went over (T-1618): only
+  // that computer's loss ends it.
   ask(body, conn = this.connection) {
     return new Promise((resolve, reject) => {
       const id = conn?.request(body, (reply) => {
@@ -2327,7 +2353,7 @@ export class Store {
         resolve(reply);
       });
       if (id === undefined) reject(new Error("the connection dropped"));
-      else this.asking = reject;
+      else this.asking = { conn, reject };
     });
   }
   // One picture's pieces in order, for a note on `ticket`, or with none
@@ -2384,14 +2410,16 @@ export class Store {
   async savePictured(draft, pictures) {
     const words = draft.text;
     const current = () => this.noteDraft === draft;
-    const ids = await this.sendPictures(draft, pictures, draft.ticket, current);
+    // The pieces and the note go to one computer (T-1618).
+    const conn = this.connection;
+    const ids = await this.sendPictures(draft, pictures, draft.ticket, current, conn);
     if (!ids || !current()) return;
     const text = linked(words, ids);
     if (new TextEncoder().encode(text).length > NOTE_MAX_BYTES) {
       draft.error = "Notes must fit in 32 KiB.";
       return this.emit();
     }
-    this.finishSave(draft, text, [...ids.values()]);
+    this.finishSave(draft, text, [...ids.values()], conn);
   }
   // Delete asks once more, in place.
   deleteNote() {
@@ -2424,7 +2452,7 @@ export class Store {
     }
     this.finishSave(draft, text);
   }
-  finishSave(draft, text, uploads = []) {
+  finishSave(draft, text, uploads = [], conn = undefined) {
     const deleting = !text;
     const error = this.sendNote(draft.board, {
       ticket: draft.ticket,
@@ -2434,6 +2462,7 @@ export class Store {
       rev: draft.rev,
       text,
       uploads,
+      conn,
     });
     if (error) {
       draft.error = error;
@@ -2467,7 +2496,7 @@ export class Store {
       else this.say("Saved in this browser. It goes out when you’re back online.", "clock");
       return "";
     }
-    const c = this.connection;
+    const c = words.conn || this.connection;
     const item = this.noteMail.add(board, words);
     const id = c.request(
       { op: "write_note", ticket: words.ticket, note: words.note, text: words.text, rev: words.rev,
@@ -2479,6 +2508,7 @@ export class Store {
       return "Not saved: the connection dropped.";
     }
     this.noteMail.sent(item, id, c.incarnation);
+    if (this.cluster.size > 1) item.host = this.keyOf(c);
     this.say("Saving…", "clock");
     return "";
   }
@@ -2874,7 +2904,6 @@ export class Store {
     if (key === chosen.pin.board) this.learnHost(chosen, reply);
     const merged = this.cluster.merged();
     if (!merged) return undefined;
-    if (this.leadKey !== undefined && this.leadKey !== merged.lead) this.edits.lost();
     this.leadKey = merged.lead;
     if (this.cluster.size > 1) this.persistPeers(chosen.pin.board);
     return { ...merged.reply, tickets: merged.reply.tickets.map((t) => this.asleepCard(t)) };
@@ -2917,12 +2946,15 @@ export class Store {
     if (this.cluster.size <= 1 || !this.cluster.anyLive) return this.onLost();
     this.sessions.lost(h?.conn?.incarnation);
     for (const entry of this.sessions.entries.values()) this.tell(entry);
+    // What was on its way to that computer, and only that one's.
+    this.edits.lost(key);
+    if (h && this.asking?.conn === h.conn) {
+      this.asking.reject(new Error("the connection dropped"));
+      this.asking = undefined;
+    }
     if (this.leadKey === key) {
-      this.edits.lost();
       this.handCounts = undefined;
       this.ticketDetail = this.detailAsked = undefined;
-      this.asking?.(new Error("the connection dropped"));
-      this.asking = undefined;
     }
     const merged = this.cluster.merged();
     if (merged && this.board) {
@@ -2953,6 +2985,12 @@ export class Store {
   startChoices(ticket) {
     if (!ticket || this.cluster.size <= 1 || this.cluster.route(ticket.id)) return [];
     return this.cluster.startChoices();
+  }
+  // The one connection a ticket's request and its pictures go over: a fresh
+  // start's chosen computer, else the session's own, else the board's.
+  targetOf(ticket, starts = false) {
+    const on = starts && ticket && !this.cluster.route(ticket.id) ? this.startHost(ticket) : undefined;
+    return (on && this.cluster.host(on)?.conn) || this.via(ticket?.id);
   }
   startHost(ticket) {
     const choices = this.startChoices(ticket);
@@ -3130,7 +3168,7 @@ export class Store {
     // is the digest's to say, never a banner each.
     this.handCounts = undefined;
     this.ticketDetail = this.detailAsked = undefined;
-    this.asking?.(new Error("the connection dropped"));
+    this.asking?.reject(new Error("the connection dropped"));
     this.asking = undefined;
     this.sessions.lost();
     for (const entry of this.sessions.entries.values()) this.tell(entry);
@@ -3617,18 +3655,24 @@ export class Store {
   async sendPicturedPrompt(entry, pictures, starts) {
     const words = entry.draft;
     const current = () => this.entry === entry && entry.draft === words;
-    // Up to the computer the words go to (T-1618), where the agent reads them.
-    const ids = await this.sendPictures(entry, pictures, entry.ticket, current, this.via(entry.ticket));
+    // Up to the computer the words go to (T-1618), where the agent reads
+    // them: a start's chosen one, else the session's; an asleep one takes none.
+    const ticket = this.board?.tickets.find((t) => t.id === entry.ticket);
+    const asleep = this.ownerAsleep(ticket);
+    if (asleep) return this.refuse(entry, `Not sent: ${asleep.name} · Asleep. It runs this ticket's agent.`);
+    const conn = this.targetOf(ticket, starts);
+    const ids = await this.sendPictures(entry, pictures, entry.ticket, current, conn);
     if (!ids && current() && entry.error) return this.refuseError(entry);
     this.sync();
     if (!ids || !current()) return;
     const text = promptMarkers(words, pictures, (marker, p) => `${marker}(mesimon-attachment:${ids.get(p.n)})`);
-    this.sendPrompt(entry, text, [...ids.values()], starts);
+    this.sendPrompt(entry, text, [...ids.values()], starts, conn);
   }
   // The words to the agent as the host reads them (`text`, the draft with
   // its pictures linked), with the pictures' ids. The receipt keeps the
   // draft's own words, so a refusal gives them back pictures and all.
-  sendPrompt(entry, text, uploads, starts) {
+  // `conn`, when given, is the computer the pictures already went to.
+  sendPrompt(entry, text, uploads, starts, conn) {
     if (new TextEncoder().encode(text).length > PROMPT_MAX_BYTES) {
       this.refuse(entry, "Prompt must fit in 32 KiB.");
       return;
@@ -3637,7 +3681,7 @@ export class Store {
       const resumes = this.resumes && this.stopped(this.board?.tickets.find((t) => t.id === entry.ticket));
       // The conversation first, so the start's news is said there (T-1245).
       this.showChat(entry.ticket);
-      if (resumes ? this.resumeAgent(entry.ticket, text, entry.tier, uploads) : this.startAgent(entry.ticket, text, entry.tier, uploads)) {
+      if (resumes ? this.resumeAgent(entry.ticket, text, entry.tier, uploads, conn) : this.startAgent(entry.ticket, text, entry.tier, uploads, conn)) {
         if (entry.pictures.some(p => p.name)) {
           const item = this.startOf(this.board.current);
           item.fileDraft = { entry, words: entry.draft };
@@ -3654,7 +3698,7 @@ export class Store {
     const agent = this.board?.current?.agent;
     const ticket = this.board.current;
     const pick = tierPick(this, ticket, entry.tier);
-    const c = this.via(entry.ticket);
+    const c = conn || this.via(entry.ticket);
     const id = c.request(
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.

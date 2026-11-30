@@ -55469,3 +55469,19 @@ failover, asleep owner, the start pick, reroute, merged shelf, revoke and forget
 `cluster` Playwright flow on both engines and three sizes; `navigation`, `start`, `shelf`
 targeted; the full `node ux.test.js` matrix once (all fifteen themes, `style.css` changed);
 `git diff --check`.
+
+Cold review (T-1543, five items): **shelves** keep each computer's newest board (`mergeShelves`)
+and accumulate across a peek's frames per computer (cleared on the next peek), and the merged
+shelved board is laid whenever any computer's board was newer than what the page held, so an
+older board arriving after a newer one adds its tickets and sessions instead of being dropped
+by the newer `receivedAt`. **One connection per pictured request**: `targetOf(ticket, starts)`
+picks it once (a fresh start's chosen computer, else the session's) and the pieces and the
+start, wake, resume or prompt all go over it; an asleep session takes no pieces. A pictured
+ticket or note pins the lead before its pieces go, and a live `sent`/`noteMail` item keeps its
+computer (`host`) for its receipt. `asking` holds its connection, so only that computer's loss
+rejects it. **Edits carry their computer** and `edits.lost(host)` lets go of only that one's; a
+lead change drops none. **An asleep owner with no card agent** (a session another computer's
+board names) still shows `#host-asleep`, and no "No agent", Start, Wake, Resume or composer
+start. **Grouping is transitive** (connected components), so pairing order cannot split a
+board into two rows. Pinned by five new `state.test.js` cases (each fails on the code before)
+and the `cluster` flow's opening, Studio asleep and never read.

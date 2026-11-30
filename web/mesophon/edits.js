@@ -23,8 +23,10 @@ export class Edits {
       (i) => i.board === board && i.ticket === ticket && (!op || i.op === op),
     );
   }
-  lost() {
-    this.items.clear();
+  // Every edit, or with `host` only those sent to that computer (T-1618).
+  lost(host) {
+    if (!host) return this.items.clear();
+    for (const [command, item] of this.items) if (item.host === host) this.items.delete(command);
   }
   purge(board) {
     for (const [command, item] of this.items) if (item.board === board) this.items.delete(command);
