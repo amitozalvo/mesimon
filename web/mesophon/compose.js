@@ -41,7 +41,7 @@ function destination(store, pictured) {
       note: "You can edit or unsend it until it lands." };
   if (store.live)
     return { link: "old", icon: "shield",
-      text: "This terminal’s mesimon is too old to take tickets from here. Update it on your Mac.",
+      text: "This terminal’s mesimon is too old to take tickets from here. Update it in mesimon on your machine.",
       note: "Sending needs a newer mesimon." };
   return { link: "old", icon: "moon",
     text: "Your terminal is out of reach, and when it was last live its mesimon kept no tickets for later. Update it, then open this page while it’s live.",
@@ -115,10 +115,10 @@ export function NewTicket({ store }) {
         <button type="submit" class="btn btn-quiet compose-send-top" disabled=${!ready}>Send</button>
       </header>
       <div class="compose-body">
-        <p class="compose-dest" data-link=${dest.link}>
+        ${(dest.link !== "live" || (store.identity?.boards.length || 0) > 1) && html`<p class="compose-dest" data-link=${dest.link}>
           <${Icon} name=${dest.icon} size=${16} />
           <span><strong>To ${board.title || "your board"}.</strong> ${dest.text}</span>
-        </p>
+        </p>`}
         <label class="field">Title<input id="new-title" type="text" dir="auto" maxlength="500" autocomplete="off"
           enterkeyhint="send" required autofocus placeholder="What needs doing?" value=${draft.title}
           readOnly=${!!draft.sending} onInput=${(e) => store.setComposer("title", e.currentTarget.value)} /></label>
@@ -364,6 +364,9 @@ export const parksAgent = (store, ticket) => store.canEdit("park") && PARKS.incl
 function CrownChoice({ store, ticket, pre = "card" }) {
   if (!store.canEdit("crown")) return null;
   const holder = !ticket.crown && store.board.tickets.find((t) => t.crown);
+  // The card's sheet offers no move of a crown another ticket wears (T-1600);
+  // the ticket page's Details keeps it, naming the one it would leave.
+  if (holder && pre === "card") return null;
   const noPlaybook = !ticket.crown && store.board.hasCrownDocs === false;
   return html`<div class="card-crown">
     <button id=${`${pre}-crown`} type="button" class="btn btn-quiet" disabled=${store.editWaiting(ticket, "crown")}

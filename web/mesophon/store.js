@@ -2611,7 +2611,7 @@ export class Store {
     // The relay answered and the terminal did not (T-1219): say that the
     // terminal is away while the page keeps trying, not only "Reconnecting".
     if (state === "reconnecting" && this.terminalAway)
-      this.status = "Your terminal is away: the relay answers, the terminal does not. Trying again…";
+      this.status = "Terminal away · waiting for mesimon";
     let revocationSaved;
     if (state === "revoked" || state === "unverified") {
       if (this.active) {
@@ -3444,7 +3444,7 @@ export class Store {
       // A retry loop already says what it is doing (T-639).
       if (this.phase !== "reconnecting") {
         this.phase = "checking";
-        this.status = "Checking the connection… The board shown is the last one received.";
+        this.status = "Checking the connection…";
       }
       this.sync();
       this.connection.tick();

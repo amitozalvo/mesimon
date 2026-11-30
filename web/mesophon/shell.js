@@ -105,11 +105,11 @@ function Pairing({ store, hidden }) {
       <${Shin} size="medium" scale=${5} light="calm" />
       <h1 id="welcome-title">Remote Control</h1>
       <p class="onboarding-hero">Your board,<br />in your pocket.</p>
-      <p class="onboarding-lede">Pair this browser with mesimon on your Mac. What passes between them is sealed end to end.</p>
+      <p class="onboarding-lede">Pair this browser with mesimon on your machine. What passes between them is sealed end to end.</p>
       <ol class="steps">
-        <li><span class="step">1</span><span>On your Mac, press <kbd>Esc</kbd>, then <strong>Sharing › Remote Control</strong>.</span></li>
+        <li><span class="step">1</span><span>In mesimon, press <kbd>Esc</kbd>, then <strong>Sharing › Remote Control</strong>.</span></li>
         <li><span class="step">2</span><span>Choose <strong>Pair a browser</strong>.</span></li>
-        <li><span class="step">3</span><span>Scan its QR code with this phone’s camera, or type the code. It works once, for ten minutes.</span></li>
+        <li><span class="step">3</span><span>Scan its QR code with your camera, or type the code. It works once, for ten minutes.</span></li>
       </ol>
       ${store.install.apple && !store.install.standalone && html`<p class="onboarding-tip" id="install-tip"><${Icon} name="smartphone" size=${14} /><span>On iPhone or iPad, add this page to your Home Screen first (Share, then Add to Home Screen), then pair from there: the Home Screen app keeps its own pairing.</span></p>`}
       <form id="pair-form" onSubmit=${(e) => { e.preventDefault(); store.pair(); }}>
@@ -230,7 +230,7 @@ function About({ store }) {
       <${Hop} icon="cloud" name="Relay" state=${link === "relay" ? "Unreachable" : link === "nonet" ? "Unknown" : "Reachable"} ok=${!["relay", "nonet"].includes(link)} />
       <${Hop} icon="terminal" name="Your terminal" state=${terminal} ok=${link === "live"} />
     </ol>
-    ${link === "asleep" && html`<p class="side-note">Your Mac may be asleep, or mesimon isn’t running. If this lasts, check that the board still lists this browser under Remote Control.</p>`}
+    ${link === "asleep" && html`<p class="side-note">Your machine may be asleep, or mesimon isn’t running. If this lasts, check that the board still lists this browser under Remote Control.</p>`}
     <p class="side-note"><${Icon} name="lock" size=${13} /><span>End-to-end encrypted. The relay routes sealed envelopes it cannot read.</span></p>
   </section>`;
 }
@@ -312,7 +312,7 @@ function Settings({ store }) {
       </header>
       <div class="compose-body settings" data-page=${themed ? "theme" : "home"}>
         <div class="settings-home" hidden=${themed}>
-          <h3 class="set-head">This phone</h3>
+          <h3 class="set-head">This device</h3>
           <div class="set-list">
             <button id="settings-theme" type="button" class="set-row" onClick=${() => store.showSettingsPage("theme")}>
               <span class="set-icon"><${Icon} name="palette" size=${16} /></span>
@@ -335,7 +335,7 @@ function Settings({ store }) {
                 onChange=${(e) => store.setHaptics(e.currentTarget.checked)} /></label>`}
             <button id="alerts" type="button" class="set-row" onClick=${() => store.enableAlerts()}>
               <span class="set-icon"><${Icon} name="bell" size=${16} /></span>
-              <span class="set-label">Alerts on this phone${store.alertStatus && html`<small id="alert-status">${store.alertStatus}</small>`}</span>
+              <span class="set-label">Alerts on this device${store.alertStatus && html`<small id="alert-status">${store.alertStatus}</small>`}</span>
               <span class="set-value">${alerts}</span></button>
             <${Install} store=${store} />
           </div>
@@ -494,7 +494,7 @@ function WorkList({ store, bp }) {
       <div class="list-heading">
         <h2 id="list-title">${{ agents: "Inbox", board: "Board", sent: "Sent", find: "Find" }[mode]}</h2>
         <span id="count">${count}</span>
-        ${board?.cached && html`<span class="chip chip-quiet">As of ${lastSeen(board)}</span>`}
+        ${board?.cached && !(mode === "agents" && board.tickets.length && !["live", "connecting"].includes(store.link)) && html`<span class="chip chip-quiet">As of ${lastSeen(board)}</span>`}
         ${bp === "desktop" && html`<${NewTicketButton} store=${store} board=${board} id="new-ticket" cls="btn btn-pri new-ticket" />`}
       </div>
       ${(mode === "find" || (mode !== "sent" && bp !== "phone")) && html`<label class="search"><${Icon} name="search" size=${16} /><span class="sr-only">Find a ticket</span>

@@ -102,6 +102,10 @@ export class Sent {
   waiting(board) {
     return this.forBoard(board).filter((i) => waitingStatuses.includes(i.status));
   }
+  // Refused or unknown: kept until the reader dismisses it (T-1600).
+  stuck(board) {
+    return this.forBoard(board).filter((i) => i.status === "rejected" || i.status === "unknown");
+  }
   // What needs the reader: still on its way, or did not land.
   unsettled(board) {
     return this.items.filter((i) => i.board === board && !settled.includes(i.status)).length;

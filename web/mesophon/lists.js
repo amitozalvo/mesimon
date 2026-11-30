@@ -8,6 +8,7 @@ import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
 import { CodeBox, DIALOG_OMITTED, RequestFields, TrustAccept, answerable, optionButton, requestFields } from "./dialogs.js";
 import { startWaiting } from "./starts.js";
+import { copyText } from "./markdown.js";
 import { answerBusy, receiptTick } from "./sessions.js";
 import { RECENT_MS, omittedWords, digestWords, needsYou } from "./board.js";
 
@@ -367,16 +368,24 @@ function Asleep({ store }) {
   if (link === "live" || link === "connecting") return null;
   const nonet = link === "nonet" || link === "relay";
   const seen = lastSeen(store.board);
+  const title = link === "nonet" ? "You’re offline" : link === "relay" ? "The relay is out of reach" : "Your terminal is out of reach";
+  // A board with tickets keeps its room: one line that opens the
+  // Connection page, where the whole explanation is (T-1600).
+  if (store.board?.tickets.length)
+    return html`<button id="away-note" type="button" class="away-note" aria-label=${`${title}. Open connection details`}
+      onClick=${() => store.openSettings(true)}>
+      <${Icon} name=${nonet ? "wifiOff" : "moon"} size=${16} />
+      <span>${title}<small>${seen ? `Last seen ${seen}` : "Not seen yet"} · tap for details</small></span></button>`;
   return html`<section class="hero" aria-label="Connection">
     <div class="hero-top">
       <${Shin} size="medium" scale=${3} mood=${nonet ? "surprised" : "asleep"} light="dim" />
       <div>
-        <h3>${link === "nonet" ? "You’re offline" : link === "relay" ? "The relay is out of reach" : "Your terminal is out of reach"}</h3>
+        <h3>${title}</h3>
         <p class="hero-sub">${seen ? `Last seen ${seen}` : "Not seen yet"}</p>
       </div>
     </div>
     <p class="hero-body">${link === "asleep"
-      ? `Your Mac may be asleep, or mesimon isn’t running. This is the board as it was then. ${store.collects
+      ? `Your machine may be asleep, or mesimon isn’t running. This is the board as it was then. ${store.collects
         ? store.active?.mailPrompts
           ? "Tickets and messages to awake agents wait for it; answering and starting agents need it back."
           : "Tickets wait for it; answering and prompting need it back."
@@ -385,13 +394,32 @@ function Asleep({ store }) {
   </section>`;
 }
 
+// A ticket the terminal refused, or whose delivery is unknown (T-1600): it
+// stays in Waiting until dismissed, its words one press from being copied.
+function Stuck({ store, item }) {
+  const words = [item.title, item.description].filter(Boolean).join("\n\n");
+  return html`<article class="ticket card stuck" data-id=${item.id} data-status=${item.status}>
+    <span class="ticket-meta"><span>${item.status === "unknown" ? "Unknown" : "Not created"}</span><span>${clock(item.at)} · → ${item.column}</span></span>
+    <span class="ticket-title" dir="auto">${item.title}</span>
+    <span class="field-note">${item.status === "unknown"
+      ? "The terminal may have created it: check the board before you send it again."
+      : item.message || "The terminal refused it."}</span>
+    <span class="sent-actions">
+      <button type="button" class="btn btn-quiet stuck-copy" onClick=${async () => store.say((await copyText(words)) ? "Copied" : "Could not copy")}>Copy text</button>
+      <button type="button" class="btn btn-quiet stuck-dismiss" onClick=${() => store.discardSent(item.id)}>Dismiss</button>
+    </span>
+  </article>`;
+}
+
 // Tickets written here that have not landed yet (T-497): what waits in this
 // browser or at the relay, as the Board's ghosts. One opens Sent.
 function Waiting({ store }) {
   const waiting = store.sent.waiting(store.active?.pin.board);
-  if (!waiting.length) return null;
-  return html`<${Group} label="Waiting to land" count=${waiting.length}>
-    <div class="cards">${waiting.map((item) => html`<${Ghost} key=${item.id} store=${store} item=${item} column=${true} />`)}</div>
+  const stuck = store.sent.stuck(store.active?.pin.board);
+  if (!waiting.length && !stuck.length) return null;
+  return html`<${Group} label="Waiting to land" count=${waiting.length + stuck.length}>
+    <div class="cards">${waiting.map((item) => html`<${Ghost} key=${item.id} store=${store} item=${item} column=${true} />`)}
+      ${stuck.map((item) => html`<${Stuck} key=${item.id} store=${store} item=${item} />`)}</div>
   </${Group}>`;
 }
 
@@ -589,18 +617,20 @@ function SentItem({ store, board, item }) {
 
 // Find (T-1208), a narrow screen's fourth tab: the tickets the words match,
 // or the last few touched while there are none. It lists tickets and
-// nothing else: the things to do it once held were taken out by the
-// person's decision, and Sent with them, which has no way in on a narrow
-// screen but a ticket still waiting to land (its ghost) until it is given
-// a place of its own.
+// Sent's way in (T-1600): the things to do it once held were taken out by
+// the person's decision, and Sent's entry is back, since a narrow screen has
+// no other way to it but a ticket still waiting to land.
 export function FindList({ store, board }) {
   const query = board.search.trim();
   const hits = board.found();
+  const unsettled = store.sent.unsettled(store.active?.pin.board);
   return html`
     ${hits.length > 0 && html`<${Group} label=${query ? "Tickets" : "Recent"} count=${hits.length}>
       <div class="cards">${hits.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
     </${Group}>`}
     ${query && !hits.length && html`<p class="empty">No tickets match your search.</p>`}
+    <button id="find-sent" type="button" class="btn btn-quiet find-sent" onClick=${() => store.setMode("sent")}>
+      <${Icon} name="send" size=${16} /><span>Sent</span>${unsettled > 0 && html`<span class="badge badge-quiet" aria-label=${`${unsettled} not landed yet`}>${unsettled}</span>`}</button>
   `;
 }
 

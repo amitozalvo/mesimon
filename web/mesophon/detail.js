@@ -217,7 +217,7 @@ function Output({ store, ticket, entry, live }) {
 // words: the press starts or wakes, and why it cannot when it cannot.
 function startPlaceholder(store, ticket, asleep) {
   const who = asleep ? ticket.agent.provider : "an agent";
-  if (!store.live) return `${asleep ? "Waking" : "Starting"} ${who} needs your terminal back.`;
+  if (!store.live) return `Needs your terminal connected to ${asleep ? "wake" : "start"} ${who}`;
   if (startWaiting(store.startOf(ticket))) return `${asleep ? "Waking" : "Starting"} ${who}…`;
   return asleep ? `Wake ${who} with these words…` : "Start an agent with these words…";
 }
@@ -477,7 +477,7 @@ function Composer({ store, ticket, entry, live }) {
       <div class="composer" data-starts=${String(starts)} data-shell=${String(shell)}>
         <${ShellNote} id="shell-note" text=${entry?.draft} />
         <textarea id="prompt" ref=${field} aria-label=${starts ? "First prompt" : "Prompt"} aria-describedby="target" rows="1" dir="auto"
-          placeholder=${entry?.why && agent ? "Say what to do differently…" : mails ? `Message ${agent.provider} · it waits for your terminal…` : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? `Message ${agent.provider}…` : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
+          placeholder=${entry?.why && agent ? "Say what to do differently…" : mails ? `Message ${agent.provider}…` : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? `Message ${agent.provider}…` : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
           required=${!starts} disabled=${fieldOff}
           value=${entry?.draft || ""} onInput=${(e) => {
             mark(e);
@@ -516,7 +516,7 @@ function Composer({ store, ticket, entry, live }) {
           ${mails
             ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${letter
                 ? "One message waits for this ticket · take it back to change it."
-                : `Waits for your terminal, then queues for ${agent.provider}.`}</span></p>`
+                : "Queues when your terminal is back"}</span></p>`
             : starts
             ? null
             : html`<label class="chip-pick mode-pick"><span class="sr-only">Delivery</span>
@@ -714,6 +714,11 @@ export function crownSentence(touch) {
 function CrownLine({ store, ticket }) {
   const touch = ticket && crownTouch(store.board, ticket);
   if (!touch) return null;
+  // The crown's own woken ticket, a page with no conversation, and a
+  // conversation not yet read say nothing here (T-1600).
+  if (ticket.crown && touch.action === "woke") return null;
+  if (ticket.agent && store.chatShown === false) return null;
+  if (ticket.agent && store.chatCapable && !store.entry?.chat) return null;
   if (ticket.agent && store.chatShown && store.entry?.chat?.acts) return null;
   const ago = agoWords(store.board, touch.at);
   return html`<div id="crown-line" class="crown-line">
@@ -728,7 +733,7 @@ function seatWords(store, agent) {
   const it = agent ? "it" : "one";
   if (!store.startsAgents || (store.live && !store.canStart))
     return `${what} ${agent ? "Wake" : "Start"} ${it} at your terminal.`;
-  return store.live ? what : `${what} ${agent ? "Waking" : "Starting"} ${it} needs your terminal back.`;
+  return what;
 }
 
 // The divider between the ticket and a note's pane (T-701): the note's name
@@ -827,7 +832,7 @@ export function Detail({ store, bp }) {
             </div>`}
             ${seatOpen && html`<div class="agent-line" role="group" aria-label="Agent">
               <p id="agent-state">${seatWords(store, agent)}</p>
-              ${store.startsAgents && html`<${StartButton} store=${store} ticket=${ticket} />`}
+              ${store.startsAgents && store.live && html`<${StartButton} store=${store} ticket=${ticket} />`}
             </div>`}
             ${ticket && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
             <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} />

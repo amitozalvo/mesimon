@@ -245,7 +245,7 @@ function TrustCard({ ticket, trust, off, send }) {
   return html`<section id="attention" class="attention" aria-label="Agent needs your answer">
     <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Trust this folder</span></h3>
     ${trust.folder && html`<${CodeBox} key=${trust.request} cls="attention-code" text=${trust.folder} what="folder" />`}
-    <p class="attention-note">${harness} asks before it works in a folder for the first time. You started this agent from mesimon; accepting presses Yes in its terminal, as you would there, and it goes on with its brief. To decline, answer in the terminal: No ends the agent.</p>
+    <p class="attention-note">${harness} asks before working in a folder for the first time. Accepting presses Yes in its terminal and it goes on with its brief. To decline, answer there: No ends the agent.</p>
     <div class="attention-actions"><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>
   </section>`;
 }

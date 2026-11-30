@@ -743,7 +743,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     await openSheet();
     await sheet.waitFor({ state: "visible" });
     assert.equal(await page.evaluate(() => document.activeElement.id), "new-title");
-    assert.match(await sheet.locator(".compose-dest").textContent(), /lands right away/);
+    assert.equal(await sheet.locator(".compose-dest").count(), 0, "one board, live: nothing to say about where it lands");
     assert(await page.locator("#send-ticket").isDisabled());
     await page.locator("#new-title").fill("Phone ticket <b>stays text</b>");
     await page.locator("#new-description").fill("Line one\nLine two");
@@ -899,7 +899,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
         }),
     );
     // The relay answers and the terminal does not: the line says so (T-1219).
-    assert.deepEqual(strip, ["Your terminal is away: the relay answers, the terminal does not. Trying again…|true"]);
+    assert.deepEqual(strip, ["Terminal away · waiting for mesimon|true"]);
     await page.locator("#quick-more").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /waits at the relay/);
@@ -1947,10 +1947,10 @@ async function startFlow(browser, engineName, size, viewport) {
       fixture.channel().close();
     });
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
-    assert(await pageStart.isDisabled());
-    assert.match(await page.locator("#agent-state").textContent(), /needs your terminal back/);
+    assert.equal(await pageStart.count(), 0, "the seat's button is not drawn while the terminal is away");
+    assert.equal(await page.locator("#agent-state").textContent(), "No agent on this ticket.");
     assert(await prompt.isDisabled(), "the field is off while the terminal is away");
-    assert.equal(await prompt.getAttribute("placeholder"), "Starting an agent needs your terminal back.");
+    assert.equal(await prompt.getAttribute("placeholder"), "Needs your terminal connected to start an agent");
     await shot("start-away");
 
     // An older host, live again, offers no start anywhere.
@@ -2887,17 +2887,11 @@ async function crownFlow(browser, engineName, size, viewport) {
 
     // Another ticket: the sheet names the one it leaves, and Undo gives it back.
     await open("ticket-5");
-    assert.equal((await press.textContent()).trim(), "Wear the crown");
-    assert.equal(await page.locator(".card-crown .field-note").textContent(), "T-3 wears it now. This moves it here.");
+    assert.equal(await press.count(), 0, "the sheet offers no move of a crown another ticket wears");
+    assert.equal(await page.locator(".card-crown").count(), 0);
     await shot("crown-sheet");
-    await press.click();
-    assert.deepEqual(await lastEdit(), { op: "crown", ticket: "ticket-5", on: true });
-    await toast("T-5 wears the crown");
-    assert.deepEqual(await wearers(), ["ticket-5"]);
-    await shot("crown-toast");
-    await page.locator("#toast-action").click();
-    assert.deepEqual(await lastEdit(), { op: "crown", ticket: "ticket-3", on: true });
-    await toast("T-3 wears the crown");
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
     assert.deepEqual(await wearers(), ["ticket-3"]);
 
     // On the ticket that wears it, the press takes it off.
@@ -3539,7 +3533,7 @@ async function shelfFlow(browser, engineName, size, viewport) {
     await page.reload();
     await until(page, () => document.querySelector('.ticket[data-id="shelf-1"]'));
     assert.equal(await page.evaluate(() => fixture.peeks), 1);
-    assert.match(await page.locator("#work-list").textContent(), /As of/);
+    assert.match(await page.locator("#away-note").textContent(), /Last seen/);
     assert.match(await page.locator('.ticket[data-id="shelf-1"]').textContent(), /Shelf said this/);
     assert(!(await page.locator("body").textContent()).includes("Forged board"), "the relay's own copy is not read");
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();
@@ -3610,7 +3604,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await away();
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
     await open("ticket-0");
-    assert.match(await page.locator("#prompt").getAttribute("placeholder"), /waits for your terminal/);
+    assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "Message claude…");
     // Too long to wait at the relay (T-896): refused in words that say how
     // much to cut, the draft kept and nothing sealed, before the sheet.
     const long = "x".repeat(16 * 1024 + 3000);
@@ -3621,7 +3615,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
     assert(await sheet.isHidden());
     await page.locator("#prompt").fill("Written while away");
-    assert.match(await page.locator("#away-what").textContent(), /Waits for your terminal, then queues for claude/);
+    assert.match(await page.locator("#away-what").textContent(), /Queues when your terminal is back/);
 
     // The first send explains, and Cancel sends nothing.
     await page.locator("#send").click();
@@ -4584,7 +4578,7 @@ async function refusedFlow(browser, engineName) {
     await page.evaluate(() => localStorage.setItem("fixture-refuse", "1"));
     await page.reload();
     await until(page, () => fixture.auths.length > 0 && fixture.sockets.some((s) => s.readyState === 3));
-    await until(page, () => /Reconnecting|Connecting|Trying again/.test(document.querySelector("#connection").textContent));
+    await until(page, () => /Reconnecting|Connecting|Terminal away/.test(document.querySelector("#connection").textContent));
     identity = await stored();
     assert.equal(identity.credential, "fixture-2");
     assert.deepEqual(identity.boards.map((b) => b.pin.board), ["board-a"]);
@@ -4923,7 +4917,7 @@ async function keptFlow(browser, engineName) {
     // The list, from memory, with no ticket open (T-742).
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "false", "the kept copy opens on the list");
-    assert.match(await page.locator("#work-list").textContent(), /As of/);
+    assert.match(await page.locator("#away-note").textContent(), /Last seen/);
     assert.equal(await page.locator("#shell").getAttribute("data-link"), "relay");
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "the kept page opens no socket");
     await page.locator("#new-ticket-fab").click();
@@ -5347,7 +5341,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       // The relay answered and the terminal fell silent: the retry's
       // line says the terminal is away (T-1219).
       await until(page, () =>
-        /Reconnecting|Trying again/.test(document.querySelector("#connection").textContent),
+        /Reconnecting|Terminal away/.test(document.querySelector("#connection").textContent),
       );
       assert(await page.locator("#send").isDisabled());
       await page.evaluate(() => {
@@ -5506,10 +5500,11 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.equal(await page.locator("#search").count(), 0, "no field over a phone's Inbox");
       await mode("find");
       assert.equal(await page.locator("#list-title").textContent(), "Find");
-      // Find lists tickets and nothing else (T-1208, the person's
-      // decision): no things to do, and no way into Sent from here.
-      assert.equal(await page.locator(".find-do, #find-sent, #find-new, #find-theme").count(), 0);
-      assert.equal(await page.locator('button[data-mode="sent"]').locator("visible=true").count(), 0, "Sent has no tab on a phone");
+      // Find lists tickets and Sent's way in (T-1600, the person's
+      // decision overturning T-1208's): no other things to do.
+      assert.equal(await page.locator(".find-do, #find-new, #find-theme").count(), 0);
+      assert.equal(await page.locator("#find-sent").count(), 1, "Sent's way in, from Find");
+      assert.equal(await page.locator('button[data-mode="sent"]').locator("visible=true").count(), 0, "Sent has no tab on a phone, only its entry in Find");
       assert(await page.locator(".ticket").count() > 0, "the last few touched, before any words");
     }
     await page.locator("#search").fill("nothing-matches");

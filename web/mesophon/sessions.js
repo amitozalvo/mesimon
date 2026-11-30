@@ -241,7 +241,7 @@ function deliveryWords(status, reply, receipt) {
       answered: receipt.said ? `${receipt.said}.` : "Answered.",
       input_sent: `${receipt.said || "Answered"} · the agent has not confirmed it yet.`,
       submitted:
-        "Submitted to the agent. This confirms input delivery, not completion.",
+        "Submitted to the agent. Input delivered, not completion.",
       rejected: reply.message
         ? `Rejected: ${reply.message}`
         : "Prompt rejected. Check the agent before trying again.",
