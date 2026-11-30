@@ -91,9 +91,15 @@ pub(super) fn check_directory(
 ) -> Option<Checked> {
     let anchors =
         if state.trust_anchors.is_empty() { &state.verified_owners } else { &state.trust_anchors };
-    let seat =
-        verify::verify_owner_graph(anchors, &state.revoked_devices(), board, members, author)
-            .ok()?;
+    let seat = verify::verify_owner_graph(
+        anchors,
+        &known_seat(state),
+        &state.revoked_devices(),
+        board,
+        members,
+        author,
+    )
+    .ok()?;
     let mut verified = BTreeMap::new();
     for m in &members.members {
         let pin = VerifiedMember::from_shared(m)?;
@@ -117,6 +123,24 @@ pub(super) fn check_directory(
         return None;
     }
     Some(Checked { verified, seat })
+}
+
+/// What this device already knows of the seat, which no directory moves:
+/// each saved entry epoch, and the genesis owner it learned first.
+fn known_seat(state: &TeamState) -> verify::Known {
+    let genesis = state.genesis_owner.as_ref().and_then(|id| {
+        state
+            .seat_tenure
+            .get(id)
+            .map(|t| t.public)
+            .or_else(|| state.trust_anchors.get(id).copied())
+            .or_else(|| state.verified_members.get(id).map(|p| p.public))
+            .filter(|p| p.id().to_hex() == *id)
+    });
+    verify::Known {
+        entered: state.seat_tenure.iter().map(|(id, t)| (id.clone(), t.from)).collect(),
+        genesis,
+    }
 }
 
 /// Make a verified directory this device's authority, in one change: the
@@ -167,12 +191,12 @@ pub(super) fn commit_directory(
             state.revocations.push(r);
         }
     }
-    // Tenure only narrows: a later directory may add a revocation, never
-    // lift one, and an entry epoch never moves later.
+    // An entry epoch, once known, never moves (a directory can neither
+    // backdate nor forward-date it), and a later directory may add a
+    // revocation, never lift one.
     for (id, t) in checked.seat.tenure {
         match state.seat_tenure.get_mut(&id) {
             Some(held) if held.public == t.public => {
-                held.from = held.from.min(t.from);
                 held.until = held.until.min(t.until);
             }
             Some(_) => {}

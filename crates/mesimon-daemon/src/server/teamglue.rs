@@ -701,14 +701,6 @@ impl Daemon {
             Ok(update) => update,
             Err(e) => return err(e.to_string()),
         };
-        // This computer's place in its seat goes with it (C2), best effort:
-        // the sign-out completes here whatever the relay answers, or if it
-        // answers nothing. The executor still carries this credential.
-        let me =
-            self.team.device.as_ref().filter(|d| d.credential.is_some()).and_then(|d| d.keys());
-        if let Some(keys) = me {
-            self.team.call(Tag::ReleaseSelf, Request::ReleaseSeatDevice { device: keys.id() });
-        }
         if let Some(saved) = saved {
             if self.team.device.as_ref().is_none_or(|d| !d.same_identity(&saved)) {
                 return err("the saved relay identity changed");
@@ -716,6 +708,15 @@ impl Daemon {
             if let Err(e) = lock.remove() {
                 return err(format!("could not remove the identity: {e}"));
             }
+        }
+        // This computer's place in its seat goes with it (C2), once the local
+        // sign-out can no longer be refused, and best effort: it completes
+        // here whatever the relay answers, or if it answers nothing. The
+        // executor still carries this credential.
+        let me =
+            self.team.device.as_ref().filter(|d| d.credential.is_some()).and_then(|d| d.keys());
+        if let Some(keys) = me {
+            self.team.call(Tag::ReleaseSelf, Request::ReleaseSeatDevice { device: keys.id() });
         }
         self.team.device = None;
         self.team.boards.clear();

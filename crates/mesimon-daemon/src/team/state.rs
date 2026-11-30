@@ -296,10 +296,17 @@ impl TeamState {
     }
 
     /// The owner this device trusts first: itself on a board it shared, the
-    /// owner its invite names on a board it joined. It anchors the seat.
+    /// owner its invite names on a board it joined. It anchors the seat, as
+    /// its genesis owner: entered at epoch 0, which no directory moves.
     pub fn pin_owner(&mut self, public: DevicePublic, display_name: String) {
         let id = public.id().to_hex();
         self.verified_owner = Some(id.clone());
+        self.genesis_owner.get_or_insert_with(|| id.clone());
+        self.seat_tenure.entry(id.clone()).or_insert(crate::team::verify::Tenure {
+            public,
+            from: 0,
+            until: u32::MAX,
+        });
         self.trust_anchors.insert(id.clone(), public);
         self.verified_owners.insert(id.clone(), public);
         self.verified_members
@@ -314,6 +321,8 @@ impl TeamState {
         self.trust_anchors.clear();
         self.verified_owners.clear();
         self.verified_owner = None;
+        self.genesis_owner = None;
+        self.seat_tenure.clear();
     }
 
     /// The board id, for the seat's readers (E1).

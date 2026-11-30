@@ -55312,6 +55312,23 @@ Cold review (round 1, T-1543 Carbon, five items), each pinned by a test that fai
    that verifies under a key the anchors or the directory name, 0 only for an anchor no
    certificate names. It can no longer sign a revocation dated before it joined.
 
+Cold review (round 2, T-1543 Carbon): **round 1's item 5 still let entry epochs be forged.**
+`anchor_entry` took any certificate naming an anchor that verified under any key the directory
+listed, and `reachable` let a certificate name its own issuer and be dated before its issuer
+entered. So a co-owner admitted at 2 could backdate itself to 0 (a self-certificate, or
+throwaway keys `Z1 -> Z2 -> B`) and revoke the genesis owner at 1, and a poison certificate
+naming the genesis owner at `u32::MAX` gagged every revocation it signed. Now a certificate
+counts only if it is causal (never naming its issuer, dated no earlier than the issuer entered,
+signed by it, its issuer reached first); an anchor's entry is fixed where this device knows it
+(`verify::Known`: its saved tenure, and the genesis owner at 0, pinned by `pin_owner` and taken
+from the state before the directory's word) and otherwise derived only along causal chains from
+those roots; `commit_directory` never moves a saved entry epoch, only narrows `until`. Pinned by
+`a_co_owner_cannot_backdate_its_entry_to_revoke_the_genesis_owner` (red with the causality rules
+dropped) and `a_poison_certificate_cannot_forward_date_the_genesis_owner`. Also: sign-out sends
+its self-release only once the local sign-out can no longer be refused. Verified: `cargo ut`
+green, no rerun; `cargo build --workspace`; `team_link_e2e::` and `relay_sign_in_e2e::`;
+`git diff --check`.
+
 Verified: after the review, `cargo ut` green with no rerun; `cargo build --workspace`;
 `py_compile fake_relay.py`; `team_link_e2e::` (both) and `relay_sign_in_e2e::` together;
 `git diff --check`. First round: `cargo ut` (one red, `agents::codex::runtime::tests::working_relay_survives_descendant_esrch`,
