@@ -55806,5 +55806,26 @@ Tests changed by decision: the two auto-revoke tests now pin the notice and the 
 the vault test pins the refused replacement; the withdrawn-browser test pins the watermark; the
 note test pins the taint on the target ticket.
 
+Cold review (T-1543 Carbon), two blockers, two fixes and a nit, each pinned:
+
+1. **The seat's Remote Control lives in `team.json`** (`TeamState.seat_control`, the
+   `SeatControlCache` moved out of `mesophon.rs`): a computer with Remote Control off, or turned
+   off, kept the siblings' boards and the withdrawal watermarks in memory only, so after a restart
+   past the seat-control record a lost Mac's browsers were owed nothing. Saved before
+   `mesophon.json` on every change; `mesophon.json`'s copy seeds it once and stays for an older
+   build (`the_seats_remote_control_survives_a_restart_with_remote_control_off`).
+2. **The per-author share counts held-back records only**: it ran on an intent about to apply too,
+   so the parent ticket that unblocks 128 waiting notes was itself dropped. A record dropped past
+   the share, or expired, now names its revision as the relay's head (`remember_rejected_head`), so
+   the next edit of the object never wedges on `StaleRevision`
+   (`a_member_at_its_share_still_has_the_parent_that_unblocks_it_applied`,
+   `a_dropped_or_expired_record_leaves_its_head_for_the_next_edit`).
+3. `team_expected_local_digest` and `team_apply_ticket` share one rule for a teammate's maker,
+   stamp (the intent's `applied_at`, never a second clock read) and order
+   (`team_incoming_order`), so a retry after a crash matches its intent.
+4. A note deleted here that a contributor's record moves to another ticket is put back by the seat's
+   leader as its tombstone on its own ticket, over the relay's head (a note still here goes again).
+5. `canonical_number` and the solo counter stay within `MAX_KEY_NUMBER`.
+
 `team.json` and `mesophon.json` gained defaulted fields: the full workspace suite is owed after
 merge.

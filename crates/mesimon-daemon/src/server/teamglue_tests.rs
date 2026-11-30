@@ -819,7 +819,7 @@ fn retained_bytes_are_bounded_independently_of_count() {
     let mut oversized = candidate.clone();
     oversized.record.ciphertext.resize(MAX_PENDING_BYTES, 0);
     b.d.team.state.as_mut().unwrap().pending_records.push(deferred(oversized));
-    assert!(!b.d.team_can_retain(&b.record(ulid::Ulid::new(), 1, 0, ticket("another"))));
+    assert!(!b.d.team_can_retain(&b.record(ulid::Ulid::new(), 1, 0, ticket("another")), true));
     assert_eq!(b.state().pending_records.len(), 1);
     assert!(b.d.team.retention_full);
 }
@@ -3580,11 +3580,12 @@ fn one_authors_deferred_records_are_capped_without_pausing_the_board() {
         b.d.team.state.as_mut().unwrap().pending_records.push(PendingRecord::deferred(r));
     }
     let r = theirs(&b);
-    assert!(!b.d.team_can_retain(&r), "past the author's share");
+    assert!(!b.d.team_can_retain(&r, true), "past the author's share");
     assert!(!b.d.team.retention_full, "nobody else's sync pauses");
     assert!(b.d.team.error.as_deref().unwrap().contains("Kai"), "named");
     let owners = b.record(ulid::Ulid::new(), 1, 0, ticket("owner's"));
-    assert!(b.d.team_can_retain(&owners), "the owner's still waits");
+    assert!(b.d.team_can_retain(&owners, true), "the owner's still waits");
+    assert!(b.d.team_can_retain(&r, false), "an intent about to apply is no deferral");
     // A record held past its week is let go.
     let state = b.d.team.state.as_mut().unwrap();
     for p in &mut state.pending_records {
@@ -3717,4 +3718,115 @@ fn a_teammates_ticket_words_are_scrubbed_and_checked() {
     assert!(made.created_by.starts_with("member:Eve"));
     assert!(made.tags.iter().all(|tag| tag.name.len() <= mesimon_core::board::TAG_MAX_BYTES
         && !tag.name.contains('\u{1b}')));
+}
+
+/// Cold review of T-1627 (BLOCKER 2a): a member at its share of held-back
+/// records still has a record that applies now applied: the parent ticket
+/// that unblocks its 128 waiting notes is never dropped by the quota.
+#[test]
+fn a_member_at_its_share_still_has_the_parent_that_unblocks_it_applied() {
+    let mut b = Bed::new();
+    let eve = DeviceKeys::generate();
+    b.with_writer(&eve, Role::Contributor);
+    let parent = ulid::Ulid::new();
+    for i in 0..MAX_AUTHOR_RECORDS {
+        let note = ulid::Ulid::new();
+        let body = project::note_body(parent, format!("note {i}"));
+        b.apply(b.record_by(&eve, ObjectId::from(note), 1, 0, body));
+    }
+    assert_eq!(b.state().pending_records.len(), MAX_AUTHOR_RECORDS, "held for their parent");
+    b.apply(b.record_by(&eve, ObjectId::from(parent), 1, 0, ticket("the parent")));
+    assert!(b.d.board.ticket(parent).is_some(), "the parent applies past the share");
+    b.d.team_retry_pending_records();
+    b.d.team_retry_pending_records();
+    assert_eq!(b.d.board.ticket(parent).unwrap().notes.len(), MAX_AUTHOR_RECORDS);
+}
+
+/// Cold review of T-1627 (BLOCKER 2b): a record dropped past its author's
+/// share, or expired, leaves the relay's head where an honest edit of the
+/// object names it as `expected`, so the outbox never wedges on it.
+#[test]
+fn a_dropped_or_expired_record_leaves_its_head_for_the_next_edit() {
+    let mut b = Bed::new();
+    let eve = DeviceKeys::generate();
+    b.with_writer(&eve, Role::Contributor);
+    let parent = ulid::Ulid::new();
+    for i in 0..MAX_AUTHOR_RECORDS {
+        let body = project::note_body(parent, format!("note {i}"));
+        b.apply(b.record_by(&eve, ObjectId::random(), 1, 0, body));
+    }
+    let dropped = ObjectId::random();
+    b.apply(b.record_by(&eve, dropped, 7, 0, project::note_body(parent, "past it".into())));
+    assert!(!b.state().pending_records.iter().any(|p| p.record.object == dropped));
+    assert_eq!(b.state().cas_revision(&dropped.to_hex()), Some(7), "the head is named");
+    let waiting = b.state().pending_records[0].record.clone();
+    for p in &mut b.d.team.state.as_mut().unwrap().pending_records {
+        p.deferred_ms = 1;
+    }
+    b.d.team_expire_pending();
+    assert!(b.state().pending_records.is_empty());
+    assert_eq!(
+        b.state().cas_revision(&waiting.object.to_hex()),
+        Some(waiting.revision),
+        "an expired record's head too"
+    );
+    b.d.team.state.as_mut().unwrap().enqueue(dropped, ticket("mine"), None);
+    let entry = b.state().outbox.iter().find(|o| o.object == dropped.to_hex()).unwrap().clone();
+    assert_eq!(entry.expected, Some(7), "the next edit names the relay's head");
+}
+
+/// Cold review of T-1627 (FIX 3): the digest a saved intent expects is the
+/// ticket the write makes, scrubbing and fallbacks included, so a retry
+/// after a crash matches it and sends nothing back.
+#[test]
+fn a_scrubbed_tickets_expected_digest_is_the_written_ticket() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    let shared = mesimon_core::team::SharedTicket {
+        title: "x".into(),
+        column: "TODO".into(),
+        order: "!!not an order".into(),
+        created_at: "<script>".into(),
+        created_by: "member:Eve\u{1b}[31m".into(),
+        ..Default::default()
+    };
+    let body = RecordBody::new(SharedObject::Ticket(shared.clone()));
+    let member = Principal::Remote { member: "Kai".into() };
+    let (expected, _) =
+        b.d.team_expected_local_digest(ObjectId::from(t), &body, &member, None, "@99");
+    b.d.team_apply_ticket(t, shared, &member, false, "@99").unwrap();
+    let made = b.d.board.ticket(t).unwrap();
+    assert_eq!(made.created_at, "@99", "the intent's own time, not a second clock read");
+    let written = project::digest(&b.d.team_ticket_body(made));
+    assert_eq!(expected, Some(written));
+}
+
+/// Cold review of T-1627 (FIX 4): a note deleted here, moved by a
+/// contributor's record to another ticket, is put back by the seat's
+/// leader as its tombstone on its own ticket, over the relay's head.
+#[test]
+fn a_deleted_note_moved_elsewhere_is_tombstoned_back_by_the_leader() {
+    let mut b = Bed::owner().sharing();
+    let eve = DeviceKeys::generate();
+    b.with_writer(&eve, Role::Contributor);
+    let (mine, other, note) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    b.d.team.state.as_mut().unwrap().note_tickets.insert(note, mine);
+    let moved = b.record_by(&eve, ObjectId::from(note), 5, 0, project::note_body(other, "x".into()));
+    assert_eq!(b.d.team_receive_record(moved), ApplyOutcome::Rejected);
+    let entry = b.state().outbox.iter().find(|o| o.object == ObjectId::from(note).to_hex()).cloned();
+    let entry = entry.expect("the leader queues the note's tombstone");
+    assert_eq!(entry.body, project::note_tombstone(mine));
+    assert_eq!(b.state().cas_revision(&ObjectId::from(note).to_hex()), Some(5), "over the head");
+    assert!(b.state().tainted_tickets.contains(&other));
+}
+
+/// Cold review of T-1627 (NIT 5): a board whose own counter ran past the
+/// range numbers its tickets within it, never from the counter past it.
+#[test]
+fn numbering_alone_stays_within_the_boards_range() {
+    let mut b = Bed::owner().sharing();
+    b.d.board.next_key = u64::MAX;
+    b.d.team_number_solo();
+    assert!(b.state().shared_next_key <= keys::MAX_KEY_NUMBER);
+    assert!(b.state().canonical_keys.values().all(|n| *n <= keys::MAX_KEY_NUMBER));
 }

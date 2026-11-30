@@ -18,9 +18,9 @@ pub const MAX_KEY_BATCH: u64 = 64;
 /// past it is refused, and allocation ends there rather than wrap or spin.
 pub const MAX_KEY_NUMBER: u64 = u32::MAX as u64;
 
-/// The number a `T-<n>` key names.
+/// The number a `T-<n>` key names, within the board's range (T-1627).
 pub fn canonical_number(key: &str) -> Option<u64> {
-    key.strip_prefix(KEY_PREFIX).and_then(|n| n.parse().ok()).filter(|n| *n > 0)
+    key.strip_prefix(KEY_PREFIX).and_then(|n| n.parse().ok()).filter(|n| accepts_canonical(*n))
 }
 
 pub fn canonical_key(n: u64) -> String {
@@ -131,6 +131,10 @@ mod tests {
         assert!(accepts_canonical(900) && accepts_canonical(MAX_KEY_NUMBER));
         assert!(!accepts_canonical(MAX_KEY_NUMBER + 1) && !accepts_canonical(u64::MAX));
         assert!(!accepts_canonical(0));
+        // A key past the range names no number (cold review of T-1627).
+        assert_eq!(canonical_number(&format!("T-{MAX_KEY_NUMBER}")), Some(MAX_KEY_NUMBER));
+        assert_eq!(canonical_number(&format!("T-{}", MAX_KEY_NUMBER + 1)), None);
+        assert_eq!(canonical_number(&format!("T-{}", u64::MAX)), None);
     }
 
     #[test]

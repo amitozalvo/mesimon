@@ -335,6 +335,46 @@ pub struct TeamState {
     /// new id is made from this verified copy once its chunks are gone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assembled: BTreeMap<String, (ulid::Ulid, ulid::Ulid)>,
+    /// The seat's Remote Control as this computer last read it (T-1620),
+    /// kept here since T-1627 whether Remote Control is on here or not: a
+    /// lost sibling's browsers and every browser's withdrawal survive a
+    /// restart and a Remote Control turned off.
+    #[serde(default, skip_serializing_if = "SeatControlCache::is_empty")]
+    pub seat_control: SeatControlCache,
+}
+
+/// The seat's Remote Control as this host last read it (T-1620): the other
+/// computers' boards, with the keys their owner chain certifies, and the
+/// browsers they paired, live or withdrawn. Withdrawn ones stay, so a
+/// stale copy of the seat never pairs one again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatControlCache {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<mesimon_core::team::SharedControlHost>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<mesimon_core::team::SharedControlPeer>,
+    /// Browser device id hex → its latest withdrawal anywhere in the seat,
+    /// epoch ms (T-1627). Never capped as the withdrawn entries are: a
+    /// pairing of that browser from at or before it is never adopted again,
+    /// however long ago its tombstone rolled off; an explicit pairing after
+    /// it still is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub withdrawn: BTreeMap<String, u64>,
+}
+
+impl SeatControlCache {
+    pub fn is_empty(&self) -> bool {
+        self.hosts.is_empty() && self.peers.is_empty() && self.withdrawn.is_empty()
+    }
+    /// Whether a pairing of `device` made at `at_ms` is past its latest
+    /// withdrawal.
+    pub fn admits(&self, device: &str, at_ms: u64) -> bool {
+        self.withdrawn.get(device).is_none_or(|w| at_ms > *w)
+    }
+    pub fn withdraw(&mut self, device: &str, at_ms: u64) {
+        let w = self.withdrawn.entry(device.to_owned()).or_insert(at_ms);
+        *w = (*w).max(at_ms);
+    }
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -427,6 +467,7 @@ impl TeamState {
             owed_control_revokes: BTreeSet::new(),
             note_tickets: BTreeMap::new(),
             assembled: BTreeMap::new(),
+            seat_control: SeatControlCache::default(),
         }
     }
 

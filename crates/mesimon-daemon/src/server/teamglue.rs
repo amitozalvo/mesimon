@@ -509,7 +509,7 @@ impl Daemon {
         self.team.ask_grant(self.ticks);
     }
 
-    fn team_save(&mut self) -> bool {
+    pub(super) fn team_save(&mut self) -> bool {
         if let Some(state) = &self.team.state {
             if let Err(e) = state.save(&self.paths.team_file()) {
                 self.team.error = Some(format!("saving sharing state: {e}"));
@@ -533,6 +533,12 @@ impl Daemon {
     /// whose seat this board is.
     pub(super) fn team_state(&self) -> Option<&TeamState> {
         self.team.state.as_ref()
+    }
+
+    /// This board's sharing state, to change (the seat's Remote Control
+    /// copy, T-1627); the caller saves it.
+    pub(super) fn team_state_mut(&mut self) -> Option<&mut TeamState> {
+        self.team.state.as_mut()
     }
 
     /// The sharing state, for another module's tests to stand a joined board.
@@ -2239,6 +2245,7 @@ impl Daemon {
             );
             if let Some(state) = self.team.state.as_mut() {
                 state.pending_records.retain(|p| !p.matches(&record));
+                state.remember_rejected_head(&record.object.to_hex(), record.revision);
                 self.team.state_dirty = true;
             }
         }
@@ -2275,7 +2282,11 @@ impl Daemon {
         }
     }
 
-    fn team_can_retain(&mut self, record: &StoredRecord) -> bool {
+    /// Whether `record` may wait here. `deferred`: it is held back (its key,
+    /// its author or its parent missing), not an intent about to apply; only
+    /// then does its author's share count (cold review of T-1627: a quota on
+    /// an intent would drop the very parent that unblocks the rest).
+    fn team_can_retain(&mut self, record: &StoredRecord, deferred: bool) -> bool {
         let Some(state) = self.team.state.as_ref() else { return false };
         if state.pending_records.iter().any(|p| p.matches(record)) {
             return true;
@@ -2283,8 +2294,11 @@ impl Daemon {
         // One author outside the seat holds back only its own share: past
         // it, its record goes, named, and nobody else's sync pauses.
         let author = record.record.author;
-        if !state.is_seat_owner(&author) {
-            let theirs = state.pending_records.iter().filter(|p| p.record.record.author == author);
+        if deferred && !state.is_seat_owner(&author) {
+            let theirs = state
+                .pending_records
+                .iter()
+                .filter(|p| p.publication.is_none() && p.record.record.author == author);
             let (count, bytes) = theirs.fold((0usize, 0usize), |(n, b), p| {
                 (n + 1, b + p.record.record.ciphertext.len())
             });
@@ -2339,12 +2353,17 @@ impl Daemon {
                 fail(self);
             }
         }
-        let can_retain = outcome != ApplyOutcome::Deferred || self.team_can_retain(&record);
+        let can_retain = outcome != ApplyOutcome::Deferred || self.team_can_retain(&record, true);
         let Some(state) = self.team.state.as_mut() else { return outcome };
         match outcome {
             ApplyOutcome::Deferred => {
                 if can_retain && !state.pending_records.iter().any(|p| p.matches(&record)) {
                     state.pending_records.push(PendingRecord::deferred(record.clone()));
+                } else if !can_retain && !self.team.retention_full {
+                    // Dropped past its author's share: the cursor passes it,
+                    // and the relay's head for the object is this revision,
+                    // which an honest edit names as `expected`.
+                    state.remember_rejected_head(&record.object.to_hex(), record.revision);
                 }
                 self.team.state_dirty = true;
             }
@@ -2542,11 +2561,16 @@ impl Daemon {
                     t
                 } else {
                     let state = self.team.state.as_ref();
+                    // As `team_apply_ticket` writes it (T-1627 review): the
+                    // same scrubbing and the same fallbacks, so a retry after a
+                    // crash matches the intent it saved.
                     mesimon_core::team::SharedTicket {
-                        created_by: if shared.created_by.starts_with("member:") {
-                            shared.created_by.clone()
+                        created_by: project::member_word(&shared.created_by)
+                            .unwrap_or_else(|| by.note_author()),
+                        created_at: if project::valid_stamp(&shared.created_at) {
+                            shared.created_at.clone()
                         } else {
-                            by.note_author()
+                            at.to_owned()
                         },
                         notes: Vec::new(),
                         deleted: false,
@@ -2583,7 +2607,7 @@ impl Daemon {
                     next.column = column;
                 }
                 next.title = sanitize_title(&shared.title);
-                next.order = shared.order.clone();
+                next.order = self.team_incoming_order(id, &shared.order);
                 next.archived = shared.archived;
                 next.tags = project::shared_tags(&shared.tags);
                 if !shared.notes.is_empty() {
@@ -2771,7 +2795,7 @@ impl Daemon {
                 // outside the note's own; the seat's leader puts the note
                 // back over the relay's head.
                 self.team_taint_ticket(target);
-                self.team_heal_note(id, &keys);
+                self.team_heal_note(id, owner, &keys);
                 return ApplyOutcome::Rejected;
             }
         }
@@ -2983,7 +3007,7 @@ impl Daemon {
                 }
             }
         }
-        if !self.team_can_retain(record) {
+        if !self.team_can_retain(record, false) {
             return ApplyOutcome::Deferred;
         }
         let publication = Published {
@@ -3052,7 +3076,8 @@ impl Daemon {
         let schema = body.schema;
         let result = match body.object {
             SharedObject::Ticket(shared) => {
-                self.team_apply_ticket(ulid::Ulid::from(record.object), shared, &member, own_seat)
+                let id = ulid::Ulid::from(record.object);
+                self.team_apply_ticket(id, shared, &member, own_seat, &applied_at)
             }
             SharedObject::Note(note) => {
                 let rev = self
@@ -3117,12 +3142,35 @@ impl Daemon {
         }
     }
 
+    /// The order a teammate's record gives ticket `id`, as this board stores
+    /// it (T-1627): its own when it is a key this board could have made, else
+    /// the ticket's current one, else the top of the board. One rule for the
+    /// write and for the digest a saved intent expects.
+    fn team_incoming_order(&self, id: ulid::Ulid, order: &str) -> String {
+        if mesimon_core::fracindex::is_valid(order) {
+            return order.to_owned();
+        }
+        if let Some(t) = self.board.ticket(id) {
+            return t.order.clone();
+        }
+        let first = self
+            .board
+            .tickets
+            .iter()
+            .map(|t| t.order.as_str())
+            .filter(|o| mesimon_core::fracindex::is_valid(o))
+            .min()
+            .unwrap_or("");
+        mesimon_core::fracindex::between("", first)
+    }
+
     fn team_apply_ticket(
         &mut self,
         id: ulid::Ulid,
         shared: mesimon_core::team::SharedTicket,
         by: &Principal,
         own_seat: bool,
+        applied_at: &str,
     ) -> Result<()> {
         let now = now_iso();
         let exists = self.board.ticket(id).is_some();
@@ -3191,23 +3239,11 @@ impl Daemon {
                 column,
                 // An order or a stamp this board could not have made is
                 // replaced, never stored (T-1627).
-                order: if mesimon_core::fracindex::is_valid(&shared.order) {
-                    shared.order.clone()
-                } else {
-                    let first = self
-                        .board
-                        .tickets
-                        .iter()
-                        .map(|t| t.order.as_str())
-                        .filter(|o| mesimon_core::fracindex::is_valid(o))
-                        .min()
-                        .unwrap_or("");
-                    mesimon_core::fracindex::between("", first)
-                },
+                order: self.team_incoming_order(id, &shared.order),
                 created_at: if project::valid_stamp(&shared.created_at) {
                     shared.created_at.clone()
                 } else {
-                    now.clone()
+                    applied_at.to_owned()
                 },
                 // The record's own author word — `member:<name>` since the
                 // projection spells every maker that way (T-335) — so every
@@ -3265,10 +3301,7 @@ impl Daemon {
             }
         }
         let by_word = by.note_author();
-        let order = Some(shared.order.clone())
-            .filter(|o| mesimon_core::fracindex::is_valid(o))
-            .or_else(|| self.board.ticket(id).map(|t| t.order.clone()))
-            .unwrap_or_default();
+        let order = self.team_incoming_order(id, &shared.order);
         // A teammate's reorder is a move by hand (T-1035).
         if self.board.ticket(id).is_some_and(|t| t.order != order) {
             self.hand_moved(id, "a teammate");
@@ -3643,8 +3676,10 @@ impl Daemon {
     /// had is never minted again. Whether any was numbered.
     fn team_number_solo(&mut self) -> bool {
         let Some(state) = self.team.state.as_mut() else { return false };
-        if state.shared_next_key < self.board.next_key {
-            state.shared_next_key = self.board.next_key;
+        // The local counter as far as the board's range goes (T-1627).
+        let local = self.board.next_key.min(keys::MAX_KEY_NUMBER);
+        if state.shared_next_key < local {
+            state.shared_next_key = local;
             self.team.state_dirty = true;
         }
         let unnumbered: Vec<(ulid::Ulid, String)> = self
@@ -3858,24 +3893,35 @@ impl Daemon {
             .collect()
     }
 
-    /// A record from outside this computer's seat touched `id` (B4): it is
-    /// `OwnerOnly` here for good, and every edit of it this computer shares
-    /// says so, including one already queued.
-    /// A note another record tried to move (FABLE-M3, T-1627): the seat's
-    /// leader sends this computer's copy again, so the relay's head is the
-    /// owner's note once more. Any other computer leaves it to the leader.
-    fn team_heal_note(&mut self, note: ulid::Ulid, keys: &crypto::DeviceKeys) {
+    /// A note another record tried to move to another ticket (FABLE-M3,
+    /// T-1627): the seat's leader puts the owner's word back over the relay's
+    /// head. A note still here goes again; one deleted here goes as its
+    /// tombstone on its own ticket, so a later reader never sees the moved
+    /// copy. Any other computer leaves it to the leader.
+    fn team_heal_note(&mut self, note: ulid::Ulid, owner: ulid::Ulid, keys: &crypto::DeviceKeys) {
+        let in_flight = self.team.put_inflight().map(str::to_owned);
+        let here = self
+            .board
+            .ticket(owner)
+            .is_some_and(|t| t.notes.iter().any(|n| n.id == note));
         let Some(state) = self.team.state.as_mut() else { return };
-        if !state.is_owner() || !state.is_seat_leader(&keys.id()) {
+        if !state.is_owner() || !state.is_seat_leader(&keys.id()) || state.notes_withheld {
             return;
         }
-        if let Some(p) = state.published.get_mut(&ObjectId::from(note).to_hex()) {
-            p.digest.clear();
+        if here {
+            if let Some(p) = state.published.get_mut(&ObjectId::from(note).to_hex()) {
+                p.digest.clear();
+            }
+        } else {
+            state.enqueue(ObjectId::from(note), project::note_tombstone(owner), in_flight.as_deref());
         }
         self.team.note_revs.remove(&note);
         self.team.state_dirty = true;
     }
 
+    /// A record from outside this computer's seat touched `id` (B4): it is
+    /// `OwnerOnly` here for good, and every edit of it this computer shares
+    /// says so, including one already queued.
     fn team_taint_ticket(&mut self, id: ulid::Ulid) {
         let Some(state) = self.team.state.as_mut() else { return };
         let mut changed = state.tainted_tickets.insert(id);

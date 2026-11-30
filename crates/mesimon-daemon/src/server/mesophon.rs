@@ -88,38 +88,11 @@ pub(super) struct Stored {
     #[serde(default, skip_serializing_if = "SeatCache::is_empty")]
     pub(super) seat: SeatCache,
 }
-/// The seat's Remote Control as this host last read it (T-1620): the other
-/// computers' boards, with the keys their owner chain certifies, and the
-/// browsers they paired, live or withdrawn. Withdrawn ones stay, so a
-/// stale copy of the seat never pairs one again.
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct SeatCache {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    hosts: Vec<SharedControlHost>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    peers: Vec<SharedControlPeer>,
-    /// Browser device id hex → its latest withdrawal anywhere in the seat,
-    /// epoch ms (T-1627). Never capped as the withdrawn entries are: a
-    /// pairing of that browser from at or before it is never adopted again,
-    /// however long ago its tombstone rolled off; an explicit pairing after
-    /// it still is.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    withdrawn: BTreeMap<String, u64>,
-}
-impl SeatCache {
-    fn is_empty(&self) -> bool {
-        self.hosts.is_empty() && self.peers.is_empty() && self.withdrawn.is_empty()
-    }
-    /// Whether a pairing of `device` made at `at_ms` is past its latest
-    /// withdrawal.
-    fn admits(&self, device: &str, at_ms: u64) -> bool {
-        self.withdrawn.get(device).is_none_or(|w| at_ms > *w)
-    }
-    fn withdraw(&mut self, device: &str, at_ms: u64) {
-        let w = self.withdrawn.entry(device.to_owned()).or_insert(at_ms);
-        *w = (*w).max(at_ms);
-    }
-}
+/// The seat's Remote Control as this host last read it (T-1620). Kept in
+/// `team.json` since T-1627, so a computer with Remote Control off still
+/// knows a lost sibling's browsers; `mesophon.json` keeps a copy an older
+/// build reads.
+pub(super) use crate::team::state::SeatControlCache as SeatCache;
 /// How many withdrawn browsers the seat cache remembers, newest first.
 const WITHDRAWN_KEEP: usize = 64;
 /// A board disabled before the relay heard it had no devices left (T-698):
@@ -686,7 +659,7 @@ impl Daemon {
                         && s.grants.iter().all(|g| g.device == g.public.id()) =>
                 {
                     self.control.seat = s.seat.clone();
-                    self.control.stored = Some(s)
+                    self.control.stored = Some(s);
                 }
                 _ => {
                     self.control.barred = true;
@@ -700,6 +673,7 @@ impl Daemon {
                 self.control.error = Some("could not read Mesophon state".into());
             }
         }
+        self.control_seat_restore_after_start();
     }
     /// Record, or with `None` clear, the board the relay must hear is empty.
     fn control_retire(&mut self, retired: Option<Retired>) -> anyhow::Result<()> {
@@ -894,7 +868,7 @@ impl Daemon {
                 if let Some(g) = &withdrawn {
                     self.control_seat_tombstone(g);
                 }
-                if self.control_save(&s).is_err() {
+                if !self.control_seat_persist() || self.control_save(&s).is_err() {
                     self.control.seat = previous;
                     return fail("could not save revocation");
                 }
@@ -7104,6 +7078,12 @@ impl Daemon {
             return;
         }
         let previous = std::mem::replace(&mut self.control.seat, seat);
+        // The seat's copy is saved whether Remote Control is on here or not
+        // (T-1627): a lost sibling's browsers are known across a restart.
+        if !self.control_seat_persist() {
+            self.control.seat = previous;
+            return;
+        }
         if let Some(s) = stored {
             if self.control_save(&s).is_err() {
                 // Nothing taken that was not kept: the next object tries again.
@@ -7168,6 +7148,37 @@ impl Daemon {
             !p.revoked || kept <= WITHDRAWN_KEEP
         });
         self.control.seat.withdraw(&device, now);
+    }
+
+    /// Save the seat's copy into `team.json` (T-1627): false if it could not
+    /// be. Nothing to save without a shared board.
+    pub(super) fn control_seat_persist(&mut self) -> bool {
+        let seat = self.control.seat.clone();
+        let Some(state) = self.team_state_mut() else { return true };
+        if state.seat_control == seat {
+            return true;
+        }
+        let before = std::mem::replace(&mut state.seat_control, seat);
+        if self.team_save() {
+            return true;
+        }
+        if let Some(state) = self.team_state_mut() {
+            state.seat_control = before;
+        }
+        false
+    }
+
+    /// At start: `team.json`'s copy of the seat is the one this host keeps
+    /// (T-1627); a `mesophon.json` from before it seeds `team.json` once.
+    fn control_seat_restore_after_start(&mut self) {
+        let Some(saved) = self.team_state().map(|s| s.seat_control.clone()) else { return };
+        if saved.is_empty() {
+            if !self.control.seat.is_empty() {
+                self.control_seat_persist();
+            }
+        } else {
+            self.control.seat = saved;
+        }
     }
 
     /// A withdrawn browser, told to each sibling's relay now, since a
@@ -17044,6 +17055,38 @@ mod seat_control_tests {
             panic!("board")
         };
         assert_eq!(revoked_hosts, vec![desk.id().to_hex()]);
+    }
+
+    /// Cold review of T-1627 (BLOCKER 1): a computer with Remote Control off
+    /// keeps the seat's copy in `team.json`, so after a restart (its cursor
+    /// past the seat-control record) removing a lost Mac still owes the
+    /// withdrawal of every browser on that Mac's board.
+    #[test]
+    fn the_seats_remote_control_survives_a_restart_with_remote_control_off() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        b.d.control.stored = None;
+        let desk_board = BoardId::random();
+        b.d.control_apply_seat_control(&SharedSeatControl {
+            hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
+            peers: vec![peer_entry(&b.phone, b.grant, true)],
+        });
+        assert!(!b.d.control.seat.hosts.is_empty());
+        // A restart: nothing in memory, no mesophon.json, the team file read.
+        let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+        assert!(!saved.seat_control.withdrawn.is_empty(), "the watermark is saved too");
+        *b.d.team_state_for_test() = Some(saved);
+        b.d.control.seat = SeatCache::default();
+        b.d.control_start();
+        assert!(b.d.control.stored.is_none());
+        assert_eq!(b.d.control.seat.hosts.len(), 1, "the desk's board, read back");
+        let Response::Ok = b.d.team_revoke(desk.id().to_hex()) else { panic!("removal") };
+        assert!(b
+            .d
+            .team_state()
+            .unwrap()
+            .owed_control_revokes
+            .contains(&(desk_board.to_hex(), b.phone.id().to_hex())));
     }
 
     /// The seat's board, for each kind of asker: a paired browser on the
