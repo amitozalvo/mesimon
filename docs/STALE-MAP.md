@@ -55016,5 +55016,10 @@ dropped. [Contract and operator rubric](phase-2-hand-answers.md)
   every member equal to the dispatched words' key, resend clears then restamps, member words are no
   receipt, stored command words held `unsafe_input`); two frozen tests now expect daemon quoting.
   Rig cases PH4 (note) and PH5 (clarify) on Claude, `hand-note`/`hand-clarify` on Codex, judged by
-  `person_hands.judge_answer`. `cargo ut` green; the e2e files the diff reaches are listed in the
-  delivery. The full workspace suite is owed after merge (command.rs, mcp.rs, server.rs, schema).
+  `person_hands.judge_answer`. Live, 2026-11-30: PH4 and PH5 pass on Claude Code 2.1.332 (the
+  rig's worker tier); the agent named the note, and on the question back renewed the same hand with
+  the Zebra printer. Codex `hand-note` on gpt-6.2-astra high was inconclusive: after a correct typed
+  decision and READY, Codex drew its "Approaching rate limits" model-switch dialog in the composer's
+  place and the board kept the answer queued, as it should; `hand-clarify` was not run (quota).
+  `cargo ut` green; the touched e2e files 310/310 on hooks and the Phase 2 e2es 8/8 on the mod road.
+  The full workspace suite is owed after merge (command.rs, mcp.rs, server.rs, schema).
