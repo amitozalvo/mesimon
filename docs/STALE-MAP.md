@@ -54824,3 +54824,31 @@ they were reading, and the Details tab or a remount brought them back to the top
 **Refuted:** the ticket's "Offline — live updates paused" `.chat-edge` banner does not exist in the code (the offline edge lines are "Earlier parts need your terminal" and "As of …", which say different things), so nothing was removed there. The ticket's line numbers had drifted; features were found by name.
 
 **Tests:** `state.test.js` + `assets.test.js` (94 passed); full `ux.test.js` 112/112 (chromium + webkit, three sizes; one earlier webkit-desktop `tier` run hit a ResizeObserver-loop console error and passed on rerun), with `ticketFlow`, `crownFlow`, the start-away and Find assertions changed by this decision.
+
+## The ticket page's notes scroll over the rail's shin instead of putting it off the page (T-1605, 2026-11-30)
+
+**Supersedes** T-1143's "the rail is drawn first and keeps every row it needs": with many notes the
+`NOTES` window took every row to the rail's foot, and the shin (`rail_shin`) found no room and was
+not drawn.
+
+- **What changed (`ui/ticket.rs`, `creature.rs`).** `draw_rail` takes `keep`, the heights the notes
+  may end at to leave the shin its rows, most room for the shin first. The two-zone page passes
+  one height per shin size (`shin_cap`: the floor less `creature::stage_rows(size)` and the existing
+  two-row gap) whenever the page has a shin (`shin_act`) and the theme draws one (not mono). The
+  notes take the first height that leaves them `NOTES_MIN_ROWS` (3: two notes and the `↓` cue, or the
+  whole list if it is shorter), else the whole rail. The shin's own find-a-size check is unchanged,
+  so it lands on the size the window was cut for. `rail_measure`, `App::rail_window`, the rail's hit
+  rows and `Target::Shin` read the same window. The narrow single-zone rail passes `&[]`.
+- **No jitter.** `creature::stage_rows(size)` is the body's rows plus `ABOVE`, the tallest stage of
+  any animation, beat, blink or crown (`stage_rows_bounds_every_stage`), so the window's height
+  never follows the frame. The selected session's trailer row still shortens the window by one, as
+  before.
+- **Golden.** `ticket_rail_artifact_notes_120x30` now shows the shin and `↓ 1 below` (its fourth note
+  was the reason the shin was dropped). The test walks to the forged-mark note to keep its check.
+- **Not changed:** T-3's 165-note fixture (three sessions) at 120x30 leaves under three rows over the
+  small shin, so its four goldens still show no shin.
+- **Checks.** `ui::tests::rail_shin` (four tests: 18 notes at 120x30 and 140x36 walked with
+  `j`/`k`/wheel, a window that holds still across states and animation clocks, heights 40→12
+  stepping Medium→Small→none with the window equal to mono's once the shin is gone, and a short list
+  left whole). Three of the four fail with `keep` emptied. `cargo ut` green. No e2e names a changed
+  function. TUI-only, so no post-merge suite is owed.

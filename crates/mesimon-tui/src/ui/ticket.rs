@@ -40,6 +40,10 @@ pub(super) const TWO_ZONE_MIN_W: u16 = 107;
 /// The starter rows a ghost `CROWN.md` preview must have on screen before
 /// `enter` adds it as shown (T-1557): its title and first item.
 const GHOST_STARTER_MIN_ROWS: usize = 3;
+/// The notes window the rail keeps when it leaves the shin its rows
+/// (T-1605): two notes and the `↓` cue under them, or every row of a list
+/// that short. A page with less steps the shin down a size, then off.
+const NOTES_MIN_ROWS: usize = 3;
 pub(super) const RAIL_W: u16 = 30;
 /// From this width the rail widens to `WIDE_RAIL_W` and its shin is the
 /// larger one (T-1575): the zone, and the agent's own screen in it, keep 84
@@ -1017,12 +1021,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         // seated agent's, else its newest agent's. Its feet one row over the
         // zone's foot, which centres it on Claude Code's input row. While it
         // stands there the zone draws no shin of its own.
-        //
-        // The rail is drawn first and keeps every row it needs: the shin
-        // stands under its last row or not at all, never over a note. One
-        // row of slack covers the badge row a selected session adds, so the
-        // walk from a session to a note cannot make it come and go.
-        let rail_used = draw_rail(f, rail, app, ticket_id, rail_idx, now) as u16;
         let shin_rec = sel
             .filter(|s| s.kind.is_agent())
             .or_else(|| app.board.live_agent(ticket_id))
@@ -1055,9 +1053,23 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         } else {
             &[Size::Small]
         };
+        let floor = (body_y + body_h).saturating_sub(1);
+        // The rail keeps every row it needs and the shin stands under its
+        // last row or not at all, never over a note. One row of slack
+        // covers the badge row a selected session adds, so the walk from a
+        // session to a note cannot make it come and go. The notes scroll
+        // in what the shin leaves (T-1605): the rail's rows over each
+        // size's tallest stage, largest first, so the window holds still
+        // as the shin's animation changes, and a page too short for that
+        // and a usable window steps down a size, then keeps the rail whole.
+        let keep: Vec<u16> = if shin_act.is_some() && app.theme.creature_ink(false).is_some() {
+            sizes.iter().filter_map(|&size| shin_cap(rail, floor, size)).collect()
+        } else {
+            Vec::new()
+        };
+        let rail_used = draw_rail(f, rail, &keep, app, ticket_id, rail_idx, now) as u16;
         let shin = shin_act.and_then(|(anim, key)| {
             let crown = app.shin_crown(ticket_id);
-            let floor = (body_y + body_h).saturating_sub(1);
             sizes.iter().find_map(|&size| {
                 rail_shin(app, rail, floor, size, anim, key, crown)
                     .filter(|(_, _, y)| rail.y + rail_used + 2 <= *y)
@@ -1239,6 +1251,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 width: area.width.saturating_sub(2),
                 height: rail_h - reserve,
             },
+            &[],
             app,
             ticket_id,
             rail_idx,
@@ -3032,6 +3045,15 @@ fn wordmark_rows(
     ]
 }
 
+/// The rows of `rail` the rail may write over a `size` shin on `floor`
+/// (T-1605): its tallest stage's (`creature::stage_rows`) and the two rows
+/// `draw_two_zone` asks between the rail's last row and its head. `None`
+/// where `rail_shin` would refuse even that stage.
+fn shin_cap(rail: Rect, floor: u16, size: Size) -> Option<u16> {
+    let y = floor.checked_sub(creature::stage_rows(size))?;
+    (y >= rail.y + 4).then(|| y - 2 - rail.y)
+}
+
 /// The shin on the rail's foot (T-1143), `size` the rail's (T-1575): at the rail's left, its
 /// feet on `floor` — the one spot on the page that never moves, whatever
 /// the cursor, the pane or the conversation does. `None` in mono, for a
@@ -4493,10 +4515,14 @@ fn draw_pill_at(f: &mut Frame, app: &App, x: u16, y: u16, pill: Line<'static>) {
 }
 
 /// Draws the rail and returns the rows it wrote: what the shin under it
-/// (T-1143) measures its room by.
+/// (T-1143) measures its room by. `keep`: the heights the notes may end
+/// at to leave the shin its rows (T-1605), most room for it first; the
+/// first that leaves the notes `NOTES_MIN_ROWS` is taken, else the whole
+/// `area`.
 fn draw_rail(
     f: &mut Frame,
     area: Rect,
+    keep: &[u16],
     app: &App,
     ticket_id: ulid::Ulid,
     rail_idx: usize,
@@ -4885,10 +4911,16 @@ fn draw_rail(
         // column's cues do; the `N` trailer is the list's last line.
         let doc_len = crown_rows.len() + notes.len();
         let tail = trailer(&[keymap::Verb::NoteNew]);
-        let rows = (area.height as usize).saturating_sub(lines.len() + 1);
+        let total = doc_len + tail.len();
+        let window = |h: u16| (h as usize).saturating_sub(lines.len() + 1);
+        let least = total.min(NOTES_MIN_ROWS);
+        let rows = keep
+            .iter()
+            .map(|&h| window(h.min(area.height)))
+            .find(|&rows| rows >= least)
+            .unwrap_or_else(|| window(area.height));
         app.rail_measure.set((rows, tail.len()));
         let top = app.rail_window(ticket_id, rail_idx);
-        let total = doc_len + tail.len();
         let cut = rows >= 2 && top + rows < total;
         let end = (top + if cut { rows - 1 } else { rows }).min(total);
         let cue = |count: usize, up: bool| {

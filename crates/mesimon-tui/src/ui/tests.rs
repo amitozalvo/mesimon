@@ -17,6 +17,8 @@ use crate::app::{App, InputPurpose, Mode, Screen, SharingRow};
 use crate::theme::{Flavor, Profile, Theme};
 
 mod phase1_contract;
+#[path = "tests/rail_shin.rs"]
+mod rail_shin;
 #[path = "tests/stacked.rs"]
 mod stacked;
 #[path = "tests/terminal_comparison.rs"]
@@ -9943,10 +9945,16 @@ fn golden_ticket_rail_artifact_notes_120() {
     let rail = rail_cols(&lines);
     assert!(rail.iter().any(|l| l.contains("↗ Proposal page")), "{rail:#?}");
     assert!(rail.iter().any(|l| l.contains("▤ Walkthrough")), "{rail:#?}");
-    assert!(rail.iter().any(|l| l.contains("≡ Summary")), "a forged mark is a plain note");
+    // The shin keeps its rows under the notes (T-1605): the last note is
+    // below the window until the cursor walks to it.
+    assert!(rail.iter().any(|l| l.contains("↓ 1 below")), "{rail:#?}");
+    assert!(app.mascot.borrow().is_some(), "the shin under the notes: {rail:#?}");
     let foot = lines.last().unwrap();
     assert!(foot.contains("enter open page") && foot.contains("n edit note"), "{foot}");
     golden("ticket_rail_artifact_notes_120x30", &lines);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: at + 2 };
+    let rail = rail_cols(&render(&app, 120, 30));
+    assert!(rail.iter().any(|l| l.contains("≡ Summary")), "a forged mark is a plain note");
 }
 
 /// The rail as a list (T-975): the sessions and the `NOTES` heading stay,

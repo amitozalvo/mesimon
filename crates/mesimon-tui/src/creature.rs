@@ -2532,6 +2532,13 @@ pub(crate) fn stage_for(
     Some(st)
 }
 
+/// The most rows any stage of `size` takes, whatever it acts out, when and
+/// crowned or not (T-1605): what a layout keeps for the shin, so the rows
+/// around it hold still as its animation changes.
+pub(crate) fn stage_rows(size: Size) -> u16 {
+    Body::get(size).h as u16 / 2 + ABOVE
+}
+
 /// Preserve both logical pixels while keeping dark facial details out of a
 /// half-block's background on font-based renderers: that background otherwise
 /// leaks above the glyph and duplicates eyes and mouths in the line leading.
@@ -2717,6 +2724,29 @@ mod tests {
     fn frames(size: Size, anim: Anim) -> Vec<&'static Frame> {
         let (intro, cycle) = anim.timeline(size);
         intro.iter().chain(cycle).collect()
+    }
+
+    /// `stage_rows` is every stage's envelope (T-1605): no animation, beat,
+    /// blink or crown draws taller, and the plain idle shin fills it.
+    #[test]
+    fn stage_rows_bounds_every_stage() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let crowns = [Crown::Off, Crown::On, Crown::Coming(300), Crown::Acting(100)];
+        for size in SIZES {
+            let most = stage_rows(size);
+            for anim in Anim::ALL {
+                for ms in (0..12_000).step_by(150) {
+                    for crown in crowns {
+                        for blink in [false, true] {
+                            let st = stage_for(size, anim, ms, blink, crown, &theme).expect("ink");
+                            assert!(st.rows <= most, "{size:?} {anim:?} at {ms}: {}", st.rows);
+                        }
+                    }
+                }
+            }
+            let idle = stage_for(size, Anim::Idle, 0, false, Crown::Off, &theme).expect("ink");
+            assert_eq!(idle.rows, most, "{size:?}: the idle shin fills its envelope");
+        }
     }
 
     /// The crown (T-1186): worn, the stems' top rows take the crown's inks,

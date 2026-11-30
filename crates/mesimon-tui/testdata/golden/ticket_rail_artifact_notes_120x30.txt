@@ -17,14 +17,14 @@
                                                                                            ≡ description       you >1y
                                                                                            ↗ Proposal page   agent >1y
                                                                                            ▤ Walkthrough     agent >1y
-                                                                                           ≡ Summary         agent >1y
-                                                                                           N new note
+                                                                                           ↓ 1 below
 
 
 
-
-
-
-
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
  jk select session ∙ enter open page ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n edit note                 ? keys
