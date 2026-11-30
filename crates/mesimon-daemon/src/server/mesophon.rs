@@ -4730,8 +4730,11 @@ impl Daemon {
                 continue;
             }
             let session = wait.session.or_else(|| self.board.live_agent(ticket).map(|s| s.id));
+            // A start waiting for its ticket's permanent key (T-1619) is
+            // provisioning too.
             let provisioning =
-                self.pending_spawns.iter().any(|s| s.ticket == ticket && s.kind.is_agent());
+                self.pending_spawns.iter().any(|s| s.ticket == ticket && s.kind.is_agent())
+                    || self.team_key_spawn_pending(ticket, true);
             let cut_failed = self.worktrees.get(&ticket).and_then(|b| match &b.status {
                 BindingStatus::Error { message, .. } => Some(message.clone()),
                 _ => None,

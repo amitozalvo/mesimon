@@ -55543,6 +55543,38 @@ delays a heal or a teammate's number); a start waiting on its number lives in me
 pre-T-1619 non-genesis co-owner numbered locally stay unnumbered until renumbered by hand;
 `fake_relay.py` still refuses a contributor's `0x01` create, so the e2e squats by injection.
 
+Cold review (round 1, T-1543 Carbon; rebased onto `5887cb5f` first), each pinned by a test:
+
+1. **The rename's error path rolled forward onto occupied keys.** `rekey_tickets` now checks
+   every source and target before it moves anything (a target must be free or vacated by the
+   set), a first phase that fails puts every source back under its old key, and a second that
+   fails lands what it can and returns the indices now at their new key
+   (`a_rekey_that_cannot_finish_its_first_phase_puts_every_ticket_back`).
+2. **Provisional keys leaked into sessions.** Every gate runs an owed rename first, so a start
+   never cuts `msmn/P-…` once a number is known; an adoption (`AdoptTerminal`) or an attach
+   (`AttachExternal`, `ResumeExternal`) on a provisional key, or an import that would mint one,
+   is refused; a start waiting for its number reads `provisioning` on the phone, holds a
+   shared checkout and counts as a parked crown start; waiting starts replay on the tick, never
+   inside another start's gate.
+3. **Sharing an existing board.** `team_on_shared` numbers the tickets and seeds the counter
+   from the board's own before its first broadcast (so a deleted ticket's number is never
+   minted again), and a ticket's tombstone carries its number, which moves a member's counter.
+4. **A refused chunk spun.** A chunk answered `Denied` drops its attachment's chunks, says so
+   once, and its note goes without it. `fake_relay.py` admits a contributor's chunk create
+   (`expected: None`, as C2), and the e2e syncs a teammate's own attachment.
+5. A schema-3 columns record resets a named column it leaves out; descriptions and environments
+   cross the board's own sanitizers; a changed offer reprices the reclaim header.
+6. A note record naming another ticket for a note already on this board is refused; the saved
+   taint is applied to the ticket files when sharing starts (`team_reconcile_taint`).
+7. `canonical_seeded` is gone; the upload buffer is let go once no chunk waits, and on leave.
+
+Round 1 verified: `cargo ut` green with no rerun; `cargo build --workspace`; `py_compile
+fake_relay.py`; `team_full_sync_e2e::`, `team_link_e2e::` (`link_ceremony_and_pending_standing_e2e`
+went red with "daemon never accepted" while six multi-daemon e2es ran at once, and passed
+alone: a rerun), `relay_sign_in_e2e::`, `duplicate_e2e::`, `tags_e2e::`, `execution_policy_e2e::`,
+`attachments_e2e::` (`queued_start_keeps_its_file_and_words_across_daemon_restart` red once,
+green alone twice; it shares no board: a rerun); `git diff --check`.
+
 Verified: `cargo ut` (first runs: `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`,
 then `server::mesophon::tests::permission_connection_stays_duplex_until_process_cancellation`, each
 passed alone: reruns under load, a different name each time; the last run green with no rerun);

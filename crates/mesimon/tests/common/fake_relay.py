@@ -484,7 +484,10 @@ def main():
                     return err("denied")
                 obj = req["object"]
                 oid = bytes.fromhex(obj)
-                if oid[:6] == b"\x00" * 6 and m["role"] != "owner":
+                # Reserved ids are an owner's, but for an attachment chunk
+                # (plane 0x01), which any writer may create, never overwrite.
+                chunk_create = oid[6] == 0x01 and req.get("expected") is None
+                if oid[:6] == b"\x00" * 6 and m["role"] != "owner" and not chunk_create:
                     return err("denied")
                 if board["rotation_required"]:
                     return err("rotation_required")

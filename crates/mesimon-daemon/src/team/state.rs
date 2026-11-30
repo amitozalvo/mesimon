@@ -261,9 +261,6 @@ pub struct TeamState {
     /// naming the number is accepted.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub key_reservations: BTreeMap<ulid::Ulid, KeyReservation>,
-    /// The genesis owner's existing `T-<n>` keys were made canonical once.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub canonical_seeded: bool,
     /// Notes whose attachments are still arriving: the manifest and the
     /// note's author, until every chunk is here and the file verifies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -351,7 +348,6 @@ impl TeamState {
             canonical_keys: BTreeMap::new(),
             shared_next_key: 0,
             key_reservations: BTreeMap::new(),
-            canonical_seeded: false,
             awaiting_attachments: Vec::new(),
             published_authority: BTreeMap::new(),
         }

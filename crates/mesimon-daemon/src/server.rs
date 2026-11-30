@@ -11737,6 +11737,13 @@ impl Daemon {
                 })
                 .map(|q| q.ticket),
         );
+        // A start on the checkout waiting for its ticket's permanent key
+        // (T-1619) holds it as one queued does.
+        reserved.extend(self.team_key_spawn_agents().into_iter().map(|(t, _)| t).filter(|t| {
+            self.board
+                .ticket(*t)
+                .is_some_and(|t| t.workspace_strategy() == WorkspaceStrategy::SharedCheckout)
+        }));
         reserved
     }
 
@@ -11760,7 +11767,15 @@ impl Daemon {
             .pending_spawns
             .iter()
             .filter(|s| s.started_by.is_some())
-            .filter_map(|s| self.board.ticket(s.ticket).map(|t| t.short_key.clone()))
+            .map(|s| s.ticket)
+            // Or behind its ticket's permanent key (T-1619).
+            .chain(
+                self.team_key_spawn_agents()
+                    .into_iter()
+                    .filter(|(_, by)| by.is_some())
+                    .map(|(t, _)| t),
+            )
+            .filter_map(|t| self.board.ticket(t).map(|t| t.short_key.clone()))
             .collect();
         let n = parked.len();
         keys.extend(parked);
@@ -24747,6 +24762,18 @@ impl Daemon {
         selector: uuid::Uuid,
         ticket: Option<ulid::Ulid>,
     ) -> std::result::Result<uuid::Uuid, String> {
+        // A provisional key is never a session's (T-1619): an import onto
+        // one, or into a ticket that would be born one, waits for the number.
+        if let Some(message) = match ticket {
+            Some(t) => self.team_key_refusal(t),
+            None => self.team_mints_provisional().then(|| {
+                "on this shared board a new ticket's permanent T-N key comes from an owner \
+                 computer: file the ticket, then attach to it once it has one"
+                    .to_string()
+            }),
+        } {
+            return Err(message);
+        }
         if let Some(t) = ticket {
             if self.board.ticket(t).is_none() {
                 return Err("no such ticket".into());
@@ -26245,6 +26272,10 @@ impl Daemon {
                 message: "this board has no repository on this machine — open it where the code is"
                     .into(),
             };
+        }
+        // A provisional key is never a session's (T-1619).
+        if let Some(message) = self.team_key_refusal(ticket) {
+            return Response::Err { message };
         }
         // The user is inside it: adopting under their feet would change the
         // token's target while a client holds it.

@@ -1373,47 +1373,86 @@ const REKEY_PREFIX: &str = ".rekey-";
 /// ticket now names. Two phases, so a chain (`T-3 → T-7` while `T-7 →
 /// T-9`) never meets a directory still in place: every source is first
 /// moved aside under its id with its file already naming the new key, then
-/// each lands. A crash between the two is finished by the next `load`. On
-/// failure, the number of tickets that reached their new key (they come
-/// first) and the error; a source not yet moved aside keeps its key.
+/// each lands. Nothing moves unless every source is there and every target
+/// is free or vacated by the set. A first phase that fails puts every
+/// source back under its old key; a second that fails lands what it can
+/// and puts back what it cannot land. On failure: the indices of the
+/// tickets now at their new key, and the error. A crash between the phases
+/// is finished by the next `load`.
 pub fn rekey_tickets(
     paths: &Paths,
     moves: &[(String, Ticket)],
-) -> std::result::Result<(), (usize, anyhow::Error)> {
+) -> std::result::Result<(), (Vec<usize>, anyhow::Error)> {
     let base = paths.board_dir.join("board/tickets");
     let aside = |t: &Ticket| base.join(format!("{REKEY_PREFIX}{}", t.id));
-    let mut moved = 0;
-    let mut phase = || -> Result<()> {
-        for (from, t) in moves {
+    let vacated: std::collections::HashSet<&str> = moves.iter().map(|(f, _)| f.as_str()).collect();
+    let mut targets = std::collections::HashSet::new();
+    for (from, t) in moves {
+        let mut check = || -> Result<()> {
             anyhow::ensure!(
                 mesimon_core::attachment::valid_basename(from)
-                    && mesimon_core::attachment::valid_basename(&t.short_key),
+                    && mesimon_core::attachment::valid_basename(&t.short_key)
+                    && !from.starts_with(REKEY_PREFIX)
+                    && !t.short_key.starts_with(REKEY_PREFIX),
                 "invalid ticket key"
             );
-            std::fs::rename(base.join(from), aside(t))?;
-            if let Err(e) = save_ticket_at(&aside(t).join("ticket.toml"), t) {
-                let _ = std::fs::rename(aside(t), base.join(from));
-                return Err(e);
-            }
-            moved += 1;
-        }
+            anyhow::ensure!(base.join(from).is_dir(), "{from} is not on disk");
+            anyhow::ensure!(
+                targets.insert(t.short_key.as_str())
+                    && (vacated.contains(t.short_key.as_str())
+                        || !base.join(&t.short_key).exists()),
+                "{} is taken",
+                t.short_key
+            );
+            anyhow::ensure!(!aside(t).exists(), "a rename of {from} is already under way");
+            Ok(())
+        };
+        check().map_err(|e| (Vec::new(), e))?;
+    }
+    // Back under its old key: the file names it again, the directory
+    // returns to where the first phase found it.
+    let restore = |from: &str, t: &Ticket| -> Result<()> {
+        let old = Ticket { short_key: from.to_owned(), ..t.clone() };
+        save_ticket_at(&aside(t).join("ticket.toml"), &old)?;
+        std::fs::rename(aside(t), base.join(from))?;
         Ok(())
     };
-    if let Err(e) = phase() {
-        // The ones moved aside already name their new key: land them.
-        for (_, t) in moves.iter().take(moved) {
-            let _ = std::fs::rename(aside(t), base.join(&t.short_key));
+    for (i, (from, t)) in moves.iter().enumerate() {
+        let step = std::fs::rename(base.join(from), aside(t))
+            .map_err(anyhow::Error::from)
+            .and_then(|()| save_ticket_at(&aside(t).join("ticket.toml"), t));
+        if let Err(e) = step {
+            // Its own file was not rewritten: it still names the old key.
+            if aside(t).exists() {
+                let _ = std::fs::rename(aside(t), base.join(from));
+            }
+            for (from, t) in moves.iter().take(i) {
+                let _ = restore(from, t);
+            }
+            return Err((Vec::new(), e));
         }
-        return Err((moved, e));
     }
+    let mut landed = Vec::new();
+    let mut failure = None;
     for (i, (_, t)) in moves.iter().enumerate() {
-        let target = base.join(&t.short_key);
-        if target.exists() {
-            return Err((i, anyhow::anyhow!("{} is taken", t.short_key)));
+        match std::fs::rename(aside(t), base.join(&t.short_key)) {
+            Ok(()) => landed.push(i),
+            Err(e) => {
+                failure.get_or_insert(anyhow::Error::from(e));
+            }
         }
-        std::fs::rename(aside(t), target).map_err(|e| (i, e.into()))?;
     }
-    Ok(())
+    let Some(e) = failure else { return Ok(()) };
+    // One that can go back does; one whose old key another took meanwhile
+    // stays aside naming its new key, which the next `load` lands: it is at
+    // its new key as far as the board is concerned.
+    let renamed = (0..moves.len())
+        .filter(|i| {
+            let (from, t) = &moves[*i];
+            landed.contains(i) || base.join(from).exists() || restore(from, t).is_err()
+        })
+        .collect();
+    Err((renamed, e))
 }
 
 /// A ticket directory left aside by a rename that did not finish: landed
@@ -2120,6 +2159,49 @@ pub(crate) mod tests {
         assert!(l.notices.is_empty(), "{:?}", l.notices);
         assert_eq!(l.board.next_key, 9);
         assert_eq!(l.board.columns.len(), b.columns.len());
+        cleanup(&dir, &paths);
+    }
+
+    /// T-1619 review: nothing moves onto a key another ticket keeps, and a
+    /// first phase that fails partway puts every source back as it was.
+    #[test]
+    fn a_rekey_that_cannot_finish_its_first_phase_puts_every_ticket_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, paths) = scratch("rekey-back");
+        write(
+            &dir.join(".mesimon/board/columns.toml"),
+            "next_key = 9\n[[columns]]\nname = \"TODO\"\norder = \"a0\"\n",
+        );
+        for key in ["T-3", "T-7", "T-8"] {
+            write(
+                &dir.join(format!(".mesimon/board/tickets/{key}/ticket.toml")),
+                &ticket_body(key, "TODO"),
+            );
+        }
+        let board = load(&paths).unwrap().board;
+        let [three, seven] = ["T-3", "T-7"].map(|k| board.ticket_by_key(k).unwrap().clone());
+        let base = dir.join(".mesimon/board/tickets");
+        // Onto T-8, which no move vacates: refused before anything moves.
+        let taken = [("T-3".to_string(), Ticket { short_key: "T-8".into(), ..three.clone() })];
+        assert!(rekey_tickets(&paths, &taken).is_err());
+        assert!(base.join("T-3/ticket.toml").exists());
+        // A chain whose second source cannot take its new file: both back.
+        std::fs::set_permissions(base.join("T-7"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let chain = [
+            ("T-3".to_string(), Ticket { short_key: "T-7".into(), ..three.clone() }),
+            ("T-7".to_string(), Ticket { short_key: "T-9".into(), ..seven.clone() }),
+        ];
+        let Err((renamed, _)) = rekey_tickets(&paths, &chain) else { panic!("it cannot finish") };
+        std::fs::set_permissions(base.join("T-7"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(renamed.is_empty());
+        let names: Vec<String> = std::fs::read_dir(&base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.starts_with(REKEY_PREFIX)), "{names:?}");
+        let l = load(&paths).unwrap();
+        assert_eq!(l.board.ticket(three.id).unwrap().short_key, "T-3");
+        assert_eq!(l.board.ticket(seven.id).unwrap().short_key, "T-7");
         cleanup(&dir, &paths);
     }
 

@@ -2386,6 +2386,7 @@ fn an_attachment_goes_as_chunks_before_its_note_and_arrives_verified() {
     let sent = b.outbound(ObjectId::from(note)).expect("the note, after every chunk");
     let SharedObject::Note(sent) = sent.object else { panic!() };
     assert_eq!(sent.attachments, vec![m.clone()]);
+    assert!(b.d.team.upload.is_none(), "the file read for the chunks is let go");
 
     // The receiver: a member's computer, the note's author the owner.
     let mut r = Bed::new();
@@ -2442,4 +2443,219 @@ fn a_seat_mates_counter_moves_a_reservation_under_a_queued_board_record() {
     b.d.team_after_broadcast();
     assert!(matches!(b.outbound(project::board_id()).unwrap().object,
         SharedObject::Board(ref s) if s.next_key == moved.n));
+}
+
+/// A ticket on the board with one note, made here.
+fn local_note(b: &mut Bed, laptop: &DeviceKeys, text: &str) -> (ulid::Ulid, ulid::Ulid) {
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(laptop, ObjectId::from(t), 1, 0, ticket("noted")));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let note = ulid::Ulid::new();
+    store::save_note(&b.d.paths, &key, note, text).unwrap();
+    b.d.board.ticket_mut(t).unwrap().notes.push(NoteMeta {
+        id: note,
+        name: "n".into(),
+        rev: 1,
+        created_at: "@1".into(),
+        created_by: "local".into(),
+        edited_at: "@1".into(),
+        edited_by: "local".into(),
+        artifact: None,
+    });
+    (t, note)
+}
+
+/// Review of T-1619: a chunk the relay refuses is not asked again; its note
+/// goes without it and the refusal is said once.
+#[test]
+fn a_refused_attachment_chunk_lets_its_note_go_without_it() {
+    use mesimon_core::attachment::{Attachment, FileType, Kind};
+    let mut b = Bed::owner().sharing();
+    b.d.team.caps = Some(seat::Capabilities { frame_safe_sync: true, ..Default::default() });
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let id = ulid::Ulid::new();
+    let (t, note) = local_note(&mut b, &laptop, &format!("[f](mesimon-attachment:{id})"));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let bytes = vec![5u8; 1000];
+    let meta = Attachment {
+        id,
+        kind: Kind::File { name: "f.bin".into(), mime_type: FileType::Unknown },
+        bytes: bytes.len(),
+        width: 0,
+        height: 0,
+    };
+    crate::attachments::save(&b.d.paths, &key, &meta, &bytes).unwrap();
+    b.d.team_after_broadcast();
+    let m = attachment_sync::manifest(&meta, &bytes);
+    let chunk = attachment_sync::chunk_object(
+        b.local().id(),
+        &attachment_sync::read_manifest(&m).unwrap().sha256,
+        0,
+    );
+    let entry = b.state().outbox.iter().find(|o| o.object == chunk.to_hex()).cloned().unwrap();
+    assert!(b.outbound(ObjectId::from(note)).is_none());
+    b.d.team_on_put(&entry.operation, Err(ErrorCode::Denied));
+    assert!(b.d.team.error.as_deref().is_some_and(|e| e.contains("attachment")));
+    let SharedObject::Note(sent) = b.outbound(ObjectId::from(note)).unwrap().object else {
+        panic!()
+    };
+    assert!(sent.attachments.is_empty(), "the note goes without it");
+    b.d.team_after_broadcast();
+    assert!(b.outbound(chunk).is_none(), "never asked again");
+}
+
+/// Review of T-1619: a start never runs under a provisional key a number
+/// was learned for a moment ago; an adoption or an attach is refused on one.
+#[test]
+fn a_start_runs_under_a_number_learned_just_before_and_a_session_never_pins_a_provisional_key() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(t), 1, 0, ticket("waiting")));
+    let p = mesimon_core::team::provisional_key(t);
+    assert_eq!(b.d.board.ticket(t).unwrap().short_key, p);
+    assert!(b.d.team_key_refusal(t).is_some(), "no session on a provisional key");
+    assert!(b.d.team_mints_provisional());
+    // A number lands; the rename is owed to the next tick, and the gate
+    // runs it before letting the start by.
+    b.apply(b.record_by(
+        &laptop,
+        ObjectId::from(t),
+        2,
+        0,
+        with("waiting", |s| s.canonical_key = Some(31)),
+    ));
+    assert!(b.d.team.rekey_owed);
+    let gate = b.d.team_start_gate(t, SessionKind::Bash, false, &None, None, false);
+    assert!(gate.is_none(), "{gate:?}");
+    assert_eq!(b.d.board.ticket(t).unwrap().short_key, "T-31");
+    assert!(b.d.team_key_refusal(t).is_none());
+    // A start waiting on a number is provisioning, for the phone as well.
+    let u = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(u), 1, 0, ticket("later")));
+    let gate = b.d.team_start_gate(u, SessionKind::Claude, false, &None, None, false);
+    assert!(matches!(gate, Some(Response::Provisioning)), "{gate:?}");
+    assert!(b.d.team_key_spawn_pending(u, true));
+    // Offline, no owner computer can number it: refused in the brief's words.
+    b.d.team.sync_word = "offline";
+    let v = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(v), 1, 0, ticket("offline")));
+    let gate = b.d.team_start_gate(v, SessionKind::Bash, false, &None, None, false);
+    assert!(matches!(gate, Some(Response::Err { ref message }) if message == KEY_GATE), "{gate:?}");
+}
+
+/// Review of T-1619: sharing a board numbers its tickets before anything
+/// goes out, its counter from the board's own (past deleted tickets), and a
+/// deleted ticket's tombstone carries its number to the members.
+#[test]
+fn sharing_numbers_the_board_first_and_a_tombstone_carries_its_number() {
+    let mut b = Bed::owner().sharing();
+    b.d.team.state = None;
+    for title in ["one", "two"] {
+        let id = ulid::Ulid::new();
+        b.d.board.next_key += 1;
+        let mut t = b.d.board.tickets.first().cloned().unwrap_or_else(|| {
+            let mut x = Bed::new();
+            let id = ulid::Ulid::new();
+            x.apply(x.record(id, 1, 0, ticket("template")));
+            x.d.board.ticket(id).unwrap().clone()
+        });
+        t.id = id;
+        t.title = title.into();
+        t.short_key = format!("T-{}", b.d.board.next_key);
+        t.notes.clear();
+        b.d.board.tickets.push(t);
+    }
+    b.d.board.next_key = 9; // two more were made and deleted
+    let board = BoardId::random();
+    b.d.team_on_shared(board);
+    let state = b.state();
+    assert_eq!(state.shared_next_key, 9);
+    let keys: Vec<u64> = b.d.board.tickets.iter().map(|t| state.canonical_keys[&t.id]).collect();
+    assert_eq!(keys, vec![1, 2]);
+    let first = b.d.board.tickets[0].id;
+    assert_eq!(shared_ticket(&b.outbound(ObjectId::from(first)).unwrap()).canonical_key, Some(1));
+    assert!(matches!(b.outbound(project::board_id()).unwrap().object,
+        SharedObject::Board(ref s) if s.next_key == 9));
+    assert_eq!(b.d.team_mint_key(ulid::Ulid::new()).as_deref(), Some("T-10"));
+    // Deleted: the tombstone names its number.
+    let gone = ObjectId::from(first);
+    b.accept(gone);
+    b.d.board.tickets.retain(|t| t.id != first);
+    b.d.team_after_broadcast();
+    let stone = shared_ticket(&b.outbound(gone).unwrap());
+    assert!(stone.deleted && stone.canonical_key == Some(1));
+
+    // A member whose counter is behind passes it on a tombstone.
+    let mut m = Bed::new();
+    let late = ulid::Ulid::new();
+    m.apply(m.record(
+        late,
+        1,
+        0,
+        with("gone", |s| {
+            s.deleted = true;
+            s.canonical_key = Some(40)
+        }),
+    ));
+    assert_eq!(m.state().shared_next_key, 40);
+}
+
+/// Review of T-1619: an owner clearing a column's last shared setting
+/// clears it here (the record lists every column's settings from schema 3).
+#[test]
+fn a_column_left_out_of_a_schema_3_record_has_its_defaults_again() {
+    let mut b = Bed::new();
+    let todo = b.d.board.columns[0].name.clone();
+    let names: Vec<String> = b.d.board.columns.iter().map(|c| c.name.clone()).collect();
+    let set = RecordBody::new(SharedObject::Columns(SharedColumns {
+        names: names.clone(),
+        columns: vec![SharedColumn {
+            name: todo.clone(),
+            requires_ticked: true,
+            arrives_env: Some("  prod\n  eu ".into()),
+            ..Default::default()
+        }],
+    }));
+    b.apply(b.record_by(&b.author, project::columns_id(), 1, 0, set));
+    let s = &b.d.board.column(&todo).unwrap().settings;
+    assert!(s.requires_ticked);
+    assert_eq!(s.arrives_env.as_deref(), Some("prod eu"), "one line, as the forge spells it");
+    let cleared = RecordBody::new(SharedObject::Columns(SharedColumns { names, columns: vec![] }));
+    b.apply(b.record_by(&b.author, project::columns_id(), 2, 0, cleared));
+    let s = &b.d.board.column(&todo).unwrap().settings;
+    assert!(!s.requires_ticked && s.arrives_env.is_none());
+}
+
+/// Review of T-1619: a note record cannot move a note to another ticket,
+/// and the saved taint is the ticket's again after a restart whatever its
+/// file says.
+#[test]
+fn a_note_stays_on_its_ticket_and_a_saved_taint_wins_over_the_ticket_file() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let (t, note) = local_note(&mut b, &laptop, "mine");
+    let other = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(other), 1, 0, ticket("other")));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    b.apply(b.record_by(
+        &laptop,
+        ObjectId::from(note),
+        1,
+        0,
+        project::note_body(other, "taken".into()),
+    ));
+    assert!(b.d.board.ticket(t).unwrap().notes.iter().any(|n| n.id == note));
+    assert!(b.d.board.ticket(other).unwrap().notes.is_empty());
+    assert_eq!(store::read_note(&b.d.paths, &key, note).unwrap(), "mine");
+
+    b.d.team.state.as_mut().unwrap().tainted_tickets.insert(other);
+    assert_eq!(b.d.board.ticket(other).unwrap().execution_policy, ExecutionPolicy::LocalAutomation);
+    b.d.team_reconcile_taint();
+    assert_eq!(b.d.board.ticket(other).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
+    let saved = store::load(&b.d.paths).unwrap().board;
+    assert_eq!(saved.ticket(other).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
 }

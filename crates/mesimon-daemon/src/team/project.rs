@@ -140,7 +140,10 @@ pub fn shared_column(c: &Column) -> Option<SharedColumn> {
     let s = &c.settings;
     let shared = SharedColumn {
         name: c.name.clone(),
-        description: s.description.as_deref().map(scrub_text),
+        description: s
+            .description
+            .as_deref()
+            .and_then(mesimon_core::board::sanitize_column_description),
         refuses_new: s.refuses_new,
         on_working: s.on_working.clone(),
         on_done: s.on_done.clone(),
@@ -148,7 +151,7 @@ pub fn shared_column(c: &Column) -> Option<SharedColumn> {
         requires_merge: s.requires_merge,
         requires_pipeline: s.requires_pipeline,
         arrives_on: s.arrives_on,
-        arrives_env: s.arrives_env.as_deref().map(scrub_text),
+        arrives_env: s.arrives_env.as_deref().and_then(mesimon_core::board::sanitize_environment),
         requires_ticked: s.requires_ticked,
         reclaim: s.reclaim,
         offers: s.offers,

@@ -574,4 +574,20 @@ fn singleton_heal_and_attachment_frame_cap_e2e() {
     let chunk_puts = puts.iter().filter(|l| is_chunk(l)).count();
     assert!(chunk_puts >= chunks, "{chunk_puts} chunk puts for {chunks} chunks");
     assert!(frames.lines().all(|l| l.len() < 3_670_016), "a frame past the page budget");
+
+    // A teammate's own attachment: its chunks are creates the relay takes
+    // from a contributor, and the studio keeps the file whole.
+    let small: Vec<u8> = bytes[..3 * ATTACHMENT_CHUNK_BYTES + 11].to_vec();
+    let theirs = Attachment { id: ulid::Ulid::new(), bytes: small.len(), ..meta.clone() };
+    fs::write(kept.join(format!("{}.bin", theirs.id)), &small).unwrap();
+    fs::write(kept.join(format!("{}.json", theirs.id)), serde_json::to_vec(&theirs).unwrap())
+        .unwrap();
+    let text = format!("from Kai: [dump.bin](mesimon-attachment:{})", theirs.id);
+    let wrote = kai.client.request(Command::WriteNote { ticket, note: None, text, rev: None });
+    assert!(!matches!(wrote, Response::Err { .. }), "{wrote:?}");
+    wait_until(LONG, "the studio has Kai's file", || {
+        dir.join(format!("{}.json", theirs.id)).exists()
+    });
+    assert_eq!(fs::read(dir.join(format!("{}.bin", theirs.id))).unwrap(), small);
+    assert!(team(&mut kai.client).error.is_none());
 }

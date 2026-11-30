@@ -166,11 +166,15 @@ pub(super) struct TeamCtx {
     /// Starts asked on a provisional key by an owner computer online: each
     /// runs once its ticket holds a canonical number.
     key_spawns: Vec<KeySpawn>,
+    /// Tickets renamed since the last tick: their waiting starts run then.
+    promoted: Vec<ulid::Ulid>,
     /// Each attachment's manifest by id: the files are immutable, so the
     /// digest is computed once.
     manifests: HashMap<ulid::Ulid, mesimon_core::team::SharedAttachmentManifest>,
     /// The bytes of the attachment whose chunks are going out.
     upload: Option<(ulid::Ulid, std::sync::Arc<Vec<u8>>)>,
+    /// Attachments (by digest) the relay refused: notes go without them.
+    unsendable: HashSet<String>,
     /// Sharing on for a unit test, which never sets `MESIMON_TEAMS`.
     #[cfg(test)]
     sharing_on: bool,
@@ -254,8 +258,10 @@ impl TeamCtx {
             renew_after: 0,
             rekey_owed: true,
             key_spawns: Vec::new(),
+            promoted: Vec::new(),
             manifests: HashMap::new(),
             upload: None,
+            unsendable: HashSet::new(),
             #[cfg(test)]
             sharing_on: false,
         }
@@ -417,6 +423,7 @@ impl Daemon {
             }
         }
         self.team_save();
+        self.team_reconcile_taint();
         if let Some(state) = &self.team.state {
             // What the relay already has of each note: every note whose
             // ticket object was published. Anything newer is queued below.
@@ -1291,6 +1298,11 @@ impl Daemon {
             (Tag::Unshare, Ok(_)) | (Tag::Leave, Ok(_) | Err(ErrorCode::NotFound)) => {
                 let _ = std::fs::remove_file(self.paths.team_file());
                 self.team.state = None;
+                self.team.upload = None;
+                self.team.manifests.clear();
+                self.team.unsendable.clear();
+                self.team.key_spawns.clear();
+                self.team.promoted.clear();
                 self.team.pending_links.clear();
                 self.team.grant = None;
                 self.team.vault = None;
@@ -1420,6 +1432,8 @@ impl Daemon {
         self.team.busy = None;
         self.team.sync_word = "syncing";
         self.team.want_members = true;
+        // The board's tickets go out numbered, its counter with them (B5).
+        self.team_number_solo();
         self.team_after_broadcast();
         self.team.call(Tag::Boards, Request::Boards);
     }
@@ -1815,10 +1829,26 @@ impl Daemon {
                 }
             }
             Err(ErrorCode::Denied) => {
-                state.outbox.remove(at);
+                let entry = state.outbox.remove(at);
+                self.team.state_dirty = true;
+                // An attachment the relay will not take is not asked again:
+                // its note goes without it, and that is said once.
+                if let SharedObject::AttachmentChunk(chunk) = &entry.body.object {
+                    let sha = chunk.manifest.clone();
+                    state.outbox.retain(|o| {
+                        !matches!(&o.body.object,
+                            SharedObject::AttachmentChunk(c) if c.manifest == sha)
+                    });
+                    if self.team.unsendable.insert(sha) {
+                        self.team.error = Some(
+                            "the relay refused an attachment; its note is shared without it".into(),
+                        );
+                    }
+                    self.team_after_broadcast();
+                    return;
+                }
                 self.team.error =
                     Some("this board is read-only for you; the edit stays here".into());
-                self.team.state_dirty = true;
             }
             // The edit stays in the outbox: a code makes it go.
             Err(ErrorCode::GrantLapsed) => self.team_on_lapse(),
@@ -1934,6 +1964,8 @@ impl Daemon {
         for key in gone {
             if let Some(id) = ObjectId::parse(&key) {
                 let title = String::new();
+                // Its number goes with it: a member's counter passes it, so
+                // it is never minted again (B5).
                 let stone = project::ticket_tombstone(&mesimon_core::team::SharedTicket {
                     title,
                     column: String::new(),
@@ -1943,6 +1975,7 @@ impl Daemon {
                     archived: false,
                     notes: Vec::new(),
                     deleted: true,
+                    canonical_key: state.canonical_keys.get(&ulid::Ulid::from(id)).copied(),
                     ..Default::default()
                 });
                 if !state.outbox.iter().any(|o| o.object == key) {
@@ -1956,6 +1989,7 @@ impl Daemon {
         // when the owner kept them here. A note naming attachments goes once
         // every chunk of them is accepted (A4), a window of chunks at a time.
         let mut seen = HashSet::new();
+        let mut uploading = false;
         let mut window = state
             .outbox
             .iter()
@@ -1968,11 +2002,12 @@ impl Daemon {
                     continue;
                 }
                 let Ok(body) = store::read_note(&self.paths, &t.short_key, n.id) else { continue };
-                let manifests = if frame_safe {
+                let mut manifests = if frame_safe {
                     note_manifests(&self.paths, &t.short_key, &body, &mut self.team.manifests)
                 } else {
                     Vec::new()
                 };
+                manifests.retain(|m| !self.team.unsendable.contains(&m.sha256));
                 let mut waiting = false;
                 for m in &manifests {
                     let Some(named) = attachment_sync::read_manifest(m) else { continue };
@@ -2009,6 +2044,7 @@ impl Daemon {
                     }
                 }
                 if waiting {
+                    uploading = true;
                     changed = true;
                     continue;
                 }
@@ -2023,6 +2059,10 @@ impl Daemon {
                 self.team.note_revs.insert(n.id, (n.rev, t.id));
                 changed = true;
             }
+        }
+        // No chunk waits: the file read for them is let go.
+        if !uploading {
+            self.team.upload = None;
         }
         let removed: Vec<(ulid::Ulid, ulid::Ulid)> = self
             .team
@@ -2488,6 +2528,21 @@ impl Daemon {
         if !fits {
             return ApplyOutcome::Rejected;
         }
+        // A note is one ticket's for good: a record naming another ticket
+        // for a note already on this board would carry it off.
+        if let SharedObject::Note(note) = &body.object {
+            let id = ulid::Ulid::from(record.object);
+            if let Some(owner) = self
+                .board
+                .tickets
+                .iter()
+                .find(|t| t.id != note.ticket && t.notes.iter().any(|n| n.id == id))
+            {
+                let detail = format!("note {id} is on {}, not {}", owner.short_key, note.ticket);
+                self.feed.board_detail("mesimon", "team_note_refused", "refused", &detail);
+                return ApplyOutcome::Rejected;
+            }
+        }
         // The board's singletons and the seat vault are an owner's: any
         // computer the seat's certificate chain names.
         let from_owner = state.is_seat_owner(&record.record.author);
@@ -2613,8 +2668,10 @@ impl Daemon {
                 if shared.tainted || !own_seat {
                     self.team_taint_ticket(id);
                 }
-                if let Some(k) = shared.canonical_key.filter(|_| from_owner && !shared.deleted) {
-                    self.team_learn_canonical(id, k);
+                match shared.canonical_key.filter(|_| from_owner) {
+                    Some(k) if shared.deleted => self.team_take_next_key(k),
+                    Some(k) => self.team_learn_canonical(id, k),
+                    None => {}
                 }
             }
             SharedObject::Note(note) if !own_seat => self.team_taint_ticket(note.ticket),
@@ -2736,6 +2793,7 @@ impl Daemon {
         let board_before = self.board.clone();
         let notes_before = self.team.note_revs.clone();
         self.team.applying = true;
+        let schema = body.schema;
         let result = match body.object {
             SharedObject::Ticket(shared) => {
                 self.team_apply_ticket(ulid::Ulid::from(record.object), shared, &member, own_seat)
@@ -2757,8 +2815,10 @@ impl Daemon {
                 )
             }
             SharedObject::Columns(SharedColumns { names, columns }) => {
-                self.team_apply_columns(names);
-                self.team_apply_column_settings(&columns);
+                // From schema 3 the record lists every column's settings, so
+                // a named column it leaves out has every default again.
+                self.team_apply_columns(names.clone());
+                self.team_apply_column_settings(&names, &columns, schema >= 3);
                 store::save_columns(&self.paths, &self.board)
             }
             SharedObject::Tags(tags) => self.team_apply_tags(tags),
@@ -3223,34 +3283,7 @@ impl Daemon {
         }
         let mut changed = false;
         if state.is_seat_owner(&me) && !state.mints_by_reservation() {
-            let unnumbered: Vec<(ulid::Ulid, String)> = self
-                .board
-                .tickets
-                .iter()
-                .filter(|t| state.canonical_of(t.id).is_none())
-                .map(|t| (t.id, t.short_key.clone()))
-                .collect();
-            for (id, key) in unnumbered {
-                let state = self.team.state.as_ref().expect("sharing state");
-                let claimed = |n: u64| {
-                    state.canonical_keys.iter().any(|(t, v)| *v == n && *t != id)
-                        || state.key_reservations.iter().any(|(t, r)| r.n == n && *t != id)
-                };
-                let n = match keys::canonical_number(&key) {
-                    Some(m) if !claimed(m) => m,
-                    _ => self.team_pick_number(),
-                };
-                let state = self.team.state.as_mut().expect("sharing state");
-                state.key_reservations.remove(&id);
-                state.canonical_keys.insert(id, n);
-                state.shared_next_key = state.shared_next_key.max(n);
-                if self.board.next_key < n {
-                    self.board.next_key = n;
-                    self.persist_columns();
-                }
-                self.team.rekey_owed = true;
-                changed = true;
-            }
+            changed = self.team_number_solo();
         } else if state.is_seat_owner(&me) && self.team_online() {
             let leader = state.is_seat_leader(&me);
             let wanting: Vec<ulid::Ulid> = self
@@ -3282,6 +3315,50 @@ impl Daemon {
         if self.team.rekey_owed {
             self.team_rekey_pass();
         }
+        self.team_replay_key_spawns();
+    }
+
+    /// Alone in the seat, number every ticket that has no number yet,
+    /// keeping the one its key names where no other ticket holds it; the
+    /// counter starts from this board's own, so a number a deleted ticket
+    /// had is never minted again. Whether any was numbered.
+    fn team_number_solo(&mut self) -> bool {
+        let Some(state) = self.team.state.as_mut() else { return false };
+        if state.shared_next_key < self.board.next_key {
+            state.shared_next_key = self.board.next_key;
+            self.team.state_dirty = true;
+        }
+        let unnumbered: Vec<(ulid::Ulid, String)> = self
+            .board
+            .tickets
+            .iter()
+            .filter(|t| state.canonical_of(t.id).is_none())
+            .map(|t| (t.id, t.short_key.clone()))
+            .collect();
+        let mut changed = false;
+        for (id, key) in unnumbered {
+            let state = self.team.state.as_ref().expect("sharing state");
+            let claimed = |n: u64| {
+                state.canonical_keys.iter().any(|(t, v)| *v == n && *t != id)
+                    || state.key_reservations.iter().any(|(t, r)| r.n == n && *t != id)
+            };
+            let n = match keys::canonical_number(&key) {
+                Some(m) if !claimed(m) => m,
+                _ => self.team_pick_number(),
+            };
+            let state = self.team.state.as_mut().expect("sharing state");
+            state.key_reservations.remove(&id);
+            state.canonical_keys.insert(id, n);
+            state.shared_next_key = state.shared_next_key.max(n);
+            if self.board.next_key < n {
+                self.board.next_key = n;
+                self.persist_columns();
+            }
+            self.team.rekey_owed = true;
+            self.team.state_dirty = true;
+            changed = true;
+        }
+        changed
     }
 
     /// Rename every ticket whose canonical number is known and whose key is
@@ -3319,12 +3396,11 @@ impl Daemon {
             })
             .collect();
         let result = store::rekey_tickets(&self.paths, &renamed);
-        let moved = match &result {
-            Ok(()) => renamed.len(),
-            Err((done, _)) => *done,
+        let moved: Vec<usize> = match &result {
+            Ok(()) => (0..renamed.len()).collect(),
+            Err((done, _)) => done.clone(),
         };
-        let mut promoted = Vec::new();
-        for (from, t) in renamed.iter().take(moved) {
+        for (from, t) in moved.iter().map(|i| &renamed[*i]) {
             if let Some(live) = self.board.ticket_mut(t.id) {
                 live.short_key = t.short_key.clone();
             }
@@ -3334,16 +3410,21 @@ impl Daemon {
                 "renamed",
                 &format!("{from} is {} now", t.short_key),
             );
-            promoted.push(t.id);
+            self.team.promoted.push(t.id);
         }
         if let Err((_, e)) = result {
             self.team.error = Some(format!("renaming a ticket to its permanent key: {e:#}"));
         }
         self.broadcast();
-        self.team_replay_key_spawns(&promoted);
     }
 
-    fn team_replay_key_spawns(&mut self, promoted: &[ulid::Ulid]) {
+    /// The starts that waited for a ticket renamed since: run on the tick,
+    /// never from inside a start's own gate.
+    fn team_replay_key_spawns(&mut self) {
+        let promoted = std::mem::take(&mut self.team.promoted);
+        if promoted.is_empty() {
+            return;
+        }
         let (ready, waiting): (Vec<KeySpawn>, Vec<KeySpawn>) =
             std::mem::take(&mut self.team.key_spawns)
                 .into_iter()
@@ -3376,12 +3457,10 @@ impl Daemon {
         started_by: Option<ulid::Ulid>,
         plan: bool,
     ) -> Option<Response> {
-        let t = self.board.ticket(ticket)?;
-        if !mesimon_core::team::is_provisional_key_of(&t.short_key, t.id) {
-            return None;
-        }
-        let state = self.team.state.as_ref()?;
-        if state.canonical_keys.contains_key(&ticket) {
+        if !self.team_key_pending(ticket) {
+            // Renamed just now, or numbered: this start is the one that
+            // runs, and a queued one for the same seat would be a second.
+            self.team.key_spawns.retain(|s| !(s.ticket == ticket && s.kind == kind));
             return None;
         }
         if !(self.team_local_owner() && self.team_online()) {
@@ -3407,6 +3486,55 @@ impl Daemon {
         }
         self.broadcast();
         Some(Response::Provisioning)
+    }
+
+    /// Whether `ticket` still wears a provisional key with no number known
+    /// for it. A rename owed runs first, so a number learned a moment ago is
+    /// the key a branch or a pane is named by.
+    fn team_key_pending(&mut self, ticket: ulid::Ulid) -> bool {
+        if self.team.rekey_owed {
+            self.team_rekey_pass();
+        }
+        let Some(t) = self.board.ticket(ticket) else { return false };
+        mesimon_core::team::is_provisional_key_of(&t.short_key, t.id)
+            && self.team.state.as_ref().is_some_and(|s| !s.canonical_keys.contains_key(&ticket))
+    }
+
+    /// Why a session may not be recorded on `ticket` now (an adoption, an
+    /// attach): a record pins the key it was made under, and a provisional
+    /// one is never a session's (B5). `None` where nothing stands in the way.
+    pub(super) fn team_key_refusal(&mut self, ticket: ulid::Ulid) -> Option<String> {
+        if !self.team_key_pending(ticket) {
+            return None;
+        }
+        Some(if self.team_local_owner() && self.team_online() {
+            "this ticket's permanent T-N key is still being assigned; try again in a moment".into()
+        } else {
+            KEY_GATE.into()
+        })
+    }
+
+    /// Whether a ticket filed here now would be born provisional.
+    pub(super) fn team_mints_provisional(&self) -> bool {
+        self.team_sharing()
+            && self.team.state.as_ref().is_some_and(|s| {
+                s.board_id().is_some() && !(self.team_local_owner() && !s.mints_by_reservation())
+            })
+    }
+
+    /// A start waiting for `ticket`'s number (an agent's, with `agent`).
+    pub(super) fn team_key_spawn_pending(&self, ticket: ulid::Ulid, agent: bool) -> bool {
+        self.team.key_spawns.iter().any(|s| s.ticket == ticket && (!agent || s.kind.is_agent()))
+    }
+
+    /// Every ticket an agent start is waiting on, with who started it.
+    pub(super) fn team_key_spawn_agents(&self) -> Vec<(ulid::Ulid, Option<ulid::Ulid>)> {
+        self.team
+            .key_spawns
+            .iter()
+            .filter(|s| s.kind.is_agent())
+            .map(|s| (s.ticket, s.started_by))
+            .collect()
     }
 
     /// A record from outside this computer's seat touched `id` (B4): it is
@@ -3467,6 +3595,28 @@ impl Daemon {
         changed
     }
 
+    /// Every ticket the saved state says an outsider touched is `OwnerOnly`
+    /// here, whatever its file says (a write lost to a crash, a file put
+    /// back by hand): the ratchet is the state's.
+    fn team_reconcile_taint(&mut self) {
+        let tainted: Vec<ulid::Ulid> = self
+            .team
+            .state
+            .as_ref()
+            .map(|s| s.tainted_tickets.iter().copied().collect())
+            .unwrap_or_default();
+        for id in tainted {
+            let Some(t) = self.board.ticket_mut(id) else { continue };
+            if t.execution_policy == ExecutionPolicy::OwnerOnly {
+                continue;
+            }
+            t.execution_policy = ExecutionPolicy::OwnerOnly;
+            if let Err(e) = store::save_ticket(&self.paths, t) {
+                self.team.error = Some(format!("keeping a ticket owner-only: {e:#}"));
+            }
+        }
+    }
+
     /// The owner's vocabulary (§3.4): each tag it names takes its group and
     /// tint here; a tag only this computer has stays.
     fn team_apply_tags(&mut self, shared: SharedTags) -> Result<()> {
@@ -3500,17 +3650,33 @@ impl Daemon {
     /// The owner's column settings (§3.4), each onto the column of its name
     /// here; an automove naming a column this board lacks is dropped. How
     /// agents run in a column stays this machine's.
-    fn team_apply_column_settings(&mut self, columns: &[SharedColumn]) {
+    fn team_apply_column_settings(
+        &mut self,
+        named: &[String],
+        columns: &[SharedColumn],
+        reset_absent: bool,
+    ) {
+        use mesimon_core::board::{sanitize_column_description, sanitize_environment};
         let names: BTreeSet<String> = self.board.columns.iter().map(|c| c.name.clone()).collect();
         let to = |name: &Option<String>| name.clone().filter(|n| names.contains(n));
+        let mut all = columns.to_vec();
+        if reset_absent {
+            all.extend(
+                named
+                    .iter()
+                    .filter(|n| !columns.iter().any(|c| c.name == **n))
+                    .map(|n| SharedColumn { name: n.clone(), ..Default::default() }),
+            );
+        }
         let mut changed = false;
-        for shared in columns {
+        let mut offers = false;
+        for shared in &all {
             let Some(c) = self.board.columns.iter_mut().find(|c| c.name == shared.name) else {
                 continue;
             };
             let s = &mut c.settings;
             let before = s.clone();
-            s.description = shared.description.as_deref().map(mesimon_core::text::scrub_text);
+            s.description = shared.description.as_deref().and_then(sanitize_column_description);
             s.refuses_new = shared.refuses_new;
             s.on_working = to(&shared.on_working);
             s.on_done = to(&shared.on_done);
@@ -3518,11 +3684,16 @@ impl Daemon {
             s.requires_merge = shared.requires_merge;
             s.requires_pipeline = shared.requires_pipeline;
             s.arrives_on = shared.arrives_on;
-            s.arrives_env = shared.arrives_env.as_deref().map(mesimon_core::text::scrub_text);
+            s.arrives_env = shared.arrives_env.as_deref().and_then(sanitize_environment);
             s.requires_ticked = shared.requires_ticked;
             s.reclaim = shared.reclaim;
             s.offers = shared.offers;
+            offers |= s.offers() != before.offers();
             changed |= *s != before;
+        }
+        if offers {
+            // The header's offer is priced from the columns that make it.
+            self.reclaim_cache = self.reclaim_figures();
         }
         if changed {
             self.persist_columns();
