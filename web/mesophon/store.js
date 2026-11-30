@@ -753,10 +753,16 @@ export class Store {
   // Whether this board's host starts agents from here, as it said when last
   // live: the button stays in place, disabled, while the terminal is away.
   get startsAgents() {
-    return !!this.active?.starts;
+    return !!this.active?.starts && this.boardAllows("start");
   }
   get canStart() {
-    return this.live && !!this.connection?.features?.includes("start");
+    return this.live && !!this.connection?.features?.includes("start") && this.boardAllows("start");
+  }
+  // Whether the board on screen takes `op` (T-1613): a viewer's board no
+  // write, a joined board no agent, workspace or crown. No board yet, no
+  // refusal: the host still says.
+  boardAllows(op) {
+    return this.board?.allows(op) !== false;
   }
   // Whether the live host takes a tier with a start or a prompt (T-643):
   // an older one would drop the peer on the field.
@@ -865,14 +871,14 @@ export class Store {
   }
   // Whether the host resumed agents when last live, as `startsAgents`.
   get resumes() {
-    return !!this.active?.resumes;
+    return !!this.active?.resumes && this.boardAllows("resume");
   }
   // ---- the agent's own pane (T-1208) ---------------------------------------
   // Keys typed straight into the agent's pane: the Terminal tab's key bar,
   // its line, and Stop (Escape). Only an agent's session, never a shell:
   // the host refuses any other.
   get takesKeys() {
-    return this.live && !!this.connection?.features?.includes("keys");
+    return this.live && !!this.connection?.features?.includes("keys") && this.boardAllows("keys");
   }
   keysReach(ticket) {
     const state = ticket?.agent?.state;
@@ -965,7 +971,7 @@ export class Store {
     return ticket?.agent?.state === "exited";
   }
   get canResume() {
-    return this.live && !!this.connection?.features?.includes("resume");
+    return this.live && !!this.connection?.features?.includes("resume") && this.boardAllows("resume");
   }
   resumeAgent(id, text = "", tier = "", uploads = []) {
     const board = this.active?.pin.board;
@@ -1028,7 +1034,7 @@ export class Store {
   // Whether the live host takes this edit: an older one would drop the peer
   // on an op it does not know, so the page offers none while it is away.
   canEdit(op) {
-    return this.live && !!this.connection?.features?.includes(op);
+    return this.live && !!this.connection?.features?.includes(op) && this.boardAllows(op);
   }
   editWaiting(ticket, op) {
     return !!ticket && !!this.active && this.edits.waiting(this.active.pin.board, ticket.id, op);
@@ -1234,7 +1240,7 @@ export class Store {
   // ---- new tickets -------------------------------------------------------
   // Whether a live host takes the create op now (phase 2's road).
   get canFile() {
-    return this.live && !!this.connection?.features?.includes("create");
+    return this.live && !!this.connection?.features?.includes("create") && this.boardAllows("create");
   }
   // Whether this board's host collects mail (T-497), as it said when last
   // live: then a ticket can be written and sealed at any time.
@@ -1242,7 +1248,12 @@ export class Store {
     return !!this.active?.collects;
   }
   get canSend() {
-    return this.collects || this.canFile;
+    return this.filesHere && (this.collects || this.canFile);
+  }
+  // Whether this board takes a new ticket at all (T-1613): a viewer's
+  // does not, so no New ticket is offered.
+  get filesHere() {
+    return this.boardAllows("create");
   }
   // Whether a ticket's details can carry a picture now (T-670): it goes up
   // live, never through the mailbox, to a host that takes it before the
@@ -1271,7 +1282,7 @@ export class Store {
     return draft;
   }
   openComposer(column) {
-    if (!this.board) return;
+    if (!this.board || !this.filesHere) return;
     const draft = this.draft();
     // A column that takes no new tickets files where `o` there would (T-1476).
     const files = column && this.board.filing(column);
@@ -1842,7 +1853,7 @@ export class Store {
   // An edit goes through the mailbox when the host collects mail, live or
   // away, as a ticket does; else over the live channel, while it is live.
   get canWriteNotes() {
-    return this.notesHere && (this.collects || (this.live && !!this.connection?.features?.includes("notes")));
+    return this.notesHere && this.boardAllows("notes") && (this.collects || (this.live && !!this.connection?.features?.includes("notes")));
   }
   // Whether a picture can go into a note now (T-629): it goes up over the
   // live channel, never through the mailbox, to a host that takes it.

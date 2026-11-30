@@ -5029,6 +5029,10 @@ impl Daemon {
             Ok(id) => id,
             Err(message) => return reject(&message),
         };
+        // A joined board has no sessions here for a crown to run (T-1613).
+        if self.team_content_only() {
+            return reject("this board has no repository on this machine");
+        }
         if (self.board.crown == Some(id)) == on {
             return Reply::Edited { ticket: id.to_string() };
         }
@@ -5708,12 +5712,13 @@ impl Daemon {
             .collect();
         let mut reply = Reply::Board {
             tiers,
-            title: self
-                .paths
-                .repo_root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            title: self.team_joined_title().unwrap_or_else(|| {
+                self.paths
+                    .repo_root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }),
             columns: columns.iter().map(|c| c.name.clone()).collect(),
             default_column: self.board.landing_column(),
             column_descriptions: columns
@@ -5749,6 +5754,8 @@ impl Daemon {
             omitted: 0,
             theme: self.worn_theme.clone(),
             has_crown_docs: include_crown_docs.then(|| self.crown_docs.has_docs()),
+            read_only: self.team_viewer_refusal().is_some(),
+            content_only: self.team_content_only(),
         };
         // A transcript no live agent reads any more leaves the cache.
         let live: HashSet<&str> =
@@ -10278,6 +10285,8 @@ mod tests {
                 omitted: 0,
                 theme: None,
                 has_crown_docs: None,
+                read_only: false,
+                content_only: false,
             };
             let answer = measure(&reply).unwrap();
             assert!(answer <= 48 * 1024, "the board answer: {answer} bytes");
@@ -13841,6 +13850,51 @@ mod crown_tests {
             panic!("no ticket was crowned")
         };
         assert_eq!(message, "ticket unavailable");
+    }
+
+    /// T-1613: a joined board's phone reads the board's shared title, never
+    /// its synthetic root's hex, is told what it cannot do, and its crown is
+    /// refused as its workspace is: no sessions run here.
+    #[test]
+    fn a_joined_board_names_its_title_and_refuses_the_crown() {
+        use crate::team::state::TeamState;
+        use mesimon_team::wire::Role;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        d.queued.clear();
+        let a = ulid::Ulid(1);
+        d.board.tickets =
+            vec![super::super::queued_person_push_tests::worker_ticket(a, "TODO", "a")];
+        let board = |d: &Daemon| {
+            let (Reply::Board { title, read_only, content_only, .. }, _) = d.control_board() else {
+                panic!("board")
+            };
+            (title, read_only, content_only)
+        };
+        let (own, read_only, content_only) = board(&d);
+        assert!(!read_only && !content_only, "a board of its own is whole");
+        let mut state = TeamState::new(
+            mesimon_team::crypto::BoardId::random(),
+            Role::Contributor,
+            true,
+            "Amit".into(),
+        );
+        state.title = Some("Shared plans".into());
+        *d.team_state_for_test() = Some(state);
+        assert_ne!(own, "Shared plans");
+        assert_eq!(board(&d), ("Shared plans".into(), false, true));
+
+        let phone = Principal::Paired { device: "d".into(), grant: "g".into() };
+        let Reply::Rejected { message } = d.control_crown(&phone, &a.to_string(), true) else {
+            panic!("a joined board's ticket was crowned")
+        };
+        assert_eq!(message, "this board has no repository on this machine");
+        assert_eq!(d.board.crown, None);
+
+        let state = d.team_state_for_test().as_mut().unwrap();
+        state.role = Role::Viewer.word().into();
+        state.title = None;
+        assert_eq!(board(&d), ("Amit's board".into(), true, true));
     }
 }
 

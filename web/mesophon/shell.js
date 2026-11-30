@@ -165,7 +165,7 @@ function TabBar({ store, board }) {
   return html`
     ${modeTab(store, mode, "agents-mode", "agents", "inbox", "Inbox", needs > 0 && html`<span class="badge">${needs}</span>`)}
     ${modeTab(store, mode, "board-mode", "board", "kanban", "Board", null)}
-    <button id="new-ticket-fab" type="button" class="mode mode-new" disabled=${!board} aria-label="New ticket"
+    <button id="new-ticket-fab" type="button" class="mode mode-new" disabled=${!board || !store.filesHere} aria-label="New ticket"
       onClick=${() => store.openComposer(mode === "board" ? board.column : undefined)}><span class="mode-disc"><${Icon} name="plus" size=${20} width=${2.4} /></span></button>
     ${modeTab(store, mode, "find-mode", "find", "search", "Find", null)}
     <button id="settings-mode" type="button" class="mode" aria-haspopup="dialog" onClick=${() => store.openSettings(true)}>
@@ -175,7 +175,7 @@ function TabBar({ store, board }) {
 // The desktop's New ticket: it starts in the draft's own column, or the
 // board's default.
 function NewTicketButton({ store, board, id, cls }) {
-  return html`<button id=${id} type="button" class=${cls} disabled=${!board}
+  return html`<button id=${id} type="button" class=${cls} disabled=${!board || !store.filesHere}
     onClick=${() => store.openComposer()}>
     <${Icon} name="plus" size=${18} width=${2.4} /><span>New ticket</span></button>`;
 }

@@ -20,7 +20,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let before = match client.request(Command::Snapshot)? {
         Response::Board { team, .. } => {
             if !team.device.as_ref().is_some_and(|d| d.registered) {
-                bail!("sign in first: open mesimon, Esc › Settings › Team");
+                bail!("sign in first: open mesimon, Esc › Sharing");
             }
             team.boards.iter().map(|b| b.board.clone()).collect::<Vec<_>>()
         }

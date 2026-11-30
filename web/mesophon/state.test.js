@@ -2561,3 +2561,48 @@ test("Sent.stuck lists refused and unknown sends until they are removed (T-1600)
   assert.deepEqual(sent.stuck("b").map((i) => i.title), ["b"]);
   void a, b, c;
 });
+
+// ---- a joined board (T-1613) -------------------------------------------------
+test("a joined board offers no agent, workspace or crown, and a viewer's offers no write at all", () => {
+  const all = ["start", "resume", "keys", "create", "notes", "rename", "move", "tag", "workspace", "archive", "park", "crown", "lower_hand_by_id"];
+  const reply = (extra) => ({ title: "Shared plans", columns: ["TODO"], tickets: [{ id: "t1", key: "T-1", title: "One", column: "TODO" }], ...extra });
+  const board = new BoardState();
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true,
+    connection: { features: all },
+    board,
+    active: { starts: true, resumes: true, collects: true, notes: true },
+    entry: {},
+  });
+  const offered = () => ({
+    start: store.canStart, starts: store.startsAgents, resume: store.canResume, resumes: store.resumes, keys: store.takesKeys,
+    file: store.canFile, send: store.canSend, files: store.filesHere, notes: store.canWriteNotes,
+    ...Object.fromEntries(["rename", "move", "tag", "workspace", "archive", "park", "crown", "lower_hand_by_id"].map((op) => [op, store.canEdit(op)])),
+  });
+  const everything = offered();
+
+  // An older host says neither: everything stays as it was.
+  board.update(reply({}));
+  assert.deepEqual(offered(), everything);
+  assert.ok(Object.values(everything).every(Boolean));
+  assert.equal("read_only" in board.snapshot() || "content_only" in board.snapshot(), false);
+
+  // A contributor's joined board: edits, filing and notes, no session work.
+  board.update(reply({ content_only: true }));
+  const joined = offered();
+  for (const op of ["start", "starts", "resume", "resumes", "keys", "workspace", "park", "crown"])
+    assert.equal(joined[op], false, `${op} on a joined board`);
+  for (const op of ["file", "send", "files", "notes", "rename", "move", "tag", "archive", "lower_hand_by_id"])
+    assert.equal(joined[op], true, `${op} on a contributor's joined board`);
+  assert.equal(board.snapshot().content_only, true, "a remembered board keeps it");
+
+  // A viewer's: nothing that writes, and no New ticket.
+  board.update(reply({ content_only: true, read_only: true }));
+  assert.ok(Object.values(offered()).every((v) => v === false), JSON.stringify(offered()));
+  store.composer = { open: false };
+  store.openComposer();
+  assert.equal(store.composer.open, false, "no composer opens on a viewer's board");
+  const kept = new BoardState();
+  kept.update(board.snapshot());
+  assert.equal(kept.readOnly && kept.contentOnly, true, "a remembered viewer's board stays read-only");
+});

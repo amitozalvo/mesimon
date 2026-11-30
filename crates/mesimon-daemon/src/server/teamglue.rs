@@ -401,6 +401,25 @@ impl Daemon {
         self.team.state.as_ref().is_some_and(|s| s.content_only)
     }
 
+    /// The sharing state, for another module's tests to stand a joined board.
+    #[cfg(test)]
+    pub(super) fn team_state_for_test(&mut self) -> &mut Option<TeamState> {
+        &mut self.team.state
+    }
+
+    /// A joined board's name as a page shows it: the title its owner
+    /// shares, else whose board it is, never its synthetic root's hex.
+    pub(super) fn team_joined_title(&self) -> Option<String> {
+        let state = self.team.state.as_ref().filter(|s| s.content_only)?;
+        let title = state
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map_or_else(|| format!("{}'s board", state.owner_name), str::to_owned);
+        Some(mesimon_core::text::scrub_text(&title))
+    }
+
     /// A viewer reads and cannot edit (T-335): a command that would change
     /// a ticket or a note on a board this device only views is refused
     /// here, before it touches the board, with the reason and the way
@@ -867,7 +886,7 @@ impl Daemon {
         };
         let Some(key) = state.key(epoch) else { return };
         let Some(object) = state.outbox.first().map(|o| o.object.clone()) else { return };
-        let expected = state.revision(&object);
+        let expected = state.cas_revision(&object);
         let Some(entry) = state.outbox.first_mut() else { return };
         // Expected is read now, not when queued: a pull in between may have
         // moved the object on, and the retry must name the revision it saw.
@@ -1493,6 +1512,20 @@ impl Daemon {
         if self.team.applying || self.team.state.as_ref().is_some_and(|s| s.needs_rejoin) {
             return;
         }
+        // A renamed owner signs its directory with its name of now: the
+        // members verify the owner by its keys and role, not its name.
+        if let (Some(state), Some(device)) = (self.team.state.as_mut(), self.team.device.as_ref()) {
+            let owner = state.verified_owner.clone().filter(|_| state.is_owner());
+            if let Some(pin) = owner.and_then(|id| state.verified_members.get_mut(&id)) {
+                // The key derivation runs only on a rename, not per broadcast.
+                if pin.display_name != device.display_name
+                    && device.keys().is_some_and(|k| k.public() == pin.public)
+                {
+                    pin.display_name = device.display_name.clone();
+                    self.team.state_dirty = true;
+                }
+            }
+        }
         let Some(state) = self.team.state.as_ref() else { return };
         let owner = state.is_owner();
         let notes = !state.notes_withheld;
@@ -1716,7 +1749,15 @@ impl Daemon {
                 {
                     let before_finish = state.clone();
                     if let Some(publication) = entry.publication {
-                        state.published.insert(record.object.to_hex(), publication);
+                        let object = record.object.to_hex();
+                        if state
+                            .rejected_heads
+                            .get(&object)
+                            .is_some_and(|&h| h <= publication.revision)
+                        {
+                            state.rejected_heads.remove(&object);
+                        }
+                        state.published.insert(object, publication);
                     }
                     state.pending_records.retain(|p| !p.matches(&record));
                     self.team.state_dirty = true;
@@ -1729,7 +1770,12 @@ impl Daemon {
             ApplyOutcome::Rejected => {
                 let before = state.pending_records.len();
                 state.pending_records.retain(|p| !p.matches(&record));
-                self.team.state_dirty |= before != state.pending_records.len();
+                // The relay holds this revision as the object's head, and no
+                // later pull serves it again: an honest edit names it as
+                // `expected` or is refused `StaleRevision` forever. Its
+                // content and floor stay unaccepted.
+                let raised = state.remember_rejected_head(&record.object.to_hex(), record.revision);
+                self.team.state_dirty |= raised || before != state.pending_records.len();
             }
         }
         if outcome == ApplyOutcome::Deferred {
@@ -2015,8 +2061,12 @@ impl Daemon {
                     return ApplyOutcome::Rejected;
                 }
             }
+            // The owner's identity, not its name: a renamed owner's next
+            // directory carries the new name over the same keys and role.
             let owner_id = record.record.author.to_hex();
-            if verified.get(&owner_id) != Some(&author)
+            if !verified
+                .get(&owner_id)
+                .is_some_and(|p| p.public == author.public && p.role == author.role && p.active)
                 || verified.iter().any(|(id, p)| p.role == Role::Owner && *id != owner_id)
             {
                 return ApplyOutcome::Rejected;

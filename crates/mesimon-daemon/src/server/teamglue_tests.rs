@@ -99,7 +99,17 @@ impl Bed {
     }
 
     fn record(&self, id: ulid::Ulid, revision: u64, epoch: u32, body: RecordBody) -> StoredRecord {
-        let object = ObjectId::from(id);
+        self.record_by(&self.author, ObjectId::from(id), revision, epoch, body)
+    }
+
+    fn record_by(
+        &self,
+        by: &DeviceKeys,
+        object: ObjectId,
+        revision: u64,
+        epoch: u32,
+        body: RecordBody,
+    ) -> StoredRecord {
         let scope = RecordScope { board: self.state().board_id().unwrap(), object, revision };
         StoredRecord {
             object,
@@ -109,7 +119,7 @@ impl Bed {
                 &self.state().key(epoch).unwrap(),
                 epoch,
                 scope,
-                &self.author,
+                by,
                 &serde_json::to_vec(&body).unwrap(),
             )
             .unwrap(),
@@ -1001,4 +1011,156 @@ fn unavailable_local_inspection_defers_without_overwriting_bytes_then_preserves_
     assert_eq!(queued.body, project::note_body(t, "later local".into()));
     assert_eq!(queued.expected, Some(3));
     assert!(b.state().pending_records.is_empty());
+}
+
+/// A verified teammate the owner has since made a viewer: the relay may still
+/// hold a record of theirs as an object's head.
+fn downgraded(b: &mut Bed) -> DeviceKeys {
+    let eve = DeviceKeys::generate();
+    b.d.team.state.as_mut().unwrap().verified_members.insert(
+        eve.id().to_hex(),
+        VerifiedMember {
+            public: eve.public(),
+            display_name: "Eve".into(),
+            role: Role::Viewer,
+            active: true,
+        },
+    );
+    eve
+}
+
+fn next_put(b: &Bed) -> (String, ObjectId, Option<u64>) {
+    let Job::Call { tag: Tag::Put(operation), request: Request::Put { object, expected, .. } } =
+        b.jobs.recv_timeout(std::time::Duration::from_secs(2)).unwrap()
+    else {
+        panic!("expected put");
+    };
+    (operation, object, expected)
+}
+
+/// T-1613: a record the relay holds at revision R that this device rejects
+/// (here a downgraded writer's, then a forged signature) must not wedge the
+/// object. Its content and the accepted floor stay untouched; the next honest
+/// edit names R as `expected`, across a restart, and a replay of the rejected
+/// record lowers nothing.
+#[test]
+fn a_rejected_head_record_is_skipped_by_the_next_honest_edit_without_accepting_it() {
+    let mut b = Bed::new();
+    let eve = downgraded(&mut b);
+    let t = ulid::Ulid::new();
+    let key = ObjectId::from(t).to_hex();
+    b.apply(b.record(t, 1, 0, ticket("first")));
+    let spoofed = b.record_by(&eve, ObjectId::from(t), 2, 0, ticket("spoofed"));
+    b.apply(spoofed.clone());
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "first", "rejected content never applies");
+    assert_eq!(b.state().revision(&key), Some(1), "the accepted floor is not raised");
+    assert_eq!(b.state().cas_revision(&key), Some(2));
+    // A forged signature at a later revision is rejected the same way.
+    let mut forged = b.record(t, 3, 0, ticket("forged"));
+    forged.record.ciphertext[0] ^= 1;
+    b.apply(forged);
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "first");
+    assert_eq!((b.state().revision(&key), b.state().cas_revision(&key)), (Some(1), Some(3)));
+    // A replay of an older rejected record lowers nothing.
+    b.apply(spoofed.clone());
+    assert_eq!(b.state().cas_revision(&key), Some(3));
+    b.restart_state();
+    assert_eq!(b.state().cas_revision(&key), Some(3), "the skip survives a restart");
+    assert_eq!(b.state().revision(&key), Some(1));
+
+    b.d.board.ticket_mut(t).unwrap().title = "local".into();
+    b.d.team_after_broadcast();
+    b.d.team_pump();
+    let (operation, object, expected) = next_put(&b);
+    assert_eq!(expected, Some(3), "the honest edit names the relay's head, not its own floor");
+    b.d.team_on_put(
+        &operation,
+        Ok(Wire::Accepted { receipt: Receipt { object, revision: 4, seq: 4 } }),
+    );
+    assert!(b.state().outbox.is_empty());
+    assert_eq!(b.state().revision(&key), Some(4));
+    assert!(b.state().rejected_heads.is_empty(), "an accepted revision past it retires the skip");
+    b.apply(spoofed);
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "local");
+    assert_eq!(b.state().revision(&key), Some(4));
+}
+
+/// Another honest writer's record past the rejected head applies as usual,
+/// and its revision retires the skip.
+#[test]
+fn an_honest_record_past_a_rejected_head_applies_and_retires_it() {
+    let mut b = Bed::new();
+    let eve = downgraded(&mut b);
+    let t = ulid::Ulid::new();
+    let key = ObjectId::from(t).to_hex();
+    b.apply(b.record(t, 1, 0, ticket("first")));
+    b.apply(b.record_by(&eve, ObjectId::from(t), 2, 0, ticket("spoofed")));
+    assert_eq!(b.state().cas_revision(&key), Some(2));
+    b.apply(b.record(t, 3, 0, ticket("owner again")));
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "owner again");
+    assert_eq!(b.state().revision(&key), Some(3));
+    assert!(b.state().rejected_heads.is_empty());
+}
+
+fn directory(members: &[VerifiedMember]) -> RecordBody {
+    RecordBody::new(SharedObject::Members { members: members.iter().map(|m| m.shared()).collect() })
+}
+
+/// T-1613: the owner renaming itself must not lock every member out of its
+/// later directories; the directory still verifies the owner by keys and role.
+#[test]
+fn an_owner_rename_keeps_its_later_directories_verifiable() {
+    let mut b = Bed::new();
+    let owner_id = b.author.id().to_hex();
+    let me = b.d.team.device.as_ref().unwrap().keys().unwrap().id().to_hex();
+    let pins = |b: &Bed| b.state().verified_members.clone();
+    let owner = pins(&b)[&owner_id].clone();
+    let dana = pins(&b)[&me].clone();
+    let members = ObjectId(MEMBERS_OBJECT);
+    let renamed = VerifiedMember { display_name: "Amit R.".into(), ..owner.clone() };
+    let first = b.record_by(&b.author, members, 1, 0, directory(&[owner.clone(), dana.clone()]));
+    assert_eq!(b.d.team_receive_record(first), ApplyOutcome::Applied);
+    let second = b.record_by(&b.author, members, 2, 0, directory(&[renamed.clone(), dana.clone()]));
+    assert_eq!(b.d.team_receive_record(second), ApplyOutcome::Applied);
+    assert_eq!(b.state().membership_revision, 2);
+    assert_eq!(b.state().verified_members[&owner_id].display_name, "Amit R.");
+    // And the one after the rename, too (the lockout's actual shape).
+    let third = b.record_by(&b.author, members, 3, 0, directory(&[renamed.clone(), dana.clone()]));
+    assert_eq!(b.d.team_receive_record(third), ApplyOutcome::Applied);
+    // The owner's keys or role changing is still refused.
+    let other = DeviceKeys::generate();
+    let swapped = VerifiedMember { public: other.public(), ..renamed.clone() };
+    let mut entries = directory(&[renamed.clone(), dana.clone()]);
+    if let SharedObject::Members { members } = &mut entries.object {
+        let kex = swapped.shared().kex;
+        members[0].kex = kex;
+    }
+    let forged_keys = b.record_by(&b.author, members, 4, 0, entries);
+    assert_eq!(b.d.team_receive_record(forged_keys), ApplyOutcome::Rejected);
+    let demoted = VerifiedMember { role: Role::Contributor, ..renamed.clone() };
+    let fifth = b.record_by(&b.author, members, 5, 0, directory(&[demoted, dana.clone()]));
+    assert_eq!(b.d.team_receive_record(fifth), ApplyOutcome::Rejected);
+    assert_eq!(b.state().membership_revision, 3);
+}
+
+/// The owner's own directory carries its current name after a rename.
+#[test]
+fn a_renamed_owner_publishes_its_directory_under_the_new_name() {
+    let mut b = Bed::new();
+    let keys = b.d.team.device.as_ref().unwrap().keys().unwrap();
+    let me = keys.id().to_hex();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.role = Role::Owner.word().into();
+        state.content_only = false;
+        state.verified_members.clear();
+        state.pin_owner(keys.public(), "Dana".into());
+    }
+    b.d.team.device.as_mut().unwrap().display_name = "Dana R.".into();
+    b.d.team_after_broadcast();
+    assert_eq!(b.state().verified_members[&me].display_name, "Dana R.");
+    let members = ObjectId(MEMBERS_OBJECT).to_hex();
+    let entry = b.state().outbox.iter().find(|o| o.object == members).expect("directory queued");
+    let SharedObject::Members { members } = &entry.body.object else { panic!("directory") };
+    assert_eq!(members.iter().find(|m| m.device == me).unwrap().display_name, "Dana R.");
 }

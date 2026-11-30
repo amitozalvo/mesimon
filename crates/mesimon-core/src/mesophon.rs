@@ -786,6 +786,10 @@ pub struct Crowned {
     pub at: u64,
 }
 
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -1181,6 +1185,16 @@ pub enum Reply {
         /// staying `None` for older hosts and `Principal::Remote`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         has_crown_docs: Option<bool>,
+        /// This machine views a shared board it may not edit (T-1613): a
+        /// page offers no edit, filing or start, which the host refuses.
+        /// Absent when false, and from an older host.
+        #[serde(default, skip_serializing_if = "is_false")]
+        read_only: bool,
+        /// A joined board with no repository here (T-1613): no agent,
+        /// workspace or crown, which the host refuses. Absent when false,
+        /// and from an older host.
+        #[serde(default, skip_serializing_if = "is_false")]
+        content_only: bool,
     },
     TicketDetail {
         ticket: Box<Ticket>,
@@ -1658,6 +1672,8 @@ mod tests {
             omitted: 0,
             theme: None,
             has_crown_docs: None,
+            read_only: false,
+            content_only: false,
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(
@@ -1671,6 +1687,13 @@ mod tests {
         };
         assert!(default_column.is_none() && allowed_tags.is_empty() && tiers.is_empty());
         assert!(archived.is_empty() && omitted == 0);
+        let Reply::Board { read_only, content_only, .. } = serde_json::from_value(
+            serde_json::json!({"result":"board","title":"b","columns":[],"tickets":[],"read_only":true,"content_only":true}),
+        )
+        .unwrap() else {
+            panic!("board")
+        };
+        assert!(read_only && content_only, "a joined viewer's board says what it cannot do");
         let created = serde_json::to_value(Reply::Created {
             ticket: "01J".into(),
             key: "T-7".into(),

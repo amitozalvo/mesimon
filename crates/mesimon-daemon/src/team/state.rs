@@ -158,6 +158,14 @@ pub struct TeamState {
     /// their initial floor.
     #[serde(default)]
     pub revision_floors: BTreeMap<String, u64>,
+    /// Highest revision the relay served per object whose record was
+    /// rejected (bad signature, refused author, unreadable). Never a floor
+    /// for incoming records and never content: only what an outgoing edit
+    /// names as `expected`, so the relay's head past a refused record does
+    /// not answer every honest edit `StaleRevision`. Dropped once an
+    /// accepted revision reaches it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rejected_heads: BTreeMap<String, u64>,
     #[serde(default)]
     pub pending_records: Vec<PendingRecord>,
     #[serde(default)]
@@ -192,6 +200,7 @@ impl TeamState {
             cursor: 0,
             published: BTreeMap::new(),
             revision_floors: BTreeMap::new(),
+            rejected_heads: BTreeMap::new(),
             pending_records: Vec::new(),
             outbox: Vec::new(),
             invites: Vec::new(),
@@ -239,6 +248,26 @@ impl TeamState {
     pub fn remember_revision(&mut self, object: &str, revision: u64) {
         let floor = self.revision(object).unwrap_or(0).max(revision);
         self.revision_floors.insert(object.to_owned(), floor);
+        if self.rejected_heads.get(object).is_some_and(|&head| head <= floor) {
+            self.rejected_heads.remove(object);
+        }
+    }
+
+    /// The revision an outgoing edit of `object` names as `expected`: the
+    /// accepted floor, or the relay's head past a rejected record above it.
+    pub fn cas_revision(&self, object: &str) -> Option<u64> {
+        self.revision(object).max(self.rejected_heads.get(object).copied())
+    }
+
+    /// The relay served `revision` of `object` and it was rejected. Raises
+    /// only the CAS head, monotonically, and only above the accepted floor;
+    /// whether anything changed.
+    pub fn remember_rejected_head(&mut self, object: &str, revision: u64) -> bool {
+        if self.cas_revision(object).is_some_and(|r| r >= revision) {
+            return false;
+        }
+        self.rejected_heads.insert(object.to_owned(), revision);
+        true
     }
 
     pub fn forget_published(&mut self, object: &str) {
@@ -252,7 +281,7 @@ impl TeamState {
     /// was sent.
     pub fn enqueue(&mut self, object: ObjectId, body: RecordBody, in_flight: Option<&str>) {
         let key = object.to_hex();
-        let expected = self.revision(&key);
+        let expected = self.cas_revision(&key);
         if let Some(entry) = self.outbox.iter_mut().find(|o| o.object == key) {
             if in_flight == Some(entry.operation.as_str()) {
                 entry.dirty = true;

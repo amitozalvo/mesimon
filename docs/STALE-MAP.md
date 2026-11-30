@@ -55034,3 +55034,38 @@ dropped. [Contract and operator rubric](phase-2-hand-answers.md)
   (`empty_agy_input`). The October rig's batch check expects a member's `Note:` line. Pinned by
   `review_delivery::a_bound_codex_start_keeps_every_line_…` and
   `…a_refused_or_abandoned_bound_answer_reads_unknown_…`, each failing with its fix reverted.
+
+## Teams: a rejected head no longer wedges an object; owner renames; joined Remote Control (T-1613, 2026-11-30)
+
+Part of T-1612 (Teams enable, phase B): the two T-655/T-656 review findings left open in the
+2026-10-31 contract block, and joined-board Remote Control. The Teams gate (`MESIMON_TEAMS=1`)
+is unchanged.
+
+- **A rejected head record.** A record the relay holds at revision R that this device rejects
+  (bad signature, a self-claimed author, a revoked or read-only writer, an unreadable or
+  owner-only body from a non-owner) left every honest edit naming R−1, refused `StaleRevision`
+  forever, since the cursor never serves R again. `team.json` gains a defaulted, omitted-when-empty
+  `rejected_heads` (object → highest rejected revision): raised monotonically by a rejection,
+  never by a replay of a lower one, read only by `cas_revision` for an outgoing `expected`, and
+  retired once an accepted revision reaches it. Refuted: raising `revision_floors` itself, which
+  would turn the unverified record into an inbound floor and refuse a deferred, authenticated
+  older record; and a relay-side head in the `StaleRevision` answer, a wire change for what the
+  client already knows. A malicious relay can still claim a high head, as it can withhold
+  records: denial of service only, nothing unverified is applied.
+- **Owner rename.** A joined board compared the directory's owner entry with its pin as a whole,
+  `display_name` included, so a renamed owner's next directory was refused for good. It now
+  compares keys, role and `active`. The owner's own pin follows its device name, so its
+  directory carries the new name (the key derivation runs only when the names differ).
+- **Joined Remote Control.** The board answer's title is the shared title (else "<owner>'s
+  board"), never the synthetic root's hex. `Reply::Board` gains defaulted `read_only` (viewer)
+  and `content_only` (joined) flags, absent when false; Mesophon's `BoardState.allows` folds
+  them into `canEdit`, start, resume, keys, filing and notes, and a viewer's New ticket buttons
+  are disabled (the column's Add is not drawn). The phone's crown is refused on a joined board
+  as its workspace already was. `mesimon join`'s sign-in hint names the Esc menu's Sharing row.
+
+Verified: `cargo ut`; `a_rejected_head_record_is_skipped_…` and `an_owner_rename_keeps_…` fail
+with their fix reverted (checked by mutation); `node --test state.test.js
+assets.test.js`; `ux.test.js` chromium phone for navigation, start, edit, workspace, crown, and
+crown (with a joined and a viewer's board) on all three chromium sizes; `relay_sign_in_e2e`.
+Not run: the full `ux.test.js` matrix (the ticket asked for a targeted check). `team.json`'s
+schema gained a field, so the full workspace suite is owed after merge.

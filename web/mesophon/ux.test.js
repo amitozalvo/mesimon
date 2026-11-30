@@ -272,6 +272,8 @@ function fixture() {
         ...(this.omitted ? { omitted: this.omitted } : {}),
         ...(this.closedColumns ? { closed_columns: this.closedColumns } : {}),
         ...(typeof this.hasCrownDocs === "boolean" ? { has_crown_docs: this.hasCrownDocs } : {}),
+        ...(this.readOnly ? { read_only: true } : {}),
+        ...(this.contentOnly ? { content_only: true } : {}),
         default_column: "TODO",
         column_descriptions: { TODO: "for work that can and should be done soon" },
         allowed_tags: [
@@ -2948,6 +2950,32 @@ async function crownFlow(browser, engineName, size, viewport) {
       fixture.editDisposition = "edited";
     });
 
+    // T-1613: a board joined from another machine has no sessions here, so
+    // its sheet offers no crown (nor workspace) though the host's features
+    // name them; a viewer's board offers no New ticket either.
+    await page.evaluate(() => {
+      fixture.contentOnly = true;
+      fixture.update();
+    });
+    await open("ticket-3");
+    assert.equal(await press.count(), 0, "a joined board offers no crown");
+    assert.equal(await page.locator("#card-workspace").count(), 0, "nor a workspace");
+    await page.locator("#card-done").click();
+    await sheet.waitFor({ state: "hidden" });
+    const news = page.locator("#new-ticket-fab, #empty-new, .new-ticket");
+    assert.equal(await news.evaluateAll((all) => all.filter((n) => !n.disabled).length) > 0, true, "a contributor files");
+    await page.evaluate(() => {
+      fixture.readOnly = true;
+      fixture.update();
+    });
+    await until(page, () => [...document.querySelectorAll("#new-ticket-fab, #empty-new, .new-ticket")].every((n) => n.disabled));
+    assert.equal(await page.locator(".add-to-column").count(), 0, "a viewer adds to no column");
+    await page.evaluate(() => {
+      fixture.readOnly = false;
+      fixture.contentOnly = false;
+      fixture.update();
+    });
+
     // An older host takes no crown: the sheet offers none.
     await page.evaluate(() => {
       fixture.features = fixture.features.filter((f) => f !== "crown");
@@ -2959,7 +2987,7 @@ async function crownFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#card-line-hint").textContent(), "Move or tag this ticket");
     await page.locator("#card-done").click();
     assert.deepEqual(errors, []);
-    console.log(`${engineName} ${size}: crown put on, moved, undone, taken off, refused, and an older host passed`);
+    console.log(`${engineName} ${size}: crown put on, moved, undone, taken off, refused, a joined board, and an older host passed`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-crown-failure.png`) });
     throw error;

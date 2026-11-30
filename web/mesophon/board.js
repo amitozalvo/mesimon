@@ -43,6 +43,10 @@ const nowGroup = (ticket, columns, now) => {
   return now - ticket.created < RECENT_MS ? "created" : undefined;
 };
 
+// What a joined board refuses (T-1613): every op that needs a session or a
+// checkout on the host, which a board joined from another machine lacks.
+const CONTENT_ONLY_REFUSES = ["start", "resume", "keys", "workspace", "crown", "park"];
+
 export class BoardState {
   constructor(selected) {
     this.selected = selected;
@@ -77,6 +81,19 @@ export class BoardState {
     // Whether global or board CROWN.md exists on the host (T-1554); null when
     // absent (older host or non-owner principal).
     this.hasCrownDocs = null;
+    // A shared board this machine may only view (T-1613): nothing here
+    // edits, files, writes notes or starts. Absent from an older host.
+    this.readOnly = false;
+    // A joined board with no repository on the host (T-1613): no agent,
+    // workspace or crown. Absent from an older host.
+    this.contentOnly = false;
+  }
+  // Whether this board takes `op` at all (T-1613), before any feature or
+  // liveness check: a viewer's board takes no write, a joined board no
+  // agent, workspace or crown, so the page offers none to be refused.
+  allows(op) {
+    if (this.readOnly) return false;
+    return !(this.contentOnly && CONTENT_ONLY_REFUSES.includes(op));
   }
   update(reply, { cached = false, at = Date.now(), shelved = false } = {}) {
     Object.assign(this, {
@@ -95,6 +112,8 @@ export class BoardState {
       // The theme the terminal wears (T-1208), for a page that follows it.
       terminalTheme: typeof reply.theme === "string" ? reply.theme : "",
       hasCrownDocs: typeof reply.has_crown_docs === "boolean" ? reply.has_crown_docs : null,
+      readOnly: reply.read_only === true,
+      contentOnly: reply.content_only === true,
       cached,
       shelved,
       receivedAt: at,
@@ -228,6 +247,8 @@ export class BoardState {
       ...(this.omitted && { omitted: this.omitted }),
       ...(this.terminalTheme && { theme: this.terminalTheme }),
       ...(typeof this.hasCrownDocs === "boolean" && { has_crown_docs: this.hasCrownDocs }),
+      ...(this.readOnly && { read_only: true }),
+      ...(this.contentOnly && { content_only: true }),
       title: this.title,
       columns: this.columns,
       default_column: this.defaultColumn,
