@@ -1076,6 +1076,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     await count("rejected", 0);
     await mode("agents");
     assert.equal(await page.locator(".stuck").count(), 0, "a landed send leaves Waiting");
+    await mode("sent");
     await page.evaluate(() => {
       fixture.mailRefusal = "capacity";
     });

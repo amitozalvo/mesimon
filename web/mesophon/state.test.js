@@ -2515,6 +2515,7 @@ test("a scroll to the end of a short held part swaps the tail in and asks for no
   assert.ok(!emits.includes("older"));
   store.chatScrolled({ scrollTop: 50, scrollHeight: 900, clientHeight: 400, getClientRects: () => [1] });
   assert.ok(emits.includes("older"), "off the end, near the top, it does");
+});
 
 test("Sent.stuck lists refused and unknown sends until they are removed (T-1600)", async () => {
   const { Sent } = await import("./sent.js");
