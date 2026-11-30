@@ -101,6 +101,8 @@ pub(super) struct Stored {
 pub(super) use crate::team::state::SeatControlCache as SeatCache;
 /// How many withdrawn browsers the seat cache remembers, newest first.
 const WITHDRAWN_KEEP: usize = 64;
+/// The pause before a publish the relay refused is asked again (T-1636).
+const PUBLISH_RETRY: Duration = Duration::from_secs(30);
 /// A board disabled before the relay heard it had no devices left (T-698):
 /// until the relay acknowledges an empty list for it, its browsers could
 /// still read their shelves there, so the host keeps connecting to say so.
@@ -480,10 +482,21 @@ pub(super) struct Control {
     seat: SeatCache,
     /// The seat's other computers as their presence says (T-1620).
     seat_presence: Vec<PeerHost>,
-    /// The control board and team board each `Host` publish not yet
-    /// answered carried, oldest first (T-1631, A-H6): a `Published` answers
-    /// the oldest. Pushed only for a publish sent while online.
-    publishing: std::collections::VecDeque<(BoardId, Option<BoardId>)>,
+    /// The control board and team board the one `Host` publish not yet
+    /// answered carried (T-1636, A-H6): a single publish is in flight per
+    /// connection, so a `Published` answers exactly it, and an `Error`
+    /// refuses it. Set only for a publish sent while online.
+    pub(super) in_flight_publish: Option<(BoardId, Option<BoardId>)>,
+    /// A publish wanted while one was in flight: sent, with what is current
+    /// then, once that one is answered (coalesced, never dropped).
+    pub(super) publish_pending: bool,
+    /// No publish goes before this after the relay refused one (T-1636): a
+    /// binding it will not take is asked again at this pace, not per tick.
+    pub(super) publish_retry: Instant,
+    /// `mesophon.json` failed to save what memory serves (T-1636, A-H4):
+    /// a withdrawal stripped here is not on disk yet. Saved again on the
+    /// tick, and no seat-control record is taken as applied until it is.
+    pub(super) grants_unsaved: bool,
     /// The (control board, team board) the relay last took bound: only that
     /// control board, bound to that team board, is told to the seat. Never
     /// carried to another control board or another relay identity.
@@ -579,7 +592,10 @@ impl Control {
             awake: None,
             seat: SeatCache::default(),
             seat_presence: Vec::new(),
-            publishing: std::collections::VecDeque::new(),
+            in_flight_publish: None,
+            publish_pending: false,
+            publish_retry: Instant::now(),
+            grants_unsaved: false,
             bound: None,
         }
     }
@@ -612,7 +628,8 @@ impl Control {
     /// What this host knows of the relay's binding, gone (T-1631): a
     /// disable, another identity or a lost connection starts it afresh.
     pub(super) fn forget_binding(&mut self) {
-        self.publishing.clear();
+        self.in_flight_publish = None;
+        self.publish_pending = false;
         self.bound = None;
     }
     fn answer(&mut self, peer: &str, id: u64, reply: Reply) {
@@ -789,6 +806,7 @@ impl Daemon {
                         hosts: self.control.seat.hosts.clone(),
                         peers: self.control.seat.peers.clone(),
                         revoked_gens: self.control.seat.revoked_gens.clone(),
+                        revoked_buckets: self.control.seat.revoked_buckets.clone(),
                     };
                     // A failed save takes nothing; the next object tries again.
                     let _ = self.control_apply_seat_control(&seat);
@@ -919,12 +937,17 @@ impl Daemon {
         if !self.control.online {
             return;
         }
+        // One in flight at a time (T-1636, A-H6): a later publish waits for
+        // its answer and goes then with what is current, so no answer is
+        // ever matched to another publish's binding.
+        if self.control.in_flight_publish.is_some() {
+            self.control.publish_pending = true;
+            return;
+        }
         if let Some(s) = &self.control.stored {
             let team_board = self.control_seat_board();
-            self.control.publishing.push_back((s.board, team_board));
-            while self.control.publishing.len() > 64 {
-                self.control.publishing.pop_front();
-            }
+            self.control.in_flight_publish = Some((s.board, team_board));
+            self.control.publish_pending = false;
             let wire = Wire::Host {
                 board: s.board,
                 team_board,
@@ -1026,6 +1049,30 @@ impl Daemon {
             self.control.invite = None;
             self.control_publish();
         }
+        // The binding this host wants and the relay has not taken (T-1636,
+        // A-H6): Remote Control already online when this computer joined
+        // the seat changes no credential, so nothing else would publish it.
+        // Asked until a `Published` answers it, at the refusal's pace.
+        if self.control.online
+            && self.control.in_flight_publish.is_none()
+            && Instant::now() >= self.control.publish_retry
+        {
+            let want = self.control.stored.as_ref().map(|s| s.board).zip(self.control_seat_board());
+            if want.is_some() && self.control.bound != want {
+                self.control_publish();
+            }
+        }
+        // A withdrawal stripped in memory whose grant file did not save
+        // (T-1636, A-H4): saved again until it is.
+        if self.control.grants_unsaved {
+            if let Some(s) = self.control.stored.clone() {
+                if self.control_save(&s).is_ok() {
+                    self.control.grants_unsaved = false;
+                }
+            } else {
+                self.control.grants_unsaved = false;
+            }
+        }
         if self.control.jobs.is_none() && Instant::now() >= self.control.retry {
             let Some(device) = self.team.device.clone() else {
                 return;
@@ -1118,7 +1165,8 @@ impl Daemon {
                 self.control.shelf_relay = shelf;
                 self.control.shelf.forget();
                 self.control.error = None;
-                self.control.publishing.clear();
+                self.control.in_flight_publish = None;
+                self.control.publish_pending = false;
                 self.control_publish();
                 // Turned off while away (T-698): the relay may still hold
                 // what was there, so every connection empties it again.
@@ -1152,7 +1200,7 @@ impl Daemon {
                 self.control.shelf.forget();
                 self.control.jobs = None;
                 self.control.peers.clear();
-                self.control.publishing.clear();
+                self.control.forget_binding();
                 self.control.error = Some("relay unavailable or does not support Mesophon".into());
                 self.control.retry = Instant::now() + Duration::from_secs(5);
             }
@@ -1183,12 +1231,15 @@ impl Daemon {
                 }
                 // The relay took the binding this publish carried (T-1631):
                 // the control board may now be told to the seat.
-                if let Some((control_board, team_board)) = self.control.publishing.pop_front() {
+                if let Some((control_board, team_board)) = self.control.in_flight_publish.take() {
                     let bound = team_board.map(|t| (control_board, t));
                     if self.control.bound != bound {
                         self.control.bound = bound;
                         self.control_changed();
                     }
+                }
+                if self.control.publish_pending {
+                    self.control_publish();
                 }
             }
             // The relay refused the phone's mail for this Mac's lapsed grant
@@ -1196,6 +1247,22 @@ impl Daemon {
             // writes no shared board still renews by itself.
             NetEvent::Frame(Wire::Error { code }) if code == control::LAPSED => {
                 self.team_on_lapse()
+            }
+            // The relay refused the publish in flight (T-1636, A-H6): a team
+            // board other than the one the control board is bound to, or a
+            // host the team board removed. Nothing of it is bound; a binding
+            // to another pair is no longer known to hold either. Asked again
+            // after a pause, never at once.
+            NetEvent::Frame(Wire::Error { .. }) => {
+                if let Some((control_board, team_board)) = self.control.in_flight_publish.take() {
+                    let refused = team_board.map(|t| (control_board, t));
+                    if self.control.bound.is_some() && self.control.bound != refused {
+                        self.control.bound = None;
+                        self.control_changed();
+                    }
+                    self.control.publish_retry = Instant::now() + PUBLISH_RETRY;
+                    self.control.publish_pending = false;
+                }
             }
             NetEvent::Frame(_) => {}
         }
@@ -1340,8 +1407,11 @@ impl Daemon {
                 public,
                 name: mesimon_core::text::scrub_text(&name).chars().take(64).collect(),
                 paired_ms: crate::team::seat_plane::now_ms().max(floor),
-                // Causally past every withdrawal this host knows (T-1631).
-                revocation_gen: self.control.seat.revoked_gen(&device.to_hex()) + 1,
+                // Causally past every withdrawal this host knows (T-1631),
+                // and past every generation the seat knows at all (T-1636):
+                // generations rise seat-wide, so a folded barrier covers
+                // only pairings made before it.
+                revocation_gen: self.control_next_gen(),
             };
             // A browser pairing again holds one grant here (T-1620).
             let replaced: Vec<BoardId> =
@@ -7009,7 +7079,12 @@ impl Daemon {
                 peers.push(p.clone());
             }
         }
-        SharedSeatControl { hosts, peers, revoked_gens: self.control.seat.revoked_gens.clone() }
+        SharedSeatControl {
+            hosts,
+            peers,
+            revoked_gens: self.control.seat.revoked_gens.clone(),
+            revoked_buckets: self.control.seat.revoked_buckets.clone(),
+        }
     }
 
     /// Take the seat's Remote Control as a verified seat-control object
@@ -7070,6 +7145,7 @@ impl Daemon {
         let mut cache = SeatCache {
             withdrawn: self.control.seat.withdrawn.clone(),
             revoked_gens: self.control.seat.revoked_gens.clone(),
+            revoked_buckets: self.control.seat.revoked_buckets.clone(),
             ..SeatCache::default()
         };
         for (device, gen) in &incoming.revoked_gens {
@@ -7077,6 +7153,31 @@ impl Daemon {
                 cache.revoke_gen(&device.to_hex(), *gen);
             }
         }
+        // A barrier the incoming copy folded is taken too (T-1636): the
+        // withdrawals behind it are no longer named one by one.
+        // Only the buckets there are: a key off them is no bucket.
+        for (bucket, gen) in &incoming.revoked_buckets {
+            if let Some(b) =
+                bucket.parse::<u8>().ok().filter(|b| *b < crate::team::state::REVOKED_BUCKETS)
+            {
+                cache.raise_bucket(b, *gen);
+            }
+        }
+        // A withdrawal from a build before the generations carries none
+        // (T-1636, A-H5): it becomes a barrier for its whole browser, one
+        // past every generation known here or in the incoming copy, so no
+        // other grant of that browser counts until it is paired again. Its
+        // tombstone keeps that generation, so taking it again moves nothing.
+        let legacy_barrier = incoming
+            .peers
+            .iter()
+            .map(|p| p.revocation_gen)
+            .chain(incoming.revoked_gens.values().copied())
+            .chain(incoming.revoked_buckets.values().copied())
+            .chain([self.control_next_gen().saturating_sub(1), cache.max_gen()])
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         let mut peers: Vec<SharedControlPeer> = Vec::new();
         let mut withdraw: Vec<BoardId> = Vec::new();
         let olds = self.control.seat.peers.iter().filter(|p| p.revoked);
@@ -7088,9 +7189,25 @@ impl Daemon {
             };
             let hexed = device.to_hex();
             cache.withdraw(&hexed, p.at_ms);
-            if p.revocation_gen > 0 {
-                cache.revoke_gen(&hexed, p.revocation_gen);
-            }
+            // Taken before: its kept tombstone's generation, or (its
+            // tombstone rolled off) a barrier already standing for a
+            // withdrawal no later than the watermark held for the browser.
+            let seen = || {
+                let kept = self.control.seat.peers.iter().find(|q| {
+                    q.revoked && q.grant == p.grant && q.device == hexed && q.revocation_gen > 0
+                });
+                kept.map(|q| q.revocation_gen).or_else(|| {
+                    let barrier = self.control.seat.revoked_gen(&hexed);
+                    let watermark = self.control.seat.withdrawn.get(&hexed);
+                    (barrier > 0 && watermark.is_some_and(|w| p.at_ms <= *w)).then_some(barrier)
+                })
+            };
+            let gen = if p.revocation_gen > 0 {
+                p.revocation_gen
+            } else {
+                seen().unwrap_or(legacy_barrier)
+            };
+            cache.revoke_gen(&hexed, gen);
             if peers.iter().any(|q| q.grant == p.grant) || peers.len() >= WITHDRAWN_KEEP {
                 continue;
             }
@@ -7099,7 +7216,7 @@ impl Daemon {
                 grant: grant.to_hex(),
                 revoked: true,
                 at_ms: p.at_ms,
-                revocation_gen: p.revocation_gen,
+                revocation_gen: gen,
                 ..Default::default()
             });
         }
@@ -7163,6 +7280,7 @@ impl Daemon {
             peers,
             withdrawn: cache.withdrawn,
             revoked_gens: cache.revoked_gens,
+            revoked_buckets: cache.revoked_buckets,
         };
         let mut stored = self.control.stored.clone();
         let mut added = false;
@@ -7177,7 +7295,12 @@ impl Daemon {
                 }
             }
         }
-        if seat == self.control.seat && withdraw.is_empty() && !added {
+        // Nothing new, and both stores already hold what memory does
+        // (T-1636, A-H4): a save that failed before left a withdrawal in
+        // memory alone, and a record taken again must save it, not skip it.
+        let agreed = !self.control.grants_unsaved
+            && self.team_state().is_none_or(|t| t.seat_control == self.control.seat);
+        if seat == self.control.seat && withdraw.is_empty() && !added && agreed {
             return true;
         }
         let previous = std::mem::replace(&mut self.control.seat, seat);
@@ -7193,6 +7316,9 @@ impl Daemon {
             if self.control_save(&s).is_err() {
                 // The withdrawals are durable in `team.json`: what this host
                 // serves goes with them now, and the record is taken again.
+                // Until `mesophon.json` holds them too, nothing counts as
+                // applied (T-1636, A-H4).
+                self.control.grants_unsaved = true;
                 if !withdraw.is_empty() {
                     if let Some(live) = self.control.stored.as_mut() {
                         live.grants.retain(|g| !withdraw.contains(&g.id));
@@ -7205,6 +7331,7 @@ impl Daemon {
                 }
                 return false;
             }
+            self.control.grants_unsaved = false;
             self.control.stored = Some(s);
         }
         for id in &withdraw {
@@ -7257,7 +7384,7 @@ impl Daemon {
             .chain([self.control.seat.revoked_gen(&device), g.revocation_gen])
             .max()
             .unwrap_or(0);
-        let gen = known.saturating_add(1);
+        let gen = known.max(self.control_next_gen().saturating_sub(1)).saturating_add(1);
         let mut grants = vec![g.id.to_hex()];
         for p in &self.control.seat.peers {
             if !p.revoked && p.device == device && !grants.contains(&p.grant) {
@@ -7283,6 +7410,23 @@ impl Daemon {
         });
         self.control.seat.withdraw(&device, now);
         self.control.seat.revoke_gen(&device, gen);
+    }
+
+    /// One past every revocation generation this host knows (T-1636, A-H5):
+    /// the seat copy's, any withdrawal's or bucket's, and every grant's here.
+    fn control_next_gen(&self) -> u64 {
+        let grants = self.control.stored.iter().flat_map(|s| s.grants.iter());
+        grants
+            .map(|g| g.revocation_gen)
+            .chain([self.control.seat.max_gen()])
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+
+    /// The seat's Remote Control copy as this host holds it in memory.
+    pub(super) fn control_seat_cache(&self) -> &SeatCache {
+        &self.control.seat
     }
 
     /// Save the seat's copy into `team.json` (T-1627): false if it could not
@@ -7333,15 +7477,10 @@ impl Daemon {
             }
             return;
         };
-        let mut moved = false;
-        // A grant from before the generations was judged by its time.
-        for g in s.grants.iter_mut().filter(|g| g.revocation_gen == 0) {
-            let device = g.device.to_hex();
-            if self.control.seat.withdrawn.get(&device).is_some_and(|w| g.paired_ms > *w) {
-                g.revocation_gen = self.control.seat.revoked_gen(&device) + 1;
-                moved = true;
-            }
-        }
+        // A grant from before the generations is never carried past a
+        // withdrawal by its pairing time (T-1636, A-H5): the watermark may
+        // be another computer's clock, so a grant at generation 0 of a
+        // browser withdrawn anywhere goes, and the browser pairs again.
         let seat = &self.control.seat;
         let gone: Vec<BoardId> = s
             .grants
@@ -7359,7 +7498,7 @@ impl Daemon {
         if self.control.seat != before {
             self.control_seat_persist();
         }
-        if gone.is_empty() && !moved {
+        if gone.is_empty() {
             return;
         }
         s.grants.retain(|g| !gone.contains(&g.id));
@@ -17244,6 +17383,7 @@ mod seat_control_tests {
         let tablet = DeviceKeys::generate();
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[b.phone.id(), tablet.id()])],
             peers: vec![peer_entry(&b.phone, b.grant, false)],
         });
@@ -17279,6 +17419,7 @@ mod seat_control_tests {
         let desk_board = BoardId::random();
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
             peers: vec![peer_entry(&b.phone, b.grant, true)],
         });
@@ -17314,6 +17455,7 @@ mod seat_control_tests {
             hosts: vec![host_entry(&desk, BoardId::random(), &[])],
             peers: vec![peer_entry(&b.phone, b.grant, true)],
             revoked_gens: [(b.phone.id().to_hex(), 1)].into(),
+            revoked_buckets: Default::default(),
         };
         let before = b.d.control.seat.clone();
         assert!(!b.d.control_apply_seat_control(&withdrawn), "a failed save is no success");
@@ -17366,6 +17508,7 @@ mod seat_control_tests {
             hosts: vec![host_entry(&desk, BoardId::random(), &[])],
             peers: Vec::new(),
             revoked_gens: [(phone.clone(), 5)].into(),
+            revoked_buckets: Default::default(),
         };
         assert!(b.d.control_apply_seat_control(&copy));
         assert!(grants(&b.d).is_empty(), "withdrawn by its generation alone");
@@ -17425,7 +17568,7 @@ mod seat_control_tests {
         b.d.control.bound = None;
         b.d.control_publish();
         assert!(b.wires.try_recv().is_err(), "no frame before Online");
-        assert!(b.d.control.publishing.is_empty());
+        assert!(b.d.control.in_flight_publish.is_none());
         b.d.control.online = true;
         b.d.control_publish();
         let generation = b.d.control.generation;
@@ -17436,11 +17579,11 @@ mod seat_control_tests {
         assert!(!b.d.control_seat_snapshot().hosts.iter().any(|h| h.host == me), "a new board");
         // A failed send forgets it.
         b.d.control.bound = Some((board, b.team_board));
-        b.d.control.publishing.push_back((board, Some(b.team_board)));
+        b.d.control.in_flight_publish = Some((board, Some(b.team_board)));
         let (full, _keep) = std::sync::mpsc::sync_channel(0);
         b.d.control.jobs = Some(full);
         b.d.control.send(Wire::Collect { board });
-        assert!(b.d.control.bound.is_none() && b.d.control.publishing.is_empty());
+        assert!(b.d.control.bound.is_none() && b.d.control.in_flight_publish.is_none());
         // Another relay identity forgets it.
         b.d.control.bound = Some((board, b.team_board));
         b.d.control.identity = Some("another".into());
@@ -17449,7 +17592,7 @@ mod seat_control_tests {
         // A disable forgets it.
         b.d.control.bound = Some((board, b.team_board));
         let _ = b.d.control_local(LocalAction::Disable);
-        assert!(b.d.control.bound.is_none() && b.d.control.publishing.is_empty(), "disabled");
+        assert!(b.d.control.bound.is_none() && b.d.control.in_flight_publish.is_none(), "disabled");
     }
 
     /// A-M1 (T-1631): a computer that claimed a link projects no seat to a
@@ -17491,6 +17634,7 @@ mod seat_control_tests {
         let desk_board = BoardId::random();
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
             peers: vec![peer_entry(&b.phone, b.grant, false)],
         });
@@ -17565,6 +17709,7 @@ mod seat_control_tests {
         mismatched.sign = hex::encode(&stranger.public().sign);
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![
                 host_entry(&desk, BoardId::random(), &[b.phone.id(), tablet.id()]),
                 // Not of this seat: what it lists is no one's here.
@@ -17616,6 +17761,7 @@ mod seat_control_tests {
         let old = BoardId::random();
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[])],
             peers: vec![peer_entry(&DeviceKeys::generate(), old, true)],
         });
@@ -17646,6 +17792,7 @@ mod seat_control_tests {
         let desk_board = BoardId::random();
         let live = SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
             peers: vec![peer_entry(&b.phone, b.grant, false)],
         };
@@ -17653,6 +17800,7 @@ mod seat_control_tests {
         let _ = hosts_published(&b.wires);
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[])],
             peers: vec![peer_entry(&b.phone, b.grant, true)],
         });
@@ -17680,6 +17828,7 @@ mod seat_control_tests {
         let (desk_board, laptop_board) = (BoardId::random(), BoardId::random());
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![
                 host_entry(&desk, desk_board, &[b.phone.id()]),
                 host_entry(&laptop, laptop_board, &[b.phone.id()]),
@@ -17782,6 +17931,7 @@ mod seat_control_tests {
         let tablet_grant = BoardId::random();
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, BoardId::random(), &[b.phone.id(), tablet.id()])],
             peers: vec![
                 peer_entry(&b.phone, b.grant, false),
@@ -17802,6 +17952,7 @@ mod seat_control_tests {
         let before = b.d.control_seat_key();
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, BoardId::random(), &[b.phone.id()])],
             peers: vec![peer_entry(&b.phone, b.grant, false)],
         });
@@ -17820,6 +17971,7 @@ mod seat_control_tests {
         let phone = b.phone.public();
         let desks = |grant: BoardId, revoked: bool, at_ms: u64, gen: u64| SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[phone.id()])],
             peers: vec![SharedControlPeer {
                 revocation_gen: gen,
@@ -17912,6 +18064,7 @@ mod seat_control_tests {
         let (tablet, tablet_grant) = (DeviceKeys::generate(), BoardId::random());
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, BoardId::random(), &[tablet.id()])],
             peers: vec![peer_entry(&tablet, tablet_grant, false)],
         });
@@ -17950,11 +18103,13 @@ mod seat_control_tests {
         let desk_board = BoardId::random();
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[tablet.id()])],
             peers: vec![peer_entry(&tablet, tablet_grant, false)],
         });
         let _ = b.d.control_apply_seat_control(&SharedSeatControl {
             revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
             hosts: vec![host_entry(&laptop, BoardId::random(), &[])],
             peers: vec![],
         });
@@ -17975,5 +18130,274 @@ mod seat_control_tests {
             .hosts
             .iter()
             .any(|h| h.host == desk.id().to_hex() && h.control_board == desk_board.to_hex()));
+    }
+
+    fn tombstone(device: DeviceId, grant: BoardId, gen: u64) -> SharedControlPeer {
+        SharedControlPeer {
+            device: device.to_hex(),
+            grant: grant.to_hex(),
+            revoked: true,
+            at_ms: 1_000,
+            revocation_gen: gen,
+            ..Default::default()
+        }
+    }
+
+    fn mesophon_on_disk(d: &Daemon) -> Stored {
+        serde_json::from_slice(&std::fs::read(d.paths.state_dir.join("mesophon.json")).unwrap())
+            .unwrap()
+    }
+
+    /// A-H4 (T-1636): the grant file fails to save a withdrawal, and the seat
+    /// sync puts its state back as before the record. A later save of the
+    /// state keeps the withdrawal `team.json` already holds, and the record
+    /// taken again saves the grant file instead of finding nothing changed:
+    /// after a restart the withdrawn grant is never served.
+    #[test]
+    fn a_withdrawal_whose_grant_file_failed_is_saved_on_the_retry_not_skipped() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let stored = b.d.control.stored.clone().unwrap();
+        b.d.control_save(&stored).unwrap();
+        assert!(b.d.team_save());
+        let file = b.d.paths.state_dir.join("mesophon.json");
+        let on_disk = std::fs::read(&file).unwrap();
+        // The grant file cannot be written: a directory, with a file in it.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        let withdrawn = SharedSeatControl {
+            hosts: vec![host_entry(&desk, BoardId::random(), &[])],
+            peers: vec![tombstone(b.phone.id(), b.grant, 3)],
+            revoked_gens: [(b.phone.id().to_hex(), 3)].into(),
+            revoked_buckets: Default::default(),
+        };
+        let old = b.d.team_state().cloned();
+        assert!(!b.d.control_apply_seat_control(&withdrawn), "the grant file did not save");
+        assert!(grants(&b.d).is_empty(), "never served meanwhile");
+        // The seat sync defers the record, its state as before it.
+        b.d.seat_restore_state(old);
+        assert!(b.d.team_save());
+        let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+        assert_eq!(saved.seat_control.revoked_gen(&b.phone.id().to_hex()), 3, "kept on disk");
+        // The old grant file is back where it was (the failed write left it).
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::write(&file, &on_disk).unwrap();
+        assert!(b.d.control_apply_seat_control(&withdrawn), "both stores agree now");
+        assert!(mesophon_on_disk(&b.d).grants.is_empty(), "the retry saved the grant file");
+        assert!(!b.d.control.grants_unsaved);
+    }
+
+    /// A-H4 (T-1636): the tick saves a grant file that failed, on its own.
+    #[test]
+    fn the_tick_saves_a_grant_file_that_failed() {
+        let mut b = bed(&[]);
+        b.d.control.grants_unsaved = true;
+        b.d.control_tick();
+        assert!(!b.d.control.grants_unsaved);
+        assert_eq!(mesophon_on_disk(&b.d).grants.len(), 1);
+    }
+
+    /// A-H5 (T-1636): a withdrawal from a build before the generations
+    /// (generation 0) withdraws the whole browser: this host's own grant of
+    /// it goes too, though the tombstone names the sibling's. Taking it
+    /// again moves nothing, and a pairing made afterwards passes it.
+    #[test]
+    fn a_legacy_withdrawal_is_a_barrier_for_the_whole_browser() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let phone = b.phone.id().to_hex();
+        let legacy = SharedSeatControl {
+            hosts: vec![host_entry(&desk, BoardId::random(), &[])],
+            peers: vec![tombstone(b.phone.id(), BoardId::random(), 0)],
+            revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
+        };
+        assert!(b.d.control_apply_seat_control(&legacy));
+        assert!(grants(&b.d).is_empty(), "this host's grant of the browser goes too");
+        let barrier = b.d.control.seat.revoked_gen(&phone);
+        assert!(barrier > 0);
+        assert!(b.d.control_apply_seat_control(&legacy));
+        assert_eq!(b.d.control.seat.revoked_gen(&phone), barrier, "taken once");
+        let code = InviteCode::mint(&b.host.public());
+        let proof = hex::encode(&code.proof(&b.phone.public()));
+        b.d.control.invite =
+            Some(Invite { code, expires: Instant::now() + Duration::from_secs(60) });
+        let g = b.d.control_accept(b.phone.id(), "Phone".into(), b.phone.public(), Some(proof));
+        assert!(g.unwrap().revocation_gen > barrier);
+        assert!(b.d.control_apply_seat_control(&legacy));
+        assert_eq!(grants(&b.d).len(), 1, "an explicit pairing crosses it");
+    }
+
+    /// A-H5 (T-1636): at start, a grant from before the generations whose
+    /// browser the seat withdrew is not carried past it by its pairing time,
+    /// however far its clock ran ahead; nor is a sibling's live entry.
+    #[test]
+    fn an_older_grant_is_never_promoted_past_a_withdrawal_by_its_clock() {
+        let mut b = bed(&[]);
+        let ahead = crate::team::seat_plane::now_ms() + 3_600_000;
+        b.d.control.stored.as_mut().unwrap().grants[0].paired_ms = ahead;
+        let stored = b.d.control.stored.clone().unwrap();
+        b.d.control_save(&stored).unwrap();
+        let phone = b.phone.id().to_hex();
+        let mut seat = SeatCache::default();
+        seat.withdrawn.insert(phone.clone(), 1_000);
+        seat.peers.push(SharedControlPeer { at_ms: ahead, ..peer_entry(&b.phone, b.grant, false) });
+        b.d.team_state_mut().unwrap().seat_control = seat;
+        assert!(b.d.team_save());
+        b.d.control.stored = None;
+        b.d.control.seat = SeatCache::default();
+        b.d.control_start();
+        assert!(grants(&b.d).is_empty(), "a clock ahead carried it past the withdrawal");
+        assert!(mesophon_on_disk(&b.d).grants.is_empty());
+        let p = b.d.control.seat.peers.iter().find(|p| !p.revoked).unwrap();
+        assert!(!b.d.control.seat.admits(&phone, p.revocation_gen), "nor the seat's entry");
+    }
+
+    /// A-H5 (T-1636): thousands of withdrawn browsers keep the seat-control
+    /// object far below what a sibling accepts (128 KiB), and one whose
+    /// generation was folded into its bucket stays withdrawn: a sibling's
+    /// grant of it is never adopted, and a sibling that slept through it
+    /// withdraws its own grant from the folded barrier alone.
+    #[test]
+    fn revocation_history_stays_bounded_and_a_folded_withdrawal_holds() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let phone = b.phone.id().to_hex();
+        let desk_board = BoardId::random();
+        let first = SharedSeatControl {
+            hosts: vec![host_entry(&desk, desk_board, &[])],
+            peers: Vec::new(),
+            revoked_gens: [(phone.clone(), 1)].into(),
+            revoked_buckets: Default::default(),
+        };
+        assert!(b.d.control_apply_seat_control(&first));
+        assert!(grants(&b.d).is_empty());
+        let mut gen = 1;
+        for _ in 0..30 {
+            let chunk = (0..100)
+                .map(|_| {
+                    gen += 1;
+                    (DeviceKeys::generate().id().to_hex(), gen)
+                })
+                .collect();
+            let copy = SharedSeatControl {
+                hosts: vec![host_entry(&desk, desk_board, &[])],
+                peers: Vec::new(),
+                revoked_gens: chunk,
+                revoked_buckets: Default::default(),
+            };
+            assert!(b.d.control_apply_seat_control(&copy));
+        }
+        let seat = &b.d.control.seat;
+        assert!(seat.revoked_gens.len() <= crate::team::state::REVOKED_GENS_KEEP);
+        assert!(!seat.revoked_gens.contains_key(&phone), "folded into its bucket");
+        assert!(seat.revoked_gen(&phone) >= 1, "and still withdrawn");
+        let snap = b.d.control_seat_snapshot();
+        let bytes = serde_json::to_vec(&snap).unwrap().len();
+        assert!(bytes < 16 * 1024, "{bytes} bytes");
+        // The desk lists a grant of the phone from before the withdrawal.
+        let desk_grant = BoardId::random();
+        let listed = SharedSeatControl {
+            hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
+            peers: vec![SharedControlPeer {
+                revocation_gen: 1,
+                ..peer_entry(&b.phone, desk_grant, false)
+            }],
+            revoked_gens: Default::default(),
+            revoked_buckets: Default::default(),
+        };
+        assert!(b.d.control_apply_seat_control(&listed));
+        assert!(grants(&b.d).is_empty(), "a folded withdrawal let a grant back");
+        // A sibling that slept: only the folded barrier names the phone.
+        let mut asleep = bed(&[&desk]);
+        asleep.d.control.stored.as_mut().unwrap().grants[0].device = b.phone.id();
+        asleep.d.control.stored.as_mut().unwrap().grants[0].public = b.phone.public();
+        let folded = SharedSeatControl {
+            hosts: vec![host_entry(&desk, desk_board, &[])],
+            peers: Vec::new(),
+            revoked_gens: Default::default(),
+            revoked_buckets: snap.revoked_buckets.clone(),
+        };
+        assert!(asleep.d.control_apply_seat_control(&folded));
+        assert!(grants(&asleep.d).is_empty(), "the folded barrier reached the sleeper");
+    }
+
+    /// A-H6 (T-1636): Remote Control already online when this computer
+    /// joined the seat: nothing about the connection changed, and the tick
+    /// publishes the binding until a `Published` answers it.
+    #[test]
+    fn a_host_already_online_publishes_its_binding_once_it_is_in_the_seat() {
+        let mut b = bed(&[]);
+        b.d.control.bound = None;
+        while b.wires.try_recv().is_ok() {}
+        b.d.control_tick();
+        let team_board = b.team_board;
+        let bound_publish =
+            |w: &Wire| matches!(w, Wire::Host { team_board: Some(t), .. } if *t == team_board);
+        assert_eq!(b.wires.try_iter().filter(bound_publish).count(), 1, "published by the tick");
+        b.d.control_tick();
+        assert!(hosts_published(&b.wires).is_empty(), "one in flight at a time");
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published));
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        assert_eq!(b.d.control.bound, Some((board, team_board)));
+        b.d.control_tick();
+        assert!(hosts_published(&b.wires).is_empty(), "bound: nothing more to say");
+    }
+
+    /// A-H6 (T-1636): publishes go one at a time, a later one coalesced and
+    /// sent once the first is answered, never dropped from a queue.
+    #[test]
+    fn publishes_go_one_at_a_time_and_a_later_one_waits_for_the_answer() {
+        let mut b = bed(&[]);
+        b.d.control.bound = None;
+        while b.wires.try_recv().is_ok() {}
+        for _ in 0..100 {
+            b.d.control_publish();
+        }
+        assert_eq!(hosts_published(&b.wires).len(), 1, "a single publish in flight");
+        assert!(b.d.control.publish_pending);
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published));
+        assert_eq!(hosts_published(&b.wires).len(), 1, "the waiting one goes now");
+        assert!(!b.d.control.publish_pending && b.d.control.in_flight_publish.is_some());
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published));
+        assert!(b.d.control.in_flight_publish.is_none());
+        assert!(hosts_published(&b.wires).is_empty());
+    }
+
+    /// A-H6 (T-1636): the relay refuses a binding (another team board holds
+    /// the control board): nothing is bound, a stray `Published` later binds
+    /// nothing, and the binding is asked again only after a pause.
+    #[test]
+    fn a_refused_publish_binds_nothing_and_is_asked_again_later() {
+        let mut b = bed(&[]);
+        b.d.control.bound = None;
+        while b.wires.try_recv().is_ok() {}
+        b.d.control_publish();
+        assert_eq!(hosts_published(&b.wires).len(), 1);
+        let generation = b.d.control.generation;
+        b.d.on_control(
+            generation,
+            NetEvent::Frame(Wire::Error { code: mesimon_team::control::DENIED.into() }),
+        );
+        assert!(b.d.control.in_flight_publish.is_none() && b.d.control.bound.is_none());
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published));
+        assert!(b.d.control.bound.is_none(), "an answer to nothing binds nothing");
+        let me = b.host.id().to_hex();
+        assert!(!b.d.control_seat_snapshot().hosts.iter().any(|h| h.host == me));
+        b.d.control_tick();
+        assert!(hosts_published(&b.wires).is_empty(), "not again at once");
+        b.d.control.publish_retry = Instant::now();
+        b.d.control_tick();
+        assert_eq!(hosts_published(&b.wires).len(), 1, "asked again after the pause");
+        // A refusal of another pair forgets a binding this host held.
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        b.d.control.bound = Some((board, BoardId::random()));
+        b.d.on_control(
+            generation,
+            NetEvent::Frame(Wire::Error { code: mesimon_team::control::DENIED.into() }),
+        );
+        assert!(b.d.control.bound.is_none());
     }
 }

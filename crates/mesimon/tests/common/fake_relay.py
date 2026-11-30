@@ -83,6 +83,28 @@ def unbound_control_verdict(h, board_id, board, boards):
     return "not_found"
 
 
+def host_publish_verdict(dev, wire_team_board, bound, boards):
+    """A host's `host` publish against its control board's binding (T-1636,
+    as mesimon-relay R5): `(code, None)` refuses it and changes nothing,
+    `(None, team_board)` takes it with the binding the control board keeps.
+
+    Refused (`denied`): a host its team board removed, for the board it names
+    or the one it is bound to (T-1631); and a team board other than the live
+    board the control board is already bound to, which is never rebound.
+    Taken: a live binding stays whatever the publish names (none included);
+    one to no board, or to a deleted one, takes the publish's, else stays."""
+    for tb in {wire_team_board, bound} - {None}:
+        m = boards.get(tb, {}).get("members", {}).get(dev)
+        if m is not None and m.get("status") == "revoked":
+            return "denied", None
+    live = bound is not None and bound in boards
+    if live:
+        if wire_team_board is not None and wire_team_board != bound:
+            return "denied", None
+        return None, bound
+    return None, wire_team_board if wire_team_board is not None else bound
+
+
 TEAM_KINDS = {
     "whoami", "boards", "create_board", "unshare", "leave", "mint_invite", "join", "members",
     "put_keys", "my_keys", "revoke", "head", "put", "sync", "mint_link", "claim_link",
@@ -752,14 +774,14 @@ def main():
                         # A computer removed from a team board publishes no
                         # control board bound to it, nor unbinds one it bound
                         # (T-1631).
+                        # Nor rebinds a control board bound to a live team
+                        # board to another one (T-1636): refused, unanswered
+                        # by `published`.
                         bound = state["hosts"].get(wire["board"], {}).get("team_board")
-                        refused = False
-                        for tb in {wire.get("team_board"), bound} - {None}:
-                            m = teams["boards"].get(tb, {}).get("members", {}).get(dev)
-                            if m is not None and m.get("status") == "revoked":
-                                refused = True
+                        refused, binding = host_publish_verdict(
+                            dev, wire.get("team_board"), bound, teams["boards"])
                         if refused:
-                            ws_send(conn, wlock, json.dumps({"kind": "error", "code": "denied"}))
+                            ws_send(conn, wlock, json.dumps({"kind": "error", "code": refused}))
                             continue
                         if board is not None and board != wire["board"]:
                             old = state["hosts"].get(board)
@@ -771,8 +793,9 @@ def main():
                         h["device"] = dev
                         h["invites"] = set(wire.get("invites", []))
                         h["devices"] = set(wire.get("devices", []))
-                        # The team board this control board serves (T-1627).
-                        h["team_board"] = wire.get("team_board")
+                        # The team board this control board serves (T-1627),
+                        # kept while it is live (T-1636).
+                        h["team_board"] = binding
                         # A browser no longer listed loses its shelf, as the
                         # relay forgets a board's browsers (T-698).
                         for d in [d for d in h["shelves"] if d not in h["devices"]]:

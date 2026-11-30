@@ -4542,6 +4542,43 @@ impl Board {
         }
     }
 
+    /// Every column holding a ticket whose order is past what another
+    /// computer takes ([`crate::fracindex::MAX_LEN`], T-1636 A-M7) is given
+    /// fresh short keys, in the order it shows (archived tickets included,
+    /// in place): a key filed below the longest-allowed neighbour can only
+    /// be longer. A column of valid keys, however long, is left as it is, so
+    /// a teammate's long keys keep their order and no two computers trade
+    /// re-keys. The ids whose order changed, for the caller to save.
+    pub fn rebalance_overlong_orders(&mut self) -> Vec<ulid::Ulid> {
+        let max = crate::fracindex::MAX_LEN;
+        let mut columns: Vec<String> =
+            self.tickets.iter().filter(|t| t.order.len() > max).map(|t| t.column.clone()).collect();
+        columns.sort();
+        columns.dedup();
+        let mut touched = Vec::new();
+        for column in columns {
+            let mut ids: Vec<(String, ulid::Ulid)> = self
+                .tickets
+                .iter()
+                .filter(|t| t.column == column)
+                .map(|t| (t.order.clone(), t.id))
+                .collect();
+            ids.sort();
+            let mut prev = String::new();
+            for (_, id) in ids {
+                let order = crate::fracindex::between(&prev, "");
+                if let Some(t) = self.tickets.iter_mut().find(|t| t.id == id) {
+                    if t.order != order {
+                        t.order = order.clone();
+                        touched.push(id);
+                    }
+                }
+                prev = order;
+            }
+        }
+        touched
+    }
+
     /// Tickets of one column, sorted by fractional order (ties by id for stability).
     /// Archived tickets stay in `tickets` (the ticket page needs them in the
     /// snapshot) but never surface here — this is the board's one chokepoint.
@@ -5803,6 +5840,39 @@ mod tests {
             notes: Vec::new(),
             archived: None,
         }
+    }
+
+    /// A-M7 (T-1636): filing below the longest key another computer takes
+    /// (512 `z`s) makes a 513-byte key; the column is given fresh short
+    /// keys in the order it shows, every one valid. A column of long but
+    /// valid keys is left alone.
+    #[test]
+    fn a_key_past_the_wire_limit_rebalances_its_column_in_order() {
+        use crate::fracindex::{between, is_valid, MAX_LEN};
+        let longest = "z".repeat(MAX_LEN);
+        let below = between(&longest, "");
+        assert!(below.len() > MAX_LEN && !is_valid(&below), "the generator alone overflows");
+        let mut b = Board::with_default_columns();
+        b.tickets = vec![
+            ticket(1, "TODO", "V"),
+            ticket(2, "TODO", &longest),
+            ticket(3, "TODO", &below),
+            ticket(4, "DONE", &"y".repeat(MAX_LEN)),
+        ];
+        b.tickets[0].archived =
+            Some(Archived { at: "@0".into(), by: String::new(), until: None, needs_you: false });
+        let order = |b: &Board| {
+            let mut v: Vec<&Ticket> = b.tickets.iter().filter(|t| t.column == "TODO").collect();
+            v.sort_by(|x, y| x.order.cmp(&y.order).then(x.id.cmp(&y.id)));
+            v.iter().map(|t| t.id.0).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&b), vec![1, 2, 3]);
+        let touched = b.rebalance_overlong_orders();
+        assert_eq!(order(&b), vec![1, 2, 3], "the order it showed");
+        assert!(b.tickets.iter().all(|t| is_valid(&t.order)));
+        assert!(touched.contains(&ulid::Ulid(2)) && touched.contains(&ulid::Ulid(3)));
+        assert!(!touched.contains(&ulid::Ulid(4)), "a valid long key keeps its place");
+        assert!(b.rebalance_overlong_orders().is_empty(), "settled");
     }
 
     /// T-804: the snapshot leaves out a parked or gone record of an

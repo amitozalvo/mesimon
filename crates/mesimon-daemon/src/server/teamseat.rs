@@ -202,12 +202,19 @@ pub(super) fn commit_directory(
     for (id, at) in &checked.seat.cutoffs {
         state.cut(id, *at);
     }
-    // An entry epoch, once known, never moves (a directory can neither
-    // backdate nor forward-date it), and a later directory may add a
-    // revocation, never lift one.
-    for (id, t) in checked.seat.tenure {
+    // The seat's history is what the chain reaches now (T-1636, A-H1): a
+    // device whose admission no valid certificate path carries any more (a
+    // revocation of its issuer arrived that cuts before it) held no
+    // authority, so its tenure goes and no key it wrapped is opened by it.
+    // Re-admitted later, it enters at the later certificate's epoch. An
+    // entry is never dated earlier than this device knew it, and a later
+    // directory may add a revocation, never lift one.
+    let reached = checked.seat.tenure;
+    state.seat_tenure.retain(|id, _| reached.contains_key(id));
+    for (id, t) in reached {
         match state.seat_tenure.get_mut(&id) {
             Some(held) if held.public == t.public => {
+                held.from = held.from.max(t.from);
                 held.until = held.until.min(t.until);
             }
             Some(_) => {}
@@ -1254,8 +1261,20 @@ impl Daemon {
             if shared.recipient != me || w.epoch > vault.epoch || (own && w.sender != keys.id()) {
                 continue;
             }
-            let Some(sender) = state.verified_owners.get(&w.sender.to_hex()) else { continue };
-            if let Ok(key) = crypto::unwrap_seat_key(&w, board, &keys, sender) {
+            // Read again for its coverage (T-1636, A-H2), a wrap from an
+            // owner revoked since opens with the keys its tenure over that
+            // epoch certified.
+            let historical = state
+                .seat_tenure
+                .get(&w.sender.to_hex())
+                .filter(|t| recovering && t.public.id() == w.sender && t.covers(w.epoch))
+                .map(|t| t.public);
+            let Some(sender) =
+                state.verified_owners.get(&w.sender.to_hex()).copied().or(historical)
+            else {
+                continue;
+            };
+            if let Ok(key) = crypto::unwrap_seat_key(&w, board, &keys, &sender) {
                 learned.insert(w.epoch, key);
             }
         }

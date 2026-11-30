@@ -213,9 +213,12 @@ pub(super) struct TeamCtx {
     /// Tickets a failed rename left aside (`.rekey-<id>`, T-1631, A-M4):
     /// no write here reaches them until their directory lands.
     pub(super) stranded: BTreeSet<ulid::Ulid>,
-    /// The last read again for missing attachment chunks, and how many this
-    /// daemon life (T-1631, A-M6).
-    pub(super) chunk_refetch: Option<(Instant, u32)>,
+    /// The last read again for missing attachment chunks (T-1631, A-M6).
+    pub(super) chunk_refetch: Option<Instant>,
+    /// Reads again each awaited attachment had this daemon life, by (note
+    /// author, SHA-256) (T-1636, A-M6): one that never completes spends its
+    /// own tries, never a later note's.
+    pub(super) chunk_tries: HashMap<(String, String), u32>,
     /// Sharing on for a unit test, which never sets `MESIMON_TEAMS`.
     #[cfg(test)]
     sharing_on: bool,
@@ -317,6 +320,7 @@ impl TeamCtx {
             vault_recovery: false,
             stranded: BTreeSet::new(),
             chunk_refetch: None,
+            chunk_tries: HashMap::new(),
             #[cfg(test)]
             sharing_on: false,
         }
@@ -478,9 +482,11 @@ impl Daemon {
             }
         }
         self.team_backfill_note_tickets();
+        // The saved taint first (T-1636, A-M4): a ticket landed below, and
+        // every start it replays, runs under the policy the state keeps.
+        self.team_reconcile_taint();
         self.team_restore_stranded();
         self.team_save();
-        self.team_reconcile_taint();
         if let Some(state) = &self.team.state {
             // What the relay already has of each note: every note whose
             // ticket object was published. Anything newer is queued below.
@@ -2000,6 +2006,18 @@ impl Daemon {
         if state.awaiting_repo.is_some() || state.link_sas.is_some() {
             return;
         }
+        // An order key past what a teammate takes (T-1636, A-M7) is never
+        // projected: its column takes fresh keys first, in the order it
+        // shows, and each moved ticket is saved. This broadcast's
+        // invalidation is already out, so the board reads the new keys.
+        for id in self.board.rebalance_overlong_orders() {
+            if let Some(t) = self.board.ticket(id) {
+                if let Err(e) = store::save_ticket(&self.paths, t) {
+                    self.team.error = Some(format!("re-keying a column's order: {e:#}"));
+                }
+            }
+        }
+        let Some(state) = self.team.state.as_ref() else { return };
         let owner = state.is_owner();
         let notes = !state.notes_withheld;
         let mut objects = self.team_projection();
@@ -2055,13 +2073,19 @@ impl Daemon {
             }
         }
         // Tickets that are gone: a tombstone once; keep their revision floor.
+        // A ticket a failed rename left aside is not gone (T-1636, A-M4): a
+        // restart's load never read it, so it is off the board until it
+        // lands, and no deletion of it is published meanwhile.
+        let stranded = &self.team.stranded;
         let gone: Vec<String> = state
             .published
             .iter()
             .filter(|(k, p)| {
                 p.kind == "ticket"
                     && self.team.blocked_digests.get(*k) != Some(&None)
-                    && ObjectId::parse(k).is_some_and(|id| !objects.contains_key(&id))
+                    && ObjectId::parse(k).is_some_and(|id| {
+                        !objects.contains_key(&id) && !stranded.contains(&ulid::Ulid::from(id))
+                    })
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -2184,7 +2208,7 @@ impl Daemon {
             .team
             .note_revs
             .iter()
-            .filter(|(id, _)| !seen.contains(*id))
+            .filter(|(id, (_, ticket))| !seen.contains(*id) && !stranded.contains(ticket))
             .map(|(id, (_, ticket))| (*id, *ticket))
             .collect();
         for (note, ticket) in removed {
@@ -2677,7 +2701,30 @@ impl Daemon {
         // owner's is all a teammate ever sees. It is opened with the relay
         // roster's key, trusted for nothing, and kept only if its chain from
         // this device's anchors certifies that very key (below).
-        let known = state.verified_members.get(&record.record.author.to_hex()).cloned();
+        // The seat vault this computer accepted before it noted what it
+        // covers, read again at that very revision (T-1636, A-H2): its
+        // signer may have been revoked since (the sole owner left removed
+        // the other), and it is still the authenticated record taken then,
+        // opened with the keys the signer's tenure certified.
+        let author_hex = record.record.author.to_hex();
+        let recovering_vault = record.object == ObjectId(SEAT_VAULT_OBJECT)
+            && state.seat_vault_epoch.is_none()
+            && state
+                .revision(&ObjectId(SEAT_VAULT_OBJECT).to_hex())
+                .is_some_and(|r| r > 0 && r == record.revision);
+        let historical = state
+            .seat_tenure
+            .get(&author_hex)
+            .filter(|t| recovering_vault && t.public.id() == record.record.author)
+            .map(|t| t.public);
+        let known = state.verified_members.get(&author_hex).cloned().or_else(|| {
+            historical.map(|public| VerifiedMember {
+                public,
+                display_name: String::new(),
+                role: Role::Owner,
+                active: false,
+            })
+        });
         let tentative = known.is_none() && record.object == ObjectId(MEMBERS_OBJECT);
         let author = known.or_else(|| {
             let author = record.record.author;
@@ -2705,7 +2752,8 @@ impl Daemon {
         // A missing directory may supply an unknown author's identity. A
         // known revoked or read-only identity has already been decided: its
         // rejected records must not become eligible after a later re-invite.
-        if !author.active || !author.role.may_write() {
+        let historical = historical.is_some_and(|p| p == author.public);
+        if (!author.active && !historical) || !author.role.may_write() {
             return ApplyOutcome::Rejected;
         }
         // The seat plane less its vault (T-1612 D2) opens under the seat key
@@ -2844,6 +2892,9 @@ impl Daemon {
         ) && !from_owner
             // A roster-read directory author is judged by its chain below.
             && !(tentative && matches!(body.object, SharedObject::Members(_)))
+            // The accepted vault read again for its coverage (T-1636, A-H2),
+            // by the owner its tenure certified when it signed it.
+            && !(historical && matches!(body.object, SharedObject::SeatVault(_)))
         {
             return ApplyOutcome::Rejected;
         }
@@ -3402,6 +3453,7 @@ impl Daemon {
             store::save_ticket(&self.paths, &updated)?;
             *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
             self.team.note_revs.remove(&note);
+            self.team_retire_note_attachments(note);
             self.broadcast();
             return Ok(());
         }
@@ -3784,13 +3836,37 @@ impl Daemon {
             match store::land_aside(&self.paths, id) {
                 store::Aside::Stuck => continue,
                 store::Aside::Landed(key) => {
+                    // The taint the state keeps is the ticket's before it is
+                    // on the board or any start waiting on it replays (T-1636,
+                    // A-M4): its file may predate the taint.
+                    let tainted =
+                        self.team.state.as_ref().is_some_and(|s| s.tainted_tickets.contains(&id));
+                    let policy = |t: &mut Ticket| {
+                        let stale = tainted && t.execution_policy != ExecutionPolicy::OwnerOnly;
+                        if stale {
+                            t.execution_policy = ExecutionPolicy::OwnerOnly;
+                        }
+                        stale
+                    };
+                    let mut landed_ticket = None;
                     if let Some(live) = self.board.ticket_mut(id) {
                         live.short_key = key.clone();
-                    } else if let Some(t) = store::load_ticket_by_key(&self.paths, &key) {
+                        policy(live);
+                        landed_ticket = Some(live.clone());
+                    } else if let Some(mut t) = store::load_ticket_by_key(&self.paths, &key) {
                         // Left aside before this start, so the load never
                         // read it: on the board now, from its own file.
                         if t.id == id {
+                            policy(&mut t);
+                            landed_ticket = Some(t.clone());
                             self.board.tickets.push(t);
+                        }
+                    }
+                    // Saved whatever the file said: the landed directory's
+                    // file is the one a restart reads.
+                    if let Some(t) = landed_ticket.filter(|_| tainted) {
+                        if let Err(e) = store::save_ticket(&self.paths, &t) {
+                            self.team.error = Some(format!("keeping a ticket owner-only: {e:#}"));
                         }
                     }
                     self.feed.board_detail(
@@ -4327,11 +4403,19 @@ impl Daemon {
     /// relay's head (a chunk refused past its author's share, or a kept copy
     /// since deleted whose chunks were let go): the board is read again from
     /// its first record so the relay serves the chunks once more (T-1631,
-    /// A-M6). Bounded: [`CHUNK_REFETCH_EVERY`] apart, [`CHUNK_REFETCH_TRIES`]
-    /// a daemon life, and reset once nothing waits.
+    /// A-M6). Bounded: [`CHUNK_REFETCH_EVERY`] apart, and
+    /// [`CHUNK_REFETCH_TRIES`] a daemon life for each attachment still short
+    /// (T-1636): a read again counts against every one it was for, so one
+    /// whose bytes never come stops asking while a later one still asks.
     pub(super) fn team_refetch_chunks(&mut self) {
         let Some(state) = self.team.state.as_ref() else { return };
-        if state.awaiting_attachments.is_empty() {
+        let waiting: HashSet<(String, String)> = state
+            .awaiting_attachments
+            .iter()
+            .map(|a| (a.author.clone(), a.manifest.sha256.clone()))
+            .collect();
+        self.team.chunk_tries.retain(|k, _| waiting.contains(k));
+        if waiting.is_empty() {
             self.team.chunk_refetch = None;
             return;
         }
@@ -4339,34 +4423,44 @@ impl Daemon {
             return;
         }
         let now = Instant::now();
-        let tries = self.team.chunk_refetch.map_or(0, |(_, n)| n);
-        if tries >= CHUNK_REFETCH_TRIES
-            || self.team.chunk_refetch.is_some_and(|(at, _)| now < at + CHUNK_REFETCH_EVERY)
-        {
+        if self.team.chunk_refetch.is_some_and(|at| now < at + CHUNK_REFETCH_EVERY) {
             return;
         }
         let dir = attachment_sync::stage_dir(&self.paths.state_dir);
-        let short = state.awaiting_attachments.iter().any(|a| {
-            let (Some(author), Some(named)) =
-                (DeviceId::parse(&a.author), attachment_sync::read_manifest(&a.manifest))
-            else {
-                return false;
-            };
-            (0..a.manifest.chunks).any(|i| {
-                !attachment_sync::is_staged(
-                    &dir,
-                    attachment_sync::chunk_object(author, &named.sha256, i),
-                )
+        let tries = &self.team.chunk_tries;
+        let short: HashSet<(String, String)> = state
+            .awaiting_attachments
+            .iter()
+            .filter(|a| {
+                let key = (a.author.clone(), a.manifest.sha256.clone());
+                if tries.get(&key).copied().unwrap_or(0) >= CHUNK_REFETCH_TRIES {
+                    return false;
+                }
+                let (Some(author), Some(named)) =
+                    (DeviceId::parse(&a.author), attachment_sync::read_manifest(&a.manifest))
+                else {
+                    return false;
+                };
+                (0..a.manifest.chunks).any(|i| {
+                    !attachment_sync::is_staged(
+                        &dir,
+                        attachment_sync::chunk_object(author, &named.sha256, i),
+                    )
+                })
             })
-        });
-        if !short {
+            .map(|a| (a.author.clone(), a.manifest.sha256.clone()))
+            .collect();
+        if short.is_empty() {
             return;
+        }
+        for key in short {
+            *self.team.chunk_tries.entry(key).or_default() += 1;
         }
         let Some(state) = self.team.state.as_mut() else { return };
         state.cursor = 0;
         self.team.state_dirty = true;
         self.team.last_pull = 0;
-        self.team.chunk_refetch = Some((now, tries + 1));
+        self.team.chunk_refetch = Some(now);
         self.feed.board_detail(
             "mesimon",
             "team_attachment_refetch",
@@ -4403,6 +4497,28 @@ impl Daemon {
         self.team_assemble_attachments();
     }
 
+    /// A note deleted (T-1636, A-M6): what it still awaited is let go, its
+    /// staged chunks with it unless another awaited attachment shares them.
+    fn team_retire_note_attachments(&mut self, note: ulid::Ulid) {
+        let Some(state) = self.team.state.as_mut() else { return };
+        if !state.awaiting_attachments.iter().any(|a| a.note == note) {
+            return;
+        }
+        let dir = attachment_sync::stage_dir(&self.paths.state_dir);
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.awaiting_attachments)
+            .into_iter()
+            .partition(|a| a.note == note);
+        for a in &gone {
+            let shared =
+                kept.iter().any(|b| b.author == a.author && b.manifest.sha256 == a.manifest.sha256);
+            if let (false, Some(author)) = (shared, DeviceId::parse(&a.author)) {
+                attachment_sync::discard(&dir, author, &a.manifest);
+            }
+        }
+        state.awaiting_attachments = kept;
+        self.team.state_dirty = true;
+    }
+
     /// Every awaited attachment whose chunks are all here, verified and
     /// kept with its ticket; one that does not verify is dropped.
     fn team_assemble_attachments(&mut self) {
@@ -4414,7 +4530,6 @@ impl Daemon {
         let mut done = Vec::new();
         let mut assembled = Vec::new();
         for (i, a) in state.awaiting_attachments.iter().enumerate() {
-            let Some(t) = self.board.ticket(a.ticket) else { continue };
             // Kept under the ticket's key: it waits while a failed rename
             // has the directory aside (T-1631).
             if self.team.stranded.contains(&a.ticket) {
@@ -4426,11 +4541,9 @@ impl Daemon {
                 done.push(i);
                 continue;
             };
-            let kept = crate::attachments::directory(&self.paths, &t.short_key)
-                .join(format!("{}.json", named.id));
             // Another attachment waiting on the same bytes from the same
             // author keeps the chunks (T-1627): they are its chunks too.
-            let shared = |chunks_of: usize| {
+            let shared = |chunks_of: usize, done: &[usize]| {
                 state.awaiting_attachments.iter().enumerate().any(|(j, b)| {
                     j != chunks_of
                         && !done.contains(&j)
@@ -4438,8 +4551,19 @@ impl Daemon {
                         && b.manifest.sha256 == a.manifest.sha256
                 })
             };
+            // A ticket no longer here has nowhere to keep it (T-1636, A-M6):
+            // retired, never left waiting for good.
+            let Some(t) = self.board.ticket(a.ticket) else {
+                if !shared(i, &done) {
+                    attachment_sync::discard(&dir, author, &a.manifest);
+                }
+                done.push(i);
+                continue;
+            };
+            let kept = crate::attachments::directory(&self.paths, &t.short_key)
+                .join(format!("{}.json", named.id));
             if kept.exists() {
-                if !shared(i) {
+                if !shared(i, &done) {
                     attachment_sync::discard(&dir, author, &a.manifest);
                 }
                 done.push(i);
@@ -4495,7 +4619,7 @@ impl Daemon {
                     );
                 }
             }
-            if !shared(i) {
+            if !shared(i, &done) {
                 attachment_sync::discard(&dir, author, &a.manifest);
             }
             done.push(i);

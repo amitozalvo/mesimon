@@ -56121,3 +56121,69 @@ expectation is still on `crown_expects`, still `told`, and still `expect_alive`
 
 Each fix was reverted on its own to check that a test fails without it (seven mutations, all
 caught). The e2e fails with the Claude-only guard.
+## Teams: Astra round-3 remediation, mesimon crates (T-1636, 2026-12-01)
+
+Part of T-1612 (R5-rust): the eight findings of Astra round 3 (T-1624). The Teams gate is unchanged.
+Relay (R5-relay, T-1635) and Mesophon land apart; `fake_relay.py` follows the binding rule below.
+
+- **A-H1 tenure from valid paths.** `verify::reachable` treats a saved entry epoch as a floor,
+  not a fixed date: a certificate never dates it earlier, and once the certificate that admitted a
+  device falls (its issuer cut before it) the entry is the later one a valid certificate gives.
+  `commit_directory` rebuilds `seat_tenure` from the chain: a device it no longer reaches loses
+  its tenure (so `team_historical_unwrap` opens nothing it wrapped), and a readmitted one enters at
+  the later epoch (`from` only rises, `until` only falls).
+- **A-H2 vault reread from a revoked signer.** While `seat_vault_epoch` is unknown, the seat vault
+  at the revision already accepted is taken from its signer even when that owner has been revoked
+  since, opened with the keys its `seat_tenure` certified, and its wraps open by the sender's
+  tenure over each epoch. A newer revision from it is still refused. Refuted: recovering from
+  `verified_owners` alone, which a sole surviving owner's revocation empties of the signer.
+- **A-M4 stranded tickets.** The deletion scan in `team_after_broadcast` skips `team.stranded`
+  ids (tickets and their notes), so a restart whose load never read a ticket left aside publishes
+  no tombstone. `team_land_stranded` applies and saves the state's taint (`OwnerOnly`) before a
+  landed ticket is on the board or a start replays, and `team_start` reconciles taint before
+  restoring stranded tickets.
+- **A-M6 per-attachment refetch.** `chunk_tries` counts reads again per (author, SHA-256), three a
+  daemon life each, still ten minutes apart; one that never completes stops asking while a later
+  one asks. An awaited attachment whose ticket is gone (not stranded) is retired, and a note
+  tombstone retires its note's entries, staged chunks let go unless shared.
+- **A-M7 rebalance.** `Board::rebalance_overlong_orders` gives a column holding a key past
+  `fracindex::MAX_LEN` fresh short keys in the order it shows (archived included), and
+  `team_after_broadcast` runs it and saves the moved tickets before projecting. A column of long
+  but valid keys is left alone, so two computers never trade re-keys over a teammate's keys.
+- **A-H4 both stores agree.** `Control.grants_unsaved` marks a `mesophon.json` save that failed;
+  `control_apply_seat_control` skips its "nothing changed" return unless the grant file is saved
+  and `team.json`'s seat copy equals `control.seat`, saves both again otherwise, and returns false
+  (deferred, revision not recorded) until both have. Seatplane's restores of the old team state
+  keep `seat_control = control.seat` (`seat_restore_state`), so no later save writes the old copy
+  back. `control_tick` saves an unsaved grant file again.
+- **A-H5 legacy barrier.** An incoming tombstone at generation 0 becomes a barrier for its whole
+  browser, one past every generation known, and its kept tombstone carries that generation, so
+  taking it again moves nothing. `control_reconcile_withdrawals` and `seed_gens` never carry a
+  generation-0 grant past a withdrawal by its clock: it goes, and the browser pairs again.
+  Accepted limit: once a converted tombstone has rolled off, a repeat is recognised by the
+  browser's withdrawal time (it only spots a repeat, never admits a grant); with both let go, a
+  repeat raises the barrier again, withdrawing a later re-pairing (errs toward withdrawing).
+- **A-H5 bounded history.** Generations are seat-wide (`control_next_gen`: a pairing and a
+  revocation take one past every generation known). `revoked_gens` keeps 128 browsers; the lowest
+  is folded into `revoked_buckets` (64, by the device id's first byte mod 64, new defaulted field
+  on `SeatControlCache` and `SharedSeatControl`, merged by max, in the snapshot so a sibling that
+  slept gets it); `admits` checks both. The legacy `withdrawn` map is capped at 128 too. 3,000
+  withdrawn browsers leave the snapshot under 16 KiB.
+- **A-H6 single-flight publish.** `in_flight_publish` + `publish_pending` replace the 64-entry
+  `publishing` queue: `Published` answers the one in flight and sends a coalesced one; a
+  `Wire::Error` other than `LAPSED` during one binds nothing, clears a `bound` for another pair
+  and waits 30 s (`PUBLISH_RETRY`). `control_tick` publishes whenever the wanted (control board,
+  team board) differs from `bound`, so a host already online when it joins the seat is told to it.
+  `fake_relay.py`'s `host_publish_verdict` answers `denied` for a revoked host or for a different
+  team board over a live binding, keeps a live binding through a publish naming none (the relay's
+  `COALESCE`), and lets a binding to a deleted board take the new one.
+
+Tests changed by decision: `a_binding_is_one_control_boards_on_one_connection` reads
+`in_flight_publish` for the removed queue; `SharedSeatControl` literals gained `revoked_buckets`.
+Every new test is named for its finding; the Remote Control ones each went red with their fix
+reverted alone.
+
+Verified: `cargo ut` (green); e2e `team_link`, `team_full_sync`, `team_adversarial`,
+`mesophon_multihost`, `relay_sign_in`, `reorder` (11/11); `fake_relay_test.py` (12);
+`py_compile`; `git diff --check`. `team.json` and the seat-control object gained a defaulted
+field: the full workspace suite is owed after merge.

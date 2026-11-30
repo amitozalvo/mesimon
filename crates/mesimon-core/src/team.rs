@@ -469,11 +469,19 @@ pub struct SharedSeatControl {
     #[serde(default)]
     pub peers: Vec<SharedControlPeer>,
     /// Browser device id hex → its revocation generation (T-1631, A-H5):
-    /// the durable per-browser withdrawal, never capped as the tombstones
-    /// above are. A grant counts only while its own generation is above it,
-    /// whatever any computer's clock reads.
+    /// the durable per-browser withdrawal. A grant counts only while its own
+    /// generation is above it, whatever any computer's clock reads. Since
+    /// T-1636 at most `REVOKED_GENS_KEEP` browsers, the lowest generations
+    /// folded into [`Self::revoked_buckets`].
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revoked_gens: std::collections::BTreeMap<String, u64>,
+    /// Bucket (a browser id's first byte, mod 64, in decimal) → the highest generation
+    /// folded into it (T-1636, A-H5): the barrier for every browser of that
+    /// bucket the exact map no longer names. A grant counts only above its
+    /// bucket's barrier too, so a withdrawal outlives its entry, on a
+    /// sibling that was asleep when it rolled off as well.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub revoked_buckets: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1099,6 +1107,7 @@ mod tests {
                     revocation_gen: 3,
                 }],
                 revoked_gens: [("33".repeat(16), 3)].into(),
+                revoked_buckets: [("7".into(), 2)].into(),
             }),
         ];
         let kinds = [

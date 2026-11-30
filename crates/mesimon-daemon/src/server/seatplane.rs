@@ -539,6 +539,7 @@ impl Daemon {
                 .cloned()
                 .collect(),
             revoked_gens: c.revoked_gens.clone(),
+            revoked_buckets: c.revoked_buckets.clone(),
         }
     }
 
@@ -606,7 +607,7 @@ impl Daemon {
         };
         self.team.applying = false;
         if let Err(e) = applied {
-            self.team.state = old;
+            self.seat_restore_state(old);
             self.team.error = Some(format!("applying the seat's {}: {e}", kind_of(body)));
             return ApplyOutcome::Deferred;
         }
@@ -629,11 +630,24 @@ impl Daemon {
         );
         self.team.state_dirty = true;
         if !self.team_save() {
-            self.team.state = old;
+            self.seat_restore_state(old);
             return ApplyOutcome::Deferred;
         }
         self.team_seat_outgoing();
         ApplyOutcome::Applied
+    }
+
+    /// Put the sharing state back as it was before a seat record, but for
+    /// the seat's Remote Control copy (T-1636, A-H4): a withdrawal that
+    /// reached `team.json` before the record failed stays in memory too, so
+    /// no later save of the state writes the older copy back over it. The
+    /// record's revision is not taken; it is applied again.
+    pub(in crate::server) fn seat_restore_state(&mut self, old: Option<TeamState>) {
+        self.team.state = old;
+        let seat = self.control_seat_cache().clone();
+        if let Some(state) = self.team.state.as_mut() {
+            state.seat_control = seat;
+        }
     }
 
     /// The sibling's `CROWN.md` against this computer's, by last writer:

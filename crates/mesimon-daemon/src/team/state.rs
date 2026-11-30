@@ -387,7 +387,20 @@ pub struct SeatControlCache {
     /// while its own generation is above it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_gens: BTreeMap<String, u64>,
+    /// Bucket (a browser id's first byte, mod [`REVOKED_BUCKETS`], in decimal) → the
+    /// highest generation folded into it (T-1636, A-H5): what bounds
+    /// [`Self::revoked_gens`] at [`REVOKED_GENS_KEEP`] browsers without
+    /// letting an evicted withdrawal lapse, here or on a sibling.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revoked_buckets: BTreeMap<String, u64>,
 }
+
+/// The most browsers the seat names a revocation generation for (T-1636,
+/// A-H5): past it the lowest generation is folded into its bucket, so the
+/// seat-control object stays well within what a sibling accepts.
+pub const REVOKED_GENS_KEEP: usize = 128;
+/// How many buckets an evicted withdrawal folds into (T-1636).
+pub const REVOKED_BUCKETS: u8 = 64;
 
 impl SeatControlCache {
     pub fn is_empty(&self) -> bool {
@@ -395,42 +408,100 @@ impl SeatControlCache {
             && self.peers.is_empty()
             && self.withdrawn.is_empty()
             && self.revoked_gens.is_empty()
+            && self.revoked_buckets.is_empty()
     }
-    /// The generation `device`'s latest withdrawal set; 0 when none.
+    /// The bucket `device` (hex) folds into: its first byte, mod
+    /// [`REVOKED_BUCKETS`]; a device id is a hash, so they spread evenly.
+    pub fn bucket_of(device: &str) -> u8 {
+        device.get(..2).and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0) % REVOKED_BUCKETS
+    }
+    /// The barrier a grant of `device` must pass: its own withdrawal's
+    /// generation, or its bucket's, whichever is higher; 0 when none.
     pub fn revoked_gen(&self, device: &str) -> u64 {
-        self.revoked_gens.get(device).copied().unwrap_or(0)
+        let exact = self.revoked_gens.get(device).copied().unwrap_or(0);
+        let bucket = self.bucket_gen(Self::bucket_of(device));
+        exact.max(bucket)
+    }
+    /// The highest generation the seat's copy knows, any browser's: a new
+    /// pairing or withdrawal takes one past it (T-1636), so generations
+    /// rise seat-wide and a bucket's barrier covers only what came before.
+    pub fn max_gen(&self) -> u64 {
+        self.revoked_gens
+            .values()
+            .chain(self.revoked_buckets.values())
+            .copied()
+            .chain(self.peers.iter().map(|p| p.revocation_gen))
+            .max()
+            .unwrap_or(0)
     }
     /// Whether a grant of `device` at generation `gen` is past its latest
-    /// withdrawal (T-1631): a browser never withdrawn admits any.
+    /// withdrawal (T-1631) and its bucket's barrier (T-1636): a browser
+    /// never withdrawn, in a bucket nothing folded into, admits any.
     pub fn admits(&self, device: &str, gen: u64) -> bool {
-        self.revoked_gens.get(device).is_none_or(|r| gen > *r)
+        let barrier = self.revoked_gen(device);
+        barrier == 0 || gen > barrier
     }
     /// Raise `device`'s revocation generation to `gen`; it never falls.
+    /// Past [`REVOKED_GENS_KEEP`] browsers, the lowest generation is folded
+    /// into its bucket's barrier (T-1636, A-H5).
     pub fn revoke_gen(&mut self, device: &str, gen: u64) {
+        if gen <= self.bucket_gen(Self::bucket_of(device))
+            && !self.revoked_gens.contains_key(device)
+        {
+            return;
+        }
         let r = self.revoked_gens.entry(device.to_owned()).or_insert(gen);
         *r = (*r).max(gen);
+        while self.revoked_gens.len() > REVOKED_GENS_KEEP {
+            let Some((oldest, at)) = self
+                .revoked_gens
+                .iter()
+                .min_by_key(|(d, g)| (**g, (*d).clone()))
+                .map(|(d, g)| (d.clone(), *g))
+            else {
+                break;
+            };
+            self.revoked_gens.remove(&oldest);
+            self.raise_bucket(Self::bucket_of(&oldest), at);
+        }
     }
+    /// A bucket's barrier; 0 when nothing folded into it.
+    pub fn bucket_gen(&self, bucket: u8) -> u64 {
+        self.revoked_buckets.get(&bucket.to_string()).copied().unwrap_or(0)
+    }
+    /// Raise a bucket's barrier to `gen`; it never falls.
+    pub fn raise_bucket(&mut self, bucket: u8, gen: u64) {
+        let b = self.revoked_buckets.entry((bucket % REVOKED_BUCKETS).to_string()).or_insert(gen);
+        *b = (*b).max(gen);
+    }
+    /// The legacy clock watermark, kept for an older build (T-1627), at
+    /// most [`REVOKED_GENS_KEEP`] browsers, the oldest let go: it decides
+    /// nothing since the generations.
     pub fn withdraw(&mut self, device: &str, at_ms: u64) {
         let w = self.withdrawn.entry(device.to_owned()).or_insert(at_ms);
         *w = (*w).max(at_ms);
+        while self.withdrawn.len() > REVOKED_GENS_KEEP {
+            let Some(oldest) = self
+                .withdrawn
+                .iter()
+                .min_by_key(|(d, at)| (**at, (*d).clone()))
+                .map(|(d, _)| d.clone())
+            else {
+                break;
+            };
+            self.withdrawn.remove(&oldest);
+        }
     }
     /// A copy from before the generations (T-1631): each browser it had
-    /// withdrawn is at generation 1, and a live entry paired after that
-    /// withdrawal's time at 2, as the watermark judged it then.
+    /// withdrawn is at generation 1. A live entry of it is never promoted
+    /// past that by its pairing time (T-1636, A-H5): a clock that ran ahead
+    /// would carry an unseen older pairing over the withdrawal, so it stays
+    /// at 0, unadmitted, until the browser is paired again.
     pub fn seed_gens(&mut self) {
-        let unseeded: Vec<(String, u64)> = self
-            .withdrawn
-            .iter()
-            .filter(|(device, _)| !self.revoked_gens.contains_key(*device))
-            .map(|(device, at)| (device.clone(), *at))
-            .collect();
-        for (device, at) in unseeded {
-            for p in self.peers.iter_mut() {
-                if !p.revoked && p.device == device && p.revocation_gen == 0 && p.at_ms > at {
-                    p.revocation_gen = 2;
-                }
-            }
-            self.revoked_gens.insert(device, 1);
+        let unseeded: Vec<String> =
+            self.withdrawn.keys().filter(|device| self.revoked_gen(device) == 0).cloned().collect();
+        for device in unseeded {
+            self.revoke_gen(&device, 1);
         }
     }
 }

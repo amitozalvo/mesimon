@@ -4289,3 +4289,273 @@ fn a_mint_never_takes_a_key_whose_directory_is_on_disk() {
     let again = b.d.create_ticket(&Principal::Local, column, "new".into(), None, None);
     assert!(matches!(again, Response::Created { .. }), "the next key is free: {again:?}");
 }
+
+// ---- Astra round 3 (T-1636) -------------------------------------------------
+
+/// A-H1 (T-1636): a seat device whose admission a late revocation of its
+/// issuer invalidates keeps no tenure, so no key it wrapped is opened as
+/// the seat's word; re-admitted later, it enters at the later epoch.
+#[test]
+fn a_tenure_whose_admission_no_longer_holds_opens_no_key() {
+    let mut b = Bed::new();
+    let me = b.local();
+    let a = DeviceKeys::from_seed(*b.author.seed());
+    let stolen = DeviceKeys::generate();
+    let planted = DeviceKeys::generate();
+    let board = b.board();
+    let contributor = VerifiedMember {
+        public: me.public(),
+        display_name: "Dana".into(),
+        role: Role::Contributor,
+        active: true,
+    };
+    let mut certs = vec![
+        SeatCert::sign(&a, board, stolen.public(), 0, 1),
+        SeatCert::sign(&stolen, board, planted.public(), 2, 2),
+    ];
+    let first = seat_directory(
+        &[
+            owner_pin(&a, "Amit", true),
+            owner_pin(&stolen, "Amit", true),
+            owner_pin(&planted, "Amit", true),
+            contributor.clone(),
+        ],
+        &certs,
+        &[],
+    );
+    b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 5, 0, first));
+    assert_eq!(b.state().seat_tenure[&planted.id().to_hex()].from, 2, "taken at first");
+    // The revocation of its issuer arrives late, cutting before epoch 2.
+    let revoke = SeatRevocation::sign(&a, board, stolen.id(), 1, 3).unwrap();
+    let second = seat_directory(
+        &[
+            owner_pin(&a, "Amit", true),
+            owner_pin(&stolen, "Amit", false),
+            owner_pin(&planted, "Amit", false),
+            contributor.clone(),
+        ],
+        &certs,
+        &[revoke.clone()],
+    );
+    b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 6, 0, second));
+    assert_eq!(b.state().membership_revision, 6);
+    assert!(!b.state().seat_tenure.contains_key(&planted.id().to_hex()), "no tenure left");
+    let k2 = BoardKey::generate();
+    let wrap = crypto::wrap(&k2, 2, board, &planted, &me.public());
+    assert!(!b.d.team_historical_unwrap(&wrap), "its wrap is not the seat's word");
+    assert!(b.state().key(2).is_none());
+    // The genesis owner certifies it again at epoch 4: it enters there.
+    certs.push(SeatCert::sign(&a, board, planted.public(), 4, 4));
+    let third = seat_directory(
+        &[
+            owner_pin(&a, "Amit", true),
+            owner_pin(&stolen, "Amit", false),
+            owner_pin(&planted, "Amit", true),
+            contributor,
+        ],
+        &certs,
+        &[revoke],
+    );
+    b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 7, 0, third));
+    assert_eq!(b.state().seat_tenure[&planted.id().to_hex()].from, 4, "the later admission");
+    assert!(!b.d.team_historical_unwrap(&wrap), "still not for epoch 2");
+    let k4 = BoardKey::generate();
+    assert!(b.d.team_historical_unwrap(&crypto::wrap(&k4, 4, board, &planted, &me.public())));
+}
+
+/// A-H2 (T-1636): an upgraded sole owner whose vault coverage was never
+/// noted reads the vault again at its accepted revision. That vault was
+/// signed by the co-owner it has just revoked: it is taken all the same,
+/// for its coverage and the wraps the signer's tenure certified, so the
+/// seat key's rotation is not stalled. A newer revision from it is not.
+#[test]
+fn a_vault_signed_by_a_revoked_owner_is_read_again_for_its_coverage() {
+    let mut b = Bed::owner();
+    let me = b.local();
+    let mini = DeviceKeys::generate();
+    let object = ObjectId(SEAT_VAULT_OBJECT);
+    let board = b.board();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.remember_revision(&object.to_hex(), 3);
+        state.seat_vault_epoch = None;
+        state.verified_members.insert(mini.id().to_hex(), owner_pin(&mini, "Mini", false));
+        state.seat_tenure.insert(
+            mini.id().to_hex(),
+            crate::team::verify::Tenure { public: mini.public(), from: 0, until: 1 },
+        );
+        state.cut(&mini.id().to_hex(), 1);
+    }
+    let held = SeatKey::generate();
+    let w = crypto::wrap_seat_key(&held, 0, board, &mini, &me.public());
+    let vault = SharedSeatVault {
+        epoch: 0,
+        wraps: vec![serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap()],
+    };
+    let body = RecordBody::new(SharedObject::SeatVault(vault));
+    let key0 = b.state().key(0).unwrap();
+    let newer = b.sealed(&mini, &key0, 0, object, 4, &body);
+    assert_eq!(b.d.team_apply_record(&newer), ApplyOutcome::Rejected, "a newer one is not");
+    let record = b.sealed(&mini, &key0, 0, object, 3, &body);
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied);
+    assert_eq!(b.state().seat_vault_epoch, Some(0), "its coverage is known");
+    assert_eq!(b.state().seat_key(0), Some(held), "and its key, by the signer's tenure");
+}
+
+/// A-M4 (T-1636): a ticket left aside by a failed rename and not on the
+/// board after a restart is not gone: no tombstone is published for it.
+/// Gone for real, it is.
+#[test]
+fn a_stranded_ticket_off_the_board_is_never_published_as_deleted() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("aside")));
+    assert!(b.state().published.contains_key(&ObjectId::from(t).to_hex()));
+    b.d.board.tickets.retain(|x| x.id != t);
+    b.d.team.stranded.insert(t);
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(t)).is_none(), "no deletion while it is aside");
+    assert!(b.state().published.contains_key(&ObjectId::from(t).to_hex()));
+    b.d.team.stranded.clear();
+    b.d.team_after_broadcast();
+    let stone = b.outbound(ObjectId::from(t)).expect("gone for real");
+    assert!(matches!(stone.object, SharedObject::Ticket(ref s) if s.deleted));
+}
+
+/// A-M4 (T-1636): a tainted ticket landed from a rename left aside takes
+/// the owner-only policy the state keeps before it is on the board or any
+/// start replays, and its landed file says so too.
+#[test]
+fn a_landed_ticket_takes_its_saved_taint_before_it_is_on_the_board() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("tainted")));
+    {
+        let live = b.d.board.ticket_mut(t).unwrap();
+        live.execution_policy = ExecutionPolicy::LocalAutomation;
+        let live = live.clone();
+        store::save_ticket(&b.d.paths, &live).unwrap();
+    }
+    b.d.team.state.as_mut().unwrap().tainted_tickets.insert(t);
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let base = b.d.paths.board_dir.join("board/tickets");
+    let aside = base.join(format!(".rekey-{t}"));
+    std::fs::rename(base.join(&key), &aside).unwrap();
+    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
+    std::fs::write(aside.join("ticket.toml"), text.replace(&key, "T-9")).unwrap();
+    // A restart: the load never read it.
+    b.d.board.tickets.retain(|x| x.id != t);
+    b.d.team.stranded.clear();
+    b.d.team_restore_stranded();
+    let landed = b.d.board.ticket(t).expect("landed");
+    assert_eq!(landed.short_key, "T-9");
+    assert_eq!(landed.execution_policy, ExecutionPolicy::OwnerOnly, "never local automation");
+    let file = store::load_ticket_by_key(&b.d.paths, "T-9").unwrap();
+    assert_eq!(file.execution_policy, ExecutionPolicy::OwnerOnly, "and saved so");
+}
+
+/// A-M6 (T-1636): the reads again for missing chunks are counted per
+/// awaited attachment. One that never completes spends its own three; a
+/// later note's attachment still gets its reads. An attachment whose ticket
+/// is gone from here is retired rather than left waiting.
+#[test]
+fn one_incomplete_attachment_never_spends_a_later_ones_reads_again() {
+    use mesimon_core::attachment::{Attachment, FileType, Kind};
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("files")));
+    let awaiting = |bytes: &[u8], ticket: ulid::Ulid| {
+        let meta = Attachment {
+            id: ulid::Ulid::new(),
+            kind: Kind::File { name: "f.bin".into(), mime_type: FileType::Unknown },
+            bytes: bytes.len(),
+            width: 0,
+            height: 0,
+        };
+        crate::team::state::AwaitingAttachment {
+            ticket,
+            note: ulid::Ulid::new(),
+            author: DeviceKeys::generate().id().to_hex(),
+            manifest: attachment_sync::manifest(&meta, bytes),
+        }
+    };
+    let read_again = |b: &mut Bed| {
+        b.d.team.state.as_mut().unwrap().cursor = 9;
+        b.d.team.head_seq = Some(9);
+        b.d.team.chunk_refetch = None;
+        b.d.team_refetch_chunks();
+        b.state().cursor == 0
+    };
+    let hopeless = awaiting(&[1; 8], t);
+    b.d.team.state.as_mut().unwrap().awaiting_attachments.push(hopeless.clone());
+    for _ in 0..3 {
+        assert!(read_again(&mut b));
+    }
+    assert!(!read_again(&mut b), "its own three are spent");
+    let later = awaiting(&[2; 8], t);
+    b.d.team.state.as_mut().unwrap().awaiting_attachments.push(later.clone());
+    assert!(read_again(&mut b), "a later attachment is still read again");
+    let key = (hopeless.author.clone(), hopeless.manifest.sha256.clone());
+    assert_eq!(b.d.team.chunk_tries[&key], 3, "the spent one is not counted again");
+    // Its ticket gone from here: retired, not kept waiting.
+    let elsewhere = awaiting(&[3; 8], ulid::Ulid::new());
+    b.d.team.state.as_mut().unwrap().awaiting_attachments.push(elsewhere.clone());
+    b.d.team_assemble_attachments();
+    assert!(!b.state().awaiting_attachments.contains(&elsewhere));
+    assert_eq!(b.state().awaiting_attachments.len(), 2);
+}
+
+/// A-M6 (T-1636): a deleted note's awaited attachments are let go.
+#[test]
+fn a_deleted_note_lets_go_of_its_awaited_attachments() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    let n = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("noted")));
+    b.apply(b.record(n, 1, 0, project::note_body(t, "a note".into())));
+    let file = mesimon_core::attachment::Attachment {
+        id: ulid::Ulid::new(),
+        kind: mesimon_core::attachment::Kind::File {
+            name: "x.bin".into(),
+            mime_type: mesimon_core::attachment::FileType::Unknown,
+        },
+        bytes: 4,
+        width: 0,
+        height: 0,
+    };
+    b.d.team.state.as_mut().unwrap().awaiting_attachments.push(
+        crate::team::state::AwaitingAttachment {
+            ticket: t,
+            note: n,
+            author: b.author.id().to_hex(),
+            manifest: attachment_sync::manifest(&file, &[0; 4]),
+        },
+    );
+    b.apply(b.record(n, 2, 0, project::note_tombstone(t)));
+    assert!(b.state().awaiting_attachments.is_empty());
+}
+
+/// A-M7 (T-1636): a key filed below the longest a teammate takes is never
+/// projected: the column is re-keyed in its order first and the moved
+/// tickets are saved, so no record falls back to the front of the board.
+#[test]
+fn an_order_past_the_wire_limit_is_rebalanced_before_it_is_projected() {
+    let mut b = Bed::new();
+    let (first, second) = (ulid::Ulid::new(), ulid::Ulid::new());
+    b.apply(b.record(first, 1, 0, ticket("first")));
+    b.apply(b.record(second, 1, 0, ticket("second")));
+    let longest = "z".repeat(mesimon_core::fracindex::MAX_LEN);
+    let below = mesimon_core::fracindex::between(&longest, "");
+    b.d.board.ticket_mut(first).unwrap().order = longest;
+    b.d.board.ticket_mut(second).unwrap().order = below;
+    b.d.team_after_broadcast();
+    for (_, body) in b.d.team_projection() {
+        if let SharedObject::Ticket(t) = body.object {
+            assert!(mesimon_core::fracindex::is_valid(&t.order), "{} bytes", t.order.len());
+        }
+    }
+    let (a, z) = (b.d.board.ticket(first).unwrap(), b.d.board.ticket(second).unwrap());
+    assert!(a.order < z.order, "the order it showed");
+    let saved = store::load_ticket_by_key(&b.d.paths, &z.short_key).unwrap();
+    assert_eq!(saved.order, z.order, "saved");
+}
