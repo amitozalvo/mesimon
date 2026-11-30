@@ -10,6 +10,94 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.24.unstable.1 — 2026-11-30
+
+### Upgrade
+
+- **Existing boards remain readable.** `sessions.json` gains an optional
+  `agy_parked_review` field, which keeps a single agy plan review across a
+  park and wake. Older builds ignore it and read the file as before.
+
+### Added
+
+- **Press `C` to collect tickets.** `C` on a card or a ticket page adds the
+  ticket to a collection or takes it off, and copies the collected keys to
+  the clipboard in the order you picked them. The rest of the board is
+  muted, a collapsed column holding a collected ticket opens while it does,
+  and Esc clears the collection.
+- **A ticket key shows the ticket's title in a tip.** Walk to a key with
+  `^n`/`^p`, or point at it, in the ticket page's conversation, the
+  transcript or the note reader. The tip names its column and age, or says
+  `archived`; archived tickets' keys link too. Ctrl+click or Alt+click on
+  the key under the pointer opens it.
+- **Pull request links open at once and show their details on demand.**
+  Walking to a link or hovering on it reads the request's state and
+  pipeline into a tip; opening and copying never wait for it.
+- **`mesimon daemon stop` stops one board's daemon.** `--repo <path>` picks
+  the board. It returns once the daemon has gone.
+- **Press `t` on a merged ticket to hold its next commits off the merge
+  train**, so a follow-up waits for review. A crown can hold one too.
+- **A crowned ticket's Notes list a missing global or board `CROWN.md`** as
+  a quiet `none yet` row that says what the file is for. Enter adds the
+  starter, and `n` opens it in the editor first.
+- **Remote Control shows raised hands in a hand bar** above the composer,
+  starting on the newest, with arrows to step to older ones. With the
+  keyboard up it folds into a chip beside Send. The header counts other
+  tickets that need you and opens them from a sheet, and a ticket with an
+  open hand stays under Needs you in the Inbox.
+- **Remote Control's Find reaches Sent.** The Inbox keeps a refused send,
+  with Copy text and Dismiss, until you dismiss it.
+- **Codex context compaction shows on the card and ticket page** while it
+  runs.
+
+### Changed
+
+- **Remote Control accepts a Claude plan on the dialog's default row**, as
+  the board and the crown do, under one **Accept plan** button. Because
+  that row can start edits without asking, the phone refuses the accept
+  while another agent holds the same checkout.
+- **A card marks a crown wake waiting for its agent with `↯`.** The ticket
+  page's rail names each session's provider and tier, and its header no
+  longer repeats the wake, the tier or the repository list.
+- **Crown wakes read as short rows in the transcript**, and the ticket keys
+  in them can be walked and pointed at. Crown actions on the board name a
+  ticket by its key alone.
+- **Remote Control's offline screens say it once.** The connection strip is
+  one short line, a sleeping seat says only that it needs your terminal,
+  and the Inbox shows a small away note instead of the full message.
+- **Pull request checks on multi-repository workspaces** read only the
+  repositories a ticket has worked in.
+- **A card moving to the column stacked under or over its own** glides
+  straight down or up the gutter.
+- **The shin's hit animation ends on its puff of smoke**, and its testing
+  animation drops the long smile at the end.
+
+### Fixed
+
+- **Remote Control's conversation keeps your place while you read back.**
+  Returning from another app, rows folding above you, a burst of replies,
+  and the Details tab no longer move you; new words wait behind Jump to
+  latest.
+- **Remote Control on a phone:** a card's hand clamps to two lines, the
+  ticket header fits narrow screens, a pending tier switch stays selected
+  in the composer, and small buttons are easier to tap.
+- **An agy crown confirms a wake the person typed a line under**, and a
+  slow start has 30 seconds before the wake reads as unconfirmed.
+- **A crown can decide an agy plan when agy shows its feedback survey in
+  place of the composer**, and after the seat was parked and woken.
+- **Starting an agy session no longer detaches a terminal attached to
+  another session.**
+- **A resumed Codex seat that selected an empty thread wakes into a fresh
+  conversation** with its ticket brief. Board input reaches Codex's main
+  thread when a side chat is open.
+- **`^n` on a selected hand walks that hand's own links first.**
+- **Resting the pointer on Notes no longer takes the ticket page's focus**
+  from the conversation.
+- **Notification banners show plain text** without markdown marks.
+- **A card with two tags draws a whole bar** when the second tag's hang is
+  off screen.
+- **The larger thought cloud's last dot no longer touches its edge.**
+
 ## v0.1.0-beta.24 — 2026-11-28
 
 ### Upgrade
