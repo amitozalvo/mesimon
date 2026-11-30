@@ -7,8 +7,8 @@
 //! construction: there is no field for them in `SharedObject`.
 use mesimon_core::board::{Board, Ticket};
 use mesimon_core::team::{
-    RecordBody, SharedBoard, SharedColumns, SharedNote, SharedObject, SharedTicket, BOARD_OBJECT,
-    COLUMNS_OBJECT,
+    RecordBody, RepoFingerprint, SharedBoard, SharedColumns, SharedNote, SharedObject,
+    SharedTicket, BOARD_OBJECT, COLUMNS_OBJECT,
 };
 use mesimon_team::crypto::ObjectId;
 use mesimon_team::hex;
@@ -71,13 +71,16 @@ pub fn digest(value: &impl serde::Serialize) -> String {
 
 /// Every ticket on the board as a shared object, plus the column list and
 /// the board's name when this daemon owns the board. A joined board never
-/// publishes the two singletons: the owner's daemon is their author.
+/// publishes the two singletons: the owner's daemon is their author. The
+/// board's record carries its repository's fingerprint once one was taken
+/// (T-1612), which a linked computer checks before opening the board.
 pub fn project(
     board: &Board,
     owner: bool,
     title: &str,
     notes: bool,
     me: &str,
+    fingerprint: Option<&RepoFingerprint>,
 ) -> BTreeMap<ObjectId, RecordBody> {
     let mut out = BTreeMap::new();
     for t in &board.tickets {
@@ -95,6 +98,7 @@ pub fn project(
             board_id(),
             RecordBody::new(SharedObject::Board(SharedBoard {
                 title: title.to_owned(),
+                repo_fingerprint: fingerprint.cloned(),
                 ..Default::default()
             })),
         );
@@ -156,7 +160,7 @@ mod tests {
         let note = t.notes[0].id;
         let id = t.id;
         board.tickets.push(t);
-        let objects = project(&board, true, "mesimon", true, "Amit");
+        let objects = project(&board, true, "mesimon", true, "Amit", None);
         assert_eq!(objects.len(), 3);
         let text = serde_json::to_string(&objects[&ObjectId::from(id)]).unwrap();
         assert!(
@@ -168,10 +172,10 @@ mod tests {
             assert!(!text.contains(local), "{local} leaked into the projection");
         }
         assert!(
-            project(&board, false, "mesimon", true, "Amit").len() == 1,
+            project(&board, false, "mesimon", true, "Amit", None).len() == 1,
             "a joined board publishes no singletons"
         );
-        let withheld = project(&board, true, "mesimon", false, "Amit");
+        let withheld = project(&board, true, "mesimon", false, "Amit", None);
         let text = serde_json::to_string(&withheld[&ObjectId::from(id)]).unwrap();
         assert!(text.contains("Share it") && !text.contains(&note.to_string()));
     }

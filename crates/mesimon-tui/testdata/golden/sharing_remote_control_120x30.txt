@@ -13,12 +13,12 @@
                            │ THIS BOARD                                                     │
                            │   Remote Control                                               │
                            │   Publish this board                                           │
+                           │   Link to my other computer's board                            │
                            │ OTHER BOARDS                                                   │
                            │   Join a board with a code                                     │
                            │                                                                │
                            │     browser access to this board ∙ pair and revoke             │
                            ╰─────────────────────────── jk select ∙ enter open ∙ esc close ─╯
-
 
 
 

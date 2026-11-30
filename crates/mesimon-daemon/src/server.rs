@@ -706,6 +706,8 @@ enum Msg {
     /// The relay executor finished a job (T-215). What it means is decided
     /// here, on the writer, in `teamglue`.
     Team(crate::team::sync::Done),
+    /// A seat command's git read, done off the writer (T-1612).
+    TeamRepo(teamglue::seat::RepoCheck),
     Control(u64, crate::team::control_io::Event, Sender<()>),
     /// A phone's transcript page was read off this thread (T-626), with
     /// the crown's acts on its ticket (T-1264).
@@ -2144,6 +2146,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TurnProbed(..) => "turn probed".into(),
             Msg::HandTipRead(..) => "raised hand tip read".into(),
             Msg::Team(_) => "team".into(),
+            Msg::TeamRepo(_) => "team repository read".into(),
             Msg::Control(..) => "mesophon".into(),
             Msg::RemoteAwake(..) => "remote awake".into(),
             Msg::TranscriptRead(..) => "transcript read".into(),
@@ -2276,6 +2279,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 finish(&mut d);
             }
             Msg::Team(done) => d.on_team(done),
+            Msg::TeamRepo(check) => d.on_team_repo(check),
             Msg::TranscriptRead(read) => d.control_transcript_read(*read),
             Msg::ShelfRead(build, pages) => d.shelf_read(*build, pages),
             Msg::AgentSampled(id, read) => d.sample_landed(id, *read),
@@ -4633,14 +4637,13 @@ impl Daemon {
             Command::JoinBoard { code } => self.team_join(code),
             Command::LeaveBoard => self.team_leave(),
             Command::TeamRefresh => self.team_refresh(),
-            // The seat (T-1612): the wire and its authorization are here;
-            // the link engine that answers them is not in this build.
-            Command::TeamMintLink
-            | Command::TeamClaimLink { .. }
-            | Command::TeamConfirmLink { .. }
-            | Command::TeamReleaseSeatDevice { .. } => {
-                Response::Err { message: "linking another computer is not in this build".into() }
+            // The seat (T-1612): "Link my computer", in `teamglue::seat`.
+            Command::TeamMintLink => self.team_mint_link(),
+            Command::TeamClaimLink { code, allow_empty_repo } => {
+                self.team_claim_link(code, allow_empty_repo)
             }
+            Command::TeamConfirmLink { device } => self.team_confirm_link(device),
+            Command::TeamReleaseSeatDevice { device } => self.team_release_seat_device(device),
             Command::SpawnSessionTakeover { .. } => Response::Err {
                 message: "taking an agent over from another computer is not in this build".into(),
             },

@@ -663,6 +663,44 @@ pub struct TeamBoard {
     /// entry leaves when this machine changes the object again.
     #[serde(default)]
     pub edited_elsewhere: std::collections::BTreeMap<String, String>,
+    /// The `LINK-` code this computer minted for another of the person's
+    /// computers (T-1612), while it is claimable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_code: Option<String>,
+    /// Computers that claimed this computer's link code and wait for the
+    /// person to compare both screens' codes and confirm.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_links: Vec<TeamPendingLink>,
+    /// On a computer that claimed a link and waits for its confirmation:
+    /// the six characters the other computer shows too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_sas: Option<String>,
+    /// The person's own computers in this board's seat, as the relay lists
+    /// them (`SeatDevices`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seat_devices: Vec<TeamSeatDevice>,
+}
+
+/// A computer waiting to join this board's seat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamPendingLink {
+    /// Device id, hex.
+    pub device: String,
+    pub display_name: String,
+    /// `XXX-XXX`: equal on both screens only over the same board and the
+    /// same two computers.
+    pub sas: String,
+}
+
+/// One of the person's computers in the seat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSeatDevice {
+    /// Device id, hex.
+    pub device: String,
+    pub display_name: String,
+    /// This computer.
+    #[serde(default)]
+    pub current: bool,
 }
 
 /// A board this device belongs to, as the relay lists it.

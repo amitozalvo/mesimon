@@ -1159,7 +1159,7 @@ fn a_renamed_owner_publishes_its_directory_under_the_new_name() {
         let state = b.d.team.state.as_mut().unwrap();
         state.role = Role::Owner.word().into();
         state.content_only = false;
-        state.verified_members.clear();
+        state.forget_trust_for_test();
         state.pin_owner(keys.public(), "Dana".into());
     }
     b.d.team.device.as_mut().unwrap().display_name = "Dana R.".into();
@@ -1239,4 +1239,489 @@ fn a_seat_plane_record_is_refused_before_any_write() {
     let record = b.record_by(&b.author, object, 1, 0, body);
     assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Rejected);
     assert_eq!(b.state().revision(&object.to_hex()), None);
+}
+
+// ---- the seat (T-1612) -----------------------------------------------------
+
+use crate::team::state::AwaitingRepo;
+use crate::team::verify::{shared_cert, shared_revocation};
+use mesimon_core::team::{
+    RepoFingerprint, SharedSeatVault, BOARD_OBJECT, SEAT_CROWN_DOC_OBJECT, SEAT_VAULT_OBJECT,
+};
+use mesimon_team::crypto::{SeatCert, SeatKey, SeatRevocation};
+use mesimon_team::wire::MemberStanding;
+use std::collections::BTreeMap;
+
+impl Bed {
+    /// This computer as the board's genesis owner, signed in, the author a
+    /// contributor.
+    fn owner() -> Self {
+        let mut b = Bed::new();
+        let keys = b.local();
+        let device = b.d.team.device.as_mut().unwrap();
+        device.credential = Some(mesimon_team::wire::Credential::generate());
+        let state = b.d.team.state.as_mut().unwrap();
+        state.role = Role::Owner.word().into();
+        state.content_only = false;
+        state.forget_trust_for_test();
+        state.pin_owner(keys.public(), "Dana".into());
+        state.genesis_owner = Some(keys.id().to_hex());
+        state.members = vec![Member {
+            device: keys.id(),
+            public: keys.public(),
+            display_name: "Dana".into(),
+            role: Role::Owner,
+            status: MemberStatus::Active,
+            proof: None,
+            epochs: vec![0],
+            standing: Default::default(),
+            link_proof: None,
+        }];
+        state.save(&b.d.paths.team_file()).unwrap();
+        b
+    }
+
+    fn local(&self) -> DeviceKeys {
+        self.d.team.device.as_ref().unwrap().keys().unwrap()
+    }
+
+    fn board(&self) -> BoardId {
+        self.state().board_id().unwrap()
+    }
+
+    fn requests(&self) -> Vec<(Tag, Request)> {
+        self.jobs
+            .try_iter()
+            .filter_map(|job| match job {
+                Job::Call { tag, request } => Some((tag, request)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer(&mut self, tag: Tag, result: Result<Wire, ErrorCode>) {
+        self.d.on_team(Done { tag, result });
+    }
+
+    /// A record sealed under a key this computer may not hold yet.
+    fn sealed(
+        &self,
+        by: &DeviceKeys,
+        key: &BoardKey,
+        epoch: u32,
+        object: ObjectId,
+        revision: u64,
+        body: &RecordBody,
+    ) -> StoredRecord {
+        let scope = RecordScope { board: self.board(), object, revision };
+        StoredRecord {
+            object,
+            revision,
+            seq: revision,
+            record: crypto::seal(key, epoch, scope, by, &serde_json::to_vec(body).unwrap())
+                .unwrap(),
+        }
+    }
+}
+
+fn owner_pin(keys: &DeviceKeys, name: &str, active: bool) -> VerifiedMember {
+    VerifiedMember { public: keys.public(), display_name: name.into(), role: Role::Owner, active }
+}
+
+fn seat_directory(
+    members: &[VerifiedMember],
+    certs: &[SeatCert],
+    revocations: &[SeatRevocation],
+) -> RecordBody {
+    RecordBody::new(SharedObject::Members(SharedMembers {
+        members: members.iter().map(VerifiedMember::shared).collect(),
+        genesis_owner: None,
+        seat_certs: certs.iter().map(shared_cert).collect(),
+        revocations: revocations.iter().map(shared_revocation).collect(),
+    }))
+}
+
+fn pending_row(keys: &DeviceKeys, proof: [u8; 32]) -> Member {
+    Member {
+        device: keys.id(),
+        public: keys.public(),
+        display_name: "Laptop".into(),
+        role: Role::Owner,
+        status: MemberStatus::Active,
+        proof: None,
+        epochs: Vec::new(),
+        standing: MemberStanding::PendingLink,
+        link_proof: Some(proof),
+    }
+}
+
+/// A6: the person's confirmation is saved before the relay hears of it, so
+/// a restart that forgot the code still certifies the claimer, hands it
+/// every key and publishes the directory that names it. Only the claim id's
+/// hash and the granter's tag ever left the granter.
+#[test]
+fn a_confirmed_link_is_saved_first_and_finished_after_a_restart() {
+    let mut b = Bed::owner();
+    let me = b.local();
+    let board = b.board();
+    b.d.team_grant_with(RepoFingerprint { roots: vec!["aa".into()] });
+    let code = b.d.team.grant.as_ref().unwrap().code.clone();
+    let mint = b.requests().into_iter().find(|(t, _)| *t == Tag::MintLink).unwrap().1;
+    let Request::MintLink { claim_id_hash, granter_tag, .. } = mint else { panic!() };
+    assert_eq!(claim_id_hash, code.claim_id_hash());
+    assert!(code.verify_granter_tag(board, &me.public(), &granter_tag));
+    assert_ne!(&claim_id_hash, code.claim_id());
+    assert!(b.d.team_link_code().is_none(), "shown once the relay holds it");
+    b.d.team_on_link_minted(Ok(Wire::LinkMinted { expires_at: now_secs() + 600 }));
+    assert_eq!(b.d.team_link_code(), Some(code.encode()));
+
+    let laptop = DeviceKeys::generate();
+    let impostor = DeviceKeys::generate();
+    let mut rows = b.state().members.clone();
+    rows.push(pending_row(&laptop, code.claimer_proof(&laptop.public())));
+    rows.push(pending_row(&impostor, code.claimer_proof(&laptop.public())));
+    b.d.team_accept_members(rows);
+    let pending = b.d.team_pending_link_rows();
+    assert_eq!(pending.len(), 1, "a proof over other keys is no claim");
+    assert_eq!(pending[0].sas, code.sas_code(board, &me.public(), &laptop.public()));
+    let notice = b.d.notices.iter().find(|n| n.kind == "team_link").unwrap();
+    assert!(notice.text.contains(&pending[0].sas));
+    assert!(notice.text.contains("Confirm only if your other computer shows the same code"));
+    b.requests();
+
+    let id = laptop.id().to_hex();
+    assert!(matches!(b.d.team_confirm_link(id.clone()), Response::Ok));
+    let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+    assert_eq!(saved.confirmed_links.get(&id), Some(&laptop.public()));
+    // The board's record, carrying the fingerprint, goes first.
+    assert!(b.state().outbox.iter().any(|o| o.object == ObjectId(BOARD_OBJECT).to_hex()));
+    assert!(!b.requests().iter().any(|(t, _)| matches!(t, Tag::ConfirmLink(_))));
+    b.d.team.state.as_mut().unwrap().outbox.retain(|o| o.object != ObjectId(BOARD_OBJECT).to_hex());
+
+    // A restart: the code and its claimers were in memory only.
+    b.restart_state();
+    b.d.team.grant = None;
+    b.d.team.pending_links.clear();
+    b.d.team.inflight.clear();
+    b.d.team_drive_confirm();
+    let confirm = b.requests();
+    assert!(confirm.iter().any(|(t, r)| *t == Tag::ConfirmLink(id.clone())
+        && matches!(r, Request::ConfirmLink { device, .. } if *device == laptop.id())));
+    b.d.team.state.as_mut().unwrap().add_key(1, &BoardKey::generate());
+    b.answer(Tag::ConfirmLink(id.clone()), Ok(Wire::Ok));
+    let state = b.state();
+    assert!(state.confirmed_links.is_empty());
+    assert!(state.is_seat_owner(&laptop.id()) && state.is_attested_same_seat(&laptop.id()));
+    let cert = state.seat_certs.iter().find(|c| c.subject == laptop.public()).unwrap();
+    cert.verify(&me.public()).unwrap();
+    assert_eq!(cert.issued_epoch, 1);
+    assert_eq!(TeamState::load(&b.d.paths.team_file()).unwrap().unwrap().seat_certs.len(), 1);
+    let keys: Vec<u32> = b
+        .requests()
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Request::PutKeys { wrapped, .. } => Some(wrapped),
+            _ => None,
+        })
+        .flatten()
+        .filter(|w| w.recipient == laptop.id())
+        .map(|w| w.epoch)
+        .collect();
+    assert_eq!(keys, vec![0, 1], "every epoch, to the new computer");
+    let directory =
+        b.state().outbox.iter().find(|o| o.object == ObjectId(MEMBERS_OBJECT).to_hex()).unwrap();
+    let SharedObject::Members(m) = &directory.body.object else { panic!() };
+    assert_eq!(m.seat_certs.len(), 1);
+    assert_eq!(m.genesis_owner.as_deref(), Some(me.id().to_hex().as_str()));
+    assert!(b.d.notices.iter().all(|n| n.kind != "team_link"));
+}
+
+/// A seat already full answers `SeatFull`; the claim stays and the person
+/// may confirm again once a computer was released.
+#[test]
+fn a_full_seat_keeps_the_claim_for_a_later_confirmation() {
+    let mut b = Bed::owner();
+    b.d.team_grant_with(RepoFingerprint::default());
+    b.d.team_on_link_minted(Ok(Wire::LinkMinted { expires_at: now_secs() + 600 }));
+    let code = b.d.team.grant.as_ref().unwrap().code.clone();
+    let laptop = DeviceKeys::generate();
+    let mut rows = b.state().members.clone();
+    rows.push(pending_row(&laptop, code.claimer_proof(&laptop.public())));
+    b.d.team_accept_members(rows.clone());
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    let id = laptop.id().to_hex();
+    assert!(matches!(b.d.team_confirm_link(id.clone()), Response::Ok));
+    b.answer(Tag::ConfirmLink(id.clone()), Err(ErrorCode::SeatFull));
+    assert!(b.state().confirmed_links.is_empty());
+    assert!(!b.state().is_seat_owner(&laptop.id()));
+    assert!(b.d.team.error.as_deref().unwrap().contains("release one"));
+    b.d.team_accept_members(rows);
+    assert_eq!(b.d.team_pending_link_rows().len(), 1, "the code still vouches for it");
+}
+
+/// The claimer opens nothing until the board's own record names this
+/// checkout's history, and a mismatch leaves before a ticket is written.
+#[test]
+fn a_claimed_link_opens_nothing_until_the_board_names_this_repository() {
+    let mut b = Bed::new();
+    let me = b.local();
+    let granter = DeviceKeys::from_seed(*b.author.seed());
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.role = Role::Owner.word().into();
+        state.content_only = false;
+        state.verified_owner = Some(me.id().to_hex());
+        state.verified_members.remove(&me.id().to_hex());
+        state.awaiting_repo = Some(AwaitingRepo {
+            fingerprint: RepoFingerprint { roots: vec!["aa".into()] },
+            allow_empty_repo: false,
+            matched: false,
+        });
+        state.link_sas = Some("ABC-DEF".into());
+    }
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("from the other computer")));
+    assert!(b.d.board.ticket(t).is_none());
+    assert_eq!(b.state().pending_records.len(), 1, "kept encrypted");
+    let board_record = |b: &Bed, roots: &[&str], revision| {
+        b.record_by(
+            &granter,
+            ObjectId(BOARD_OBJECT),
+            revision,
+            0,
+            RecordBody::new(SharedObject::Board(SharedBoard {
+                title: "mesimon".into(),
+                repo_fingerprint: Some(RepoFingerprint {
+                    roots: roots.iter().map(|r| r.to_string()).collect(),
+                }),
+                ..Default::default()
+            })),
+        )
+    };
+    let wrong = board_record(&b, &["bb"], 1);
+    b.apply(wrong);
+    assert!(b
+        .requests()
+        .iter()
+        .any(|(t, r)| *t == Tag::Leave && matches!(r, Request::Leave { .. })));
+    assert!(b.d.board.tickets.is_empty());
+    assert!(b.d.team.error.as_deref().unwrap().contains("not the board's repository"));
+    let right = board_record(&b, &["cc", "aa"], 2);
+    b.apply(right);
+    assert!(b.state().awaiting_repo.as_ref().unwrap().matched);
+    assert!(b.d.board.ticket(t).is_none(), "nothing until a directory names this computer");
+    let cert = SeatCert::sign(&granter, b.board(), me.public(), 0, 1);
+    b.apply(b.record_by(
+        &granter,
+        ObjectId(MEMBERS_OBJECT),
+        1,
+        0,
+        seat_directory(
+            &[owner_pin(&granter, "Amit", true), owner_pin(&me, "Dana", true)],
+            &[cert],
+            &[],
+        ),
+    ));
+    assert!(b.state().link_sas.is_none());
+    assert!(b.state().is_attested_same_seat(&granter.id()));
+    b.d.team_finish_catch_up();
+    assert!(b.state().awaiting_repo.is_none());
+    let opened = b.d.board.ticket(t).unwrap();
+    assert_eq!(opened.title, "from the other computer");
+    assert_eq!(opened.execution_policy, ExecutionPolicy::LocalAutomation, "the person's own seat");
+}
+
+/// A teammate's owners are not the teammate's seat: their tickets stay the
+/// owner's to start.
+#[test]
+fn a_teammates_board_never_hands_its_owners_tickets_automation() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("owner's")));
+    assert!(b.state().is_seat_owner(&b.author.id()));
+    assert!(!b.state().is_attested_same_seat(&b.author.id()));
+    assert_eq!(b.d.board.ticket(t).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
+}
+
+/// S1: a member that was away while the seat changed gets the next key from
+/// a computer it has never seen. It is kept only with a directory whose
+/// chain reaches what the member trusts; a forged one changes nothing.
+#[test]
+fn an_offline_member_keeps_a_key_from_an_unknown_owner_only_through_the_chain() {
+    let mut b = Bed::new();
+    let me = b.local();
+    let lost = DeviceKeys::from_seed(*b.author.seed());
+    let studio = DeviceKeys::generate();
+    let board = b.board();
+    let k1 = BoardKey::generate();
+    let contributor = VerifiedMember {
+        public: me.public(),
+        display_name: "Dana".into(),
+        role: Role::Contributor,
+        active: true,
+    };
+    b.d.team.state.as_mut().unwrap().members.push(Member {
+        device: studio.id(),
+        public: studio.public(),
+        display_name: "Studio".into(),
+        role: Role::Owner,
+        status: MemberStatus::Active,
+        proof: None,
+        epochs: vec![0, 1],
+        standing: Default::default(),
+        link_proof: None,
+    });
+    let members = [owner_pin(&lost, "Amit", false), owner_pin(&studio, "Amit", true), contributor];
+    let wrap = crypto::wrap(&k1, 1, board, &studio, &me.public());
+
+    // Forged: the same members, but no certificate makes Studio an owner.
+    let forged = seat_directory(&members, &[], &[]);
+    b.apply(b.sealed(&studio, &k1, 1, ObjectId(MEMBERS_OBJECT), 5, &forged));
+    let before = b.state().clone();
+    b.d.team_on_keys(vec![wrap.clone()]);
+    assert_eq!(b.state(), &before, "nothing kept, nothing changed");
+    let saved = TeamState::load(&b.d.paths.team_file()).unwrap();
+    assert!(saved.and_then(|s| s.key(1)).is_none());
+
+    // Honest: Amit's lost computer certified Studio, which revoked it.
+    let cert = SeatCert::sign(&lost, board, studio.public(), 0, 1);
+    let revocation = SeatRevocation::sign(&studio, board, lost.id(), 1, 2).unwrap();
+    let honest = seat_directory(&members, &[cert], &[revocation]);
+    b.apply(b.sealed(&studio, &k1, 1, ObjectId(MEMBERS_OBJECT), 6, &honest));
+    b.d.team_on_keys(vec![wrap]);
+    let state = b.state();
+    assert_eq!(state.key(1), Some(k1.clone()));
+    assert_eq!(state.membership_revision, 6);
+    let only_studio: BTreeMap<String, _> = [(studio.id().to_hex(), studio.public())].into();
+    assert_eq!(state.trust_anchors, only_studio);
+    assert_eq!(state.verified_owners, only_studio);
+    assert!(!state.verified_members[&lost.id().to_hex()].active);
+    assert!(state.revoked_devices().contains(&lost.id()));
+    assert_eq!(TeamState::load(&b.d.paths.team_file()).unwrap().unwrap().key(1), Some(k1.clone()));
+    // Studio's tickets apply now; the lost computer's are refused.
+    let t = ulid::Ulid::new();
+    b.apply(b.sealed(&studio, &k1, 1, ObjectId::from(t), 1, &ticket("after")));
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "after");
+    let late = ulid::Ulid::new();
+    b.apply(b.sealed(&lost, &k1, 1, ObjectId::from(late), 1, &ticket("stolen")));
+    assert!(b.d.board.ticket(late).is_none());
+}
+
+/// A3: a rotation's key is staged until the relay accepts it; refused (a
+/// sibling rotated first), it is dropped and the winner's key is pulled.
+#[test]
+fn a_rotation_keeps_its_key_staged_until_the_relay_accepts_it() {
+    let mut b = Bed::owner();
+    b.d.team_rotate();
+    let (epoch, staged) = b.state().pending_board_key().unwrap();
+    assert_eq!(epoch, 1);
+    assert!(b.state().key(1).is_none());
+    assert!(b.state().pending_seat_key().is_some_and(|(e, _)| e == 1));
+    let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+    assert_eq!(saved.pending_board_key(), Some((1, staged.clone())));
+    assert!(b
+        .requests()
+        .iter()
+        .any(|(t, r)| *t == Tag::Rotate && matches!(r, Request::PutKeys { epoch: 1, .. })));
+    b.answer(Tag::Rotate, Err(ErrorCode::InvalidRequest));
+    assert!(b.state().pending_board_key.is_none() && b.state().pending_seat_key.is_none());
+    assert!(b.state().key(1).is_none());
+    assert!(b.d.team.want_keys, "the winner's key comes by MyKeys");
+
+    b.d.team_rotate();
+    let (_, staged) = b.state().pending_board_key().unwrap();
+    b.answer(Tag::Rotate, Ok(Wire::Ok));
+    assert_eq!(b.state().key(1), Some(staged));
+    assert!(b.state().pending_board_key.is_none());
+    assert!(b.state().pending_seat_key().is_some(), "the vault still owes it");
+
+    // A sibling's key for the epoch staged here wins.
+    let sibling = DeviceKeys::generate();
+    b.d.team
+        .state
+        .as_mut()
+        .unwrap()
+        .verified_owners
+        .insert(sibling.id().to_hex(), sibling.public());
+    b.d.team_rotate();
+    assert!(b.state().pending_board_key().is_some_and(|(e, _)| e == 2));
+    let winner = BoardKey::generate();
+    let me = b.local();
+    b.d.team_on_keys(vec![crypto::wrap(&winner, 2, b.board(), &sibling, &me.public())]);
+    assert_eq!(b.state().key(2), Some(winner));
+    assert!(b.state().pending_board_key.is_none());
+}
+
+/// S4: a seat key missing once the read reached the relay's head is minted
+/// as a candidate and put by compare-and-swap; a sibling's vault first means
+/// nothing is committed here, and seat-plane edits wait for the key.
+#[test]
+fn a_missing_seat_key_is_healed_by_compare_and_swap_and_holds_seat_edits() {
+    let mut b = Bed::owner();
+    let me = b.local();
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    let doc = ObjectId(SEAT_CROWN_DOC_OBJECT);
+    b.d.team.state.as_mut().unwrap().enqueue(
+        doc,
+        RecordBody::new(SharedObject::SeatCrownDoc(mesimon_core::team::SharedCrownDoc::new(
+            "# Crown",
+        ))),
+        None,
+    );
+    b.d.team_pump();
+    assert!(!b.requests().iter().any(|(t, _)| matches!(t, Tag::Put(_))), "held for the seat key");
+    b.d.team_heal_vault();
+    assert!(b.d.team.vault.is_none(), "not before the relay's head was read");
+    b.d.team.head_seq = Some(b.state().cursor);
+    b.d.team_heal_vault();
+    let op = b.d.team.vault.as_ref().unwrap().operation.clone();
+    b.answer(Tag::Vault(op), Err(ErrorCode::StaleRevision));
+    assert!(b.state().seat_key(0).is_none(), "a sibling's vault came first");
+    b.d.team.inflight.clear();
+    b.d.team_heal_vault();
+    let put = b.d.team.vault.as_ref().unwrap();
+    let (op, revision) = (put.operation.clone(), put.revision);
+    let minted = put.keys[&0].clone();
+    b.answer(
+        Tag::Vault(op),
+        Ok(Wire::Accepted {
+            receipt: Receipt { object: ObjectId(SEAT_VAULT_OBJECT), revision, seq: 9 },
+        }),
+    );
+    assert_eq!(b.state().seat_key(0), Some(minted.clone()));
+    b.requests();
+    b.d.team.inflight.clear();
+    b.d.team_pump();
+    let Some((_, Request::Put { object, record, .. })) =
+        b.requests().into_iter().find(|(t, _)| matches!(t, Tag::Put(_)))
+    else {
+        panic!("the seat edit goes once the key is in hand");
+    };
+    assert_eq!(object, doc);
+    let scope = RecordScope { board: b.board(), object, revision: 1 };
+    crypto::open(&minted.as_record_key(), scope, &record, &me.public()).unwrap();
+
+    // A sibling's later vault replaces the key with its own.
+    let sibling = DeviceKeys::generate();
+    let state = b.d.team.state.as_mut().unwrap();
+    state.verified_owners.insert(sibling.id().to_hex(), sibling.public());
+    state.verified_members.insert(sibling.id().to_hex(), owner_pin(&sibling, "Dana", true));
+    let theirs = SeatKey::generate();
+    let w = crypto::wrap_seat_key(&theirs, 0, b.board(), &sibling, &me.public());
+    let vault = SharedSeatVault {
+        epoch: 0,
+        wraps: vec![serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap()],
+    };
+    let key0 = b.state().key(0).unwrap();
+    let record = b.sealed(
+        &sibling,
+        &key0,
+        0,
+        ObjectId(SEAT_VAULT_OBJECT),
+        revision + 1,
+        &RecordBody::new(SharedObject::SeatVault(vault)),
+    );
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied);
+    assert_eq!(b.state().seat_key(0), Some(theirs));
+    assert!(b.d.team.vault_owed, "a vault that leaves an owner out is owed again");
 }

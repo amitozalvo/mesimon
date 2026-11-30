@@ -6,6 +6,7 @@ mod exec;
 mod gate;
 mod hook;
 mod join;
+mod link;
 mod mcp;
 mod mesophon;
 mod mod_bridge;
@@ -107,6 +108,9 @@ fn main() -> Result<()> {
         // Redeem an invite code from the shell (T-335): the current
         // directory's daemon joins, and the joined board's root is printed.
         Some("join") if mesimon_core::team::enabled() => join::run(&args[1..]),
+        // "Link my computer" (T-1612): another of the person's computers
+        // into this board's seat, from either end.
+        Some("link") if mesimon_core::team::enabled() => link::run(&args[1..]),
         Some("state") => state::run(&args[1..]),
         // File a ticket from the shell (T-693): a script's road onto a board.
         Some("ticket") => ticket::run(&args[1..]),
@@ -245,6 +249,7 @@ fn help_text() -> &'static str {
          mesimon channel [stable|unstable]  the release channel updates follow; a word sets it\n  \
          mesimon ticket create ...      file a ticket on a board from a script; prints its key\n  \
          mesimon join <code>            redeem a team invite code; prints the board's directory\n  \
+         mesimon link [LINK-…]          link another of your computers to this board's seat\n  \
          mesimon mesophon setup         check the relay and open its browser app\n  \
          mesimon state explain [session]   explain observed state and movement\n  \
          mesimon state replay <files...>  replay offline state scenarios\n  \

@@ -312,6 +312,7 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
         Some(SharingRow::Name) => "Display name: ",
         Some(SharingRow::LicenseKey) => "License key: ",
         Some(SharingRow::Join) => "Code: ",
+        Some(SharingRow::ClaimLink) => "Link code: ",
         _ => "",
     };
     let field = editing.as_ref().map(|b| (lead, b));

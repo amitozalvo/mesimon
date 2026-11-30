@@ -21,7 +21,7 @@ use mesimon_core::board::{
 use mesimon_core::team::{
     parse_record, ParsedRecord, RecordBody, SharedBoard, SharedColumns, SharedMembers,
     SharedObject, SyncState, TeamBoard, TeamBoardSummary, TeamDevice, TeamInfo, TeamMember,
-    MEMBERS_OBJECT,
+    BOARD_OBJECT, MEMBERS_OBJECT,
 };
 use mesimon_team::crypto::{self, BoardId, BoardKey, DeviceId, ObjectId, OperationId, RecordScope};
 use mesimon_team::invite::InviteCode;
@@ -105,8 +105,23 @@ pub(super) struct TeamCtx {
     share_notes: bool,
     /// The code being redeemed, to check the owner the relay names.
     joining: Option<InviteCode>,
-    /// The key of the next epoch, until the relay accepts it.
-    rotating: Option<(u32, BoardKey)>,
+    /// What the relay serves of the seat's contract; `None` until asked.
+    caps: Option<seat::Capabilities>,
+    /// The `LINK-` code this computer minted, in memory only (T-1612).
+    grant: Option<seat::LinkGrant>,
+    /// A link this computer is claiming, until the relay names the board.
+    claim: Option<seat::LinkClaim>,
+    /// Claimers whose proof the grant's code verified, as the last member
+    /// list showed them.
+    pending_links: Vec<seat::PendingLinkSeen>,
+    seat_devices: Vec<mesimon_team::wire::SeatDeviceEntry>,
+    /// The seat vault's put in flight, with the keys it would commit.
+    vault: Option<seat::VaultPut>,
+    /// The seat's owners changed: a vault wrapping to the new set is owed.
+    vault_owed: bool,
+    /// The relay's head as last read: the vault heals only once the sync
+    /// reached it, so a sibling's vault is never answered unseen.
+    head_seq: Option<u64>,
     /// Rotate once the next member list lands: a rotation must name exactly
     /// the members the relay still counts, so it never works from a cache.
     rotate_after_members: bool,
@@ -171,7 +186,14 @@ impl TeamCtx {
             minting: None,
             share_notes: true,
             joining: None,
-            rotating: None,
+            caps: None,
+            grant: None,
+            claim: None,
+            pending_links: Vec::new(),
+            seat_devices: Vec::new(),
+            vault: None,
+            vault_owed: false,
+            head_seq: None,
             rotate_after_members: false,
             state_dirty: false,
             code_required: false,
@@ -355,6 +377,11 @@ impl Daemon {
                 }
             }
         }
+        if self.team.state.as_ref().is_some_and(|s| s.pending_board_key.is_some()) {
+            // A rotation staged before a restart: its PutKeys goes again
+            // once the member list is in hand, or loses to a sibling's.
+            self.team.rotate_after_members = true;
+        }
         self.team_capture_blocked_digests();
         self.team.connect();
         self.team.want_members = true;
@@ -362,6 +389,7 @@ impl Daemon {
         self.team_after_broadcast();
         if self.team.signed_in() {
             self.team.call(Tag::Boards, Request::Boards);
+            self.team.call(Tag::Capabilities, Request::TeamCapabilities);
             self.team.ask_grant(self.ticks);
         }
     }
@@ -379,6 +407,8 @@ impl Daemon {
         self.team.boards.clear();
         self.team.connect();
         self.team.call(Tag::Boards, Request::Boards);
+        self.team.caps = None;
+        self.team.call(Tag::Capabilities, Request::TeamCapabilities);
         self.team.ask_grant(self.ticks);
     }
 
@@ -447,6 +477,17 @@ impl Daemon {
         })
     }
 
+    /// The board's shared name: the title it was shared under (so every
+    /// computer of the seat publishes the same bytes), else the folder's.
+    fn team_board_title(&self) -> String {
+        self.team
+            .state
+            .as_ref()
+            .and_then(|s| s.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| self.board_title())
+    }
+
     fn board_title(&self) -> String {
         self.paths
             .repo_root
@@ -510,6 +551,10 @@ impl Daemon {
                     Some((id.to_string(), by))
                 })
                 .collect(),
+            link_code: self.team_link_code(),
+            pending_links: self.team_pending_link_rows(),
+            link_sas: s.link_sas.clone(),
+            seat_devices: self.team_seat_device_rows(),
         });
         let boards = self
             .team
@@ -721,9 +766,28 @@ impl Daemon {
         if !self.team.state.as_ref().is_some_and(TeamState::is_owner) {
             return err("only the owner can remove a member");
         }
+        let me = self.team.device.as_ref().and_then(|d| d.keys());
         let state = self.team.state.as_mut().expect("checked board");
-        if state.verified_owner.as_deref() == Some(device.to_hex().as_str()) {
+        if state.verified_owner.as_deref() == Some(device.to_hex().as_str())
+            || me.as_ref().is_some_and(|k| k.id() == device)
+        {
             return err("the owner cannot remove itself");
+        }
+        // Another of the person's computers (T-1612): a signed revocation
+        // naming the epoch the rotation after it mints, so every member
+        // can check the seat no longer holds it.
+        if state.is_seat_owner(&device) {
+            let Some(keys) = me else { return err("sign in first") };
+            let epoch = state.current_epoch().unwrap_or(0).saturating_add(1);
+            let Ok(revocation) =
+                crypto::SeatRevocation::sign(&keys, board, device, epoch, now_secs())
+            else {
+                return err("the owner cannot remove itself");
+            };
+            state.revocations.push(revocation);
+            state.verified_owners.remove(&device.to_hex());
+            state.trust_anchors.remove(&device.to_hex());
+            self.team.vault_owed = true;
         }
         if let Some(member) = state.verified_members.get_mut(&device.to_hex()) {
             member.active = false;
@@ -827,10 +891,13 @@ impl Daemon {
                 if state.current_epoch().is_none() {
                     self.team.want_members = true;
                     self.team.want_keys = true;
-                } else if state.is_owner() && !state.invites.is_empty() {
+                } else if state.is_owner()
+                    && (!state.invites.is_empty() || self.team.grant.is_some())
+                {
                     self.team.want_members = true;
                 }
             }
+            self.team_seat_tick();
         }
         if self.team.want_keys && !self.team.inflight.contains(&Tag::MyKeys) {
             self.team.want_keys = false;
@@ -885,19 +952,31 @@ impl Daemon {
             self.team.want_keys = true;
             return;
         };
-        let Some(key) = state.key(epoch) else { return };
-        let Some(object) = state.outbox.first().map(|o| o.object.clone()) else { return };
+        let Some(board_key) = state.key(epoch) else { return };
+        // A seat-plane edit waits in the outbox until this epoch's seat key
+        // is in hand, and is sealed under it, never the board key (S4).
+        let seat_key = state.seat_key(epoch);
+        let Some(at) = state.outbox.iter().position(|o| {
+            seat_key.is_some() || !ObjectId::parse(&o.object).is_some_and(|id| id.is_seat_plane())
+        }) else {
+            return;
+        };
+        let object = state.outbox[at].object.clone();
+        let key = match (&seat_key, ObjectId::parse(&object)) {
+            (Some(seat), Some(id)) if id.is_seat_plane() => seat.as_record_key(),
+            _ => board_key,
+        };
         let expected = state.cas_revision(&object);
-        let Some(entry) = state.outbox.first_mut() else { return };
+        let entry = &mut state.outbox[at];
         // Expected is read now, not when queued: a pull in between may have
         // moved the object on, and the retry must name the revision it saw.
         entry.expected = expected;
         let Some(object) = ObjectId::parse(&entry.object) else {
-            state.outbox.remove(0);
+            state.outbox.remove(at);
             return;
         };
         let Some(operation) = OperationId::parse(&entry.operation) else {
-            state.outbox.remove(0);
+            state.outbox.remove(at);
             return;
         };
         let Some(revision) = entry.expected.unwrap_or(0).checked_add(1) else {
@@ -910,7 +989,7 @@ impl Daemon {
             Ok(record) => record,
             Err(e) => {
                 self.team.error = Some(format!("could not seal an edit: {e}"));
-                state.outbox.remove(0);
+                state.outbox.remove(at);
                 return;
             }
         };
@@ -978,12 +1057,41 @@ impl Daemon {
             if tag == Tag::Redeem && redeem.is_none() {
                 self.team.renewal_tried = false;
             }
+            // The seat vault's put did not land: its candidate is dropped
+            // and the heal asks again on a later pull (S4). A claim goes
+            // with it; a confirmation is saved and is asked again (A6).
+            if matches!(tag, Tag::Vault(_)) {
+                self.team.vault = None;
+            }
+            if matches!(tag, Tag::ClaimLink) {
+                self.team.claim = None;
+            }
             self.team.sync_word = "offline";
             self.team.backoff_until = self.ticks + OFFLINE_BACKOFF;
             if self.team.busy.is_some() {
                 self.team.busy = None;
                 self.team.error = Some("the relay did not answer".into());
             }
+            self.broadcast();
+            return;
+        }
+        // A board's own answer that lands after the board was left or
+        // unshared here speaks of nothing this daemon holds any more.
+        if self.team.state.is_none()
+            && matches!(
+                tag,
+                Tag::Head
+                    | Tag::Sync
+                    | Tag::Members
+                    | Tag::MyKeys
+                    | Tag::Put(_)
+                    | Tag::Vault(_)
+                    | Tag::Rotate
+                    | Tag::Keys
+                    | Tag::ConfirmLink(_)
+                    | Tag::MintLink
+            )
+        {
             self.broadcast();
             return;
         }
@@ -1024,23 +1132,39 @@ impl Daemon {
             }
             (Tag::Share, Err(code)) => self.team.fail("sharing", code),
             (Tag::Keys, Ok(_)) => {
-                if let Some((epoch, key)) = self.team.rotating.take() {
-                    if let Some(state) = self.team.state.as_mut() {
-                        state.add_key(epoch, &key);
-                    }
-                    self.team.state_dirty = true;
-                }
-                if self.team.busy == Some("removing") {
-                    self.team.busy = None;
-                }
                 self.team.sync_word = "synced";
                 self.team.want_members = true;
             }
             (Tag::Keys, Err(code)) => {
-                self.team.rotating = None;
                 self.team.want_members = true;
                 self.team.fail("handing out keys", code);
             }
+            (Tag::Rotate, result) => self.team_on_rotated(result),
+            (Tag::Capabilities, result) => self.team_on_capabilities(result),
+            (Tag::MintLink, result) => self.team_on_link_minted(result),
+            (Tag::ClaimLink, Ok(Wire::Linked { board, granter, granter_tag })) => {
+                self.team_on_linked(board, granter, granter_tag)
+            }
+            (Tag::ClaimLink, Err(code)) => {
+                self.team.claim = None;
+                self.team.fail("linking", code);
+            }
+            (Tag::ConfirmLink(device), result) => self.team_on_link_confirmed(&device, result),
+            (Tag::SeatDevices, Ok(Wire::SeatDevices { devices, .. })) => {
+                self.team.seat_devices = devices
+            }
+            (Tag::SeatDevices, Err(_)) => {}
+            (Tag::ReleaseSeatDevice, Ok(_)) => {
+                self.team.busy = None;
+                self.team.want_members = true;
+                self.team.call(Tag::SeatDevices, Request::SeatDevices);
+            }
+            (Tag::ReleaseSeatDevice, Err(code)) => self.team.fail("releasing", code),
+            (Tag::RevokeControlPeer, Ok(_)) => {}
+            (Tag::RevokeControlPeer, Err(code)) => {
+                self.team.error = Some(format!("withdrawing a browser: {code}"))
+            }
+            (Tag::Vault(operation), result) => self.team_on_vault(&operation, result),
             (Tag::Invite, Ok(Wire::InviteMinted { invite, .. })) => {
                 if let (Some((code, role)), Some(state)) =
                     (self.team.minting.take(), self.team.state.as_mut())
@@ -1080,6 +1204,10 @@ impl Daemon {
             (Tag::Unshare, Ok(_)) | (Tag::Leave, Ok(_)) => {
                 let _ = std::fs::remove_file(self.paths.team_file());
                 self.team.state = None;
+                self.team.pending_links.clear();
+                self.team.grant = None;
+                self.team.vault = None;
+                self.team_link_notice();
                 self.team.busy = None;
                 self.team.sync_word = "offline";
                 self.team.call(Tag::Boards, Request::Boards);
@@ -1092,6 +1220,7 @@ impl Daemon {
             (Tag::Members, Err(ErrorCode::NotFound)) => self.team_gone(),
             (Tag::Members, Err(_)) => {}
             (Tag::Head, Ok(Wire::Head { head })) => {
+                self.team.head_seq = Some(head.seq);
                 let Some(state) = self.team.state.as_ref() else { return };
                 let board = state.board_id();
                 self.team.synced_at_ms = Some(now_ms());
@@ -1104,8 +1233,7 @@ impl Daemon {
                 // removal whose rotation failed, or one asked from elsewhere.
                 if head.rotation_required
                     && state.is_owner()
-                    && self.team.rotating.is_none()
-                    && !self.team.inflight.contains(&Tag::Keys)
+                    && !self.team.inflight.contains(&Tag::Rotate)
                 {
                     self.team.rotate_after_members = true;
                     self.team.want_members = true;
@@ -1149,6 +1277,8 @@ impl Daemon {
                     }
                 } else if saved {
                     self.team.sync_word = "synced";
+                    // A linked computer's first full read: its board opens now.
+                    self.team_finish_catch_up();
                 }
                 self.persist_and_notify();
             }
@@ -1181,6 +1311,7 @@ impl Daemon {
         let mut state = TeamState::new(board, Role::Owner, false, name);
         let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) else { return };
         state.pin_owner(keys.public(), state.owner_name.clone());
+        state.genesis_owner = Some(keys.id().to_hex());
         let key = BoardKey::generate();
         state.add_key(0, &key);
         state.title = Some(self.board_title());
@@ -1238,19 +1369,36 @@ impl Daemon {
 
     /// The owner chooses recipients from durable verified authority. The
     /// transport roster may only restrict where those keys can be delivered.
+    ///
+    /// A3: the next epoch's board key is staged in `pending_board_key`, never
+    /// `keys`, until the relay accepts its `PutKeys`; a sibling owner that
+    /// rotated first wins, and this one pulls its key instead. S4: the seat
+    /// key of that epoch is staged beside it, a candidate for the vault.
     fn team_rotate(&mut self) {
         if !self.team_save() {
             return;
         }
         let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) else { return };
-        let Some(state) = self.team.state.as_ref() else { return };
-        if !state.is_owner() || state.verified_owner.as_deref() != Some(keys.id().to_hex().as_str())
-        {
+        let Some(state) = self.team.state.as_mut() else { return };
+        if !state.is_owner() || !state.is_seat_owner(&keys.id()) {
             return;
         }
         let Some(board) = state.board_id() else { return };
-        let Some(epoch) = state.current_epoch().and_then(|e| e.checked_add(1)) else { return };
-        let key = BoardKey::generate();
+        let Some(next) = state.current_epoch().and_then(|e| e.checked_add(1)) else { return };
+        let (epoch, key) = match state.pending_board_key().filter(|(e, _)| *e == next) {
+            Some(staged) => staged,
+            None => {
+                let key = BoardKey::generate();
+                state.pending_board_key = Some((next, mesimon_team::hex::encode(key.bytes())));
+                let seat = crypto::SeatKey::generate();
+                state.pending_seat_key = Some((next, mesimon_team::hex::encode(seat.bytes())));
+                (next, key)
+            }
+        };
+        if !self.team_save() {
+            return;
+        }
+        let state = self.team.state.as_ref().expect("sharing state");
         let wrapped = state
             .verified_members
             .values()
@@ -1265,9 +1413,39 @@ impl Daemon {
             })
             .map(|p| crypto::wrap(&key, epoch, board, &keys, &p.public))
             .collect();
-        self.team.rotating = Some((epoch, key));
         self.team.want_members = true;
-        self.team.call(Tag::Keys, Request::PutKeys { board, epoch, wrapped });
+        self.team.call(Tag::Rotate, Request::PutKeys { board, epoch, wrapped });
+    }
+
+    /// The relay answered a rotation's `PutKeys`. Accepted: the staged key
+    /// is the epoch's. Refused: a sibling owner rotated first (A3), so the
+    /// staged keys are dropped and the winner's comes by `MyKeys`.
+    fn team_on_rotated(&mut self, result: Result<Wire, ErrorCode>) {
+        let Some(state) = self.team.state.as_mut() else { return };
+        match result {
+            Ok(_) => {
+                if let Some((epoch, key)) = state.pending_board_key() {
+                    state.add_key(epoch, &key);
+                }
+                state.pending_board_key = None;
+                self.team.state_dirty = true;
+                self.team.vault_owed = true;
+                if self.team.busy == Some("removing") {
+                    self.team.busy = None;
+                }
+                self.team.sync_word = "synced";
+                // The directory and the content go again under the new epoch.
+                self.team_after_broadcast();
+            }
+            Err(code) => {
+                state.pending_board_key = None;
+                state.pending_seat_key = None;
+                self.team.state_dirty = true;
+                self.team.want_keys = true;
+                self.team.fail("rotating the board key", code);
+            }
+        }
+        self.team.want_members = true;
     }
 
     fn team_on_members(&mut self, members: Vec<Member>) {
@@ -1286,8 +1464,7 @@ impl Daemon {
             return;
         }
         let Some(board) = state.board_id() else { return };
-        let owner = state.is_owner()
-            && state.verified_owner.as_deref() == Some(keys.id().to_hex().as_str());
+        let owner = state.is_owner() && state.is_seat_owner(&keys.id());
         let mut accepted = Vec::new();
         let mut seen = HashSet::new();
         for m in members {
@@ -1340,6 +1517,10 @@ impl Daemon {
         if !owner {
             return;
         }
+        self.team_see_pending_links();
+        if self.team.caps.is_some_and(|c| c.seat_plane) {
+            self.team.call(Tag::SeatDevices, Request::SeatDevices);
+        }
         self.team_after_broadcast();
         if std::mem::take(&mut self.team.rotate_after_members) {
             self.team_rotate();
@@ -1376,25 +1557,41 @@ impl Daemon {
             return;
         }
         let mut added = false;
+        let mut unknown = Vec::new();
         for w in wrapped {
             if state.keys.contains_key(&w.epoch) {
                 continue;
             }
-            let Some(sender) = state.verified_members.get(&w.sender.to_hex()).filter(|p| {
-                p.active && state.verified_owner.as_deref() == Some(w.sender.to_hex().as_str())
-            }) else {
-                self.team.want_members = true;
-                self.team.want_keys = true;
+            // Any verified owner of the seat may hand a key out; a revoked
+            // one is no longer among them.
+            let Some(sender) = state.verified_owners.get(&w.sender.to_hex()).copied() else {
+                unknown.push(w);
                 continue;
             };
-            match crypto::unwrap(&w, board, &keys, &sender.public) {
+            match crypto::unwrap(&w, board, &keys, &sender) {
                 Ok(key) => {
                     state.add_key(w.epoch, &key);
+                    // A sibling's rotation to this epoch won over ours.
+                    if state.pending_board_key.as_ref().is_some_and(|(e, _)| *e == w.epoch) {
+                        state.pending_board_key = None;
+                        state.pending_seat_key = None;
+                    }
                     added = true;
                 }
                 Err(e) => {
                     self.team.error = Some(format!("a key for epoch {} did not open: {e}", w.epoch))
                 }
+            }
+        }
+        for w in unknown {
+            if self.team.state.as_ref().is_some_and(|s| s.keys.contains_key(&w.epoch)) {
+                continue;
+            }
+            if self.team_tentative_unwrap(&w) {
+                added = true;
+            } else {
+                self.team.want_members = true;
+                self.team.want_keys = true;
             }
         }
         if added {
@@ -1420,6 +1617,9 @@ impl Daemon {
                 }
                 let entry = state.outbox.remove(at);
                 let kind = kind_of(&entry.body);
+                if receipt.object == ObjectId(MEMBERS_OBJECT) {
+                    state.membership_revision = state.membership_revision.max(receipt.revision);
+                }
                 // A pull may have advanced this object while the receipt
                 // was in flight. Its older digest must not replace that one.
                 if state.revision(&entry.object).is_none_or(|r| receipt.revision > r) {
@@ -1448,6 +1648,9 @@ impl Daemon {
                 if self.team.sync_word == "error" {
                     self.team.sync_word = "synced";
                 }
+                // A confirmation waits for the board's own record to land.
+                self.team_drive_confirm();
+                let Some(state) = self.team.state.as_mut() else { return };
                 if entry.dirty {
                     if let SharedObject::Note(note) = &entry.body.object {
                         let id = ulid::Ulid::from(receipt.object);
@@ -1528,19 +1731,30 @@ impl Daemon {
             }
         }
         let Some(state) = self.team.state.as_ref() else { return };
+        // A claimed link publishes nothing until its board is open here.
+        if state.awaiting_repo.is_some() || state.link_sas.is_some() {
+            return;
+        }
         let owner = state.is_owner();
         let notes = !state.notes_withheld;
-        let title = self.board_title();
+        let title = self.team_board_title();
         let me = self.team.device.as_ref().map(|d| d.display_name.clone()).unwrap_or_default();
-        let mut objects = project::project(&self.board, owner, &title, notes, &me);
-        if owner {
-            objects.insert(
-                ObjectId(MEMBERS_OBJECT),
-                RecordBody::new(SharedObject::Members(SharedMembers {
-                    members: state.verified_members.values().map(VerifiedMember::shared).collect(),
-                    ..Default::default()
-                })),
-            );
+        let mut objects = project::project(
+            &self.board,
+            owner,
+            &title,
+            notes,
+            &me,
+            state.repo_fingerprint.as_ref(),
+        );
+        let seat_owner = self
+            .team
+            .device
+            .as_ref()
+            .and_then(|d| d.keys())
+            .is_some_and(|k| state.is_seat_owner(&k.id()));
+        if owner && seat_owner {
+            objects.insert(ObjectId(MEMBERS_OBJECT), seat::directory_body(state));
         }
         let in_flight = self.team.put_inflight().map(str::to_owned);
         let mut changed = false;
@@ -1808,10 +2022,16 @@ impl Daemon {
         if !wanted {
             return;
         }
-        let title = self.board_title();
+        let title = self.team_board_title();
         let me = self.team.device.as_ref().map(|d| d.display_name.clone()).unwrap_or_default();
-        let objects =
-            project::project(&self.board, state.is_owner(), &title, !state.notes_withheld, &me);
+        let objects = project::project(
+            &self.board,
+            state.is_owner(),
+            &title,
+            !state.notes_withheld,
+            &me,
+            state.repo_fingerprint.as_ref(),
+        );
         for entry in state.pending_records.iter().filter(|p| p.publication.is_some()) {
             self.team
                 .blocked_digests
@@ -2041,67 +2261,76 @@ impl Daemon {
                 return ApplyOutcome::Rejected;
             }
         };
-        // Tags, attachments and the seat plane (T-1612) are schema 3's, and
-        // this build reads their shape and applies none of them: the daemon
-        // half that does is the seat's link engine.
-        if body.object.is_schema_3_kind() {
+        // Tags, attachments and the seat plane (T-1612) are schema 3's. This
+        // build applies the seat vault; the rest wait for the slices that
+        // read them.
+        if body.object.is_schema_3_kind() && !matches!(body.object, SharedObject::SeatVault(_)) {
             return ApplyOutcome::Rejected;
         }
-        let from_owner =
-            state.verified_owner.as_deref() == Some(record.record.author.to_hex().as_str());
+        // The board's singletons and the seat vault are an owner's: any
+        // computer the seat's certificate chain names.
+        let from_owner = state.is_seat_owner(&record.record.author);
+        let own_seat = state.is_attested_same_seat(&record.record.author);
         if matches!(
             body.object,
             SharedObject::Members { .. }
                 | SharedObject::Board { .. }
                 | SharedObject::Columns { .. }
+                | SharedObject::SeatVault(_)
         ) && !from_owner
         {
             return ApplyOutcome::Rejected;
         }
-        if let SharedObject::Members(SharedMembers { members, .. }) = &body.object {
+        if let SharedObject::Members(members) = &body.object {
             if record.object != ObjectId(MEMBERS_OBJECT)
-                || state.is_owner()
                 || record.revision <= state.membership_revision
             {
                 return ApplyOutcome::Rejected;
             }
-            let mut verified = std::collections::BTreeMap::new();
-            for m in members {
-                let Some(pin) = VerifiedMember::from_shared(m) else {
-                    return ApplyOutcome::Rejected;
-                };
-                if state.verified_members.get(&m.device).is_some_and(|p| p.public != pin.public)
-                    || verified.insert(m.device.clone(), pin).is_some()
-                {
-                    return ApplyOutcome::Rejected;
-                }
-            }
-            // The owner's identity, not its name: a renamed owner's next
-            // directory carries the new name over the same keys and role.
-            let owner_id = record.record.author.to_hex();
-            if !verified
-                .get(&owner_id)
-                .is_some_and(|p| p.public == author.public && p.role == author.role && p.active)
-                || verified.iter().any(|(id, p)| p.role == Role::Owner && *id != owner_id)
-            {
+            let Some(checked) = seat::check_directory(state, board, members, record.record.author)
+            else {
                 return ApplyOutcome::Rejected;
-            }
+            };
             let old = self.team.state.clone();
             let state = self.team.state.as_mut().expect("sharing state");
-            state.role = verified
-                .get(&keys.id().to_hex())
-                .filter(|p| p.active && p.public == keys.public())
-                .map_or(Role::Viewer, |p| p.role)
-                .word()
-                .into();
-            state.verified_members = verified;
-            state.membership_revision = record.revision;
+            seat::commit_directory(state, &keys, checked, members, record.revision, &body);
             if !self.team_save() {
                 self.team.state = old;
                 return ApplyOutcome::Deferred;
             }
+            self.team_link_notice();
             return ApplyOutcome::Applied;
         }
+        if let SharedObject::SeatVault(vault) = &body.object {
+            return self.team_apply_vault(record, vault, &body);
+        }
+        // A claimed link opens nothing until the board's repository is this
+        // checkout's (T-1612): the board's own record is read for its
+        // fingerprint, everything else waits encrypted.
+        if let Some(awaiting) = state.awaiting_repo.clone() {
+            match &body.object {
+                SharedObject::Board(shared) if record.object == ObjectId(BOARD_OBJECT) => {
+                    if !seat::repo_matches(&awaiting, shared.repo_fingerprint.as_ref()) {
+                        self.team_repo_mismatch(board);
+                        return ApplyOutcome::Deferred;
+                    }
+                    let state = self.team.state.as_mut().expect("sharing state");
+                    state.repo_fingerprint =
+                        Some(shared.repo_fingerprint.clone().unwrap_or_default());
+                    if let Some(a) = state.awaiting_repo.as_mut() {
+                        a.matched = true;
+                    }
+                    self.team.state_dirty = true;
+                }
+                // Content waits too until a directory names this computer
+                // an owner: until then it is no one's seat here.
+                _ if !awaiting.matched || state.link_sas.is_some() => {
+                    return ApplyOutcome::Deferred
+                }
+                _ => {}
+            }
+        }
+        let state = self.team.state.as_ref().expect("sharing state");
         if record.object == ObjectId(MEMBERS_OBJECT) {
             return ApplyOutcome::Rejected;
         }
@@ -2239,7 +2468,7 @@ impl Daemon {
         self.team.applying = true;
         let result = match body.object {
             SharedObject::Ticket(shared) => {
-                self.team_apply_ticket(ulid::Ulid::from(record.object), shared, &member)
+                self.team_apply_ticket(ulid::Ulid::from(record.object), shared, &member, own_seat)
             }
             SharedObject::Note(note) => {
                 let rev = self
@@ -2293,6 +2522,7 @@ impl Daemon {
         id: ulid::Ulid,
         shared: mesimon_core::team::SharedTicket,
         by: &Principal,
+        own_seat: bool,
     ) -> Result<()> {
         let now = now_iso();
         let exists = self.board.ticket(id).is_some();
@@ -2344,8 +2574,13 @@ impl Daemon {
                 woke_at: None,
                 manual_merge: false,
                 // Never the local composer's automation: a teammate's ticket
-                // is data until the owner starts it.
-                execution_policy: ExecutionPolicy::OwnerOnly,
+                // is data until the owner starts it. Another of the person's
+                // own computers, attested by the seat's chain, is the person.
+                execution_policy: if own_seat {
+                    ExecutionPolicy::LocalAutomation
+                } else {
+                    ExecutionPolicy::OwnerOnly
+                },
                 workspace_defaulted: false,
                 asks_sent: 0,
                 tier: None,
@@ -2472,12 +2707,10 @@ impl Daemon {
         Ok(())
     }
 
-    /// On a joined board the owner's columns are the columns: missing ones
-    /// are added and the order is theirs. Extra local columns stay.
+    /// An owner's columns are the columns (on a joined board, and on each
+    /// computer of the seat): missing ones are added and the order is
+    /// theirs. Extra local columns stay.
     fn team_apply_columns(&mut self, names: Vec<String>) {
-        if !self.team_content_only() {
-            return;
-        }
         let mut changed = false;
         let mut previous: Option<String> = None;
         for name in names.iter().filter(|n| !n.trim().is_empty()) {
@@ -2792,7 +3025,7 @@ mod tests {
         let state = d.team.state.as_mut().unwrap();
         state.role = Role::Contributor.word().into();
         state.content_only = true;
-        state.verified_members.clear();
+        state.forget_trust_for_test();
         state.pin_owner(owner.public(), "Owner".into());
         let peer_pin = VerifiedMember {
             public: peer.public(),
@@ -2919,7 +3152,7 @@ mod tests {
         let peer = crypto::DeviceKeys::generate();
         let state = d.team.state.as_mut().unwrap();
         state.role = "contributor".into();
-        state.verified_members.clear();
+        state.forget_trust_for_test();
         state.pin_owner(owner.public(), "Owner".into());
         let old = state.verified_members.clone();
         let body = RecordBody::new(SharedObject::Members(SharedMembers {
@@ -2993,7 +3226,7 @@ mod tests {
         let me = d.team.device.as_ref().unwrap().keys().unwrap();
         let state = d.team.state.as_mut().unwrap();
         state.role = "contributor".into();
-        state.verified_members.clear();
+        state.forget_trust_for_test();
         state.pin_owner(owner.public(), "Owner".into());
         state.members = vec![Member { role: Role::Owner, ..row(&stranger, vec![0, 1]) }];
         let board = state.board_id().unwrap();
@@ -3022,7 +3255,7 @@ mod tests {
         let state = d.team.state.as_mut().unwrap();
         state.role = Role::Contributor.word().into();
         state.content_only = true;
-        state.verified_members.clear();
+        state.forget_trust_for_test();
         state.pin_owner(owner.public(), "Owner".into());
         assert!(d.team_save());
         store::save_columns(&d.paths, &d.board).unwrap();
@@ -3480,6 +3713,9 @@ mod tests {
         }
     }
 }
+
+#[path = "teamseat.rs"]
+pub(super) mod seat;
 
 #[cfg(test)]
 #[path = "teamglue_tests.rs"]

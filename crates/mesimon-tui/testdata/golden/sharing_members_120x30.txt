@@ -11,6 +11,7 @@
                            │   Invite a contributor                                         │
                            │   Invite a viewer                                              │
                            │   Invite code: 7A3K-M9Q2-XB4D-H8FN-P5RT-W2CJ-6YZE-K1S0         │
+                           │   Link my computer                                             │
                            │   Amit ∙ owner ∙ you                                           │
                            │   Dana ∙ contributor                                           │
                            │   Lee ∙ viewer ∙ waiting for a key                             │
@@ -21,7 +22,6 @@
                            │                                                                │
                            │     the key rotates for the others ∙ enter again confirms      │
                            ╰───────────────────────── jk select ∙ enter remove ∙ esc close ─╯
-
 
 
 

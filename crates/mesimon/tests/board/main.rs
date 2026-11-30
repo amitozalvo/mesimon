@@ -31,6 +31,7 @@ mod shutdown_flush_e2e;
 mod sleep_offer_e2e;
 mod slow_tmux_e2e;
 mod snooze_e2e;
+mod team_link_e2e;
 mod terminal_adopt_e2e;
 mod terminal_e2e;
 mod wake_straggler_e2e;

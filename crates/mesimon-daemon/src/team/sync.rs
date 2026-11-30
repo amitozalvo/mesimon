@@ -28,6 +28,21 @@ pub enum Tag {
     Sync,
     MyKeys,
     Put(String),
+    /// A rotation's `PutKeys` (A3): its answer promotes or drops the
+    /// staged key.
+    Rotate,
+    /// What the relay serves of the seat's contract (T-1612).
+    Capabilities,
+    MintLink,
+    ClaimLink,
+    /// A confirmation, by the claimer's device id (hex).
+    ConfirmLink(String),
+    SeatDevices,
+    ReleaseSeatDevice,
+    RevokeControlPeer,
+    /// The seat vault's put, by operation id (hex): a compare-and-swap of
+    /// its own, never the outbox, whose wraps differ at every seal.
+    Vault(String),
 }
 
 pub enum Job {

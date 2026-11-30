@@ -8,11 +8,15 @@
 //! - [`project`]: the board as shared objects, and the digests that say
 //!   which of them changed.
 //! - [`sync`]: the one thread that talks to the relay. It decides nothing.
+//! - [`verify`]: the seat's certificate chain (T-1612): who owns a board.
+//! - [`repo_id`]: which repository a board belongs to, off the writer.
 //!
 //! The decisions live in `server/teamglue.rs`, on the writer.
 pub mod device;
 pub mod project;
+pub mod repo_id;
 pub mod state;
 pub mod sync;
+pub mod verify;
 
 pub mod control_io;

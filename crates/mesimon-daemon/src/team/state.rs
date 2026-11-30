@@ -4,15 +4,20 @@
 //! (their secrets, until the joiner is keyed), and the member list as last
 //! seen. 0600 because of the keys.
 use anyhow::{Context, Result};
-use mesimon_core::team::{RecordBody, SharedMember};
-use mesimon_team::crypto::{BoardId, BoardKey, DevicePublic, ObjectId, OperationId};
+use mesimon_core::team::{RecordBody, RepoFingerprint, SharedMember};
+use mesimon_team::crypto::{
+    BoardId, BoardKey, DeviceId, DevicePublic, ObjectId, OperationId, SeatCert, SeatKey,
+    SeatRevocation,
+};
 use mesimon_team::hex;
 use mesimon_team::wire::{Member, Role, StoredRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const TEAM_SCHEMA: u32 = 3;
+/// 4 (T-1612): the seat. Trust anchors, verified owners, seat certificates
+/// and revocations, seat keys, and the staged keys of a rotation.
+pub const TEAM_SCHEMA: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Published {
@@ -184,6 +189,66 @@ pub struct TeamState {
     /// Legacy joined boards have no independently persisted owner identity.
     #[serde(default)]
     pub needs_rejoin: bool,
+    // ---- the seat (T-1612, schema 4) ------------------------------------
+    /// Whom this device trusts without a certificate, by device id: itself
+    /// on a board it shared, the computer whose link it claimed, the owner
+    /// its invite named. Replaced by the verified owners once a directory
+    /// chains to them, so a revoked anchor is never trusted again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trust_anchors: BTreeMap<String, DevicePublic>,
+    /// The seat's co-owners as the last verified directory chains them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verified_owners: BTreeMap<String, DevicePublic>,
+    /// The device that shared the board, hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seat_certs: Vec<SeatCert>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revocations: Vec<SeatRevocation>,
+    /// epoch → seat key, hex. A seat device's alone: a teammate never has one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_keys: BTreeMap<u32, String>,
+    /// A rotation's board key until the relay accepts its `PutKeys` (A3):
+    /// never in `keys` before, so a sibling's concurrent rotation wins
+    /// cleanly and this one is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_board_key: Option<(u32, String)>,
+    /// A rotation's seat key until the vault carrying it is accepted (S4):
+    /// a candidate, retried after a restart, dropped when a sibling's vault
+    /// for the same epoch lands first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_seat_key: Option<(u32, String)>,
+    /// Computers the person confirmed into the seat whose certificate is not
+    /// issued yet (A6): saved before the relay hears of it, so a restart
+    /// finishes the confirmation without the link code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub confirmed_links: BTreeMap<String, DevicePublic>,
+    /// The repository this board belongs to, as the seat device that
+    /// shared or linked it computed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_fingerprint: Option<RepoFingerprint>,
+    /// On a computer that claimed a link: its own checkout's fingerprint,
+    /// until the board's own arrives and matches. Nothing but the board's
+    /// directory, its name and the seat vault is applied meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_repo: Option<AwaitingRepo>,
+    /// On a computer that claimed a link: the six characters both screens
+    /// show, until a directory names this computer an owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_sas: Option<String>,
+}
+
+/// What a claimed link waits for before the board is opened here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwaitingRepo {
+    pub fingerprint: RepoFingerprint,
+    #[serde(default)]
+    pub allow_empty_repo: bool,
+    /// The board's own record arrived and names this repository: its
+    /// content applies, and the board opens once the first read is whole.
+    #[serde(default)]
+    pub matched: bool,
 }
 
 impl TeamState {
@@ -209,14 +274,88 @@ impl TeamState {
             verified_owner: None,
             membership_revision: 0,
             needs_rejoin: false,
+            trust_anchors: BTreeMap::new(),
+            verified_owners: BTreeMap::new(),
+            genesis_owner: None,
+            seat_certs: Vec::new(),
+            revocations: Vec::new(),
+            seat_keys: BTreeMap::new(),
+            pending_board_key: None,
+            pending_seat_key: None,
+            confirmed_links: BTreeMap::new(),
+            repo_fingerprint: None,
+            awaiting_repo: None,
+            link_sas: None,
         }
     }
 
+    /// The owner this device trusts first: itself on a board it shared, the
+    /// owner its invite names on a board it joined. It anchors the seat.
     pub fn pin_owner(&mut self, public: DevicePublic, display_name: String) {
         let id = public.id().to_hex();
         self.verified_owner = Some(id.clone());
+        self.trust_anchors.insert(id.clone(), public);
+        self.verified_owners.insert(id.clone(), public);
         self.verified_members
             .insert(id, VerifiedMember { public, display_name, role: Role::Owner, active: true });
+    }
+
+    /// Every identity this state trusts, gone: a test that turns one kind
+    /// of board into another pins its owner afresh.
+    #[cfg(test)]
+    pub fn forget_trust_for_test(&mut self) {
+        self.verified_members.clear();
+        self.trust_anchors.clear();
+        self.verified_owners.clear();
+        self.verified_owner = None;
+    }
+
+    /// The board id, for the seat's readers (E1).
+    pub fn team_board_id(&self) -> Option<BoardId> {
+        self.board_id()
+    }
+
+    /// Whether `device` is one of the board's verified owners: a computer
+    /// of the seat, attested by a certificate chain. Owner authority.
+    pub fn is_seat_owner(&self, device: &DeviceId) -> bool {
+        self.verified_owners.contains_key(&device.to_hex())
+    }
+
+    /// Whether `device` is another of this computer's own seat: both are
+    /// verified owners. A teammate's board names its owners too, and they
+    /// are never the teammate's seat.
+    pub fn is_attested_same_seat(&self, device: &DeviceId) -> bool {
+        self.is_owner()
+            && self
+                .verified_owner
+                .as_deref()
+                .and_then(DeviceId::parse)
+                .is_some_and(|me| self.is_seat_owner(&me))
+            && self.is_seat_owner(device)
+    }
+
+    pub fn verified_owner_ids(&self) -> impl Iterator<Item = &str> {
+        self.verified_owners.keys().map(String::as_str)
+    }
+
+    /// Every device a seat revocation names: never an owner again.
+    pub fn revoked_devices(&self) -> std::collections::BTreeSet<DeviceId> {
+        self.revocations.iter().map(|r| r.revoked).collect()
+    }
+
+    pub fn seat_key(&self, epoch: u32) -> Option<SeatKey> {
+        self.seat_keys.get(&epoch).and_then(|k| hex::decode::<32>(k)).map(SeatKey::from_bytes)
+    }
+    pub fn add_seat_key(&mut self, epoch: u32, key: &SeatKey) {
+        self.seat_keys.insert(epoch, hex::encode(key.bytes()));
+    }
+    pub fn pending_board_key(&self) -> Option<(u32, BoardKey)> {
+        let (epoch, key) = self.pending_board_key.as_ref()?;
+        Some((*epoch, BoardKey::from_bytes(hex::decode::<32>(key)?)))
+    }
+    pub fn pending_seat_key(&self) -> Option<(u32, SeatKey)> {
+        let (epoch, key) = self.pending_seat_key.as_ref()?;
+        Some((*epoch, SeatKey::from_bytes(hex::decode::<32>(key)?)))
     }
 
     pub fn board_id(&self) -> Option<BoardId> {
@@ -330,6 +469,21 @@ impl TeamState {
                 .is_some_and(|p| p.active && p.role == Role::Owner)
         {
             state.needs_rejoin = true;
+        }
+        if state.schema_version < 4 {
+            // The seat begins with what the file already trusts: the owner
+            // pin, which is this device on an owned board and the invite's
+            // owner on a joined one.
+            let pin = state.verified_owner.as_ref().and_then(|id| {
+                state.verified_members.get(id).filter(|p| p.active).map(|p| (id.clone(), p.public))
+            });
+            if let Some((id, public)) = pin {
+                state.trust_anchors.entry(id.clone()).or_insert(public);
+                state.verified_owners.entry(id.clone()).or_insert(public);
+                if state.is_owner() {
+                    state.genesis_owner.get_or_insert(id);
+                }
+            }
         }
         state.schema_version = TEAM_SCHEMA;
         if state.verified_members.iter().any(|(id, m)| m.public.id().to_hex() != *id) {
@@ -463,6 +617,35 @@ mod tests {
         assert_eq!(restored.revision(&object.to_hex()), Some(3));
         restored.enqueue(object, body("restored"), None);
         assert_eq!(restored.outbox[0].expected, Some(3));
+    }
+
+    #[test]
+    fn a_schema_3_file_seeds_the_seat_from_its_owner_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.json");
+        let me = mesimon_team::crypto::DeviceKeys::generate();
+        let owner = mesimon_team::crypto::DeviceKeys::generate();
+        for (role, pin) in [(Role::Owner, &me), (Role::Contributor, &owner)] {
+            let mut state =
+                TeamState::new(BoardId::random(), role, role != Role::Owner, "O".into());
+            state.pin_owner(pin.public(), "O".into());
+            state.add_key(0, &BoardKey::generate());
+            let mut json = serde_json::to_value(&state).unwrap();
+            for field in ["trust_anchors", "verified_owners", "genesis_owner"] {
+                json.as_object_mut().unwrap().remove(field);
+            }
+            json["schema_version"] = serde_json::json!(3);
+            std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+            let loaded = TeamState::load(&path).unwrap().unwrap();
+            assert_eq!(loaded.schema_version, TEAM_SCHEMA);
+            let id = pin.id().to_hex();
+            assert_eq!(loaded.trust_anchors.keys().collect::<Vec<_>>(), vec![&id]);
+            assert!(loaded.is_seat_owner(&pin.id()));
+            assert_eq!(loaded.genesis_owner.is_some(), role == Role::Owner);
+            assert_eq!(loaded.is_attested_same_seat(&pin.id()), role == Role::Owner);
+            assert!(loaded.seat_keys.is_empty() && loaded.pending_board_key.is_none());
+            assert!(!loaded.needs_rejoin);
+        }
     }
 
     #[test]

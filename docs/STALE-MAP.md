@@ -55203,3 +55203,81 @@ passed alone three times: a rerun under load, untouched by this diff; after the 
 `5b6826ce`: green, no rerun); `cargo build --workspace --tests`; `relay_sign_in_e2e` (both rounds)
 and `agy_e2e` (first round); `git diff --check`. `command.rs`, `mcp.rs`,
 `authorize.rs` and the record schema changed, so the full workspace suite is owed after merge.
+
+## Teams: "Link my computer", the owner chain and the seat's keys (T-1617, 2026-11-30)
+
+Part of T-1612 (Teams enable, Stage 2 / slice C3, spec T-1614 rev. 2 with A3, A6, S1, S4, B1,
+B2), on C1 (T-1615). The daemon answers the seat commands; the Teams gate (`MESIMON_TEAMS=1`)
+is unchanged.
+
+- **`team.json` schema 4.** Defaulted, omitted-when-empty: `trust_anchors`, `verified_owners`,
+  `genesis_owner`, `seat_certs`, `revocations`, `seat_keys`, `pending_board_key` (A3),
+  `pending_seat_key` (S4), `confirmed_links` (A6), `repo_fingerprint`, `awaiting_repo`,
+  `link_sas`. A schema-3 file seeds anchors and owners from its owner pin (`pin_owner` seeds
+  both too). Getters for E1: `team_board_id`, `is_seat_owner` (owner authority: any verified
+  owner), `is_attested_same_seat` (*this* computer's seat: both are verified owners, so a
+  teammate's board never treats its owners as the teammate's seat), `verified_owner_ids`,
+  `seat_key`.
+- **`team::verify::verify_owner_graph`** (S1): fixed point from the anchors along certificates
+  for this board, each verified by a reachable issuer before its revocation epoch; revocations
+  by a reachable sibling, `by != revoked`, `issued_epoch_of(by) < new_epoch <
+  revoked_at(by)`, recomputed until it settles (mutual revocations resolve to the earlier). 1 to
+  3 owners, the record's author among them, a device this computer knows was revoked never
+  readmitted. A directory's listed active owners must be exactly the chain's, keys and all. The
+  directory is any seat owner's now (the `is_owner` refusal is gone), and the seat's history
+  only grows: every certificate and revocation a verified directory carries is kept and
+  republished, reachable from this device's anchors or not.
+- **The ceremony** (`server/teamseat.rs`, a child of `teamglue`). `TeamMintLink` takes the
+  checkout's fingerprint off the writer (`team::repo_id`), mints the code in memory, and sends
+  only its claim id's hash and the granter's tag; the board record carries the fingerprint.
+  `TeamClaimLink` refuses a board with tickets, then checks the checkout off the writer (a
+  primary checkout: no symlink, not bare, not a linked worktree, not an `msmn/` branch) before
+  the relay hears of the claim; on `Linked` the tag is checked before `team.json` is written
+  (a forged one leaves). The claimer anchors to the granter, shows `XXX-XXX`, and applies
+  nothing but the directory, the board record and the vault until the board record's roots
+  match its own (an empty side needs `--allow-empty-repo`; a mismatch leaves before a ticket is
+  written) and a directory names it an owner; the board opens on its first whole read
+  (`team_finish_catch_up`) and only then publishes. The granter lists claimers whose proof its
+  code verifies, with both screens' code and "Confirm only if your other computer shows the
+  same code" in the header and the Sharing dialog. `TeamConfirmLink` saves the claimer's keys
+  first (A6), waits for the board record to land, then `ConfirmLink`, a certificate at the
+  current epoch, every board key to the new computer, the directory and the vault. `SeatFull`
+  keeps the claim for a later confirmation. `TeamReleaseSeatDevice` also revokes the released
+  computer on the board and rotates: without it a computer that left stayed a certified owner,
+  and the next link made four, so every directory was refused (`TooMany`).
+- **Keys.** Any verified owner may wrap a key. A key from a computer this one has never seen
+  (an offline member after the seat changed) is opened in memory with the relay roster's keys,
+  with the newest retained directory at that epoch by any signer, and kept, with that directory,
+  only if the chain reaches this device's anchors and names the sender; anything else changes
+  nothing (`team_seat_refused` in the feed). A3: a rotation stages its board key until
+  `PutKeys` is accepted; refused (a sibling rotated first) it is dropped and the winner's comes
+  by `MyKeys`. S4: a seat owner that finds a seat key missing once its read reached the relay's
+  head mints a candidate (the staged one where there is one) and puts the vault by
+  compare-and-swap; `StaleRevision` drops it and reads the sibling's. Seat-plane edits wait in
+  the outbox for the epoch's seat key and seal under it. Tickets from this computer's own seat
+  arrive `LocalAutomation`; every other author's stay `OwnerOnly`.
+- **Also.** A board-scoped relay answer that lands after the board was left is dropped (a
+  `Head` in flight overwrote the wrong-repository refusal with "access denied"). An
+  `Unavailable` vault put drops its candidate. Columns from an owner apply on every board, not
+  only a joined one. `TeamCapabilities` is cached (legacy `InvalidRequest` reads as none).
+  `mesimon link [LINK-…] [--allow-empty-repo]`; Sharing rows `Link my computer`, the code, each
+  claimer (two presses confirm), each sibling computer (two presses release), `Link to my
+  other computer's board` on an unshared board, and the claimer's waiting row.
+  `fake_relay.py` serves the Teams, link and seat RPCs (non-overwriting `put_keys`, pending
+  claimers read-only, reserved ids owner-only, seat-plane records left out of a non-owner's
+  sync, a 3.5 MiB page) with `MSMN-TEST-MANY` registrations, a `vault-unavailable` gate, an
+  `inject.json` lying relay and `relay-frames.log`.
+
+Refuted: **a self-release on sign-out.** The C1 wire says `ReleaseSeatDevice` never names the
+caller; a computer leaves the seat by a sibling releasing it. **The origin's hash in the
+fingerprint**: `repo_id` computes it, but `RepoFingerprint` stays roots only (a fork or a
+re-hosted remote changes the origin over the same history); the roots decide. **Keeping only
+the reachable certificates** (first build): a computer anchored to a sibling dropped the
+genesis owner's certificate and republished a directory no member anchored there could check.
+
+Verified: `cargo ut` (one red, `agents::codex::runtime::tests::working_relay_survives_descendant_esrch`,
+passed alone and in the full rerun: a rerun, untouched by this diff); `cargo build --workspace`;
+`py_compile fake_relay.py`; `team_link_e2e::` (both) and `relay_sign_in_e2e::` together; the S1
+unit test fails with the author-is-an-owner rule removed (checked by mutation); `git diff
+--check`. Three Sharing goldens moved by one row each, read. `team.json`'s schema and
+`server.rs` changed, so the full workspace suite is owed after merge.

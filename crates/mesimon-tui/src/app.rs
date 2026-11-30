@@ -563,6 +563,21 @@ pub enum SharingRow {
     Code(String),
     /// A member, by device id.
     Member(String),
+    /// "Link my computer" (T-1612): a `LINK-` code for another of the
+    /// person's computers, on a computer of the board's seat.
+    LinkComputer,
+    /// The `LINK-` code minted here, while it is claimable.
+    LinkCode(String),
+    /// A computer that claimed the code, by device id: two presses confirm
+    /// it once both screens show the same six characters.
+    PendingLink(String),
+    /// One of the person's computers in the seat, by device id: two
+    /// presses release it.
+    SeatDevice(String),
+    /// On an unshared board: a `LINK-` code typed from the other computer.
+    ClaimLink,
+    /// A claimed link waiting for the other computer's confirmation.
+    LinkWaiting,
     Unshare,
     /// A member's way off a joined board (T-335).
     Leave,
@@ -15838,6 +15853,9 @@ impl App {
                     Some(SharingRow::LicenseKey) if !text.is_empty() => {
                         self.send(Command::RedeemCode { code: text })?;
                     }
+                    Some(SharingRow::ClaimLink) if !text.is_empty() => {
+                        self.send(Command::TeamClaimLink { code: text, allow_empty_repo: false })?;
+                    }
                     Some(SharingRow::Join) if !text.is_empty() => {
                         self.join_watch =
                             Some(self.team.boards.iter().map(|b| b.board.clone()).collect());
@@ -15929,7 +15947,8 @@ impl App {
             }
         }
         match &self.team.board {
-            None => rows.push(SharingRow::Publish),
+            None => rows.extend([SharingRow::Publish, SharingRow::ClaimLink]),
+            Some(board) if board.link_sas.is_some() => rows.push(SharingRow::LinkWaiting),
             Some(board) => {
                 let owner = board.role == "owner";
                 if owner {
@@ -15938,6 +15957,23 @@ impl App {
                     if let Some(code) = &board.invite {
                         rows.push(SharingRow::Code(code.clone()));
                     }
+                    rows.push(SharingRow::LinkComputer);
+                    if let Some(code) = &board.link_code {
+                        rows.push(SharingRow::LinkCode(code.clone()));
+                    }
+                    rows.extend(
+                        board
+                            .pending_links
+                            .iter()
+                            .map(|p| SharingRow::PendingLink(p.device.clone())),
+                    );
+                    rows.extend(
+                        board
+                            .seat_devices
+                            .iter()
+                            .filter(|d| !d.current)
+                            .map(|d| SharingRow::SeatDevice(d.device.clone())),
+                    );
                 }
                 rows.extend(board.members.iter().map(|m| SharingRow::Member(m.device.clone())));
                 rows.push(if owner { SharingRow::Unshare } else { SharingRow::Leave });
@@ -16244,6 +16280,86 @@ impl App {
                 "copy",
             ),
             SharingRow::Member(device) => self.member_words(device, armed),
+            SharingRow::LinkComputer if busy == "linking" => {
+                ("Linking…".into(), "the relay is registering the code".into(), "")
+            }
+            SharingRow::LinkComputer => (
+                "Link my computer".into(),
+                if error.starts_with("linking") || error.contains("seat") {
+                    format!("{error} ∙ enter tries again")
+                } else {
+                    "a code for another of your computers ∙ it co-owns this board".into()
+                },
+                "link",
+            ),
+            SharingRow::LinkCode(code) => (
+                format!("Link code: {code}"),
+                "type it on your other computer: mesimon link ∙ ten minutes ∙ enter copies it"
+                    .into(),
+                "copy",
+            ),
+            SharingRow::PendingLink(device) => {
+                let Some(p) = self
+                    .team
+                    .board
+                    .as_ref()
+                    .and_then(|b| b.pending_links.iter().find(|p| &p.device == device))
+                else {
+                    return (String::new(), String::new(), "");
+                };
+                (
+                    if armed {
+                        format!("Confirm {} with code {}?", p.display_name, p.sas)
+                    } else {
+                        format!("{} ∙ code {}", p.display_name, p.sas)
+                    },
+                    "Confirm only if your other computer shows the same code ∙ enter again confirms"
+                        .into(),
+                    "confirm",
+                )
+            }
+            SharingRow::SeatDevice(device) => {
+                let name = self
+                    .team
+                    .board
+                    .as_ref()
+                    .and_then(|b| b.seat_devices.iter().find(|d| &d.device == device))
+                    .map_or("computer", |d| d.display_name.as_str());
+                if busy == "releasing" {
+                    return ("Releasing…".into(), "the relay is freeing its place".into(), "");
+                }
+                (
+                    if armed {
+                        format!("Release {name}?")
+                    } else {
+                        format!("{name} ∙ your computer")
+                    },
+                    "frees its place in your seat ∙ enter again confirms".into(),
+                    "release",
+                )
+            }
+            SharingRow::ClaimLink if busy == "linking" => {
+                ("Linking…".into(), "checking this checkout and the code".into(), "")
+            }
+            SharingRow::ClaimLink => (
+                "Link to my other computer's board".into(),
+                if error.starts_with("linking") || error.contains("repository") {
+                    format!("{error} ∙ enter tries again")
+                } else {
+                    "a LINK- code from it ∙ this checkout must be a clone of its repository".into()
+                },
+                "link",
+            ),
+            SharingRow::LinkWaiting => (
+                "Waiting for your other computer".into(),
+                match self.team.board.as_ref().and_then(|b| b.link_sas.as_deref()) {
+                    Some(sas) => {
+                        format!("it shows code {sas} ∙ confirm there only if this matches")
+                    }
+                    None => String::new(),
+                },
+                "",
+            ),
             SharingRow::Unshare if busy == "unsharing" => {
                 ("Stopping…".into(), "the board is leaving the relay".into(), "")
             }
@@ -16455,10 +16571,28 @@ impl App {
                 self.mode = Mode::Sharing { idx: 0, editing: Some(buf), armed: false };
                 Ok(())
             }
-            SharingRow::Join => {
+            SharingRow::Join | SharingRow::ClaimLink => {
                 open(self, EditBuffer::new(JOIN_CODE_MAX_BYTES));
                 Ok(())
             }
+            SharingRow::LinkComputer => self.send(Command::TeamMintLink),
+            SharingRow::LinkCode(code) => {
+                self.status = self.copy("link code", &code);
+                Ok(())
+            }
+            SharingRow::PendingLink(device) if armed => {
+                self.mode = Mode::Sharing { idx, editing: None, armed: false };
+                self.send(Command::TeamConfirmLink { device })
+            }
+            SharingRow::SeatDevice(device) if armed => {
+                self.mode = Mode::Sharing { idx, editing: None, armed: false };
+                self.send(Command::TeamReleaseSeatDevice { device })
+            }
+            SharingRow::PendingLink(_) | SharingRow::SeatDevice(_) => {
+                self.mode = Mode::Sharing { idx, editing: None, armed: true };
+                Ok(())
+            }
+            SharingRow::LinkWaiting => Ok(()),
             SharingRow::SignIn => self.team_sign_in(),
             // Out of the license key dialog with the identity: the sharing
             // dialog's signed-out rows, on the relay.
@@ -23613,6 +23747,7 @@ pub(crate) fn joined_team_fixture() -> mesimon_core::team::TeamInfo {
             owner_name: "Amit Ozalvo".into(),
             notes_withheld: false,
             edited_elsewhere,
+            ..Default::default()
         }),
         boards: vec![
             TeamBoardSummary {
@@ -23682,6 +23817,7 @@ pub(crate) fn shared_team_fixture() -> mesimon_core::team::TeamInfo {
             owner_name: "Amit".into(),
             notes_withheld: false,
             edited_elsewhere: Default::default(),
+            ..Default::default()
         }),
         boards: Vec::new(),
         busy: None,
@@ -29079,7 +29215,8 @@ mod tests {
         let rows = app.sharing_rows();
         let publish = rows.iter().position(|r| *r == SharingRow::Publish).expect("publish");
         assert_eq!(app.mode, Mode::Sharing { idx: publish, editing: None, armed: false });
-        assert_eq!(rows[publish + 1], SharingRow::Heading("OTHER BOARDS"));
+        assert_eq!(rows[publish + 1], SharingRow::ClaimLink, "the other way in (T-1612)");
+        assert_eq!(rows[publish + 2], SharingRow::Heading("OTHER BOARDS"));
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(
             sent.borrow().iter().any(|s| s.contains("ShareBoard { notes: true }")),
@@ -29117,6 +29254,76 @@ mod tests {
             "{:?}",
             sent.borrow()
         );
+    }
+
+    /// "Link my computer" (T-1612): the owner's dialog offers the code,
+    /// shows the claimer with both screens' code, and confirms on a second
+    /// press; the claimer types the code in a field and waits on a row
+    /// that only reads.
+    #[test]
+    fn a_link_is_confirmed_on_the_second_press_with_both_codes_in_view() {
+        use mesimon_core::team::TeamPendingLink;
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        // A send refreshes the snapshot, which this fixture's daemon answers
+        // without the team: each step stands the board up again.
+        let linked = || {
+            let mut team = shared_team_fixture();
+            let board = team.board.as_mut().unwrap();
+            board.link_code = Some("LINK-0000-1111-2222-3333-4444-5555-6666-7777".into());
+            board.pending_links = vec![TeamPendingLink {
+                device: "bb".repeat(16),
+                display_name: "Laptop".into(),
+                sas: "K7Q-2MX".into(),
+            }];
+            team
+        };
+        app.team = linked();
+        app.dispatch(Verb::Sharing, Key::Enter, Scope::Menu, &app.ctx()).unwrap();
+        app.team = linked();
+        let rows = app.sharing_rows();
+        let link = rows.iter().position(|r| *r == SharingRow::LinkComputer).expect("link row");
+        assert!(matches!(&rows[link + 1], SharingRow::LinkCode(c) if c.starts_with("LINK-")));
+        let pending = link + 2;
+        assert_eq!(rows[pending], SharingRow::PendingLink("bb".repeat(16)));
+        let (label, detail, word) = app.sharing_words(&rows[pending], false);
+        assert_eq!(label, "Laptop ∙ code K7Q-2MX");
+        assert!(detail.starts_with("Confirm only if your other computer shows the same code"));
+        assert_eq!(word, "confirm");
+        app.mode = Mode::Sharing { idx: link, editing: None, armed: false };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent.borrow().iter().any(|s| s.contains("TeamMintLink")));
+        app.team = linked();
+        app.mode = Mode::Sharing { idx: pending, editing: None, armed: false };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.sharing_words(&rows[pending], true).0.starts_with("Confirm Laptop"));
+        assert!(!sent.borrow().iter().any(|s| s.contains("TeamConfirmLink")));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent
+            .borrow()
+            .iter()
+            .any(|s| s.contains("TeamConfirmLink") && s.contains(&"bb".repeat(16))));
+
+        // The claimer: an unshared board takes the code in a field.
+        app.team = shared_team_fixture();
+        app.team.board = None;
+        let rows = app.sharing_rows();
+        let claim = rows.iter().position(|r| *r == SharingRow::ClaimLink).expect("claim row");
+        app.mode = Mode::Sharing { idx: claim, editing: None, armed: false };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        for c in "LINK-AAAA".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+        }
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent.borrow().iter().any(|s| s.contains("TeamClaimLink")
+            && s.contains("LINK-AAAA")
+            && s.contains("allow_empty_repo: false")));
+        app.team = shared_team_fixture();
+        app.team.board.as_mut().unwrap().link_sas = Some("K7Q-2MX".into());
+        let rows = app.sharing_rows();
+        assert!(rows.contains(&SharingRow::LinkWaiting) && !rows.contains(&SharingRow::Unshare));
+        let (_, detail, word) = app.sharing_words(&SharingRow::LinkWaiting, false);
+        assert!(detail.contains("K7Q-2MX"));
+        assert_eq!(word, "", "a row that only reads");
     }
 
     #[test]

@@ -1,8 +1,18 @@
 #!/usr/bin/env python3
 """Minimal local loopback stand-in for `mesimon_team`'s public client wire
-contract (used in `agy_e2e.rs` and local browser verification). Zero relay
-internals: routes opaque JSON frames between one local host daemon and one or
-more local browser clients on 127.0.0.1.
+contract (used in `agy_e2e.rs`, `relay_sign_in_e2e.rs`, `team_link_e2e.rs` and
+local browser verification). Zero relay internals: routes opaque JSON frames
+between local host daemons and local browser clients on 127.0.0.1, and keeps
+Teams boards (members, wrapped keys, sealed records, link codes and seats) in
+memory, as the public wire describes them (T-1612).
+
+Seams, files in the state directory:
+- `register-pending`: hold a registration's answer while it exists.
+- `vault-unavailable`: answer `unavailable` to a put of the seat vault.
+- `inject.json`: before the next request, add the members, wrapped keys and
+  records it names to a board (a stand-in for a relay that lies), then
+  rename it `inject.done`.
+- `relay-frames.log`: every request line, as it arrived.
 """
 import base64
 import hashlib
@@ -29,6 +39,30 @@ MIME = {
     ".webmanifest": "application/manifest+json",
     ".png": "image/png",
     ".wasm": "application/wasm",
+}
+
+
+SEAT_LIMIT = 3
+SYNC_BYTES = 3_670_016  # 3.5 MiB of records on the wire, under the frame cap
+LINK_TTL = 600
+INVITE_TTL = 7 * 24 * 3600
+
+
+def sha256(*parts):
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(part)
+    return h.digest()
+
+
+def err(code):
+    return {"kind": "error", "code": code}
+
+
+TEAM_KINDS = {
+    "whoami", "boards", "create_board", "unshare", "leave", "mint_invite", "join", "members",
+    "put_keys", "my_keys", "revoke", "head", "put", "sync", "mint_link", "claim_link",
+    "confirm_link", "seat_devices", "release_seat_device", "revoke_control_peer",
 }
 
 
@@ -129,6 +163,7 @@ def main():
     ctx.load_cert_chain(cert_pem, key_pem)
 
     mu = threading.Lock()
+    teams = {"devices": {}, "seats": {}, "boards": {}}
     state = {
         "host": None,          # (sock, lock)
         "host_device": "00" * 16,
@@ -149,12 +184,18 @@ def main():
                 resp = {"kind": "error", "code": "denied"}
             elif code is None:
                 resp = {"kind": "error", "code": "code_required"}
-            elif code != "MSMN-TEST-ONCE" or state["registrations"]:
-                resp = {"kind": "error", "code": "code_invalid"}
-            else:
+            elif code == "MSMN-TEST-MANY" or (code == "MSMN-TEST-ONCE" and not state["registrations"]):
                 credential = secrets.token_hex(32)
                 state["registrations"][device] = credential
+                teams["devices"][device] = {
+                    "public": req["public"],
+                    "name": req.get("display_name", ""),
+                    "registered_at": int(time.time()),
+                }
+                teams["seats"][device] = {device}
                 resp = {"kind": "registered", "device": device, "credential": credential}
+            else:
+                resp = {"kind": "error", "code": "code_invalid"}
         # Hold the reply while the test checks what another board can see or do.
         gate = os.path.join(state_dir, "register-pending")
         if os.path.exists(gate):
@@ -163,6 +204,298 @@ def main():
             while os.path.exists(gate):
                 time.sleep(0.01)
         return resp
+
+    teams_mu = threading.Lock()
+
+    def caller_of(frame):
+        cred = frame.get("credential")
+        with mu:
+            for dev, c in state["registrations"].items():
+                if c == cred:
+                    return dev
+        return None
+
+    def member_json(board, dev):
+        m = board["members"][dev]
+        out = {
+            "device": dev,
+            "public": m["public"],
+            "display_name": m["name"],
+            "role": m["role"],
+            "status": m["status"],
+            "proof": m.get("proof"),
+            "epochs": sorted(m["epochs"]),
+        }
+        if m.get("standing", "active") != "active":
+            out["standing"] = m["standing"]
+        if m.get("link_proof"):
+            out["link_proof"] = m["link_proof"]
+        return out
+
+    def head_of(board):
+        return {"seq": board["seq"], "epoch": board["epoch"], "rotation_required": board["rotation_required"]}
+
+    def standing(board, dev):
+        """`None` for a stranger, else the member row."""
+        m = board["members"].get(dev)
+        if m is None or m["status"] != "active":
+            return None
+        return m
+
+    def writer(board, dev, owner=False):
+        """An active member past its link confirmation, of the role asked."""
+        m = standing(board, dev)
+        if m is None or m.get("standing", "active") != "active":
+            return None
+        if owner and m["role"] != "owner":
+            return None
+        if m["role"] == "viewer":
+            return None
+        return m
+
+    def seat_of(dev):
+        return teams["seats"].setdefault(dev, {dev})
+
+    def apply_injection():
+        path = os.path.join(state_dir, "inject.json")
+        if not os.path.exists(path):
+            return
+        spec = json.load(open(path))
+        board = teams["boards"].get(spec["board"])
+        if board is not None:
+            for m in spec.get("members", []):
+                teams["devices"].setdefault(m["device"], {"public": m["public"], "name": m["display_name"],
+                                                          "registered_at": 0})
+                board["members"][m["device"]] = {
+                    "public": m["public"], "name": m["display_name"], "role": m["role"],
+                    "status": "active", "standing": "active", "epochs": set(), "proof": None,
+                }
+            for w in spec.get("keys", []):
+                board["keys"][(w["recipient"], w["epoch"])] = w
+                if w["recipient"] in board["members"]:
+                    board["members"][w["recipient"]]["epochs"].add(w["epoch"])
+            if "epoch" in spec:
+                board["epoch"] = max(board["epoch"], spec["epoch"])
+            for r in spec.get("records", []):
+                current = board["objects"].get(r["object"])
+                revision = r.get("revision") or (current["revision"] if current else 0) + 1
+                board["seq"] += 1
+                board["objects"][r["object"]] = {
+                    "object": r["object"], "revision": revision, "seq": board["seq"], "record": r["record"],
+                }
+        os.replace(path, os.path.join(state_dir, "inject.done"))
+
+    def teams_call(frame, kind, req):
+        """A Teams request, or `None` for one this stand-in does not serve."""
+        with teams_mu:
+            apply_injection()
+            dev = caller_of(frame)
+            if kind == "team_capabilities":
+                return {"kind": "team_capabilities", "version": 1, "frame_safe_sync": True,
+                        "seat_plane": True, "link_v2": True}
+            if dev is None:
+                return err("denied") if kind in TEAM_KINDS else None
+            boards = teams["boards"]
+            if kind == "whoami":
+                return {"kind": "device", "device": dev, "display_name": teams["devices"].get(dev, {}).get("name", "")}
+            if kind == "boards":
+                out = []
+                for bid, board in boards.items():
+                    m = standing(board, dev)
+                    if m is not None:
+                        out.append({"board": bid, "role": m["role"], "head": head_of(board),
+                                    "owner_name": board["members"][board["genesis"]]["name"]})
+                return {"kind": "boards", "boards": out}
+            if kind == "create_board":
+                bid = secrets.token_hex(16)
+                info = teams["devices"][dev]
+                boards[bid] = {
+                    "genesis": dev, "epoch": 0, "rotation_required": False, "seq": 0,
+                    "members": {dev: {"public": info["public"], "name": info["name"], "role": "owner",
+                                      "status": "active", "standing": "active", "epochs": set(), "proof": None}},
+                    "keys": {}, "objects": {}, "ops": {}, "invites": {}, "links": {},
+                }
+                return {"kind": "board_created", "board": bid}
+            if kind == "seat_devices":
+                devices = []
+                for d in sorted(seat_of(dev)):
+                    info = teams["devices"].get(d, {})
+                    devices.append({"device": d, "display_name": info.get("name", ""),
+                                    "registered_at": info.get("registered_at", 0), "current": d == dev})
+                return {"kind": "seat_devices", "limit": SEAT_LIMIT, "devices": devices}
+            if kind == "release_seat_device":
+                target = req["device"]
+                seat = seat_of(dev)
+                if target == dev or target not in seat:
+                    return err("denied")
+                seat.discard(target)
+                teams["seats"][target] = {target}
+                return {"kind": "ok"}
+            if kind == "join":
+                hashed = sha256(b"mesimon-team invite v1\x00", bytes.fromhex(req["secret"])).hex()
+                for bid, board in boards.items():
+                    invite = board["invites"].get(hashed)
+                    if invite and not invite.get("used") and invite["expires"] > time.time():
+                        invite["used"] = True
+                        info = teams["devices"][dev]
+                        board["members"][dev] = {"public": info["public"], "name": info["name"],
+                                                 "role": invite["role"], "status": "active",
+                                                 "standing": "active", "epochs": set(), "proof": req["proof"]}
+                        return {"kind": "joined", "board": bid, "role": invite["role"],
+                                "owner": member_json(board, board["genesis"])}
+                return err("invite_invalid")
+            if kind == "claim_link":
+                hashed = sha256(b"mesimon-team link-id-hash v2\x00", bytes.fromhex(req["claim_id"])).hex()
+                for bid, board in boards.items():
+                    link = board["links"].get(hashed)
+                    if link and not link.get("claimed") and link["expires"] > time.time():
+                        link["claimed"] = dev
+                        info = teams["devices"][dev]
+                        board["members"][dev] = {"public": info["public"], "name": info["name"],
+                                                 "role": "owner", "status": "active",
+                                                 "standing": "pending_link", "epochs": set(),
+                                                 "proof": None, "link_proof": req["proof"]}
+                        return {"kind": "linked", "board": bid, "granter": member_json(board, link["granter"]),
+                                "granter_tag": link["tag"]}
+                return err("link_invalid")
+            board_id = req.get("board") or req.get("team_board")
+            board = boards.get(board_id)
+            if board is None:
+                return err("not_found")
+            if kind == "members":
+                if board["members"].get(dev) is None:
+                    return err("denied")
+                return {"kind": "members", "members": [member_json(board, d) for d in sorted(board["members"])]}
+            if kind == "head":
+                if standing(board, dev) is None:
+                    return err("denied")
+                return {"kind": "head", "head": head_of(board)}
+            if kind == "my_keys":
+                if standing(board, dev) is None:
+                    return err("denied")
+                return {"kind": "keys", "wrapped": [w for (r, _), w in sorted(board["keys"].items()) if r == dev]}
+            if kind == "sync":
+                m = standing(board, dev)
+                if m is None:
+                    return err("denied")
+                owner = m["role"] == "owner" and m.get("standing", "active") == "active"
+                after = req["after"]
+                ordered = sorted((o for o in board["objects"].values() if o["seq"] > after), key=lambda o: o["seq"])
+                out, used, nxt = [], 0, after
+                for o in ordered[: req["limit"]]:
+                    oid = bytes.fromhex(o["object"])
+                    if oid[:6] == b"\x00" * 6 and oid[6] == 0x03 and not owner:
+                        nxt = o["seq"]
+                        continue
+                    size = len(json.dumps(o))
+                    if out and used + size > SYNC_BYTES:
+                        break
+                    used += size
+                    out.append(o)
+                    nxt = o["seq"]
+                more = any(o["seq"] > nxt for o in ordered)
+                return {"kind": "records", "records": out, "next": nxt, "more": more}
+            if kind == "revoke_control_peer":
+                return {"kind": "ok"} if writer(board, dev, owner=True) else err("denied")
+            if kind == "leave":
+                if dev == board["genesis"] or dev not in board["members"]:
+                    return err("denied")
+                del board["members"][dev]
+                for key in [k for k in board["keys"] if k[0] == dev]:
+                    del board["keys"][key]
+                return {"kind": "ok"}
+            # Everything below writes: a pending link reads and never writes.
+            if kind in ("unshare", "mint_invite", "mint_link", "confirm_link", "revoke", "put_keys"):
+                if writer(board, dev, owner=True) is None:
+                    return err("denied")
+            if kind == "unshare":
+                del boards[board_id]
+                return {"kind": "ok"}
+            if kind == "mint_invite":
+                board["invites"][req["secret_hash"]] = {"role": req["role"], "expires": time.time() + INVITE_TTL}
+                return {"kind": "invite_minted", "invite": secrets.token_hex(16),
+                        "expires_at": int(time.time()) + INVITE_TTL}
+            if kind == "mint_link":
+                expires = int(time.time()) + LINK_TTL
+                board["links"][req["claim_id_hash"]] = {"granter": dev, "tag": req["granter_tag"], "expires": expires}
+                return {"kind": "link_minted", "expires_at": expires}
+            if kind == "confirm_link":
+                target = req["device"]
+                m = board["members"].get(target)
+                if m is None or m["status"] != "active":
+                    return err("not_found")
+                seat = seat_of(dev)
+                if m.get("standing") != "pending_link":
+                    # A confirmation asked again after a restart (A6).
+                    return {"kind": "ok"} if target in seat else err("denied")
+                if len(seat) >= SEAT_LIMIT:
+                    return err("seat_full")
+                m["standing"] = "active"
+                m.pop("link_proof", None)
+                teams["seats"].get(target, set()).discard(target)
+                seat.add(target)
+                teams["seats"][target] = seat
+                return {"kind": "ok"}
+            if kind == "revoke":
+                target = req["device"]
+                if target == dev:
+                    return err("denied")
+                # One that left still held the keys it had: rotate all the same.
+                if target in board["members"]:
+                    board["members"][target]["status"] = "revoked"
+                board["rotation_required"] = True
+                return {"kind": "ok"}
+            if kind == "put_keys":
+                epoch = req["epoch"]
+                rotation = epoch == board["epoch"] + 1
+                if not (rotation or epoch == board["epoch"]):
+                    return err("stale_epoch")
+                wrapped = req["wrapped"]
+                if any(w["epoch"] > epoch for w in wrapped):
+                    return err("invalid_request")
+                # Never overwritten (A3): a rotation that lost to a sibling's
+                # finds its own row for the epoch already there.
+                if any(w["recipient"] == dev and (dev, w["epoch"]) in board["keys"] for w in wrapped):
+                    return err("stale_epoch")
+                for w in wrapped:
+                    key = (w["recipient"], w["epoch"])
+                    if key in board["keys"] or w["recipient"] not in board["members"]:
+                        continue
+                    board["keys"][key] = w
+                    board["members"][w["recipient"]]["epochs"].add(w["epoch"])
+                if rotation:
+                    board["epoch"] = epoch
+                    board["rotation_required"] = False
+                return {"kind": "ok"}
+            if kind == "put":
+                m = writer(board, dev)
+                if m is None:
+                    return err("denied")
+                obj = req["object"]
+                oid = bytes.fromhex(obj)
+                if oid[:6] == b"\x00" * 6 and m["role"] != "owner":
+                    return err("denied")
+                if board["rotation_required"]:
+                    return err("rotation_required")
+                record = req["record"]
+                if record["epoch"] < board["epoch"]:
+                    return err("stale_epoch")
+                if oid[:8] == b"\x00" * 6 + b"\x03\x00" and os.path.exists(os.path.join(state_dir, "vault-unavailable")):
+                    return err("unavailable")
+                payload = json.dumps([obj, req.get("expected"), record], sort_keys=True)
+                done = board["ops"].get(req["operation"])
+                if done is not None:
+                    return done[1] if done[0] == payload else err("operation_mismatch")
+                current = board["objects"].get(obj)
+                if (current["revision"] if current else None) != req.get("expected"):
+                    return err("stale_revision")
+                revision = (req.get("expected") or 0) + 1
+                board["seq"] += 1
+                board["objects"][obj] = {"object": obj, "revision": revision, "seq": board["seq"], "record": record}
+                resp = {"kind": "accepted", "receipt": {"object": obj, "revision": revision, "seq": board["seq"]}}
+                board["ops"][req["operation"]] = (payload, resp)
+                return resp
+            return None
 
     def handle_tls(raw):
         try:
@@ -173,10 +506,15 @@ def main():
                     if not chunk:
                         return
                     line += chunk
+                with open(os.path.join(state_dir, "relay-frames.log"), "ab") as log:
+                    log.write(line)
                 frame = json.loads(line.decode("utf-8"))
                 req = frame.get("request", {})
                 kind = req if isinstance(req, str) else req.get("kind")
-                if kind == "register":
+                team_resp = None if kind in ("register", "redeem", "grant") else teams_call(frame, kind, req)
+                if team_resp is not None:
+                    resp = team_resp
+                elif kind == "register":
                     resp = register(req)
                 elif kind == "redeem":
                     with mu:
