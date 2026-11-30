@@ -1400,7 +1400,12 @@ impl Daemon {
                 let pictures = (grant, uploads);
                 self.control_create_pictured(&by, title, description, column, &tags, pictures)
             }
-            api::Request::Start { ticket, prompt, tier, uploads } => {
+            // A start on another computer of the seat (T-1612) is C3's to
+            // route; until then this host starts on itself alone.
+            api::Request::Start { host: Some(_), .. } => {
+                Reply::Rejected { message: "this computer starts agents only on itself".into() }
+            }
+            api::Request::Start { ticket, prompt, tier, uploads, host: None } => {
                 let start = |d: &mut Self, text: String| {
                     let prompt = Some(text).filter(|t| !t.is_empty());
                     d.control_start_agent(&by, (grant, device, command.id), &ticket, prompt, tier)
@@ -5756,6 +5761,7 @@ impl Daemon {
             has_crown_docs: include_crown_docs.then(|| self.crown_docs.has_docs()),
             read_only: self.team_viewer_refusal().is_some(),
             content_only: self.team_content_only(),
+            peer_hosts: Vec::new(),
         };
         // A transcript no live agent reads any more leaves the cache.
         let live: HashSet<&str> =
@@ -10287,6 +10293,7 @@ mod tests {
                 has_crown_docs: None,
                 read_only: false,
                 content_only: false,
+                peer_hosts: vec![],
             };
             let answer = measure(&reply).unwrap();
             assert!(answer <= 48 * 1024, "the board answer: {answer} bytes");

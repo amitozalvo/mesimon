@@ -19,8 +19,8 @@ use mesimon_core::board::{
     note_name, sanitize_note, sanitize_title, Archived, ExecutionPolicy, NoteMeta, Ticket,
 };
 use mesimon_core::team::{
-    RecordBody, SharedObject, SyncState, TeamBoard, TeamBoardSummary, TeamDevice, TeamInfo,
-    TeamMember, MEMBERS_OBJECT, RECORD_SCHEMA,
+    RecordBody, SharedBoard, SharedColumns, SharedMembers, SharedObject, SyncState, TeamBoard,
+    TeamBoardSummary, TeamDevice, TeamInfo, TeamMember, MEMBERS_OBJECT, RECORD_SCHEMA,
 };
 use mesimon_team::crypto::{self, BoardId, BoardKey, DeviceId, ObjectId, OperationId, RecordScope};
 use mesimon_team::invite::InviteCode;
@@ -1535,9 +1535,10 @@ impl Daemon {
         if owner {
             objects.insert(
                 ObjectId(MEMBERS_OBJECT),
-                RecordBody::new(SharedObject::Members {
+                RecordBody::new(SharedObject::Members(SharedMembers {
                     members: state.verified_members.values().map(VerifiedMember::shared).collect(),
-                }),
+                    ..Default::default()
+                })),
             );
         }
         let in_flight = self.team.put_inflight().map(str::to_owned);
@@ -1581,6 +1582,7 @@ impl Daemon {
                     archived: false,
                     notes: Vec::new(),
                     deleted: true,
+                    ..Default::default()
                 });
                 if !state.outbox.iter().any(|o| o.object == key) {
                     state.enqueue(id, stone, in_flight.as_deref());
@@ -2032,6 +2034,12 @@ impl Daemon {
             ));
             return ApplyOutcome::Deferred;
         }
+        // Tags, attachments and the seat plane (T-1612) are schema 3's, and
+        // this build reads their shape and applies none of them: the daemon
+        // half that does is the seat's link engine.
+        if body.object.is_schema_3_kind() {
+            return ApplyOutcome::Rejected;
+        }
         let from_owner =
             state.verified_owner.as_deref() == Some(record.record.author.to_hex().as_str());
         if matches!(
@@ -2043,7 +2051,7 @@ impl Daemon {
         {
             return ApplyOutcome::Rejected;
         }
-        if let SharedObject::Members { members } = &body.object {
+        if let SharedObject::Members(SharedMembers { members, .. }) = &body.object {
             if record.object != ObjectId(MEMBERS_OBJECT)
                 || state.is_owner()
                 || record.revision <= state.membership_revision
@@ -2241,12 +2249,20 @@ impl Daemon {
                     &applied_at,
                 )
             }
-            SharedObject::Columns { names } => {
+            SharedObject::Columns(SharedColumns { names, .. }) => {
                 self.team_apply_columns(names);
                 store::save_columns(&self.paths, &self.board)
             }
             SharedObject::Members { .. } => unreachable!("directory applied above"),
-            SharedObject::Board { title } => {
+            // Refused above, before any write.
+            SharedObject::Tags(_)
+            | SharedObject::AttachmentChunk(_)
+            | SharedObject::SeatVault(_)
+            | SharedObject::SeatCrownDoc(_)
+            | SharedObject::SeatHands(_)
+            | SharedObject::SeatPresence(_)
+            | SharedObject::SeatControl(_) => Ok(()),
+            SharedObject::Board(SharedBoard { title, .. }) => {
                 if let Some(state) = self.team.state.as_mut() {
                     state.title = Some(sanitize_title(&title));
                 }
@@ -2544,6 +2560,13 @@ fn kind_of(body: &RecordBody) -> String {
         SharedObject::Columns { .. } => "columns",
         SharedObject::Board { .. } => "board",
         SharedObject::Members { .. } => "members",
+        SharedObject::Tags(_) => "tags",
+        SharedObject::AttachmentChunk(_) => "attachment_chunk",
+        SharedObject::SeatVault(_) => "seat_vault",
+        SharedObject::SeatCrownDoc(_) => "seat_crown_doc",
+        SharedObject::SeatHands(_) => "seat_hands",
+        SharedObject::SeatPresence(_) => "seat_presence",
+        SharedObject::SeatControl(_) => "seat_control",
     }
     .into()
 }
@@ -2567,6 +2590,10 @@ fn other_word(r: &Wire) -> &'static str {
         Wire::ControlMail { .. } => "control_mail",
         Wire::ControlShelf { .. } => "control_shelf",
         Wire::Grant { .. } => "grant",
+        Wire::TeamCapabilities { .. } => "team_capabilities",
+        Wire::LinkMinted { .. } => "link_minted",
+        Wire::Linked { .. } => "linked",
+        Wire::SeatDevices { .. } => "seat_devices",
     }
 }
 
@@ -2597,6 +2624,8 @@ mod tests {
             status: MemberStatus::Active,
             proof: None,
             epochs,
+            standing: Default::default(),
+            link_proof: None,
         }
     }
 
@@ -2743,6 +2772,7 @@ mod tests {
             archived: false,
             notes: vec![],
             deleted: false,
+            ..Default::default()
         }))
     }
 
@@ -2765,12 +2795,13 @@ mod tests {
         };
         let owner_pin = state.verified_members[&owner.id().to_hex()].clone();
         let directory = |active, role| {
-            RecordBody::new(SharedObject::Members {
+            RecordBody::new(SharedObject::Members(SharedMembers {
                 members: vec![
                     owner_pin.shared(),
                     VerifiedMember { active, role, ..peer_pin.clone() }.shared(),
                 ],
-            })
+                ..Default::default()
+            }))
         };
         d.team_accept_members(vec![row(&peer, vec![0])]);
         let object = ObjectId::random();
@@ -2807,7 +2838,10 @@ mod tests {
             &peer,
             ObjectId(mesimon_core::team::BOARD_OBJECT),
             1,
-            RecordBody::new(SharedObject::Board { title: "not the owner".into() }),
+            RecordBody::new(SharedObject::Board(SharedBoard {
+                title: "not the owner".into(),
+                ..Default::default()
+            })),
         ));
         assert_ne!(d.team.state.as_ref().unwrap().title.as_deref(), Some("not the owner"));
         // Downgrade, then revocation, are the signed owner's decisions.
@@ -2881,7 +2915,7 @@ mod tests {
         state.verified_members.clear();
         state.pin_owner(owner.public(), "Owner".into());
         let old = state.verified_members.clone();
-        let body = RecordBody::new(SharedObject::Members {
+        let body = RecordBody::new(SharedObject::Members(SharedMembers {
             members: vec![
                 old[&owner.id().to_hex()].shared(),
                 VerifiedMember {
@@ -2892,7 +2926,8 @@ mod tests {
                 }
                 .shared(),
             ],
-        });
+            ..Default::default()
+        }));
         let directory = record(&d, &owner, ObjectId(MEMBERS_OBJECT), 9, body);
         let peer_object = ObjectId::random();
         let peer_record = record(&d, &peer, peer_object, 1, peer_ticket());
@@ -2996,7 +3031,7 @@ mod tests {
         let owner_pin =
             d.team.state.as_ref().unwrap().verified_members[&owner.id().to_hex()].clone();
         let local = d.team.device.as_ref().unwrap().keys().unwrap();
-        RecordBody::new(SharedObject::Members {
+        RecordBody::new(SharedObject::Members(SharedMembers {
             members: vec![
                 owner_pin.shared(),
                 VerifiedMember {
@@ -3014,7 +3049,8 @@ mod tests {
                 }
                 .shared(),
             ],
-        })
+            ..Default::default()
+        }))
     }
 
     // Reload only durable state; do not accidentally save the old process's RAM.

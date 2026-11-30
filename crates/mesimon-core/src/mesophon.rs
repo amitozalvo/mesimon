@@ -222,6 +222,11 @@ pub enum Request {
         /// `Prompt`'s. Sent only to a host that says `ask_pictures`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uploads: Vec<String>,
+        /// The seat's computer to start it on (T-1612), a device id from the
+        /// board reply's `peer_hosts`. Absent, this host. Sent only to a
+        /// host that lists peer hosts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     /// Retitle a ticket (T-530): the board's rename from a phone. A blank
     /// title is refused; the host scrubs and caps it as it does the desk's.
@@ -1132,6 +1137,21 @@ pub fn is_hand_reason(rows: &[TranscriptRow], i: usize) -> bool {
         && is_raise_hand(step_tool(&step.text))
 }
 
+/// One of the person's other computers in a board's seat (T-1612), as the
+/// board reply lists it for a start to name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerHost {
+    /// The computer's device id, hex: what `Start`'s `host` names.
+    pub device: String,
+    pub display_name: String,
+    /// It wrote its presence recently enough to take a start.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub online: bool,
+    /// Tickets whose agents run there, by ULID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
@@ -1195,6 +1215,11 @@ pub enum Reply {
         /// and from an older host.
         #[serde(default, skip_serializing_if = "is_false")]
         content_only: bool,
+        /// The person's other computers in this board's seat (T-1612), which
+        /// a start may name. Absent on a board with no seat, and from an
+        /// older host.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        peer_hosts: Vec<PeerHost>,
     },
     TicketDetail {
         ticket: Box<Ticket>,
@@ -1674,6 +1699,7 @@ mod tests {
             has_crown_docs: None,
             read_only: false,
             content_only: false,
+            peer_hosts: vec![],
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(
@@ -1694,6 +1720,20 @@ mod tests {
             panic!("board")
         };
         assert!(read_only && content_only, "a joined viewer's board says what it cannot do");
+        let host = PeerHost {
+            device: "ab".repeat(16),
+            display_name: "Studio".into(),
+            online: true,
+            tickets: vec!["01J".into()],
+        };
+        let Reply::Board { peer_hosts, .. } = serde_json::from_value(serde_json::json!({
+            "result":"board","title":"b","columns":[],"tickets":[],
+            "peer_hosts":[serde_json::to_value(&host).unwrap()],
+        }))
+        .unwrap() else {
+            panic!("board")
+        };
+        assert_eq!(peer_hosts, vec![host], "a seat's board names the other computers");
         let created = serde_json::to_value(Reply::Created {
             ticket: "01J".into(),
             key: "T-7".into(),
@@ -1917,11 +1957,12 @@ mod tests {
     /// parses: the words are then the ticket's own.
     #[test]
     fn a_start_names_its_ticket_and_at_most_a_prompt() {
-        let Request::Start { ticket, prompt, tier, uploads } =
+        let Request::Start { ticket, prompt, tier, uploads, host } =
             serde_json::from_str(r#"{"op":"start","ticket":"01J"}"#).unwrap()
         else {
             panic!("start")
         };
+        assert_eq!(host, None, "absent, this host");
         assert_eq!(ticket, "01J");
         assert_eq!((prompt, tier), (None, None));
         assert!(uploads.is_empty());
@@ -1932,6 +1973,13 @@ mod tests {
             panic!("start")
         };
         assert_eq!(tier.as_deref(), Some("coder"));
+        // T-1612: a start may name another computer of the seat.
+        let Request::Start { host, .. } =
+            serde_json::from_str(r#"{"op":"start","ticket":"01J","host":"ab"}"#).unwrap()
+        else {
+            panic!("start")
+        };
+        assert_eq!(host.as_deref(), Some("ab"));
         let Request::Start { prompt, .. } =
             serde_json::from_str(r#"{"op":"start","ticket":"01J","prompt":"fix the test"}"#)
                 .unwrap()

@@ -349,7 +349,10 @@ mod tests {
     use mesimon_core::team::SharedObject;
 
     fn body(title: &str) -> RecordBody {
-        RecordBody::new(SharedObject::Board { title: title.into() })
+        RecordBody::new(SharedObject::Board(mesimon_core::team::SharedBoard {
+            title: title.into(),
+            ..Default::default()
+        }))
     }
 
     #[test]
@@ -391,6 +394,8 @@ mod tests {
                 status: mesimon_team::wire::MemberStatus::Active,
                 proof: None,
                 epochs: vec![0],
+                standing: Default::default(),
+                link_proof: None,
             });
             state.add_key(0, &BoardKey::generate());
             state.schema_version = 1;

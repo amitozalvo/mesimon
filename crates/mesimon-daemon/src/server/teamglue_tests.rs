@@ -89,6 +89,8 @@ impl Bed {
             status: MemberStatus::Active,
             proof: None,
             epochs: vec![0],
+            standing: Default::default(),
+            link_proof: None,
         });
         d.team.state = Some(state);
         Self { d, author, jobs: rx, _dir: dir }
@@ -165,6 +167,7 @@ fn ticket(title: &str) -> RecordBody {
         archived: false,
         notes: Vec::new(),
         deleted: false,
+        ..Default::default()
     }))
 }
 
@@ -1103,7 +1106,10 @@ fn an_honest_record_past_a_rejected_head_applies_and_retires_it() {
 }
 
 fn directory(members: &[VerifiedMember]) -> RecordBody {
-    RecordBody::new(SharedObject::Members { members: members.iter().map(|m| m.shared()).collect() })
+    RecordBody::new(SharedObject::Members(SharedMembers {
+        members: members.iter().map(|m| m.shared()).collect(),
+        ..Default::default()
+    }))
 }
 
 /// T-1613: the owner renaming itself must not lock every member out of its
@@ -1131,7 +1137,7 @@ fn an_owner_rename_keeps_its_later_directories_verifiable() {
     let other = DeviceKeys::generate();
     let swapped = VerifiedMember { public: other.public(), ..renamed.clone() };
     let mut entries = directory(&[renamed.clone(), dana.clone()]);
-    if let SharedObject::Members { members } = &mut entries.object {
+    if let SharedObject::Members(SharedMembers { members, .. }) = &mut entries.object {
         let kex = swapped.shared().kex;
         members[0].kex = kex;
     }
@@ -1161,6 +1167,8 @@ fn a_renamed_owner_publishes_its_directory_under_the_new_name() {
     assert_eq!(b.state().verified_members[&me].display_name, "Dana R.");
     let members = ObjectId(MEMBERS_OBJECT).to_hex();
     let entry = b.state().outbox.iter().find(|o| o.object == members).expect("directory queued");
-    let SharedObject::Members { members } = &entry.body.object else { panic!("directory") };
+    let SharedObject::Members(SharedMembers { members, .. }) = &entry.body.object else {
+        panic!("directory")
+    };
     assert_eq!(members.iter().find(|m| m.device == me).unwrap().display_name, "Dana R.");
 }

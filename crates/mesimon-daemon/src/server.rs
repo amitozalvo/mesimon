@@ -4633,6 +4633,17 @@ impl Daemon {
             Command::JoinBoard { code } => self.team_join(code),
             Command::LeaveBoard => self.team_leave(),
             Command::TeamRefresh => self.team_refresh(),
+            // The seat (T-1612): the wire and its authorization are here;
+            // the link engine that answers them is not in this build.
+            Command::TeamMintLink
+            | Command::TeamClaimLink { .. }
+            | Command::TeamConfirmLink { .. }
+            | Command::TeamReleaseSeatDevice { .. } => {
+                Response::Err { message: "linking another computer is not in this build".into() }
+            }
+            Command::SpawnSessionTakeover { .. } => Response::Err {
+                message: "taking an agent over from another computer is not in this build".into(),
+            },
             Command::AddColumn { name, after } => self.add_column(name, after),
             Command::RenameColumn { name, to } => self.rename_column(&name, &to),
             Command::DeleteColumn { name } => self.delete_column(&name),

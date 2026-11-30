@@ -11,7 +11,47 @@ use serde::{Deserialize, Serialize};
 
 /// The plaintext schema version inside a sealed record. A record from a
 /// newer build is kept as bytes and applied when the daemon is upgraded.
-pub const RECORD_SCHEMA: u32 = 2;
+/// Schema 3 (T-1612) is the multi-computer seat: the tag vocabulary,
+/// attachments, column settings and the seat plane's objects.
+pub const RECORD_SCHEMA: u32 = 3;
+
+/// The cap on a seat's shared `CROWN.md`: a note's, so the crown doc reads
+/// and caps as a note does.
+pub const CROWN_DOC_MAX_BYTES: usize = 32_768;
+const _: () = assert!(CROWN_DOC_MAX_BYTES == crate::board::NOTE_MAX_BYTES);
+
+/// A sealed record's plaintext read schema first (T-1612): the envelope
+/// parses whatever the object is, so a record from a newer build is known
+/// by its schema before its object, whose kinds this build may not have,
+/// is read at all.
+#[derive(Debug, Deserialize)]
+pub struct RawRecordEnvelope<'a> {
+    pub schema: u32,
+    #[serde(borrow)]
+    pub object: &'a serde_json::value::RawValue,
+}
+
+/// What a record's plaintext is, read schema first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedRecord {
+    Current(RecordBody),
+    /// Written by a newer build: kept as bytes until this one is upgraded.
+    Newer {
+        schema: u32,
+    },
+}
+
+/// Read a record's plaintext: the envelope, then the object only when this
+/// build knows its schema. An unreadable envelope, or an object of a known
+/// schema this build cannot read, is an error.
+pub fn parse_record(bytes: &[u8]) -> Result<ParsedRecord, serde_json::Error> {
+    let envelope: RawRecordEnvelope<'_> = serde_json::from_slice(bytes)?;
+    if envelope.schema > RECORD_SCHEMA {
+        return Ok(ParsedRecord::Newer { schema: envelope.schema });
+    }
+    let object = serde_json::from_str(envelope.object.get())?;
+    Ok(ParsedRecord::Current(RecordBody { schema: envelope.schema, object }))
+}
 
 /// The hosted relay (T-514): what the sign-in's relay field holds before a
 /// person types. No pin: it presents a public certificate, verified against
@@ -85,21 +125,296 @@ pub fn looks_like_license_key(text: &str) -> bool {
 /// per note (its body), one for the column list, one for the board's own
 /// name. The object id of a ticket or a note is its ULID, so nothing maps
 /// local ids to shared ones.
+///
+/// Schema 3 (T-1612) turned the three singletons into structs, whose JSON is
+/// the struct variant's they were, and added the tag vocabulary, attachment
+/// chunks and the seat plane: objects one person's computers share among
+/// themselves, sealed under the seat key, which teammates never hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SharedObject {
     Ticket(SharedTicket),
     Note(SharedNote),
-    Columns {
-        names: Vec<String>,
-    },
-    Board {
-        title: String,
-    },
+    Columns(SharedColumns),
+    Board(SharedBoard),
     /// Owner-signed authority for peer authors, carried inside the sealed record.
-    Members {
-        members: Vec<SharedMember>,
-    },
+    Members(SharedMembers),
+    /// The board's tag vocabulary, at [`TAGS_OBJECT`].
+    Tags(SharedTags),
+    /// One chunk of a note's attachment, at a `0x01` id.
+    AttachmentChunk(SharedAttachmentChunk),
+    /// The seat keys, wrapped to each verified co-owner, at
+    /// [`SEAT_VAULT_OBJECT`]: the one seat-plane object sealed under the
+    /// board key, since it carries the seat keys themselves.
+    SeatVault(SharedSeatVault),
+    /// The seat's own `CROWN.md`, at [`SEAT_CROWN_DOC_OBJECT`].
+    SeatCrownDoc(SharedCrownDoc),
+    /// One ticket's hands, at its blinded `0x03 0x01` id.
+    SeatHands(SharedSeatHands),
+    /// What one host of the seat runs, at its `0x03 0x02` id.
+    SeatPresence(SharedSeatPresence),
+    /// The seat's Remote Control pairings, at [`SEAT_CONTROL_OBJECT`].
+    SeatControl(SharedSeatControl),
+}
+
+impl SharedObject {
+    /// Written only by a schema-3 build: tags, attachments and the seat.
+    pub fn is_schema_3_kind(&self) -> bool {
+        matches!(
+            self,
+            SharedObject::Tags(_)
+                | SharedObject::AttachmentChunk(_)
+                | SharedObject::SeatVault(_)
+                | SharedObject::SeatCrownDoc(_)
+                | SharedObject::SeatHands(_)
+                | SharedObject::SeatPresence(_)
+                | SharedObject::SeatControl(_)
+        )
+    }
+    /// Sealed under the seat key: the seat plane less its vault.
+    pub fn is_seat_sealed(&self) -> bool {
+        matches!(
+            self,
+            SharedObject::SeatCrownDoc(_)
+                | SharedObject::SeatHands(_)
+                | SharedObject::SeatPresence(_)
+                | SharedObject::SeatControl(_)
+        )
+    }
+}
+
+/// The column list, and from schema 3 each column's shared settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedColumns {
+    pub names: Vec<String>,
+    /// One per named column that has a setting worth sharing; a column
+    /// absent here has every default. Absent from a schema-2 record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<SharedColumn>,
+}
+
+/// A column's settings every member's board reads the same way: what the
+/// column is for and what it admits. How an agent runs there stays on each
+/// machine, as a ticket's execution policy does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedColumn {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A ticket landing here starts its agent on the seat's host.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_run: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reclaim: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refuses_new: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_merge: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_ticked: bool,
+}
+
+/// The board's own name, and from schema 3 its key counter and repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedBoard {
+    pub title: String,
+    /// The owner's `Board::next_key`: a co-owner mints `T-<n>` keys past
+    /// it, and a key minted while offline is provisional until then.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_key: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_fingerprint: Option<RepoFingerprint>,
+}
+
+/// What names the board's repository without a path: a linked computer
+/// opens the board only over a checkout of the same history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoFingerprint {
+    /// The repository's root commits, sorted, hex: the history's origin.
+    #[serde(default)]
+    pub roots: Vec<String>,
+}
+
+impl RepoFingerprint {
+    /// A checkout matches when it shares a root commit. An empty
+    /// fingerprint (a board with no commit yet) matches only an empty one.
+    pub fn matches(&self, other: &RepoFingerprint) -> bool {
+        if self.roots.is_empty() || other.roots.is_empty() {
+            return self.roots.is_empty() && other.roots.is_empty();
+        }
+        self.roots.iter().any(|r| other.roots.contains(r))
+    }
+}
+
+/// The member directory, and from schema 3 the seat: the board's genesis
+/// owner and the certificates and revocations that make other devices its
+/// co-owners. Hex, as [`SharedMember`]'s keys are.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedMembers {
+    pub members: Vec<SharedMember>,
+    /// The device id that created the board, hex: every seat cert chains
+    /// back to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seat_certs: Vec<SharedSeatCert>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revocations: Vec<SharedSeatRevocation>,
+}
+
+/// A device's two public keys, hex: `mesimon_team::crypto::DevicePublic`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedDevicePublic {
+    pub sign: String,
+    pub kex: String,
+}
+
+/// `mesimon_team::crypto::SeatCert` in its own JSON, which this crate
+/// carries without the crypto to check it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSeatCert {
+    pub version: u32,
+    pub board: String,
+    pub issuer: String,
+    pub subject: SharedDevicePublic,
+    pub issued_epoch: u32,
+    pub issued_at: u64,
+    pub signature: String,
+}
+
+/// `mesimon_team::crypto::SeatRevocation` in its own JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSeatRevocation {
+    pub version: u32,
+    pub board: String,
+    pub revoked: String,
+    pub by: String,
+    pub new_epoch: u32,
+    pub revoked_at: u64,
+    pub signature: String,
+}
+
+/// `mesimon_team::crypto::WrappedKey` in its own JSON: one seat key at one
+/// epoch, wrapped to one co-owner.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedWrappedKey {
+    pub epoch: u32,
+    pub recipient: String,
+    pub sender: String,
+    pub ephemeral: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub signature: String,
+}
+
+/// The board's tag vocabulary, as the registry keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedTags {
+    #[serde(default)]
+    pub tags: Vec<crate::board::Tag>,
+}
+
+/// What a note says of one attachment; the bytes are chunk objects.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAttachmentManifest {
+    pub name: String,
+    #[serde(default)]
+    pub content_type: String,
+    pub size: u64,
+    /// The whole file's SHA-256, hex: what each chunk's id is derived from.
+    pub sha256: String,
+    pub chunks: u16,
+}
+
+/// The most bytes one attachment chunk carries, before hex: twice this
+/// stays well under a sealed record's cap.
+pub const ATTACHMENT_CHUNK_BYTES: usize = 96 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedAttachmentChunk {
+    /// The manifest's `sha256`.
+    pub manifest: String,
+    pub index: u16,
+    /// The chunk's bytes, hex.
+    pub data: String,
+}
+
+/// The seat vault: every seat key `0..=epoch`, each wrapped to each
+/// verified co-owner, inside a record sealed under the board key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSeatVault {
+    pub epoch: u32,
+    #[serde(default)]
+    pub wraps: Vec<SharedWrappedKey>,
+}
+
+/// The seat's `CROWN.md`, capped as a note is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedCrownDoc {
+    pub body: String,
+}
+
+impl SharedCrownDoc {
+    /// The doc as it is shared: scrubbed and capped at
+    /// [`CROWN_DOC_MAX_BYTES`] by [`crate::board::sanitize_note`].
+    pub fn new(raw: &str) -> Self {
+        Self { body: crate::board::sanitize_note(raw) }
+    }
+}
+
+/// One ticket's hands, shared between the seat's computers only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSeatHands {
+    pub ticket: ulid::Ulid,
+    #[serde(default)]
+    pub hands: crate::hand::Hands,
+}
+
+/// What one host of the seat runs: which tickets' agents are on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSeatPresence {
+    /// The host's device id, hex.
+    pub host: String,
+    pub display_name: String,
+    /// Epoch ms the host last wrote this.
+    pub at_ms: u64,
+    #[serde(default)]
+    pub tickets: Vec<SharedSeatRun>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSeatRun {
+    pub ticket: ulid::Ulid,
+    /// `working` | `idle` | `asleep` | `needs_you`: words, so a newer host
+    /// never blanks an older one.
+    pub state: String,
+}
+
+/// The seat's Remote Control pairings: per host, the control board it runs
+/// for this team board and the browsers paired to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSeatControl {
+    #[serde(default)]
+    pub hosts: Vec<SharedControlHost>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedControlHost {
+    /// Device id, hex.
+    pub host: String,
+    /// The Remote Control board id, hex.
+    pub control_board: String,
+    /// Paired browser device ids, hex.
+    #[serde(default)]
+    pub browsers: Vec<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One identity authorized by the board owner. Keys are hex so core stays
@@ -116,7 +431,7 @@ pub struct SharedMember {
 
 /// A ticket's shared scalars. Nothing here is a session, a worktree, an
 /// execution policy or a path: those stay on the machine they belong to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedTicket {
     pub title: String,
     pub column: String,
@@ -135,14 +450,50 @@ pub struct SharedTicket {
     /// that was offline does not resurrect it.
     #[serde(default)]
     pub deleted: bool,
+    /// The board's `T-<n>` once the genesis owner's counter assigned it; a
+    /// ticket a co-owner filed offline reads [`provisional_key`] until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_key: Option<u64>,
+    /// The tags it wears, by name: the vocabulary ([`SharedTags`]) gives
+    /// each its group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Words from outside the seat (a teammate, an import) reached it: the
+    /// ticket starts only at its owner's keyboard.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tainted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedNote {
     pub ticket: ulid::Ulid,
     pub body: String,
     #[serde(default)]
     pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<SharedAttachmentManifest>,
+}
+
+/// A ticket's key before the genesis owner numbers it: `P-` and the last
+/// eight characters of its ULID, lowercase, so a key minted on two
+/// computers at once never reads as the same `T-<n>`.
+pub fn provisional_key(ticket: ulid::Ulid) -> String {
+    let text = ticket.to_string();
+    format!("P-{}", text[text.len() - 8..].to_ascii_lowercase())
+}
+
+/// The eight characters of a provisional key, lowercase, or `None` for
+/// anything else. Case is the reader's.
+pub fn parse_provisional_key(key: &str) -> Option<String> {
+    let tail = key.strip_prefix("P-").or_else(|| key.strip_prefix("p-"))?;
+    let crockford =
+        |c: char| c.is_ascii_digit() || (c.is_ascii_alphabetic() && !"ILOUilou".contains(c));
+    (tail.len() == 8 && tail.chars().all(crockford)).then(|| tail.to_ascii_lowercase())
+}
+
+/// Whether `key` is `ticket`'s provisional key.
+pub fn is_provisional_key_of(key: &str, ticket: ulid::Ulid) -> bool {
+    parse_provisional_key(key).is_some_and(|tail| provisional_key(ticket)[2..] == tail)
 }
 
 /// The fixed object ids of the two singletons. Ticket and note ids are
@@ -153,6 +504,43 @@ pub const BOARD_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 
 /// The owner's authenticated member directory.
 pub const MEMBERS_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3];
+
+// Schema 3's reserved ids (T-1612). Six zero bytes, then the plane at byte 6:
+// `0x00` the singletons above, `0x01` attachment chunks (`[0;6] 0x01 sha9`,
+// minted by `mesimon_team::crypto::ObjectId::attachment_chunk`), `0x02` the
+// tags, `0x03` the seat, whose kind is byte 7. A ticket's hands
+// (`[0;6] 0x03 0x01 hmac8`) are blinded by the seat id key and minted by
+// `ObjectId::seat_hands`; the rest are fixed or need no secret.
+
+/// Byte 6 of a reserved id.
+pub const PLANE_BOARD: u8 = 0x00;
+pub const PLANE_ATTACHMENT: u8 = 0x01;
+pub const PLANE_TAGS: u8 = 0x02;
+pub const PLANE_SEAT: u8 = 0x03;
+
+/// The board's tag vocabulary.
+pub const TAGS_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+/// The seat keys, wrapped to each co-owner, under the board key.
+pub const SEAT_VAULT_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 1];
+/// The seat's `CROWN.md`.
+pub const SEAT_CROWN_DOC_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0, 1];
+/// The seat's Remote Control pairings.
+pub const SEAT_CONTROL_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x03, 0x05, 0, 0, 0, 0, 0, 0, 0, 1];
+
+/// One host's presence: `[0;6] 0x03 0x02` and the first eight bytes of its
+/// device id.
+pub fn seat_presence_object(host_device: [u8; 16]) -> [u8; 16] {
+    let mut id = [0u8; 16];
+    id[6] = PLANE_SEAT;
+    id[7] = 0x02;
+    id[8..].copy_from_slice(&host_device[..8]);
+    id
+}
+
+/// The plane of a reserved id, or `None` for a ULID's.
+pub fn plane_of(id: &[u8; 16]) -> Option<u8> {
+    (id[..6] == [0; 6]).then_some(id[6])
+}
 
 /// A sealed record's plaintext, versioned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,20 +731,233 @@ mod tests {
             archived: false,
             notes: vec![ulid::Ulid::nil()],
             deleted: false,
+            ..Default::default()
         }));
         let text = serde_json::to_string(&body).unwrap();
-        assert!(text.contains("\"schema\":2"));
+        assert!(text.contains("\"schema\":3"));
         assert_eq!(serde_json::from_str::<RecordBody>(&text).unwrap(), body);
-        let columns =
-            serde_json::to_string(&SharedObject::Columns { names: vec!["TODO".into()] }).unwrap();
-        assert!(columns.starts_with("{\"kind\":\"columns\""));
+        let columns = serde_json::to_string(&SharedObject::Columns(SharedColumns {
+            names: vec!["TODO".into()],
+            columns: vec![],
+        }))
+        .unwrap();
+        assert_eq!(columns, r#"{"kind":"columns","names":["TODO"]}"#);
+    }
+
+    /// Every object a schema-2 build wrote reads in this one as it was, and
+    /// what schema 3 adds stays off the wire while it is default, so the
+    /// singletons' JSON is the struct variants' they replaced.
+    #[test]
+    fn a_schema_2_record_reads_and_writes_as_it_did() {
+        let ticket = ulid::Ulid::from_parts(1_796_000_000_000, 7);
+        let v2 = [
+            format!(
+                r#"{{"schema":2,"object":{{"kind":"ticket","title":"t","column":"TODO","order":"a0","created_at":"@1","created_by":"local","archived":false,"notes":["{ticket}"],"deleted":false}}}}"#
+            ),
+            format!(r#"{{"schema":2,"object":{{"kind":"note","ticket":"{ticket}","body":"b","deleted":false}}}}"#),
+            r#"{"schema":2,"object":{"kind":"columns","names":["TODO","DONE"]}}"#.into(),
+            r#"{"schema":2,"object":{"kind":"board","title":"Board"}}"#.into(),
+            r#"{"schema":2,"object":{"kind":"members","members":[{"device":"d","sign":"s","kex":"k","display_name":"Dana","role":"owner","active":true}]}}"#.into(),
+        ];
+        for text in &v2 {
+            let body: RecordBody = serde_json::from_str(text).unwrap();
+            assert_eq!(body.schema, 2);
+            let Ok(ParsedRecord::Current(parsed)) = parse_record(text.as_bytes()) else {
+                panic!("{text}")
+            };
+            assert_eq!(parsed, body);
+            // Written back, the object is byte-for-byte what it was.
+            let object: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(serde_json::to_value(&body.object).unwrap(), object["object"], "{text}");
+        }
+        let SharedObject::Ticket(t) = serde_json::from_str::<RecordBody>(&v2[0]).unwrap().object
+        else {
+            panic!("ticket")
+        };
+        assert_eq!((t.canonical_key, t.tags.is_empty(), t.tainted), (None, true, false));
+        let SharedObject::Board(b) = serde_json::from_str::<RecordBody>(&v2[3]).unwrap().object
+        else {
+            panic!("board")
+        };
+        assert_eq!((b.next_key, b.repo_fingerprint), (0, None));
+        let SharedObject::Members(m) = serde_json::from_str::<RecordBody>(&v2[4]).unwrap().object
+        else {
+            panic!("members")
+        };
+        assert!(m.genesis_owner.is_none() && m.seat_certs.is_empty() && m.revocations.is_empty());
+        assert_eq!(m.members.len(), 1);
+    }
+
+    #[test]
+    fn schema_3_fields_and_kinds_round_trip() {
+        let ticket = ulid::Ulid::from_parts(1_796_000_000_000, 9);
+        let objects = [
+            SharedObject::Ticket(SharedTicket {
+                title: "t".into(),
+                canonical_key: Some(41),
+                tags: vec!["FEATURE".into()],
+                tainted: true,
+                ..Default::default()
+            }),
+            SharedObject::Note(SharedNote {
+                ticket,
+                body: "see the picture".into(),
+                deleted: false,
+                attachments: vec![SharedAttachmentManifest {
+                    name: "shot.png".into(),
+                    content_type: "image/png".into(),
+                    size: 10,
+                    sha256: "ab".repeat(32),
+                    chunks: 1,
+                }],
+            }),
+            SharedObject::Columns(SharedColumns {
+                names: vec!["TODO".into()],
+                columns: vec![SharedColumn {
+                    name: "TODO".into(),
+                    description: Some("soon".into()),
+                    requires_merge: true,
+                    ..Default::default()
+                }],
+            }),
+            SharedObject::Board(SharedBoard {
+                title: "b".into(),
+                next_key: 42,
+                repo_fingerprint: Some(RepoFingerprint { roots: vec!["c0ffee".into()] }),
+            }),
+            SharedObject::Members(SharedMembers {
+                members: vec![],
+                genesis_owner: Some("00".repeat(16)),
+                seat_certs: vec![SharedSeatCert { version: 2, ..Default::default() }],
+                revocations: vec![SharedSeatRevocation { version: 2, ..Default::default() }],
+            }),
+            SharedObject::Tags(SharedTags {
+                tags: vec![crate::board::Tag { name: "BUG".into(), group: 1, color: Some(2) }],
+            }),
+            SharedObject::AttachmentChunk(SharedAttachmentChunk {
+                manifest: "ab".repeat(32),
+                index: 0,
+                data: "00ff".into(),
+            }),
+            SharedObject::SeatVault(SharedSeatVault {
+                epoch: 1,
+                wraps: vec![SharedWrappedKey { epoch: 0, ..Default::default() }],
+            }),
+            SharedObject::SeatCrownDoc(SharedCrownDoc::new("# Crown\n")),
+            SharedObject::SeatHands(SharedSeatHands { ticket, hands: Default::default() }),
+            SharedObject::SeatPresence(SharedSeatPresence {
+                host: "11".repeat(16),
+                display_name: "Studio".into(),
+                at_ms: 1,
+                tickets: vec![SharedSeatRun { ticket, state: "working".into() }],
+            }),
+            SharedObject::SeatControl(SharedSeatControl {
+                hosts: vec![SharedControlHost {
+                    host: "11".repeat(16),
+                    control_board: "22".repeat(16),
+                    browsers: vec!["33".repeat(16)],
+                }],
+            }),
+        ];
+        let kinds = [
+            "ticket",
+            "note",
+            "columns",
+            "board",
+            "members",
+            "tags",
+            "attachment_chunk",
+            "seat_vault",
+            "seat_crown_doc",
+            "seat_hands",
+            "seat_presence",
+            "seat_control",
+        ];
+        for (object, kind) in objects.into_iter().zip(kinds) {
+            let body = RecordBody::new(object);
+            let text = serde_json::to_string(&body).unwrap();
+            assert!(text.contains(&format!(r#""kind":"{kind}""#)), "{text}");
+            assert_eq!(parse_record(text.as_bytes()).unwrap(), ParsedRecord::Current(body.clone()));
+            let new_kind = !matches!(kind, "ticket" | "note" | "columns" | "board" | "members");
+            assert_eq!(body.object.is_schema_3_kind(), new_kind, "{kind}");
+            assert_eq!(
+                body.object.is_seat_sealed(),
+                matches!(kind, "seat_crown_doc" | "seat_hands" | "seat_presence" | "seat_control"),
+                "{kind}"
+            );
+        }
+    }
+
+    /// The envelope is read before the object: a newer build's record, with a
+    /// kind this build has never heard of, is known by its schema and kept,
+    /// never refused as unreadable.
+    #[test]
+    fn a_record_is_read_schema_first() {
+        let newer = br#"{"schema":4,"object":{"kind":"hologram","beams":3}}"#;
+        assert!(serde_json::from_slice::<RecordBody>(newer).is_err(), "the old road refused it");
+        assert_eq!(parse_record(newer).unwrap(), ParsedRecord::Newer { schema: 4 });
+        let unknown_now = br#"{"schema":3,"object":{"kind":"hologram"}}"#;
+        assert!(parse_record(unknown_now).is_err());
+        assert!(parse_record(br#"{"object":{}}"#).is_err());
+        assert!(parse_record(b"not json").is_err());
+        let envelope: RawRecordEnvelope<'_> =
+            serde_json::from_slice(br#"{"schema":3,"object":{"kind":"board","title":"x"}}"#)
+                .unwrap();
+        assert_eq!(envelope.schema, 3);
+        assert_eq!(envelope.object.get(), r#"{"kind":"board","title":"x"}"#);
+    }
+
+    #[test]
+    fn the_crown_doc_is_capped_and_scrubbed_as_a_note() {
+        let doc = SharedCrownDoc::new(&format!("a\u{1b}[31mb\n{}", "x".repeat(40_000)));
+        assert!(doc.body.len() <= CROWN_DOC_MAX_BYTES);
+        assert!(!doc.body.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_provisional_key_names_its_ulid_tail() {
+        let ticket: ulid::Ulid = "01KBZQ0F2M7XGN4D9W3HVTRS8Y".parse().unwrap();
+        let key = provisional_key(ticket);
+        assert_eq!(key, "P-3hvtrs8y");
+        assert_eq!(parse_provisional_key(&key).as_deref(), Some("3hvtrs8y"));
+        assert_eq!(parse_provisional_key("p-3HVTRS8Y").as_deref(), Some("3hvtrs8y"));
+        assert!(is_provisional_key_of("P-3HVTRS8Y", ticket));
+        assert!(!is_provisional_key_of(&provisional_key(ulid::Ulid::new()), ticket));
+        for bad in ["T-12", "P-3hvtrs8", "P-3hvtrs8yy", "P-3hvtrsiy", "3hvtrs8y", "P-", ""] {
+            assert_eq!(parse_provisional_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn reserved_ids_name_their_plane_and_are_sixteen_bytes() {
+        let host = [0xab; 16];
+        let presence = seat_presence_object(host);
+        let fixed = [
+            (COLUMNS_OBJECT, PLANE_BOARD),
+            (BOARD_OBJECT, PLANE_BOARD),
+            (MEMBERS_OBJECT, PLANE_BOARD),
+            (TAGS_OBJECT, PLANE_TAGS),
+            (SEAT_VAULT_OBJECT, PLANE_SEAT),
+            (SEAT_CROWN_DOC_OBJECT, PLANE_SEAT),
+            (SEAT_CONTROL_OBJECT, PLANE_SEAT),
+            (presence, PLANE_SEAT),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (id, plane) in fixed {
+            assert_eq!(plane_of(&id), Some(plane));
+            assert!(seen.insert(id), "{id:?} collides");
+            assert!(ulid::Ulid::from_bytes(id).timestamp_ms() < 1_000_000_000_000);
+        }
+        assert_eq!(presence[7], 0x02);
+        assert_eq!(presence[8..], host[..8]);
+        assert_eq!(plane_of(&ulid::Ulid::new().to_bytes()), None);
     }
 
     #[test]
     fn the_singleton_ids_cannot_be_ulids() {
         // A ULID's first six bytes are a millisecond timestamp; the year 2000
         // already has a non-zero first byte.
-        for id in [COLUMNS_OBJECT, BOARD_OBJECT, MEMBERS_OBJECT] {
+        for id in [COLUMNS_OBJECT, BOARD_OBJECT, MEMBERS_OBJECT, TAGS_OBJECT, SEAT_VAULT_OBJECT] {
             assert_eq!(id[0], 0);
             assert!(ulid::Ulid::from_bytes(id).timestamp_ms() < 1_000_000_000_000);
         }

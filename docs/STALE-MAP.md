@@ -55133,3 +55133,57 @@ receded page, and nothing unsent ever drawn in the conversation. [Contract](phas
   sheet scrolls to keep it in view. The lit-row scan reads the gutter's first cell in the
   needs-you ink alone. Each pinned by a `phase2_answers` test (or `ticket::answers`' own) that
   fails with its fix reverted; no golden moved.
+
+## Teams: the seat's crypto, `LINK-` codes, relay wire and schema-3 types (T-1615, 2026-11-30)
+
+Part of T-1612 (Teams enable, Stage 1 / slice C1, spec T-1614 rev. 2 with amendments A1–A6): the
+types the relay (C2) and the daemon's link engine (C3) build on, with no behaviour of their own
+yet. The Teams gate (`MESIMON_TEAMS=1`) is unchanged.
+
+- **`mesimon-team::crypto`.** `SeatCert` (v2: board, issuer, subject keys, epoch, unix seconds)
+  and `SeatRevocation` (v2, `by != revoked` at sign and at verify), each Ed25519 over its own
+  `Transcript` domain, with `sign`/`verify`. `SeatKey` wraps by the board key's road under
+  `"mesimon-team seat-wrap v1"` (`wrap_seat_key`/`unwrap_seat_key`; the wrap code took a domain
+  parameter, the board key's bytes are unchanged) and seals seat-plane records with the board
+  record machinery (`as_record_key`). `derive_seat_id_key` (HKDF, salt `mesimon-seat-obj-id v1`)
+  blinds `ObjectId::seat_hands`. `DeviceId` is still the v1 SHA-256 prefix; no dependency added.
+  `MAX_SEAT_DEVICES = 3`, `MAX_SEAT_HISTORY = 32`.
+- **`mesimon-team::link`.** `LinkCode`: 160 random bits as `LINK-` + 8×4 Crockford, prefix
+  required (an invite code never parses as one, nor one as an invite). HKDF (salt
+  `mesimon-team link v2`) derives `claim_id`, `mac_key`, `sas_key`; only `claim_id` and its hash
+  reach the wire. Granter tag, claimer proof (both HMAC, `verify_slice`, constant time) and the
+  `XXX-XXX` SAS over board and both devices' keys. `LINK_TTL_SECS = 600`.
+- **Wire.** `Member` gains `standing` (`active` default, omitted) and `link_proof` (omitted when
+  none), so an old relay's rows and an old relay's parser are untouched. `SeatDeviceEntry`; the
+  seven requests and four answers of the contract; `ErrorCode::SeatFull`, `LinkInvalid`.
+  Plane predicates on `ObjectId`.
+- **Core.** `RECORD_SCHEMA = 3`; `RawRecordEnvelope` and `parse_record` read the schema before
+  the object, so a newer kind is `Newer`, never unreadable. The singletons became structs
+  (`SharedColumns`, `SharedBoard`, `SharedMembers`) whose JSON is the struct variants' they were
+  (pinned by `a_schema_2_record_reads_and_writes_as_it_did`); the additive fields are defaulted and
+  omitted when default. Seven new kinds; reserved 16-byte ids (`TAGS_OBJECT`, `SEAT_*_OBJECT`,
+  `seat_presence_object`, `plane_of`); `CROWN_DOC_MAX_BYTES = 32_768` via `sanitize_note`;
+  `provisional_key` (`P-` + the ULID's last eight, lowercase) and its parser. Seat artifacts ride
+  core as hex mirrors (`SharedSeatCert`, `SharedSeatRevocation`, `SharedWrappedKey`) whose JSON a
+  team test proves identical both ways, with the planes both crates spell. `PeerHost` and
+  `Reply::Board.peer_hosts`; `Request::Start.host`.
+- **Commands.** `TeamMintLink`, `TeamClaimLink { code, allow_empty_repo }`, `TeamConfirmLink`,
+  `TeamReleaseSeatDevice` and `SpawnSessionTakeover` are `Action::Seat`, allowed to
+  `Principal::Local` alone on any resource and absent from `agent_allows`. No `TrustTicket` (A5).
+
+Decided here: **the takeover is a command, not a `SpawnSession` field.** A field would touch 127
+literals across 60 e2e files, and a flag on the shared start would let any principal that may
+start (a phone, the crown, a rule) also try a takeover; a command of its own is the keyboard's
+by authorization. **No `ErrorCode::RepoMismatch`**: the fingerprint is sealed, so the relay
+cannot judge it; the claimer refuses in its own words. **Derived ids live in the team crate**
+(they need SHA-256 and HMAC; core has neither), fixed ones in core.
+
+This build's daemon applies none of it: a schema-3 kind is `Rejected` before any write, the seat
+commands answer "not in this build", and a Mesophon start naming a host is rejected. Known cost of
+the bump: a schema-2 peer defers every record this build writes, and the schema in every digest
+moves, so each object is republished once. Both are inside the gate.
+
+Verified: `cargo ut` (one daemon red, `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`,
+passed alone three times: a rerun under load, untouched by this diff); `cargo build --workspace
+--tests`; `relay_sign_in_e2e` and `agy_e2e`; `git diff --check`. `command.rs`, `mcp.rs`,
+`authorize.rs` and the record schema changed, so the full workspace suite is owed after merge.

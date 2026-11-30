@@ -25,6 +25,12 @@ pub const MAX_SYNC_RECORDS: u32 = 256;
 pub const MAX_SYNC_BYTES: usize = 4 * 1024 * 1024;
 /// How long an invite code stays redeemable.
 pub const INVITE_TTL_SECS: u64 = 7 * 24 * 3600;
+/// The seat's bounds and the link code's lifetime, on the wire.
+pub use crate::crypto::{MAX_SEAT_DEVICES, MAX_SEAT_HISTORY};
+pub use crate::link::LINK_TTL_SECS;
+/// The version `TeamCapabilities` answers with from this build's relay
+/// contract on: frame-safe sync, the seat plane and v2 link codes.
+pub const TEAM_CAPABILITIES_VERSION: u32 = 1;
 
 /// 256 random bits, hex. The relay stores its SHA-256 and nothing else.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +137,42 @@ pub struct Member {
     /// Epochs a key has been wrapped to this member for.
     #[serde(default)]
     pub epochs: Vec<u32>,
+    /// A device claiming a seat by link code is `PendingLink` until a
+    /// device already in the seat confirms it (T-1612). Absent is `Active`,
+    /// so a relay from before lists every member as it always did.
+    #[serde(default, skip_serializing_if = "MemberStanding::is_active")]
+    pub standing: MemberStanding,
+    /// The claimer's proof over its keys, keyed by the link code's MAC key:
+    /// the granter recomputes it before confirming. Only while pending.
+    #[serde(default, with = "opt_hex32", skip_serializing_if = "Option::is_none")]
+    pub link_proof: Option<[u8; 32]>,
+}
+
+/// Where a member stands in its seat (T-1612).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberStanding {
+    #[default]
+    Active,
+    /// Claimed a link code; not yet confirmed by the seat.
+    PendingLink,
+}
+
+impl MemberStanding {
+    pub fn is_active(&self) -> bool {
+        *self == MemberStanding::Active
+    }
+}
+
+/// One of the caller's own computers in its seat, as `SeatDevices` lists
+/// them (T-1612). `current` is the asking device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatDeviceEntry {
+    pub device: DeviceId,
+    pub display_name: String,
+    /// Unix seconds.
+    pub registered_at: u64,
+    pub current: bool,
 }
 
 mod opt_hex32 {
@@ -287,6 +329,46 @@ pub enum Request {
         after: u64,
         limit: u32,
     },
+    /// What this relay serves of the multi-computer contract (T-1612). A
+    /// relay from before answers `InvalidRequest`, which reads as none of it.
+    TeamCapabilities,
+    /// A seat device opens a link for another of the person's computers:
+    /// the relay keeps the hash of the code's claim id and the granter's
+    /// tag, and never a byte of the code. Answered `LinkMinted`.
+    MintLink {
+        board: BoardId,
+        #[serde(with = "hex")]
+        claim_id_hash: [u8; 32],
+        #[serde(with = "hex")]
+        granter_tag: [u8; 32],
+    },
+    /// The new computer claims the link: the relay hashes `claim_id` to find
+    /// it and lists the caller `PendingLink` with `proof`. Answered `Linked`.
+    ClaimLink {
+        #[serde(with = "hex")]
+        claim_id: [u8; 32],
+        #[serde(with = "hex")]
+        proof: [u8; 32],
+    },
+    /// A seat device admits a pending claimer, after the person compared
+    /// both screens' codes. Refused `SeatFull` past `MAX_SEAT_DEVICES`.
+    ConfirmLink {
+        board: BoardId,
+        device: DeviceId,
+    },
+    /// The caller's own computers in its seat. Answered `SeatDevices`.
+    SeatDevices,
+    /// Let one of the caller's computers go from its seat; never the caller.
+    ReleaseSeatDevice {
+        device: DeviceId,
+    },
+    /// A seat device withdraws a browser another seat device paired, on a
+    /// Remote Control board that host runs for the team board.
+    RevokeControlPeer {
+        team_board: BoardId,
+        control_board: BoardId,
+        browser: DeviceId,
+    },
 }
 
 impl Request {
@@ -301,7 +383,11 @@ impl Request {
             | Request::CreateBoard
             | Request::Redeem { .. }
             | Request::Grant
-            | Request::Join { .. } => None,
+            | Request::Join { .. }
+            | Request::TeamCapabilities
+            | Request::ClaimLink { .. }
+            | Request::SeatDevices
+            | Request::ReleaseSeatDevice { .. } => None,
             Request::Unshare { board }
             | Request::Leave { board }
             | Request::MintInvite { board, .. }
@@ -311,7 +397,10 @@ impl Request {
             | Request::Revoke { board, .. }
             | Request::Head { board }
             | Request::Put { board, .. }
-            | Request::Sync { board, .. } => Some(*board),
+            | Request::Sync { board, .. }
+            | Request::MintLink { board, .. }
+            | Request::ConfirmLink { board, .. }
+            | Request::RevokeControlPeer { team_board: board, .. } => Some(*board),
         }
     }
     pub fn word(&self) -> &'static str {
@@ -336,6 +425,13 @@ impl Request {
             Request::Head { .. } => "head",
             Request::Put { .. } => "put",
             Request::Sync { .. } => "sync",
+            Request::TeamCapabilities => "team_capabilities",
+            Request::MintLink { .. } => "mint_link",
+            Request::ClaimLink { .. } => "claim_link",
+            Request::ConfirmLink { .. } => "confirm_link",
+            Request::SeatDevices => "seat_devices",
+            Request::ReleaseSeatDevice { .. } => "release_seat_device",
+            Request::RevokeControlPeer { .. } => "revoke_control_peer",
         }
     }
 }
@@ -352,23 +448,85 @@ impl fmt::Debug for Request {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
-    ControlInfo { version: u32, origin: Option<String> },
-    ControlMail { version: u32 },
-    ControlShelf { version: u32 },
-    Grant { until: Option<u64> },
-    Registered { device: DeviceId, credential: Credential },
-    Device { device: DeviceId, display_name: String },
-    Boards { boards: Vec<BoardSummary> },
-    BoardCreated { board: BoardId },
+    ControlInfo {
+        version: u32,
+        origin: Option<String>,
+    },
+    ControlMail {
+        version: u32,
+    },
+    ControlShelf {
+        version: u32,
+    },
+    Grant {
+        until: Option<u64>,
+    },
+    Registered {
+        device: DeviceId,
+        credential: Credential,
+    },
+    Device {
+        device: DeviceId,
+        display_name: String,
+    },
+    Boards {
+        boards: Vec<BoardSummary>,
+    },
+    BoardCreated {
+        board: BoardId,
+    },
     Ok,
-    InviteMinted { invite: InviteId, expires_at: u64 },
-    Joined { board: BoardId, role: Role, owner: Member },
-    Members { members: Vec<Member> },
-    Keys { wrapped: Vec<WrappedKey> },
-    Head { head: Head },
-    Accepted { receipt: Receipt },
-    Records { records: Vec<StoredRecord>, next: u64, more: bool },
-    Error { code: ErrorCode },
+    InviteMinted {
+        invite: InviteId,
+        expires_at: u64,
+    },
+    Joined {
+        board: BoardId,
+        role: Role,
+        owner: Member,
+    },
+    Members {
+        members: Vec<Member>,
+    },
+    Keys {
+        wrapped: Vec<WrappedKey>,
+    },
+    Head {
+        head: Head,
+    },
+    Accepted {
+        receipt: Receipt,
+    },
+    Records {
+        records: Vec<StoredRecord>,
+        next: u64,
+        more: bool,
+    },
+    Error {
+        code: ErrorCode,
+    },
+    TeamCapabilities {
+        version: u32,
+        frame_safe_sync: bool,
+        seat_plane: bool,
+        link_v2: bool,
+    },
+    /// Unix seconds.
+    LinkMinted {
+        expires_at: u64,
+    },
+    /// The claimer's answer: the board, the granter's directory row and its
+    /// tag, which the claimer checks against the code before trusting it.
+    Linked {
+        board: BoardId,
+        granter: Member,
+        #[serde(with = "hex")]
+        granter_tag: [u8; 32],
+    },
+    SeatDevices {
+        limit: u8,
+        devices: Vec<SeatDeviceEntry>,
+    },
 }
 
 /// Closed set. A relay never explains itself with a free-form string, so a
@@ -408,6 +566,12 @@ pub enum ErrorCode {
     /// so the device is read-only, never locked out.
     #[error("this machine's access has lapsed; enter a new license key to keep editing")]
     GrantLapsed,
+    /// A `ConfirmLink` past `MAX_SEAT_DEVICES` (T-1612).
+    #[error("this seat already holds the most computers it can")]
+    SeatFull,
+    /// A link claim id the relay does not hold, used or expired.
+    #[error("that link code is unknown, used or expired")]
+    LinkInvalid,
     /// A code this build does not know: a relay from after it. Serde's
     /// catch-all, so the next variant added here no longer reads as a
     /// broken frame on the clients already shipped (the three above did,
@@ -581,6 +745,140 @@ mod tests {
             serde_json::from_str::<Response>(from_the_future).unwrap(),
             Response::Error { code: ErrorCode::Unknown }
         );
+    }
+
+    fn member(keys: &DeviceKeys) -> Member {
+        Member {
+            device: keys.id(),
+            public: keys.public(),
+            display_name: "Dana".into(),
+            role: Role::Owner,
+            status: MemberStatus::Active,
+            proof: None,
+            epochs: vec![0],
+            standing: MemberStanding::Active,
+            link_proof: None,
+        }
+    }
+
+    /// A member row from a relay before the seat parses as an active
+    /// member, and an active one writes the row it always wrote, so a relay
+    /// that refuses unknown fields still reads it.
+    #[test]
+    fn a_member_row_from_before_the_seat_is_active() {
+        let keys = DeviceKeys::generate();
+        let row = member(&keys);
+        let text = serde_json::to_string(&row).unwrap();
+        assert!(!text.contains("standing") && !text.contains("link_proof"), "{text}");
+        let old = format!(
+            r#"{{"device":"{}","public":{},"display_name":"Dana","role":"owner","status":"active"}}"#,
+            keys.id().to_hex(),
+            serde_json::to_string(&keys.public()).unwrap()
+        );
+        let parsed: Member = serde_json::from_str(&old).unwrap();
+        assert_eq!(parsed.standing, MemberStanding::Active);
+        assert_eq!(parsed.link_proof, None);
+        let pending =
+            Member { standing: MemberStanding::PendingLink, link_proof: Some([7; 32]), ..row };
+        let text = serde_json::to_string(&pending).unwrap();
+        assert!(text.contains(r#""standing":"pending_link""#), "{text}");
+        assert!(text.contains(&format!(r#""link_proof":"{}""#, "07".repeat(32))), "{text}");
+        assert_eq!(serde_json::from_str::<Member>(&text).unwrap(), pending);
+    }
+
+    #[test]
+    fn the_link_requests_carry_only_hashes_ids_and_tags() {
+        let board = BoardId::random();
+        let device = DeviceKeys::generate().id();
+        let code = crate::link::LinkCode::mint();
+        let granter = DeviceKeys::generate();
+        let requests = [
+            (Request::TeamCapabilities, "team_capabilities", None),
+            (
+                Request::MintLink {
+                    board,
+                    claim_id_hash: code.claim_id_hash(),
+                    granter_tag: code.granter_tag(board, &granter.public()),
+                },
+                "mint_link",
+                Some(board),
+            ),
+            (
+                Request::ClaimLink {
+                    claim_id: *code.claim_id(),
+                    proof: code.claimer_proof(&granter.public()),
+                },
+                "claim_link",
+                None,
+            ),
+            (Request::ConfirmLink { board, device }, "confirm_link", Some(board)),
+            (Request::SeatDevices, "seat_devices", None),
+            (Request::ReleaseSeatDevice { device }, "release_seat_device", None),
+            (
+                Request::RevokeControlPeer {
+                    team_board: board,
+                    control_board: BoardId::random(),
+                    browser: device,
+                },
+                "revoke_control_peer",
+                Some(board),
+            ),
+        ];
+        for (request, word, on) in requests {
+            assert_eq!((request.word(), request.board()), (word, on));
+            let text = serde_json::to_string(&request).unwrap();
+            assert!(text.starts_with(&format!(r#"{{"kind":"{word}""#)), "{text}");
+            assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+            if text.contains(',') {
+                let extra = text.replacen('{', r#"{"extra":1,"#, 1);
+                assert!(serde_json::from_str::<Request>(&extra).is_err(), "unknown field: {word}");
+            }
+        }
+        let text = serde_json::to_string(&Request::ClaimLink {
+            claim_id: *code.claim_id(),
+            proof: [1; 32],
+        })
+        .unwrap();
+        assert!(text.contains(&hex::encode(code.claim_id())));
+    }
+
+    #[test]
+    fn the_seat_answers_round_trip_and_new_codes_parse_on_old_clients() {
+        let keys = DeviceKeys::generate();
+        let answers = [
+            Response::TeamCapabilities {
+                version: TEAM_CAPABILITIES_VERSION,
+                frame_safe_sync: true,
+                seat_plane: true,
+                link_v2: true,
+            },
+            Response::LinkMinted { expires_at: 1_796_000_600 },
+            Response::Linked {
+                board: BoardId::random(),
+                granter: member(&keys),
+                granter_tag: [9; 32],
+            },
+            Response::SeatDevices {
+                limit: MAX_SEAT_DEVICES as u8,
+                devices: vec![SeatDeviceEntry {
+                    device: keys.id(),
+                    display_name: "Studio".into(),
+                    registered_at: 1_796_000_000,
+                    current: true,
+                }],
+            },
+        ];
+        for answer in answers {
+            let text = serde_json::to_string(&answer).unwrap();
+            assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), answer);
+        }
+        for (code, text) in
+            [(ErrorCode::SeatFull, "seat_full"), (ErrorCode::LinkInvalid, "link_invalid")]
+        {
+            assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{text}\""));
+            assert_eq!(serde_json::from_str::<ErrorCode>(&format!("\"{text}\"")).unwrap(), code);
+        }
+        assert_eq!((MAX_SEAT_DEVICES, MAX_SEAT_HISTORY, LINK_TTL_SECS), (3, 32, 600));
     }
 
     #[test]

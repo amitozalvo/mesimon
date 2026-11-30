@@ -266,6 +266,40 @@ pub enum Command {
     LeaveBoard,
     /// Ask the relay for the list of boards this device belongs to.
     TeamRefresh,
+    /// "Link my computer" (T-1612), on a computer already in this board's
+    /// seat: mint a `LINK-` code another of the person's computers types.
+    /// The code lands in the snapshot; no byte of it reaches the relay.
+    /// Every seat command is `Action::Seat`: the person's, at this keyboard.
+    TeamMintLink,
+    /// On the new computer: claim a `LINK-` code. `allow_empty_repo` opens
+    /// the board over a checkout with no commit yet, which no repository
+    /// fingerprint can match.
+    TeamClaimLink {
+        code: String,
+        #[serde(default)]
+        allow_empty_repo: bool,
+    },
+    /// Admit a claimer (by device id, hex) once the person compared both
+    /// screens' six characters.
+    TeamConfirmLink {
+        device: String,
+    },
+    /// Let one of the person's computers go from the seat (device id, hex).
+    TeamReleaseSeatDevice {
+        device: String,
+    },
+    /// `SpawnSession` with the seat's takeover: start the ticket's agent on
+    /// this computer although another computer of the seat runs it. A
+    /// command of its own, never a field any other start can set, so a
+    /// start from an agent, a phone or a rule never takes a seat over.
+    SpawnSessionTakeover {
+        ticket: ulid::Ulid,
+        kind: SessionKind,
+        #[serde(default)]
+        submit_prompt: bool,
+        #[serde(default)]
+        plan: bool,
+    },
     /// Copy a ticket's content into a fresh, sessionless card immediately below it.
     DuplicateTicket {
         id: ulid::Ulid,
@@ -1897,6 +1931,13 @@ impl Command {
             Mesophon { action: crate::mesophon::LocalAction::Status } => m(Read, false, None),
             Mesophon { .. } => m(Mutate, true, None),
             TeamRefresh => m(Read, false, None),
+            // The person's own computers (T-1612): linking, releasing and
+            // taking a ticket's agent from one to another.
+            TeamMintLink
+            | TeamClaimLink { .. }
+            | TeamConfirmLink { .. }
+            | TeamReleaseSeatDevice { .. } => m(Action::Seat, true, None),
+            SpawnSessionTakeover { ticket, .. } => m(Action::Seat, true, Some(*ticket)),
             TeamSignIn { .. }
             | TeamSignOut
             | RedeemCode { .. }

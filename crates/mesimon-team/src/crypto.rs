@@ -38,6 +38,13 @@ pub enum CryptoError {
     TooLarge,
     #[error("wrapped key is for another recipient")]
     WrongRecipient,
+    /// A seat artifact of a version this build does not sign or read.
+    #[error("unsupported seat artifact version")]
+    BadVersion,
+    /// A revocation whose signer names itself: a device leaves a seat by
+    /// another of the person's devices revoking it, never by its own word.
+    #[error("a device cannot revoke itself")]
+    SelfRevocation,
 }
 
 macro_rules! id16 {
@@ -264,8 +271,12 @@ impl std::fmt::Debug for WrappedKey {
     }
 }
 
-fn wrap_transcript(board: BoardId, w: &WrappedKey) -> Vec<u8> {
-    let mut t = Transcript::new(b"mesimon-team wrap v1");
+/// The board key's wrap domain. A seat key wraps under its own
+/// ([`SEAT_WRAP_DOMAIN`]), so a wrap of one can never open as the other.
+const BOARD_WRAP_DOMAIN: &[u8] = b"mesimon-team wrap v1";
+
+fn wrap_transcript_in(domain: &[u8], board: BoardId, w: &WrappedKey) -> Vec<u8> {
+    let mut t = Transcript::new(domain);
     t.bytes(&board.0);
     t.u32(w.epoch);
     t.bytes(&w.recipient.0);
@@ -276,13 +287,13 @@ fn wrap_transcript(board: BoardId, w: &WrappedKey) -> Vec<u8> {
     t.finish()
 }
 
-fn wrap_key(shared: &[u8; 32], board: BoardId, epoch: u32) -> Key {
+fn wrap_key(domain: &[u8], shared: &[u8; 32], board: BoardId, epoch: u32) -> Key {
     let mut salt = Vec::with_capacity(20);
     salt.extend_from_slice(&board.0);
     salt.extend_from_slice(&epoch.to_be_bytes());
     let hk = Hkdf::<Sha256>::new(Some(&salt), shared);
     let mut okm = [0u8; 32];
-    let _ = hk.expand(b"mesimon-team wrap v1", &mut okm);
+    let _ = hk.expand(domain, &mut okm);
     let key = *Key::from_slice(&okm);
     okm.zeroize();
     key
@@ -297,11 +308,22 @@ pub fn wrap(
     sender: &DeviceKeys,
     recipient: &DevicePublic,
 ) -> WrappedKey {
+    wrap_in(BOARD_WRAP_DOMAIN, key.bytes(), epoch, board, sender, recipient)
+}
+
+fn wrap_in(
+    domain: &[u8],
+    key: &[u8; 32],
+    epoch: u32,
+    board: BoardId,
+    sender: &DeviceKeys,
+    recipient: &DevicePublic,
+) -> WrappedKey {
     use rand::RngCore;
     let ephemeral = x25519_dalek::EphemeralSecret::random_from_rng(rand::rngs::OsRng);
     let ephemeral_public = x25519_dalek::PublicKey::from(&ephemeral).to_bytes();
     let shared = ephemeral.diffie_hellman(&x25519_dalek::PublicKey::from(recipient.kex));
-    let aead = XChaCha20Poly1305::new(&wrap_key(shared.as_bytes(), board, epoch));
+    let aead = XChaCha20Poly1305::new(&wrap_key(domain, shared.as_bytes(), board, epoch));
     let mut nonce = [0u8; 24];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
     let mut w = WrappedKey {
@@ -315,11 +337,11 @@ pub fn wrap(
     };
     // AAD is the transcript minus the ciphertext, i.e. everything the
     // recipient knows before opening.
-    let aad = wrap_transcript(board, &w);
+    let aad = wrap_transcript_in(domain, board, &w);
     w.ciphertext = aead
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: key.bytes(), aad: &aad })
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: key, aad: &aad })
         .unwrap_or_default();
-    w.signature = sender.sign(&wrap_transcript(board, &w));
+    w.signature = sender.sign(&wrap_transcript_in(domain, board, &w));
     w
 }
 
@@ -331,23 +353,33 @@ pub fn unwrap(
     recipient: &DeviceKeys,
     sender: &DevicePublic,
 ) -> Result<BoardKey, CryptoError> {
+    unwrap_in(BOARD_WRAP_DOMAIN, w, board, recipient, sender).map(BoardKey)
+}
+
+fn unwrap_in(
+    domain: &[u8],
+    w: &WrappedKey,
+    board: BoardId,
+    recipient: &DeviceKeys,
+    sender: &DevicePublic,
+) -> Result<[u8; 32], CryptoError> {
     if w.recipient != recipient.id() {
         return Err(CryptoError::WrongRecipient);
     }
     if w.sender != sender.id() {
         return Err(CryptoError::BadSignature);
     }
-    sender.verify(&wrap_transcript(board, w), &w.signature)?;
+    sender.verify(&wrap_transcript_in(domain, board, w), &w.signature)?;
     let shared = recipient.kex.diffie_hellman(&x25519_dalek::PublicKey::from(w.ephemeral));
-    let aead = XChaCha20Poly1305::new(&wrap_key(shared.as_bytes(), board, w.epoch));
+    let aead = XChaCha20Poly1305::new(&wrap_key(domain, shared.as_bytes(), board, w.epoch));
     let stripped = WrappedKey { ciphertext: Vec::new(), ..w.clone() };
-    let aad = wrap_transcript(board, &stripped);
+    let aad = wrap_transcript_in(domain, board, &stripped);
     let mut bytes = aead
         .decrypt(XNonce::from_slice(&w.nonce), Payload { msg: &w.ciphertext, aad: &aad })
         .map_err(|_| CryptoError::BadCiphertext)?;
-    let key = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| CryptoError::BadKey)?;
+    let key = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| CryptoError::BadKey);
     bytes.zeroize();
-    Ok(BoardKey(key))
+    key
 }
 
 /// What a sealed record is bound to. The relay enforces the same three fields
@@ -446,6 +478,328 @@ pub fn open(
     let aead = XChaCha20Poly1305::new(Key::from_slice(key.bytes()));
     aead.decrypt(XNonce::from_slice(&r.nonce), Payload { msg: &r.ciphertext, aad: &aad })
         .map_err(|_| CryptoError::BadCiphertext)
+}
+
+// ---- the seat: one person's computers on one board (T-1612) --------------
+
+/// The most devices one seat holds at once: a person's computers, linked by
+/// `LINK-` codes, co-owning one board.
+pub const MAX_SEAT_DEVICES: usize = 3;
+/// The most certificates and revocations a seat keeps in its history. A
+/// directory past it is refused rather than grown without bound.
+pub const MAX_SEAT_HISTORY: usize = 32;
+/// The one version [`SeatCert`] and [`SeatRevocation`] are signed at.
+pub const SEAT_ARTIFACT_VERSION: u32 = 2;
+
+/// A co-owner certificate: an owner device (`issuer`) vouches that
+/// `subject` is another of the same person's computers, a co-owner of
+/// `board` from `issued_epoch`. Members trust a co-owner's records only
+/// through a chain of these back to the board's genesis owner.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatCert {
+    pub version: u32,
+    pub board: BoardId,
+    pub issuer: DeviceId,
+    pub subject: DevicePublic,
+    pub issued_epoch: u32,
+    /// Unix seconds.
+    pub issued_at: u64,
+    #[serde(with = "hex")]
+    pub signature: [u8; 64],
+}
+
+impl std::fmt::Debug for SeatCert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeatCert")
+            .field("board", &self.board)
+            .field("issuer", &self.issuer)
+            .field("subject", &self.subject.id())
+            .field("issued_epoch", &self.issued_epoch)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SeatCert {
+    fn transcript(&self) -> Vec<u8> {
+        let mut t = Transcript::new(b"mesimon-team seat-cert v2");
+        t.u32(self.version);
+        t.bytes(&self.board.0);
+        t.bytes(&self.issuer.0);
+        t.bytes(&self.subject.sign);
+        t.bytes(&self.subject.kex);
+        t.u32(self.issued_epoch);
+        t.u64(self.issued_at);
+        t.finish()
+    }
+
+    /// `issuer` certifies `subject` as a co-owner of `board`.
+    pub fn sign(
+        issuer: &DeviceKeys,
+        board: BoardId,
+        subject: DevicePublic,
+        issued_epoch: u32,
+        issued_at: u64,
+    ) -> Self {
+        let mut cert = Self {
+            version: SEAT_ARTIFACT_VERSION,
+            board,
+            issuer: issuer.id(),
+            subject,
+            issued_epoch,
+            issued_at,
+            signature: [0u8; 64],
+        };
+        cert.signature = issuer.sign(&cert.transcript());
+        cert
+    }
+
+    /// Check the certificate against the issuer's public half, which the
+    /// caller found in a directory it already trusts.
+    pub fn verify(&self, issuer: &DevicePublic) -> Result<(), CryptoError> {
+        if self.version != SEAT_ARTIFACT_VERSION {
+            return Err(CryptoError::BadVersion);
+        }
+        if issuer.id() != self.issuer {
+            return Err(CryptoError::BadSignature);
+        }
+        issuer.verify(&self.transcript(), &self.signature)
+    }
+}
+
+/// A co-owner's removal from a seat, signed by another device of the seat
+/// (`by`, never `revoked` itself). `new_epoch` is the board epoch the
+/// rotation that follows it mints, so a revoked device holds nothing past it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatRevocation {
+    pub version: u32,
+    pub board: BoardId,
+    pub revoked: DeviceId,
+    pub by: DeviceId,
+    pub new_epoch: u32,
+    /// Unix seconds.
+    pub revoked_at: u64,
+    #[serde(with = "hex")]
+    pub signature: [u8; 64],
+}
+
+impl std::fmt::Debug for SeatRevocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeatRevocation")
+            .field("board", &self.board)
+            .field("revoked", &self.revoked)
+            .field("by", &self.by)
+            .field("new_epoch", &self.new_epoch)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SeatRevocation {
+    fn transcript(&self) -> Vec<u8> {
+        let mut t = Transcript::new(b"mesimon-team seat-revoke v2");
+        t.u32(self.version);
+        t.bytes(&self.board.0);
+        t.bytes(&self.revoked.0);
+        t.bytes(&self.by.0);
+        t.u32(self.new_epoch);
+        t.u64(self.revoked_at);
+        t.finish()
+    }
+
+    pub fn sign(
+        by: &DeviceKeys,
+        board: BoardId,
+        revoked: DeviceId,
+        new_epoch: u32,
+        revoked_at: u64,
+    ) -> Result<Self, CryptoError> {
+        if by.id() == revoked {
+            return Err(CryptoError::SelfRevocation);
+        }
+        let mut revocation = Self {
+            version: SEAT_ARTIFACT_VERSION,
+            board,
+            revoked,
+            by: by.id(),
+            new_epoch,
+            revoked_at,
+            signature: [0u8; 64],
+        };
+        revocation.signature = by.sign(&revocation.transcript());
+        Ok(revocation)
+    }
+
+    pub fn verify(&self, by: &DevicePublic) -> Result<(), CryptoError> {
+        if self.version != SEAT_ARTIFACT_VERSION {
+            return Err(CryptoError::BadVersion);
+        }
+        if self.by == self.revoked {
+            return Err(CryptoError::SelfRevocation);
+        }
+        if by.id() != self.by {
+            return Err(CryptoError::BadSignature);
+        }
+        by.verify(&self.transcript(), &self.signature)
+    }
+}
+
+/// The seat's own symmetric key, one per epoch, held by the seat's devices
+/// alone: the board's teammates hold the board key and never this one.
+///
+/// The seat vault (`SEAT_VAULT_OBJECT`) is sealed under the board key at the
+/// current epoch and carries, inside, [`wrap_seat_key`] wraps of every seat
+/// key `0..=epoch` to each verified co-owner. Every other seat-plane object
+/// (crown doc, hands, presence, control) is sealed directly under the seat
+/// key at its epoch, with the same [`seal`] and [`open`] a board record uses.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct SeatKey([u8; 32]);
+
+impl SeatKey {
+    pub fn generate() -> Self {
+        use rand::RngCore;
+        let mut key = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut key);
+        Self(key)
+    }
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+    /// The seat plane's records seal with the board record machinery; this
+    /// is the key that machinery takes.
+    pub fn as_record_key(&self) -> BoardKey {
+        BoardKey(self.0)
+    }
+}
+
+impl std::fmt::Debug for SeatKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SeatKey([REDACTED])")
+    }
+}
+
+const SEAT_WRAP_DOMAIN: &[u8] = b"mesimon-team seat-wrap v1";
+
+/// Seal a seat key for one co-owner device, as [`wrap`] seals a board key,
+/// under the seat's own domain.
+pub fn wrap_seat_key(
+    key: &SeatKey,
+    epoch: u32,
+    board: BoardId,
+    sender: &DeviceKeys,
+    recipient: &DevicePublic,
+) -> WrappedKey {
+    wrap_in(SEAT_WRAP_DOMAIN, key.bytes(), epoch, board, sender, recipient)
+}
+
+pub fn unwrap_seat_key(
+    w: &WrappedKey,
+    board: BoardId,
+    recipient: &DeviceKeys,
+    sender: &DevicePublic,
+) -> Result<SeatKey, CryptoError> {
+    unwrap_in(SEAT_WRAP_DOMAIN, w, board, recipient, sender).map(SeatKey)
+}
+
+/// The key that blinds a ticket's hands object id, so the relay cannot tell
+/// which ticket a seat's hands belong to. Derived from the epoch-0 seat key
+/// alone, so the id of a ticket's hands never moves with a rotation.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct SeatIdKey([u8; 32]);
+
+impl std::fmt::Debug for SeatIdKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SeatIdKey([REDACTED])")
+    }
+}
+
+pub fn derive_seat_id_key(seat_key_epoch_0: &SeatKey) -> SeatIdKey {
+    let hk = Hkdf::<Sha256>::new(Some(b"mesimon-seat-obj-id v1"), seat_key_epoch_0.bytes());
+    let mut okm = [0u8; 32];
+    let _ = hk.expand(b"seat-hands", &mut okm);
+    SeatIdKey(okm)
+}
+
+// ---- reserved object ids (16 bytes) ---------------------------------------
+//
+// An id whose first six bytes are zero is reserved: a ULID's first six are a
+// millisecond timestamp, non-zero since the 1970s. Byte 6 names the plane.
+// `mesimon_core::team` holds the fixed ids of each plane; the derived ones,
+// which need a hash, are minted here.
+
+/// Plane `0x00`: the board's own singletons (columns, board, members).
+pub const PLANE_BOARD: u8 = 0x00;
+/// Plane `0x01`: attachment chunks.
+pub const PLANE_ATTACHMENT: u8 = 0x01;
+/// Plane `0x02`: the tag vocabulary.
+pub const PLANE_TAGS: u8 = 0x02;
+/// Plane `0x03`: the seat's own objects, sealed under the seat key.
+pub const PLANE_SEAT: u8 = 0x03;
+/// Seat-plane kinds, byte 7.
+pub const SEAT_KIND_VAULT: u8 = 0x00;
+pub const SEAT_KIND_HANDS: u8 = 0x01;
+pub const SEAT_KIND_PRESENCE: u8 = 0x02;
+pub const SEAT_KIND_CROWN_DOC: u8 = 0x04;
+pub const SEAT_KIND_CONTROL: u8 = 0x05;
+
+impl ObjectId {
+    /// The first six bytes are zero: never a ULID, one of the planes.
+    pub fn is_reserved_namespace(&self) -> bool {
+        self.0[..6] == [0; 6]
+    }
+    /// The plane byte of a reserved id; `None` for a ticket or a note.
+    pub fn plane(&self) -> Option<u8> {
+        self.is_reserved_namespace().then_some(self.0[6])
+    }
+    pub fn is_seat_plane(&self) -> bool {
+        self.plane() == Some(PLANE_SEAT)
+    }
+    pub fn is_attachment_plane(&self) -> bool {
+        self.plane() == Some(PLANE_ATTACHMENT)
+    }
+
+    /// One chunk of a note's attachment: `[0;6] 0x01 sha9`, where `sha9` is
+    /// nine bytes of a hash over the note's author, the manifest's digest
+    /// and the chunk's index, so two notes never share a chunk id.
+    pub fn attachment_chunk(note_author: DeviceId, manifest_sha256: &[u8; 32], index: u16) -> Self {
+        let mut h = Sha256::new();
+        h.update(b"mesimon-att-chunk v2\0");
+        h.update(note_author.0);
+        h.update(manifest_sha256);
+        h.update(index.to_be_bytes());
+        let digest = h.finalize();
+        let mut id = [0u8; 16];
+        id[6] = PLANE_ATTACHMENT;
+        id[7..].copy_from_slice(&digest[..9]);
+        Self(id)
+    }
+
+    /// One ticket's hands in the seat plane: `[0;6] 0x03 0x01 hmac8`, blinded
+    /// by the seat id key so the relay learns no ticket id.
+    pub fn seat_hands(seat_id_key: &SeatIdKey, ticket: ulid::Ulid) -> Self {
+        use hmac::{Hmac, Mac};
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&seat_id_key.0)
+            .expect("HMAC accepts any key length");
+        let mut t = Transcript::new(b"mesimon-team seat-hands v1");
+        t.bytes(&ticket.to_bytes());
+        mac.update(&t.finish());
+        let tag = mac.finalize().into_bytes();
+        let mut id = [0u8; 16];
+        id[6] = PLANE_SEAT;
+        id[7] = SEAT_KIND_HANDS;
+        id[8..].copy_from_slice(&tag[..8]);
+        Self(id)
+    }
+
+    /// One host's presence in the seat plane: `[0;6] 0x03 0x02 device8`.
+    pub fn seat_presence(host: DeviceId) -> Self {
+        let mut id = [0u8; 16];
+        id[6] = PLANE_SEAT;
+        id[7] = SEAT_KIND_PRESENCE;
+        id[8..].copy_from_slice(&host.0[..8]);
+        Self(id)
+    }
 }
 
 /// Length-prefixed, domain-separated byte encoding for everything that is
@@ -565,6 +919,210 @@ mod tests {
         assert_eq!(seal(&key, 0, scope(), &author, &big), Err(CryptoError::TooLarge));
         let fits = vec![0u8; MAX_RECORD_BYTES - 16];
         assert!(seal(&key, 0, scope(), &author, &fits).is_ok());
+    }
+
+    #[test]
+    fn the_device_id_is_still_the_v1_hash_of_the_signing_key() {
+        let keys = DeviceKeys::from_seed([9; 32]);
+        let mut h = Sha256::new();
+        h.update(b"mesimon-team device v1\0");
+        h.update(keys.public().sign);
+        assert_eq!(keys.id().0[..], h.finalize()[..16]);
+    }
+
+    #[test]
+    fn a_seat_cert_verifies_against_its_issuer_alone() {
+        let owner = DeviceKeys::generate();
+        let laptop = DeviceKeys::generate();
+        let stranger = DeviceKeys::generate();
+        let board = BoardId::random();
+        let cert = SeatCert::sign(&owner, board, laptop.public(), 4, 1_796_000_000);
+        assert_eq!((cert.version, cert.issuer, cert.issued_epoch), (2, owner.id(), 4));
+        assert_eq!(cert.verify(&owner.public()), Ok(()));
+        assert_eq!(cert.verify(&stranger.public()), Err(CryptoError::BadSignature));
+        // Every field is signed.
+        let tampered = [
+            SeatCert { board: BoardId::random(), ..cert.clone() },
+            SeatCert { subject: stranger.public(), ..cert.clone() },
+            SeatCert { issued_epoch: 5, ..cert.clone() },
+            SeatCert { issued_at: 1, ..cert.clone() },
+        ];
+        for t in &tampered {
+            assert_eq!(t.verify(&owner.public()), Err(CryptoError::BadSignature));
+        }
+        // A relabelled issuer is refused before any signature is checked.
+        let relabelled = SeatCert { issuer: stranger.id(), ..cert.clone() };
+        assert_eq!(relabelled.verify(&owner.public()), Err(CryptoError::BadSignature));
+        let mut flipped = cert.clone();
+        flipped.signature[0] ^= 1;
+        assert_eq!(flipped.verify(&owner.public()), Err(CryptoError::BadSignature));
+        let old = SeatCert { version: 1, ..cert.clone() };
+        assert_eq!(old.verify(&owner.public()), Err(CryptoError::BadVersion));
+        // The JSON carries hex, and round-trips.
+        let text = serde_json::to_string(&cert).unwrap();
+        assert!(text.contains(&format!("\"signature\":\"{}\"", hex::encode(&cert.signature))));
+        assert_eq!(serde_json::from_str::<SeatCert>(&text).unwrap(), cert);
+    }
+
+    #[test]
+    fn a_seat_revocation_is_never_its_own_and_binds_every_field() {
+        let owner = DeviceKeys::generate();
+        let laptop = DeviceKeys::generate();
+        let board = BoardId::random();
+        assert_eq!(
+            SeatRevocation::sign(&laptop, board, laptop.id(), 3, 1).unwrap_err(),
+            CryptoError::SelfRevocation
+        );
+        let r = SeatRevocation::sign(&owner, board, laptop.id(), 3, 1_796_000_000).unwrap();
+        assert_eq!(r.verify(&owner.public()), Ok(()));
+        assert_eq!(r.verify(&laptop.public()), Err(CryptoError::BadSignature));
+        for t in [
+            SeatRevocation { board: BoardId::random(), ..r.clone() },
+            SeatRevocation { revoked: DeviceKeys::generate().id(), ..r.clone() },
+            SeatRevocation { new_epoch: 2, ..r.clone() },
+            SeatRevocation { revoked_at: 2, ..r.clone() },
+        ] {
+            assert_eq!(t.verify(&owner.public()), Err(CryptoError::BadSignature));
+        }
+        // A self-revocation a forger signed by hand is still refused.
+        let mut own = SeatRevocation { revoked: owner.id(), ..r.clone() };
+        own.signature = owner.sign(&own.transcript());
+        assert_eq!(own.verify(&owner.public()), Err(CryptoError::SelfRevocation));
+        // A cert's signature is no revocation's: the domains differ.
+        let cert = SeatCert::sign(&owner, board, laptop.public(), 3, 1_796_000_000);
+        let spliced = SeatRevocation { signature: cert.signature, ..r.clone() };
+        assert_eq!(spliced.verify(&owner.public()), Err(CryptoError::BadSignature));
+        let text = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<SeatRevocation>(&text).unwrap(), r);
+    }
+
+    #[test]
+    fn a_seat_key_wrap_is_not_a_board_key_wrap() {
+        let seat = SeatKey::generate();
+        let board = BoardId::random();
+        let owner = DeviceKeys::generate();
+        let laptop = DeviceKeys::generate();
+        let w = wrap_seat_key(&seat, 1, board, &owner, &laptop.public());
+        assert_eq!(unwrap_seat_key(&w, board, &laptop, &owner.public()).unwrap(), seat);
+        assert_eq!(
+            unwrap_seat_key(&w, board, &DeviceKeys::generate(), &owner.public()),
+            Err(CryptoError::WrongRecipient)
+        );
+        assert_eq!(
+            unwrap_seat_key(&w, BoardId::random(), &laptop, &owner.public()),
+            Err(CryptoError::BadSignature)
+        );
+        // Domain separation both ways: neither wrap opens as the other.
+        assert_eq!(unwrap(&w, board, &laptop, &owner.public()), Err(CryptoError::BadSignature));
+        let board_wrap = wrap(&BoardKey::generate(), 1, board, &owner, &laptop.public());
+        assert_eq!(
+            unwrap_seat_key(&board_wrap, board, &laptop, &owner.public()),
+            Err(CryptoError::BadSignature)
+        );
+        assert_eq!(format!("{seat:?}"), "SeatKey([REDACTED])");
+        // A seat-plane record seals under the seat key, not the board key.
+        let s = RecordScope { board, object: ObjectId::seat_presence(owner.id()), revision: 1 };
+        let sealed = seal(&seat.as_record_key(), 1, s, &owner, b"here").unwrap();
+        assert_eq!(open(&seat.as_record_key(), s, &sealed, &owner.public()).unwrap(), b"here");
+        assert_eq!(
+            open(&BoardKey::generate(), s, &sealed, &owner.public()),
+            Err(CryptoError::BadCiphertext)
+        );
+    }
+
+    #[test]
+    fn reserved_ids_name_their_plane_and_never_collide() {
+        let seat = SeatKey::from_bytes([3; 32]);
+        let id_key = derive_seat_id_key(&seat);
+        assert_eq!(derive_seat_id_key(&SeatKey::from_bytes([3; 32])), id_key);
+        assert_ne!(derive_seat_id_key(&SeatKey::from_bytes([4; 32])), id_key);
+        assert_eq!(format!("{id_key:?}"), "SeatIdKey([REDACTED])");
+        let author = DeviceKeys::from_seed([1; 32]).id();
+        let manifest = [5u8; 32];
+        let mut seen = std::collections::BTreeSet::new();
+        for index in 0..64u16 {
+            let id = ObjectId::attachment_chunk(author, &manifest, index);
+            assert!(id.is_attachment_plane() && !id.is_seat_plane());
+            assert_eq!(id.plane(), Some(PLANE_ATTACHMENT));
+            assert!(seen.insert(id));
+        }
+        assert_ne!(
+            ObjectId::attachment_chunk(DeviceKeys::from_seed([2; 32]).id(), &manifest, 0),
+            ObjectId::attachment_chunk(author, &manifest, 0)
+        );
+        assert_ne!(
+            ObjectId::attachment_chunk(author, &[6; 32], 0),
+            ObjectId::attachment_chunk(author, &manifest, 0)
+        );
+        for _ in 0..64 {
+            let ticket = ulid::Ulid::new();
+            let hands = ObjectId::seat_hands(&id_key, ticket);
+            assert!(hands.is_seat_plane() && !hands.is_attachment_plane());
+            assert_eq!(hands.0[7], SEAT_KIND_HANDS);
+            assert_eq!(hands, ObjectId::seat_hands(&id_key, ticket), "stable");
+            // The relay learns no ticket id: none of its bytes are the ULID's.
+            assert!(!hands.0[8..].windows(4).any(|w| ticket.to_bytes().windows(4).any(|u| u == w)));
+            assert!(seen.insert(hands));
+            assert!(!ObjectId::from(ticket).is_reserved_namespace());
+            assert_eq!(ObjectId::from(ticket).plane(), None);
+        }
+        let host = DeviceKeys::from_seed([7; 32]).id();
+        let presence = ObjectId::seat_presence(host);
+        assert_eq!(presence.0[..8], [0, 0, 0, 0, 0, 0, PLANE_SEAT, SEAT_KIND_PRESENCE]);
+        assert_eq!(presence.0[8..], host.0[..8]);
+        assert!(seen.insert(presence));
+    }
+
+    /// Core carries the seat's artifacts as hex mirrors it cannot check;
+    /// each mirror is the artifact's own JSON, both ways, and core's
+    /// reserved ids are the planes this crate's predicates read.
+    #[test]
+    fn core_mirrors_the_seat_artifacts_and_the_reserved_ids() {
+        use mesimon_core::team as core;
+        let owner = DeviceKeys::generate();
+        let laptop = DeviceKeys::generate();
+        let board = BoardId::random();
+        let cert = SeatCert::sign(&owner, board, laptop.public(), 1, 1_796_000_000);
+        let mirror: core::SharedSeatCert =
+            serde_json::from_value(serde_json::to_value(&cert).unwrap()).unwrap();
+        assert_eq!(mirror.signature, hex::encode(&cert.signature));
+        let back: SeatCert =
+            serde_json::from_value(serde_json::to_value(&mirror).unwrap()).unwrap();
+        assert_eq!(back.verify(&owner.public()), Ok(()));
+        let r = SeatRevocation::sign(&owner, board, laptop.id(), 2, 1_796_000_001).unwrap();
+        let mirror: core::SharedSeatRevocation =
+            serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+        let back: SeatRevocation =
+            serde_json::from_value(serde_json::to_value(&mirror).unwrap()).unwrap();
+        assert_eq!(back, r);
+        let w = wrap_seat_key(&SeatKey::generate(), 0, board, &owner, &laptop.public());
+        let mirror: core::SharedWrappedKey =
+            serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        let back: WrappedKey =
+            serde_json::from_value(serde_json::to_value(&mirror).unwrap()).unwrap();
+        assert_eq!(back, w);
+
+        for (id, plane) in [
+            (core::COLUMNS_OBJECT, PLANE_BOARD),
+            (core::BOARD_OBJECT, PLANE_BOARD),
+            (core::MEMBERS_OBJECT, PLANE_BOARD),
+            (core::TAGS_OBJECT, PLANE_TAGS),
+            (core::SEAT_VAULT_OBJECT, PLANE_SEAT),
+            (core::SEAT_CROWN_DOC_OBJECT, PLANE_SEAT),
+            (core::SEAT_CONTROL_OBJECT, PLANE_SEAT),
+        ] {
+            assert_eq!(ObjectId(id).plane(), Some(plane));
+            assert_eq!(core::plane_of(&id), Some(plane));
+        }
+        assert_eq!(core::SEAT_VAULT_OBJECT[7], SEAT_KIND_VAULT);
+        assert_eq!(core::SEAT_CROWN_DOC_OBJECT[7], SEAT_KIND_CROWN_DOC);
+        assert_eq!(core::SEAT_CONTROL_OBJECT[7], SEAT_KIND_CONTROL);
+        assert_eq!(
+            (core::PLANE_BOARD, core::PLANE_ATTACHMENT, core::PLANE_TAGS, core::PLANE_SEAT),
+            (PLANE_BOARD, PLANE_ATTACHMENT, PLANE_TAGS, PLANE_SEAT)
+        );
+        let host = owner.id();
+        assert_eq!(ObjectId::seat_presence(host).0, core::seat_presence_object(host.0));
     }
 
     #[test]

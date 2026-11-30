@@ -7,7 +7,8 @@
 //! construction: there is no field for them in `SharedObject`.
 use mesimon_core::board::{Board, Ticket};
 use mesimon_core::team::{
-    RecordBody, SharedNote, SharedObject, SharedTicket, BOARD_OBJECT, COLUMNS_OBJECT,
+    RecordBody, SharedBoard, SharedColumns, SharedNote, SharedObject, SharedTicket, BOARD_OBJECT,
+    COLUMNS_OBJECT,
 };
 use mesimon_team::crypto::ObjectId;
 use mesimon_team::hex;
@@ -45,6 +46,7 @@ pub fn ticket_body(t: &Ticket, notes: bool, me: &str) -> RecordBody {
         archived: t.is_archived(),
         notes: if notes { t.notes.iter().map(|n| n.id).collect() } else { Vec::new() },
         deleted: false,
+        ..Default::default()
     }))
 }
 
@@ -53,11 +55,11 @@ pub fn ticket_tombstone(t: &SharedTicket) -> RecordBody {
 }
 
 pub fn note_body(ticket: ulid::Ulid, body: String) -> RecordBody {
-    RecordBody::new(SharedObject::Note(SharedNote { ticket, body, deleted: false }))
+    RecordBody::new(SharedObject::Note(SharedNote { ticket, body, ..Default::default() }))
 }
 
 pub fn note_tombstone(ticket: ulid::Ulid) -> RecordBody {
-    RecordBody::new(SharedObject::Note(SharedNote { ticket, body: String::new(), deleted: true }))
+    RecordBody::new(SharedObject::Note(SharedNote { ticket, deleted: true, ..Default::default() }))
 }
 
 /// The digest the writer compares to know whether an object changed: a
@@ -84,11 +86,18 @@ pub fn project(
     if owner {
         out.insert(
             columns_id(),
-            RecordBody::new(SharedObject::Columns {
+            RecordBody::new(SharedObject::Columns(SharedColumns {
                 names: board.columns.iter().map(|c| c.name.clone()).collect(),
-            }),
+                ..Default::default()
+            })),
         );
-        out.insert(board_id(), RecordBody::new(SharedObject::Board { title: title.to_owned() }));
+        out.insert(
+            board_id(),
+            RecordBody::new(SharedObject::Board(SharedBoard {
+                title: title.to_owned(),
+                ..Default::default()
+            })),
+        );
     }
     out
 }

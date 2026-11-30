@@ -2183,6 +2183,13 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::JoinBoard { .. }
         | Command::LeaveBoard
         | Command::TeamRefresh
+        // The person's own computers (T-1612): an agent that could link one
+        // would be adding a machine to the seat.
+        | Command::TeamMintLink
+        | Command::TeamClaimLink { .. }
+        | Command::TeamConfirmLink { .. }
+        | Command::TeamReleaseSeatDevice { .. }
+        | Command::SpawnSessionTakeover { .. }
         | Command::DuplicateTicket { .. }
         | Command::RenameTicket { .. }
         | Command::DeleteTicket { .. }
@@ -4743,6 +4750,16 @@ mod tests {
             Command::JoinBoard { code: "x".into() },
             Command::LeaveBoard,
             Command::TeamRefresh,
+            Command::TeamMintLink,
+            Command::TeamClaimLink { code: "LINK-x".into(), allow_empty_repo: false },
+            Command::TeamConfirmLink { device: "00".repeat(16) },
+            Command::TeamReleaseSeatDevice { device: "00".repeat(16) },
+            Command::SpawnSessionTakeover {
+                ticket: t,
+                kind: crate::board::SessionKind::Claude,
+                submit_prompt: false,
+                plan: false,
+            },
             Command::SetWorkspace { id: t, workspace: None },
             Command::SetTag { id: t, group: 1, name: Some("urgent".into()) },
             Command::ForgetTag { group: 1, name: "urgent".into() },

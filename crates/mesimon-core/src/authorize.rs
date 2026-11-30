@@ -36,6 +36,13 @@ pub enum Action {
     /// read from another folder on this machine, so the person at this
     /// machine's keyboard alone: no agent, phone, teammate, peer or rule.
     LayStructure,
+    /// The person's own computers on a shared board (T-1612): mint, claim
+    /// and confirm a `LINK-` code, release a computer from the seat, and
+    /// take a ticket's agent over from another of them. The person at this
+    /// machine's keyboard alone: no agent, crown, phone, teammate, peer or
+    /// rule, since each of those could add a computer to the seat or move
+    /// an agent between machines.
+    Seat,
     /// Submit user input to an existing session; does not confer lifecycle authority.
     PromptExisting,
     /// Answer one pending native permission; no policy or lifecycle authority.
@@ -173,6 +180,12 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         return match principal {
             Principal::Local => Decision::Allow,
             _ => deny("laying another board's structure is the person's, at this machine"),
+        };
+    }
+    if *action == Action::Seat {
+        return match principal {
+            Principal::Local => Decision::Allow,
+            _ => deny("linking and releasing this person's computers is theirs, at this machine"),
         };
     }
     if let Action::SampleAgent { crown } = action {
@@ -387,6 +400,50 @@ mod tests {
             Principal::Paired { device: "device".into(), grant: "grant".into() },
         ] {
             assert!(authorize(&p, &action, &Resource::Board).denied(), "{p:?}");
+        }
+    }
+
+    /// T-1612: the seat's commands (link a computer, claim, confirm,
+    /// release, take an agent over) are the local person's alone, on any
+    /// resource: no agent (the crown is one), rule, paired phone, teammate
+    /// or peer reaches them by any grant.
+    #[test]
+    fn the_seat_is_the_local_persons_alone() {
+        use crate::command::Command;
+        let t = ulid::Ulid::new();
+        let commands = [
+            Command::TeamMintLink,
+            Command::TeamClaimLink { code: "LINK-x".into(), allow_empty_repo: true },
+            Command::TeamConfirmLink { device: "00".repeat(16) },
+            Command::TeamReleaseSeatDevice { device: "00".repeat(16) },
+            Command::SpawnSessionTakeover {
+                ticket: t,
+                kind: crate::board::SessionKind::Claude,
+                submit_prompt: false,
+                plan: false,
+            },
+        ];
+        for command in &commands {
+            let meta = command.meta();
+            assert_eq!(meta.action, Action::Seat, "{}", command.wire_name());
+            assert!(meta.logged, "{}", command.wire_name());
+            assert!(!crate::mcp::agent_allows(command), "{}", command.wire_name());
+            for resource in [Resource::Board, Resource::Ticket { id: t }] {
+                assert_eq!(authorize(&Principal::Local, &meta.action, &resource), Decision::Allow);
+                for p in [
+                    Principal::Agent { session: uuid::Uuid::nil() },
+                    Principal::Automation { rule: "x".into() },
+                    Principal::Paired { device: "device".into(), grant: "grant".into() },
+                    Principal::Remote { member: "m".into() },
+                    Principal::Peer { board: "b".into() },
+                ] {
+                    assert!(
+                        authorize(&p, &meta.action, &resource).denied(),
+                        "{} by {p:?}",
+                        command.wire_name()
+                    );
+                }
+            }
         }
     }
 
