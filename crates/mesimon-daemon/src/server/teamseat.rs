@@ -402,7 +402,7 @@ impl Daemon {
     ) {
         if let Some(team_board) = self.team.board() {
             self.team.call(
-                Tag::RevokeControlPeer,
+                Tag::RevokeControlPeer(control_board.to_hex()),
                 Request::RevokeControlPeer { team_board, control_board, browser },
             );
         }

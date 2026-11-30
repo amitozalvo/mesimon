@@ -311,7 +311,9 @@ impl Daemon {
         let board = self.shelf_board();
         let size = plain_size(at, &board);
         spent += size;
-        let key = serde_json::to_vec(&board).map_or(0, |b| key_of(&b));
+        // Each grant's copy carries its own pins to the seat's other
+        // computers (T-1620): what they depend on changes the copy too.
+        let key = serde_json::to_vec(&board).map_or(0, |b| key_of(&(b, self.control_seat_key())));
         items.push(Planned { name: "board".into(), key, body: Some(board), pending: false });
 
         // Now's conversations: whoever needs you or works, then the agents
@@ -423,9 +425,9 @@ impl Daemon {
     }
 
     /// The board as the shelf holds it: the snapshot a phone draws, with
-    /// nothing on it to answer.
+    /// nothing on it to answer, and the seat's facts a paired browser reads.
     fn shelf_board(&self) -> Shelved {
-        let (board, _) = self.board_snapshot(false);
+        let (board, _) = self.shelf_board_snapshot();
         Shelved::Board { board }
     }
 
@@ -498,7 +500,14 @@ impl Daemon {
                 let slot = control::shelf_slot(g.id, &item.name);
                 if choice.seal.contains(&i) {
                     let value = item.body.as_ref().and_then(|body| {
-                        serde_json::to_value(ShelfItem { at: build.at, held: body.clone() }).ok()
+                        let held = match body {
+                            Shelved::Board { board } => self
+                                .control_shelf_pins(board, g.device)
+                                .map(|board| Shelved::Board { board }),
+                            _ => None,
+                        };
+                        let held = held.unwrap_or_else(|| body.clone());
+                        serde_json::to_value(ShelfItem { at: build.at, held }).ok()
                     });
                     let envelope = value
                         .and_then(|v| {

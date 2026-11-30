@@ -42,7 +42,8 @@ pub enum Tag {
     /// This computer letting itself go from its seat on sign-out: best
     /// effort, its answer read by no one.
     ReleaseSelf,
-    RevokeControlPeer,
+    /// By the sibling's Remote Control board (hex): one in flight each.
+    RevokeControlPeer(String),
     /// The seat vault's put, by operation id (hex): a compare-and-swap of
     /// its own, never the outbox, whose wraps differ at every seal.
     Vault(String),

@@ -418,6 +418,11 @@ pub struct SharedSeatRun {
 pub struct SharedSeatControl {
     #[serde(default)]
     pub hosts: Vec<SharedControlHost>,
+    /// Every browser paired to a host of the seat, with the keys and grant
+    /// each sibling registers it under (T-1620), and the ones withdrawn,
+    /// kept as `revoked` so a sibling that slept withdraws them too.
+    #[serde(default)]
+    pub peers: Vec<SharedControlPeer>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +434,30 @@ pub struct SharedControlHost {
     /// Paired browser device ids, hex.
     #[serde(default)]
     pub browsers: Vec<String>,
+    /// The host's Ed25519 public key, hex (T-1620): what a browser pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_sign: Option<String>,
+    /// The host's X25519 public key, hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_kex: Option<String>,
+}
+
+/// One browser of the seat's Remote Control (T-1620). Keys and ids hex.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedControlPeer {
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sign: String,
+    #[serde(default)]
+    pub kex: String,
+    #[serde(default)]
+    pub grant: String,
+    /// Withdrawn: every host of the seat drops this grant.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub revoked: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -849,6 +878,34 @@ mod tests {
         assert_eq!(m.members.len(), 1);
     }
 
+    /// T-1620: a seat-control object from before the pin material reads
+    /// with no peers and no host keys, and a live peer writes no
+    /// `revoked`, so C1's bytes are unchanged for what C1 wrote.
+    #[test]
+    fn a_seat_control_object_without_pin_material_reads_and_writes_as_c1s() {
+        let old = serde_json::json!({
+            "hosts": [{"host": "11", "control_board": "22", "browsers": ["33"]}]
+        });
+        let control: SharedSeatControl = serde_json::from_value(old).unwrap();
+        assert!(control.peers.is_empty());
+        assert_eq!(control.hosts[0].host_sign, None);
+        let back = serde_json::to_value(&control).unwrap();
+        assert_eq!(
+            back,
+            serde_json::json!({
+                "hosts": [{"host": "11", "control_board": "22", "browsers": ["33"]}],
+                "peers": []
+            })
+        );
+        let live =
+            SharedControlPeer { device: "33".into(), grant: "44".into(), ..Default::default() };
+        let text = serde_json::to_string(&live).unwrap();
+        assert!(!text.contains("revoked"), "{text}");
+        let tomb: SharedControlPeer =
+            serde_json::from_value(serde_json::json!({"device": "33", "revoked": true})).unwrap();
+        assert!(tomb.revoked && tomb.grant.is_empty());
+    }
+
     #[test]
     fn schema_3_fields_and_kinds_round_trip() {
         let ticket = ulid::Ulid::from_parts(1_796_000_000_000, 9);
@@ -929,6 +986,16 @@ mod tests {
                     host: "11".repeat(16),
                     control_board: "22".repeat(16),
                     browsers: vec!["33".repeat(16)],
+                    host_sign: Some("44".repeat(32)),
+                    host_kex: Some("55".repeat(32)),
+                }],
+                peers: vec![SharedControlPeer {
+                    device: "33".repeat(16),
+                    name: "Phone".into(),
+                    sign: "66".repeat(32),
+                    kex: "77".repeat(32),
+                    grant: "88".repeat(16),
+                    revoked: true,
                 }],
             }),
         ];

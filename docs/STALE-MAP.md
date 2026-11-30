@@ -55359,3 +55359,44 @@ passed alone and in the full rerun: a rerun, untouched by this diff); `cargo bui
 unit test fails with the author-is-an-owner rule removed (checked by mutation); `git diff
 --check`. Three Sharing goldens moved by one row each, read. `team.json`'s schema and
 `server.rs` changed, so the full workspace suite is owed after merge.
+
+## Teams: the seat's Remote Control, its pins and the sleeping Mac's revoke (T-1620, 2026-11-30)
+
+Part of T-1612 (Teams enable, Stage 3 / slice E1, spec T-1614 rev. 2 §4.1–4.2 and S5), the wire
+contract shared with E2 (T-1618). D2 wires the three hooks to the `SEAT_CONTROL_OBJECT` sync; until
+then they carry `#[allow(dead_code)]` and nothing new runs. The Teams gate is unchanged.
+
+- **Wire.** `Reply::Board` gains `team_board`, `host_device`, `host_name`; `PeerHost` gains
+  `control_board`, `host_sign`, `host_kex`, `grant`, `relay`; `SharedControlHost` gains
+  `host_sign`/`host_kex`; `SharedSeatControl.peers` lists `SharedControlPeer` (`revoked` omitted
+  when false). All defaulted and omitted, so C1's bytes and an older host's are unchanged.
+- **`mesimon-web`.** Every pin reader takes `Pin { host, board, grant }` (no
+  `deny_unknown_fields`): a saved `Welcome` and a sibling's compact pin verify alike.
+- **Daemon (`server/mesophon.rs`).** `control_seat_snapshot`, `control_apply_seat_control`,
+  `control_set_peer_presence`. A sibling counts only if `is_attested_same_seat`, and its keys are
+  the chain's (`verified_owners`), never the entry's word. A browser a sibling lists, whose keys
+  hash to its device id, is registered here under the sibling's grant; this host's own pairing of
+  that device wins. A withdrawn grant is revoked here (connection closed, `Wire::Host` without it)
+  and kept as a tombstone (64 newest), so a stale object never re-adds it. A QR pairing of a
+  browser the seat knows reuses its grant: one grant per browser across the seat. The cache is
+  `mesophon.json`'s `seat`. The seat facts are projected only for `Principal::Paired` on a board
+  this computer owns; the shelf's board carries them too, each grant's copy sealed with its own
+  `grant` per sibling (the board key includes the seat cache). Unpairing here tombstones and sends
+  `RevokeControlPeer` for every sibling's board (S5). A `Start` naming another computer is refused
+  naming it; one naming this computer starts here.
+- **Outside the brief's files, approved by the crown:** `teamglue.rs`'s read-only `team_state()`
+  (the state is private to that module), and `Tag::RevokeControlPeer(String)` keyed by the
+  sibling's board (`team/sync.rs`, `teamglue.rs`, `teamseat.rs`): `TeamCtx::call` drops a tag
+  already in flight, so the unit tag reached one sibling of two.
+
+Refuted: **a grant per (host, browser) in the seat object.** The contract has peers seat-wide, so
+attribution is by the one seat grant; two pairings made before the seat linked leave two grants
+for one device, and a sibling's `grant` is then the one not this host's, or none where three
+hosts make it ambiguous (the browser pairs that one by code).
+
+Verified: `cargo ut` green, no rerun (the first run, before the tag change, also had
+`working_relay_survives_descendant_esrch` red; it passed in the next run: a rerun);
+`cargo build --workspace`; `cargo test -p mesimon-web`; `mesimon-web` built for
+`wasm32-unknown-unknown`; `relay_sign_in_e2e::`; `git diff --check`. The two-sibling revoke test
+was red with the unit tag (one of two sent). `mesophon.json` gained a defaulted field, a state
+file's schema, so the post-merge workspace suite is owed (the crown batches it).

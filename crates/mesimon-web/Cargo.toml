@@ -13,6 +13,7 @@ doctest = false
 [dependencies]
 mesimon-team = { path = "../mesimon-team", default-features = false }
 wasm-bindgen = "0.2"
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

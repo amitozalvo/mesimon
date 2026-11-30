@@ -987,6 +987,7 @@ name = "mesimon-web"
 version = "0.1.0-beta.24.unstable.1"
 dependencies = [
  "mesimon-team",
+ "serde",
  "serde_json",
  "wasm-bindgen",
 ]

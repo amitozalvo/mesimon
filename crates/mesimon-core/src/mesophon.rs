@@ -1150,6 +1150,24 @@ pub struct PeerHost {
     /// Tickets whose agents run there, by ULID.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tickets: Vec<String>,
+    /// Its Remote Control board, hex (T-1620): with `host_sign`,
+    /// `host_kex` and `grant`, the pin a paired page connects to it with,
+    /// no second pairing. Absent where that computer runs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_board: Option<String>,
+    /// Its Ed25519 public key, hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_sign: Option<String>,
+    /// Its X25519 public key, hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_kex: Option<String>,
+    /// The grant, hex, that computer holds for the browser this answer
+    /// goes to. Absent until it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+    /// Its relay, where it is not this host's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1220,6 +1238,17 @@ pub enum Reply {
         /// older host.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         peer_hosts: Vec<PeerHost>,
+        /// The team board this board is, hex (T-1620), on a board of the
+        /// person's own seat, for a paired browser alone. Absent otherwise,
+        /// and from an older host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_board: Option<String>,
+        /// This host's device id, hex, beside `team_board`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_device: Option<String>,
+        /// This host's display name, beside `team_board`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_name: Option<String>,
     },
     TicketDetail {
         ticket: Box<Ticket>,
@@ -1700,6 +1729,9 @@ mod tests {
             read_only: false,
             content_only: false,
             peer_hosts: vec![],
+            team_board: None,
+            host_device: None,
+            host_name: None,
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(
@@ -1725,6 +1757,7 @@ mod tests {
             display_name: "Studio".into(),
             online: true,
             tickets: vec!["01J".into()],
+            ..PeerHost::default()
         };
         let Reply::Board { peer_hosts, .. } = serde_json::from_value(serde_json::json!({
             "result":"board","title":"b","columns":[],"tickets":[],
@@ -1734,6 +1767,36 @@ mod tests {
             panic!("board")
         };
         assert_eq!(peer_hosts, vec![host], "a seat's board names the other computers");
+        // T-1620: the pin material and the seat's own words ride beside
+        // it, and an older host's peer host reads with none.
+        let pinned = PeerHost {
+            device: "ab".repeat(16),
+            control_board: Some("cd".repeat(16)),
+            host_sign: Some("01".repeat(32)),
+            host_kex: Some("02".repeat(32)),
+            grant: Some("ef".repeat(16)),
+            ..PeerHost::default()
+        };
+        let Reply::Board { peer_hosts, team_board, host_device, host_name, .. } =
+            serde_json::from_value(serde_json::json!({
+                "result":"board","title":"b","columns":[],"tickets":[],
+                "peer_hosts":[serde_json::to_value(&pinned).unwrap()],
+                "team_board":"aa","host_device":"bb","host_name":"Desk",
+            }))
+            .unwrap()
+        else {
+            panic!("board")
+        };
+        assert_eq!(peer_hosts, vec![pinned]);
+        assert_eq!(
+            (team_board.as_deref(), host_device.as_deref(), host_name.as_deref()),
+            (Some("aa"), Some("bb"), Some("Desk"))
+        );
+        let text = serde_json::to_string(&PeerHost::default()).unwrap();
+        assert_eq!(
+            text, r#"{"device":"","display_name":""}"#,
+            "nothing new on an older host's wire"
+        );
         let created = serde_json::to_value(Reply::Created {
             ticket: "01J".into(),
             key: "T-7".into(),

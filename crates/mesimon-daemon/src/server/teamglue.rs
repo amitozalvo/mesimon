@@ -441,6 +441,12 @@ impl Daemon {
         self.team.state.as_ref().is_some_and(|s| s.content_only)
     }
 
+    /// The sharing state, read: Remote Control's seat road (T-1620) asks
+    /// whose seat this board is.
+    pub(super) fn team_state(&self) -> Option<&TeamState> {
+        self.team.state.as_ref()
+    }
+
     /// The sharing state, for another module's tests to stand a joined board.
     #[cfg(test)]
     pub(super) fn team_state_for_test(&mut self) -> &mut Option<TeamState> {
@@ -1191,8 +1197,8 @@ impl Daemon {
             (Tag::ReleaseSeatDevice, Err(code)) => self.team.fail("releasing", code),
             // Answered above, before anything reads it.
             (Tag::ReleaseSelf, _) => {}
-            (Tag::RevokeControlPeer, Ok(_)) => {}
-            (Tag::RevokeControlPeer, Err(code)) => {
+            (Tag::RevokeControlPeer(_), Ok(_)) => {}
+            (Tag::RevokeControlPeer(_), Err(code)) => {
                 self.team.error = Some(format!("withdrawing a browser: {code}"))
             }
             (Tag::Vault(operation), result) => self.team_on_vault(&operation, result),
