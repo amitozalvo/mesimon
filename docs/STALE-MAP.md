@@ -54960,3 +54960,53 @@ TUI and web only, so no post-merge suite and no rig run are owed.
   conversation (rows come in); each fails with its fix reverted. `cargo ut`: 7 binaries, 4,172
   passed. `node --test state.test.js assets.test.js`: 106 passed. `MESOPHON_UX_FLOW=arrive,scroll,chat,hands`:
   24 of 24 cells, chromium and webkit at three sizes, twice, no reruns.
+## Phase 2 hand answers, backend half, ported onto main (T-1606, 2026-11-30)
+
+Slice 1 of 2. The frozen build `msmn/T-1492` (`6ee83f8d`, base `b671a399`) is carried onto main
+for core, daemon, backend, MCP, wire and e2e; Slice 2 (T-1607) builds the ticket-page UX on it.
+Its own STALE-MAP blocks stay on that branch; this block records what the port kept, changed and
+dropped. [Contract and operator rubric](phase-2-hand-answers.md)
+
+- **Ported as frozen.** Typed asks (`notice`, `decision`, `question`, `step`) on `raise_hand` with
+  revisions and operation replay (`person_hand.rs`), the person's outbox (`send_hand_answers`,
+  `resend_hand_answers`, `cancel_undelivered_hand_answers`), single and batch delivery to the asking
+  conversation at safe idle, correlated native receipts (`answer_evidence`, agy `NativeHandRecord`),
+  forge-bound grants (`forge::permission_resource`, `percent-encoding`), the guarded
+  `reply_to_pane` and `PromptSession.recipient` with `Hello.bound_prompts`, and ticket schema 9.
+- **Not ported: the frozen agy staging.** Main had since built its own (`agy_startup.rs`,
+  `agy_stage.rs`, composer readers, T-1561, T-1588, T-1593); main's files are kept whole, and two
+  unmarked auto-merge duplicates (the `AgyQueue*` `Msg` variants, three composer functions) were
+  removed. The answer roads take main's later guards too: `ready_for_answer` and
+  `prompt_asking_session` wait out `agy_starting()` and a parked review (`agy_parked_review`), and an
+  agy receipt counts only on main's `original` (the pane and the seat's own conversation).
+- **Not ported: TUI, `ci/demo`, the `catalogue-*` agy cases.** They drive the ticket page, Slice
+  2's. The TUI gets compile fixes only; its goldens did not move.
+- **The person's decision: `raise_hand` keeps main's description** (T-1555's rig-tested words) and
+  gains the typed schema under its own cap, `RAISE_HAND_MAX_BYTES` = 1600 (measured 1573 bytes,
+  about 190 tokens more per session than the 880 every other tool keeps). The frozen build fitted
+  880 only by cutting the description to one line. Refuted: a separate typed-ask tool (a whole
+  tool's cost again) and condensing main's words (rewords rig-tested text).
+- **The agreed contract on top (two-reviewer UX debate, T-1566 + T-1543).** `text` stays the
+  person's own words. A chosen option (`answer`/`decision`) or a step report (`done`/`step`) may carry
+  `note`, one readable line of at most 512 bytes; any other pair with a note is refused, a blank note
+  is none (normalised before the operation is fingerprinted, in `answer_targets` and the writer
+  alike), and a replay with another note fails as other words do. The daemon composes what the
+  agent receives (`person_hand::compose_answer`/`compose_batch`): `text`, then `\nNote: …`; a
+  clarify is the question, then every line of the answered revision's reason after `> ` (from
+  `history` once renewed), then `Update this ask or withdraw it if resolved.`; a batch joins its
+  members in position order. The client never wraps a clarify: there is no plain variant, and the
+  October rig's `--october-follow-up` switch is gone (its check always expects the quoted form).
+  At dispatch every member records `wire_key` (`crownact::words_key` of the whole message) and
+  `sent_ms`, on all three roads, and a resend clears both. Forge checks and `command_input` read
+  `text` alone, so a note can neither grant nor start a command.
+- **What agents are told.** `ask.options`: a chosen one may be followed by `Note: …` from the
+  person. The opened ask's receipt (`follow_up`): a question back arrives with the ask quoted and is
+  settled by updating the ask or withdrawing it. The lint now reads nested schema properties.
+- **Checks.** Core `person_hand::compose_tests` (bytes for every shape, multi-line and history
+  quotes, old files load); daemon `person_hands::phase2_answers` (note matrix, blank notes, replay
+  with another note, forge verdicts unchanged by a note) and `delivery::review_delivery` (stamps on
+  every member equal to the dispatched words' key, resend clears then restamps, member words are no
+  receipt, stored command words held `unsafe_input`); two frozen tests now expect daemon quoting.
+  Rig cases PH4 (note) and PH5 (clarify) on Claude, `hand-note`/`hand-clarify` on Codex, judged by
+  `person_hands.judge_answer`. `cargo ut` green; the e2e files the diff reaches are listed in the
+  delivery. The full workspace suite is owed after merge (command.rs, mcp.rs, server.rs, schema).

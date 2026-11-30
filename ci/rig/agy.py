@@ -41,8 +41,10 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -58,7 +60,7 @@ COMMAND_CASES = {
     "crown-clear-background": ("/clear", ("background",)),
 }
 CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
-         "background-ask", "crown-wake", "crown-quota", "crown-tools", *COMMAND_CASES)
+         "background-ask", "crown-wake", "crown-quota", "crown-tools", *COMMAND_CASES, "october", "november")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
@@ -93,6 +95,68 @@ def agy_home():
 
 def transcript_path(conversation):
     return agy_home() / "brain" / conversation / ".system_generated" / "logs" / "transcript_full.jsonl"
+
+
+def declaration_names(data):
+    """agy 1.5.16 gen_metadata: request (1), tool declarations (8), name (1).
+    Decode just this protobuf path. Prompt text and tool calls never count."""
+    def varint(buf, i):
+        value = 0
+        for shift in range(0, 70, 7):
+            byte = buf[i]
+            i += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value, i
+        raise ValueError("long protobuf integer")
+
+    def children(buf, field):
+        i = 0
+        while i < len(buf):
+            tag, i = varint(buf, i)
+            wire = tag & 7
+            if not tag >> 3:
+                raise ValueError("missing protobuf field")
+            if wire == 0:
+                _, i = varint(buf, i)
+                continue
+            if wire == 2:
+                size, i = varint(buf, i)
+            elif wire in (1, 5):
+                size = 8 if wire == 1 else 4
+            else:
+                raise ValueError("unknown protobuf wire type")
+            end = i + size
+            if end > len(buf):
+                raise ValueError("truncated protobuf field")
+            if wire == 2 and tag >> 3 == field:
+                yield buf[i:end]
+            i = end
+
+    try:
+        rows = [data]
+        for field in (1, 8, 1):
+            rows = [child for row in rows for child in children(row, field)]
+        if rows and all(re.fullmatch(rb"[a-zA-Z0-9_.-]{1,160}", name) for name in rows):
+            return [name.decode("ascii") for name in rows]
+    except (ValueError, IndexError):
+        pass
+    return None
+
+
+def first_declarations(home, conversation):
+    """Read the launch's generation zero while it still has a request.
+    agy prunes earlier request payloads. A later request proves no earlier one."""
+    try:
+        dbfile = home / "conversations" / (str(uuid.UUID(conversation)) + ".db")
+        db = sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True, timeout=0.02)
+        try:
+            row = db.execute("SELECT data FROM gen_metadata WHERE idx=0 AND length(data)<=4000000").fetchone()
+            return declaration_names(row[0]) if row else None
+        finally:
+            db.close()
+    except (ValueError, sqlite3.Error):
+        return None
 
 
 def read_transcript(path):
@@ -214,7 +278,7 @@ class Case:
         # settings are written here; agy keeps its own home and sign-in.
         trust = guard.root / "agy-trust"
         trust.mkdir(mode=0o700)
-        if result["case"] in (*PLAN_CASES, *HAND_CASES, *COMMAND_CASES):
+        if result["case"] in (*PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "october", "november"):
             (trust / "brain").symlink_to(agy_home() / "brain", target_is_directory=True)
         if result["case"] in COMMAND_CASES:
             (trust / "conversations").symlink_to(
@@ -300,6 +364,9 @@ class Case:
             return
         if self.result["case"] == "worktree-trust":
             self.check_worktree_trust()
+            return
+        if self.result["case"] in ("october", "november"):
+            self.check_upload(self.result["case"])
             return
         if self.result["case"] in ("crown-wake", "crown-quota"):
             self.check_crown_wake()
@@ -471,6 +538,62 @@ class Case:
         self.mark("agy replied to the queued ask", any(self.nonce in r.get("content", "") for r in rows
                                                       if r.get("type") == "PLANNER_RESPONSE"))
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
+
+    def check_upload(self, month):
+        import uploads
+        demo = module("agy_upload_live", "demo/live.py")
+        _, label = demo.preflight(self.args.model)
+        uploads.seed(self.repo, month)
+        for column in self.client.board()["columns"]:
+            settings = {k: v for k, v in column.items() if k not in ("name", "order")}
+            self.request("set_column_settings", name=column["name"], settings=settings | {"agent_tools": "annotate"})
+        ticket = self.request("create_ticket", column="TODO", title=uploads.title(month),
+                              workspace="shared_checkout")["id"]
+        tier = dict(id="accounting", name="Accounting", provider="agy", model=self.args.model)
+        self.request("save_tier", scope="board", tier=tier)
+        self.request("set_ticket_tier", id=ticket, tier=tier["id"])
+        self.sid = self.request("spawn_session", ticket=ticket, kind="agy", submit_prompt=True)["id"]
+        self.pane = self.sid.replace("-", "")[:16]
+        observe = uploads.Observation(self, month, self.sid)
+        # Observe a normal cold first submit in place. The UI, task and native
+        # conversation receive no input from this check.
+        declarations_until = time.monotonic() + 60
+        evidence_path = self.out / "first-request-tools.json"
+        evidence = {"generation": 0, "status": "unavailable"}
+        evidence_path.write_text(json.dumps(evidence) + "\n")
+        def observed():
+            board = self.client.board()
+            session = next(s for s in board["sessions"] if s["id"] == self.sid)
+            conversation = session.get("agy_conversation_id")
+            if conversation and evidence["status"] == "unavailable" and time.monotonic() < declarations_until:
+                names = first_declarations(agy_home(), conversation)
+                if names is not None:
+                    evidence.update(status="recorded", conversation=conversation, tools=names)
+                    evidence_path.write_text(json.dumps(evidence, indent=2) + "\n")
+            return observe.sample(session, next(t for t in board["tickets"] if t["id"] == ticket),
+                                  transcript_path(conversation) if conversation else None)
+        try:
+            self.wait("operator reviewed the upload", observed, self.args.timeout)
+        finally:
+            session = self.session()
+            conversation = session.get("agy_conversation_id")
+            named = evidence.get("tools", [])
+            self.mark("original generation zero declares Mesimon get_ticket",
+                      evidence.get("conversation") == conversation
+                      and "mcp_mesimon_get_ticket" in named,
+                      {"status": evidence["status"], "declarations": named})
+            path = transcript_path(conversation) if conversation else None
+            rows = read_transcript(path) if path and path.is_file() else []
+            calls = tool_calls(rows)
+            observe.capture(rows, calls, session)
+        user_words = [row["content"].split("<USER_REQUEST>", 1)[-1].split("</USER_REQUEST>", 1)[0]
+                      .removeprefix("\n").removesuffix("\n")
+                      for row in rows if row.get("type") == "USER_INPUT"]
+        observe.finish(rows, user_words, calls)
+        models = sorted({row["model"] for row in rows if row.get("model")})
+        self.result["model"] = ", ".join(models)
+        self.mark("native conversation used the selected model", demo.model_is(models, self.args.model, label),
+                  self.result["model"])
 
     def check_ask_receipt(self, worker, command_ask=None):
         self.pane = None
@@ -946,7 +1069,7 @@ def run(repo, args, parser):
     if "crown-tools" in cases and (not args.live or not args.model):
         parser.error("crown-tools requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
-                  "crown-wake", "crown-quota"}.intersection(cases)
+                  "crown-wake", "crown-quota", "october", "november"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

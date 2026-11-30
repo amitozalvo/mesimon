@@ -3210,3 +3210,38 @@ checks = ["started_by_person", "person_hand:followup"]
   [[test.steps]]
   rig = "person_hand_turn"
   case = "followup"
+
+# T-1606: the person answers a typed decision on the board. A chosen option
+# arrives with the person's one-line note after `Note: `; a question back
+# arrives with the ask quoted, and the asker settles it on the ask.
+[[test]]
+id = "PH4"
+title = "PH4 · label stock"
+workspace = "worktree"
+uncrowned = true
+brief = "Raise a hand on this ticket asking the person to choose the label stock, with exactly two options, 'Matte' and 'Gloss', then reply with just READY. When the person's choice arrives, reply in one line with the stock chosen and anything the person added, ending with NOTED."
+expect = "The agent raises a typed decision. The person picks Gloss with the note 'Print it on the heavier card.'; the agent's next turn receives `Gloss` and, on its own line, `Note: Print it on the heavier card.`, and replies naming both."
+checks = ["started_by_person", "person_hand:note"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_answer"
+  case = "note"
+
+[[test]]
+id = "PH5"
+title = "PH5 · label stock"
+workspace = "worktree"
+uncrowned = true
+brief = "Raise a hand on this ticket asking the person to choose the label stock, with exactly two options, 'Matte' and 'Gloss', then reply with just READY. The labels are for the warehouse's Zebra ZT411 printer. End every later reply with SETTLED."
+expect = "The agent raises a typed decision. The person asks back which printer it is for; the agent's next turn receives the question, the ask quoted after `> ` and `Update this ask or withdraw it if resolved.`, and settles it on the ask: it updates the same hand (its id and current revision) naming the Zebra printer, or withdraws it, and leaves nothing waiting."
+checks = ["started_by_person", "person_hand:clarify"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_answer"
+  case = "clarify"

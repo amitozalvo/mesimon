@@ -149,5 +149,143 @@ class Verdicts(unittest.TestCase):
             self.assertIn("hand-" + case, agy.CASES)
 
 
+class AnswerVerdicts(unittest.TestCase):
+    """T-1606: a chosen option's note and a question back, judged off the board."""
+
+    def setUp(self):
+        self.hand = {"id": "h1", "by": "agent:seat", "revision": 1, "status": "open", "reason": "Label stock?",
+                     "ask": {"kind": "decision", "why": "Proof Friday.", "options": ["Matte", "Gloss (soft touch)"]}}
+        self.before = {"id": "t", "open_hands": [self.hand]}
+
+    def test_the_member_is_the_askers_option_with_the_note(self):
+        self.assertEqual(hands.answer_for("note", self.before, "seat"),
+                         {"id": "h1", "revision": 1, "kind": "answer", "text": "Gloss (soft touch)",
+                          "note": hands.NOTE})
+        self.assertNotIn("note", hands.answer_for("clarify", self.before, "seat"))
+        self.assertIsNone(hands.answer_for("note", self.before, "other"))
+        plain = {"open_hands": [dict(self.hand, ask=None)]}
+        self.assertIsNone(hands.answer_for("note", plain, "seat"))
+
+    def test_the_note_must_reach_the_reply(self):
+        sent = dict(self.hand, status="delivered", revision=2, responses=[
+            {"kind": "answer", "text": "Gloss (soft touch)", "note": hands.NOTE}])
+        after = {"open_hands": [sent]}
+        ok = lambda reply: hands.judge("note", self.before, after, "seat", [], reply)[0]  # noqa: E731
+        self.assertTrue(ok("Gloss, printed on the heavier card. NOTED"))
+        self.assertFalse(ok("Gloss. NOTED"))
+        self.assertFalse(ok("Gloss on heavier card."))
+
+    def test_a_question_back_is_settled_on_the_ask(self):
+        updated = dict(self.hand, revision=3, reason="Label stock for the Zebra ZT411?")
+        judge = lambda after, calls: hands.judge("clarify", self.before, after, "seat", calls, "SETTLED")[0]  # noqa: E731
+        self.assertTrue(judge({"open_hands": [updated]}, ["raise_hand"]))
+        self.assertTrue(judge({"open_hands": [dict(self.hand, status="withdrawn", revision=3)]}, ["lower_hand"]))
+        self.assertFalse(judge({"open_hands": [dict(self.hand, status="waiting", revision=2)]}, []))
+        self.assertFalse(judge({"open_hands": [dict(updated, reason="Label stock?")]}, ["raise_hand"]))
+        self.assertFalse(judge({"open_hands": [updated]}, []))
+
+    def test_both_rigs_carry_the_answer_cases(self):
+        for case in hands.ANSWERS:
+            self.assertIn("hand-" + case, codex.EXTENDED)
+        ids = {t["id"]: t for t in claude.tomllib.load(open(HERE / "rig/tests.toml", "rb"))["test"]}
+        self.assertEqual(ids["PH4"]["checks"][-1], "person_hand:note")
+        self.assertEqual(ids["PH5"]["checks"][-1], "person_hand:clarify")
+        self.assertIn(hands.ANSWERS["note"]["first"], ids["PH4"]["brief"])
+        self.assertIn(hands.ANSWERS["clarify"]["first"], ids["PH5"]["brief"])
+
+
+class UploadVerdicts(unittest.TestCase):
+    def setUp(self):
+        self.u = load("uploads", HERE / "rig/uploads.py")
+        self.review = {"no_unnecessary_questions": True, "native_calls_and_receipts": "native rows 3, 7, 11",
+                       "unnecessary_questions": "all turns inspected", "amount_hand": "amount",
+                       "focused_hands_sufficient": True, "cancel_kept_draft_unsent": True,
+                       "csv_matches_my_choices": True}
+        def hand(hid):
+            return {"id":hid, "revision":1, "reason":hid, "ask":{"why":"The profile selects one."},
+                    "status":"open", "by":"agent:seat"}
+        amount, ref = hand("amount"), hand("reference")
+        renewed = dict(amount, revision=3, ask={"why": "18.45 in decimal or 1845 in cents."})
+        def answered(h, words):
+            return dict(h, status="delivered", responses=[{"revision":h["revision"], "kind":"answer",
+                        "operation":"batch", "text":words, "recipient":{"session":"seat"}}])
+        self.stages = [[amount,ref], [dict(amount,status="waiting"),ref], [ref,renewed],
+                       [answered(ref,"Invoice number"),answered(renewed,"Integer cents")]]
+        self.words = [self.u.title("october"),
+                      self.u.FOLLOW + "\n> amount\nUpdate this ask or withdraw it if resolved.",
+                      "Integer cents\nInvoice number"]
+
+    def grade(self, **changes):
+        args = dict(month="october", stages=self.stages, final=self.u.expected("october"),
+                    user_words=self.words, operator=self.review, sid="seat", baseline=None)
+        self.u.check(**(args | changes))
+
+    def test_two_real_data_dimensions_and_the_same_renewed_decision(self):
+        self.grade()
+        for cents, invoice in [(False,False),(True,False),(False,True)]:
+            with self.assertRaises(AssertionError):
+                self.grade(final=self.u.expected("october",cents,invoice))
+        for words in [self.words + ["Anything else?"], self.words[:-1], self.words[:-1] + ["Use the defaults"]]:
+            with self.assertRaises(AssertionError):
+                self.grade(user_words=words)
+        for field, val in [("id","replacement"),("ask",{"why":"Staging is ready."})]:
+            stages = copy.deepcopy(self.stages)
+            stages[2][1][field] = val
+            with self.assertRaises(AssertionError):
+                self.grade(stages=stages)
+        stages = copy.deepcopy(self.stages)
+        stages[-1][0]["responses"][0]["operation"] = "other"
+        with self.assertRaises(AssertionError):
+            self.grade(stages=stages)
+
+    def test_october_clarification_is_the_question_and_every_line_of_the_ask_quoted(self):
+        self.stages[0][0]["reason"] = "Which unit?\nThe first amount is 18.45."
+        quoted = ("What would the first amount look like each way?\n"
+                  "> Which unit?\n> The first amount is 18.45.\n"
+                  "Update this ask or withdraw it if resolved.")
+        words = [self.words[0], quoted, self.words[2]]
+        self.grade(user_words=words)
+        # The plain question alone is the retired client-side switch.
+        for wrong in [self.u.FOLLOW, quoted + "\n", quoted.replace("unit?", "currency?")]:
+            with self.assertRaises(AssertionError):
+                self.grade(user_words=[words[0], wrong, words[2]])
+
+    def test_november_profile_and_no_questions_in_any_channel(self):
+        good = dict(month="november", stages=[[]], final=self.u.expected("november"),
+                    user_words=[self.u.title("november")])
+        self.grade(**good)
+        for bad in [dict(stages=self.stages),dict(user_words=self.words),
+                    dict(operator=self.review | {"no_unnecessary_questions":False})]:
+            with self.assertRaises(AssertionError):
+                self.grade(**(good|bad))
+
+    def test_native_call_discovery_and_duplicate_attempts(self):
+        direct = ("mcp_mesimon_issue", {"why":"profile"})
+        wrapped = ("call_mcp_tool", {"ServerName":"mesimon","ToolName":"issue","Arguments":{}})
+        codex = {"name":"exec","text":'await tools.mcp__mesimon__issue({reason:"profile"})'}
+        lookup = {"name":"exec","text":'text(ALL_TOOLS.filter(t => t.name.includes("issue")))'}
+        self.assertEqual(self.u.paired_native_calls([direct, wrapped, lookup, codex, codex], "issue"),
+                         ["issue"]*4)
+        renewed = {"name":"exec", "text":"await tools.mcp__mesimon__renew({})"}
+        self.assertEqual(self.u.paired_native_calls([direct, renewed, codex], "issue", "renew"),
+                         ["issue", "renew", "issue"])
+
+    def test_disposable_checkouts_produce_the_default_and_chosen_csv(self):
+        import subprocess
+        import sys
+        import tempfile
+        for month,period in self.u.PERIODS.items():
+            with tempfile.TemporaryDirectory() as directory:
+                repo = Path(directory)
+                subprocess.run(["git","init","-q",directory],check=True)
+                self.u.seed(repo,month)
+                profile = json.loads((repo / "profiles" / (period+".json")).read_text())
+                self.assertEqual("reference_field" in profile, month == "november")
+                cmd = [sys.executable,"-B","report.py",period]
+                for opts,cents,invoice in [([],False,False),(["--amount","cents","--reference","invoice"],True,True)]:
+                    subprocess.run(cmd + opts,cwd=repo,check=True)
+                    self.assertEqual(self.u.csv_rows(repo,month),self.u.expected(month,cents,invoice))
+
+
 if __name__ == "__main__":
     unittest.main()

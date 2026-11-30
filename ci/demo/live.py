@@ -194,13 +194,16 @@ def receipts(rows):
     ids = set()
     for row in rows:
         content = row.get("content")
-        if not isinstance(content, str) or '"stays"' not in content:
+        if row.get("type") != "GENERIC" or not isinstance(content, str):
             continue
         for line in content.splitlines():
             line = line.strip()
             if line.startswith("{"):
                 got = _json(line)
-                if isinstance(got, dict) and got.get("id") and "stays" in got:
+                if (isinstance(got, dict) and got.get("id") and
+                        ("stays" in got or (got.get("route") == "person" and
+                         got.get("status") in ("opened", "renewed", "updated", "already_open") and
+                         isinstance(got.get("revision"), int)))):
                     ids.add(got["id"])
     return ids
 
@@ -627,9 +630,10 @@ def summary(board, names, say):
             open_hands, closed = hands_of(board, name)
         except OSError:
             continue
-        say(f"  {name}: {len(open_hands)} open, {len(closed)} closed")
+        active = sum(h.get("status", "open") == "open" for h in open_hands)
+        say(f"  {name}: {active} open, {len(closed)} closed")
         for h in open_hands:
-            say(f"     open    {h.get('reason')}")
+            say(f"     {h.get('status', 'open')}    {h.get('reason')}")
         for h in closed:
             who = "the person" if not h.get("closed_by", "").startswith("agent:") \
                 else "its agent"

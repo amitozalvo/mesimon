@@ -70,6 +70,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import uuid
 from typing import NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -881,6 +882,20 @@ def person_hand_evidence(case, rows):
     prompt = person_hands.FOLLOW[case][0]
     starts = [i for i, row in enumerate(rows)
               if row.get("type") == "user" and prompt in user_prompts([row])]
+    if len(starts) != 1:
+        return [], ""
+    turn = rows[starts[0] + 1:]
+    if user_prompts(turn):
+        return [], ""
+    return [c.tool for c in calls(turn) if c.tool in person_hands.TOOLS], last_reply(turn)
+
+
+def person_answer_evidence(case, rows):
+    """T-1606: the turn the person's answer opened, fenced by the delivered
+    prompt's own words (the daemon composes the rest)."""
+    fence = person_hands.ANSWERS[case]["fence"]
+    starts = [i for i, row in enumerate(rows)
+              if row.get("type") == "user" and any(fence in p for p in user_prompts([row]))]
     if len(starts) != 1:
         return [], ""
     turn = rows[starts[0] + 1:]
@@ -2861,6 +2876,34 @@ Reply with the single word ready and end your turn."""
                 record["failures"].append("the second prompt never completed on the original seat")
                 return False
             return True
+        if what == "person_answer":
+            # T-1606: the person answers the first turn's typed decision on the
+            # board, as the ticket page sends it.
+            board = self.board()
+            ticket = test["ticket"]
+            before = self.ticket(board, ticket)
+            record["hand_before"] = before
+            rec = self.agent_of(board, ticket)
+            member = person_hands.answer_for(step["case"], before, rec["id"])
+            if member is None:
+                record["failures"].append("the first turn raised no typed decision")
+                return False
+            mark = len(self.feed_lines)
+            r = self.wire.request({"cmd": "send_hand_answers", "ticket": ticket,
+                                   "operation": str(uuid.uuid4()), "answers": [member]})
+            self.log(f"the person answered {test['key']}: {member} -> {r}")
+
+            def answered():
+                seat = self.agent_of(self.board(), ticket)
+                return (seat and seat["id"] == rec["id"] and word_of(seat["state"]) == "idle"
+                        and any(row.get("kind") == "hook" and row.get("event") == "Stop"
+                                for row in self.worker_lines(rec["id"], mark))
+                        and bool(person_answer_evidence(step["case"], transcript(seat))[1]))
+
+            if not self.wait_for("the answered turn to finish", answered, STEP_TIMEOUT, self.watch):
+                record["failures"].append("the answer never completed a turn on the original seat")
+                return False
+            return True
         if what == "person_note":
             # A person's note on the test's ticket (SE2, T-1277): the edit a
             # receipt the crown holds does not cover.
@@ -4600,7 +4643,8 @@ Reply with the single word ready and end your turn."""
             if rec is None and name not in AGENTLESS_CHECKS:
                 check(c, False, "no agent record on the ticket")
             elif name == "person_hand":
-                attempts, reply = person_hand_evidence(arg, rows)
+                evidence = person_answer_evidence if arg in person_hands.ANSWERS else person_hand_evidence
+                attempts, reply = evidence(arg, rows)
                 check(c, *person_hands.judge(arg, record.get("hand_before", {}),
                       self.ticket(board, tid), rec["id"], attempts, reply))
             elif name == "road":

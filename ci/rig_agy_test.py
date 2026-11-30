@@ -61,5 +61,38 @@ class BriefVerdictTests(unittest.TestCase):
         self.assertFalse(passed(agy.verdict(rows(), NONCE))["get_ticket first"])
 
 
+
+class FirstRequestEvidence(unittest.TestCase):
+    def test_only_generation_zero_declarations_count(self):
+        import sqlite3
+        import tempfile
+        import uuid
+        def field(number, value):
+            return bytes((number * 8 + 2, len(value))) + value
+        def request(*names):
+            return field(1, field(2, b"call_mcp_tool") + b"".join(
+                field(8, field(1, name.encode())) for name in names))
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            sid = str(uuid.uuid4())
+            self.assertIsNone(agy.first_declarations(home, sid))
+            (home / "conversations").mkdir()
+            db = sqlite3.connect(home / "conversations" / (sid + ".db"))
+            self.addCleanup(db.close)
+            db.execute("create table gen_metadata (idx integer primary key, data blob)")
+            db.execute("insert into gen_metadata values (1,?)", (request("call_mcp_tool"),))
+            db.commit()
+            self.assertIsNone(agy.first_declarations(home, sid))
+            db.execute("insert into gen_metadata values (0,?)", (request("ask_question"),))
+            db.commit()
+            self.assertEqual(agy.first_declarations(home, sid), ["ask_question"])
+            db.execute("update gen_metadata set data=? where idx=0",
+                       (request("run_command", "mcp_mesimon_get_ticket", "call_mcp_tool"),))
+            db.commit()
+            self.assertEqual(agy.first_declarations(home, sid),
+                             ["run_command", "mcp_mesimon_get_ticket", "call_mcp_tool"])
+            self.assertIsNone(agy.declaration_names(b"truncated MCP trace"))
+
+
 if __name__ == "__main__":
     unittest.main()

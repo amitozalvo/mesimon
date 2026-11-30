@@ -275,6 +275,8 @@ class Verification:
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("MESIMON_", "CODEX_", "OPENAI_"))
                     and key not in ("TMUX", "TMUX_PANE")}
+        if args.case in ("october", "november"):
+            self.env.update(MESIMON_NOTIFY="off", MESIMON_SOUND="off")
         self.env.update(CODEX_HOME=str(self.home), TERM="xterm-256color",
                         MESIMON_TMUX_BIN=self.tmux, MESIMON_CODEX_BIN=str(codex_wrapper),
                         MESIMON_HOOK_BIN=str(args.binary), MESIMON_NO_DAEMON_AUTORESTART="1")
@@ -493,7 +495,8 @@ class Verification:
         self.calls += 1
         if self.calls > 6:
             raise Inconclusive("six-turn economical verification budget reached")
-        ticket = self.request("create_ticket", column="TODO", title=prompt, workspace=None)["id"]
+        workspace = "shared_checkout" if self.args.case in ("october", "november") else None
+        ticket = self.request("create_ticket", column="TODO", title=prompt, workspace=workspace)["id"]
         sid = self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=True)["id"]
         self.sessions.append(sid)
         self.mark(action="production_spawn_and_submit", session=sid, ticket=ticket)

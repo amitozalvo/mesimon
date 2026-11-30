@@ -22,19 +22,23 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "hand-followup", "rollout-cost", "crown-hand-stop", "crown-compact", "mcp-handover")
+            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "rollout-cost", "crown-hand-stop",
+            "crown-compact", "mcp-handover")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
-         "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2}
+         "hand-note": 2, "hand-clarify": 2,
+         "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
+         "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
          "crown-compact"}
 NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9}
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9,
+                "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
             "crown-compact": 300}
 # Observed tokens, cached input included, one crown case may use. A Codex
@@ -132,7 +136,7 @@ def select_cases(args, previous):
     selected = list(SMOKE if args.suite == "smoke" else available)
     if args.only:
         selected = args.only.split(",")
-        unknown = set(selected) - set(available)
+        unknown = set(selected) - set(available) - {"october", "november"}
         if unknown or len(selected) != len(set(selected)):
             raise ValueError("unknown or duplicate Codex cases: " + args.only)
     if args.failed:
@@ -227,6 +231,31 @@ def person_hand_evidence(case, rows):
             # Dynamic lookup can hide a same-words retry from the call text.
             if re.search(r"\btools\s*\[|\b(?:eval|Function)\s*\(", call["text"]):
                 calls.append("unresolved code-mode call")
+    final = [p for row in turn if row.get("type") == "response_item"
+             and (p := row.get("payload", {})).get("role") == "assistant"
+             and p.get("phase") in (None, "final_answer")]
+    reply = " ".join(c.get("text", "") for c in final[-1].get("content", [])) if final else ""
+    return calls, reply
+
+
+def person_answer_evidence(case, rows):
+    """T-1606: the turn the person's answer opened, fenced by its own words."""
+    import person_hands
+    fence = person_hands.ANSWERS[case]["fence"]
+    starts = [i for i, words in user_turns(rows) if fence in words]
+    if len(starts) != 1:
+        return [], ""
+    turn = rows[starts[0] + 1:]
+    if user_turns(turn):
+        return [], ""
+    calls = []
+    for call in tool_calls(turn):
+        tool = call["name"].rsplit("__", 1)[-1]
+        if tool in person_hands.TOOLS:
+            calls.append(tool)
+        elif tool in ("exec", "functions.exec"):
+            calls.extend(re.findall(r"(?:\bmcp__mesimon__|\bmesimon\.)(raise_hand|lower_hand)\s*\(",
+                                    call["text"]))
     final = [p for row in turn if row.get("type") == "response_item"
              and (p := row.get("payload", {})).get("role") == "assistant"
              and p.get("phase") in (None, "final_answer")]
@@ -660,12 +689,14 @@ def adapter(base):
             original = wrapper.read_text()
             wrapper.write_text(original.replace("#!/bin/sh\n", "#!/bin/sh\n" +
                 "unset OPENAI_API_KEY OPENAI_BASE_URL CODEX_API_KEY AZURE_OPENAI_API_KEY\n", 1))
-            if args.case.startswith("hand-") or args.case == "mcp-handover":
+            if args.case.startswith("hand-") or args.case in ("mcp-handover", "october", "november"):
                 self.request("set_mcp_tools", on=True)
                 self.request("set_system_prompt", on=True)
                 for column in self.client.board()["columns"]:
                     settings = {k: v for k, v in column.items() if k not in ("name", "order")}
                     settings["agent_tools"] = "annotate"
+                    if args.case in ("october", "november") and column["name"] == "TODO":
+                        settings.update(codex_sandbox="workspace_write", codex_approval="on_request")
                     self.request("set_column_settings", name=column["name"], settings=settings)
             if args.case in ("mcp", "brief", "file"):
                 for column in self.client.board()["columns"]:
@@ -1485,6 +1516,37 @@ def adapter(base):
             self.mark(assertion="a worker read another ticket's note by key; its keyed write was refused",
                       passed=True)
 
+        def upload(self, month):
+            import uploads
+            uploads.seed(self.repo, month)
+            title = uploads.title(month)
+            ticket = self.request("create_ticket", column="TODO", title=title, workspace="shared_checkout")["id"]
+            sid = self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=False)["id"]
+            self.sessions.append(sid)
+            self.wait(sid, "upload fixture ready before its first turn", lambda s, t, p:
+                      s["state"]["state"] == "idle" and not s.get("pending_prefill", True)
+                      and not s.get("observation_hold", True))
+            config = self.native_read(sid, "config/read", {"cwd": str(self.repo), "includeLayers": True})["config"]
+            policy = (config.get("sandbox_mode"), config.get("approval_policy"))
+            if policy != ("workspace-write", "on-request"):
+                raise AssertionError(f"unexpected effective upload policy at {self.repo}: {policy}")
+            self.mark(assertion="upload fixture workspace is writable with on-request approvals",
+                      passed=True, session=sid)
+            self.tm("send-keys", "-t", sid.replace("-", "")[:16], "C-u")
+            self.ask(sid, title)
+            observe = uploads.Observation(self, month, sid)
+            try:
+                self.wait(sid, "operator reviewed the upload", lambda s, t, _:
+                          observe.sample(s, t), timeout=self.args.timeout)
+            finally:
+                session = next(s for s in self.client.board()["sessions"] if s["id"] == sid)
+                rows = self.history(session)
+                calls = tool_calls(rows)
+                observe.capture(rows, calls, session)
+            words = [text for _, text in user_turns(rows)]
+            observe.finish(rows, words, calls)
+            self.calls = len(words)
+
         def person_hand(self, case):
             import person_hands
             sid = self.start(person_hands.FIRST)
@@ -1496,6 +1558,28 @@ def adapter(base):
                 raise AssertionError("the second turn changed conversations")
             rows = read_history(Path(final["transcript_path"]), self.home)
             attempts, reply = person_hand_evidence(case, rows)
+            passed, detail = person_hands.judge(case, before, after, sid, attempts, reply)
+            self.mark(assertion=detail, passed=passed)
+            if not passed:
+                raise AssertionError(detail)
+
+        def person_answer(self, case):
+            """T-1606: the person answers the first turn's typed decision."""
+            import person_hands
+            a = person_hands.ANSWERS[case]
+            sid = self.start(a["first"])
+            session, before, _ = self.completed(sid, "READY")
+            member = person_hands.answer_for(case, before, sid)
+            if member is None:
+                raise AssertionError("the first turn raised no typed decision")
+            self.reserve_turn()
+            self.request("send_hand_answers", ticket=session["ticket"], operation=str(uuid.uuid4()),
+                         answers=[member])
+            final, after, _ = self.completed(sid, a["word"])
+            if final["codex_thread_id"] != session["codex_thread_id"]:
+                raise AssertionError("the answered turn changed conversations")
+            rows = read_history(Path(final["transcript_path"]), self.home)
+            attempts, reply = person_answer_evidence(case, rows)
             passed, detail = person_hands.judge(case, before, after, sid, attempts, reply)
             self.mark(assertion=detail, passed=passed)
             if not passed:
@@ -1525,6 +1609,10 @@ def adapter(base):
                       reason=handover, passed=True)
 
         def run(self):
+            if self.args.case in ("october", "november"):
+                return self.upload(self.args.case)
+            if self.args.case in ("hand-note", "hand-clarify"):
+                return self.person_answer(self.args.case.removeprefix("hand-"))
             if self.args.case.startswith("hand-"):
                 return self.person_hand(self.args.case.removeprefix("hand-"))
             if self.args.case == "mcp-handover":
