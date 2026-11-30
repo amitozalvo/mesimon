@@ -2515,4 +2515,20 @@ test("a scroll to the end of a short held part swaps the tail in and asks for no
   assert.ok(!emits.includes("older"));
   store.chatScrolled({ scrollTop: 50, scrollHeight: 900, clientHeight: 400, getClientRects: () => [1] });
   assert.ok(emits.includes("older"), "off the end, near the top, it does");
+
+test("Sent.stuck lists refused and unknown sends until they are removed (T-1600)", async () => {
+  const { Sent } = await import("./sent.js");
+  const sent = new Sent();
+  const mk = (title, status) => Object.assign(sent.add("b", { title, column: "TODO" }, 1), {});
+  const a = mk("a", "x");
+  const b = mk("b", "x");
+  const c = mk("c", "x");
+  sent.items.find((i) => i.title === "a").status = "rejected";
+  sent.items.find((i) => i.title === "b").status = "unknown";
+  sent.items.find((i) => i.title === "c").status = "landed";
+  assert.deepEqual(sent.stuck("b").map((i) => i.title), ["a", "b"]);
+  assert.equal(sent.stuck("other").length, 0);
+  sent.remove(sent.items.find((i) => i.title === "a").id);
+  assert.deepEqual(sent.stuck("b").map((i) => i.title), ["b"]);
+  void a, b, c;
 });

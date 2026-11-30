@@ -1210,7 +1210,9 @@ export class Store {
   // or a workspace still open.
   opensCardSheet(ticket) {
     const workspace = this.canEdit("workspace") && !!ticket?.workspace?.open;
-    const edits = ["move", "tag", "archive", "park", "crown"].some((op) => this.canEdit(op));
+    // The sheet's crown choice is not drawn while another ticket wears it.
+    const crown = this.canEdit("crown") && (!!ticket?.crown || !this.board?.tickets.some((t) => t.crown));
+    const edits = ["move", "tag", "archive", "park"].some((op) => this.canEdit(op)) || crown;
     return !!ticket && (edits || workspace);
   }
   openCardSheet(id) {

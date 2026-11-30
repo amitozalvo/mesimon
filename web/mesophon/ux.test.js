@@ -1055,11 +1055,39 @@ async function ticketFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => {
       fixture.mailRefusal = "";
     });
+    // A refused send stays in the Inbox's Waiting until dismissed (T-1600),
+    // its words copyable, and Find reaches Sent on a phone.
+    await mode("agents");
+    await page.locator(".stuck").waitFor();
+    assert.equal(await page.locator(".stuck").count(), 1);
+    assert.match(await page.locator(".stuck").textContent(), /Refused one/);
+    await page.locator(".stuck-copy").click();
+    await until(page, () => /Copied|Could not copy/.test(document.querySelector("#toast")?.textContent || ""));
+    if (size === "phone") {
+      await mode("find");
+      await page.locator("#find-sent").click();
+      await page.locator(".sent-feed").waitFor();
+    } else await mode("sent");
     await status("rejected").getByRole("button", { name: "Edit and send again" }).click();
     await sheet.waitFor({ state: "visible" });
     assert.equal(await page.locator("#new-title").inputValue(), "Refused one");
     await page.locator("#send-ticket").click();
     await count("landed", 7);
+    await count("rejected", 0);
+    await mode("agents");
+    assert.equal(await page.locator(".stuck").count(), 0, "a landed send leaves Waiting");
+    await page.evaluate(() => {
+      fixture.mailRefusal = "capacity";
+    });
+    await quick("Dismiss me");
+    await count("rejected", 1);
+    await page.evaluate(() => {
+      fixture.mailRefusal = "";
+    });
+    await mode("agents");
+    await page.locator(".stuck-dismiss").click();
+    await until(page, () => !document.querySelector(".stuck"));
+    await mode("sent");
     await count("rejected", 0);
 
     // An older host, live, without the mailbox: the create op answers, and

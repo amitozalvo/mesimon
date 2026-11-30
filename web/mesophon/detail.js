@@ -717,9 +717,7 @@ function CrownLine({ store, ticket }) {
   // The crown's own woken ticket, a page with no conversation, and a
   // conversation not yet read say nothing here (T-1600).
   if (ticket.crown && touch.action === "woke") return null;
-  if (ticket.agent && store.chatShown === false) return null;
-  if (ticket.agent && store.chatCapable && !store.entry?.chat) return null;
-  if (ticket.agent && store.chatShown && store.entry?.chat?.acts) return null;
+  if (ticket.agent && store.chatCapable && (!store.chatShown || !store.entry?.chat || store.entry.chat.acts)) return null;
   const ago = agoWords(store.board, touch.at);
   return html`<div id="crown-line" class="crown-line">
     <${Icon} name="crown" size=${15} width=${2.2} />

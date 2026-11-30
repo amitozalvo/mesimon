@@ -405,7 +405,10 @@ function Stuck({ store, item }) {
       ? "The terminal may have created it: check the board before you send it again."
       : item.message || "The terminal refused it."}</span>
     <span class="sent-actions">
-      <button type="button" class="btn btn-quiet stuck-copy" onClick=${async () => store.say((await copyText(words)) ? "Copied" : "Could not copy")}>Copy text</button>
+      <button type="button" class="btn btn-quiet stuck-copy" onClick=${async () => {
+        store.say((await copyText(words)) ? "Copied" : "Could not copy");
+        store.emit();
+      }}>Copy text</button>
       <button type="button" class="btn btn-quiet stuck-dismiss" onClick=${() => store.discardSent(item.id)}>Dismiss</button>
     </span>
   </article>`;
