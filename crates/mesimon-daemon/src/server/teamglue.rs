@@ -478,6 +478,7 @@ impl Daemon {
             }
         }
         self.team_backfill_note_tickets();
+        self.team_restore_stranded();
         self.team_save();
         self.team_reconcile_taint();
         if let Some(state) = &self.team.state {
@@ -1079,6 +1080,9 @@ impl Daemon {
             self.team.last_pull = ticks;
             self.team.call(Tag::Head, Request::Head { board });
         }
+        // Before any key work, whatever the seat's state (T-1631): a ticket a
+        // failed rename left aside lands as soon as its key is free.
+        self.team_land_stranded();
         self.team_keys_tick();
         if pull_due {
             self.team_seat_outgoing();
@@ -3567,7 +3571,12 @@ impl Daemon {
             base = base.max(self.board.next_key);
         }
         let taken = self.team_taken_numbers();
-        keys::pick_number(base, |n| taken.contains(&n))
+        // A number whose directory is on disk is taken too (T-1631): its
+        // ticket file, a write and a failed write's cleanup are another's.
+        keys::pick_number(base, |n| {
+            taken.contains(&n)
+                || store::key_dir(&self.paths, &keys::canonical_key(n)) != store::KeyDir::Free
+        })
     }
 
     /// The key a ticket made here is born with on a shared board (B5): its
@@ -3603,7 +3612,7 @@ impl Daemon {
     /// cleanup ever touches another ticket's directory. The whole ULID is
     /// the last width, which no other ticket names.
     pub(super) fn team_free_provisional_key(&self, id: ulid::Ulid) -> String {
-        for width in [8, 10, 12, 16, 20] {
+        for width in [8, 10, 12, 16, 20, 26] {
             let key = mesimon_core::team::provisional_key_wide(id, width);
             let on_board = self
                 .board
@@ -3732,7 +3741,6 @@ impl Daemon {
         if self.team.rekey_owed {
             self.team_rekey_pass();
         }
-        self.team_land_stranded();
         self.team_replay_key_spawns();
     }
 
@@ -3757,6 +3765,13 @@ impl Daemon {
         self.team.stranded.contains(&ticket)
     }
 
+    /// At start: a rename left aside before it that the load could not land
+    /// (T-1631): its writes wait here too, and it lands once it can.
+    pub(super) fn team_restore_stranded(&mut self) {
+        self.team.stranded.extend(store::asides(&self.paths));
+        self.team_land_stranded();
+    }
+
     /// Land each ticket a failed rename left aside, where the key its file
     /// names is free now: it takes that key, and its writes go again.
     pub(super) fn team_land_stranded(&mut self) {
@@ -3769,6 +3784,12 @@ impl Daemon {
                 store::Aside::Landed(key) => {
                     if let Some(live) = self.board.ticket_mut(id) {
                         live.short_key = key.clone();
+                    } else if let Some(t) = store::load_ticket_by_key(&self.paths, &key) {
+                        // Left aside before this start, so the load never
+                        // read it: on the board now, from its own file.
+                        if t.id == id {
+                            self.board.tickets.push(t);
+                        }
                     }
                     self.feed.board_detail(
                         "mesimon",
@@ -4378,6 +4399,11 @@ impl Daemon {
         let mut assembled = Vec::new();
         for (i, a) in state.awaiting_attachments.iter().enumerate() {
             let Some(t) = self.board.ticket(a.ticket) else { continue };
+            // Kept under the ticket's key: it waits while a failed rename
+            // has the directory aside (T-1631).
+            if self.team.stranded.contains(&a.ticket) {
+                continue;
+            }
             let (Some(author), Some(named)) =
                 (DeviceId::parse(&a.author), attachment_sync::read_manifest(&a.manifest))
             else {

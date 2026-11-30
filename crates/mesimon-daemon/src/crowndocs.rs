@@ -196,25 +196,19 @@ impl DocDir {
         }
     }
 
-    /// The file's type, never following a symlink; `None` when absent.
-    fn kind(&self) -> std::io::Result<Option<FileType>> {
+    /// The file's type and size from one `statat`, never following a
+    /// symlink; `None` when absent.
+    fn stat(&self) -> std::io::Result<Option<(FileType, u64)>> {
         match statat(&self.fd, &self.name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => Ok(Some(FileType::from_raw_mode(st.st_mode as _))),
+            Ok(st) => Ok(Some((FileType::from_raw_mode(st.st_mode as _), st.st_size as u64))),
             Err(e) if e == rustix::io::Errno::NOENT => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
-    /// The file's size when it is a regular one.
-    fn regular_len(&self) -> std::io::Result<Option<u64>> {
-        match statat(&self.fd, &self.name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) if FileType::from_raw_mode(st.st_mode as _) == FileType::RegularFile => {
-                Ok(Some(st.st_size as u64))
-            }
-            Ok(_) => Ok(None),
-            Err(e) if e == rustix::io::Errno::NOENT => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+    /// The file's type, never following a symlink; `None` when absent.
+    fn kind(&self) -> std::io::Result<Option<FileType>> {
+        Ok(self.stat()?.map(|(kind, _)| kind))
     }
 
     /// The file opened for reading when it is a regular file, by a
@@ -490,7 +484,10 @@ impl Sampler {
             let message = format!("could not write {}: {e}", scope.rail_label());
             return (Response::Err { message }, pre);
         }
-        if let Ok(Some(kind)) = kind_of(scope, &path) {
+        // One open of the directory, one `statat`: the type and the size of
+        // the same entry.
+        let stat = DocDir::open(scope, &path, false).ok().flatten().and_then(|d| d.stat().ok());
+        if let Some(Some((kind, len))) = stat {
             if kind != FileType::RegularFile {
                 return (
                     Response::Err {
@@ -503,11 +500,6 @@ impl Sampler {
                     pre,
                 );
             }
-            let len = DocDir::open(scope, &path, false)
-                .ok()
-                .flatten()
-                .and_then(|d| d.regular_len().ok().flatten())
-                .unwrap_or(0);
             if len > NOTE_MAX_BYTES as u64
                 || self.docs[idx(scope)].as_ref().is_some_and(LoadedDoc::exceeds_editor_limit)
             {
@@ -1246,6 +1238,22 @@ mod tests {
         // A fresh open refuses the link outright.
         assert!(DocDir::open(CrownScope::Board, &file, false).is_err());
         assert!(DocDir::open(CrownScope::Board, &file, true).is_err());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Review of T-1631: one `statat` on the held directory gives the
+    /// entry's type and size together.
+    #[test]
+    fn one_stat_gives_the_type_and_the_size() {
+        let (base, paths) = temp_paths("stat");
+        let file = paths.board_crown_file();
+        let dir = DocDir::open(CrownScope::Board, &file, false).unwrap().unwrap();
+        assert_eq!(dir.stat().unwrap(), None, "absent");
+        std::fs::write(&file, "twelve bytes").unwrap();
+        assert_eq!(dir.stat().unwrap(), Some((FileType::RegularFile, 12)));
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(base.join("elsewhere"), &file).unwrap();
+        assert_eq!(dir.stat().unwrap().map(|(k, _)| k), Some(FileType::Symlink), "not followed");
         let _ = std::fs::remove_dir_all(base);
     }
 }

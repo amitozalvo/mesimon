@@ -55941,3 +55941,32 @@ alone); e2e `team_link`, `team_full_sync`, `team_adversarial`, `mesophon_multiho
 `relay_sign_in`, `crown_rules`, `duplicate` (16/16); `py_compile fake_relay.py`;
 `git diff --check`. `team.json`, `mesophon.json` and the seat-control object gained defaulted
 fields: the full workspace suite is owed after merge.
+
+Cold review (T-1543 Carbon), two blockers, three fixes and a nit, each pinned:
+
+1. **A-H6 binding per control board and connection.** `Control.bound` is `(control board, team
+   board)` and `publishing` queues the same pair. A `Host` frame is sent and queued only while
+   online, since a frame queued before `Online` would answer a later binding. `forget_binding`
+   runs on Disable, on an identity change and on a failed send, so a newly minted control board
+   is never bound by an older one's answer. The enable test now feeds `Published` before checking
+   the snapshot.
+2. **A-M4 across restarts and every write.** `store::asides` finds unlanded `.rekey-*` at start
+   (`team_restore_stranded`). A landed ticket the load never read is put on the board from its own
+   file (`load_ticket_by_key`). Landing runs every team tick, ahead of key work, whatever the
+   seat's state. `with_pictures`, `save_note_with_attachments`, `team_assemble_attachments`,
+   archive, snooze, wake and unarchive wait while a ticket is stranded.
+3. **A-M2 at every mint.** `team_pick_number` treats a number whose directory is on disk as taken,
+   and width 26 is checked too. `mint_full`, `duplicate_ticket` and `import_ticket` refuse before
+   any write or cleanup when the key's directory is not free. The artifacts fixture's counter now
+   stands past its `T-1`: its duplicate had been minted as `T-1`, over the source's own directory.
+4. **A-M7.** `between` stops bounding by `b` once a copied digit falls below it, so a key under
+   `"1".repeat(512)` stays within `MAX_LEN`.
+5. **Harness parity.** `fake_relay.py`'s `unbound_control_verdict` mirrors mesimon-relay T-1629:
+   `stale_revision` only for an active owner's control board bound to no live board, `not_found`
+   for anything else not bound here. Pinned by `common/fake_relay_test.py`
+   (`python3 -B -m unittest`).
+6. **Nit.** `Sampler::write` opens `.mesimon` once and reads type and size from one `statat`.
+
+Verified: `cargo build --workspace`; `cargo ut` (daemon lib green twice; one earlier run had
+`permission_connection_stays_duplex_until_process_cancellation` red, green alone); the seven e2e
+files (16/16); `fake_relay_test.py` (6); `py_compile`; `git diff --check`.

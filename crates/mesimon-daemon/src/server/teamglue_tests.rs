@@ -4163,3 +4163,113 @@ fn a_kept_copy_is_reused_only_by_its_provenance_and_a_missing_chunk_is_read_agai
     // Not awaited any more: the same revision again is refused.
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
 }
+
+/// Review of T-1631 (A-M4): a rename left aside survives a restart, found
+/// on disk by its directory; while it is aside no picture, note with
+/// pictures, attachment, archive or snooze reaches it; landed, a ticket the
+/// load never read is on the board from its own file.
+#[test]
+fn a_rename_left_aside_before_a_restart_is_stranded_and_lands_onto_the_board() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("renamed")));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let base = b.d.paths.board_dir.join("board/tickets");
+    let aside = base.join(format!(".rekey-{t}"));
+    std::fs::rename(base.join(&key), &aside).unwrap();
+    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
+    std::fs::write(aside.join("ticket.toml"), text.replace(&key, "T-9")).unwrap();
+    std::fs::create_dir_all(base.join("T-9")).unwrap();
+    // A restart: nothing in memory says so; the directory does.
+    b.d.team.stranded.clear();
+    b.d.team_restore_stranded();
+    assert!(b.d.ticket_stranded(t), "found aside on disk");
+    let owner = crate::attachments::Owner::Grant("g".into());
+    let with = b.d.save_note_with_attachments(
+        &owner,
+        t,
+        None,
+        "words".into(),
+        vec![ulid::Ulid::new()],
+        &Principal::Local,
+    );
+    assert!(matches!(with, Response::Err { ref message } if message == STRANDED), "{with:?}");
+    let pictures =
+        b.d.with_pictures(&owner, t, "see".into(), &[ulid::Ulid::new()], |_, _| (), |_| false);
+    assert_eq!(pictures.err().as_deref(), Some(STRANDED));
+    assert!(matches!(b.d.archive_ticket(t, &Principal::Local), Response::Err { .. }));
+    assert!(matches!(b.d.snooze_ticket(t, u64::MAX, false), Response::Err { .. }));
+    assert!(!b.d.board.ticket(t).unwrap().is_archived());
+    b.d.team.state.as_mut().unwrap().awaiting_attachments.push(
+        crate::team::state::AwaitingAttachment {
+            ticket: t,
+            note: ulid::Ulid::new(),
+            author: b.author.id().to_hex(),
+            manifest: attachment_sync::manifest(
+                &mesimon_core::attachment::Attachment {
+                    id: ulid::Ulid::new(),
+                    kind: mesimon_core::attachment::Kind::File {
+                        name: "x.bin".into(),
+                        mime_type: mesimon_core::attachment::FileType::Unknown,
+                    },
+                    bytes: 1,
+                    width: 0,
+                    height: 0,
+                },
+                &[1],
+            ),
+        },
+    );
+    b.d.team_assemble_attachments();
+    assert_eq!(b.state().awaiting_attachments.len(), 1, "waits for the directory");
+    assert!(!base.join(&key).exists(), "nothing under the old key");
+    // The load never read it; it lands onto the board.
+    b.d.board.tickets.retain(|x| x.id != t);
+    std::fs::remove_dir(base.join("T-9")).unwrap();
+    b.d.team_land_stranded();
+    assert!(!b.d.ticket_stranded(t));
+    assert_eq!(b.d.board.ticket(t).map(|x| x.short_key.as_str()), Some("T-9"));
+}
+
+/// Review of T-1631 (A-M2): a sole owner's next number skips one whose
+/// directory is on disk; the whole ULID is the last width tried; and a
+/// ticket made where the key's directory is another's is refused before
+/// anything is written or cleaned up.
+#[test]
+fn a_mint_never_takes_a_key_whose_directory_is_on_disk() {
+    let plant = |b: &Bed, key: &str, id: ulid::Ulid| {
+        let dir = b.d.paths.board_dir.join("board/tickets").join(key);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ticket.toml"), format!("id = \"{id}\"\n")).unwrap();
+    };
+    let other = ulid::Ulid::new();
+    // A sole owner: the number whose directory is held is passed over.
+    let mut b = Bed::owner().sharing();
+    let next = b.d.team_pick_number().unwrap();
+    plant(&b, &keys::canonical_key(next), other);
+    let minted = b.d.team_mint_key(ulid::Ulid::new()).unwrap();
+    assert_ne!(minted, keys::canonical_key(next), "a held directory is a taken number");
+    // Every narrower provisional key held: the whole ULID.
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let mine = ulid::Ulid::new();
+    for width in [8, 10, 12, 16, 20] {
+        plant(&b, &mesimon_core::team::provisional_key_wide(mine, width), other);
+    }
+    assert_eq!(
+        b.d.team_free_provisional_key(mine),
+        mesimon_core::team::provisional_key_wide(mine, 26)
+    );
+    // Off a shared board: the counter's next key held on disk is refused,
+    // and the other ticket's directory is never touched.
+    let mut b = Bed::new();
+    let next = format!("{}{}", mesimon_core::board::KEY_PREFIX, b.d.board.next_key + 1);
+    plant(&b, &next, other);
+    let column = b.d.board.sorted_columns()[0].name.clone();
+    let made = b.d.create_ticket(&Principal::Local, column.clone(), "new".into(), None, None);
+    assert!(matches!(made, Response::Err { ref message } if message.contains("held on disk")));
+    let file = b.d.paths.board_dir.join("board/tickets").join(&next).join("ticket.toml");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), format!("id = \"{other}\"\n"));
+    let again = b.d.create_ticket(&Principal::Local, column, "new".into(), None, None);
+    assert!(matches!(again, Response::Created { .. }), "the next key is free: {again:?}");
+}

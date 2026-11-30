@@ -57,6 +57,11 @@ impl Daemon {
         if uploads.is_empty() {
             return Ok(send(self, text));
         }
+        // Pictures go under the ticket's key: never while a failed rename
+        // has its directory aside (T-1631).
+        if self.ticket_stranded(ticket) {
+            return Err(super::teamglue::STRANDED.into());
+        }
         // The words are matched as the agent will read them (scrubbed).
         // Words past the cap are refused for their length first (T-896):
         // read as no words, they would answer that the words name no
@@ -104,6 +109,9 @@ impl Daemon {
         uploads: Vec<ulid::Ulid>,
         by: &Principal,
     ) -> Response {
+        if self.ticket_stranded(ticket) {
+            return Response::Err { message: super::teamglue::STRANDED.into() };
+        }
         let prepared = (|| -> Result<_> {
             let t = self.board.ticket(ticket).ok_or_else(|| anyhow::anyhow!("no such ticket"))?;
             anyhow::ensure!(note.is_none_or(|id| t.note(id).is_some()), "no such note");

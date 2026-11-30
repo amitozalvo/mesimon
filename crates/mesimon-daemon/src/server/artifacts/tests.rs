@@ -26,6 +26,9 @@ fn fixture() -> Fixture {
     let ticket = d.board.sessions[0].ticket;
     let column = d.board.columns[0].name.clone();
     d.board.tickets.push(worker_ticket(ticket, &column, "a0"));
+    // The counter a load recovers past `T-1` (T-1631): a mint here never
+    // names the worker's own key, whose directory is on disk.
+    d.board.next_key = d.board.next_key.max(1);
     Fixture { _dir: dir, d, rx, sid, ticket }
 }
 

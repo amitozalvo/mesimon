@@ -49,11 +49,15 @@ pub fn between(a: &str, b: &str) -> String {
     let b = b.as_bytes();
     let mut out: Vec<u8> = Vec::new();
     let mut i = 0;
+    // Once a copied digit is below b's, the key is below b whatever follows:
+    // b bounds nothing past it (T-1631), so a key under `"1".repeat(512)`
+    // stops at its first free digit rather than copying b to its end.
+    let mut bounded_b = !b.is_empty();
     loop {
         // Digit of a at i, or virtual minimum (one below '0').
         let da = if i < a.len() { idx(a[i]) } else { 0 };
         // Digit of b at i, or virtual maximum (one past 'z').
-        let db = if i < b.len() { idx(b[i]) } else { DIGITS.len() };
+        let db = if bounded_b && i < b.len() { idx(b[i]) } else { DIGITS.len() };
         let step = if open_bottom && da + 1 < db {
             Some(da + 1)
         } else if open_top && db > 1 && db - 1 > da {
@@ -69,6 +73,9 @@ pub fn between(a: &str, b: &str) -> String {
         // keys never end in digit 0 (mid() >= 1), so the trailing-'0' dead zone
         // of naive base-N midpointing is unreachable for keys we produced.
         out.push(DIGITS[da]);
+        if da < db {
+            bounded_b = false;
+        }
         i += 1;
         // Safety valve: if a is a prefix of the output and both exhausted,
         // append the midpoint of the full range.
@@ -158,6 +165,20 @@ mod tests {
             bottom.len()
         );
         assert!(is_valid(&"z".repeat(MAX_LEN)) && !is_valid(&"z".repeat(MAX_LEN + 1)));
+    }
+
+    /// Review of T-1631: a key below a longest-allowed neighbour stays
+    /// within [`MAX_LEN`], and one whose copied digit fell below `b` is not
+    /// bounded by `b`'s later digits.
+    #[test]
+    fn a_key_below_a_long_neighbour_stays_valid() {
+        let long = "1".repeat(MAX_LEN);
+        let k = between("", &long);
+        assert!(is_valid(&k) && k < long, "{} bytes", k.len());
+        let k = between("0z", "10");
+        assert!("0z" < k.as_str() && k.as_str() < "10" && is_valid(&k), "{k}");
+        let k = between("0", "1".repeat(MAX_LEN).as_str());
+        assert!("0" < k.as_str() && k < long && is_valid(&k), "{k}");
     }
 
     #[test]

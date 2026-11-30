@@ -62,6 +62,27 @@ def err(code):
     return {"kind": "error", "code": code}
 
 
+def unbound_control_verdict(h, board_id, board, boards):
+    """`revoke_control_peer` on a control board not bound to `board_id`
+    (T-1631, as mesimon-relay T-1629): `stale_revision` while its host is an
+    active owner of the board and the control board is bound to no live
+    board (the seat retries once the host publishes its binding);
+    `not_found` for anything else not bound here, an unknown control board
+    included; `None` when it is bound here and the caller's seat decides."""
+    host = h["device"] if h else None
+    if host is None:
+        return "not_found"
+    bound = h.get("team_board")
+    if bound == board_id:
+        return None
+    member = board["members"].get(host)
+    unbound = bound is None or bound not in boards
+    if (member is not None and member["role"] == "owner"
+            and member.get("status") != "revoked" and unbound):
+        return "stale_revision"
+    return "not_found"
+
+
 TEAM_KINDS = {
     "whoami", "boards", "create_board", "unshare", "leave", "mint_invite", "join", "members",
     "put_keys", "my_keys", "revoke", "head", "put", "sync", "mint_link", "claim_link",
@@ -486,17 +507,9 @@ def main():
                 with mu:
                     h = state["hosts"].get(req["control_board"])
                     host = h["device"] if h else None
-                    if host is None:
-                        # No such control board: nothing is left to withdraw.
-                        return err("not_found")
-                    if h.get("team_board") != board_id:
-                        # Run by a member of this board but not bound to it
-                        # yet (T-1631): locked, so the seat retries once its
-                        # host has published the binding.
-                        hm = board["members"].get(host)
-                        if hm is not None and hm["role"] == "owner":
-                            return err("stale_revision")
-                        return err("denied")
+                    locked = unbound_control_verdict(h, board_id, board, teams["boards"])
+                    if locked is not None:
+                        return err(locked)
                     sibling = host in seat_of(dev)
                     hm = board["members"].get(host)
                     revoked_sibling = hm is not None and hm["role"] == "owner" and hm["status"] != "active"

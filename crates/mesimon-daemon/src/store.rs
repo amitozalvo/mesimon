@@ -1414,6 +1414,23 @@ pub enum Aside {
     Stuck,
 }
 
+/// The ids of the tickets a rename left aside, by their directories'
+/// names (T-1631): what a load could not land.
+pub fn asides(paths: &Paths) -> Vec<ulid::Ulid> {
+    let Ok(entries) = std::fs::read_dir(paths.board_dir.join("board/tickets")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix(REKEY_PREFIX)?.parse().ok())
+        .collect()
+}
+
+/// The ticket at `short_key`, read as a load reads it.
+pub fn load_ticket_by_key(paths: &Paths, short_key: &str) -> Option<Ticket> {
+    load_ticket(&ticket_path(paths, short_key), &mut Vec::new())
+}
+
 /// Land the ticket `id` if a rename left it aside (T-1631, A-M4).
 pub fn land_aside(paths: &Paths, id: ulid::Ulid) -> Aside {
     let dir = aside_dir(paths, id);

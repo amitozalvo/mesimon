@@ -15718,6 +15718,12 @@ impl Daemon {
     /// there, and writing would destroy the only copy.
     /// A new ticket's key: the board's next `T-<n>`, or what a shared board
     /// names it (T-1619). The caller writes `columns.toml` before the ticket.
+    /// Whether a freshly minted key's directory is free on disk (T-1631): a
+    /// ticket made here never writes into, or cleans up, another's.
+    fn key_is_free(&self, short_key: &str) -> bool {
+        store::key_dir(&self.paths, short_key) == store::KeyDir::Free
+    }
+
     fn mint_key(&mut self, id: ulid::Ulid) -> String {
         self.team_mint_key(id).unwrap_or_else(|| {
             self.board.next_key += 1;
@@ -16440,6 +16446,7 @@ impl Daemon {
                 }
             };
             self.write_columns()?;
+            anyhow::ensure!(self.key_is_free(&short_key), "{}", key_held(&short_key));
             let last = self
                 .board
                 .column_tickets(&column)
@@ -16524,6 +16531,11 @@ impl Daemon {
         let short_key = self.mint_key(id);
         if let Err(e) = self.write_columns() {
             return Response::Err { message: format!("could not reserve a ticket key: {e}") };
+        }
+        // Nothing is written, and so nothing cleaned up, under a key whose
+        // directory is another's (T-1631).
+        if !self.key_is_free(&short_key) {
+            return Response::Err { message: key_held(&short_key) };
         }
         let mut ticket = Ticket {
             id,
@@ -16672,6 +16684,11 @@ impl Daemon {
         let short_key = self.mint_key(id);
         if let Err(e) = self.write_columns() {
             return Err(format!("could not reserve a ticket key: {e:#}"));
+        }
+        // Nothing is written, and so nothing cleaned up, under a key whose
+        // directory is another's (T-1631).
+        if !self.key_is_free(&short_key) {
+            return Err(key_held(&short_key));
         }
         let inherited = workspace.is_none();
         let workspace = workspace.or(self.board.default_workspace_for(&column));
@@ -21154,6 +21171,9 @@ impl Daemon {
     /// sessions) — and the worktree too, unless its work has landed
     /// (`reclaim_on_archive`). Every session must already be asleep.
     fn archive_ticket(&mut self, id: ulid::Ulid, by: &Principal) -> Response {
+        if self.ticket_stranded(id) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
         match self.board.ticket(id) {
             None => return no_such_ticket(),
             Some(t) if t.is_archived() => {
@@ -21223,6 +21243,11 @@ impl Daemon {
     /// that keeps it, and does not come here), the reclaim. False when the
     /// ticket is not on the board.
     fn archive_one(&mut self, id: ulid::Ulid, at: String, by: String) -> bool {
+        // A ticket a failed rename left aside is not archived in memory
+        // over a file that would not say so (T-1631).
+        if self.ticket_stranded(id) {
+            return false;
+        }
         // An archive closes the person's open hands (ruling 3), and the
         // undo offered for it brings them back exactly (ruling A).
         if let Some(t) = self.board.ticket(id) {
@@ -21320,6 +21345,9 @@ impl Daemon {
     /// `wake_snoozed` on the tick wheel is the other half; the sessions
     /// stay asleep when the ticket returns, and `c` wakes them.
     fn snooze_ticket(&mut self, id: ulid::Ulid, until: u64, needs_you: bool) -> Response {
+        if self.ticket_stranded(id) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
         match self.board.ticket(id) {
             None => return no_such_ticket(),
             Some(t) if t.is_archived() => {
@@ -22076,6 +22104,7 @@ impl Daemon {
             .tickets
             .iter()
             .filter(|t| t.snooze_until_secs().is_some_and(|until| until <= now))
+            .filter(|t| !self.team.stranded.contains(&t.id))
             .map(|t| t.id)
             .collect();
         if due.is_empty() {
@@ -22099,6 +22128,9 @@ impl Daemon {
     /// Restore lands in the column the ticket was archived from — `column`
     /// and `order` survived archival untouched.
     fn unarchive_ticket(&mut self, id: ulid::Ulid) -> Response {
+        if self.ticket_stranded(id) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
         match self.board.ticket(id) {
             None => return no_such_ticket(),
             Some(t) if !t.is_archived() => return Response::Err { message: "not archived".into() },
@@ -22148,6 +22180,9 @@ impl Daemon {
     /// callers' clocks differ. `column_tickets` never lists an archived
     /// ticket, so the order is computed against the board it rejoins.
     fn unarchive(&mut self, id: ulid::Ulid, land: Option<Position>, needs_you: bool) -> Option<()> {
+        if self.ticket_stranded(id) {
+            return None;
+        }
         let t = self.board.ticket(id)?;
         let col = if self.board.columns.iter().any(|c| c.name == t.column) {
             t.column.clone()
@@ -30654,4 +30689,9 @@ mod crown_checkout_tests {
             "Running turn retired while Spawning wake stays eligible: {remaining:?}"
         );
     }
+}
+
+/// What a mint answers when its key's directory on disk is another's.
+fn key_held(short_key: &str) -> String {
+    format!("{short_key} is held on disk by another ticket; try again")
 }

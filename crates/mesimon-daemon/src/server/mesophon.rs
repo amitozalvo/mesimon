@@ -480,12 +480,14 @@ pub(super) struct Control {
     seat: SeatCache,
     /// The seat's other computers as their presence says (T-1620).
     seat_presence: Vec<PeerHost>,
-    /// The team board each `Host` publish not yet answered carried, oldest
-    /// first (T-1631, A-H6): a `Published` answers the oldest.
-    publishing: std::collections::VecDeque<Option<BoardId>>,
-    /// The team board the relay last took this host's control board bound
-    /// to: only then is the control board told to the seat.
-    bound: Option<BoardId>,
+    /// The control board and team board each `Host` publish not yet
+    /// answered carried, oldest first (T-1631, A-H6): a `Published` answers
+    /// the oldest. Pushed only for a publish sent while online.
+    publishing: std::collections::VecDeque<(BoardId, Option<BoardId>)>,
+    /// The (control board, team board) the relay last took bound: only that
+    /// control board, bound to that team board, is told to the seat. Never
+    /// carried to another control board or another relay identity.
+    bound: Option<(BoardId, BoardId)>,
 }
 /// The most transcript pages read at once (T-626): a phone asks one at a
 /// time, so this is several phones, and a further ask is refused.
@@ -603,8 +605,15 @@ impl Control {
             self.jobs = None;
             self.online = false;
             self.peers.clear();
+            self.forget_binding();
             self.error = Some("connection interrupted".into());
         }
+    }
+    /// What this host knows of the relay's binding, gone (T-1631): a
+    /// disable, another identity or a lost connection starts it afresh.
+    pub(super) fn forget_binding(&mut self) {
+        self.publishing.clear();
+        self.bound = None;
     }
     fn answer(&mut self, peer: &str, id: u64, reply: Reply) {
         let bytes = measure(&reply);
@@ -826,6 +835,7 @@ impl Daemon {
                 self.control.invite = None;
                 self.control.jobs = None;
                 self.control.online = false;
+                self.control.forget_binding();
                 self.control.mail = false;
                 self.control.shelf_relay = false;
                 self.control.generation += 1;
@@ -903,9 +913,15 @@ impl Daemon {
         Response::Mesophon { info: self.control_info() }
     }
     fn control_publish(&mut self) {
+        // Only on a connection the relay answers (T-1631): a frame queued
+        // before `Online` would answer a later publish's binding. `Online`
+        // publishes afresh.
+        if !self.control.online {
+            return;
+        }
         if let Some(s) = &self.control.stored {
             let team_board = self.control_seat_board();
-            self.control.publishing.push_back(team_board);
+            self.control.publishing.push_back((s.board, team_board));
             while self.control.publishing.len() > 64 {
                 self.control.publishing.pop_front();
             }
@@ -998,6 +1014,7 @@ impl Daemon {
             self.control_revoke_all();
             self.control.jobs = None;
             self.control.online = false;
+            self.control.forget_binding();
             self.control.generation += 1;
             self.control.identity = identity.clone();
             self.control.invite = None;
@@ -1166,9 +1183,10 @@ impl Daemon {
                 }
                 // The relay took the binding this publish carried (T-1631):
                 // the control board may now be told to the seat.
-                if let Some(team_board) = self.control.publishing.pop_front() {
-                    if self.control.bound != team_board {
-                        self.control.bound = team_board;
+                if let Some((control_board, team_board)) = self.control.publishing.pop_front() {
+                    let bound = team_board.map(|t| (control_board, t));
+                    if self.control.bound != bound {
+                        self.control.bound = bound;
                         self.control_changed();
                     }
                 }
@@ -6955,7 +6973,7 @@ impl Daemon {
             // took it bound to the team board (T-1631, A-H6): a sibling's
             // withdrawal from it is refused until then.
             let bound =
-                self.control.bound.is_some() && self.control.bound == self.control_seat_board();
+                self.control_seat_board().is_some_and(|t| self.control.bound == Some((s.board, t)));
             if bound {
                 hosts.push(SharedControlHost {
                     host: s.host.to_hex(),
@@ -17168,7 +17186,7 @@ mod seat_control_tests {
         *d.team_state_for_test() = Some(state);
         // The relay took this host's control board bound to the team board
         // (T-1631): what the seat is told of it.
-        d.control.bound = Some(team_board);
+        d.control.bound = Some((board, team_board));
         Bed { _dir: dir, d, rx, wires, host, team_board, phone, grant, peer }
     }
 
@@ -17386,8 +17404,52 @@ mod seat_control_tests {
             .any(|w| matches!(w, Wire::Host { team_board: Some(t), .. } if t == b.team_board)));
         let generation = b.d.control.generation;
         b.d.on_control(generation, NetEvent::Frame(Wire::Published));
-        assert_eq!(b.d.control.bound, Some(b.team_board));
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        assert_eq!(b.d.control.bound, Some((board, b.team_board)));
         assert!(b.d.control_seat_snapshot().hosts.iter().any(|h| h.host == me), "bound");
+    }
+
+    /// Review of T-1631: a binding belongs to one control board on one
+    /// connection. A publish made before the relay answers `Online` sends
+    /// and queues nothing (its `Published` would answer a later binding); a
+    /// new control board is never bound by an old one's answer; and a
+    /// disable, another identity or a failed send forgets the binding.
+    #[test]
+    fn a_binding_is_one_control_boards_on_one_connection() {
+        let mut b = bed(&[]);
+        let me = b.host.id().to_hex();
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        while b.wires.try_recv().is_ok() {}
+        // Before `Online`: nothing goes, nothing is owed an answer.
+        b.d.control.online = false;
+        b.d.control.bound = None;
+        b.d.control_publish();
+        assert!(b.wires.try_recv().is_err(), "no frame before Online");
+        assert!(b.d.control.publishing.is_empty());
+        b.d.control.online = true;
+        b.d.control_publish();
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published));
+        assert_eq!(b.d.control.bound, Some((board, b.team_board)));
+        // A fresh control board under the old binding is not bound.
+        b.d.control.stored.as_mut().unwrap().board = BoardId::random();
+        assert!(!b.d.control_seat_snapshot().hosts.iter().any(|h| h.host == me), "a new board");
+        // A failed send forgets it.
+        b.d.control.bound = Some((board, b.team_board));
+        b.d.control.publishing.push_back((board, Some(b.team_board)));
+        let (full, _keep) = std::sync::mpsc::sync_channel(0);
+        b.d.control.jobs = Some(full);
+        b.d.control.send(Wire::Collect { board });
+        assert!(b.d.control.bound.is_none() && b.d.control.publishing.is_empty());
+        // Another relay identity forgets it.
+        b.d.control.bound = Some((board, b.team_board));
+        b.d.control.identity = Some("another".into());
+        b.d.control_tick();
+        assert!(b.d.control.bound.is_none(), "another identity");
+        // A disable forgets it.
+        b.d.control.bound = Some((board, b.team_board));
+        let _ = b.d.control_local(LocalAction::Disable);
+        assert!(b.d.control.bound.is_none() && b.d.control.publishing.is_empty(), "disabled");
     }
 
     /// A-M1 (T-1631): a computer that claimed a link projects no seat to a
@@ -17865,8 +17927,13 @@ mod seat_control_tests {
         )
         .unwrap();
         assert_eq!(saved.grants.len(), 1, "saved with the grant");
-        // And this host's side is in the seat's object from now on: the
-        // outgoing pass sends it, its own part having moved.
+        // And this host's side is in the seat's object once the relay took
+        // the new control board bound (T-1631): the outgoing pass sends it,
+        // its own part having moved.
+        let me = b.host.id().to_hex();
+        assert!(!b.d.control_seat_snapshot().hosts.iter().any(|h| h.host == me), "not yet");
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published));
         let snap = b.d.control_seat_snapshot();
         assert!(snap.hosts.iter().any(|h| h.host == b.host.id().to_hex()), "{snap:?}");
         assert!(snap.peers.iter().any(|p| p.grant == tablet_grant.to_hex()));
