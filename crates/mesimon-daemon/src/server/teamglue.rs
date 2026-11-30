@@ -122,6 +122,12 @@ pub(super) struct TeamCtx {
     /// The relay's head as last read: the vault heals only once the sync
     /// reached it, so a sibling's vault is never answered unseen.
     head_seq: Option<u64>,
+    /// A sync page is being applied.
+    in_page: bool,
+    /// A claimed link was promoted while a sync page was out or being
+    /// applied: that page's cursor would skip what the relay withheld from a
+    /// pending claimer, so the read starts again from the first record.
+    resync: bool,
     /// Rotate once the next member list lands: a rotation must name exactly
     /// the members the relay still counts, so it never works from a cache.
     rotate_after_members: bool,
@@ -194,6 +200,8 @@ impl TeamCtx {
             vault: None,
             vault_owed: false,
             head_seq: None,
+            in_page: false,
+            resync: false,
             rotate_after_members: false,
             state_dirty: false,
             code_required: false,
@@ -382,6 +390,7 @@ impl Daemon {
             // once the member list is in hand, or loses to a sibling's.
             self.team.rotate_after_members = true;
         }
+        self.team_link_notice();
         self.team_capture_blocked_digests();
         self.team.connect();
         self.team.want_members = true;
@@ -692,6 +701,14 @@ impl Daemon {
             Ok(update) => update,
             Err(e) => return err(e.to_string()),
         };
+        // This computer's place in its seat goes with it (C2), best effort:
+        // the sign-out completes here whatever the relay answers, or if it
+        // answers nothing. The executor still carries this credential.
+        let me =
+            self.team.device.as_ref().filter(|d| d.credential.is_some()).and_then(|d| d.keys());
+        if let Some(keys) = me {
+            self.team.call(Tag::ReleaseSelf, Request::ReleaseSeatDevice { device: keys.id() });
+        }
         if let Some(saved) = saved {
             if self.team.device.as_ref().is_none_or(|d| !d.same_identity(&saved)) {
                 return err("the saved relay identity changed");
@@ -778,15 +795,9 @@ impl Daemon {
         // can check the seat no longer holds it.
         if state.is_seat_owner(&device) {
             let Some(keys) = me else { return err("sign in first") };
-            let epoch = state.current_epoch().unwrap_or(0).saturating_add(1);
-            let Ok(revocation) =
-                crypto::SeatRevocation::sign(&keys, board, device, epoch, now_secs())
-            else {
+            if !seat::revoke_seat_owner(state, &keys, board, device) {
                 return err("the owner cannot remove itself");
-            };
-            state.revocations.push(revocation);
-            state.verified_owners.remove(&device.to_hex());
-            state.trust_anchors.remove(&device.to_hex());
+            }
             self.team.vault_owed = true;
         }
         if let Some(member) = state.verified_members.get_mut(&device.to_hex()) {
@@ -832,7 +843,9 @@ impl Daemon {
 
     pub(super) fn team_leave(&mut self) -> Response {
         let Some(board) = self.team.board() else { return err("this board is not shared") };
-        if self.team.state.as_ref().is_some_and(TeamState::is_owner) {
+        // A claimed link no one confirmed (declined, mismatched, expired, or
+        // lost to a restart) leaves as a member does.
+        if self.team.state.as_ref().is_some_and(|s| s.is_owner() && s.link_sas.is_none()) {
             return err("the owner cannot leave; stop sharing instead");
         }
         self.team.busy = Some("leaving");
@@ -910,7 +923,16 @@ impl Daemon {
             self.team.last_members = ticks;
             self.team.call(Tag::Members, Request::Members { board });
         }
+        // A claimed link reads nothing before its first key: the relay
+        // withholds the seat plane from a pending claimer, and a cursor moved
+        // past it would never serve it again.
+        let unkeyed_claim = self
+            .team
+            .state
+            .as_ref()
+            .is_some_and(|s| s.link_sas.is_some() && s.current_epoch().is_none());
         if pull_due
+            && !unkeyed_claim
             && !self.team.inflight.contains(&Tag::Head)
             && !self.team.inflight.contains(&Tag::Sync)
         {
@@ -1049,6 +1071,9 @@ impl Daemon {
     pub(super) fn on_team(&mut self, done: Done) {
         let Done { tag, result } = done;
         self.team.inflight.remove(&tag);
+        if tag == Tag::ReleaseSelf {
+            return;
+        }
         let redeem = if tag == Tag::Redeem { self.team.redeem.take() } else { None };
         if tag != Tag::SignIn && matches!(&result, Err(ErrorCode::Unavailable)) {
             // A renewal by itself the relay did not answer (it, or the
@@ -1135,6 +1160,9 @@ impl Daemon {
                 self.team.sync_word = "synced";
                 self.team.want_members = true;
             }
+            // Another handout reached the member first (the relay never
+            // overwrites a key): read the members again, nothing failed.
+            (Tag::Keys, Err(ErrorCode::StaleRevision)) => self.team.want_members = true,
             (Tag::Keys, Err(code)) => {
                 self.team.want_members = true;
                 self.team.fail("handing out keys", code);
@@ -1160,6 +1188,8 @@ impl Daemon {
                 self.team.call(Tag::SeatDevices, Request::SeatDevices);
             }
             (Tag::ReleaseSeatDevice, Err(code)) => self.team.fail("releasing", code),
+            // Answered above, before anything reads it.
+            (Tag::ReleaseSelf, _) => {}
             (Tag::RevokeControlPeer, Ok(_)) => {}
             (Tag::RevokeControlPeer, Err(code)) => {
                 self.team.error = Some(format!("withdrawing a browser: {code}"))
@@ -1201,7 +1231,9 @@ impl Daemon {
                 self.team.want_members = true;
             }
             (Tag::Revoke, Err(code)) => self.team.fail("removing", code),
-            (Tag::Unshare, Ok(_)) | (Tag::Leave, Ok(_)) => {
+            // A board the relay no longer holds this computer on is left all
+            // the same: nothing keeps a wedged claim's state.
+            (Tag::Unshare, Ok(_)) | (Tag::Leave, Ok(_) | Err(ErrorCode::NotFound)) => {
                 let _ = std::fs::remove_file(self.paths.team_file());
                 self.team.state = None;
                 self.team.pending_links.clear();
@@ -1259,14 +1291,19 @@ impl Daemon {
             }
             (Tag::Sync, Ok(Wire::Records { records, next, more })) => {
                 self.team.retention_full = false;
+                self.team.in_page = true;
                 for record in records {
                     self.team_apply(record);
                 }
                 self.team_retry_pending();
+                self.team.in_page = false;
+                // A promotion in this page: the cursor stays at the first
+                // record and the read starts again, never finishing here.
+                let resync = std::mem::take(&mut self.team.resync);
                 // Retained encrypted records and the cursor are one write.
                 // Later pages can supply their keys, author directory or parent.
-                let saved = self.team_save_cursor(next);
-                if saved && more {
+                let saved = if resync { self.team_save() } else { self.team_save_cursor(next) };
+                if saved && (more || resync) {
                     if let (Some(board), Some(after)) =
                         (self.team.board(), self.team.state.as_ref().map(|s| s.cursor))
                     {
@@ -1521,6 +1558,12 @@ impl Daemon {
         if self.team.caps.is_some_and(|c| c.seat_plane) {
             self.team.call(Tag::SeatDevices, Request::SeatDevices);
         }
+        // A certified co-owner the relay lists as left or revoked (a claimer
+        // that left on a wrong repository, one removed from another board's
+        // seat) is revoked here too, so its certificate never counts again.
+        if self.team_revoke_phantom_owners(&keys, board) {
+            self.team.rotate_after_members = true;
+        }
         self.team_after_broadcast();
         if std::mem::take(&mut self.team.rotate_after_members) {
             self.team_rotate();
@@ -1549,49 +1592,47 @@ impl Daemon {
         }
     }
 
-    fn team_on_keys(&mut self, wrapped: Vec<crypto::WrappedKey>) {
+    fn team_on_keys(&mut self, mut wrapped: Vec<crypto::WrappedKey>) {
         let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) else { return };
-        let Some(state) = self.team.state.as_mut() else { return };
-        let Some(board) = state.board_id() else { return };
-        if state.needs_rejoin {
+        let Some(board) = self.team.board() else { return };
+        if self.team.state.as_ref().is_none_or(|s| s.needs_rejoin) {
             return;
         }
+        // Newest first, each judged by the state as it stands then: the
+        // latest directory commits the seat's history before an older
+        // epoch's key is read, so a sender revoked since is judged by the
+        // tenure that history gives it, not by an owner list from before.
+        // A key that fails asks nothing by itself: the next pull's head asks
+        // again (no spin).
+        wrapped.sort_by(|a, b| b.epoch.cmp(&a.epoch));
         let mut added = false;
-        let mut unknown = Vec::new();
         for w in wrapped {
+            let Some(state) = self.team.state.as_mut() else { return };
             if state.keys.contains_key(&w.epoch) {
                 continue;
             }
             // Any verified owner of the seat may hand a key out; a revoked
             // one is no longer among them.
-            let Some(sender) = state.verified_owners.get(&w.sender.to_hex()).copied() else {
-                unknown.push(w);
-                continue;
-            };
-            match crypto::unwrap(&w, board, &keys, &sender) {
-                Ok(key) => {
-                    state.add_key(w.epoch, &key);
-                    // A sibling's rotation to this epoch won over ours.
-                    if state.pending_board_key.as_ref().is_some_and(|(e, _)| *e == w.epoch) {
-                        state.pending_board_key = None;
-                        state.pending_seat_key = None;
+            if let Some(sender) = state.verified_owners.get(&w.sender.to_hex()).copied() {
+                match crypto::unwrap(&w, board, &keys, &sender) {
+                    Ok(key) => {
+                        state.add_key(w.epoch, &key);
+                        // A sibling's rotation to this epoch won over ours.
+                        if state.pending_board_key.as_ref().is_some_and(|(e, _)| *e == w.epoch) {
+                            state.pending_board_key = None;
+                            state.pending_seat_key = None;
+                        }
+                        added = true;
                     }
-                    added = true;
+                    Err(e) => {
+                        self.team.error =
+                            Some(format!("a key for epoch {} did not open: {e}", w.epoch))
+                    }
                 }
-                Err(e) => {
-                    self.team.error = Some(format!("a key for epoch {} did not open: {e}", w.epoch))
-                }
-            }
-        }
-        for w in unknown {
-            if self.team.state.as_ref().is_some_and(|s| s.keys.contains_key(&w.epoch)) {
                 continue;
             }
-            if self.team_tentative_unwrap(&w) {
+            if self.team_historical_unwrap(&w) || self.team_tentative_unwrap(&w) {
                 added = true;
-            } else {
-                self.team.want_members = true;
-                self.team.want_keys = true;
             }
         }
         if added {
@@ -2293,7 +2334,11 @@ impl Daemon {
             };
             let old = self.team.state.clone();
             let state = self.team.state.as_mut().expect("sharing state");
-            seat::commit_directory(state, &keys, checked, members, record.revision, &body);
+            if seat::commit_directory(state, &keys, checked, members, record.revision, &body)
+                && (self.team.in_page || self.team.inflight.contains(&Tag::Sync))
+            {
+                self.team.resync = true;
+            }
             if !self.team_save() {
                 self.team.state = old;
                 return ApplyOutcome::Deferred;

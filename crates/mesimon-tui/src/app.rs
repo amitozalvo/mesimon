@@ -15948,7 +15948,11 @@ impl App {
         }
         match &self.team.board {
             None => rows.extend([SharingRow::Publish, SharingRow::ClaimLink]),
-            Some(board) if board.link_sas.is_some() => rows.push(SharingRow::LinkWaiting),
+            // A claim no one confirms is left from here (declined, expired,
+            // the wrong repository, or lost to a restart).
+            Some(board) if board.link_sas.is_some() => {
+                rows.extend([SharingRow::LinkWaiting, SharingRow::Leave])
+            }
             Some(board) => {
                 let owner = board.role == "owner";
                 if owner {
@@ -16381,6 +16385,13 @@ impl App {
                 "nothing new reaches this copy ∙ enter again confirms".into(),
                 "leave",
             ),
+            SharingRow::Leave if self.team.board.as_ref().is_some_and(|b| b.link_sas.is_some()) => {
+                (
+                    "Withdraw the link".into(),
+                    "a new code from your other computer links again ∙ enter again confirms".into(),
+                    "leave",
+                )
+            }
             SharingRow::Leave => (
                 "Leave this board".into(),
                 "the owner can invite you again ∙ enter again confirms".into(),
@@ -16426,7 +16437,9 @@ impl App {
             return (String::new(), String::new(), "");
         };
         let owner = board.role == "owner";
-        let removable = owner && !m.me && m.role != "owner" && m.status == "active";
+        // A co-owner too (T-1612): another computer of the seat, lost or
+        // released elsewhere, is removed from this board as a member is.
+        let removable = owner && !m.me && m.status == "active";
         let busy = self.team.busy.as_deref() == Some("removing");
         let mut label = format!("{} ∙ {}", m.display_name, m.role);
         let detail = if m.me {
@@ -16438,7 +16451,7 @@ impl App {
         } else if m.status == "left" {
             label.push_str(" ∙ left");
             "left on their own".to_string()
-        } else if m.role == "owner" {
+        } else if m.role == "owner" && !removable {
             "the owner ∙ every board has one".to_string()
         } else if m.unverified {
             label.push_str(" ∙ unverified");
@@ -16449,6 +16462,9 @@ impl App {
         } else if armed {
             label = format!("Remove {}?", m.display_name);
             "they lose the board and the key rotates ∙ enter again confirms".to_string()
+        } else if m.role == "owner" {
+            "another computer of this board's seat ∙ the key rotates ∙ enter again confirms"
+                .to_string()
         } else {
             "the key rotates for the others ∙ enter again confirms".to_string()
         };
@@ -29256,6 +29272,49 @@ mod tests {
         );
     }
 
+    /// Another computer of the seat is removed from a board as a member is
+    /// (T-1612): a lost one, released from the seat on another board.
+    #[test]
+    fn a_co_owner_is_removable_on_two_presses() {
+        use mesimon_core::team::TeamMember;
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let seat = |app: &mut App| {
+            app.team = shared_team_fixture();
+            app.team.board.as_mut().unwrap().members.push(TeamMember {
+                device: "cc".repeat(16),
+                display_name: "Laptop".into(),
+                role: "owner".into(),
+                status: "active".into(),
+                pending: false,
+                unverified: false,
+                me: false,
+            });
+        };
+        seat(&mut app);
+        app.dispatch(Verb::Sharing, Key::Enter, Scope::Menu, &app.ctx()).unwrap();
+        seat(&mut app);
+        let rows = app.sharing_rows();
+        let laptop = rows
+            .iter()
+            .position(|r| matches!(r, SharingRow::Member(d) if d == &"cc".repeat(16)))
+            .unwrap();
+        let (_, detail, word) = app.sharing_words(&rows[laptop], false);
+        assert_eq!(word, "remove");
+        assert!(detail.starts_with("another computer of this board's seat"));
+        let me = rows
+            .iter()
+            .position(|r| matches!(r, SharingRow::Member(d) if d == &"aa".repeat(16)))
+            .unwrap();
+        assert_eq!(app.sharing_words(&rows[me], false).2, "", "never this computer");
+        app.mode = Mode::Sharing { idx: laptop, editing: None, armed: false };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent
+            .borrow()
+            .iter()
+            .any(|s| s.contains("RevokeMember") && s.contains(&"cc".repeat(16))));
+    }
+
     /// "Link my computer" (T-1612): the owner's dialog offers the code,
     /// shows the claimer with both screens' code, and confirms on a second
     /// press; the claimer types the code in a field and waits on a row
@@ -29324,6 +29383,12 @@ mod tests {
         let (_, detail, word) = app.sharing_words(&SharingRow::LinkWaiting, false);
         assert!(detail.contains("K7Q-2MX"));
         assert_eq!(word, "", "a row that only reads");
+        let leave = rows.iter().position(|r| *r == SharingRow::Leave).expect("a way out");
+        assert_eq!(app.sharing_words(&rows[leave], false).0, "Withdraw the link");
+        app.mode = Mode::Sharing { idx: leave, editing: None, armed: false };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent.borrow().iter().any(|s| s.contains("LeaveBoard")));
     }
 
     #[test]

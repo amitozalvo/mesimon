@@ -122,6 +122,10 @@ pub(super) fn check_directory(
 /// Make a verified directory this device's authority, in one change: the
 /// members, the owners (which become the trust anchors), the seat's
 /// history, the membership revision and this device's role.
+///
+/// True when it promoted a claimed link to an owner. The seat plane was
+/// withheld from this computer while it was pending, so its read starts
+/// again from the board's first record (the cursor is reset here).
 pub(super) fn commit_directory(
     state: &mut TeamState,
     keys: &DeviceKeys,
@@ -129,7 +133,8 @@ pub(super) fn commit_directory(
     members: &mesimon_core::team::SharedMembers,
     revision: u64,
     body: &RecordBody,
-) {
+) -> bool {
+    let mut promoted = false;
     let mine = checked
         .verified
         .get(&keys.id().to_hex())
@@ -138,8 +143,9 @@ pub(super) fn commit_directory(
     match mine {
         Some(role) => {
             state.role = role.word().into();
-            if role == Role::Owner {
-                state.link_sas = None;
+            if role == Role::Owner && state.link_sas.take().is_some() {
+                state.cursor = 0;
+                promoted = true;
             }
         }
         // A claimed link waits for the directory that names it.
@@ -161,6 +167,20 @@ pub(super) fn commit_directory(
             state.revocations.push(r);
         }
     }
+    // Tenure only narrows: a later directory may add a revocation, never
+    // lift one, and an entry epoch never moves later.
+    for (id, t) in checked.seat.tenure {
+        match state.seat_tenure.get_mut(&id) {
+            Some(held) if held.public == t.public => {
+                held.from = held.from.min(t.from);
+                held.until = held.until.min(t.until);
+            }
+            Some(_) => {}
+            None => {
+                state.seat_tenure.insert(id, t);
+            }
+        }
+    }
     if state.genesis_owner.is_none() {
         state.genesis_owner = members.genesis_owner.clone();
     }
@@ -171,6 +191,35 @@ pub(super) fn commit_directory(
         object,
         Published { revision, digest: project::digest(body), kind: "members".into(), by: None },
     );
+    promoted
+}
+
+/// Revoke a co-owner of the seat here: a revocation signed by this device,
+/// naming the epoch the rotation after it mints. False when `device` is
+/// this one.
+pub(super) fn revoke_seat_owner(
+    state: &mut TeamState,
+    keys: &DeviceKeys,
+    board: BoardId,
+    device: DeviceId,
+) -> bool {
+    let epoch = state.current_epoch().unwrap_or(0).saturating_add(1);
+    let Ok(revocation) =
+        mesimon_team::crypto::SeatRevocation::sign(keys, board, device, epoch, now_secs())
+    else {
+        return false;
+    };
+    let id = device.to_hex();
+    state.revocations.push(revocation);
+    state.verified_owners.remove(&id);
+    state.trust_anchors.remove(&id);
+    if let Some(t) = state.seat_tenure.get_mut(&id) {
+        t.until = t.until.min(epoch);
+    }
+    if let Some(member) = state.verified_members.get_mut(&id) {
+        member.active = false;
+    }
+    true
 }
 
 /// The directory a seat owner publishes: the members it verified and the
@@ -333,6 +382,41 @@ impl Daemon {
                 Request::RevokeControlPeer { team_board, control_board, browser },
             );
         }
+    }
+
+    /// Every certified co-owner the relay's roster lists as left or revoked,
+    /// with no revocation here yet: revoked now. Whether any was.
+    pub(super) fn team_revoke_phantom_owners(&mut self, keys: &DeviceKeys, board: BoardId) -> bool {
+        let Some(state) = self.team.state.as_mut() else { return false };
+        let revoked = state.revoked_devices();
+        let phantoms: Vec<DeviceId> = state
+            .verified_owners
+            .keys()
+            .filter_map(|id| DeviceId::parse(id))
+            .filter(|d| {
+                *d != keys.id()
+                    && !revoked.contains(d)
+                    && state
+                        .members
+                        .iter()
+                        .any(|m| m.device == *d && m.status != MemberStatus::Active)
+            })
+            .collect();
+        let mut any = false;
+        for device in phantoms {
+            any |= revoke_seat_owner(state, keys, board, device);
+        }
+        if !any {
+            return false;
+        }
+        // As a removal does: the content goes out again under this owner.
+        for published in state.published.values_mut() {
+            published.digest.clear();
+        }
+        self.team.note_revs.clear();
+        self.team.vault_owed = true;
+        self.team.state_dirty = true;
+        self.team_save()
     }
 
     // ---- results -------------------------------------------------------------
@@ -533,6 +617,11 @@ impl Daemon {
         }
         state.verified_owners.insert(id.to_owned(), public);
         state.trust_anchors.insert(id.to_owned(), public);
+        state.seat_tenure.entry(id.to_owned()).or_insert(verify::Tenure {
+            public,
+            from: epoch,
+            until: u32::MAX,
+        });
         state.verified_members.insert(
             id.to_owned(),
             VerifiedMember {
@@ -886,6 +975,27 @@ impl Daemon {
         ApplyOutcome::Applied
     }
 
+    /// A key for an epoch its sender held the seat's authority over, by the
+    /// tenure a verified chain gave it: a co-owner revoked since still
+    /// wrapped the key of an epoch it was an owner at. Opened with the
+    /// certified keys, never the relay roster's.
+    pub(super) fn team_historical_unwrap(&mut self, w: &WrappedKey) -> bool {
+        let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) else { return false };
+        let Some(state) = self.team.state.as_mut() else { return false };
+        let Some(board) = state.board_id() else { return false };
+        let Some(tenure) = state
+            .seat_tenure
+            .get(&w.sender.to_hex())
+            .copied()
+            .filter(|t| t.public.id() == w.sender && t.covers(w.epoch))
+        else {
+            return false;
+        };
+        let Ok(key) = crypto::unwrap(w, board, &keys, &tenure.public) else { return false };
+        state.add_key(w.epoch, &key);
+        true
+    }
+
     // ---- S1: a key from a computer this device does not know yet ------------------
 
     /// An offline member's catch-up: the key is wrapped by a co-owner it has
@@ -911,6 +1021,11 @@ impl Daemon {
             })
             .map(|m| m.public)
         else {
+            // Not on the roster as last read: read it again, at most once a
+            // pull.
+            if self.ticks.saturating_sub(self.team.last_members) >= pull_every() {
+                self.team.want_members = true;
+            }
             return false;
         };
         let Ok(key) = crypto::unwrap(w, board, &keys, &sender) else { return false };
@@ -967,7 +1082,11 @@ impl Daemon {
         let old = self.team.state.clone();
         let state = self.team.state.as_mut().expect("sharing state");
         state.add_key(w.epoch, &key);
-        commit_directory(state, &keys, checked, members, candidate.revision, &body);
+        if commit_directory(state, &keys, checked, members, candidate.revision, &body)
+            && (self.team.in_page || self.team.inflight.contains(&Tag::Sync))
+        {
+            self.team.resync = true;
+        }
         state
             .pending_records
             .retain(|p| !(p.record.object == object && p.record.revision <= candidate.revision));

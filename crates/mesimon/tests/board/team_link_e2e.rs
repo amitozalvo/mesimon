@@ -292,12 +292,57 @@ fn link_ceremony_and_pending_standing_e2e() {
         let word = request.word();
         assert_eq!(relay.call(Some(&credential), request).err(), Some(ErrorCode::Denied), "{word}");
     }
+    // A waiting claim keeps its header across a restart.
+    let b = rig.stop(b);
+    let mut b = rig.start(b.name, b.home.clone(), b.repo.clone());
+    let Response::Board { notices, .. } = b.client.request(Command::Snapshot) else { panic!() };
+    assert!(notices.iter().any(|n| n.kind == "team_link" && n.text.contains("waiting")));
+    // A seat-plane object the relay withholds from a pending claimer, at a
+    // sequence below the head: the laptop must still be served it once it
+    // is an owner (it reads it as a record it cannot open).
+    let (studio_relay, studio_credential) = relay_as(&rig, &a);
+    let doc = ObjectId(mesimon_core::team::SEAT_CROWN_DOC_OBJECT);
+    // At the epoch the studio holds now: it rotated when the stranger left.
+    let mut placed = false;
+    for _ in 0..40 {
+        let epoch = rig.state(&a).current_epoch().unwrap();
+        let withheld = crypto::SealedRecord {
+            epoch,
+            author: mesimon_team::crypto::DeviceId::parse(&a_id).unwrap(),
+            nonce: [0; 24],
+            ciphertext: vec![0; 16],
+            signature: [0; 64],
+        };
+        let put = Request::Put {
+            board,
+            operation: OperationId::random(),
+            object: doc,
+            expected: None,
+            record: withheld,
+        };
+        match studio_relay.call(Some(&studio_credential), put) {
+            Ok(_) => {
+                placed = true;
+                break;
+            }
+            Err(ErrorCode::StaleEpoch | ErrorCode::RotationRequired) => {
+                std::thread::sleep(Duration::from_millis(250))
+            }
+            Err(code) => panic!("put: {code:?}"),
+        }
+    }
+    assert!(placed);
+    a.client.create_ticket("after the seat-plane record");
+    settled(&mut a);
     ok(a.client.request(Command::TeamConfirmLink { device: b_id.clone() }));
     wait_until(LONG, "the laptop is linked", || linked(&mut b));
     wait_until(LONG, "the laptop opens the board", || {
         titles(&mut b).contains(&"from the studio".to_string())
     });
     assert_ne!(a_id, b_id);
+    wait_until(LONG, "the withheld seat-plane record reaches the laptop", || {
+        rig.state(&b).rejected_heads.contains_key(&doc.to_hex())
+    });
     let opened = b.client.board().tickets.into_iter().find(|t| t.id == ticket).unwrap();
     assert_eq!(opened.execution_policy, ExecutionPolicy::LocalAutomation, "the person's own seat");
     let seat = rig.state(&b);
@@ -328,7 +373,7 @@ fn link_ceremony_and_pending_standing_e2e() {
     wait_until(LONG, "the seat listed", || {
         team(&mut a.client).board.is_some_and(|b| b.seat_devices.len() == 3)
     });
-    ok(a.client.request(Command::TeamReleaseSeatDevice { device: c_id }));
+    ok(a.client.request(Command::TeamReleaseSeatDevice { device: c_id.clone() }));
     wait_until(LONG, "a place freed", || {
         team(&mut a.client).board.is_some_and(|b| b.seat_devices.len() == 2)
     });
@@ -344,6 +389,16 @@ fn link_ceremony_and_pending_standing_e2e() {
     b.client.create_ticket("from the laptop");
     wait_until(LONG, "the studio has the laptop's ticket", || {
         titles(&mut a).contains(&"from the laptop".to_string())
+    });
+    // The stranger that left was revoked by the studio on its own: its
+    // certificate no longer counts.
+    let stranger_id = mesimon_team::crypto::DeviceId::parse(&c_id).unwrap();
+    assert!(rig.state(&a).revoked_devices().contains(&stranger_id));
+    // Signing out frees the computer's place in the seat.
+    ok(d.client.request(Command::TeamSignOut));
+    wait_until(LONG, "the desk's place freed", || {
+        ok(a.client.request(Command::TeamRefresh));
+        team(&mut a.client).board.is_some_and(|b| b.seat_devices.len() == 2)
     });
 }
 

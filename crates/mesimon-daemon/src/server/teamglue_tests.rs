@@ -1725,3 +1725,218 @@ fn a_missing_seat_key_is_healed_by_compare_and_swap_and_holds_seat_edits() {
     assert_eq!(b.state().seat_key(0), Some(theirs));
     assert!(b.d.team.vault_owed, "a vault that leaves an owner out is owed again");
 }
+
+// ---- cold review of T-1617 ---------------------------------------------------
+
+impl Bed {
+    /// This computer as a claimer the granter (the author) has not confirmed.
+    fn claimer() -> Self {
+        let mut b = Bed::new();
+        let me = b.local();
+        b.d.team.device.as_mut().unwrap().credential =
+            Some(mesimon_team::wire::Credential::generate());
+        let state = b.d.team.state.as_mut().unwrap();
+        state.role = Role::Owner.word().into();
+        state.content_only = false;
+        state.verified_owner = Some(me.id().to_hex());
+        state.verified_members.remove(&me.id().to_hex());
+        state.awaiting_repo = Some(AwaitingRepo {
+            fingerprint: RepoFingerprint { roots: vec!["aa".into()] },
+            allow_empty_repo: false,
+            matched: true,
+        });
+        state.link_sas = Some("ABC-DEF".into());
+        b
+    }
+}
+
+/// Item 1: a claimer promoted to an owner reads the board again from its
+/// first record (the relay withheld the seat plane while it was pending),
+/// and a page in flight at the promotion neither moves the cursor nor
+/// finishes the catch-up.
+#[test]
+fn a_promoted_claimer_reads_again_from_the_first_record() {
+    let mut b = Bed::claimer();
+    let me = b.local();
+    let granter = DeviceKeys::from_seed(*b.author.seed());
+    b.d.team.state.as_mut().unwrap().cursor = 7;
+    b.d.team.inflight.insert(Tag::Sync);
+    let cert = SeatCert::sign(&granter, b.board(), me.public(), 0, 1);
+    b.apply(b.record_by(
+        &granter,
+        ObjectId(MEMBERS_OBJECT),
+        1,
+        0,
+        seat_directory(
+            &[owner_pin(&granter, "Amit", true), owner_pin(&me, "Dana", true)],
+            &[cert],
+            &[],
+        ),
+    ));
+    assert!(b.state().link_sas.is_none(), "promoted");
+    assert_eq!(b.state().cursor, 0);
+    assert!(b.d.team.resync);
+    b.requests();
+    b.answer(Tag::Sync, Ok(Wire::Records { records: Vec::new(), next: 12, more: false }));
+    assert_eq!(b.state().cursor, 0, "the page in flight did not move it");
+    assert_eq!(TeamState::load(&b.d.paths.team_file()).unwrap().unwrap().cursor, 0);
+    assert!(b.state().awaiting_repo.is_some(), "the catch-up did not finish on that page");
+    assert!(b
+        .requests()
+        .iter()
+        .any(|(t, r)| *t == Tag::Sync && matches!(r, Request::Sync { after: 0, .. })));
+    assert!(!b.d.team.resync);
+}
+
+/// Item 2: a claim no one confirms is left from the claimer, and a relay
+/// that no longer holds it still lets this computer forget the board.
+#[test]
+fn a_wedged_claim_is_left_and_forgotten_even_when_the_relay_lost_it() {
+    let mut b = Bed::claimer();
+    b.state().save(&b.d.paths.team_file()).unwrap();
+    b.d.team_link_notice();
+    assert!(b.d.notices.iter().any(|n| n.kind == "team_link" && n.text.contains("ABC-DEF")));
+    assert!(matches!(b.d.team_leave(), Response::Ok));
+    assert!(b.requests().iter().any(|(t, _)| *t == Tag::Leave));
+    b.answer(Tag::Leave, Err(ErrorCode::NotFound));
+    assert!(b.d.team.state.is_none());
+    assert!(!b.d.paths.team_file().exists());
+    // A confirmed owner still cannot leave.
+    let mut owner = Bed::owner();
+    assert!(matches!(owner.d.team_leave(), Response::Err { .. }));
+    assert!(owner.state().link_sas.is_none());
+    owner.requests();
+}
+
+/// Item 3: a member away across two rotations, each by a different
+/// computer, catches up to both epochs at once: the newest directory
+/// commits the seat's history, and the older epoch's key, wrapped by a
+/// computer revoked since, is the epoch's by the tenure that history gives
+/// it. A key from no tenure is refused, and nothing asks again by itself.
+#[test]
+fn an_offline_member_catches_up_across_two_rotations_by_different_owners() {
+    let mut b = Bed::new();
+    let me = b.local();
+    let a = DeviceKeys::from_seed(*b.author.seed());
+    let laptop = DeviceKeys::generate();
+    let desk = DeviceKeys::generate();
+    let board = b.board();
+    let (k1, k2) = (BoardKey::generate(), BoardKey::generate());
+    let row = |keys: &DeviceKeys, name: &str, status| Member {
+        device: keys.id(),
+        public: keys.public(),
+        display_name: name.into(),
+        role: Role::Owner,
+        status,
+        proof: None,
+        epochs: vec![0, 1, 2],
+        standing: Default::default(),
+        link_proof: None,
+    };
+    b.d.team.state.as_mut().unwrap().members.extend([
+        row(&laptop, "Laptop", MemberStatus::Revoked),
+        row(&desk, "Desk", MemberStatus::Active),
+    ]);
+    let contributor = VerifiedMember {
+        public: me.public(),
+        display_name: "Dana".into(),
+        role: Role::Contributor,
+        active: true,
+    };
+    let certs = [
+        SeatCert::sign(&a, board, laptop.public(), 0, 1),
+        SeatCert::sign(&laptop, board, desk.public(), 1, 2),
+    ];
+    let revocations = [
+        SeatRevocation::sign(&laptop, board, a.id(), 1, 3).unwrap(),
+        SeatRevocation::sign(&desk, board, laptop.id(), 2, 4).unwrap(),
+    ];
+    let directory = seat_directory(
+        &[
+            owner_pin(&a, "Amit", false),
+            owner_pin(&laptop, "Amit", false),
+            owner_pin(&desk, "Amit", true),
+            contributor,
+        ],
+        &certs,
+        &revocations,
+    );
+    b.apply(b.sealed(&desk, &k2, 2, ObjectId(MEMBERS_OBJECT), 9, &directory));
+    b.d.team.want_keys = false;
+    b.d.team.want_members = false;
+    // A's key for epoch 1: A was revoked at 1, so no tenure covers it.
+    let forged = crypto::wrap(&BoardKey::generate(), 1, board, &a, &me.public());
+    b.d.team_on_keys(vec![
+        forged,
+        crypto::wrap(&k1, 1, board, &laptop, &me.public()),
+        crypto::wrap(&k2, 2, board, &desk, &me.public()),
+    ]);
+    let state = b.state();
+    assert_eq!(state.key(2), Some(k2.clone()));
+    assert_eq!(state.key(1), Some(k1.clone()), "the revoked laptop's key for its own epoch");
+    assert_eq!(state.trust_anchors.keys().collect::<Vec<_>>(), vec![&desk.id().to_hex()]);
+    let tenure = state.seat_tenure[&laptop.id().to_hex()];
+    assert!(tenure.covers(1) && !tenure.covers(2));
+    assert!(!b.d.team.want_keys && !b.d.team.want_members, "no spin");
+    // The same keys again, after a restart: the tenure was saved.
+    b.restart_state();
+    let mut kept = b.state().clone();
+    kept.keys.remove(&1);
+    b.d.team.state = Some(kept);
+    b.d.team_on_keys(vec![crypto::wrap(&k1, 1, board, &laptop, &me.public())]);
+    assert_eq!(b.state().key(1), Some(k1));
+    // A key from a computer no chain names leaves everything as it was.
+    let stranger = DeviceKeys::generate();
+    let before = b.state().clone();
+    b.d.team_on_keys(vec![crypto::wrap(&BoardKey::generate(), 3, board, &stranger, &me.public())]);
+    assert_eq!(b.state(), &before);
+    assert!(!b.d.team.want_keys);
+}
+
+/// Item 4: a certified co-owner the relay lists as left (it refused the
+/// board's repository) or revoked is revoked here too, and the key rotates,
+/// so its certificate never counts toward a full seat again.
+#[test]
+fn a_co_owner_the_relay_lists_as_left_is_revoked_and_the_key_rotates() {
+    let mut b = Bed::owner();
+    let me = b.local();
+    let board = b.board();
+    let stranger = DeviceKeys::generate();
+    let laptop = DeviceKeys::generate();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        for k in [&stranger, &laptop] {
+            state.verified_owners.insert(k.id().to_hex(), k.public());
+            state.verified_members.insert(k.id().to_hex(), owner_pin(k, "Amit", true));
+            state.seat_certs.push(SeatCert::sign(&me, board, k.public(), 0, 1));
+        }
+    }
+    let mut rows = b.state().members.clone();
+    let row = |keys: &DeviceKeys, status| Member {
+        device: keys.id(),
+        public: keys.public(),
+        display_name: "Amit".into(),
+        role: Role::Owner,
+        status,
+        proof: None,
+        epochs: vec![0],
+        standing: Default::default(),
+        link_proof: None,
+    };
+    rows.push(row(&stranger, MemberStatus::Left));
+    rows.push(row(&laptop, MemberStatus::Active));
+    b.d.team_accept_members(rows.clone());
+    let state = b.state();
+    assert!(!state.is_seat_owner(&stranger.id()));
+    assert!(state.is_seat_owner(&laptop.id()), "an active sibling stays");
+    let revocation = state.revocations.iter().find(|r| r.revoked == stranger.id()).unwrap();
+    revocation.verify(&me.public()).unwrap();
+    assert_eq!(revocation.new_epoch, 1);
+    assert!(!state.verified_members[&stranger.id().to_hex()].active);
+    assert!(b.requests().iter().any(|(t, _)| *t == Tag::Rotate));
+    // Once is enough: the next member list revokes nothing more.
+    let count = b.state().revocations.len();
+    b.d.team.inflight.clear();
+    b.d.team_accept_members(rows);
+    assert_eq!(b.state().revocations.len(), count);
+}

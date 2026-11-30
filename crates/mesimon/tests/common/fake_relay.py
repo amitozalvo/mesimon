@@ -324,9 +324,10 @@ def main():
                                     "registered_at": info.get("registered_at", 0), "current": d == dev})
                 return {"kind": "seat_devices", "limit": SEAT_LIMIT, "devices": devices}
             if kind == "release_seat_device":
+                # A lost sibling, or the caller itself as it signs out (C2).
                 target = req["device"]
                 seat = seat_of(dev)
-                if target == dev or target not in seat:
+                if target not in seat:
                     return err("denied")
                 seat.discard(target)
                 teams["seats"][target] = {target}
@@ -352,7 +353,7 @@ def main():
                         link["claimed"] = dev
                         info = teams["devices"][dev]
                         board["members"][dev] = {"public": info["public"], "name": info["name"],
-                                                 "role": "owner", "status": "active",
+                                                 "role": "viewer", "status": "active",
                                                  "standing": "pending_link", "epochs": set(),
                                                  "proof": None, "link_proof": req["proof"]}
                         return {"kind": "linked", "board": bid, "granter": member_json(board, link["granter"]),
@@ -398,9 +399,11 @@ def main():
             if kind == "revoke_control_peer":
                 return {"kind": "ok"} if writer(board, dev, owner=True) else err("denied")
             if kind == "leave":
-                if dev == board["genesis"] or dev not in board["members"]:
+                if dev not in board["members"]:
+                    return err("not_found")
+                if dev == board["genesis"]:
                     return err("denied")
-                del board["members"][dev]
+                board["members"][dev]["status"] = "left"
                 for key in [k for k in board["keys"] if k[0] == dev]:
                     del board["keys"][key]
                 return {"kind": "ok"}
@@ -431,6 +434,7 @@ def main():
                 if len(seat) >= SEAT_LIMIT:
                     return err("seat_full")
                 m["standing"] = "active"
+                m["role"] = "owner"
                 m.pop("link_proof", None)
                 teams["seats"].get(target, set()).discard(target)
                 seat.add(target)
@@ -453,10 +457,13 @@ def main():
                 wrapped = req["wrapped"]
                 if any(w["epoch"] > epoch for w in wrapped):
                     return err("invalid_request")
-                # Never overwritten (A3): a rotation that lost to a sibling's
-                # finds its own row for the epoch already there.
-                if any(w["recipient"] == dev and (dev, w["epoch"]) in board["keys"] for w in wrapped):
-                    return err("stale_epoch")
+                # Never overwritten (A3, as C2): a row already there with other
+                # bytes (a rotation that lost to a sibling's) is stale, and so
+                # is a handout at an epoch no rotation keyed.
+                if any(board["keys"].get((w["recipient"], w["epoch"]), w) != w for w in wrapped):
+                    return err("stale_revision")
+                if not rotation and epoch > 0 and not any(k[1] == epoch for k in board["keys"]):
+                    return err("stale_revision")
                 for w in wrapped:
                     key = (w["recipient"], w["epoch"])
                     if key in board["keys"] or w["recipient"] not in board["members"]:

@@ -55268,14 +55268,53 @@ is unchanged.
   sync, a 3.5 MiB page) with `MSMN-TEST-MANY` registrations, a `vault-unavailable` gate, an
   `inject.json` lying relay and `relay-frames.log`.
 
-Refuted: **a self-release on sign-out.** The C1 wire says `ReleaseSeatDevice` never names the
-caller; a computer leaves the seat by a sibling releasing it. **The origin's hash in the
+Refuted: **The origin's hash in the
 fingerprint**: `repo_id` computes it, but `RepoFingerprint` stays roots only (a fork or a
 re-hosted remote changes the origin over the same history); the roots decide. **Keeping only
 the reachable certificates** (first build): a computer anchored to a sibling dropped the
 genesis owner's certificate and republished a directory no member anchored there could check.
 
-Verified: `cargo ut` (one red, `agents::codex::runtime::tests::working_relay_survives_descendant_esrch`,
+Cold review (round 1, T-1543 Carbon, five items), each pinned by a test that fails without it:
+
+1. **A promoted claimer reads again from the first record.** The relay withholds the seat
+   plane from a pending claimer, so a cursor it moved while pending skipped those objects for
+   good. A claimer with no key asks for no head; the directory that promotes it resets the
+   cursor to 0, and a page in flight or being applied at that moment (`in_page`, `resync`)
+   neither moves the cursor nor finishes the catch-up. Pinned by a seat-plane object the
+   studio wrote at a sequence under the head before the confirmation, which the laptop must be
+   served (red with the hold and the reset removed), and
+   `a_promoted_claimer_reads_again_from_the_first_record`.
+2. **A claim no one confirms can be left.** `LeaveBoard` is allowed while `link_sas` is set;
+   `Leave` answered `NotFound` forgets the board as `Ok` does; the waiting header is raised at
+   start; the Sharing dialog shows `Withdraw the link` under the waiting row.
+3. **Catch-up across two rotations by different owners.** A verified directory now records
+   every reached device's tenure (`VerifiedSeat::tenure`, `team.json` `seat_tenure`: entry
+   epoch to revocation epoch; it only narrows). Keys are read newest epoch first, each against
+   the state as it stands then, so the latest directory commits before an older key; a key for
+   an epoch inside its sender's tenure opens with the certified keys though the sender was
+   revoked since. A failed key no longer re-arms `MyKeys`/`Members` (the next head asks; the
+   roster is read again at most once a pull). The first run of the test found two more: a
+   wrap from the revoked genesis owner was accepted because known senders were judged before
+   the newer directory committed, and a member whose genesis pin went inactive was marked
+   `needs_rejoin` on load although the chain still named owners (the load now counts the
+   verified owners as trust).
+4. **The seat's edges.** Sign-out sends a best-effort `ReleaseSeatDevice` for this computer
+   (`Tag::ReleaseSelf`, its answer unread; the sign-out completes regardless) and the wire's
+   doc says the caller may release itself. A co-owner row is removable on two presses (a
+   computer released from the seat on one board is removed on another). An owner that reads a
+   certified co-owner as `left` or `revoked` on the relay's roster revokes it and rotates
+   (`team_revoke_phantom_owners`), so a claimer that left on a wrong repository never fills a
+   seat again. `fake_relay.py` follows C2: a claimer is `viewer` until `confirm_link` makes it
+   `owner`, `leave` marks `left` (and answers `not_found` for a non-member), a non-identical
+   duplicate wrap or a handout at an epoch no rotation keyed is `stale_revision`, which a
+   handout reads as "read the members again".
+5. **A promoted anchor keeps its admission epoch** (`anchor_entry`): its earliest certificate
+   that verifies under a key the anchors or the directory name, 0 only for an anchor no
+   certificate names. It can no longer sign a revocation dated before it joined.
+
+Verified: after the review, `cargo ut` green with no rerun; `cargo build --workspace`;
+`py_compile fake_relay.py`; `team_link_e2e::` (both) and `relay_sign_in_e2e::` together;
+`git diff --check`. First round: `cargo ut` (one red, `agents::codex::runtime::tests::working_relay_survives_descendant_esrch`,
 passed alone and in the full rerun: a rerun, untouched by this diff); `cargo build --workspace`;
 `py_compile fake_relay.py`; `team_link_e2e::` (both) and `relay_sign_in_e2e::` together; the S1
 unit test fails with the author-is-an-owner rule removed (checked by mutation); `git diff

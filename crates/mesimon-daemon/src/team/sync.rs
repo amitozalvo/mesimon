@@ -39,6 +39,9 @@ pub enum Tag {
     ConfirmLink(String),
     SeatDevices,
     ReleaseSeatDevice,
+    /// This computer letting itself go from its seat on sign-out: best
+    /// effort, its answer read by no one.
+    ReleaseSelf,
     RevokeControlPeer,
     /// The seat vault's put, by operation id (hex): a compare-and-swap of
     /// its own, never the outbox, whose wraps differ at every seal.

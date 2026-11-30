@@ -206,6 +206,11 @@ pub struct TeamState {
     pub seat_certs: Vec<SeatCert>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revocations: Vec<SeatRevocation>,
+    /// Every seat device a verified chain reached, and the epochs it held
+    /// the seat's authority over (S1): a key it wrapped inside that span is
+    /// still the epoch's after it was revoked.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_tenure: BTreeMap<String, crate::team::verify::Tenure>,
     /// epoch → seat key, hex. A seat device's alone: a teammate never has one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_keys: BTreeMap<u32, String>,
@@ -279,6 +284,7 @@ impl TeamState {
             genesis_owner: None,
             seat_certs: Vec::new(),
             revocations: Vec::new(),
+            seat_tenure: BTreeMap::new(),
             seat_keys: BTreeMap::new(),
             pending_board_key: None,
             pending_seat_key: None,
@@ -461,7 +467,17 @@ impl TeamState {
         }
         // A state written by a content-floors-only build may already have
         // schema 2 without identity pins. Version alone is not proof of trust.
+        // The seat's verified owners are that trust too (T-1612): once the
+        // genesis owner was revoked its pin is inactive, and the chain's
+        // owners are whom the member trusts.
+        let seat_trusted = state.verified_owners.iter().any(|(id, public)| {
+            state
+                .verified_members
+                .get(id)
+                .is_some_and(|p| p.active && p.role == Role::Owner && p.public == *public)
+        });
         if !state.is_owner()
+            && !seat_trusted
             && !state
                 .verified_owner
                 .as_ref()
@@ -646,6 +662,34 @@ mod tests {
             assert!(loaded.seat_keys.is_empty() && loaded.pending_board_key.is_none());
             assert!(!loaded.needs_rejoin);
         }
+    }
+
+    /// A member whose genesis owner was revoked trusts the chain's owners:
+    /// a restart does not ask it to rejoin.
+    #[test]
+    fn a_revoked_genesis_pin_is_no_rejoin_while_the_chain_names_an_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.json");
+        let genesis = mesimon_team::crypto::DeviceKeys::generate();
+        let sibling = mesimon_team::crypto::DeviceKeys::generate();
+        let mut state = TeamState::new(BoardId::random(), Role::Contributor, true, "O".into());
+        state.pin_owner(genesis.public(), "O".into());
+        state.verified_members.get_mut(&genesis.id().to_hex()).unwrap().active = false;
+        state.verified_owners.clear();
+        state.save(&path).unwrap();
+        assert!(TeamState::load(&path).unwrap().unwrap().needs_rejoin, "no owner left at all");
+        state.verified_owners.insert(sibling.id().to_hex(), sibling.public());
+        state.verified_members.insert(
+            sibling.id().to_hex(),
+            VerifiedMember {
+                public: sibling.public(),
+                display_name: "O".into(),
+                role: Role::Owner,
+                active: true,
+            },
+        );
+        state.save(&path).unwrap();
+        assert!(!TeamState::load(&path).unwrap().unwrap().needs_rejoin);
     }
 
     #[test]

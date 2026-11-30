@@ -358,7 +358,8 @@ pub enum Request {
     },
     /// The caller's own computers in its seat. Answered `SeatDevices`.
     SeatDevices,
-    /// Let one of the caller's computers go from its seat; never the caller.
+    /// Let one of the caller's computers go from its seat: a lost sibling,
+    /// or the caller itself as it signs out.
     ReleaseSeatDevice {
         device: DeviceId,
     },
