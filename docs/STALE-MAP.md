@@ -55976,3 +55976,19 @@ backoff and rejoin returns. A landing backfills note bindings, assembles attachm
 came while the ticket was aside, retries deferred records, replays waiting starts and saves.
 Pinned by the restart test, which now lands from the tick while signed out and checks the file
 under `T-9`. Verified: `cargo ut` (green), the five team e2e files (9/9), `git diff --check`.
+
+## Mesophon: one holder for a ticket's route and its away-mail seal (T-1634, 2026-12-01)
+
+`Cluster.route` asked the kept owner (`owners`, rebuilt by `merged()` without the board's card and
+restored from what the last visit saved) before the daemons' holder word, so a remembered Studio
+session beat a newer Mini holder card: `heldBy` said Mini while `route`, and with it `via`,
+`holderAway`, `ownerAsleep`, the mailbox's per-host pick and `sealPrompt`'s `sealPin`, said
+Studio. `holdingOf` (`web/mesophon/cluster.js`) now resolves the holder once: `heldBy` (card
+included) first, its computer here or `stranded`; only where no computer names one, another
+computer's list of what it runs, then the kept owner. `route` is its only caller and
+`strandedHolder` reads it, so every holder-targeted action shares one answer. Refuted: dropping
+the kept owner altogether, since it is the only word a reload holds where no daemon names a
+holder (pinned). Pinned by three `state.test.js` cases (T-1634): Mini newer routes and seals to
+Mini's pin, Studio's own newer word still Studio, no holder named keeps the kept owner. Verified:
+`node --test` over the six unit files (169 pass, 3 skipped, 0 fail); the browser matrix was not
+run: Playwright is not installed in the worktree.

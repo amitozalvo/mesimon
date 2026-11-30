@@ -3742,3 +3742,66 @@ test("the paired computer's newer shelf reaches a computer it names, with others
     { team_board: HEX("7"), host_device: HEX("a") }) }]);
   assert.equal(store.cluster.size, 3);
 });
+
+// ---- T-1634 (T-1624 Astra round 3 A-H9): one holder for route and seal --------------
+// MacBook paired, Studio and Mini both pinned; the last visit kept Studio as
+// the session's computer, and the board last shown names Mini, newer.
+const miniKept = { device: HEX("d"), name: "Mini", pin: { board: HEX("9"), grant: HEX("e"), host: { sign: HEX("a", 64), kex: HEX("f", 64) } } };
+
+async function rememberedStudioNewerMini(t, { since = 50 } = {}) {
+  const older = new BoardState();
+  older.update(boardOf([card("u1", working("s1"), takenOver(HEX("b"), 10))], { host_device: HEX("b") }));
+  const shown = new BoardState();
+  shown.update(boardOf([card("u1", working("s1"), takenOver(HEX("d"), since))], { team_board: HEX("7"), host_device: HEX("a") }));
+  const kept = { peers: [studioKept, miniKept], owners: { u1: HEX("c") },
+    boards: { [HEX("c")]: { snapshot: older.snapshot(), at: Date.now() - 120000 } } };
+  const made = clusterStore(t, { mailPrompts: true, awake: false, kept });
+  const { store } = made;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.cluster.size, 3, "MacBook, Studio and Mini");
+  store.storage.readBoard = async () => ({ snapshot: shown.snapshot(), savedAt: Date.now() - 60000 });
+  await store.restoreBoard(store.active);
+  // What the last visit kept of whose session it was, as a reload restores it.
+  store.cluster.owners.set("u1", HEX("c"));
+  return made;
+}
+
+function sealsFor(store, mail, pin) {
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  assert.equal(store.mailsPrompt(u1), true);
+  store.board.selected = "u1";
+  store.sync();
+  store.entry.draft = "carry on";
+  store.submitPrompt();
+  assert.equal(store.promptMail.of("ctl-a", "u1")?.host, pin, "waits for that computer");
+  assert.equal(mail.at(-1).envelope.pin.board, pin, "sealed to that computer's pin");
+}
+
+test("a remembered Studio session never routes or seals past Mini's newer holder card (T-1634)", async (t) => {
+  const { store, mail } = await rememberedStudioNewerMini(t);
+  const hosts = store.cluster.list();
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  assert.equal(heldBy("u1", hosts, u1, store.board.receivedAt), HEX("d"), "held by Mini");
+  assert.equal(store.routeOf("u1")?.key, HEX("9"), "routed to Mini");
+  assert.equal(store.routeOf("u1")?.name, "Mini");
+  assert.equal(store.via("u1"), store.cluster.host(HEX("9")).conn, "live actions go to Mini");
+  sealsFor(store, mail, HEX("9"));
+});
+
+test("Studio's own newer holder word still routes and seals to Studio (T-1634)", async (t) => {
+  // The card's Mini is older than Studio's own word: Studio holds it.
+  const { store, mail } = await rememberedStudioNewerMini(t, { since: 5 });
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  assert.equal(heldBy("u1", store.cluster.list(), u1, store.board.receivedAt), HEX("b"), "held by Studio");
+  assert.equal(store.routeOf("u1")?.key, HEX("c"), "routed to Studio");
+  sealsFor(store, mail, HEX("c"));
+});
+
+test("where no computer names a holder, the remembered session still routes (T-1634)", (t) => {
+  const c = new Cluster(() => ({ stop() {} }));
+  c.open([{ key: "A", device: HEX("a"), name: "MacBook" }, { key: "B", device: HEX("b"), name: "Studio" }], { stop() {} });
+  c.owners.set("u1", "B");
+  assert.equal(c.route("u1", card("u1", working("s1")))?.key, "B", "no holder said: what was kept");
+  // A holder named on the card, the computers' answers not held: it wins over what was kept.
+  assert.equal(c.route("u1", card("u1", working("s1"), takenOver(HEX("a"))))?.key, "A");
+});

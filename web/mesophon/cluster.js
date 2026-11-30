@@ -147,23 +147,20 @@ export function heldBy(id, hosts, card, cardAt = 0) {
   return holderOf(id, extra.length ? [...hosts, ...extra] : hosts);
 }
 
-// The holder of a ticket when it is none of `hosts` (T-1630): a computer
-// this page has no pin for, or one the seat removed. Named by the daemons
-// (`heldBy`), or, where none names a holder and no computer here shows the
-// session, by another computer's board as running it
-// (`peer_hosts[].tickets`). Its device and its name: as a computer's board
-// gives it, else `nameOf(device)` (what this page kept of the seat). Undefined
-// where no holder is known, or it is one of `hosts`, awake or not.
-export function strandedHolder(id, hosts, card, nameOf = () => undefined, cardAt = 0) {
-  const named = (device) => {
-    for (const h of hosts)
-      for (const p of peerHosts(h))
-        if (hex(p?.device) && p.device.toLowerCase() === device && typeof p.display_name === "string" && p.display_name.trim())
-          return p.display_name.trim();
-    return nameOf(device) || "Another computer";
-  };
-  const holder = heldBy(id, hosts, card, cardAt);
-  if (holder) return hosts.some((h) => isDevice(h, holder)) ? undefined : { device: holder, name: named(holder) };
+// What a computer's board, else `nameOf(device)` (what this page kept of the
+// seat), calls a computer.
+function nameIn(hosts, device, nameOf) {
+  for (const h of hosts)
+    for (const p of peerHosts(h))
+      if (hex(p?.device) && p.device.toLowerCase() === device && typeof p.display_name === "string" && p.display_name.trim())
+        return p.display_name.trim();
+  return nameOf(device) || "Another computer";
+}
+
+// Where no computer names a holder and none here shows the session: the
+// computer another computer's board names as running it
+// (`peer_hosts[].tickets`), when it is none of `hosts`.
+function runningAway(id, hosts) {
   if (hosts.some((h) => seated(h.reply?.tickets?.find((t) => t?.id === id)))) return undefined;
   let running;
   for (const h of [...hosts].sort(fresher))
@@ -173,7 +170,35 @@ export function strandedHolder(id, hosts, card, nameOf = () => undefined, cardAt
         if (hosts.some((x) => isDevice(x, device))) return undefined;
         running ||= device;
       }
-  return running ? { device: running, name: named(running) } : undefined;
+  return running;
+}
+
+// The holder of a ticket when it is none of `hosts` (T-1630): a computer
+// this page has no pin for, or one the seat removed. Named by the daemons
+// (`heldBy`), or, where none names a holder and no computer here shows the
+// session, by another computer's board as running it
+// (`peer_hosts[].tickets`). Its device and its name: as a computer's board
+// gives it, else `nameOf(device)` (what this page kept of the seat). Undefined
+// where no holder is known, or it is one of `hosts`, awake or not.
+export function strandedHolder(id, hosts, card, nameOf = () => undefined, cardAt = 0) {
+  const held = holdingOf(id, hosts, card, nameOf, cardAt);
+  return held?.stranded ? { device: held.device, name: held.name } : undefined;
+}
+
+// Where a ticket's session is held, resolved once (T-1634) for everything
+// aimed at it: its route, its live actions and the pin its away-mail is
+// sealed to. The daemons' word (`heldBy`, the card's included) decides
+// first: its computer among `hosts` (`{ key, device }`), or, when none of
+// them, `{ device, name, stranded }`. Only where no computer names a holder
+// does another computer's list of what it runs speak, then `kept`, the
+// computer this page last knew the session on (a remembered owner), so an
+// older remembered session never outweighs a newer holder.
+export function holdingOf(id, hosts, card, nameOf = () => undefined, cardAt = 0, kept = undefined) {
+  const holder = heldBy(id, hosts, card, cardAt);
+  const away = holder ? (hosts.some((h) => isDevice(h, holder)) ? undefined : holder) : runningAway(id, hosts);
+  if (away) return { device: away, name: nameIn(hosts, away, nameOf), stranded: true };
+  const h = holder ? hosts.find((x) => isDevice(x, holder)) : kept !== undefined && hosts.find((x) => x.key === kept);
+  return h ? { key: h.key, device: holder } : undefined;
 }
 
 // The computer a ticket's session belongs to, by key, among `hosts` ({ key,
@@ -439,15 +464,12 @@ export class Cluster {
   // answer is not held.
   route(id, card, nameOf, cardAt) {
     const hosts = this.list();
-    const away = strandedHolder(id, hosts, card, nameOf, cardAt);
-    if (away) return { key: undefined, conn: undefined, name: away.name, device: away.device, asleep: true, unreachable: true };
-    let key = this.hosts.size > 1 ? this.owners.get(id) : undefined;
-    if (!key && this.hosts.size > 1) {
-      const holder = heldBy(id, hosts, card, cardAt);
-      key = holder && hosts.find((h) => isDevice(h, holder))?.key;
-    }
-    const h = key && hosts.find((x) => x.key === key);
-    return h ? { key, conn: h.conn, name: h.name || "Computer", asleep: !h.live } : undefined;
+    const several = this.hosts.size > 1;
+    const held = holdingOf(id, hosts, card, nameOf, cardAt, several ? this.owners.get(id) : undefined);
+    if (held?.stranded) return { key: undefined, conn: undefined, name: held.name, device: held.device, asleep: true, unreachable: true };
+    // A board on one computer is that computer's: the board's own route.
+    const h = several && held && hosts.find((x) => x.key === held.key);
+    return h ? { key: h.key, conn: h.conn, name: h.name || "Computer", asleep: !h.live } : undefined;
   }
   // The awake computers a start may choose, when there is a choice.
   startChoices() {
