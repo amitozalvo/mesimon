@@ -2876,5 +2876,9 @@ fn phase2_codex_clarification_reaches_the_original_idle_thread_once() {
         c.board().ticket(t).unwrap().open_hands.iter().any(|h| h.status == "waiting")
     });
     assert_eq!(session(&mut c, id).codex_thread_id.as_ref(), Some(&original));
-    assert_eq!(std::fs::read_to_string(&input).unwrap().matches(words).count(), 1);
+    let typed = std::fs::read_to_string(&input).unwrap();
+    assert_eq!(typed.matches(words).count(), 1);
+    // T-1606: the daemon quotes the ask after the person's question.
+    assert_eq!(typed.matches("> Which stock?").count(), 1, "{typed:?}");
+    assert_eq!(typed.matches("Update this ask or withdraw it if resolved.").count(), 1, "{typed:?}");
 }

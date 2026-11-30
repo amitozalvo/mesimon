@@ -357,6 +357,7 @@ fn cancelling_the_unattempted_batch_keeps_its_destination_and_releases_the_ticke
                 panic!("raise")
             };
             answers.push(AnswerInput {
+                note: None,
                 id: receipt.id,
                 revision: 1,
                 kind: "answer".into(),

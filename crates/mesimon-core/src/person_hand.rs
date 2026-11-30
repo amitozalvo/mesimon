@@ -141,7 +141,12 @@ pub struct AnswerInput {
     pub id: String,
     pub revision: u64,
     pub kind: String,
+    /// The person's own words: the exact option, `I’ve done it`, the written
+    /// answer, or a clarify's question alone.
     pub text: String,
+    /// One line the person adds to a chosen option or a step report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +169,54 @@ pub struct HandResponse {
     pub frame: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// `crownact::words_key` of the whole message this response went out in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_key: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_ms: Option<u64>,
+}
+
+/// A note that is empty or only whitespace is no note. Applied before an
+/// operation's request is fingerprinted, so a replay compares like with like.
+pub fn normalise_notes(answers: &mut [AnswerInput]) {
+    for a in answers {
+        if a.note.as_deref().is_some_and(|n| n.trim().is_empty()) {
+            a.note = None;
+        }
+    }
+}
+
+/// The closing line of a person's question back about an ask.
+pub const CLARIFY_TAIL: &str = "Update this ask or withdraw it if resolved.";
+
+/// The bytes the asking agent receives for one response. `text` is the
+/// person's own words; the note and the quoted ask are added here, never by
+/// a client. A clarify quotes the reason of the revision it answers.
+pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
+    if r.kind == "clarify" {
+        let reason = hand
+            .history
+            .iter()
+            .rev()
+            .find(|old| old.revision == r.revision)
+            .map_or(hand.reason.as_str(), |old| old.reason.as_str());
+        return format!("{}\n> {}\n{CLARIFY_TAIL}", r.text, reason.replace('\n', "\n> "));
+    }
+    match &r.note {
+        Some(note) => format!("{}\nNote: {note}", r.text),
+        None => r.text.clone(),
+    }
+}
+
+/// One operation's members, in `position` order, joined by a newline.
+pub fn compose_batch<'a>(
+    members: impl IntoIterator<Item = (&'a OpenHand, &'a HandResponse)>,
+) -> String {
+    let mut members: Vec<_> = members.into_iter().collect();
+    members.sort_by_key(|(_, r)| r.position);
+    members.iter().map(|(h, r)| compose_answer(h, r)).collect::<Vec<_>>().join("\n")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -361,3 +414,160 @@ pub fn for_asker(hands: &PersonHands, asker: Uuid, now_ms: u64) -> Vec<serde_jso
 
 #[cfg(test)]
 mod phase1_contract;
+
+/// T-1606: the bytes an asking agent receives, composed from the person's own
+/// words alone, and older files without the new fields.
+#[cfg(test)]
+mod compose_tests {
+    use super::*;
+
+    fn hand(reason: &str, revision: u64) -> OpenHand {
+        OpenHand {
+            id: "h".into(),
+            reason: reason.into(),
+            details: AskState { revision, ..Default::default() },
+            ..Default::default()
+        }
+    }
+    fn response(
+        kind: &str,
+        text: &str,
+        note: Option<&str>,
+        revision: u64,
+        position: usize,
+    ) -> HandResponse {
+        HandResponse {
+            kind: kind.into(),
+            text: text.into(),
+            revision,
+            operation: Uuid::nil(),
+            recipient: None,
+            position,
+            queued_ms: 0,
+            frame: None,
+            pane: None,
+            note: note.map(Into::into),
+            wire_key: None,
+            sent_ms: None,
+        }
+    }
+
+    #[test]
+    fn answers_and_step_reports_carry_the_note_on_its_own_line() {
+        let h = hand("Which stock?", 2);
+        assert_eq!(compose_answer(&h, &response("answer", "Matte", None, 1, 0)), "Matte");
+        assert_eq!(
+            compose_answer(&h, &response("answer", "Matte", Some("The darker one."), 1, 0)),
+            "Matte\nNote: The darker one."
+        );
+        assert_eq!(
+            compose_answer(
+                &h,
+                &response("done", "I’ve done it", Some("Rotated in the vault."), 1, 0)
+            ),
+            "I’ve done it\nNote: Rotated in the vault."
+        );
+        assert_eq!(
+            compose_answer(&h, &response("answer", "Two copies, stapled", None, 1, 0)),
+            "Two copies, stapled"
+        );
+    }
+
+    #[test]
+    fn a_clarify_quotes_every_line_of_the_ask_it_answers() {
+        let one = hand("Which stock?", 2);
+        assert_eq!(
+            compose_answer(&one, &response("clarify", "Which printer?", None, 1, 0)),
+            "Which printer?\n> Which stock?\nUpdate this ask or withdraw it if resolved."
+        );
+        let multi = hand("Which stock?\nThe proof is due Friday.", 2);
+        assert_eq!(
+            compose_answer(
+                &multi,
+                &response("clarify", "Why Friday?\nIs Monday late?", None, 1, 0)
+            ),
+            "Why Friday?\nIs Monday late?\n> Which stock?\n> The proof is due Friday.\n\
+             Update this ask or withdraw it if resolved."
+        );
+    }
+
+    #[test]
+    fn a_clarify_after_renewal_quotes_the_revision_it_answered_from_history() {
+        let mut renewed = hand("Which stock, matte or gloss?", 3);
+        let mut old = hand("Which stock?", 1);
+        old.details.revision = 1;
+        renewed.details.history.push(old);
+        assert_eq!(
+            compose_answer(&renewed, &response("clarify", "Which printer?", None, 1, 0)),
+            "Which printer?\n> Which stock?\nUpdate this ask or withdraw it if resolved."
+        );
+        // The current revision is answered from the hand itself.
+        assert!(compose_answer(&renewed, &response("clarify", "And now?", None, 3, 0))
+            .contains("> Which stock, matte or gloss?"));
+    }
+
+    #[test]
+    fn a_batch_is_its_members_in_position_order_one_per_line() {
+        let (a, b) = (hand("Stock?", 2), hand("Ink?", 2));
+        let (ra, rb) = (
+            response("answer", "Matte", Some("Soft touch."), 1, 1),
+            response("answer", "Black", None, 1, 0),
+        );
+        assert_eq!(compose_batch([(&a, &ra), (&b, &rb)]), "Black\nMatte\nNote: Soft touch.");
+    }
+
+    #[test]
+    fn whitespace_notes_are_no_note() {
+        let mut answers = vec![
+            AnswerInput {
+                id: "a".into(),
+                revision: 1,
+                kind: "answer".into(),
+                text: "x".into(),
+                note: Some(" \t ".into()),
+            },
+            AnswerInput {
+                id: "b".into(),
+                revision: 1,
+                kind: "answer".into(),
+                text: "y".into(),
+                note: Some("".into()),
+            },
+            AnswerInput {
+                id: "c".into(),
+                revision: 1,
+                kind: "answer".into(),
+                text: "z".into(),
+                note: Some(" kept ".into()),
+            },
+        ];
+        normalise_notes(&mut answers);
+        assert_eq!(answers[0].note, None);
+        assert_eq!(answers[1].note, None);
+        assert_eq!(answers[2].note.as_deref(), Some(" kept "));
+        let wire = serde_json::to_value(&answers[0]).unwrap();
+        assert!(wire.get("note").is_none(), "no note is omitted from the wire: {wire}");
+    }
+
+    #[test]
+    fn older_files_without_note_or_dispatch_stamps_still_load() {
+        let old: HandResponse = serde_json::from_value(serde_json::json!({
+            "kind":"answer","text":"Matte","revision":1,
+            "operation":"00000000-0000-0000-0000-000000000000","position":0,"queued_ms":5
+        }))
+        .unwrap();
+        assert_eq!((old.note, old.wire_key, old.sent_ms), (None, None, None));
+        let input: AnswerInput = serde_json::from_value(
+            serde_json::json!({"id":"a","revision":1,"kind":"answer","text":"Matte"}),
+        )
+        .unwrap();
+        assert_eq!(input.note, None);
+        let hands: PersonHands = serde_json::from_value(serde_json::json!({
+            "open_hands":[{"id":"a","by":"agent:x","at_ms":1,"reason":"Stock?",
+                "ask":{"kind":"decision","why":"w","options":["Matte"]},"revision":2,
+                "responses":[{"kind":"answer","text":"Matte","revision":1}]}]
+        }))
+        .unwrap();
+        assert_eq!(hands.open_hands[0].responses[0].note, None);
+    }
+}

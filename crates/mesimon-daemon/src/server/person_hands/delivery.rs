@@ -33,7 +33,7 @@ impl Daemon {
             operation,
             dest: first.recipient.clone()?,
             pane: first.pane.clone(),
-            words: members.iter().map(|(_, r)| r.text.as_str()).collect::<Vec<_>>().join("\n"),
+            words: mesimon_core::person_hand::compose_batch(members.iter().copied()),
             checks: members
                 .iter()
                 .filter_map(|(h, r)| forge_check(h.ask.as_ref()?, &r.kind, &r.text))
@@ -113,6 +113,8 @@ impl Daemon {
                     && !s.codex_plan_owed
                     && !s.observation_hold
                     && s.agy_review_count == 0
+                    && s.agy_parked_review.is_none()
+                    && !s.agy_starting()
                     && !s.on_agy_sign_in()
             })
             && !self.queued.iter().any(|q| q.ticket == b.ticket)
@@ -213,6 +215,9 @@ impl Daemon {
                 continue;
             };
             r.pane = key.clone();
+            // Stamped on every road at dispatch: the words an agent is sent.
+            r.wire_key = Some(mesimon_core::crownact::words_key(&b.words));
+            r.sent_ms = Some(now_ms());
             h.details.status = "sending".into();
             count += 1;
         }
@@ -410,6 +415,8 @@ impl Daemon {
             r.operation = op;
             r.frame = None;
             r.pane = None;
+            r.wire_key = None;
+            r.sent_ms = None;
             r.queued_ms = now_ms();
             if r.position == 0 {
                 h.details.operations.push(HandOperation {
@@ -438,6 +445,8 @@ impl Daemon {
     ) -> Vec<ForgeCheck> {
         let Some(ticket) = self.board.ticket(t) else { return Vec::new() };
         let hands = ticket.person_hands();
+        let mut answers = answers.to_vec();
+        mesimon_core::person_hand::normalise_notes(&mut answers);
         if super::answers::replay(&hands, op, &serde_json::json!(["send", answers]).to_string())
             .is_some()
         {

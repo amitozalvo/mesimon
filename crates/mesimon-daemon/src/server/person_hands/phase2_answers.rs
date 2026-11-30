@@ -69,7 +69,8 @@ fn edited_follow_up_words_are_saved_only_for_the_bound_revision_and_native_conve
         let original = uuid::Uuid::new_v4();
         d.board.sessions[0].claude_session_id = Some(original);
         let id = raise(d, s, "May I merge MR !42 at 71bc?")["id"].clone();
-        let approved = "¿Which run?\n> Which release channel?\nUpdate this ask or withdraw it if resolved today.";
+        // A clarify carries the person's question alone; the daemon quotes the ask.
+        let approved = "¿Which run?";
         let input = json!({"id":id,"revision":1,"kind":"clarify","text":approved});
         let before = disk(d, t);
         let mut stale = input.clone();
@@ -352,5 +353,135 @@ fn old_edits_and_replayed_withdrawals_cannot_reopen_a_resolved_decision() {
         assert_eq!(call(d, Principal::Agent { session: s }, withdraw), closed);
         assert_eq!(call(d, Principal::Agent { session: s }, update(2))["resp"], "err");
         assert_eq!(disk(d, t), saved);
+    });
+}
+
+/// T-1606: a note rides a chosen option or a step report, and nothing else.
+fn ask(d: &mut Daemon, s: uuid::Uuid, reason: &str, spec: Value) -> Value {
+    let r = call(
+        d,
+        Principal::Agent { session: s },
+        json!({"cmd":"agent_hand","operation":uuid::Uuid::new_v4(),"reason":reason,"ask":spec}),
+    );
+    assert_eq!(r["status"], "opened", "{r}");
+    r["id"].clone()
+}
+fn noted(id: &Value, kind: &str, text: &str, note: &str) -> Value {
+    json!({"id":id,"revision":1,"kind":kind,"text":text,"note":note})
+}
+
+#[test]
+fn a_note_is_taken_on_a_chosen_option_or_a_step_report_and_refused_elsewhere() {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        d.board.sessions[0].state = SessionState::Running;
+        let decision = ask(
+            d,
+            s,
+            "Which stock?",
+            json!({"kind":"decision","why":"The proof prints Friday.","options":["Matte","Gloss"]}),
+        );
+        let step =
+            ask(d, s, "Rotate the deploy key.", json!({"kind":"step","why":"CI is blocked."}));
+        let question = ask(d, s, "How many copies?", json!({"kind":"question","why":"The quote."}));
+        let notice = ask(d, s, "The upload is late.", json!({"kind":"notice","why":"Cutoff."}));
+        let before = disk(d, t);
+        for (refused, contains) in [
+            (noted(&question, "answer", "Two", "Stapled."), "note"),
+            (noted(&question, "clarify", "Which quote?", "Soon."), "note"),
+            (noted(&notice, "acknowledge", "Acknowledge", "Seen."), "note"),
+            (noted(&decision, "clarify", "Why Friday?", "Soon."), "note"),
+            (noted(&decision, "answer", "Matte", "Two\nlines"), "one readable line"),
+            (noted(&decision, "answer", "Matte", &"x".repeat(513)), "one readable line"),
+        ] {
+            failed(call(d, Principal::Local, send(t, json!([refused]))), contains);
+            assert_eq!(disk(d, t), before, "a refused note writes nothing");
+        }
+        let chosen = send(t, json!([noted(&decision, "answer", "Matte", "The darker shade.")]));
+        assert_eq!(call(d, Principal::Local, chosen)["status"], "queued");
+        let done = send(t, json!([noted(&step, "done", "I’ve done it", "Rotated in the vault.")]));
+        assert_eq!(call(d, Principal::Local, done)["status"], "queued");
+        let saved = disk(d, t);
+        let r = &row(&saved, &decision)["responses"][0];
+        assert_eq!((&r["text"], &r["note"]), (&json!("Matte"), &json!("The darker shade.")));
+        let r = &row(&saved, &step)["responses"][0];
+        assert_eq!(
+            (&r["text"], &r["note"]),
+            (&json!("I’ve done it"), &json!("Rotated in the vault."))
+        );
+        // A note that begins with `/` is never first on its line: inert.
+        let slash = ask(
+            d,
+            s,
+            "Which ink?",
+            json!({"kind":"decision","why":"w","options":["Black","Blue"]}),
+        );
+        let cmd = send(t, json!([noted(&slash, "answer", "Black", "/plan the reprint")]));
+        assert_eq!(call(d, Principal::Local, cmd)["status"], "queued");
+    });
+}
+
+#[test]
+fn whitespace_notes_are_saved_as_none_and_a_replay_with_another_note_is_refused() {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        d.board.sessions[0].state = SessionState::Running;
+        let id = ask(
+            d,
+            s,
+            "Which stock?",
+            json!({"kind":"decision","why":"w","options":["Matte","Gloss"]}),
+        );
+        let blank = send(t, json!([noted(&id, "answer", "Matte", "  \t ")]));
+        let receipt = call(d, Principal::Local, blank.clone());
+        assert_eq!(receipt["status"], "queued");
+        let saved = disk(d, t);
+        assert!(row(&saved, &id)["responses"][0].get("note").is_none(), "{saved}");
+        // The same operation with no note is the same request.
+        let mut bare = blank.clone();
+        bare["answers"][0].as_object_mut().unwrap().remove("note");
+        assert_eq!(call(d, Principal::Local, bare), receipt);
+        let mut other = blank;
+        other["answers"][0]["note"] = json!("The darker shade.");
+        failed(call(d, Principal::Local, other), "operation");
+        assert_eq!(disk(d, t), saved);
+    });
+}
+
+#[test]
+fn a_note_with_another_options_words_or_the_grant_changes_no_forge_verdict() {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let head = "71bc".repeat(10);
+        let grant = format!("Release {head} to staging in job 73.");
+        let target = json!({"forge":"gitlab","project":"shop/export","number":42,
+            "head_oid":head,"action":"release","run":73,"environment":"staging"});
+        let id = ask(
+            d,
+            s,
+            "May I release the export to staging?",
+            json!({"kind":"decision","why":"CI passed.","options":[grant,"Hold staging"],
+                   "url":"https://git.example/shop/export/-/jobs/73","forge_target":target}),
+        );
+        let input = |text: &str, note: Option<&str>| mesimon_core::person_hand::AnswerInput {
+            id: id.as_str().unwrap().into(),
+            revision: 1,
+            kind: "answer".into(),
+            text: text.into(),
+            note: note.map(Into::into),
+        };
+        let op = uuid::Uuid::new_v4();
+        for text in [grant.as_str(), "Hold staging"] {
+            let bare = d.answer_targets(t, op, &[input(text, None)]);
+            for note in [grant.as_str(), "Hold staging", "Release to production instead."] {
+                assert!(
+                    d.answer_targets(t, op, &[input(text, Some(note))]) == bare,
+                    "{text:?} with note {note:?}"
+                );
+            }
+        }
+        // The hold is sent without a forge read; its note naming the grant grants nothing.
+        let hold = send(t, json!([noted(&id, "answer", "Hold staging", &grant)]));
+        assert_eq!(call(d, Principal::Local, hold)["status"], "queued");
     });
 }

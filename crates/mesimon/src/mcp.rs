@@ -315,6 +315,12 @@ fn start_prompt_about(key: &str, prompt: StartPrompt, running: bool) -> String {
 /// model is meant to read "that column does not exist" or "this would undo a
 /// move you just made" and act on it, and a transport-level error would be
 /// rendered as a malfunction instead of an answer.
+/// What a raised ask's receipt says comes back (T-1606): the person's
+/// question back arrives with the ask quoted, and is settled on the ask.
+const HAND_FOLLOW_UP: &str = "A question back from the person arrives here with the ask quoted, \
+and is settled by updating the ask (raise_hand with this id and the current revision) or \
+withdrawing it (lower_hand).";
+
 fn render(resp: Response) -> Value {
     match resp {
         Response::ShellOutput { output } => text(&output),
@@ -363,7 +369,7 @@ fn render(resp: Response) -> Value {
                     "opened" | "renewed" | "updated" | "already_open"
                 )
             {
-                answer["follow_up"] = json!("A clarification from the person arrives here as a prompt. If the ask still stands, raise_hand with this id, the current revision from get_ticket and the clarified ask makes it answerable again. If resolved, lower_hand with what changed withdraws it.");
+                answer["follow_up"] = json!(HAND_FOLLOW_UP);
             }
             text(&answer)
         }
@@ -700,6 +706,24 @@ fn val<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-1606: a raised ask's receipt says a question back arrives with the ask
+    /// quoted and is settled on the ask; it reads as a fact, never a method.
+    #[test]
+    fn a_raised_asks_receipt_says_how_a_question_back_arrives() {
+        let receipt = mesimon_core::person_hand::HandReceipt {
+            id: "h".into(),
+            revision: 1,
+            status: "opened".into(),
+            route: "person".into(),
+        };
+        let answer = render(Response::HandReceipt { receipt });
+        let text = answer["content"][0]["text"].as_str().unwrap();
+        let value: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(value["follow_up"], HAND_FOLLOW_UP, "{value}");
+        assert!(HAND_FOLLOW_UP.contains("with the ask quoted"));
+        mesimon_core::mcp::lint_tool_text(HAND_FOLLOW_UP).unwrap();
+    }
 
     fn line(v: Value) -> Option<Value> {
         handle_line(

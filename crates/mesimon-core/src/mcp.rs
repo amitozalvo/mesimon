@@ -4312,16 +4312,30 @@ mod tests {
     /// every parameter description.
     #[test]
     fn all_shipped_tool_text_passes_the_lint() {
-        for t in tools() {
-            lint_tool_text(t["description"].as_str().unwrap()).unwrap();
-            if let Some(props) = t["inputSchema"]["properties"].as_object() {
-                for (k, v) in props {
-                    if let Some(d) = v["description"].as_str() {
-                        lint_tool_text(d).unwrap_or_else(|e| panic!("{k}: {e}"));
-                    }
+        // Nested properties too (T-1606): raise_hand's `ask` carries its own.
+        fn check(props: &Value, path: &str) {
+            let Some(props) = props.as_object() else { return };
+            for (k, v) in props {
+                if let Some(d) = v["description"].as_str() {
+                    lint_tool_text(d).unwrap_or_else(|e| panic!("{path}.{k}: {e}"));
                 }
+                check(&v["properties"], &format!("{path}.{k}"));
+                check(&v["items"]["properties"], &format!("{path}.{k}[]"));
             }
         }
+        let mut nested = 0;
+        for t in tools() {
+            let name = t["name"].as_str().unwrap();
+            lint_tool_text(t["description"].as_str().unwrap()).unwrap();
+            check(&t["inputSchema"]["properties"], name);
+            nested += t["inputSchema"]["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, v)| v["properties"].is_object())
+                .count();
+        }
+        assert!(nested > 0, "raise_hand's ask is a nested schema the lint reads");
     }
 
     #[test]

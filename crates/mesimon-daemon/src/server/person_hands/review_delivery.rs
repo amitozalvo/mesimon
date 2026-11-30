@@ -38,6 +38,7 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
         };
         let op = Uuid::new_v4();
         let answer = |words: &str| AnswerInput {
+            note: None,
             id: receipt.id.clone(),
             revision: 1,
             kind: "clarify".into(),
@@ -56,7 +57,10 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
         assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
         let batch = d.batch(ticket, op).unwrap();
         d.answer_probed(batch, Some("%1".into()), Probe::Pane("%1".into()));
-        assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "/tmp/export.csv");
+        assert_eq!(
+            d.owed[&sid].parked.as_ref().unwrap().text,
+            "/tmp/export.csv\n> Which stock?\nUpdate this ask or withdraw it if resolved."
+        );
         assert!(d.codex_answer_dispatch_allowed(sid));
         assert!(
             !d.hand_over_owed(),
@@ -129,6 +133,7 @@ fn the_writer_refuses_url_only_permission_and_can_send_its_literal_hold() {
         panic!("raise")
     };
     let answer = |text: &str| AnswerInput {
+        note: None,
         id: receipt.id.clone(),
         revision: 1,
         kind: "answer".into(),
@@ -226,9 +231,11 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
             ticket,
             op,
             vec![AnswerInput {
+                note: None,
                 id: receipt.id,
                 revision: 1,
-                kind: "clarify".into(),
+                // An answer, not a clarify: its bytes are the words alone (T-1606).
+                kind: "answer".into(),
                 text: words.into()
             }]
         ),
@@ -314,6 +321,7 @@ fn copied_forge_tabs_guard_the_grant_but_a_supporting_link_carries_no_permission
             };
             let op = Uuid::new_v4();
             let answers = vec![AnswerInput {
+                note: None,
                 id: receipt.id.clone(),
                 revision: 1,
                 kind: "answer".into(),
@@ -370,4 +378,144 @@ fn the_typed_grant_identifies_the_selection_independently_of_its_position() {
     assert!(forge_check(&spec, "answer", &yes).unwrap().bound());
     assert!(forge_check(&spec, "answer", other).is_none());
     assert!(forge_check(&spec, "clarify", &yes).is_none());
+}
+
+/// T-1606: a Codex seat on the original thread, idle on its pane.
+fn codex_seat(dir: &std::path::Path) -> (Daemon, Ulid, Uuid, std::sync::mpsc::Receiver<Msg>) {
+    let (mut d, _, rx) = daemon(dir);
+    let s = &mut d.board.sessions[0];
+    let (ticket, sid) = (s.ticket, s.id);
+    s.kind = SessionKind::Codex;
+    s.codex_thread_id = Some("original".into());
+    s.pane_key = Some("%1".into());
+    s.confidence = Confidence::High;
+    d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+    d.queued.clear();
+    (d, ticket, sid, rx)
+}
+fn open_ask(
+    d: &mut Daemon,
+    sid: Uuid,
+    ticket: Ulid,
+    reason: &str,
+    spec: serde_json::Value,
+) -> String {
+    let edit: HandEdit =
+        serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":spec})).unwrap();
+    let Response::HandReceipt { receipt } = d.typed_hand(sid, ticket, None, reason.into(), edit)
+    else {
+        panic!("open {reason}")
+    };
+    receipt.id
+}
+fn member_stamps(d: &Daemon, ticket: Ulid, op: Uuid) -> Vec<(Option<u64>, Option<u64>, String)> {
+    d.board
+        .ticket(ticket)
+        .unwrap()
+        .open_hands
+        .iter()
+        .filter_map(|h| {
+            let r = h.responses.last().filter(|r| r.operation == op)?;
+            Some((r.wire_key, r.sent_ms, h.status.clone()))
+        })
+        .collect()
+}
+
+#[test]
+fn every_member_carries_the_key_of_the_words_dispatched_and_a_resend_clears_then_restamps() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
+    let stock = open_ask(
+        &mut d,
+        sid,
+        ticket,
+        "Which stock?",
+        json!({"kind":"decision","why":"The proof prints Friday.","options":["Matte","Gloss"]}),
+    );
+    let copies = open_ask(
+        &mut d,
+        sid,
+        ticket,
+        "How many copies?",
+        json!({"kind":"question","why":"Quote."}),
+    );
+    let op = Uuid::new_v4();
+    let input = |id: &str, text: &str, note: Option<&str>| AnswerInput {
+        id: id.into(),
+        revision: 1,
+        kind: "answer".into(),
+        text: text.into(),
+        note: note.map(Into::into),
+    };
+    assert!(matches!(
+        d.send_hand_answers(
+            ticket,
+            op,
+            vec![input(&copies, "Two", None), input(&stock, "Matte", Some("The darker shade."))]
+        ),
+        Response::HandReceipt { .. }
+    ));
+    assert!(member_stamps(&d, ticket, op).iter().all(|(k, at, _)| k.is_none() && at.is_none()));
+    let batch = d.batch(ticket, op).unwrap();
+    assert_eq!(batch.words, "Two\nMatte\nNote: The darker shade.");
+    let key = mesimon_core::crownact::words_key(&batch.words);
+    d.answer_probed(batch.clone(), Some("%1".into()), Probe::Pane("%1".into()));
+    assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, batch.words);
+    let sent = member_stamps(&d, ticket, op);
+    assert_eq!(sent.len(), 2);
+    for (k, at, status) in &sent {
+        assert_eq!((*k, status.as_str()), (Some(key), "sending"));
+        assert!(at.is_some());
+    }
+    // One member's own words are not the message: no receipt from them.
+    d.answer_evidence(sid, Some("Two"), None, false);
+    assert!(member_stamps(&d, ticket, op).iter().all(|(_, _, s)| s == "sending"));
+
+    // The attempt window passed: the drain's own expiry road.
+    d.cancel_codex_answer(&batch);
+    d.answer_unknown(batch);
+    let again = Uuid::new_v4();
+    assert!(matches!(d.resend_answers(ticket, op, again, true), Response::HandReceipt { .. }));
+    let queued = member_stamps(&d, ticket, again);
+    assert_eq!(queued.len(), 2);
+    assert!(queued.iter().all(|(k, at, s)| k.is_none() && at.is_none() && s == "queued"));
+    let resent = d.batch(ticket, again).unwrap();
+    d.answer_probed(resent.clone(), Some("%1".into()), Probe::Pane("%1".into()));
+    let fresh = member_stamps(&d, ticket, again);
+    assert!(
+        fresh.iter().all(|(k, at, s)| *k == Some(key) && at.is_some() && s == "sending"),
+        "{fresh:?}"
+    );
+    // The composed words are the receipt the wire and the evidence share.
+    d.answer_evidence(sid, Some(&resent.words), None, false);
+    assert!(member_stamps(&d, ticket, again).iter().all(|(_, _, s)| s == "delivered"));
+}
+
+#[test]
+fn stored_words_that_would_run_a_command_are_held_as_unsafe_input_at_dispatch() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
+    let id = open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"w"}));
+    let clarify = |text: &str| AnswerInput {
+        id: id.clone(),
+        revision: 1,
+        kind: "clarify".into(),
+        text: text.into(),
+        note: None,
+    };
+    assert!(matches!(
+        d.send_hand_answers(ticket, Uuid::new_v4(), vec![clarify("/plan the reprint")]),
+        Response::Err { .. }
+    ));
+    let op = Uuid::new_v4();
+    assert!(matches!(
+        d.send_hand_answers(ticket, op, vec![clarify("Which printer?")]),
+        Response::HandReceipt { .. }
+    ));
+    // A file written by an older writer: the clarify's words begin a command.
+    let t = d.board.tickets.iter_mut().find(|t| t.id == ticket).unwrap();
+    t.open_hands[0].details.responses[0].text = "/plan the reprint".into();
+    d.drain_hand_answers();
+    assert_eq!(member_stamps(&d, ticket, op)[0].2, "unsafe_input");
+    assert!(!d.owed.contains_key(&sid));
 }

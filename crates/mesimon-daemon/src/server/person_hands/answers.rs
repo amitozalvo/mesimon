@@ -351,8 +351,9 @@ impl Daemon {
         &mut self,
         ticket: Ulid,
         operation: Uuid,
-        answers: Vec<AnswerInput>,
+        mut answers: Vec<AnswerInput>,
     ) -> Response {
+        normalise_notes(&mut answers);
         let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
             return error("ticket unavailable");
         };
@@ -406,6 +407,13 @@ impl Daemon {
                 ("done", "step") if a.text == "I’ve done it" => {}
                 _ => return error("response does not match the ask"),
             }
+            match (&a.note, a.kind.as_str(), spec.kind.as_str()) {
+                (None, ..) | (Some(_), "answer", "decision") | (Some(_), "done", "step") => {}
+                _ => return error("a note goes only with a chosen option or a step report"),
+            }
+            if a.note.as_deref().is_some_and(|n| !valid_words(n, 512) || n.contains('\n')) {
+                return error("a note is one readable line");
+            }
             if command_input(&a.text) {
                 return error(
                     "These words would run a provider command. Edit the answer before sending.",
@@ -427,6 +435,9 @@ impl Daemon {
                 queued_ms: now,
                 frame: None,
                 pane: None,
+                note: a.note.clone(),
+                wire_key: None,
+                sent_ms: None,
             });
             h.details.revision += 1;
             h.details.status = if ack.is_some() { "acknowledged" } else { "queued" }.into();
