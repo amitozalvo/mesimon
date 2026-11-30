@@ -353,7 +353,10 @@ pub fn unwrap(
     recipient: &DeviceKeys,
     sender: &DevicePublic,
 ) -> Result<BoardKey, CryptoError> {
-    unwrap_in(BOARD_WRAP_DOMAIN, w, board, recipient, sender).map(BoardKey)
+    let mut bytes = unwrap_in(BOARD_WRAP_DOMAIN, w, board, recipient, sender)?;
+    let key = BoardKey(bytes);
+    bytes.zeroize();
+    Ok(key)
 }
 
 fn unwrap_in(
@@ -656,9 +659,11 @@ pub struct SeatKey([u8; 32]);
 impl SeatKey {
     pub fn generate() -> Self {
         use rand::RngCore;
-        let mut key = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut key);
-        Self(key)
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        let key = Self(bytes);
+        bytes.zeroize();
+        key
     }
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
@@ -699,7 +704,10 @@ pub fn unwrap_seat_key(
     recipient: &DeviceKeys,
     sender: &DevicePublic,
 ) -> Result<SeatKey, CryptoError> {
-    unwrap_in(SEAT_WRAP_DOMAIN, w, board, recipient, sender).map(SeatKey)
+    let mut bytes = unwrap_in(SEAT_WRAP_DOMAIN, w, board, recipient, sender)?;
+    let key = SeatKey(bytes);
+    bytes.zeroize();
+    Ok(key)
 }
 
 /// The key that blinds a ticket's hands object id, so the relay cannot tell
@@ -718,7 +726,9 @@ pub fn derive_seat_id_key(seat_key_epoch_0: &SeatKey) -> SeatIdKey {
     let hk = Hkdf::<Sha256>::new(Some(b"mesimon-seat-obj-id v1"), seat_key_epoch_0.bytes());
     let mut okm = [0u8; 32];
     let _ = hk.expand(b"seat-hands", &mut okm);
-    SeatIdKey(okm)
+    let key = SeatIdKey(okm);
+    okm.zeroize();
+    key
 }
 
 // ---- reserved object ids (16 bytes) ---------------------------------------

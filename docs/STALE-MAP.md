@@ -55179,11 +55179,27 @@ cannot judge it; the claimer refuses in its own words. **Derived ids live in the
 (they need SHA-256 and HMAC; core has neither), fixed ones in core.
 
 This build's daemon applies none of it: a schema-3 kind is `Rejected` before any write, the seat
-commands answer "not in this build", and a Mesophon start naming a host is rejected. Known cost of
+commands answer "not in this build", and a Mesophon start naming a host is rejected. It does read
+every record schema first (`team_apply_record` calls `parse_record`): a newer schema's record,
+whatever its kind, is `Deferred` and retained with the `team_schema` notice, where the whole-body
+parse refused an unknown kind as unreadable and raised a rejected head on it. Pinned by
+`a_newer_schemas_unknown_kind_is_kept_for_the_upgrade_not_rejected`, failing with the old parse
+put back.
+
+Cold review (round 1, four items): `SharedSeatHands` carries the ticket's live hands,
+`person_hand::PersonHands` and its `Raised` (with the crown's mark), not the retired
+`hand::Hands`. `SharedTicket.tags` is `Vec<TagRef>`, since a tag name is unique only within its
+group and a ticket can arrive before the vocabulary. `SharedColumn` drops `auto_run` (retired by
+T-499) and is exactly the board-flow `ColumnSettings` fields, by name and spelling: description,
+`refuses_new`, the three automoves, `requires_merge`/`_pipeline`/`_ticked`, `arrives_on`/`_env`,
+`reclaim`, `offers` (pinned by `a_shared_column_is_the_column_settings_it_names`); how agents run
+and how a column is drawn stay per machine. Seed and key temporaries are zeroized where a copy
+outlived its key. Known cost of
 the bump: a schema-2 peer defers every record this build writes, and the schema in every digest
 moves, so each object is republished once. Both are inside the gate.
 
-Verified: `cargo ut` (one daemon red, `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`,
-passed alone three times: a rerun under load, untouched by this diff); `cargo build --workspace
---tests`; `relay_sign_in_e2e` and `agy_e2e`; `git diff --check`. `command.rs`, `mcp.rs`,
+Verified: `cargo ut` (first round: one daemon red, `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`,
+passed alone three times: a rerun under load, untouched by this diff; after the review, on main
+`5b6826ce`: green, no rerun); `cargo build --workspace --tests`; `relay_sign_in_e2e` (both rounds)
+and `agy_e2e` (first round); `git diff --check`. `command.rs`, `mcp.rs`,
 `authorize.rs` and the record schema changed, so the full workspace suite is owed after merge.

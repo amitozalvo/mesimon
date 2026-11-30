@@ -51,16 +51,19 @@ impl LinkCode {
         use rand::RngCore;
         let mut secret = [0u8; 20];
         rand::rngs::OsRng.fill_bytes(&mut secret);
-        Self::from_secret(secret)
+        let code = Self::from_secret(secret);
+        secret.zeroize();
+        code
     }
 
-    pub fn from_secret(secret: [u8; 20]) -> Self {
+    pub fn from_secret(mut secret: [u8; 20]) -> Self {
         let hk = Hkdf::<Sha256>::new(Some(b"mesimon-team link v2"), &secret);
         let mut code = Self { secret, claim_id: [0; 32], mac_key: [0; 32], sas_key: [0; 32] };
         // 32-byte outputs never exceed HKDF's limit; expand cannot fail.
         let _ = hk.expand(b"link-id", &mut code.claim_id);
         let _ = hk.expand(b"link-mac", &mut code.mac_key);
         let _ = hk.expand(b"link-sas", &mut code.sas_key);
+        secret.zeroize();
         code
     }
 
@@ -181,7 +184,11 @@ impl LinkCode {
         let secret = <[u8; 20]>::try_from(bytes.as_slice());
         bytes.zeroize();
         match secret {
-            Ok(secret) if count == 32 => Ok(Self::from_secret(secret)),
+            Ok(mut secret) if count == 32 => {
+                let code = Self::from_secret(secret);
+                secret.zeroize();
+                Ok(code)
+            }
             _ => Err(LinkError::Malformed),
         }
     }

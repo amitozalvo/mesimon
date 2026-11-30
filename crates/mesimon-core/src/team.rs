@@ -193,25 +193,43 @@ pub struct SharedColumns {
     pub columns: Vec<SharedColumn>,
 }
 
-/// A column's settings every member's board reads the same way: what the
-/// column is for and what it admits. How an agent runs there stays on each
-/// machine, as a ticket's execution policy does.
+/// A column's settings every member's board reads the same way, each the
+/// `ColumnSettings` field of its name and type: what the column is for, what
+/// it admits, where its tickets move and what the header offers. How an agent
+/// runs there (workspace, modes, tools, the train, sleep, worktree freeing)
+/// and how it is drawn stay on each machine, as a ticket's execution policy
+/// does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedColumn {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// A ticket landing here starts its agent on the seat's host.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub auto_run: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub reclaim: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub refuses_new: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_working: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_done: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_merged: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub requires_merge: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_pipeline: bool,
+    #[serde(default, skip_serializing_if = "arrives_on_nothing")]
+    pub arrives_on: crate::board::Arrival,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrives_env: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub requires_ticked: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reclaim: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offers: Option<crate::board::ColumnOffers>,
+}
+
+fn arrives_on_nothing(arrival: &crate::board::Arrival) -> bool {
+    *arrival == crate::board::Arrival::Nothing
 }
 
 /// The board's own name, and from schema 3 its key counter and repository.
@@ -362,12 +380,16 @@ impl SharedCrownDoc {
     }
 }
 
-/// One ticket's hands, shared between the seat's computers only.
+/// One ticket's hands, shared between the seat's computers only: the
+/// person's open and closed hands as the ticket keeps them
+/// (`Ticket::person_hands`), and its raised hand with the crown's mark.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedSeatHands {
     pub ticket: ulid::Ulid,
     #[serde(default)]
-    pub hands: crate::hand::Hands,
+    pub hands: crate::person_hand::PersonHands,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised: Option<crate::board::Raised>,
 }
 
 /// What one host of the seat runs: which tickets' agents are on it.
@@ -454,10 +476,11 @@ pub struct SharedTicket {
     /// ticket a co-owner filed offline reads [`provisional_key`] until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_key: Option<u64>,
-    /// The tags it wears, by name: the vocabulary ([`SharedTags`]) gives
-    /// each its group.
+    /// The tags it wears, each with its group: a name is unique within a
+    /// group only, and a ticket may arrive before the vocabulary
+    /// ([`SharedTags`]) does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
+    pub tags: Vec<crate::board::TagRef>,
     /// Words from outside the seat (a teammate, an import) reached it: the
     /// ticket starts only at its owner's keyboard.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -795,7 +818,7 @@ mod tests {
             SharedObject::Ticket(SharedTicket {
                 title: "t".into(),
                 canonical_key: Some(41),
-                tags: vec!["FEATURE".into()],
+                tags: vec![crate::board::TagRef { name: "FEATURE".into(), group: 1 }],
                 tainted: true,
                 ..Default::default()
             }),
@@ -817,6 +840,9 @@ mod tests {
                     name: "TODO".into(),
                     description: Some("soon".into()),
                     requires_merge: true,
+                    requires_pipeline: true,
+                    arrives_on: crate::board::Arrival::PrOpened,
+                    offers: Some(crate::board::ColumnOffers::Sleep),
                     ..Default::default()
                 }],
             }),
@@ -844,7 +870,16 @@ mod tests {
                 wraps: vec![SharedWrappedKey { epoch: 0, ..Default::default() }],
             }),
             SharedObject::SeatCrownDoc(SharedCrownDoc::new("# Crown\n")),
-            SharedObject::SeatHands(SharedSeatHands { ticket, hands: Default::default() }),
+            SharedObject::SeatHands(SharedSeatHands {
+                ticket,
+                hands: crate::person_hand::PersonHands::default(),
+                raised: Some(crate::board::Raised {
+                    at: "@1".into(),
+                    by: "agent:x".into(),
+                    reason: "look".into(),
+                    for_crown: true,
+                }),
+            }),
             SharedObject::SeatPresence(SharedSeatPresence {
                 host: "11".repeat(16),
                 display_name: "Studio".into(),
@@ -905,6 +940,37 @@ mod tests {
                 .unwrap();
         assert_eq!(envelope.schema, 3);
         assert_eq!(envelope.object.get(), r#"{"kind":"board","title":"x"}"#);
+    }
+
+    /// Every shared column setting is the live `ColumnSettings` field of its
+    /// name, spelled the same on the wire, so a member's board reads each
+    /// one into the setting it names and none is silently dropped.
+    #[test]
+    fn a_shared_column_is_the_column_settings_it_names() {
+        let column = SharedColumn {
+            name: "REVIEW".into(),
+            description: Some("look".into()),
+            refuses_new: true,
+            on_working: Some("DOING".into()),
+            on_done: Some("REVIEW".into()),
+            on_merged: Some("DONE".into()),
+            requires_merge: true,
+            requires_pipeline: true,
+            arrives_on: crate::board::Arrival::PrOpened,
+            arrives_env: Some("staging".into()),
+            requires_ticked: true,
+            reclaim: true,
+            offers: Some(crate::board::ColumnOffers::Sleep),
+        };
+        let mut shared = serde_json::to_value(&column).unwrap();
+        shared.as_object_mut().unwrap().remove("name");
+        let settings: crate::board::ColumnSettings =
+            serde_json::from_value(shared.clone()).unwrap();
+        let live = serde_json::to_value(&settings).unwrap();
+        for (key, value) in shared.as_object().unwrap() {
+            assert_eq!(live.get(key), Some(value), "{key} is not ColumnSettings' {key}");
+        }
+        assert_eq!(shared.as_object().unwrap().len(), 12, "every field set above is on the wire");
     }
 
     #[test]

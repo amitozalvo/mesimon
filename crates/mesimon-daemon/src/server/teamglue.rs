@@ -19,8 +19,9 @@ use mesimon_core::board::{
     note_name, sanitize_note, sanitize_title, Archived, ExecutionPolicy, NoteMeta, Ticket,
 };
 use mesimon_core::team::{
-    RecordBody, SharedBoard, SharedColumns, SharedMembers, SharedObject, SyncState, TeamBoard,
-    TeamBoardSummary, TeamDevice, TeamInfo, TeamMember, MEMBERS_OBJECT, RECORD_SCHEMA,
+    parse_record, ParsedRecord, RecordBody, SharedBoard, SharedColumns, SharedMembers,
+    SharedObject, SyncState, TeamBoard, TeamBoardSummary, TeamDevice, TeamInfo, TeamMember,
+    MEMBERS_OBJECT,
 };
 use mesimon_team::crypto::{self, BoardId, BoardKey, DeviceId, ObjectId, OperationId, RecordScope};
 use mesimon_team::invite::InviteCode;
@@ -2021,19 +2022,25 @@ impl Daemon {
                 return ApplyOutcome::Rejected;
             }
         };
-        let Ok(body) = serde_json::from_slice::<RecordBody>(&plaintext) else {
-            self.team.error =
-                Some(format!("a record from {} is not readable", author.display_name));
-            return ApplyOutcome::Rejected;
+        // Schema first (T-1612): a newer build's record may carry a kind this
+        // build has never heard of, and is kept for the upgrade, never
+        // refused as unreadable.
+        let body = match parse_record(&plaintext) {
+            Ok(ParsedRecord::Current(body)) => body,
+            Ok(ParsedRecord::Newer { .. }) => {
+                self.notices.retain(|n| n.kind != "team_schema");
+                self.notices.push(Notice::new(
+                    "team_schema",
+                    "a teammate runs a newer mesimon; update to see their changes",
+                ));
+                return ApplyOutcome::Deferred;
+            }
+            Err(_) => {
+                self.team.error =
+                    Some(format!("a record from {} is not readable", author.display_name));
+                return ApplyOutcome::Rejected;
+            }
         };
-        if body.schema > RECORD_SCHEMA {
-            self.notices.retain(|n| n.kind != "team_schema");
-            self.notices.push(Notice::new(
-                "team_schema",
-                "a teammate runs a newer mesimon; update to see their changes",
-            ));
-            return ApplyOutcome::Deferred;
-        }
         // Tags, attachments and the seat plane (T-1612) are schema 3's, and
         // this build reads their shape and applies none of them: the daemon
         // half that does is the seat's link engine.

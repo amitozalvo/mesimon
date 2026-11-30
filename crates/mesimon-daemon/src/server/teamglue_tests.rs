@@ -1172,3 +1172,71 @@ fn a_renamed_owner_publishes_its_directory_under_the_new_name() {
     };
     assert_eq!(members.iter().find(|m| m.device == me).unwrap().display_name, "Dana R.");
 }
+
+impl Bed {
+    /// A record whose plaintext is `plaintext` verbatim, sealed by the author.
+    fn raw_record(&self, object: ObjectId, revision: u64, plaintext: &[u8]) -> StoredRecord {
+        let scope = RecordScope { board: self.state().board_id().unwrap(), object, revision };
+        StoredRecord {
+            object,
+            revision,
+            seq: revision,
+            record: crypto::seal(&self.state().key(0).unwrap(), 0, scope, &self.author, plaintext)
+                .unwrap(),
+        }
+    }
+}
+
+/// T-1612: a newer build's record is read schema first. A kind this build
+/// has never heard of, under a schema past its own, is kept for the upgrade
+/// with the `team_schema` notice, never refused as unreadable: refused, it
+/// would raise a rejected head and the next honest edit would skip it.
+#[test]
+fn a_newer_schemas_unknown_kind_is_kept_for_the_upgrade_not_rejected() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    let key = ObjectId::from(t).to_hex();
+    let newer = b.raw_record(
+        ObjectId::from(t),
+        1,
+        br#"{"schema":4,"object":{"kind":"hologram","beams":3}}"#,
+    );
+    assert!(b.d.notices.iter().all(|n| n.kind != "team_schema"));
+    assert_eq!(b.d.team_apply_record(&newer), ApplyOutcome::Deferred);
+    b.apply(newer.clone());
+    assert!(b.state().pending_records.iter().any(|p| p.matches(&newer)), "retained");
+    assert!(
+        b.state().rejected_heads.is_empty(),
+        "no rejected head: {:?}",
+        b.state().rejected_heads
+    );
+    assert_eq!(b.state().revision(&key), None);
+    assert!(b.d.board.ticket(t).is_none());
+    assert!(b.d.notices.iter().any(|n| n.kind == "team_schema"));
+    assert!(b.d.team.error.is_none(), "{:?}", b.d.team.error);
+
+    // The same unknown kind under this build's own schema is unreadable.
+    let t2 = ulid::Ulid::new();
+    let broken =
+        b.raw_record(ObjectId::from(t2), 1, br#"{"schema":3,"object":{"kind":"hologram"}}"#);
+    assert_eq!(b.d.team_apply_record(&broken), ApplyOutcome::Rejected);
+    assert!(b.d.team.error.as_deref().is_some_and(|e| e.contains("not readable")));
+}
+
+/// A schema-3 kind this build reads but does not apply yet is refused
+/// before any write.
+#[test]
+fn a_seat_plane_record_is_refused_before_any_write() {
+    let mut b = Bed::new();
+    let object = ObjectId::seat_presence(b.author.id());
+    let body =
+        RecordBody::new(SharedObject::SeatPresence(mesimon_core::team::SharedSeatPresence {
+            host: b.author.id().to_hex(),
+            display_name: "Studio".into(),
+            at_ms: 1,
+            tickets: vec![],
+        }));
+    let record = b.record_by(&b.author, object, 1, 0, body);
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Rejected);
+    assert_eq!(b.state().revision(&object.to_hex()), None);
+}
