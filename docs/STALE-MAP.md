@@ -55970,3 +55970,9 @@ Cold review (T-1543 Carbon), two blockers, three fixes and a nit, each pinned:
 Verified: `cargo build --workspace`; `cargo ut` (daemon lib green twice; one earlier run had
 `permission_connection_stays_duplex_until_process_cancellation` red, green alone); the seven e2e
 files (16/16); `fake_relay_test.py` (6); `py_compile`; `git diff --check`.
+
+Round 3 (T-1543): `team_land_stranded` runs first in `team_tick`, before the signed-out, unshared,
+backoff and rejoin returns. A landing backfills note bindings, assembles attachments whose chunks
+came while the ticket was aside, retries deferred records, replays waiting starts and saves.
+Pinned by the restart test, which now lands from the tick while signed out and checks the file
+under `T-9`. Verified: `cargo ut` (green), the five team e2e files (9/9), `git diff --check`.

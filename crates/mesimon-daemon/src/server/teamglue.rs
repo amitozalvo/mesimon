@@ -999,6 +999,10 @@ impl Daemon {
     // ---- the wheel ----------------------------------------------------------
 
     pub(super) fn team_tick(&mut self) {
+        // First, whatever the seat's state (T-1631): signed out, unshared,
+        // backing off or offline, a ticket a failed rename left aside lands
+        // as soon as its key is free here.
+        self.team_land_stranded();
         if self.team.sign_in.is_some() {
             return;
         }
@@ -1080,9 +1084,6 @@ impl Daemon {
             self.team.last_pull = ticks;
             self.team.call(Tag::Head, Request::Head { board });
         }
-        // Before any key work, whatever the seat's state (T-1631): a ticket a
-        // failed rename left aside lands as soon as its key is free.
-        self.team_land_stranded();
         self.team_keys_tick();
         if pull_due {
             self.team_seat_outgoing();
@@ -3778,6 +3779,7 @@ impl Daemon {
         if self.team.stranded.is_empty() {
             return;
         }
+        let mut landed = false;
         for id in self.team.stranded.clone() {
             match store::land_aside(&self.paths, id) {
                 store::Aside::Stuck => continue,
@@ -3802,8 +3804,22 @@ impl Daemon {
                 store::Aside::Gone => {}
             }
             self.team.stranded.remove(&id);
-            self.broadcast();
+            landed = true;
         }
+        if !landed {
+            return;
+        }
+        // What waited on it goes now (T-1631): its notes' tickets, the
+        // attachments whose chunks came while it was aside, the records
+        // deferred meanwhile and the starts that waited on its key.
+        self.team_backfill_note_tickets();
+        self.team_assemble_attachments();
+        self.team_retry_pending();
+        self.team_replay_key_spawns();
+        if self.team.state_dirty {
+            self.team_save();
+        }
+        self.broadcast();
     }
 
     /// Alone in the seat, number every ticket that has no number yet,

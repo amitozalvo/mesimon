@@ -4200,35 +4200,51 @@ fn a_rename_left_aside_before_a_restart_is_stranded_and_lands_onto_the_board() {
     assert!(matches!(b.d.archive_ticket(t, &Principal::Local), Response::Err { .. }));
     assert!(matches!(b.d.snooze_ticket(t, u64::MAX, false), Response::Err { .. }));
     assert!(!b.d.board.ticket(t).unwrap().is_archived());
+    let file = mesimon_core::attachment::Attachment {
+        id: ulid::Ulid::new(),
+        kind: mesimon_core::attachment::Kind::File {
+            name: "x.bin".into(),
+            mime_type: mesimon_core::attachment::FileType::Unknown,
+        },
+        bytes: 1,
+        width: 0,
+        height: 0,
+    };
+    let manifest = attachment_sync::manifest(&file, &[1]);
     b.d.team.state.as_mut().unwrap().awaiting_attachments.push(
         crate::team::state::AwaitingAttachment {
             ticket: t,
             note: ulid::Ulid::new(),
             author: b.author.id().to_hex(),
-            manifest: attachment_sync::manifest(
-                &mesimon_core::attachment::Attachment {
-                    id: ulid::Ulid::new(),
-                    kind: mesimon_core::attachment::Kind::File {
-                        name: "x.bin".into(),
-                        mime_type: mesimon_core::attachment::FileType::Unknown,
-                    },
-                    bytes: 1,
-                    width: 0,
-                    height: 0,
-                },
-                &[1],
-            ),
+            manifest: manifest.clone(),
         },
     );
+    // Its only chunk arrives while the ticket is aside.
+    let named = attachment_sync::read_manifest(&manifest).unwrap();
+    let chunk = attachment_sync::chunk_object(b.author.id(), &named.sha256, 0);
+    let SharedObject::AttachmentChunk(body) =
+        attachment_sync::chunk_body(&manifest, &[1], 0).object
+    else {
+        panic!("a chunk")
+    };
+    let stage = attachment_sync::stage_dir(&b.d.paths.state_dir);
+    attachment_sync::stage(&stage, chunk, b.author.id(), &body).unwrap();
     b.d.team_assemble_attachments();
     assert_eq!(b.state().awaiting_attachments.len(), 1, "waits for the directory");
     assert!(!base.join(&key).exists(), "nothing under the old key");
-    // The load never read it; it lands onto the board.
+    // The load never read it; it lands onto the board from the tick, signed
+    // out and unshared as this bed is, and what waited on it finishes.
     b.d.board.tickets.retain(|x| x.id != t);
     std::fs::remove_dir(base.join("T-9")).unwrap();
-    b.d.team_land_stranded();
+    assert!(!b.d.team.signed_in());
+    b.d.team_tick();
     assert!(!b.d.ticket_stranded(t));
     assert_eq!(b.d.board.ticket(t).map(|x| x.short_key.as_str()), Some("T-9"));
+    assert!(b.state().awaiting_attachments.is_empty(), "assembled once landed");
+    let (_, back) = crate::attachments::read(&b.d.paths, "T-9", file.id).unwrap();
+    assert_eq!(back, vec![1]);
+    let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+    assert!(saved.awaiting_attachments.is_empty(), "and saved so");
 }
 
 /// Review of T-1631 (A-M2): a sole owner's next number skips one whose
