@@ -1725,7 +1725,9 @@ export class Store {
     if (!(about.start ? this.paneOnScreen(board, about.ticket) : this.chatOnScreen(board, about.ticket))) return false;
     const ticket = this.boards.get(board)?.tickets.find((t) => t.id === about.ticket) ||
       (board === this.active?.pin.board ? this.board?.tickets.find((t) => t.id === about.ticket) : undefined);
-    const chat = ticket?.agent ? this.sessions.get(board, ticket)?.chat : undefined;
+    // A tail held beside a reader scrolled up (T-1599) is where it was said.
+    const entry = ticket?.agent ? this.sessions.get(board, ticket) : undefined;
+    const chat = entry?.chatPendingTail || entry?.chat;
     const at = Date.now();
     let tickets = this.lines.get(board);
     if (!tickets) this.lines.set(board, (tickets = new Map()));
@@ -2998,7 +3000,9 @@ export class Store {
       entry.chatUnread = false;
       this.promoteTail(entry);
     }
-    if (node.scrollTop < 240) this.older();
+    // Near the top asks for the page before; at the end it does not (a short
+    // held part, its tail just swapped in, is both).
+    if (!end && node.scrollTop < 240) this.older();
     if (was[0] !== entry.chatFollowing || was[1] !== entry.chatUnread) this.emit();
   }
   // The tail held beside a reader scrolled up (T-1599) becomes the

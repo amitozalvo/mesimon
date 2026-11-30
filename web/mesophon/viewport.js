@@ -108,17 +108,20 @@ export function keepAtEnd(node, following, hold) {
     if (node.clientHeight === end.height) end.atEnd = following() && !hold?.();
     end.top = node.scrollTop;
   }
+  // A place held is never the end, and neither is a list that holds places
+  // and does not follow: its own word is the reader's, whatever the box did
+  // since the last render (shown again from `display: none`, another
+  // ticket's taller head). A list that follows again and sits at its end is
+  // at it (Jump to latest from a place already at the end moves nothing, so
+  // no scroll says so). Only ever to the end here otherwise: mid-resize the
+  // box is not yet where a follower's end will be (the trap above).
+  if (hold?.() || (hold && !following())) end.atEnd = false;
+  // Only a list that holds places has this case, and only it is touched.
+  else if (hold && following() && node.scrollHeight - node.clientHeight - node.scrollTop < 24) end.atEnd = true;
   // A list that holds places and is off its end was placed by the render
   // for the box it has now (the conversation keeps its rows in view): a
   // box changed with the render is not moved again for it.
   if (hold && !end.atEnd && node.clientHeight > 0) end.height = node.clientHeight;
-  // A place held is never the end. A list that follows again and sits at
-  // its end is (Jump to latest from a place already at the end moves
-  // nothing, so no scroll says so). Only ever to the end here: mid-resize
-  // the box is not yet where a follower's end will be (the trap above).
-  if (hold?.()) end.atEnd = false;
-  // Only a list that holds places has this case, and only it is touched.
-  else if (hold && following() && node.scrollHeight - node.clientHeight - node.scrollTop < 24) end.atEnd = true;
   const now = new Set([node, ...node.children]);
   for (const el of end.watched) if (!now.has(el)) end.watch.unobserve(el);
   for (const el of now) if (!end.watched.has(el)) end.watch.observe(el);

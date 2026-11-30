@@ -179,8 +179,9 @@ export class Sessions {
       status: "awaiting_delivery",
       waiting: true,
       unresolved: true,
-      // Where the conversation ended when this was sent (T-626).
-      from: entry.chat?.end ?? 0,
+      // Where the conversation ended when this was sent (T-626): a tail
+      // held beside a reader scrolled up included (T-1599).
+      from: (entry.chatPendingTail || entry.chat)?.end ?? 0,
     };
     // An earlier prompt still on its way keeps its ghost (T-1476).
     const before = entry[slotOf(op)];

@@ -544,8 +544,10 @@ export function anchorsOf(node, pin) {
     if (row) out.push({ ...at(row), pin: true });
   }
   // The rows stand in order down the box: the first in view is found by
-  // halves, so a long conversation reads a few rows per scroll.
-  const kids = node.children;
+  // halves, so a long conversation reads a few rows per scroll. Only rows
+  // are searched: a box with no layout (the dialog's section while it is
+  // hidden) measures 0 wherever it stands.
+  const kids = [...node.children].filter((el) => el.dataset.rowKey && !el.hidden);
   let lo = 0, hi = kids.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
@@ -555,7 +557,7 @@ export function anchorsOf(node, pin) {
   for (let i = lo; i < kids.length && out.length <= ANCHORS; i++) {
     const el = kids[i];
     if (el.getBoundingClientRect().top >= box.bottom) break;
-    if (el.dataset.rowKey) out.push(at(el));
+    out.push(at(el));
   }
   return out.length ? out : undefined;
 }

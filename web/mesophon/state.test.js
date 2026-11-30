@@ -2450,3 +2450,69 @@ test("a render keeps the first row in view still drawn where it stood, the pinne
   assert.deepEqual(restoreAnchor(node, anchors).short, true);
   assert.equal(node.scrollTop, 750);
 });
+
+test("a list that holds places and does not follow is never the end, whatever its box did since (T-1599 review B1)", (t) => {
+  const watchers = [];
+  globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; watchers.push(this); } observe() {} unobserve() {} disconnect() {} };
+  t.after(() => delete globalThis.ResizeObserver);
+  const node = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400, children: [], isConnected: true,
+    getClientRects: () => [1], addEventListener() {} };
+  let following = true;
+  const hold = () => false;
+  keepAtEnd(node, () => following, hold);
+  // Hidden (the phone's Back), then shown for a reader who is scrolled up.
+  node.clientHeight = 0;
+  watchers[0].fn();
+  keepAtEnd(node, () => following, hold);
+  following = false;
+  node.clientHeight = 400;
+  node.scrollTop = 200;
+  keepAtEnd(node, () => following, hold);
+  watchers[0].fn();
+  assert.equal(node.scrollTop, 200, "not taken to the end");
+  // Another ticket's taller head in the same box: the same.
+  node.clientHeight = 360;
+  keepAtEnd(node, () => following, hold);
+  watchers[0].fn();
+  assert.equal(node.scrollTop, 200);
+});
+
+test("the rows in view are found past a hidden box among them (T-1599 review B2)", () => {
+  const rect = (top, height) => () => ({ top, bottom: top + height });
+  const row = (rowKey, top) => ({ dataset: { rowKey }, getBoundingClientRect: rect(top, 80) });
+  // The box starts 300 px down the page; the dialog's section is hidden,
+  // last, and measures 0.
+  const node = { getBoundingClientRect: rect(300, 400), children: [
+    { dataset: {}, getBoundingClientRect: rect(-600, 16) },
+    row("a", -500), row("b", 100), row("c", 500), row("d", 620),
+    { dataset: {}, hidden: true, getBoundingClientRect: rect(0, 0) },
+  ] };
+  assert.deepEqual(anchorsOf(node).map((a) => a.key), ["c", "d"]);
+});
+
+test("a prompt sent and a line said while a tail is held are placed after that tail (T-1599 review B3)", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  entry.chat = { conversation: "a", rows: [], end: 60 };
+  entry.chatPendingTail = { conversation: "a", rows: [{ at: 900, kind: "prompt", text: "earlier" }], end: 910 };
+  sessions.sent(entry, 7, "incarnation");
+  assert.equal(entry.receipt.from, 910, "the earlier prompt in the tail is not this one landing");
+  assert.equal(landed(entry), false);
+  const store = Object.assign(Object.create(Store.prototype), {
+    sessions, lines: new Map(), lineId: 0, boards: new Map([["board", { tickets: [ticket("one", "session")] }]]),
+    active: { pin: { board: "board" } }, chatOnScreen: () => true, emit() {},
+  });
+  const line = store.addLine({ board: "board", ticket: "one" }, "Moved to REVIEW");
+  assert.deepEqual([line.after, line.conversation], [910, "a"]);
+});
+
+test("a scroll to the end of a short held part swaps the tail in and asks for no earlier page (T-1599 review N1)", () => {
+  const { store, emits } = placeStore();
+  store.entry.chatPendingTail = { conversation: "a", rows: [], end: 910, floor: 900 };
+  store.chatScrolled({ scrollTop: 100, scrollHeight: 500, clientHeight: 400, getClientRects: () => [1] });
+  assert.equal(store.entry.chatFollowing, true);
+  assert.equal(store.entry.chatPendingTail, undefined);
+  assert.ok(!emits.includes("older"));
+  store.chatScrolled({ scrollTop: 50, scrollHeight: 900, clientHeight: 400, getClientRects: () => [1] });
+  assert.ok(emits.includes("older"), "off the end, near the top, it does");
+});

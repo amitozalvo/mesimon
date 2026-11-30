@@ -54781,3 +54781,25 @@ they were reading, and the Details tab or a remount brought them back to the top
 - The full `node ux.test.js` matrix: 116 of 116 cases, chromium and webkit at three sizes (276 s), with no
   reruns. No Rust, wire, daemon or relay change, so no `cargo` run and no post-merge suite are owed.
 - Unverified: a real iPhone's keyboard and momentum scrolling.
+
+### T-1599 review fold-in (cross-family cold read `HOLD`, 2026-11-30)
+
+- **B1, a scrolled-up reader taken to the end:** `keepAtEnd` kept `atEnd` from an earlier render when the
+  box had changed height since (Back's `display: none`, another ticket's head in the split view). The
+  resize then scrolled to the end, turned the reader into a follower and swapped the held tail in. For a
+  list that holds places, `!following()` now clears `atEnd` before the height is adopted.
+- **B2, no anchor at the last rows:** a hidden child of `#chat` (the dialog's `#attention` section)
+  measures 0. With the box lower on the page, that 0 sat above the box's top, so `anchorsOf`'s binary
+  search skipped past the rows in view. The search now runs over keyed, unhidden rows only.
+- **B3, a held tail ignored:** `sessions.sent()` dated a ghost from `entry.chat.end`, so a prompt or
+  notice already in the held tail landed it at once, and `addLine` dated news lines the same way. Both
+  now read `chatPendingTail || chat`.
+- **N1:** a scroll that reaches the end asks for no earlier page. A short held part is near the top and
+  at the end at once, and its tail was just swapped in.
+- **Run:**
+  - Rebased onto `787852c8` (T-1597). The one conflict was both sides appending tests to `state.test.js`:
+    kept both, main's first.
+  - `node --test state.test.js assets.test.js`: 103 passed. Each of the four new cases fails with only
+    its fix reverted.
+  - `MESOPHON_UX_FLOW=scroll,hands,hand-keys,layout-batch1,chat`: 22 of 22 cases, chromium and webkit.
+  - The full `node ux.test.js` matrix: 118 of 118 cases (276 s), with no reruns.
