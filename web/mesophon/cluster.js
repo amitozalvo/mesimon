@@ -127,6 +127,27 @@ export function holderOf(id, hosts) {
   return best?.device;
 }
 
+// Whether a computer is `device`: by the id it was named by, or the one its
+// board answered with.
+const isDevice = (h, device) =>
+  [h?.device, h?.reply?.host_device].some((d) => hex(d) && d.toLowerCase() === device);
+
+// The holder the daemons name for a ticket when it is none of `hosts`
+// (T-1630): a computer this page has no pin for, or one the seat removed.
+// Its device and the name a computer's board gives it. Undefined where no
+// holder is named, or it is one of `hosts`, awake or not.
+export function strandedHolder(id, hosts) {
+  const holder = holderOf(id, hosts);
+  if (!holder || hosts.some((h) => isDevice(h, holder))) return undefined;
+  let name;
+  for (const h of hosts)
+    for (const p of Array.isArray(h.reply?.peer_hosts) ? h.reply.peer_hosts : [])
+      if (!name && typeof p?.device === "string" && p.device.toLowerCase() === holder &&
+          typeof p.display_name === "string" && p.display_name.trim())
+        name = p.display_name.trim();
+  return { device: holder, name: name || "Another computer" };
+}
+
 // The computer a ticket's session belongs to, by key, among `hosts` ({ key,
 // device, reply, at, live }): the one the daemons name as its holder
 // (`holderOf`), awake or not, and none when that one is not among them.
@@ -136,7 +157,7 @@ export function holderOf(id, hosts) {
 // no session anywhere, or one on a computer this page does not reach.
 export function ownerOf(id, hosts) {
   const holder = holderOf(id, hosts);
-  if (holder) return hosts.find((h) => typeof h.device === "string" && h.device.toLowerCase() === holder)?.key;
+  if (holder) return hosts.find((h) => isDevice(h, holder))?.key;
   const showing = hosts.filter((h) => seated(h.reply?.tickets?.find((t) => t.id === id)));
   if (showing.length) return [...showing].sort(fresher)[0].key;
   for (const h of [...hosts].sort(fresher))
@@ -381,10 +402,16 @@ export class Cluster {
     return this.list().some((h) => h.live);
   }
   // Where a ticket's live action goes: its session's computer, awake or not
-  // (`asleep`), or none known (the board's own lead).
+  // (`asleep`), or none known (the board's own lead). A holder the daemons
+  // name that this page reaches on no computer (T-1630) is `unreachable`,
+  // with no key and no connection, and never the board's lead: it is also
+  // `asleep`, so every gate that holds an asleep computer's actions holds it.
   route(id) {
+    const hosts = this.list();
+    const away = strandedHolder(id, hosts);
+    if (away) return { key: undefined, conn: undefined, name: away.name, device: away.device, asleep: true, unreachable: true };
     const key = this.hosts.size > 1 ? this.owners.get(id) : undefined;
-    const h = key && this.list().find((x) => x.key === key);
+    const h = key && hosts.find((x) => x.key === key);
     return h ? { key, conn: h.conn, name: h.name || "Computer", asleep: !h.live } : undefined;
   }
   // The awake computers a start may choose, when there is a choice.

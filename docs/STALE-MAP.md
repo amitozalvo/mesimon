@@ -55829,3 +55829,24 @@ Cold review (T-1543 Carbon), two blockers, two fixes and a nit, each pinned:
 
 `team.json` and `mesophon.json` gained defaulted fields: the full workspace suite is owed after
 merge.
+
+## Mesophon: a ticket held on a computer out of reach (T-1630, 2026-11-30)
+
+Astra round 2 (T-1624, A-H9): a ticket whose `holder_device` names a seat computer this browser has
+no pin for (listed in `peer_hosts` without a grant, or removed) got no owner from `ownerOf`, so
+`Cluster.route` answered nothing and every live action, prompt and away-mail letter fell back to
+the paired computer's connection and pin: words for Mini's agent went to the MacBook.
+
+`cluster.js`'s `strandedHolder` names such a holder (its device, and the name a board's
+`peer_hosts` gives it), and `Cluster.route` returns it as `unreachable`, with no key and no
+connection, at any cluster size. It is also `asleep`, so every gate that holds an asleep computer's
+actions (`ownerAsleep`, `hostLive`, a start, wake or resume, a session edit, keys, words) holds it.
+`store.via` gives such a ticket a connection that takes no request (`NOWHERE`), never the board's
+own; `mailsPrompt` is false for it, `submitPrompt` and `sealPrompt` refuse with the words kept in
+the box, and the ticket's line reads `Mini · Out of reach`. Once that computer becomes addressable
+(a pin appears) it routes as before, asleep or awake. A holder matched by its board's
+`host_device` alone counts as reached (`ownerOf` now matches either id). No holder named, or the
+holder one of the page's computers, is unchanged.
+
+Pinned in `state.test.js` (the three T-1630 tests); reverting the route or the store guards turns
+the second red.

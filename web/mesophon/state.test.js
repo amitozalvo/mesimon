@@ -3509,3 +3509,82 @@ test("a cold reload of a board whose paired computer was removed waits for the k
   assert.equal(s.connects.length, 1);
   assert.equal(store.cluster.revoked("ctl-a"), true);
 });
+
+// ---- A holder out of reach (T-1630) -------------------------------------------
+import { strandedHolder } from "./cluster.js";
+
+// Mini holds the session: the seat lists it, with no pin for this browser.
+const mini = { device: HEX("d"), display_name: "Mini" };
+const miniPinned = { ...mini, control_board: HEX("9"), grant: HEX("e"), host_sign: HEX("a", 64), host_kex: HEX("f", 64) };
+test("a holder the daemons name on no computer this page reaches is stranded, by its name (T-1630 A-H9)", () => {
+  const a = { key: "A", device: HEX("a"), live: true, at: 30, reply: { peer_hosts: [mini], tickets: [card("u1", working("s1"), takenOver(HEX("d")))] } };
+  assert.deepEqual(strandedHolder("u1", [a]), { device: HEX("d"), name: "Mini" });
+  assert.equal(ownerOf("u1", [a]), undefined);
+  // Named by its board's answer alone, the computer is still the holder.
+  const d = { key: "D", live: false, at: 5, reply: { host_device: HEX("d").toUpperCase(), tickets: [] } };
+  assert.equal(strandedHolder("u1", [a, d]), undefined);
+  assert.equal(ownerOf("u1", [a, d]), "D");
+  // No holder named, or the holder is a computer here: nothing stranded.
+  assert.equal(strandedHolder("u1", [{ ...a, reply: { tickets: [card("u1", working("s1"))] } }]), undefined);
+  assert.equal(strandedHolder("u1", [{ ...a, reply: { tickets: [card("u1", working("s1"), takenOver(HEX("a")))] } }]), undefined);
+});
+
+test("a session held out of reach takes no live action, no prompt and no away-mail on the paired computer (T-1630 A-H9)", (t) => {
+  const { store, base, mail } = clusterStore(t, { mailPrompts: true });
+  // MacBook is awake; Mini holds u1 and this browser has no pin for it.
+  store.onReply(boardOf([card("u1", working("s1"), takenOver(HEX("d")))], { team_board: HEX("7"), host_device: HEX("a"),
+    host_name: "MacBook", peer_hosts: [studio, mini] }));
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  const route = store.cluster.route("u1");
+  assert.deepEqual([route?.unreachable, route?.key, route?.name], [true, undefined, "Mini"]);
+  assert.notEqual(store.via("u1"), base, "never the paired computer's connection");
+  assert.equal(store.via("u1").request({ op: "prompt" }), undefined);
+  assert.equal(store.ownerAsleep(u1)?.name, "Mini");
+  assert.equal(store.hostLive(u1), false);
+  assert.equal(store.mailsPrompt(u1), false, "no mailbox to name for it");
+  // Live words stay in the box and say why.
+  store.board.selected = "u1";
+  store.sync();
+  const before = base.sent.length;
+  store.entry.draft = "carry on";
+  store.submitPrompt();
+  store.tellAgent("u1", "a note");
+  assert.equal(base.sent.length, before, "nothing went to MacBook");
+  assert.equal(store.entry.draft, "carry on", "the draft is kept");
+  assert.match(store.entry.delivery, /Mini · Out of reach/);
+  // Away-mail sealed by any road refuses the paired computer's pin.
+  mail.length = 0;
+  store.sealPrompt(store.entry, u1);
+  assert.equal(store.promptMail.of("ctl-a", "u1"), undefined, "no letter");
+  assert.deepEqual(mail.filter((f) => f.kind === "deposit"), [], "nothing deposited");
+  assert.equal(store.entry.draft, "carry on");
+  // Mini becomes addressable, asleep: its words wait at its own mailbox.
+  store.onReply(boardOf([card("u1", working("s1"), takenOver(HEX("d")))], { team_board: HEX("7"), host_device: HEX("a"),
+    host_name: "MacBook", peer_hosts: [studio, miniPinned] }));
+  const asleep = store.cluster.route("u1");
+  assert.deepEqual([asleep?.unreachable, asleep?.key, asleep?.asleep], [undefined, HEX("9"), true]);
+  assert.equal(store.mailsPrompt(u1), true);
+  store.submitPrompt();
+  const letter = store.promptMail.of("ctl-a", "u1");
+  assert.equal(letter?.host, HEX("9"));
+  assert.equal(mail.at(-1).board, HEX("9"), "into Mini's mailbox");
+  assert.equal(mail.at(-1).envelope.pin.board, HEX("9"), "sealed to Mini's pin");
+  assert.equal(base.sent.length, before);
+});
+
+test("with no holder named, or the paired computer named, a ticket's actions go to the paired computer as before (T-1630 A-H9)", (t) => {
+  for (const extra of [{}, takenOver(HEX("a"))]) {
+    const { store, base } = clusterStore(t);
+    store.onReply(boardOf([card("u1", working("s1"), extra)], { host_device: HEX("a"), host_name: "MacBook" }));
+    const u1 = store.board.tickets.find((x) => x.id === "u1");
+    assert.equal(store.cluster.route("u1"), undefined);
+    assert.equal(store.via("u1"), base);
+    assert.equal(store.holderAway(u1), undefined);
+    assert.equal(store.hostLive(u1), true);
+    store.board.selected = "u1";
+    store.sync();
+    store.entry.draft = "carry on";
+    store.submitPrompt();
+    assert.equal(base.sent.at(-1)?.op, "prompt", "the words went to MacBook");
+  }
+});

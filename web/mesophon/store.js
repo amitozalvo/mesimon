@@ -61,6 +61,13 @@ const kib = (bytes) => Math.ceil(bytes / 1024);
 // live road, which takes a whole prompt. The draft stays in the box.
 const tooLongToWait = (cut) =>
   `Too long to wait at the relay: cut about ${kib(cut)} KiB, or send it while your terminal is live.`;
+// The connection of a ticket's holder this page reaches on no computer
+// (T-1630): it takes no request and is never the board's own, so a live
+// action for that session goes nowhere rather than to another computer.
+const NOWHERE = Object.freeze({ online: false, nowhere: true, features: Object.freeze([]), incarnation: undefined,
+  pending: new Map(), has: () => false, request: () => undefined });
+// A ticket's computer as its line says it: asleep, or out of this page's reach.
+const hostState = (route) => `${route.name} · ${route.unreachable ? "Out of reach" : "Asleep"}`;
 // Words for an agent on a computer the seat removed (T-1628).
 const REMOVED_WORDS = "Not sent: the computer running the agent was removed from your seat. Your words are back in the box.";
 // This browser was told once where words for an away terminal go (T-881).
@@ -261,9 +268,17 @@ export class Store {
     return [this.connection, ...all.filter((c) => c !== this.connection)];
   }
   // Where a ticket's live action goes (T-1618): the computer its session
-  // runs on, else the board's own.
+  // runs on, else the board's own. A holder out of reach (T-1630) is
+  // nowhere, never the board's own.
   via(id) {
-    return this.cluster?.route(id)?.conn || this.connection;
+    const route = this.cluster?.route(id);
+    return route?.unreachable ? NOWHERE : route?.conn || this.connection;
+  }
+  // The ticket's session is held on a computer this page has no way to
+  // reach (T-1630): its route, so nothing goes to another computer instead.
+  holderAway(ticket) {
+    const route = ticket && this.cluster?.route(ticket.id);
+    return route?.unreachable ? route : undefined;
   }
   // The ticket's session is on a computer that is asleep: its name, so the
   // page says so rather than sending the words to another computer.
@@ -755,7 +770,7 @@ export class Store {
       if (session.board !== this.active?.pin.board) continue;
       // Asked of the computer the words went to (T-1618), once it is awake.
       const c = this.via(session.ticket);
-      if (this.cluster.size > 1 && !c.online) continue;
+      if ((c.nowhere || this.cluster.size > 1) && !c.online) continue;
       // The prompt's receipt and the answer's (T-568), each asked after
       // while no request about it is on its way.
       for (const receipt of [session.receipt, session.answer]) {
@@ -916,7 +931,7 @@ export class Store {
     // when it sleeps; a fresh start to the computer picked (T-1618).
     const route = this.cluster.route(id);
     if (route?.asleep) {
-      this.say(`Not started: ${route.name} · Asleep. It runs this ticket's agent.`, undefined, undefined, { ticket: id, err: true });
+      this.say(`Not started: ${hostState(route)}. It runs this ticket's agent.`, undefined, undefined, { ticket: id, err: true });
       this.emit();
       return false;
     }
@@ -1146,7 +1161,7 @@ export class Store {
     // board's edits to the board's lead.
     const asleep = SESSION_EDITS.includes(op) && this.ownerAsleep(ticket);
     if (asleep) {
-      this.editError = `Not sent: ${asleep.name} · Asleep. It runs this ticket's agent.`;
+      this.editError = `Not sent: ${hostState(asleep)}. It runs this ticket's agent.`;
       this.say(this.editError, undefined, undefined, { ticket: ticket.id, err: true });
       this.emit();
       return false;
@@ -3821,6 +3836,9 @@ export class Store {
       if (starts && this.canComposeStart) this.sendPrompt(entry, "", [], true);
       return;
     }
+    // Held on a computer out of reach (T-1630): the words stay in the box.
+    const away = this.holderAway(this.board?.current);
+    if (away) return this.refuse(entry, `Not sent: ${hostState(away)}. It runs this ticket's agent.`);
     if (this.mailsPrompt(this.board?.current)) return this.mailPrompt(entry);
     if (!starts && (!this.live || !agent?.promptable ||
       entry.review || entry.receipt?.waiting || entry.answer?.waiting))
@@ -3848,7 +3866,7 @@ export class Store {
     // them: a start's chosen one, else the session's; an asleep one takes none.
     const ticket = this.board?.tickets.find((t) => t.id === entry.ticket);
     const asleep = this.ownerAsleep(ticket);
-    if (asleep) return this.refuse(entry, `Not sent: ${asleep.name} · Asleep. It runs this ticket's agent.`);
+    if (asleep) return this.refuse(entry, `Not sent: ${hostState(asleep)}. It runs this ticket's agent.`);
     const conn = this.targetOf(ticket, starts);
     const ids = await this.sendPictures(entry, pictures, entry.ticket, current, conn);
     if (!ids && current() && entry.error) return this.refuseError(entry);
@@ -3913,7 +3931,9 @@ export class Store {
     const agent = ticket?.agent;
     // On a board on several computers, the ticket's own computer asleep is
     // away too (T-1618): its words wait for it, never another's agent.
-    return !this.hostLive(ticket) && this.collects && !!this.active?.mailPrompts && !!agent && !["sleeping", "exited"].includes(agent.state);
+    // A holder out of reach (T-1630) has no mailbox this page can name.
+    return !this.hostLive(ticket) && !this.holderAway(ticket) && this.collects && !!this.active?.mailPrompts && !!agent &&
+      !["sleeping", "exited"].includes(agent.state);
   }
   // The ticket's letter on its way, or lost: one at a time, as the host
   // keeps one queued ask per ticket.
@@ -3962,8 +3982,14 @@ export class Store {
       return;
     }
     const { session, provider } = ticket.agent;
-    // For the computer the session runs on (T-1618).
-    const owner = this.cluster.route(ticket.id)?.key;
+    // For the computer the session runs on (T-1618); never sealed for
+    // another when the one holding it is out of reach (T-1630).
+    const route = this.cluster.route(ticket.id);
+    if (route?.unreachable) {
+      this.refuse(entry, `Not sent: ${hostState(route)}. It runs this ticket's agent.`);
+      return;
+    }
+    const owner = route?.key;
     let envelope;
     try {
       const body = { kind: "prompt", ticket: ticket.id, session, text, written_at: Date.now() };
