@@ -2267,3 +2267,186 @@ test("offline transcript capability persists via KEPT_FEATURES and older hosts k
   assert.equal(store.screenShown(parked), false);
   assert.equal(store.viewOf(parked), undefined);
 });
+
+// ---- the conversation's place (T-1599) ---------------------------------------
+import { anchorsOf, landTail, restoreAnchor } from "./transcript.js";
+import { resizeScroll } from "./viewport.js";
+
+test("a burst past one page holds the rows a reader scrolled up is reading, and asks on from the tail's end", () => {
+  const row = (at) => ({ at, kind: "reply", text: `r${at}` });
+  const held = mergePage(undefined, {}, { conversation: "a", rows: [row(40), row(50)], from: 40, end: 60, next_before: 40 });
+  // Following: a burst starts over at the tail, as it always did.
+  const burst = { conversation: "a", rows: [row(900), row(910)], from: 900, end: 920, next_before: 900 };
+  const followed = landTail(held, undefined, tailAsk(held), burst, true);
+  assert.deepEqual(followed.chat.rows.map((r) => r.at), [900, 910]);
+  assert.equal(followed.pending, undefined);
+  assert.equal(followed.unread, false);
+  // Scrolled up: the rows read stay, the tail waits beside them, unread.
+  const got = landTail(held, undefined, tailAsk(held), burst, false);
+  assert.equal(got.chat, held, "the same rows, not redrawn");
+  assert.deepEqual(got.pending.rows.map((r) => r.at), [900, 910]);
+  assert.equal(got.unread, true);
+  // The next ask is from the tail's end, never the held part's again.
+  assert.deepEqual(tailAsk(got.pending || got.chat), { after: 920, conversation: "a" });
+  const more = landTail(got.chat, got.pending, tailAsk(got.pending), { conversation: "a", rows: [row(920)], from: 920, end: 930 }, false);
+  assert.equal(more.chat, held);
+  assert.deepEqual(more.pending.rows.map((r) => r.at), [900, 910, 920]);
+  // A new conversation is never held, scrolled up or not.
+  const fresh = landTail(more.chat, more.pending, tailAsk(more.pending), { conversation: "b", rows: [row(0)], from: 0, end: 10 }, false);
+  assert.equal(fresh.chat.conversation, "b");
+  assert.equal(fresh.pending, undefined);
+  const freshHeld = landTail(held, undefined, tailAsk(held), { conversation: "b", rows: [row(0)], from: 0, end: 10 }, false);
+  assert.equal(freshHeld.chat.conversation, "b");
+  assert.equal(freshHeld.pending, undefined);
+  // Within one page, what was written since is appended as before.
+  const small = landTail(held, undefined, tailAsk(held), { conversation: "a", rows: [row(60)], from: 60, end: 70 }, false);
+  assert.deepEqual(small.chat.rows.map((r) => r.at), [40, 50, 60]);
+  assert.equal(small.pending, undefined);
+  assert.equal(small.unread, true);
+  assert.equal(landTail(held, undefined, tailAsk(held), { conversation: "a", rows: [], from: 60, end: 60 }, false).unread, false);
+});
+
+function placeStore({ live = true } = {}) {
+  const emits = [];
+  const store = Object.assign(Object.create(Store.prototype), {
+    live,
+    connection: { features: ["transcript"], has: () => false },
+    emit() { emits.push(1); },
+    sync() { emits.push("sync"); },
+    older() { emits.push("older"); },
+  });
+  Object.defineProperty(store, "chatShown", { value: true });
+  store.entry = { chatFollowing: false, chatUnread: true, chatScroll: 300, chat: { conversation: "a", rows: [], end: 60 } };
+  return { store, emits };
+}
+const box = (scrollTop) => ({ scrollTop, scrollHeight: 1000, clientHeight: 400, getClientRects: () => [1] });
+
+test("while the connection is checked, a reader scrolled up is never taken to the end by a shorter page", () => {
+  const { store } = placeStore({ live: false });
+  const entry = store.entry;
+  // The page drawn away is shorter: the box clamps the reader to its end.
+  store.chatScrolled(box(600));
+  assert.equal(entry.chatFollowing, false, "still scrolled up");
+  assert.equal(entry.chatUnread, true);
+  assert.equal(entry.chatScroll, 600);
+  // Leaving the end further up is still read while away.
+  store.chatScrolled(box(100));
+  assert.equal(entry.chatFollowing, false);
+  assert.equal(entry.chatScroll, 100);
+  // Live again but still drawn as away: the scroll is the shorter page's.
+  store.live = true;
+  entry.chatAway = true;
+  store.chatScrolled(box(600));
+  assert.equal(entry.chatFollowing, false, "the page drawn away is still what the box shows");
+  // Live and drawn live, the reader's own scroll to the end follows.
+  entry.chatAway = false;
+  store.chatScrolled(box(600));
+  assert.equal(entry.chatFollowing, true);
+  assert.equal(entry.chatUnread, false);
+});
+
+test("the tail held beside a reader becomes the conversation at the end or on Jump to latest", () => {
+  const { store } = placeStore();
+  const entry = store.entry;
+  const held = entry.chat;
+  const tail = { conversation: "a", rows: [{ at: 900, kind: "reply", text: "x" }], end: 910, floor: 900 };
+  entry.chatPendingTail = tail;
+  store.chatScrolled(box(300));
+  assert.equal(entry.chat, held, "mid-way: still the rows read");
+  store.chatScrolled(box(600));
+  assert.equal(entry.chat, tail);
+  assert.equal(entry.chatPendingTail, undefined);
+  entry.chat = held;
+  entry.chatPendingTail = tail;
+  entry.chatFollowing = false;
+  store.latest();
+  assert.equal(entry.chat, tail);
+  assert.equal(entry.chatFollowing, true);
+});
+
+test("a box's own resize keeps the lines read at its bottom edge, and that move is not the reader's", (t) => {
+  const watchers = [];
+  globalThis.ResizeObserver = class {
+    constructor(fn) { this.fn = fn; this.seen = new Set(); watchers.push(this); }
+    observe(el) { this.seen.add(el); } unobserve(el) { this.seen.delete(el); } disconnect() { this.seen.clear(); }
+  };
+  t.after(() => delete globalThis.ResizeObserver);
+  let listener;
+  const rows = [{}, {}];
+  const node = { scrollTop: 300, scrollHeight: 1000, clientHeight: 400, children: rows, isConnected: true,
+    getClientRects: () => [1], addEventListener(_, fn) { listener = fn; } };
+  keepAtEnd(node, () => false, () => false);
+  keepAtEnd(node, () => false, () => false);
+  assert.equal(watchers.length, 1, "one observer for the list's life");
+  assert.deepEqual([...watchers[0].seen], [node, ...rows]);
+  // A row added is watched; a row gone is let go.
+  node.children = [rows[1], { added: true }];
+  keepAtEnd(node, () => false, () => false);
+  assert.equal(watchers[0].seen.has(rows[0]), false);
+  assert.equal(watchers[0].seen.has(node.children[1]), true);
+  // The keyboard takes 336 px: the bottom edge (700) stays where it was.
+  node.clientHeight = 64;
+  watchers[0].fn();
+  assert.equal(node.scrollTop, 636);
+  assert.equal(resizeScroll(node), true);
+  listener();
+  assert.equal(resizeScroll(node), false, "forgotten once the scroll is heard");
+  node.clientHeight = 400;
+  watchers[0].fn();
+  assert.equal(node.scrollTop, 300, "the keyboard down: back where it was");
+  listener();
+  // Close to the end, the move stops at the end.
+  node.scrollTop = 620;
+  listener();
+  node.clientHeight = 64;
+  watchers[0].fn();
+  assert.equal(node.scrollTop, 936, "never past the end");
+  // The chat's scroll handler hears the resize's move first: a reader
+  // scrolled up is not taken for one at the end.
+  const { store } = placeStore();
+  store.chatScrolled(node);
+  assert.equal(store.entry.chatFollowing, false);
+  listener();
+  store.chatScrolled(node);
+  assert.equal(store.entry.chatFollowing, true, "the reader's own scroll there is");
+  // A list without a held place (the terminal's screen) is not moved.
+  const screen = { scrollTop: 300, scrollHeight: 1000, clientHeight: 400, children: [], getClientRects: () => [1], addEventListener() {} };
+  keepAtEnd(screen, () => false);
+  screen.clientHeight = 64;
+  watchers.at(-1).fn();
+  assert.equal(screen.scrollTop, 300);
+});
+
+test("a render keeps the first row in view still drawn where it stood, the pinned hand first", () => {
+  // A row's place moves with what is put above it (`shift`) and against
+  // the box's offset.
+  const node = { scrollTop: 500, getBoundingClientRect: () => ({ top: 0, bottom: 400 }) };
+  const el = (rowKey, top, height = 50, hand) => ({ dataset: { rowKey, ...(hand ? { hand } : {}) },
+    getBoundingClientRect: () => {
+      const y = el.shift + top - (node.scrollTop - el.base);
+      return { top: y, bottom: y + height };
+    } });
+  el.shift = 0;
+  el.base = 500;
+  node.children = [{ dataset: {}, getBoundingClientRect: () => ({ top: -900, bottom: -880 }) },
+    el("a", -100), el("b", -30), el("c", 60, 50, "h1"), el("d", 500)];
+  const anchors = anchorsOf(node, "h1");
+  assert.deepEqual(anchors.map((a) => [a.key, a.edge]), [["c", -340], ["b", -430], ["c", -340]], "against the bottom edge");
+  assert.equal(anchors[0].pin, true);
+  // Rows put above move everything down by 120: the box follows them.
+  el.shift = 120;
+  assert.deepEqual(restoreAnchor(node, anchors), { anchor: anchors[0], short: false });
+  assert.equal(node.scrollTop, 620);
+  // The pinned row gone, the next one stands in.
+  node.children = node.children.filter((c) => c.dataset.rowKey !== "c");
+  el.shift = 200;
+  assert.equal(restoreAnchor(node, anchors).anchor.key, "b");
+  assert.equal(node.scrollTop, 700);
+  assert.equal(restoreAnchor(node, [{ key: "gone", edge: 0 }]), null);
+  // A box that cannot scroll that far says so.
+  const clamp = Object.getOwnPropertyDescriptor(node, "scrollTop");
+  Object.defineProperty(node, "scrollTop", { get: () => clamp.value, set: (v) => (clamp.value = Math.min(v, 750)) });
+  el.shift = 300;
+  assert.deepEqual(restoreAnchor(node, anchors).short, true);
+  assert.equal(node.scrollTop, 750);
+});

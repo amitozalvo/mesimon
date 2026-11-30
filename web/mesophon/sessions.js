@@ -61,13 +61,16 @@ export const ghostOf = (entry) => {
 // oldest first (T-1476): one sent while an earlier one still waits keeps
 // that one's ghost, so two quick sends read as two.
 export const ghostsOf = (entry) => [...(entry?.ghosts || []), entry?.receipt].filter((r) => ghostly(r) && !r.landed);
+// The conversation's rows the page holds, with a tail held beside them
+// (T-1599): a prompt sent there has landed too.
+const heldRows = (entry) => [...entry.chat.rows, ...(entry.chatPendingTail?.rows || [])];
 // Lands the ghosts the conversation took in, oldest first: as many as it
 // holds rows the person wrote past where the oldest was sent.
 export function land(entry) {
   const waiting = ghostsOf(entry);
   if (!waiting.length || !entry.chat) return;
   const from = waiting[0].from;
-  const taken = entry.chat.rows.filter((row) => row.at >= from && ["prompt", "notice"].includes(row.kind)).length;
+  const taken = heldRows(entry).filter((row) => row.at >= from && ["prompt", "notice"].includes(row.kind)).length;
   for (const r of waiting.slice(0, taken)) r.landed = true;
   entry.ghosts = (entry.ghosts || []).filter((r) => ghostly(r) && !r.landed);
 }
@@ -75,7 +78,7 @@ export function land(entry) {
 // command) at or past `from`.
 export const landed = (entry) => {
   const r = ghostOf(entry);
-  return !!r && !!entry.chat?.rows.some((row) => row.at >= r.from && ["prompt", "notice"].includes(row.kind));
+  return !!r && !!entry.chat && heldRows(entry).some((row) => row.at >= r.from && ["prompt", "notice"].includes(row.kind));
 };
 
 // The pictures an entry held go with the words that named them (T-853):
@@ -138,6 +141,11 @@ export class Sessions {
         chatScroll: 0,
         chatFollowing: true,
         chatUnread: false,
+        // A tail written past a reader scrolled up, held beside what they
+        // read until they go to the end (T-1599).
+        chatPendingTail: undefined,
+        // The rows the reader had in view, and where (T-1599).
+        chatPlace: undefined,
       });
     }
     this.targets.set(target, key);

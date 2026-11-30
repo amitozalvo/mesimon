@@ -3283,6 +3283,212 @@ async function chatFlow(browser, engineName, size, viewport) {
   }
 }
 
+// The reader's place in the conversation (T-1599): one owner keeps the rows
+// a reader scrolled up is reading where they are through a connection
+// check, rows folded or placed above them, a burst past one page, the
+// keyboard and a tab away; a reader at the end stays at the end.
+async function scrollFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("transcript");
+    localStorage.setItem("mesophon-view", "chat");
+    // The visual viewport, so a keyboard can take its height (T-700).
+    class Visual extends EventTarget {
+      constructor() {
+        super();
+        Object.assign(this, { width: innerWidth, height: innerHeight, offsetTop: 0, pageTop: 0 });
+      }
+      keyboard(px) {
+        this.height = innerHeight - px;
+        this.dispatchEvent(new Event("resize"));
+      }
+    }
+    Object.defineProperty(window, "visualViewport", { value: new Visual(), configurable: true });
+    const long = (i) => `${"Long enough to wrap across the panel. ".repeat(14)}(${i})`;
+    const t0 = Date.now() - 3600000;
+    // Pages of eight; the tail page ends on two thoughts, a raised hand
+    // and notices, so a later reply folds the thoughts above a reader
+    // reading the notices (T-1536).
+    window.fixture.transcript = [
+      ...Array.from({ length: 24 }, (_, i) => ({ at: i * 10, ms: t0 + i * 60000, kind: i % 2 ? "reply" : "prompt", text: `Row ${i}. ${long(i)}` })),
+      { at: 240, ms: t0 + 24 * 60000, kind: "thought", text: `Thought one. ${long(240)}` },
+      { at: 250, ms: t0 + 25 * 60000, kind: "thought", text: `Thought two. ${long(250)}` },
+      { at: 260, ms: t0 + 26 * 60000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+      { at: 260, ms: t0 + 26 * 60000, kind: "reply", text: "Which name?" },
+      ...[270, 280, 290, 300].map((at, n) => ({ at, ms: t0 + (27 + n) * 60000, kind: "notice", text: `Notice ${at}. ${long(at)}` })),
+    ];
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const chat = page.locator("#chat");
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
+  // Marks the first row in view, the one the reader is reading, and says
+  // where it stands.
+  const mark = () => chat.evaluate((n) => {
+    for (const el of n.querySelectorAll("[data-mark]")) delete el.dataset.mark;
+    const box = n.getBoundingClientRect();
+    const row = [...n.children].find((el) => el.dataset.rowKey && el.getBoundingClientRect().bottom > box.top);
+    row.dataset.mark = "kept";
+    return row.getBoundingClientRect().top - box.top;
+  });
+  const where = () => chat.evaluate((n) => {
+    const row = n.querySelector('[data-mark="kept"]');
+    return row ? row.getBoundingClientRect().top - n.getBoundingClientRect().top : null;
+  });
+  const offEnd = () => chat.evaluate((n) => n.scrollHeight - n.clientHeight - n.scrollTop);
+  const near = (a, b, what) => assert(a !== null && Math.abs(a - b) <= 1, `${what}: ${b} → ${a}`);
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0].agent, { state: "working", doing: "Run the whole suite",
+        live: `Writing now. ${"More words being written. ".repeat(30)}` });
+      fixture.update();
+    });
+    await page.locator('.ticket[data-id="ticket-0"]').click();
+    await until(page, () => document.querySelector("#chat .chat-live") && document.querySelector("#chat")?.textContent.includes("Notice 300"));
+    assert(await chat.evaluate((n) => n.scrollHeight - n.clientHeight - n.scrollTop < 24), "opened at the end");
+    // Every row the reader can be reading carries its key.
+    assert.equal(await chat.evaluate((n) => [...n.querySelectorAll(":scope > .chat-row:not(.chat-live, .chat-doing)")].filter((el) => !el.dataset.rowKey).length), 0);
+
+    // S1: the page comes back to the front with the reader just off the end
+    // (more than the 24 px that is the end, less than what only a live page
+    // shows). The check draws those away and the box clamps the reader to
+    // its end; that is not the reader going there.
+    await chat.evaluate((n) => (n.scrollTop = n.scrollHeight - n.clientHeight - 80));
+    await page.locator("#latest").waitFor();
+    const s1 = await mark();
+    await page.evaluate(() => {
+      fixture.holdAll = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await until(page, () => !document.querySelector("#chat .chat-live"));
+    await frames();
+    assert(await page.locator("#latest").isVisible(), "still scrolled up while the connection is checked");
+    await page.evaluate(() => {
+      fixture.holdAll = false;
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#chat .chat-live"));
+    await frames();
+    assert(await page.locator("#latest").isVisible(), "still scrolled up once live");
+    assert((await offEnd()) > 24, "not taken to the end");
+    near(await where(), s1, "the row read stayed in view");
+
+    // S2: rows folded above the reader (the thoughts, once a reply
+    // supersedes them) leave the rows in view where they were.
+    await chat.evaluate((n) => {
+      const notice = [...n.children].find((el) => el.textContent.startsWith("Notice 280"));
+      const want = n.scrollTop + notice.getBoundingClientRect().top - n.getBoundingClientRect().top - 10;
+      n.scrollTop = Math.min(want, n.scrollHeight - n.clientHeight - 100);
+    });
+    await frames();
+    const s2 = await mark();
+    assert.equal(await chat.locator(".chat-thought").count(), 2);
+    await page.evaluate(() => fixture.transcript.push({ at: 310, ms: Date.now() - 1000, kind: "reply", text: "A later reply" }));
+    await until(page, () => document.querySelector("#chat").textContent.includes("A later reply"));
+    await frames();
+    assert.equal(await chat.locator(".chat-thought").count(), 0, "the thoughts folded");
+    near(await where(), s2, "folded thoughts above");
+    assert(await page.locator("#latest").isVisible());
+    // A crown's act placed among the rows above, by its time.
+    await page.evaluate(() => {
+      fixture.acts = [{ ms: fixture.transcript[27].ms + 1000, text: "crown renamed this ticket", body: "Before  x\nAfter   y" }];
+      fixture.transcript.push({ at: 320, ms: Date.now() - 500, kind: "notice", text: "Another notice" });
+    });
+    await until(page, () => document.querySelector("#chat .chat-act"));
+    await frames();
+    near(await where(), s2, "an act placed above");
+
+    // S3: more written than a page holds while the reader is scrolled up:
+    // the rows read stay, the words below wait behind Jump to latest, and
+    // the next ask is from the waiting tail's end.
+    const asked = await page.evaluate(() => fixture.transcriptAsks.length);
+    await page.evaluate(() => fixture.transcript.push(
+      ...Array.from({ length: 12 }, (_, i) => ({ at: 330 + i * 10, kind: i % 2 ? "reply" : "tool", text: `Burst ${i}` }))));
+    await until(page, (n) => fixture.transcriptAsks.length > n + 1, asked);
+    await frames();
+    near(await where(), s2, "a burst past one page");
+    assert.equal(await chat.locator(".chat-act").count(), 1, "the rows read are still drawn");
+    await until(page, () => document.querySelector("#latest span").textContent === "New words · Jump to latest");
+    await page.evaluate(() => fixture.transcript.push({ at: 450, kind: "reply", text: "After the burst" }));
+    await until(page, () => fixture.transcriptAsks.some((a) => a.after === 450));
+    assert(!(await page.evaluate(() => fixture.transcriptAsks.slice(-1)[0].after === 330)), "the held part's end is not asked again");
+    await until(page, () => fixture.transcriptAsks.at(-1).after === 460);
+    near(await where(), s2, "a page after the burst");
+    await page.locator("#latest").click();
+    await until(page, () => document.querySelector("#chat").textContent.includes("After the burst"));
+    await frames();
+    assert((await offEnd()) < 24, "Jump to latest: the newest");
+    assert(await page.locator("#latest").isHidden());
+
+    // S4: a row that grows at the end, a picture loading, keeps the end;
+    // one added since is watched too.
+    await chat.evaluate((n) => {
+      const last = [...n.querySelectorAll(":scope > .chat-row:not(.chat-live, .chat-doing)")].at(-1);
+      last.style.minHeight = `${last.offsetHeight + 300}px`;
+    });
+    await frames();
+    assert((await offEnd()) < 24, "a row grown at the end");
+    await page.evaluate(() => fixture.transcript.push({ at: 460, kind: "reply", text: "Newest row" }));
+    await until(page, () => document.querySelector("#chat").textContent.includes("Newest row"));
+    await frames();
+    await chat.evaluate((n) => {
+      const row = [...n.children].find((el) => el.textContent.includes("Newest row"));
+      row.style.minHeight = "500px";
+    });
+    await frames();
+    assert((await offEnd()) < 24, "a row added since, grown");
+
+    // S4: the keyboard takes 336 px from a reader scrolled up: the lines at
+    // the bottom of the box stay in view, and the reader stays scrolled up.
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".detail-scroll")).overflowY), "auto");
+    await chat.evaluate((n) => (n.scrollTop = Math.round(n.scrollHeight / 2)));
+    await page.locator("#latest").waitFor();
+    await frames();
+    const bottom = () => chat.evaluate((n) => n.scrollTop + n.clientHeight);
+    const [before, top] = [await bottom(), await chat.evaluate((n) => n.scrollTop)];
+    const height = await chat.evaluate((n) => n.clientHeight);
+    await page.evaluate(() => window.visualViewport.keyboard(336));
+    await until(page, (h) => document.querySelector("#chat").clientHeight < h, height);
+    await frames();
+    near(await bottom(), before, "the box's bottom edge with the keyboard up");
+    assert(await page.locator("#latest").isVisible(), "still scrolled up");
+    await page.evaluate(() => window.visualViewport.keyboard(0));
+    await until(page, (h) => document.querySelector("#chat").clientHeight === h, height);
+    await frames();
+    near(await chat.evaluate((n) => n.scrollTop), top, "back where it was with the keyboard down");
+
+    // S5: Details and back to Chat finds the reader where they were.
+    const tabbed = await page.locator("#tab-details").isVisible();
+    if (tabbed) {
+      const s5 = await mark();
+      await page.locator("#tab-details").click();
+      await page.locator("#details").waitFor();
+      await page.locator("#tab-chat").click();
+      await chat.waitFor();
+      await frames();
+      near(await where(), s5, "back from Details");
+      assert(await page.locator("#latest").isVisible());
+    }
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: the reader's place through a check, folds, a burst, the keyboard${tabbed ? " and a tab" : ""} passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-scroll-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 // The shelf (T-698): a terminal out of reach left its board, a ticket's
 // notes and the newest page of its agent's conversation at the relay. A
 // reload while it is away reads them, marked as of when they were written;
@@ -6623,7 +6829,7 @@ const flows = {
   navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, terminal: terminalFlow,
-  shelf: shelfFlow, "mail-prompt": mailPromptFlow, hands: handsFlow,
+  shelf: shelfFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, scroll: scrollFlow,
 };
 const phoneFlows = {
   "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow,

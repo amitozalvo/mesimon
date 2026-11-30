@@ -13,7 +13,8 @@ import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrown
 import { toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
-import { handSource, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
+import { handSource, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
+import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
@@ -619,7 +620,7 @@ export class Store {
     if (this.chatShown) {
       if (!this.connection.has("transcript"))
         this.connection.request(
-          { op: "transcript", ticket: current.id, session: current.agent.session, ...tailAsk(this.entry.chat) },
+          { op: "transcript", ticket: current.id, session: current.agent.session, ...tailAsk(this.entry.chatPendingTail || this.entry.chat) },
           this.entry.key,
         );
     } else if (current.agent.state !== "sleeping" && !this.connection.has("preview"))
@@ -1539,6 +1540,7 @@ export class Store {
       const entry = this.sessions.get(board, ticket);
       if (entry.chat && (entry.chatAt || 0) >= item.at) return;
       entry.chat = mergePage(undefined, {}, item.page);
+      entry.chatPendingTail = undefined;
       this.placeLines(entry);
       entry.chatAt = item.at;
       entry.chatError = "";
@@ -1788,8 +1790,9 @@ export class Store {
   placeLines(entry) {
     for (const line of this.lines.get(entry.board)?.get(entry.ticket) || [])
       if (line.after === undefined) {
-        line.after = entry.chat.end;
-        line.conversation = entry.chat.conversation;
+        const chat = entry.chatPendingTail || entry.chat;
+        line.after = chat.end;
+        line.conversation = chat.conversation;
       }
   }
   // A line's button, once and while it is offered.
@@ -2773,15 +2776,20 @@ export class Store {
     } else if (reply.result === "transcript" && original?.body.op === "transcript") {
       const entry = this.sessions.entries.get(original.context);
       if (entry) {
-        const before = entry.chat;
-        entry.chat = mergePage(before, original.body, reply);
+        if (original.body.before != null) {
+          entry.chat = mergePage(entry.chat, original.body, reply);
+          entry.chatOlder = false;
+        } else {
+          // A reader scrolled up keeps what they read past a burst (T-1599).
+          const got = landTail(entry.chat, entry.chatPendingTail, original.body, reply, entry.chatFollowing);
+          entry.chat = got.chat;
+          entry.chatPendingTail = got.pending;
+          if (got.unread) entry.chatUnread = true;
+        }
         this.placeLines(entry);
         entry.chatAt = Date.now();
         entry.chatError = "";
         land(entry);
-        if (original.body.before != null) entry.chatOlder = false;
-        else if (!entry.chatFollowing && before && entry.chat.rows.length !== before.rows.length)
-          entry.chatUnread = true;
       }
       this.sync();
       if (entry?.chatWantsOlder) this.older();
@@ -2966,13 +2974,41 @@ export class Store {
       entry.chatScroll = node.scrollTop;
       return;
     }
+    // The box's own resize (the keyboard) clamped it or kept the lines read
+    // in view: it says nothing of where the reader wants to be (T-1599).
+    if (resizeScroll(node)) {
+      if (!pin) entry.chatScroll = node.scrollTop;
+      return;
+    }
+    const end = node.scrollHeight - node.clientHeight - node.scrollTop < 24;
+    // While the connection is being checked, the conversation is drawn
+    // without what only a live page shows (its words being written, its
+    // step, the board's hands), and a box that got shorter under a reader
+    // just off its end reads as the end: a reader scrolled up stays
+    // scrolled up until the page is live again and drawn so (T-1599, S1).
+    if ((!this.live || entry.chatAway) && entry.chatFollowing === false && end) {
+      if (!pin) entry.chatScroll = node.scrollTop;
+      return;
+    }
     entry.handPin = undefined;
     const was = [entry.chatFollowing, entry.chatUnread];
     entry.chatScroll = node.scrollTop;
-    entry.chatFollowing = node.scrollHeight - node.clientHeight - node.scrollTop < 24;
-    if (entry.chatFollowing) entry.chatUnread = false;
+    entry.chatFollowing = end;
+    if (entry.chatFollowing) {
+      entry.chatUnread = false;
+      this.promoteTail(entry);
+    }
     if (node.scrollTop < 240) this.older();
     if (was[0] !== entry.chatFollowing || was[1] !== entry.chatUnread) this.emit();
+  }
+  // The tail held beside a reader scrolled up (T-1599) becomes the
+  // conversation once they go to its end; the pages above wait for the
+  // reader to scroll up again.
+  promoteTail(entry) {
+    if (!entry.chatPendingTail) return;
+    entry.chat = entry.chatPendingTail;
+    entry.chatPendingTail = undefined;
+    entry.chatWantsOlder = false;
   }
   latest() {
     const entry = this.entry;
@@ -2981,6 +3017,7 @@ export class Store {
       entry.chatFollowing = true;
       entry.chatUnread = false;
       entry.handPin = entry.handTarget = undefined;
+      this.promoteTail(entry);
       this.sync();
       return;
     }

@@ -54728,3 +54728,56 @@ Two failures seen on T-1586 (2026-11-29) kept the crown from deciding a witnesse
   - `sessions.json` gains a field, so the full workspace suite runs after the merge, on the
     crown's ask.
   - No rig case: the change makes an existing tool's walk succeed and adds one receipt word.
+## The conversation keeps the reader's place (T-1599, 2026-11-30)
+
+Batch 2 of the T-1597 Mesophon proposal (S1–S5), web only. Before this, a reader scrolled up in the
+phone's conversation was moved by things that were not theirs: back from another app they landed at the
+end, rows folded or placed above them pushed the text away, a burst of more than a page wiped the rows
+they were reading, and the Details tab or a remount brought them back to the top.
+
+- **One owner** (`Chat`'s layout effect, `transcript.js`) places the box after every render, first that
+  applies:
+  - opened, or shown again from `display: none` (S5): the end, else `chatScroll` and then the saved rows;
+  - a pinned hand (T-1598) stays where it stood, else it is revealed again;
+  - a reader scrolled up gets their rows back in place (`restoreAnchor`);
+  - a reader at the end stays at the end.
+  The old `first < last.first` prepend branch is gone: an earlier page is one more case of the anchor.
+- **Anchors (S2):** every top-level row carries `data-row-key` (its Preact key). `entry.chatPlace` holds
+  the first rows in view, each measured from the box's **bottom** edge. A resize keeps the same edge, so a
+  render that also changed the box (the composer grew) agrees with the keyboard. The place is read after
+  a placement and on the reader's own scroll, never in the render body: Preact writes the DOM as it
+  diffs, so a render's body saw the box already clamped by a change above it. A place the box could not
+  reach (`short`, a clamp) is kept until it is reached or the reader scrolls. A render that put the
+  reader's own row back does not re-read it, so sub-pixel rounding does not add up (WebKit drifted 1 px
+  across three renders).
+- **S1:** `store.visibility()` still sets `live = false` at once. `chatScrolled` does not turn a reader
+  scrolled up into a follower while the page is not live, **or still drawn away** (`entry.chatAway`, set
+  by `Chat`). The second case is a race: the clamp's scroll can arrive after `live` is back but before the
+  redraw.
+- **S3:** `landTail` keeps the held rows when a reader scrolled up gets a reply that starts over in the
+  same conversation (`from > end`). The new tail waits in `chatPendingTail`, `tailAsk` asks after its
+  end, `chatUnread` is set, and `promoteTail` swaps it in on Jump to latest or a scroll to the end. A
+  new conversation is never held. Ghosts land against either set of rows. `mergePage` is unchanged.
+- **S4:**
+  - `keepAtEnd` keeps one `ResizeObserver` per node for its life. Each call watches the rows added and
+    lets go of the rows gone. A disconnected node is dropped after the render.
+  - A held-place list (the conversation) off its end keeps its bottom edge when its box changes height,
+    from the offset last seen. Each render records where it left the box, because its scroll is heard
+    only after the resize in that frame. A render that placed the box adopts the new height.
+  - `resizeScroll(node)` tells `chatScrolled` and `Chat` that a scroll is the resize's: mid-resize (a
+    box that grows clamps before the resize is seen, which had turned the reader into a follower on
+    keyboard-down) or its own move. The terminal screen's list (no `hold`) is not moved.
+- **Not done:** a row that grows without a render (a picture loading above a reader scrolled up) is not
+  re-anchored; only renders and box resizes are. `.detail-scroll` stays `overflow: auto`.
+
+**Tests.**
+- `node --test state.test.js assets.test.js`: 97 passed. The new cases cover `landTail` (held, asked on,
+  new conversation, following), the `!live` and drawn-away guard, `promoteTail`, the single observer and
+  the bottom edge with `resizeScroll`, and `anchorsOf`/`restoreAnchor`, including a clamp's `short`.
+- New `scroll` flow on every engine and size: check-and-return 80 px off the end with the live rows drawn
+  away, folded thoughts and an act above, a 12-row burst (held rows, `New words`, asks from the tail's
+  end, Jump to latest), a grown last row and a new one at the end, a 336 px keyboard up and down, and
+  Details and back. With the S1 guard disabled, it fails in chromium and webkit.
+- The full `node ux.test.js` matrix: 116 of 116 cases, chromium and webkit at three sizes (276 s), with no
+  reruns. No Rust, wire, daemon or relay change, so no `cargo` run and no post-merge suite are owed.
+- Unverified: a real iPhone's keyboard and momentum scrolling.
