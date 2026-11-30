@@ -2770,7 +2770,7 @@ function fakeConnection(name, online = false) {
     },
   };
 }
-function clusterStore(t, { mailPrompts = false } = {}) {
+function clusterStore(t, { mailPrompts = false, kept = undefined, awake = true } = {}) {
   t.after(() => {
     delete globalThis.document;
     delete globalThis.matchMedia;
@@ -2787,7 +2787,7 @@ function clusterStore(t, { mailPrompts = false } = {}) {
   const saved = [];
   const dropped = [];
   store.storage = {
-    readPeers: async () => undefined,
+    readPeers: async () => kept,
     savePeers: async (board, value) => saved.push([board, value]),
     dropBoards: async (board) => dropped.push(board),
     save: async () => {},
@@ -2805,7 +2805,7 @@ function clusterStore(t, { mailPrompts = false } = {}) {
   const entry = { pin: { board: "ctl-a", relay: "wss://relay" }, title: "Repo", collects: true, mailPrompts };
   store.identity = { boards: [entry] };
   store.active = entry;
-  const base = fakeConnection("A", true);
+  const base = fakeConnection("A", awake);
   store.connection = base;
   store.crypto = { mail: (pin, body) => JSON.stringify({ id: `env-${JSON.parse(body).kind || "ticket"}-${Math.random()}`, pin: JSON.parse(pin), body: JSON.parse(body) }) };
   const mail = [];
@@ -3164,4 +3164,41 @@ test("a ticket whose session is on an unseen asleep computer offers no start, wa
   assert.equal(store.composerStarts(u5), false);
   assert.equal(store.canComposeStart, false);
   assert.equal(store.startAgent("u5"), false, "never a second agent on MacBook");
+});
+
+test("a cold reload with every computer asleep routes Studio's tickets to Studio and peeks its shelf (T-1618 review round 2)", async (t) => {
+  // What the last visit kept: Studio's pin, its board, and who ran u2.
+  const studioBoard = new BoardState();
+  studioBoard.update(boardOf([card("u1", null), card("u2", working("s2"))]));
+  const saved = {
+    peers: [{ device: HEX("b"), name: "Studio", pin: { board: HEX("c"), grant: HEX("e"), host: { sign: HEX("a", 64), kex: HEX("f", 64) } } }],
+    boards: { [HEX("c")]: { snapshot: studioBoard.snapshot(), at: Date.now() - 60000 } },
+    // u9's session is known from the kept owners alone: no card names it.
+    owners: { u2: HEX("c"), u9: HEX("c") },
+  };
+  const { store, peers, mail } = clusterStore(t, { mailPrompts: true, kept: saved, awake: false });
+  // The paired computer is away, and the mailbox came up before the read.
+  store.down = true;
+  store.mailReady();
+  assert.deepEqual(mail.filter((f) => f.kind === "peek").map((f) => f.board), ["ctl-a"], "only the paired computer is known yet");
+  mail.length = 0;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert(peers.get(HEX("c")), "Studio is reached again from what was kept");
+  assert.deepEqual(mail.filter((f) => f.kind === "peek").map((f) => f.board), ["ctl-a", HEX("c")], "and its shelf is peeked too");
+  assert(mail.some((f) => f.kind === "sync" && f.board === "ctl-a"));
+  const u2 = store.board.tickets.find((x) => x.id === "u2");
+  assert.equal(u2.agent.session, "s2", "Studio's remembered card");
+  assert.equal(store.ownerAsleep(u2).name, "Studio");
+  assert.equal(store.cluster.route("u9")?.key, HEX("c"), "the kept owner is Studio, not lost before Studio was known");
+  // Words for its agent seal to Studio's pin, into Studio's mailbox.
+  store.board.selected = "u2";
+  store.sync();
+  assert.equal(store.mailsPrompt(u2), true);
+  store.entry.draft = "carry on";
+  store.submitPrompt();
+  const letter = store.promptMail.of("ctl-a", "u2");
+  assert.equal(letter.host, HEX("c"));
+  assert.equal(mail.at(-1).kind, "deposit");
+  assert.equal(mail.at(-1).board, HEX("c"));
+  assert.equal(mail.at(-1).envelope.pin.board, HEX("c"), "sealed to Studio's pin");
 });

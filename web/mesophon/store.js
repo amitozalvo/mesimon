@@ -2848,16 +2848,21 @@ export class Store {
     if (!this.peerLists.has(id) && Array.isArray(saved?.peers))
       this.peerLists.set(id, saved.peers.filter((p) => typeof p?.device === "string" && typeof p.name === "string" &&
         !this.revokedPeers?.has(p.pin?.board)));
-    // Whose session each ticket was, so words written away go to it.
-    if (!this.cluster.owners.size && saved?.owners && typeof saved.owners === "object")
-      for (const [ticket, key] of Object.entries(saved.owners))
-        if (typeof key === "string" && this.cluster.host(key)) this.cluster.owners.set(ticket, key);
     if (this.active !== chosen) return;
+    // The computers first: what follows is about them.
     this.joinPeers(chosen);
     // Each computer's last board, so a reload shows the board at once.
     for (const [key, kept] of Object.entries(saved?.boards || {}))
       if (kept?.snapshot && Number.isFinite(kept.at)) this.cluster.remembered(key, kept.snapshot, kept.at);
     this.remergeCached();
+    // Whose session each ticket was, so words written away go to it: where
+    // no live board or remembered card says so already.
+    if (!this.live && saved?.owners && typeof saved.owners === "object")
+      for (const [ticket, key] of Object.entries(saved.owners))
+        if (typeof key === "string" && this.cluster.host(key) && !this.cluster.owners.has(ticket)) this.cluster.owners.set(ticket, key);
+    // A mailbox up before this read synced and peeked the paired computer
+    // only: the others now too.
+    if (this.mailbox?.ready) this.mailReady();
     this.sync();
   }
   persistPeers(id = this.active?.pin.board) {

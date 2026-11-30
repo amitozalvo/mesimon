@@ -55485,3 +55485,9 @@ board names) still shows `#host-asleep`, and no "No agent", Start, Wake, Resume 
 start. **Grouping is transitive** (connected components), so pairing order cannot split a
 board into two rows. Pinned by five new `state.test.js` cases (each fails on the code before)
 and the `cluster` flow's opening, Studio asleep and never read.
+
+Round 2 (one item): `restorePeers` reaches the kept computers (`joinPeers`) before it restores
+the kept ticket owners, which it checked against hosts not added yet and so dropped every
+peer's, and calls `mailReady` when the mailbox came up first, so a cold reload with every
+computer asleep syncs and peeks each one's mailbox. Kept owners fill only what no live board
+or remembered card says. Pinned by the cold-reload case (fails on the code before).
