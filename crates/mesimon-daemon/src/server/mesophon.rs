@@ -2026,7 +2026,10 @@ impl Daemon {
                 self.control_settle_dialog(id, crown, "unknown", Some(reason.into()), &screen);
             }
         }
-        if self.control.dialog_deliveries.contains_key(&id) || self.control_input_in_flight(id) {
+        if self.control.dialog_deliveries.contains_key(&id)
+            || self.plan_accept.contains_key(&id)
+            || self.control_input_in_flight(id)
+        {
             return Reply::Rejected { message: "input is already pending".into() };
         }
         let Some(dialog) = self.control.dialogs.get(&id).filter(|d| d.request == request) else {
@@ -2034,9 +2037,9 @@ impl Daemon {
         };
         let kind = self.session_kind(id);
         let codex = codex_shapes(kind, dialog);
-        let accepts = if kind == SessionKind::Agy
-            && crate::agents::agy::artifacts::is_plan_request(&dialog.request)
-        {
+        let agy_plan = kind == SessionKind::Agy
+            && crate::agents::agy::artifacts::is_plan_request(&dialog.request);
+        let accepts = if agy_plan {
             if !self
                 .board
                 .session(id)
@@ -2054,6 +2057,15 @@ impl Daemon {
             return Reply::Rejected {
                 message: "this dialog shape is not verified; answer in the pane".into(),
             };
+        }
+        if !agy_plan && is_plan_accept_dialog(dialog, &response) {
+            match self.plan_checkout_held(id) {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Reply::Rejected { message: "another agent holds this checkout".into() };
+                }
+                Err(message) => return Reply::Rejected { message: message.into() },
+            }
         }
         let (max_steps, walk) = walk_budget(dialog);
         let Ok(ticket) = ulid::Ulid::from_string(ticket) else {
@@ -2601,6 +2613,13 @@ impl Daemon {
                 (&pending.by, &pending.answer),
                 (Deliverer::Crown { .. }, DeliveryAnswer::Dialog(_))
             );
+            let non_agy_plan_accept =
+                !crate::agents::agy::artifacts::is_plan_request(&pending.request)
+                    && matches!(
+                        standing,
+                        Some(Standing::Dialog(dialog, response))
+                            if is_plan_accept_dialog(dialog, response)
+                    );
             let step = match standing {
                 None if crate::agents::agy::artifacts::is_plan_request(&pending.request) => {
                     Err("artifact changed; read the current card")
@@ -2614,6 +2633,12 @@ impl Daemon {
                 }
                 Some(_) if unseen => Err("pane_unreachable"),
                 Some(_) if crown_keys && self.person_at_pane(&sid) => Err(A_PERSON_ATTACHED),
+                Some(s) if non_agy_plan_accept => match self.plan_checkout_held(id) {
+                    Ok(true) => Err("another agent holds this checkout"),
+                    Err(why) => Err(why),
+                    Ok(false) => dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
+                        .map_err(Miss::word),
+                },
                 Some(s) => dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
                     .map_err(Miss::word),
             };
@@ -2695,7 +2720,14 @@ impl Daemon {
                         self.backend.dialog_key(&sid, DialogKey::Escape).map(|_| true)
                     }
                     DialogStep::Next => self.backend.send_enter(&sid).map(|_| false),
-                    DialogStep::Submit => self.backend.send_enter(&sid).map(|_| true),
+                    DialogStep::Submit => {
+                        return self.submit_dialog_enter(
+                            id,
+                            &sid,
+                            non_agy_plan_accept,
+                            mesimon_backend_tmux::TmuxBackend::send_enter,
+                        );
+                    }
                     DialogStep::Paste { question, text } => {
                         self.backend.paste_input(&sid, &text).map(|_| {
                             pending.walk.pasted.push(question);
@@ -2857,6 +2889,53 @@ impl Daemon {
             reason,
             None,
         );
+    }
+
+    fn is_plan_accept_delivery(&self, session: uuid::Uuid, d: &DialogDelivery) -> bool {
+        match &d.answer {
+            DeliveryAnswer::AcceptArtifactWithText { .. } => {
+                matches!(d.by, Deliverer::BoardReview { .. })
+            }
+            DeliveryAnswer::Dialog(api::DialogAnswer::Accept) => {
+                if crate::agents::agy::artifacts::is_plan_request(&d.request) {
+                    return matches!(d.by, Deliverer::BoardReview { .. });
+                }
+                self.control.dialogs.get(&session).is_some_and(|dlg| {
+                    dlg.request == d.request
+                        && matches!(dlg.content, api::DialogContent::Plan { .. })
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn plan_checkout_held(&self, id: uuid::Uuid) -> Result<bool, &'static str> {
+        let rec = self.board.session(id).ok_or("session changed")?;
+        let other_delivery = self.control.dialog_deliveries.iter().any(|(&other, d)| {
+            other != id
+                && self.board.session(other).is_some_and(|s| s.cwd == rec.cwd)
+                && self.is_plan_accept_delivery(other, d)
+        });
+        Ok(other_delivery
+            || !self.accept_holders(&rec.cwd).is_empty()
+            || self.checkout_unresolved(&rec.cwd))
+    }
+
+    fn submit_dialog_enter<E>(
+        &mut self,
+        id: uuid::Uuid,
+        sid: &str,
+        plan_accept: bool,
+        send: impl FnOnce(&mesimon_backend_tmux::TmuxBackend, &str) -> std::result::Result<(), E>,
+    ) -> Result<bool, &'static str> {
+        if plan_accept && self.plan_checkout_held(id)? {
+            return Err("another agent holds this checkout");
+        }
+        send(&self.backend, sid).map_err(|_| "pane_unreachable")?;
+        if plan_accept {
+            self.plan_accept.insert(id, now_ms() + PLAN_ACCEPT_CONFIRM_MS);
+        }
+        Ok(true)
     }
 
     fn delivery_standing<'a>(
@@ -3026,7 +3105,9 @@ impl Daemon {
                     s.agy_review_count > 0
                         && s.agy_plan_request.as_deref() == Some(dialog.request.as_str())
                 });
-            if waiting && (question || reviewing || drawn) {
+            let checkout_held = reason.as_deref() == Some("another agent holds this checkout")
+                && pending.steps == 0;
+            if waiting && (question || reviewing || checkout_held || drawn) {
                 standing = true;
             } else if !question {
                 self.control.dialogs.remove(&id);
@@ -7479,6 +7560,11 @@ fn answer_fits(question: &api::Question, answer: &api::QuestionAnswer) -> bool {
 /// The plan an answer makes on `dialog`, or `None` when the dialog is not a
 /// measured shape or the answer is not one it takes. The single answer an
 /// older browser sends fits only the one-question, one-choice dialog.
+fn is_plan_accept_dialog(dialog: &api::Dialog, response: &api::DialogAnswer) -> bool {
+    matches!(dialog.content, api::DialogContent::Plan { .. })
+        && matches!(response, api::DialogAnswer::Accept)
+}
+
 fn dialog_plan(dialog: &api::Dialog, response: &api::DialogAnswer) -> Option<Plan> {
     use api::{DialogAnswer as A, QuestionAnswer as Q};
     let api::DialogContent::Questions { questions } = &dialog.content else {
@@ -14102,6 +14188,154 @@ mod keys_resume_tests {
         // The next snapshot of the same request does not offer it again.
         d.control_codex_ask(id, Some(&ask("\"2\"", "/bin/zsh -lc ls")), None);
         assert!(d.control.permissions.is_empty());
+    }
+
+    #[test]
+    fn claude_phone_plan_accept_honours_shared_checkout_and_passes_idle_or_worktree() {
+        use mesimon_core::board::{Reason, StopReason};
+        let (_dir, mut d, _rx, t_a, id_a) = bed(true);
+        let shared_cwd = d.board.sessions[0].cwd.clone();
+        let (grant, device) = pair_phone(&mut d);
+        let by = Principal::Paired { device: device.to_hex(), grant: grant.to_hex() };
+
+        let worker = super::super::queued_person_push_tests::worker_ticket;
+        let t_b = ulid::Ulid::new();
+        let id_b = uuid::Uuid::new_v4();
+        let mut ticket_b = worker(t_b, "TODO", "b");
+        ticket_b.short_key = "T-2".into();
+        let t_wt = ulid::Ulid::new();
+        let id_wt = uuid::Uuid::new_v4();
+        let mut ticket_wt = worker(t_wt, "TODO", "c");
+        ticket_wt.short_key = "T-3".into();
+        d.board.tickets.push(ticket_b);
+        d.board.tickets.push(ticket_wt);
+
+        d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Plan });
+        d.board.sessions.push(SessionRecord::new(
+            id_b,
+            SessionKind::Claude,
+            t_b,
+            vec!["claude".into()],
+            shared_cwd.clone(),
+            SessionState::Running,
+        ));
+        d.board.sessions.push(SessionRecord::new(
+            id_wt,
+            SessionKind::Claude,
+            t_wt,
+            vec!["claude".into()],
+            format!("{shared_cwd}-worktree-t3"),
+            SessionState::RequiresAction { reason: Reason::Plan },
+        ));
+        for (sid, req) in [(id_a, "plan-a"), (id_b, "plan-b"), (id_wt, "plan-wt")] {
+            d.control.dialogs.insert(
+                sid,
+                api::Dialog {
+                    request: req.into(),
+                    content: api::DialogContent::Plan { markdown: "# Plan".into() },
+                },
+            );
+        }
+
+        let answer = |d: &mut Daemon, cmd: u64, t: ulid::Ulid, sid: uuid::Uuid, req: &str, resp| {
+            d.control_dialog_answer(
+                &by,
+                grant,
+                device,
+                cmd,
+                &t.to_string(),
+                &sid.to_string(),
+                req,
+                resp,
+            )
+        };
+
+        // 1. Shared checkout held by a running sibling, unresolved sibling, or in-flight
+        //    `plan_accept` refuses Claude plan accept from the phone.
+        assert_eq!(
+            refusal(answer(&mut d, 1, t_a, id_a, "plan-a", api::DialogAnswer::Accept)),
+            "another agent holds this checkout"
+        );
+        assert!(d.control.dialog_deliveries.is_empty());
+
+        d.board.sessions[1].set_state(SessionState::unknown());
+        assert_eq!(
+            refusal(answer(&mut d, 2, t_a, id_a, "plan-a", api::DialogAnswer::Accept)),
+            "another agent holds this checkout"
+        );
+
+        d.board.sessions[1].set_state(SessionState::RequiresAction { reason: Reason::Plan });
+        d.plan_accept.insert(id_b, now_ms() + PLAN_ACCEPT_CONFIRM_MS);
+        assert_eq!(
+            refusal(answer(&mut d, 3, t_a, id_a, "plan-a", api::DialogAnswer::Accept)),
+            "another agent holds this checkout"
+        );
+        d.plan_accept.clear();
+
+        // 2. Worktree ticket on its own cwd passes even while shared_cwd has a running agent;
+        //    rejecting a plan on shared_cwd also passes since it starts no edits.
+        d.board.sessions[1].set_state(SessionState::Running);
+        assert!(matches!(
+            answer(&mut d, 4, t_wt, id_wt, "plan-wt", api::DialogAnswer::Accept),
+            Reply::Delivery { status, .. } if status == "awaiting_delivery"
+        ));
+        d.control.dialog_deliveries.remove(&id_wt);
+        assert!(matches!(
+            answer(&mut d, 5, t_a, id_a, "plan-a", api::DialogAnswer::Reject),
+            Reply::Delivery { status, .. } if status == "awaiting_delivery"
+        ));
+        d.control.dialog_deliveries.remove(&id_a);
+
+        // 3. Idle or plan-waiting sibling on shared_cwd passes entry, and a queued phone
+        //    plan accept blocks a concurrent second accept on the same shared checkout.
+        d.board.sessions[1].set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+        assert!(matches!(
+            answer(&mut d, 6, t_a, id_a, "plan-a", api::DialogAnswer::Accept),
+            Reply::Delivery { status, .. } if status == "awaiting_delivery"
+        ));
+        d.board.sessions[1].set_state(SessionState::RequiresAction { reason: Reason::Plan });
+        assert_eq!(
+            refusal(answer(&mut d, 7, t_b, id_b, "plan-b", api::DialogAnswer::Accept)),
+            "another agent holds this checkout"
+        );
+
+        // 4. If a sibling starts running before the step executes, `control_deliver_dialogs`
+        //    refuses without pressing Enter and keeps the plan card standing for retry.
+        d.board.sessions[1].set_state(SessionState::Running);
+        d.control_deliver_dialogs();
+        assert!(!d.control.dialog_deliveries.contains_key(&id_a));
+        assert!(!d.plan_accept.contains_key(&id_a));
+        assert!(d.control.dialogs.contains_key(&id_a), "plan card stays standing on checkout hold");
+        let Some(Reply::Delivery { status, reason, .. }) =
+            d.control.receipts.get(&grant).and_then(|r| r.get(&6))
+        else {
+            panic!("expected receipt for command 6")
+        };
+        assert_eq!(
+            (status.as_str(), reason.as_deref()),
+            ("unknown", Some("another agent holds this checkout"))
+        );
+
+        // 5. Once the checkout is quiet and Enter succeeds, `submit_dialog_enter` records
+        //    `plan_accept`, holding `accept_holders(&shared_cwd)` against other accepts.
+        d.board.sessions[1].set_state(SessionState::RequiresAction { reason: Reason::Plan });
+        let sid_a = d.board.sessions[0].sid16();
+        assert_eq!(
+            d.submit_dialog_enter(id_a, &sid_a, true, |_, _| Err("gone")),
+            Err("pane_unreachable")
+        );
+        assert!(!d.plan_accept.contains_key(&id_a));
+        assert_eq!(d.submit_dialog_enter(id_a, &sid_a, true, |_, _| Ok::<(), &str>(())), Ok(true));
+        assert!(d.plan_accept.contains_key(&id_a));
+        assert_eq!(d.accept_holders(&shared_cwd), vec![t_a]);
+        assert_eq!(
+            refusal(answer(&mut d, 8, t_b, id_b, "plan-b", api::DialogAnswer::Accept)),
+            "another agent holds this checkout"
+        );
+        assert_eq!(
+            refusal(answer(&mut d, 9, t_a, id_a, "plan-a", api::DialogAnswer::Accept)),
+            "input is already pending"
+        );
     }
 
     /// T-1218 round 2: the board tells the page whether its card answers

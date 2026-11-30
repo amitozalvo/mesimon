@@ -372,8 +372,7 @@ pub enum Request {
 /// The keys a phone's key bar sends an agent pane (T-1208), each one tmux
 /// key name. A closed list: nothing a phone types reaches tmux as a key
 /// spelling of its own. Shift+Tab is left out on purpose: in Claude Code it
-/// cycles the permission mode, and a phone never turns on auto-accept (the
-/// plan card accepts with edits still asked).
+/// cycles the permission mode, which the key bar never changes mid-session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaneKey {
