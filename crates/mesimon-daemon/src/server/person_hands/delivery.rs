@@ -256,6 +256,7 @@ impl Daemon {
             self.codex_input_due.remove(&id);
             self.drop_owed(id);
             if let Some(s) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                crate::server::codex_input::clear_dispatch(s);
                 s.codex_submit_sent = false;
                 s.codex_board_submit = false;
                 s.observation_hold = false;
@@ -551,11 +552,17 @@ pub(in crate::server) fn answer_box_empty(
     kind: SessionKind,
     screen: &mesimon_backend_tmux::InputScreen,
 ) -> bool {
-    if kind == SessionKind::Codex {
-        crate::agents::codex::input_ready(screen)
-            && !crate::agents::codex::composer_holds_text(screen)
-    } else {
-        crate::agents::read_box(kind, screen) == crate::agents::claude::composer::Composer::Empty
+    match kind {
+        SessionKind::Codex => {
+            crate::agents::codex::input_ready(screen)
+                && !crate::agents::codex::composer_holds_text(screen)
+        }
+        // agy's idle box, as the reply road reads it (`steer.rs`).
+        SessionKind::Agy => crate::agents::claude::composer::empty_agy_input(screen),
+        _ => {
+            crate::agents::read_box(kind, screen)
+                == crate::agents::claude::composer::Composer::Empty
+        }
     }
 }
 

@@ -55023,3 +55023,14 @@ dropped. [Contract and operator rubric](phase-2-hand-answers.md)
   place and the board kept the answer queued, as it should; `hand-clarify` was not run (quota).
   `cargo ut` green; the touched e2e files 310/310 on hooks and the Phase 2 e2es 8/8 on the mod road.
   The full workspace suite is owed after merge (command.rs, mcp.rs, server.rs, schema).
+- **Cold review (T-1543), four fixes.** A stock Codex seat that takes typed input (`bound_input`)
+  started its turn with `scrub_text`, which drops every `\n`: a note glued onto its option, the
+  quote lost its lines, a batch ran together, and the `wire_key` no longer named what Codex got. A
+  bound start now keeps line breaks (`scrub_lines`; it is an RPC, not a paste, so no line submits
+  early); a bound brief keeps its paragraph breaks with it. A refused or abandoned bound dispatch
+  of a hand answer wrote the person's words (a forge grant among them) into the seat's unsent
+  words; it now reads `delivery_unknown` for an explicit resend, and cancelling a Codex answer
+  clears its dispatch too. agy's idle box for a hand answer reads as the reply road reads it
+  (`empty_agy_input`). The October rig's batch check expects a member's `Note:` line. Pinned by
+  `review_delivery::a_bound_codex_start_keeps_every_line_…` and
+  `…a_refused_or_abandoned_bound_answer_reads_unknown_…`, each failing with its fix reverted.

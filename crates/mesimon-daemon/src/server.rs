@@ -7027,8 +7027,10 @@ impl Daemon {
                         command: text[1..].into(),
                     }
                 } else {
+                    // A typed turn start is no paste: its line breaks are the
+                    // words (a hand answer's note, a quoted ask, a batch).
                     crate::agents::codex::dispatch::Action::Start {
-                        text: mesimon_core::text::scrub_text(&text),
+                        text: mesimon_core::text::scrub_lines(&text),
                         plan: plan_required,
                         expected_turn,
                     }

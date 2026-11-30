@@ -529,3 +529,154 @@ fn stored_words_that_would_run_a_command_are_held_as_unsafe_input_at_dispatch() 
     assert_eq!(member_stamps(&d, ticket, op)[0].2, "unsafe_input");
     assert!(!d.owed.contains_key(&sid));
 }
+
+/// T-1606 review: a stock Codex seat whose relay takes typed input
+/// (`bound_input`), on its original thread, idle with an empty composer.
+fn bound_codex_seat(dir: &std::path::Path) -> (Daemon, Ulid, Uuid, std::sync::mpsc::Receiver<Msg>) {
+    let (mut d, ticket, sid, rx) = codex_seat(dir);
+    let s = &mut d.board.sessions[0];
+    s.codex_generation = Some(1);
+    s.observation_hold = false;
+    let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+    s.set_state(idle.clone());
+    d.machines.insert(sid, Machine::new(idle, now_ms()));
+    d.codex_ready.insert(sid);
+    d.codex_bound.insert(
+        sid,
+        crate::server::codex_input::Seat {
+            thread: "original".into(),
+            generation: 1,
+            ..Default::default()
+        },
+    );
+    (d, ticket, sid, rx)
+}
+/// Probe, park and drive one batch to the bound relay; the start it wrote.
+fn bound_start(
+    d: &mut Daemon,
+    rx: &std::sync::mpsc::Receiver<Msg>,
+    ticket: Ulid,
+    sid: Uuid,
+    op: Uuid,
+) -> String {
+    let batch = d.batch(ticket, op).unwrap();
+    d.answer_probed(batch, Some("%1".into()), Probe::Pane("%1".into()));
+    let at = now_ms() + 1;
+    d.attached_at = at;
+    d.screens.insert(
+        "%1".into(),
+        (
+            at,
+            mesimon_backend_tmux::InputScreen {
+                lines: vec!["› Ask Codex to do anything".into()],
+                cursor: Some((2, 0)),
+            },
+        ),
+    );
+    d.drive_codex_inputs(at);
+    let mailbox = crate::agents::codex::dispatch::mailbox(
+        &crate::agents::codex::snapshot_path(&d.paths, sid),
+        1,
+    );
+    // The start is published once its intent is saved.
+    while !mailbox.exists() {
+        if let Msg::SessionsSaved(saved) = rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            d.sessions_saved(saved);
+        }
+    }
+    let request: crate::agents::codex::dispatch::Request =
+        serde_json::from_str(&std::fs::read_to_string(&mailbox).expect("a bound start")).unwrap();
+    let crate::agents::codex::dispatch::Action::Start { text, .. } = request.action else {
+        panic!("not a start: {:?}", request.action)
+    };
+    text
+}
+fn answer(id: &str, kind: &str, text: &str, note: Option<&str>) -> AnswerInput {
+    AnswerInput {
+        id: id.into(),
+        revision: 1,
+        kind: kind.into(),
+        text: text.into(),
+        note: note.map(Into::into),
+    }
+}
+
+#[test]
+fn a_bound_codex_start_keeps_every_line_of_a_note_a_quoted_ask_and_a_batch() {
+    let decision = json!({"kind":"decision","why":"Proof Friday.","options":["Matte","Gloss"]});
+    for shape in ["note", "clarify", "batch"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, ticket, sid, rx) = bound_codex_seat(dir.path());
+        let stock = open_ask(&mut d, sid, ticket, "Which stock?", decision.clone());
+        let copies = open_ask(
+            &mut d,
+            sid,
+            ticket,
+            "How many copies?",
+            json!({"kind":"question","why":"Quote."}),
+        );
+        let answers = match shape {
+            "note" => vec![answer(&stock, "answer", "Gloss", Some("The heavier card."))],
+            "clarify" => vec![answer(&stock, "clarify", "Which printer?", None)],
+            _ => vec![
+                answer(&copies, "answer", "Two", None),
+                answer(&stock, "answer", "Matte", Some("Soft touch.")),
+            ],
+        };
+        let op = Uuid::new_v4();
+        assert!(matches!(d.send_hand_answers(ticket, op, answers), Response::HandReceipt { .. }));
+        let expected = match shape {
+            "note" => "Gloss\nNote: The heavier card.",
+            "clarify" => {
+                "Which printer?\n> Which stock?\nUpdate this ask or withdraw it if resolved."
+            }
+            _ => "Two\nMatte\nNote: Soft touch.",
+        };
+        assert_eq!(bound_start(&mut d, &rx, ticket, sid, op), expected, "{shape}");
+        let key = mesimon_core::crownact::words_key(expected);
+        assert!(member_stamps(&d, ticket, op).iter().all(|(k, _, _)| *k == Some(key)), "{shape}");
+    }
+}
+
+#[test]
+fn a_refused_or_abandoned_bound_answer_reads_unknown_and_never_becomes_unsent_words() {
+    for end in ["refused", "abandoned"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, ticket, sid, rx) = bound_codex_seat(dir.path());
+        let head = "71bc".repeat(10);
+        let grant = format!("Release {head} to staging in job 73.");
+        let id = open_ask(
+            &mut d,
+            sid,
+            ticket,
+            "May I release to staging?",
+            json!({"kind":"decision","why":"CI passed.","options":[grant,"Hold staging"]}),
+        );
+        let op = Uuid::new_v4();
+        assert!(matches!(
+            d.send_hand_answers(ticket, op, vec![answer(&id, "answer", "Hold staging", None)]),
+            Response::HandReceipt { .. }
+        ));
+        assert_eq!(bound_start(&mut d, &rx, ticket, sid, op), "Hold staging");
+        let delivery = d.board.sessions[0].codex_dispatch.expect("a bound dispatch out");
+        if end == "refused" {
+            let snapshot: crate::agents::codex::Snapshot = serde_json::from_value(json!({
+                "session": sid, "generation": 1, "sequence": 2, "heartbeat_ms": now_ms(),
+                "state": {"state":"idle","stop_reason":"end_turn"}, "turn_id": "turn",
+                "turn_number": 1, "observation_hold": false, "thread_id": "original",
+                "bound_input": true, "receipt": {"id": delivery, "outcome": "Refused"}
+            }))
+            .unwrap();
+            assert!(d.codex_receipt(sid, &snapshot));
+        } else {
+            // The relay moved to another thread: its dispatch is abandoned.
+            assert!(d.abandon_codex_dispatch(0, sid));
+        }
+        let rec = &d.board.sessions[0];
+        assert!(rec.unsent.is_none(), "{end}: typed words leaked as unsent: {:?}", rec.unsent);
+        assert!(rec.codex_dispatch.is_none() && !rec.pending_submit, "{end}");
+        assert!(!d.owed.contains_key(&sid), "{end}");
+        let hand = &d.board.ticket(ticket).unwrap().open_hands[0];
+        assert_eq!(hand.status, "delivery_unknown", "{end}");
+    }
+}

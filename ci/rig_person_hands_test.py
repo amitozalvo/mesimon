@@ -250,6 +250,14 @@ class UploadVerdicts(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 self.grade(user_words=[words[0], wrong, words[2]])
 
+    def test_a_batch_members_note_is_on_its_own_line_after_its_answer(self):
+        stages = copy.deepcopy(self.stages)
+        stages[-1][1]["responses"][0]["note"] = "The importer rounds."
+        noted = [self.words[0], self.words[1], "Integer cents\nNote: The importer rounds.\nInvoice number"]
+        self.grade(stages=stages, user_words=noted)
+        with self.assertRaises(AssertionError):
+            self.grade(stages=stages)
+
     def test_november_profile_and_no_questions_in_any_channel(self):
         good = dict(month="november", stages=[[]], final=self.u.expected("november"),
                     user_words=[self.u.title("november")])

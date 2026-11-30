@@ -47,6 +47,8 @@ impl Daemon {
             return false;
         }
         clear_dispatch(&mut self.board.sessions[at]);
+        // A person's typed answer is the outbox's: unknown, never unsent words.
+        self.fail_parked_answer(id);
         self.owed.remove(&id);
         self.codex_input_due.remove(&id);
         self.control_cancel(id);
@@ -291,6 +293,12 @@ impl Daemon {
                 rec.codex_plan_required = false;
                 rec.pending_submit = false;
                 rec.codex_submit_sent = false;
+                // A typed answer (a forge grant included) never lands in the
+                // seat's unsent words: its batch reads unknown, for an
+                // explicit resend.
+                if self.fail_parked_answer(id) {
+                    return true;
+                }
                 let owed = self.drop_owed(id);
                 if matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred) {
                     self.mark_unsent(id, owed.and_then(|o| o.parked.or(o.sent)));

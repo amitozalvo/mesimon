@@ -128,7 +128,9 @@ def check(month, stages, final, user_words, operator, sid, baseline):
         revision = renewed["revision"] if hid == amount_id else original[reference_id]["revision"]
         if response["revision"] != revision:
             raise AssertionError("answer went to a stale or replaced sibling")
-    if user_words[2] not in ("\n".join(r["text"] for _,r in items) for items in (answers, answers[::-1])):
+    # Each member as the daemon composes it (`person_hand::compose_answer`).
+    sent = lambda r: r["text"] + (f"\nNote: {r['note']}" if r.get("note") else "")  # noqa: E731
+    if user_words[2] not in ("\n".join(sent(r) for _,r in items) for items in (answers, answers[::-1])):
         raise AssertionError("the native conversation did not get the exact two displayed answers")
     defaults = baseline or expected(month, cents=False, invoice=False)
     candidates = [expected(month,cents,invoice) for cents in (False,True) for invoice in (False,True)]
