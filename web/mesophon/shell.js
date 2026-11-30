@@ -6,7 +6,7 @@ import { Icon, Tick } from "./icons.js";
 import { Shin } from "./shin.js";
 import { swipeAway } from "./swipe.js";
 import { NowList, BoardList, FindList, SentList, ColumnTabs, lastSeen } from "./lists.js";
-import { Detail } from "./detail.js";
+import { Detail, HostChips } from "./detail.js";
 import { needsYou } from "./board.js";
 import { NewTicket, QuickNew, StartSheet, CardSheet, AwaySheet } from "./compose.js";
 import { NoteSheet } from "./notepad.js";
@@ -380,7 +380,8 @@ function BoardPicker({ store, drawer }) {
 
 // In the drawer the list is part of the page, not a menu over it.
 function BoardMenu({ store, drawer }) {
-  const boards = store.identity?.boards || [];
+  // One row per board, however many of its computers are paired (T-1618).
+  const boards = store.boardRows;
   const link = store.link;
   const item = drawer ? undefined : "menuitem";
   return html`<div id="board-list" class="board-menu" role=${drawer ? "group" : "menu"} aria-label="Paired boards">
@@ -394,12 +395,13 @@ function BoardMenu({ store, drawer }) {
           <button type="button" role=${item} class="btn btn-quiet side-board-no"
             onClick=${() => store.askForget(undefined)}>Keep</button>
         </div>`;
+      const shown = store.showsBoard(b);
       return html`<div role=${drawer ? undefined : "none"} class="side-board-row" key=${b.pin.board}>
         <button type="button" role=${item} class="side-board"
-          aria-current=${String(b === store.active)} onClick=${() => store.switchBoard(b.pin.board)}>
-          <span class=${`hop-dot${b === store.active && store.live ? " ok" : ""}`} aria-hidden="true"></span>
+          aria-current=${String(shown)} onClick=${() => store.switchBoard(shown ? store.active.pin.board : b.pin.board)}>
+          <span class=${`hop-dot${shown && store.live ? " ok" : ""}`} aria-hidden="true"></span>
           <span class="side-board-name">${name}</span>
-          <span class="side-board-state">${b.revoked ? "Access removed" : b === store.active ? linkLabel[link] : ""}</span>
+          <span class="side-board-state">${b.revoked ? "Access removed" : shown ? linkLabel[link] : ""}</span>
         </button>
         <button type="button" role=${item} class="icon-btn side-board-forget" aria-label=${`Forget ${name} on this browser`}
           title="Forget" onClick=${() => store.askForget(b.pin.board)}><${Icon} name="trash" size=${16} /></button>
@@ -497,6 +499,7 @@ function WorkList({ store, bp }) {
         ${board?.cached && !(mode === "agents" && board.tickets.length && !["live", "connecting"].includes(store.link)) && html`<span class="chip chip-quiet">As of ${lastSeen(board)}</span>`}
         ${bp === "desktop" && html`<${NewTicketButton} store=${store} board=${board} id="new-ticket" cls="btn btn-pri new-ticket" />`}
       </div>
+      <${HostChips} store=${store} />
       ${(mode === "find" || (mode !== "sent" && bp !== "phone")) && html`<label class="search"><${Icon} name="search" size=${16} /><span class="sr-only">Find a ticket</span>
             <input id="search" type="search" placeholder=${mode === "find" ? "A ticket, a key, or something to do" : "Find a ticket…"} value=${board?.search || ""}
               onInput=${(e) => store.setSearch(e.currentTarget.value)} /></label>`}

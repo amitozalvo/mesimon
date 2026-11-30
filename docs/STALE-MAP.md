@@ -55417,3 +55417,55 @@ verified members. Still uncovered: a sibling's pre-link grant this host never re
 device-level tombstone would cover at the cost of blocking a later fresh pairing. Verified:
 `cargo ut` green, no rerun; `cargo build --workspace`; `cargo test -p mesimon-web`;
 `relay_sign_in_e2e::`; `git diff --check`.
+## Mesophon: one board on several computers (T-1618, 2026-11-30)
+
+Part of T-1612 (Teams enable, Stage 3 / slice E2, spec T-1614 rev. 2 §4.3). Web only; the
+daemon half (E1) sends the board reply's `team_board`, `host_device`, `host_name` and
+`peer_hosts`. New `web/mesophon/cluster.js` is pure logic over the hosts the store reaches:
+pairings with one `team_board` are one switcher row (`groupBoards`); a board keeps at most three
+`Connection`s, the paired one (`base`) first; a `peer_hosts` entry with `control_board`,
+`grant`, `host_sign` and `host_kex` is reached with the browser's own keys and the pin
+`{ board, grant, host: { sign, kex }, relay }` (relay defaulting to the pairing's). The paired
+computer's list is authoritative: a computer it stops naming, or one that answers `revoked`, is
+dropped (a revoked one stays dropped, kept as `revoked`), and the list, each computer's last
+board (`BoardState.snapshot`, so no prompt text) and the ticket owners persist under
+`peers:<board>` beside `board:`, so forget and revoke drop them with the rest.
+
+Merge: a ticket is one card by id; its session's computer's version wins (the computer whose
+board shows the agent, awake first, else one a `peer_hosts[].tickets` names), else a higher
+`rev`, else the awake and newest board. The lead (the paired computer while awake, else the
+first awake, else the newest) gives title, columns and order. `store.connection` is a getter onto
+the lead, so every existing call site fails over unchanged, and `onBaseState`/`onBaseLost` keep
+the page live while any computer is awake (no offline wall). Live session actions (prompt,
+send_now, take_back, permission, dialog, status, preview, transcript, keys, park,
+lower_hand_by_id, resume, ticket_detail, tell_agent, uploads for a prompt) go through
+`store.via(ticket)`, the session's own computer; asleep, the card loses `promptable`, the ticket
+says `<host> · Asleep` (`#host-asleep`) and words seal for that computer's mailbox, never another
+Mac. Board edits and new tickets and notes go to the lead (sealed to its pin, deposited on its
+control board, `host` kept on the item). Request ids are per connection, so edit tags and
+receipt matches carry the computer. A fresh start with two or more computers awake shows
+`On: <host>` (`#start-host`): the sticky pick (`mesophon-host`) while awake, else the awake one
+running fewest agents, sent straight to that computer's connection with no `host` field (this
+build's daemon rejects a start naming a host). Monochrome `.host-chip`s (`#host-chips`, under
+the list heading) render only for more than one computer: a single-host board renders nothing
+new. All asleep: each computer's shelf is peeked on its own control board, opened with its own
+pin, and merged (`mergeShelves`: newest board, newest notes and page per ticket). Away-mail at
+an asleep computer while another awake one should take it is withdrawn there first
+(`reroutes`), and goes live only on `withdrawn { removed: true }`; `removed: false` leaves it to
+the asleep computer's receipt and is never asked again.
+
+Refuted: sending `Start.host` through the lead (rejected by this daemon; direct dispatch needs
+no forwarding); a cluster object replacing `store.connection` (58 call sites and the tests'
+stub; a getter keeps both); keeping peer pins in the identity record (forget would not drop them
+with the board's memory). Open for E1: the browser's `connect`/`mail` parse a pin as the full
+`Welcome`; a synthesized peer pin carries only `board`, `grant`, `host` and `relay`, so the Wasm
+side must accept that shape. `shell.js`, `compose.js`, `sessions.js`, `sent.js`, `notes.js` and
+`letters.js` changed beside the listed files: the switcher, the board count, a per-connection
+`lost`, and the stored item's `host`.
+
+Verified: `node --test state.test.js assets.test.js` (15 new cases: pins, grouping, members,
+merge, owners, start pick, chips, shelves, withdraw-first, and store cases for routing,
+failover, asleep owner, the start pick, reroute, merged shelf, revoke and forget); the new
+`cluster` Playwright flow on both engines and three sizes; `navigation`, `start`, `shelf`
+targeted; the full `node ux.test.js` matrix once (all fifteen themes, `style.css` changed);
+`git diff --check`.

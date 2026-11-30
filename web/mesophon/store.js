@@ -16,6 +16,7 @@ import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, 
 import { handSource, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
+import { Cluster, groupBoards, membersOf, mergeShelves, pairingsOf, peersOf, reroutes } from "./cluster.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
@@ -40,6 +41,8 @@ function needWhy(t) {
   return `✋ ${t.hand.reason}${t.hand.more > 0 ? ` +${t.hand.more}` : ""}`;
 }
 const receiptOps = ["prompt", "send_now", "take_back", "permission", "dialog", "status"];
+// The edits that act on a ticket's session, sent to its computer (T-1618).
+const SESSION_EDITS = ["park", "lower_hand_by_id", "answer_hand"];
 // A filed ticket's description is its first note: the host's note limit.
 export const DESCRIPTION_MAX_BYTES = 32 * 1024;
 // A prompt's cap, the daemon's `PROMPT_MAX_BYTES` (T-510): the note cap
@@ -226,6 +229,43 @@ export class Store {
     // Home screen (T-497): the browser's own install prompt when it offers
     // one, and whether this page already runs from the home screen.
     this.install = { prompt: undefined, standalone: standalone(), apple: appleTouch() };
+    // The board's other computers (T-1618): one connection each beside the
+    // paired one (`base`), and what each last said. `peerLists` is what the
+    // paired computer named, per board; `peersLoaded` the boards read back.
+    this.cluster = new Cluster((key) => this.makePeer(key));
+    this.peerLists = new Map();
+    this.peersLoaded = new Set();
+    // The computer a start goes to when several are awake (sticky).
+    this.startOn = undefined;
+  }
+  // The connection the board speaks over: the paired computer's, or while it
+  // is away and another of the board's computers is awake, that one's.
+  get connection() {
+    return this.cluster ? this.cluster.lead(this.base) : this.base;
+  }
+  set connection(c) {
+    this.base = c;
+  }
+  // Every computer's connection, the board's own first.
+  get connections() {
+    if (!this.cluster || this.cluster.size <= 1) return this.connection ? [this.connection] : [];
+    const all = [...this.cluster.hosts.values()].map((h) => h.conn).filter(Boolean);
+    return [this.connection, ...all.filter((c) => c !== this.connection)];
+  }
+  // Where a ticket's live action goes (T-1618): the computer its session
+  // runs on, else the board's own.
+  via(id) {
+    return this.cluster?.route(id)?.conn || this.connection;
+  }
+  // The ticket's session is on a computer that is asleep: its name, so the
+  // page says so rather than sending the words to another computer.
+  ownerAsleep(ticket) {
+    const route = ticket && this.cluster?.route(ticket.id);
+    return route?.asleep ? route : undefined;
+  }
+  // Whether the ticket's own computer is live, for what only it can do.
+  hostLive(ticket) {
+    return this.live && !this.ownerAsleep(ticket);
   }
   subscribe(fn) {
     this.listeners.add(fn);
@@ -529,24 +569,36 @@ export class Store {
     this.forgetting = undefined;
     const chosen = this.identity?.boards.find((b) => b.pin.board === id);
     if (!chosen) return this.emit();
-    const shown = this.active === chosen;
+    // A board on several computers is one row (T-1618): forgetting it lets
+    // go of each pairing of it, and of every computer it named.
+    const group = pairingsOf(this.identity.boards, chosen, this.peersFor);
+    const shown = group.includes(this.active);
     if (shown) {
-      this.connection.stop();
+      this.cluster.stop(this.base);
+      this.base.stop();
       this.mailbox?.want(false);
       clearAlerts();
       this.live = false;
       this.active = this.board = this.entry = undefined;
     }
-    this.sessions.purge(id);
-    this.starts.purge(id);
-    this.lines.delete(id);
-    this.edits.purge(id);
-    this.boards.delete(id);
-    const dropped = this.forgetRemembered(id);
-    if (this.composer.board === id) this.composer = emptyDraft(undefined);
-    if (this.returnBoard === chosen) this.returnBoard = undefined;
-    this.identity.boards = this.identity.boards.filter((b) => b !== chosen);
-    if (this.identity.lastBoard === id) this.identity.lastBoard = undefined;
+    const drops = [];
+    for (const b of group) {
+      const at = b.pin.board;
+      this.sessions.purge(at);
+      this.starts.purge(at);
+      this.lines.delete(at);
+      this.edits.purge(at);
+      this.boards.delete(at);
+      this.peerLists.delete(at);
+      this.peersLoaded.delete(at);
+      this.peerSigs?.delete(at);
+      drops.push(this.forgetRemembered(at));
+      if (this.composer.board === at) this.composer = emptyDraft(undefined);
+      if (this.returnBoard === b) this.returnBoard = undefined;
+      if (this.identity.lastBoard === at) this.identity.lastBoard = undefined;
+    }
+    const dropped = Promise.all(drops);
+    this.identity.boards = this.identity.boards.filter((b) => !group.includes(b));
     this.boardMenuOpen = false;
     const name = chosen.title || "Paired board";
     try {
@@ -602,7 +654,7 @@ export class Store {
   loadTicketDetail() {
     const board = this.active?.pin.board;
     const card = this.board?.current;
-    const c = this.connection;
+    const c = card ? this.via(card.id) : this.connection;
     if (!board || !this.canLoadTicketDetail || !card?.detail_omitted || document.hidden ||
         (narrow() && !this.detailOpen) || c.has("ticket_detail")) return;
     const key = ticketDetailKey(card);
@@ -617,14 +669,15 @@ export class Store {
   preview() {
     const current = this.board?.current;
     if (document.hidden || !current?.agent || !this.entry) return;
+    const c = this.via(current.id);
     if (this.chatShown) {
-      if (!this.connection.has("transcript"))
-        this.connection.request(
+      if (!c.has("transcript"))
+        c.request(
           { op: "transcript", ticket: current.id, session: current.agent.session, ...tailAsk(this.entry.chatPendingTail || this.entry.chat) },
           this.entry.key,
         );
-    } else if (current.agent.state !== "sleeping" && !this.connection.has("preview"))
-      this.connection.request(
+    } else if (current.agent.state !== "sleeping" && !c.has("preview"))
+      c.request(
         { op: "preview", ticket: current.id, session: current.agent.session },
         this.entry.key,
       );
@@ -644,20 +697,21 @@ export class Store {
   }
   // Whether a ticket's agent has a screen this page can show (T-1208).
   screenShown(ticket) {
-    return !!ticket?.agent && this.live && !["sleeping", "exited", "stopping"].includes(ticket.agent.state);
+    return !!ticket?.agent && this.hostLive(ticket) && !["sleeping", "exited", "stopping"].includes(ticket.agent.state);
   }
   // The page before the held part of the conversation, one ask at a time;
   // asked again once the ask in flight lands.
   older() {
     const entry = this.entry;
     const current = this.board?.current;
-    if (!entry?.chat || entry.chat.floor == null || entry.chatOlder || !current?.agent || !this.live) return;
-    if (this.connection.has("transcript")) {
+    if (!entry?.chat || entry.chat.floor == null || entry.chatOlder || !current?.agent || !this.hostLive(current)) return;
+    const c = this.via(current.id);
+    if (c.has("transcript")) {
       entry.chatWantsOlder = true;
       return;
     }
     entry.chatWantsOlder = false;
-    const id = this.connection.request(
+    const id = c.request(
       { op: "transcript", ticket: current.id, session: current.agent.session, before: entry.chat.floor },
       entry.key,
     );
@@ -682,12 +736,16 @@ export class Store {
       c.request({ op: "foreground", ticket: this.visibleTicket() });
   }
   refresh() {
-    if (!this.connection.has("snapshot")) this.connection.request({ op: "snapshot" });
+    for (const c of this.connections) if (!c.has("snapshot")) c.request({ op: "snapshot" });
   }
   receipts() {
     const c = this.connection;
+    if (!c) return;
     for (const session of this.sessions.entries.values()) {
       if (session.board !== this.active?.pin.board) continue;
+      // Asked of the computer the words went to (T-1618), once it is awake.
+      const c = this.via(session.ticket);
+      if (this.cluster.size > 1 && !c.online) continue;
       // The prompt's receipt and the answer's (T-568), each asked after
       // while no request about it is on its way.
       for (const receipt of [session.receipt, session.answer]) {
@@ -710,31 +768,40 @@ export class Store {
     // A ticket sent before a drop or a reload: ask what became of it, once.
     // A restarted host kept no receipt, so its answer is unknown.
     if (!c?.online) return;
+    // Each asked of the computer it went to (T-1618), once that one is awake.
+    const sentTo = (item) => (item.host && this.cluster.host(item.host)?.conn) || c;
     for (const item of this.sent.unresolved(this.active?.pin.board)) {
-      if (item.incarnation !== c.incarnation)
+      const at = sentTo(item);
+      if (!at.online) continue;
+      if (item.incarnation !== at.incarnation)
         this.onSentReply(item.id, { result: "delivery", status: "unknown" });
-      else if (![...c.pending.values()].some((p) => p.context === sentContext(item)))
-        c.request({ op: "status", command: item.command }, sentContext(item));
+      else if (![...at.pending.values()].some((p) => p.context === sentContext(item)))
+        at.request({ op: "status", command: item.command }, sentContext(item));
     }
     // A note saved over the live channel before a drop or a reload (T-532).
     for (const item of this.noteMail.unresolved(this.active?.pin.board)) {
-      if (item.incarnation !== c.incarnation)
+      const at = sentTo(item);
+      if (!at.online) continue;
+      if (item.incarnation !== at.incarnation)
         this.onNoteReply(item.id, { result: "delivery", status: "unknown" });
-      else if (![...c.pending.values()].some((p) => p.context === noteContext(item)))
-        c.request({ op: "status", command: item.command }, noteContext(item));
+      else if (![...at.pending.values()].some((p) => p.context === noteContext(item)))
+        at.request({ op: "status", command: item.command }, noteContext(item));
     }
     // A start is followed until its session runs: the host's receipt moves
     // on its own, so it is asked after on every tick until it settles.
     for (const item of this.starts.unresolved(this.active?.pin.board)) {
-      if (item.incarnation !== c.incarnation)
+      // A start chosen onto another computer is followed there (T-1618).
+      const at = (item.host && this.cluster.host(item.host)?.conn) || c;
+      if (!at.online) continue;
+      if (item.incarnation !== at.incarnation)
         this.onStartReply(item.ticket, { result: "delivery", status: "unknown" });
-      else if (![...c.pending.values()].some((p) => p.context === startContext(item.ticket)))
-        c.request({ op: "status", command: item.command }, startContext(item.ticket));
+      else if (![...at.pending.values()].some((p) => p.context === startContext(item.ticket)))
+        at.request({ op: "status", command: item.command }, startContext(item.ticket));
     }
   }
   // Permission and dialog answers, bound to the exact ticket, session and request.
   sendInteraction(body, target) {
-    const c = this.connection;
+    const c = this.via(body.ticket);
     if (!this.live || !c.online || !c.features?.includes(body.op) || !target || answerBusy(target))
       return;
     const id = c.request(body, target.key);
@@ -834,7 +901,16 @@ export class Store {
   // op names beside the ticket (a resume's session).
   launch(board, ticket, text, tier, uploads, { op, extra = {}, kind, dropped, saying }) {
     const id = ticket.id;
-    const c = this.connection;
+    // A wake or a resume goes to the computer the session is on, and says so
+    // when it sleeps; a fresh start to the computer picked (T-1618).
+    const route = this.cluster.route(id);
+    if (route?.asleep) {
+      this.say(`Not started: ${route.name} · Asleep. It runs this ticket's agent.`, undefined, undefined, { ticket: id, err: true });
+      this.emit();
+      return false;
+    }
+    const on = !route && op === "start" ? this.startHost(ticket) : undefined;
+    const c = (on && this.cluster.host(on)?.conn) || this.via(id);
     const prompt = text.trim();
     const pick = tierPick(this, ticket, tier);
     const command = c.request(
@@ -848,6 +924,7 @@ export class Store {
       return false;
     }
     const item = this.starts.sent(board, id, command, c.incarnation, ticket.key, kind);
+    if (this.cluster.size > 1) item.host = this.keyOf(c);
     this.say(saying, "clock", undefined, { ticket: id, start: item });
     this.emit();
     return true;
@@ -882,7 +959,7 @@ export class Store {
   }
   keysReach(ticket) {
     const state = ticket?.agent?.state;
-    return this.takesKeys && !!state && !["sleeping", "exited", "stopping"].includes(state);
+    return this.takesKeys && !!state && !["sleeping", "exited", "stopping"].includes(state) && !this.ownerAsleep(ticket);
   }
   // `press` is { key } (a named key) or { text } (typed words).
   sendKeys(press) {
@@ -896,7 +973,7 @@ export class Store {
   // The request both key roads make, and the words for a connection that
   // dropped under it.
   pressKeys(ticket, press, onReply) {
-    const id = this.connection.request(
+    const id = this.via(ticket.id).request(
       { op: "keys", ticket: ticket.id, session: ticket.agent.session, ...press },
       onReply,
     );
@@ -920,7 +997,8 @@ export class Store {
   // dropped. `done(text)` runs once the line went in, for the field.
   get typing() {
     const line = this.typingLine;
-    return !!line && line.connection === this.connection && line.incarnation === this.connection?.incarnation &&
+    const c = line && this.via(line.ticket);
+    return !!line && line.connection === c && line.incarnation === c?.incarnation &&
       Date.now() - line.at < TYPING_MAX_MS;
   }
   typeLine(text, done = () => {}) {
@@ -931,7 +1009,7 @@ export class Store {
       this.emit();
       return false;
     }
-    const c = this.connection;
+    const c = this.via(ticket.id);
     const line = { connection: c, incarnation: c.incarnation, ticket: ticket.id, session: ticket.agent.session, at: Date.now() };
     const finish = () => {
       if (this.typingLine !== line) return;
@@ -1052,7 +1130,18 @@ export class Store {
   edit(ticket, op, body, patch, extra = {}) {
     const board = this.active?.pin.board;
     if (!board || !ticket || !this.canEdit(op)) return false;
-    const command = this.connection.request({ op, ticket: ticket.id, ...body }, "edit");
+    // A session's own (a park, a hand) goes to its computer (T-1618); the
+    // board's edits to the board's lead.
+    const asleep = SESSION_EDITS.includes(op) && this.ownerAsleep(ticket);
+    if (asleep) {
+      this.editError = `Not sent: ${asleep.name} · Asleep. It runs this ticket's agent.`;
+      this.say(this.editError, undefined, undefined, { ticket: ticket.id, err: true });
+      this.emit();
+      return false;
+    }
+    const c = SESSION_EDITS.includes(op) ? this.via(ticket.id) : this.connection;
+    const sent = c.request({ op, ticket: ticket.id, ...body }, "edit");
+    const command = sent === undefined ? undefined : this.editTag(this.keyOf(c), sent);
     if (command === undefined) {
       this.editError = "Not sent: the connection dropped. Try again when your terminal is back.";
       this.say(this.editError, undefined, undefined, { ticket: ticket.id, err: true });
@@ -1064,6 +1153,11 @@ export class Store {
     this.board.tickets = this.edits.wear(board, this.board.tickets, [item]);
     this.sync();
     return true;
+  }
+  // An edit's id: the request's, and on another computer than the paired
+  // one, that computer's with it, as ids are each connection's own.
+  editTag(key, id) {
+    return !key || key === this.active?.pin.board ? id : `${key}#${id}`;
   }
   onEditReply(command, reply) {
     const item = this.edits.take(command);
@@ -1450,10 +1544,12 @@ export class Store {
   // Sealed here and now, so it can wait in this browser, then at the relay,
   // for as long as the host is away. Only the host can open it.
   sealTicket(board, draft, ticket) {
+    // For the board's lead (T-1618): the awake computer, else the paired one.
+    const lead = this.mailLead;
     let envelope;
     try {
       const body = { ...ticket, tags: ticket.tags.map(({ group, name }) => ({ group, name })), written_at: Date.now() };
-      envelope = JSON.parse(this.crypto.mail(JSON.stringify(this.active.pin), JSON.stringify(body)));
+      envelope = JSON.parse(this.crypto.mail(JSON.stringify(this.pinOf(lead)), JSON.stringify(body)));
     } catch {
       draft.error = "Could not seal the ticket in this browser.";
       this.emit();
@@ -1465,6 +1561,7 @@ export class Store {
       return;
     }
     const item = this.sent.add(board, ticket, Date.now(), envelope);
+    if (lead !== board) item.host = lead;
     this.startWhenLanded(draft, item);
     if (draft.replaces) this.sent.remove(draft.replaces);
     dropThumbs(draft);
@@ -1483,7 +1580,7 @@ export class Store {
   // Hand a sealed ticket to the relay, once per socket.
   deposit(item) {
     if (item.status !== "local" || !item.envelope || this.depositing.has(item.id)) return false;
-    if (!this.mailbox?.send({ kind: "deposit", board: this.active.pin.board, envelope: item.envelope })) return false;
+    if (!this.mailbox?.send({ kind: "deposit", board: item.host || this.active.pin.board, envelope: item.envelope })) return false;
     this.depositing.add(item.id);
     return true;
   }
@@ -1493,15 +1590,19 @@ export class Store {
     this.depositing.clear();
     const board = this.active?.pin.board;
     if (!board || !this.sent) return;
-    const asked = [...this.sent.forBoard(board), ...this.noteMail.forBoard(board), ...this.promptMail.forBoard(board)]
-      .filter((i) => i.status === "relay")
-      .map((i) => i.id)
-      .slice(-128);
-    this.mailbox.send({ kind: "sync", board, ids: asked });
+    const atRelay = [...this.sent.forBoard(board), ...this.noteMail.forBoard(board), ...this.promptMail.forBoard(board)]
+      .filter((i) => i.status === "relay");
+    // Each computer's mailbox is its control board's (T-1618).
+    for (const key of this.clusterKeys) {
+      const ids = atRelay.filter((i) => (i.host || board) === key).map((i) => i.id).slice(-128);
+      if (key === board || ids.length) this.mailbox.send({ kind: "sync", board: key, ids });
+    }
     for (const item of this.sent.waiting(board)) this.deposit(item);
     for (const item of this.noteMail.waiting(board)) this.deposit(item);
     for (const item of this.promptMail.waiting(board)) this.deposit(item);
-    this.peeks.again(board);
+    for (const key of this.clusterKeys) this.peeks.again(key);
+    this.rerouting?.clear();
+    this.rerouteMail();
     this.peekShelf();
     this.emit();
   }
@@ -1510,13 +1611,18 @@ export class Store {
   peekShelf() {
     const board = this.active?.pin.board;
     if (!board || this.live || !this.down || this.kept || !this.mailbox?.ready) return;
-    if (this.peeks.want(board)) this.mailbox.send({ kind: "peek", board });
+    for (const key of this.clusterKeys) if (this.peeks.want(key)) this.mailbox.send({ kind: "peek", board: key });
+  }
+  // The computer new away-mail is sealed for: the board's lead.
+  get mailLead() {
+    const board = this.active?.pin.board;
+    return this.cluster.size > 1 && this.live ? this.keyOf(this.connection) || board : board;
   }
   // The shelf's items, opened with the host key this browser pinned: the
   // board first, since a conversation is laid on its agent.
-  onShelf(items) {
+  onShelf(items, key = this.active?.pin.board) {
     if (this.live || !this.active) return;
-    const pin = JSON.stringify(this.active.pin);
+    const pin = JSON.stringify(this.pinOf(key));
     const opened = [];
     for (const item of Array.isArray(items) ? items : []) {
       try {
@@ -1527,7 +1633,20 @@ export class Store {
       }
     }
     opened.sort((a, b) => Number(b.kind === "board") - Number(a.kind === "board"));
-    for (const item of opened) this.takeShelved(item);
+    if (this.cluster.size <= 1) {
+      for (const item of opened) this.takeShelved(item);
+      this.sync();
+      return;
+    }
+    // Every computer's shelf as one (T-1618): the boards merged as live
+    // ones are, the newest notes and conversation page whoever wrote them.
+    (this.shelves ||= new Map()).set(key, opened);
+    const merged = mergeShelves([...this.shelves].map(([host, items]) => ({ host, items })));
+    for (const item of merged.filter((i) => i.kind === "board")) this.cluster.remembered(item.host, item.board, item.at);
+    const board = merged.find((i) => i.kind === "board");
+    const whole = board && this.cluster.merged();
+    if (whole) this.takeShelved({ kind: "board", at: board.at, board: whole.reply });
+    for (const item of merged.filter((i) => i.kind !== "board")) this.takeShelved(item);
     this.sync();
   }
   // Each lands where a live answer would, unless this page holds newer.
@@ -1560,6 +1679,11 @@ export class Store {
     }
   }
   onMail(wire) {
+    // A withdraw this page sent to move the letter to an awake computer.
+    if (wire.kind === "withdrawn" && this.rerouting?.has(wire.id)) {
+      this.onRerouted(wire);
+      return this.sync();
+    }
     const note = wire.id && this.noteMail.get(wire.id);
     if (note) return this.onNoteMail(wire, note);
     const letter = wire.id && this.promptMail.get(wire.id);
@@ -1595,7 +1719,7 @@ export class Store {
         if (editing) this.editWords(item, editing);
         else this.sayOfSent("Unsent. The relay deleted it.");
       } else this.say("Too late to take back: your terminal has it.");
-    } else if (wire.kind === "mailbox" && wire.board === this.active?.pin.board) {
+    } else if (wire.kind === "mailbox" && this.clusterKeys.includes(wire.board)) {
       for (const state of wire.items || []) {
         const mine = this.sent.get(state.id) || this.noteMail.get(state.id) || this.promptMail.get(state.id);
         if (!mine) continue;
@@ -1611,9 +1735,9 @@ export class Store {
           this.persistSent(mine.board);
         }
       }
-    } else if (wire.kind === "shelf" && wire.board === this.active?.pin.board) {
-      this.onShelf(wire.items);
-    } else if (wire.kind === "receipt" && wire.board === this.active?.pin.board) {
+    } else if (wire.kind === "shelf" && this.clusterKeys.includes(wire.board)) {
+      this.onShelf(wire.items, wire.board);
+    } else if (wire.kind === "receipt" && this.clusterKeys.includes(wire.board)) {
       const id = wire.receipt?.id;
       const mine = id && (this.sent.get(id) || this.noteMail.get(id) || this.promptMail.get(id));
       if (mine) this.onReceipt(mine, wire.receipt);
@@ -1625,7 +1749,7 @@ export class Store {
   onReceipt(item, receipt) {
     let body;
     try {
-      body = JSON.parse(this.crypto.receipt(JSON.stringify(this.active.pin), JSON.stringify(receipt)));
+      body = JSON.parse(this.crypto.receipt(JSON.stringify(this.pinOf(item.host)), JSON.stringify(receipt)));
     } catch {
       return;
     }
@@ -1644,7 +1768,7 @@ export class Store {
       this.sayOfSent("Unsent. It never left this browser.");
       this.emit();
     } else if (item.status === "relay") {
-      if (!this.mailbox?.send({ kind: "withdraw", board: this.active.pin.board, id }))
+      if (!this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id }))
         this.say("Unsending needs the relay. Try again when you’re back online.");
       this.emit();
     }
@@ -1677,7 +1801,7 @@ export class Store {
     }
     if (item.status === "relay") {
       const words = { title: item.title, description: item.description, column: item.column, tags: item.tags };
-      if (this.mailbox?.send({ kind: "withdraw", board: this.active.pin.board, id })) item.editing = words;
+      if (this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id })) item.editing = words;
       else this.say("Editing needs the relay. Try again when you’re back online.");
       this.emit();
       return;
@@ -2196,9 +2320,9 @@ export class Store {
   }
   // One request answered as a promise, for an upload's pieces in turn. A
   // dropped connection answers nothing, so it rejects the one waiting.
-  ask(body) {
+  ask(body, conn = this.connection) {
     return new Promise((resolve, reject) => {
-      const id = this.connection?.request(body, (reply) => {
+      const id = conn?.request(body, (reply) => {
         this.asking = undefined;
         resolve(reply);
       });
@@ -2208,14 +2332,14 @@ export class Store {
   }
   // One picture's pieces in order, for a note on `ticket`, or with none
   // for a ticket not filed yet (T-670). `went` hears each piece taken.
-  async uploadPicture(bytes, ticket, current, went = () => {}, attachment) {
+  async uploadPicture(bytes, ticket, current, went = () => {}, attachment, conn = this.connection) {
     let upload;
     let offset = 0;
     do {
       if (!current()) throw new Error("cancelled");
       const { data, end } = pieceOf(bytes, offset);
       const reply = await this.ask({ op: "upload", ...(attachment?.name ? { file: attachment.name, ...(!upload && attachment.staged ? { restart: attachment.staged } : {}) } : {}), ...(ticket ? { ticket } : {}), ...(upload ? { upload } : {}),
-        offset, data, complete: end >= bytes.length });
+        offset, data, complete: end >= bytes.length }, conn);
       if (reply.result !== "uploaded") throw new Error(reply.message || "the terminal refused it");
       upload = reply.upload;
       if (attachment?.name) attachment.staged = upload;
@@ -2228,7 +2352,7 @@ export class Store {
   // number, or nothing once one failed, which the draft says. Each picture
   // holds how much of it went (`up`, 0 to 1) while they go (T-1312): its
   // thumbnail draws that as a ring.
-  async sendPictures(draft, pictures, ticket, current) {
+  async sendPictures(draft, pictures, ticket, current, conn = this.connection) {
     const ids = new Map();
     for (const p of pictures) p.up = 0;
     const settle = () => {
@@ -2242,7 +2366,7 @@ export class Store {
         ids.set(p.n, await this.uploadPicture(p.bytes, ticket, current, (up) => {
           p.up = up;
           this.emit();
-        }, p));
+        }, p, conn));
       }
     } catch (e) {
       settle();
@@ -2327,16 +2451,18 @@ export class Store {
     const uploads = words.uploads || [];
     if (uploads.length && !this.canAddPictures) return "Pictures need your terminal online.";
     if (this.collects && !uploads.length) {
+      const lead = this.mailLead;
       let envelope;
       try {
         const body = { kind: "note", ticket: words.ticket, note: words.note, text: words.text, rev: words.rev,
           written_at: Date.now() };
-        envelope = JSON.parse(this.crypto.mail(JSON.stringify(this.active.pin), JSON.stringify(body)));
+        envelope = JSON.parse(this.crypto.mail(JSON.stringify(this.pinOf(lead)), JSON.stringify(body)));
       } catch {
         return "Could not seal the note in this browser.";
       }
       if (JSON.stringify(envelope).length > MAIL_BYTES) return "Too long to wait at the relay.";
       const item = this.noteMail.add(board, words, Date.now(), envelope);
+      if (lead !== board) item.host = lead;
       if (this.deposit(item)) this.say("Saving…", "clock");
       else this.say("Saved in this browser. It goes out when you’re back online.", "clock");
       return "";
@@ -2421,7 +2547,7 @@ export class Store {
       else this.say("Unsent.");
       this.emit();
     } else if (item.status === "relay") {
-      if (this.mailbox?.send({ kind: "withdraw", board: this.active.pin.board, id })) item.editing = edit;
+      if (this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id })) item.editing = edit;
       else this.say("Taking it back needs the relay.");
       this.emit();
     }
@@ -2473,8 +2599,8 @@ export class Store {
     this.emit();
   }
   tellAgent(ticket, note) {
-    const c = this.connection;
-    if (!this.live || c?.request({ op: "tell_agent", ticket, note }, `tell:${ticket}`) === undefined)
+    const c = this.via(ticket);
+    if (!this.live || !c.online || c?.request({ op: "tell_agent", ticket, note }, `tell:${ticket}`) === undefined)
       this.say("Not sent: your terminal is out of reach.");
     this.emit();
   }
@@ -2527,8 +2653,10 @@ export class Store {
     this.live = false;
     clearAlerts();
     this.pairReady = false;
+    this.cluster.stop(this.base);
+    this.revokedPeers?.clear();
     this.emit();
-    this.connection.connect(undefined, code);
+    this.base.connect(undefined, code);
   }
   switchBoard(id) {
     const chosen = this.identity.boards.find((b) => b.pin.board === id);
@@ -2551,7 +2679,8 @@ export class Store {
     this.identity.lastBoard = chosen.pin.board;
     this.persist();
     if (chosen.revoked) {
-      this.connection.stop();
+      this.cluster.stop(this.base);
+      this.base.stop();
       this.showPairing();
       this.status = "Access revoked. Pair again from the host to restore access.";
       this.emit();
@@ -2565,14 +2694,19 @@ export class Store {
     this.restorePrompts(chosen.pin.board);
     this.reading = undefined;
     this.noteDraft = undefined;
+    this.openCluster(chosen);
     this.sync();
     if (this.kept) return;
-    this.connection.connect(chosen);
+    this.base.connect(chosen);
     this.mailbox?.want(true);
     if (this.mailbox?.ready) this.mailReady();
   }
   async forget() {
-    this.connection.stop();
+    this.cluster.stop(this.base);
+    this.base.stop();
+    this.peerLists.clear();
+    this.peersLoaded.clear();
+    this.revokedPeers?.clear();
     this.sessions.entries.clear();
     this.sessions.targets.clear();
     this.boards.clear();
@@ -2598,7 +2732,7 @@ export class Store {
     const crypto = new this.Browser();
     this.identity = { seed: crypto.seed(), boards: [] };
     crypto.free();
-    this.connection.identity = this.identity;
+    this.base.identity = this.identity;
     this.crypto?.free?.();
     this.crypto = new this.Browser(this.identity.seed);
     if (this.mailbox) Object.assign(this.mailbox, { crypto: this.crypto, identity: this.identity });
@@ -2613,7 +2747,314 @@ export class Store {
     this.emit();
   }
 
+  // ---- the board's other computers (T-1618) -------------------------------
+  peersFor = (entry) => this.peerLists.get(entry.pin.board) || [];
+  // The switcher's rows: one per board, however many computers it is on.
+  get boardRows() {
+    return groupBoards(this.identity?.boards || [], this.peersFor);
+  }
+  // Whether a switcher row is the board on screen.
+  showsBoard(row) {
+    return !!this.active && pairingsOf(this.identity?.boards || [], row, this.peersFor).includes(this.active);
+  }
+  // The board's computers, the paired one first, as the cluster reaches them.
+  members(chosen) {
+    return membersOf(this.identity?.boards || [], chosen, this.peersFor);
+  }
+  // The cluster key of a connection: the computer's control board.
+  keyOf(conn) {
+    for (const h of this.cluster.hosts.values()) if (h.conn === conn) return h.key;
+    return this.active?.pin.board;
+  }
+  // The pin a computer is reached and sealed to.
+  pinOf(key) {
+    return (key && this.cluster.host(key)?.pin) || this.active?.pin;
+  }
+  // The control boards of the board on screen: the paired one first.
+  get clusterKeys() {
+    const own = this.active?.pin.board;
+    return own ? [own, ...[...this.cluster.hosts.keys()].filter((k) => k !== own)] : [];
+  }
+  makePeer(key) {
+    return new Connection({
+      Browser: this.Browser,
+      identity: this.identity,
+      save: () => this.save(),
+      onState: (state) => this.onPeerState(key, state),
+      onReady: () => this.onPeerReady(key),
+      onReply: (reply, original, id) => this.onReply(reply, original, id, key),
+      onLost: () => this.onPeerLost(key),
+    });
+  }
+  // The board's computers for a board just opened: those it knows now, then
+  // those its memory names.
+  openCluster(chosen) {
+    this.cluster.stop(this.base);
+    this.shelves = new Map();
+    this.cluster.preferred = this.startOn;
+    this.joinPeers(chosen);
+    this.restorePeers(chosen);
+  }
+  // Reach each named computer not reached yet; stop those no longer named.
+  joinPeers(chosen) {
+    if (!this.base) return;
+    const started = this.cluster.open(this.members(chosen), this.base);
+    if (this.kept) return;
+    for (const h of started) h.conn.connect({ pin: h.pin, title: chosen.title });
+  }
+  async restorePeers(chosen) {
+    const id = chosen.pin.board;
+    if (!this.storage?.readPeers || this.peersLoaded.has(id)) return;
+    this.peersLoaded.add(id);
+    let saved;
+    try {
+      saved = await this.storage.readPeers(id);
+    } catch {
+      return;
+    }
+    // A forget while the read was out wins over what it found.
+    if (!this.peersLoaded.has(id)) return;
+    for (const key of Array.isArray(saved?.revoked) ? saved.revoked : []) (this.revokedPeers ||= new Set()).add(key);
+    if (!this.peerLists.has(id) && Array.isArray(saved?.peers))
+      this.peerLists.set(id, saved.peers.filter((p) => typeof p?.device === "string" && typeof p.name === "string" &&
+        !this.revokedPeers?.has(p.pin?.board)));
+    // Whose session each ticket was, so words written away go to it.
+    if (!this.cluster.owners.size && saved?.owners && typeof saved.owners === "object")
+      for (const [ticket, key] of Object.entries(saved.owners))
+        if (typeof key === "string" && this.cluster.host(key)) this.cluster.owners.set(ticket, key);
+    if (this.active !== chosen) return;
+    this.joinPeers(chosen);
+    // Each computer's last board, so a reload shows the board at once.
+    for (const [key, kept] of Object.entries(saved?.boards || {}))
+      if (kept?.snapshot && Number.isFinite(kept.at)) this.cluster.remembered(key, kept.snapshot, kept.at);
+    this.remergeCached();
+    this.sync();
+  }
+  persistPeers(id = this.active?.pin.board) {
+    if (!id || !this.storage?.savePeers) return;
+    const peers = (this.peerLists.get(id) || []).map(({ device, name, pin }) => ({ device, name, ...(pin ? { pin } : {}) }));
+    const boards = {};
+    for (const h of this.cluster.hosts.values())
+      if (h.key !== id && h.reply) {
+        const kept = new BoardState();
+        kept.update(h.reply);
+        boards[h.key] = { snapshot: kept.snapshot(), at: h.at };
+      }
+    const value = { peers, boards, owners: Object.fromEntries(this.cluster.owners),
+      ...(this.revokedPeers?.size ? { revoked: [...this.revokedPeers] } : {}) };
+    const signature = JSON.stringify(value);
+    if (this.peerSigs?.get(id) === signature) return;
+    (this.peerSigs ||= new Map()).set(id, signature);
+    this.storage.savePeers(id, value).catch(() => this.peerSigs.delete(id));
+  }
+  // What the paired computer says about itself and the seat's others. Its
+  // list is the authoritative one: a computer it stops naming is dropped.
+  learnHost(chosen, reply) {
+    let changed = false;
+    for (const [field, value] of [["team", reply.team_board], ["device", reply.host_device], ["hostName", reply.host_name]])
+      if (typeof value === "string" && value && chosen[field] !== value) {
+        chosen[field] = value;
+        changed = true;
+      }
+    if (changed) this.persist();
+    const id = chosen.pin.board;
+    const peers = peersOf(reply, chosen.pin.relay).filter((p) => !this.revokedPeers?.has(p.pin?.board));
+    const stable = (list) => JSON.stringify(list.map(({ device, name, pin }) => [device, name, pin || null]));
+    const before = this.peerLists.get(id) || [];
+    this.peerLists.set(id, peers);
+    if (stable(before) === stable(peers)) return;
+    this.joinPeers(chosen);
+    this.persistPeers(id);
+  }
+  // A board from every computer that answered: the board on screen.
+  clusterBoard(key, reply) {
+    const chosen = this.active;
+    if (!chosen || !this.cluster.host(key)) return undefined;
+    this.cluster.took(key, reply);
+    if (key === chosen.pin.board) this.learnHost(chosen, reply);
+    const merged = this.cluster.merged();
+    if (!merged) return undefined;
+    if (this.leadKey !== undefined && this.leadKey !== merged.lead) this.edits.lost();
+    this.leadKey = merged.lead;
+    if (this.cluster.size > 1) this.persistPeers(chosen.pin.board);
+    return { ...merged.reply, tickets: merged.reply.tickets.map((t) => this.asleepCard(t)) };
+  }
+  // A card whose session's computer is asleep takes no words live.
+  asleepCard(ticket) {
+    return ticket.agent && this.ownerAsleep(ticket) ? { ...ticket, agent: { ...ticket.agent, promptable: false } } : ticket;
+  }
+  // The board again from what each computer last said, none of it live.
+  remergeCached() {
+    // The paired computer's remembered board is already the whole board.
+    if (this.cluster.size <= 1 || this.live || !this.active || this.board) return;
+    const merged = this.cluster.merged();
+    if (!merged) return;
+    const at = Math.max(...this.cluster.list().map((h) => h.at || 0));
+    this.board = new BoardState(this.active.selected);
+    this.boards.set(this.active.pin.board, this.board);
+    this.board.update(merged.reply, { cached: true, at });
+  }
+  onPeerReady(key) {
+    const h = this.cluster.host(key);
+    if (!h) return;
+    h.conn.request({ op: "snapshot" });
+    this.receipts();
+  }
+  onPeerState(key, state) {
+    // A computer that revoked this browser is dropped from the board: the
+    // others keep it (T-1618).
+    if (state === "revoked" || state === "unverified") this.forgetPeer(key);
+    else this.emit();
+  }
+  onPeerLost(key) {
+    if (this.cluster.host(key)) this.hostLost(key);
+  }
+  // One computer went away. While another is awake the board stays live on
+  // it: what was on its way to the lost one is unknown until asked again.
+  hostLost(key) {
+    const h = this.cluster.host(key);
+    this.cluster.lost(key);
+    if (this.cluster.size <= 1 || !this.cluster.anyLive) return this.onLost();
+    this.sessions.lost(h?.conn?.incarnation);
+    for (const entry of this.sessions.entries.values()) this.tell(entry);
+    if (this.leadKey === key) {
+      this.edits.lost();
+      this.handCounts = undefined;
+      this.ticketDetail = this.detailAsked = undefined;
+      this.asking?.(new Error("the connection dropped"));
+      this.asking = undefined;
+    }
+    const merged = this.cluster.merged();
+    if (merged && this.board) {
+      this.leadKey = merged.lead;
+      this.board.update({ ...merged.reply, tickets: this.edits.wear(this.active.pin.board, merged.reply.tickets.map((t) => this.asleepCard(t))) });
+    }
+    this.refresh();
+    this.sync();
+  }
+  forgetPeer(key) {
+    const id = this.active?.pin.board;
+    const h = this.cluster.host(key);
+    if (!id || !h || key === id) return;
+    this.peerLists.set(id, (this.peerLists.get(id) || []).filter((p) => p.pin?.board !== key && p.device !== h.device));
+    this.cluster.drop(key, this.base);
+    this.peeks.again(key);
+    // A computer that revoked this browser stays dropped, whatever the
+    // paired one still names, until this board is paired again.
+    (this.revokedPeers ||= new Set()).add(key);
+    this.persistPeers(id);
+    if (this.live) this.refresh();
+    this.sync();
+  }
+  // The computer a start goes to (T-1618): when two or more are awake, the
+  // page offers each; the person's last pick while it is awake, else the
+  // one running fewest agents. A ticket whose session is on a computer goes
+  // there and offers no choice.
+  startChoices(ticket) {
+    if (!ticket || this.cluster.size <= 1 || this.cluster.route(ticket.id)) return [];
+    return this.cluster.startChoices();
+  }
+  startHost(ticket) {
+    const choices = this.startChoices(ticket);
+    if (!choices.length) return undefined;
+    this.cluster.preferred = this.startOn;
+    return this.cluster.startHost() || choices[0].key;
+  }
+  setStartOn(key) {
+    this.startOn = key;
+    this.cluster.preferred = key;
+    remember("mesophon-host", key);
+    this.emit();
+  }
+  // The marks for the board's computers: none on a board on one computer.
+  get hostChips() {
+    return this.cluster.size > 1 ? this.cluster.chips() : [];
+  }
+
+  // Away-mail that waits on an asleep computer while another awake one can
+  // take it live (T-1618): withdrawn there first, and sent live only once the
+  // relay says it removed it, so the asleep one never collects it too.
+  rerouteMail() {
+    const board = this.active?.pin.board;
+    if (!board || this.cluster.size <= 1 || !this.mailbox?.ready) return;
+    const own = (item) => ({ ...item, host: item.host || board });
+    const hosts = this.cluster.list();
+    const lead = this.leadKey;
+    const rows = [
+      ...this.sent.forBoard(board).map((item) => ({ kind: "sent", item })),
+      ...this.noteMail.forBoard(board).map((item) => ({ kind: "note", item })),
+      ...this.promptMail.forBoard(board).map((item) => ({ kind: "prompt", item })),
+    ];
+    (this.rerouting ||= new Map());
+    for (const { item, to, withdraw } of reroutes(rows.map(({ kind, item }) => ({ ...own(item), kind, withdrawing: this.rerouting.has(item.id) || !!item.heldThere })), hosts,
+      (i) => (i.kind === "prompt" ? this.cluster.route(i.ticket)?.key : lead))) {
+      const row = rows.find((r) => r.item.id === item.id);
+      if (this.mailbox.send(withdraw)) this.rerouting.set(item.id, { ...row, to });
+    }
+  }
+  onRerouted(wire) {
+    const reroute = this.rerouting.get(wire.id);
+    this.rerouting.delete(wire.id);
+    // The asleep computer has it already: its own receipt will say, and
+    // nothing asks for it back again.
+    if (!wire.removed) {
+      reroute.item.heldThere = true;
+      return;
+    }
+    const { kind, item, to } = reroute;
+    const c = this.cluster.host(to)?.conn;
+    const name = this.cluster.host(to)?.name || "your other computer";
+    if (kind === "sent") {
+      const id = c?.request({ op: "create", title: item.title, description: item.description, column: item.column,
+        tags: (item.tags || []).map(({ group, name }) => ({ group, name })) }, sentContext(item));
+      if (id === undefined) this.sent.reply(item, { result: "rejected", message: "the connection dropped while it moved to another computer. Send it again." });
+      else {
+        Object.assign(item, { status: "sending", envelope: undefined, host: to });
+        this.sent.sent(item, id, c.incarnation);
+        this.sayOfSent(`Sending to ${name}…`, "clock");
+      }
+      this.persistSent(item.board);
+    } else if (kind === "note") {
+      const id = c?.request({ op: "write_note", ticket: item.ticket, note: item.note, text: item.text, rev: item.rev }, noteContext(item));
+      if (id === undefined) this.noteMail.reply(item, { result: "rejected", message: "the connection dropped while it moved to another computer" });
+      else {
+        Object.assign(item, { status: "sending", envelope: undefined, host: to });
+        this.noteMail.sent(item, id, c.incarnation);
+      }
+      this.persistNotes(item.board);
+    } else {
+      this.promptMail.remove(item.id);
+      const ticket = this.board?.tickets.find((t) => t.id === item.ticket);
+      const entry = ticket && this.sessions.get(item.board, ticket);
+      const id = entry && ticket.agent?.session === item.session
+        ? c?.request({ op: "prompt", ticket: item.ticket, session: item.session, text: item.text, queued: true }, entry.key)
+        : undefined;
+      if (id === undefined) {
+        this.giveBack(item);
+        this.say("Not sent: it could not move to the computer running the agent. Your words are back in the box.",
+          undefined, undefined, this.aboutMail(item, true));
+      } else {
+        this.sessions.sent(entry, id, c.incarnation, "prompt", item.text);
+        this.say(`Sending to ${name}…`, "clock", undefined, this.aboutMail(item));
+      }
+      this.persistPrompts(item.board);
+    }
+  }
+
   // ---- connection callbacks ---------------------------------------------
+  // The paired computer's: while another of the board's computers is awake,
+  // its loss and its retries are that computer's mark, not the page's.
+  onBaseState(state, message) {
+    if (this.cluster.size > 1 && this.cluster.anyLive && ["connecting", "reconnecting", "loading"].includes(state)) {
+      this.emit();
+      return;
+    }
+    return this.onState(state, message);
+  }
+  onBaseLost() {
+    if (this.cluster.size > 1 && this.active) return this.hostLost(this.active.pin.board);
+    this.onLost();
+  }
   async onState(state, message) {
     this.phase = state;
     if (state === "reconnecting") {
@@ -2627,6 +3068,7 @@ export class Store {
       this.status = "Terminal away · waiting for mesimon";
     let revocationSaved;
     if (state === "revoked" || state === "unverified") {
+      this.cluster.stop(this.base);
       if (this.active) {
         this.sessions.purge(this.active.pin.board);
         this.starts.purge(this.active.pin.board);
@@ -2660,6 +3102,7 @@ export class Store {
   onReady(chosen) {
     this.active = chosen;
     this.returnBoard = undefined;
+    if (this.cluster.primary !== chosen.pin.board) this.openCluster(chosen);
     // What the host said about itself, kept for when it is away (T-497).
     const features = this.connection.features;
     const said = Object.entries(KEPT_FEATURES).map(([key, feature]) => [key, !!features?.includes(feature)]);
@@ -2695,7 +3138,8 @@ export class Store {
     this.edits.lost();
     this.sync();
   }
-  onReply(reply, original, id) {
+  // `key` names the computer that answered (T-1618); absent, the paired one.
+  onReply(reply, original, id, key = this.active?.pin.board) {
     if (original?.body.op === "foreground") return;
     if (original?.body.op === "ticket_detail") {
       const board = this.active?.pin.board;
@@ -2721,7 +3165,7 @@ export class Store {
       return;
     }
     if (original?.context === "edit") {
-      this.onEditReply(id, reply);
+      this.onEditReply(this.editTag(key, id), reply);
       return;
     }
     const context = typeof original?.context === "string" ? original.context : "";
@@ -2742,11 +3186,19 @@ export class Store {
     // A refused board answer (T-1008) is said, never waited on: the next
     // tick asks again, and a board that comes clears it.
     if (reply.result === "rejected" && original?.body.op === "snapshot") {
+      // Another computer's refusal is its own; the board's lead speaks.
+      if (this.cluster.size > 1 && key !== this.keyOf(this.connection)) return;
       this.refused = this.status = refusedBoardWords(reply.message);
       this.sync();
       return;
     }
     if (reply.result === "board") {
+      // A board on several computers is one board (T-1618); a board on one
+      // is that computer's answer, as before.
+      if (this.cluster.size > 1 || key !== this.active?.pin.board || reply.team_board || reply.peer_hosts?.length) {
+        reply = this.clusterBoard(key, reply);
+        if (!reply) return;
+      } else this.cluster.took(key, reply);
       this.refused = undefined;
       if (!this.board) {
         this.board = new BoardState(this.active.selected);
@@ -2788,6 +3240,7 @@ export class Store {
       this.foreground();
       this.loadNotes();
       this.sendWaiting();
+      this.rerouteMail();
     } else if (reply.result === "transcript" && original?.body.op === "transcript") {
       const entry = this.sessions.entries.get(original.context);
       if (entry) {
@@ -2825,7 +3278,10 @@ export class Store {
         : original?.body.op === "status"
           ? original.body.command
           : undefined;
-      if (command !== undefined && [session?.receipt, session?.answer].some((r) => r?.id === command)) {
+      // A request id is one computer's: its receipt is the one sent there.
+      const inc = (this.cluster.host(key)?.conn || this.base)?.incarnation;
+      if (command !== undefined && [session?.receipt, session?.answer].some((r) => r?.id === command &&
+          (this.cluster.size <= 1 || r.incarnation === inc))) {
         this.sessions.reply(session, reply, command);
         this.tell(session);
       } else if (reply.result === "rejected" && original?.body.op === "transcript" && session) {
@@ -3103,12 +3559,13 @@ export class Store {
   queueAction(op) {
     const entry = this.entry;
     const current = this.currentTicket;
-    if (!this.live || !current?.agent?.promptable || current.queued == null ||
+    if (!this.hostLive(current) || !current?.agent?.promptable || current.queued == null ||
       (entry.receipt?.waiting && entry.receipt.status !== "queued") ||
       (op === "send_now" && sendRefused(current)))
       return;
-    const id = this.connection.request({ op, ticket: entry.ticket, session: entry.session }, entry.key);
-    if (id !== undefined) this.sessions.sent(entry, id, this.connection.incarnation, op, current.queued);
+    const c = this.via(entry.ticket);
+    const id = c.request({ op, ticket: entry.ticket, session: entry.session }, entry.key);
+    if (id !== undefined) this.sessions.sent(entry, id, c.incarnation, op, current.queued);
     else return this.refuse(entry, "Delivery unknown. Check the agent before trying again.");
     this.sync();
   }
@@ -3160,7 +3617,8 @@ export class Store {
   async sendPicturedPrompt(entry, pictures, starts) {
     const words = entry.draft;
     const current = () => this.entry === entry && entry.draft === words;
-    const ids = await this.sendPictures(entry, pictures, entry.ticket, current);
+    // Up to the computer the words go to (T-1618), where the agent reads them.
+    const ids = await this.sendPictures(entry, pictures, entry.ticket, current, this.via(entry.ticket));
     if (!ids && current() && entry.error) return this.refuseError(entry);
     this.sync();
     if (!ids || !current()) return;
@@ -3196,7 +3654,8 @@ export class Store {
     const agent = this.board?.current?.agent;
     const ticket = this.board.current;
     const pick = tierPick(this, ticket, entry.tier);
-    const id = this.connection.request(
+    const c = this.via(entry.ticket);
+    const id = c.request(
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
@@ -3205,7 +3664,7 @@ export class Store {
       entry.key,
     );
     if (id !== undefined) {
-      this.sessions.sent(entry, id, this.connection.incarnation, "prompt", entry.draft);
+      this.sessions.sent(entry, id, c.incarnation, "prompt", entry.draft);
       // The pick is the ticket's now; the next board says so.
       entry.tier = undefined;
     } else return this.refuse(entry, "Delivery unknown. Check the agent before sending again.");
@@ -3219,7 +3678,9 @@ export class Store {
   // page only: a wake hours later, with nobody watching, is not asked for.
   mailsPrompt(ticket) {
     const agent = ticket?.agent;
-    return !this.live && this.collects && !!this.active?.mailPrompts && !!agent && !["sleeping", "exited"].includes(agent.state);
+    // On a board on several computers, the ticket's own computer asleep is
+    // away too (T-1618): its words wait for it, never another's agent.
+    return !this.hostLive(ticket) && this.collects && !!this.active?.mailPrompts && !!agent && !["sleeping", "exited"].includes(agent.state);
   }
   // The ticket's letter on its way, or lost: one at a time, as the host
   // keeps one queued ask per ticket.
@@ -3268,10 +3729,12 @@ export class Store {
       return;
     }
     const { session, provider } = ticket.agent;
+    // For the computer the session runs on (T-1618).
+    const owner = this.cluster.route(ticket.id)?.key;
     let envelope;
     try {
       const body = { kind: "prompt", ticket: ticket.id, session, text, written_at: Date.now() };
-      envelope = JSON.parse(this.crypto.mail(JSON.stringify(this.active.pin), JSON.stringify(body)));
+      envelope = JSON.parse(this.crypto.mail(JSON.stringify(this.pinOf(owner)), JSON.stringify(body)));
     } catch {
       this.refuse(entry, "Could not seal the message in this browser.");
       return;
@@ -3286,6 +3749,7 @@ export class Store {
     }
     const board = this.active.pin.board;
     const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text }, envelope);
+    if (owner && owner !== board) item.host = owner;
     entry.draft = "";
     entry.delivery = "";
     this.persistPrompts(board);
@@ -3365,7 +3829,7 @@ export class Store {
     const item = this.promptMail.get(id);
     if (!item) return;
     if (item.status === "relay") {
-      if (!this.mailbox?.send({ kind: "withdraw", board: this.active.pin.board, id }))
+      if (!this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id }))
         this.say("Taking it back needs the relay. Try again when you’re back online.", undefined, undefined, this.aboutMail(item, true));
       this.emit();
       return;
@@ -3460,14 +3924,14 @@ export class Store {
         this.status = "Checking the connection…";
       }
       this.sync();
-      this.connection.tick();
+      for (const c of this.connections) c.tick();
       this.refresh();
       this.preview();
     }
   }
   tick() {
     if (!this.connection) return;
-    this.connection.tick();
+    for (const c of this.connections) c.tick();
     this.foreground();
     if (!document.hidden && this.connection.online) {
       this.refresh();
@@ -3516,9 +3980,9 @@ export class Store {
       Browser: this.Browser,
       identity,
       save: () => this.save(),
-      onState: (state, message) => this.onState(state, message),
+      onState: (state, message) => this.onBaseState(state, message),
       onReply: (reply, original, id) => this.onReply(reply, original, id),
-      onLost: () => this.onLost(),
+      onLost: () => this.onBaseLost(),
       onReady: (chosen) => this.onReady(chosen),
     });
     this.pairReady = true;

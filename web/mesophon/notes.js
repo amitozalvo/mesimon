@@ -222,7 +222,7 @@ export class NoteMail {
   stored(board) {
     return this.forBoard(board)
       .filter((i) => statuses.includes(i.status))
-      .map(({ id, ticket, key, note, name, rev, text, at, status, envelope, command, incarnation, message, stale }) => ({
+      .map(({ id, ticket, key, note, name, rev, text, at, status, envelope, command, incarnation, message, stale, host }) => ({
         id,
         ticket,
         key,
@@ -237,6 +237,8 @@ export class NoteMail {
         incarnation,
         message,
         stale,
+        // The board's computer whose mailbox holds it (T-1618).
+        ...(host ? { host } : {}),
       }));
   }
   restore(board, stored) {
@@ -263,6 +265,7 @@ export class NoteMail {
         incarnation: typeof s.incarnation === "string" ? s.incarnation : undefined,
         message: typeof s.message === "string" ? s.message : "",
         stale: isRow(s.stale) ? s.stale : undefined,
+        ...(typeof s.host === "string" ? { host: s.host } : {}),
       });
     }
   }

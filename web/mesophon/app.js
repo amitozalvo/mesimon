@@ -19,6 +19,8 @@ try {
   // before it meant something else, and is dropped (T-1219).
   localStorage.removeItem("mesophon-output");
   store.outputView = localStorage.getItem("mesophon-view") === "raw" ? "raw" : "chat";
+  // The computer a start went to last, on a board on several (T-1618).
+  store.startOn = localStorage.getItem("mesophon-host") || undefined;
 } catch {
   /* System appearance remains usable when preferences are unavailable. */
 }

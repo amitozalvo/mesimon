@@ -15,6 +15,7 @@ const PAGE = [
   "./app.js",
   "./awareness.js",
   "./board.js",
+  "./cluster.js",
   "./compose.js",
   "./connection.js",
   "./detail.js",

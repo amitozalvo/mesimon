@@ -124,7 +124,7 @@ export class Sent {
     const kept = mine.filter((i) => settled.includes(i.status)).slice(-KEEP);
     return mine
       .filter((i) => !settled.includes(i.status) || kept.includes(i))
-      .map(({ id, title, description, column, tags, at, status, envelope, command, incarnation, key, ticket, message, picked }) => ({
+      .map(({ id, title, description, column, tags, at, status, envelope, command, incarnation, key, ticket, message, picked, host }) => ({
         id,
         title,
         description: settled.includes(status) ? "" : description,
@@ -139,6 +139,8 @@ export class Sent {
         ticket,
         message,
         picked,
+        // The board's computer whose mailbox holds it (T-1618).
+        ...(host ? { host } : {}),
       }));
   }
   // Put back what the last page kept, beside anything sent since it loaded.
@@ -164,6 +166,7 @@ export class Sent {
         envelope: status === "local" ? envelope : undefined,
         command: Number.isInteger(s.command) ? s.command : undefined,
         incarnation: typeof s.incarnation === "string" ? s.incarnation : undefined,
+        ...(typeof s.host === "string" ? { host: s.host } : {}),
         key: typeof s.key === "string" ? s.key : "",
         ticket: typeof s.ticket === "string" ? s.ticket : "",
         message: typeof s.message === "string" ? s.message : "",

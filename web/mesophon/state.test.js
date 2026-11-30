@@ -2606,3 +2606,424 @@ test("a joined board offers no agent, workspace or crown, and a viewer's offers 
   kept.update(board.snapshot());
   assert.equal(kept.readOnly && kept.contentOnly, true, "a remembered viewer's board stays read-only");
 });
+
+// ---- one board on several computers (T-1618) --------------------------------
+import { MAX_HOSTS, Cluster, groupBoards, hostChips, membersOf, mergeBoards, mergeShelves, ownerOf, pairingsOf, peerPin, peersOf, pickStartHost, reroutes } from "./cluster.js";
+
+const HEX = (c, n = 32) => c.repeat(n);
+const peerHost = (c, name, extra = {}) => ({
+  device: HEX(c), display_name: name, control_board: HEX(c.toUpperCase() === c ? c.toLowerCase() : c, 32).replace(/./, "b"),
+  host_sign: HEX(c, 64), host_kex: HEX(c, 64), grant: HEX(c, 32).replace(/./, "9"), ...extra,
+});
+
+test("a peer's pin is synthesized only from complete pin material, with the pairing's relay (T-1618)", () => {
+  const p = { device: HEX("d"), display_name: "Studio", control_board: HEX("c"), grant: HEX("e"), host_sign: HEX("a", 64), host_kex: HEX("f", 64) };
+  assert.deepEqual(peerPin(p, "wss://relay.example"), {
+    board: HEX("c"), grant: HEX("e"), host: { sign: HEX("a", 64), kex: HEX("f", 64) }, relay: "wss://relay.example",
+  });
+  assert.equal(peerPin(p).relay, undefined, "no relay to default to, none named");
+  assert.equal(peerPin({ ...p, relay: "wss://own" }, "wss://relay.example").relay, "wss://own");
+  for (const missing of ["control_board", "grant", "host_sign", "host_kex"])
+    assert.equal(peerPin({ ...p, [missing]: undefined }), undefined, `no pin without ${missing}`);
+  assert.equal(peerPin({ ...p, grant: "not hex!" }), undefined, "material that is not hex is no pin");
+  // The reply's list: itself left out, a repeat once, a pinless computer named.
+  const reply = { host_device: HEX("1"), peer_hosts: [
+    { ...p, online: true, tickets: ["t1", 7] }, { ...p }, { device: HEX("1"), display_name: "Me" },
+    { device: HEX("2"), display_name: "  " },
+  ] };
+  const peers = peersOf(reply, "wss://r");
+  assert.deepEqual(peers.map((x) => [x.device, x.name, !!x.pin, x.online, x.tickets]), [
+    [HEX("d"), "Studio", true, true, ["t1"]],
+    [HEX("2"), "Another computer", false, false, []],
+  ]);
+});
+
+test("pairings of one team board are one switcher row; forget reaches each of them (T-1618)", () => {
+  const a = { pin: { board: "ctl-a" }, team: "team-1", title: "Repo" };
+  const b = { pin: { board: "ctl-b" }, team: "team-1", title: "Repo" };
+  const other = { pin: { board: "ctl-x" }, title: "Other" };
+  const legacy = { pin: { board: "ctl-y" }, title: "Legacy" };
+  const found = { pin: { board: "ctl-c" }, title: "Repo" };
+  const peers = new Map([["ctl-a", [{ device: "c", name: "Studio", pin: { board: "ctl-c" } }]]]);
+  const peersFor = (e) => peers.get(e.pin.board) || [];
+  assert.deepEqual(groupBoards([a, other, b, legacy, found], peersFor), [a, other, legacy]);
+  assert.deepEqual(pairingsOf([a, other, b, legacy, found], b, peersFor), [a, b], "b's row holds a and b");
+  assert.deepEqual(pairingsOf([a, other, b, legacy, found], a, peersFor), [a, b, found], "a also named c");
+  assert.deepEqual(groupBoards([other, legacy]), [other, legacy], "boards on one computer are as they were");
+});
+
+test("a board is reached on at most three computers, the paired one first, each once (T-1618)", () => {
+  const a = { pin: { board: "ctl-a" }, team: "t", device: "da", hostName: "MacBook" };
+  const b = { pin: { board: "ctl-b" }, team: "t", device: "db" };
+  const peers = [
+    { device: "db", name: "Studio", pin: { board: "ctl-b2" } }, // b again, by device
+    { device: "dc", name: "Mini", pin: { board: "ctl-c" } },
+    { device: "dd", name: "Air", pin: { board: "ctl-d" } },
+    { device: "de", name: "Pinless" },
+  ];
+  const members = membersOf([a, b], a, () => peers);
+  assert.equal(MAX_HOSTS, 3);
+  assert.deepEqual(members.map((m) => [m.key, m.device, m.paired]), [["ctl-a", "da", true], ["ctl-b", "db", true], ["ctl-c", "dc", false]]);
+  assert.deepEqual(membersOf([{ pin: { board: "solo" } }], { pin: { board: "solo" } }, () => []).map((m) => m.key), ["solo"]);
+});
+
+const card = (id, agent, extra = {}) => ({ id, key: `T-${id}`, title: id, column: "TODO", agent, ...extra });
+const working = (session, state = "working") => ({ session, provider: "claude", state, promptable: true });
+
+test("tickets are one card by ULID: the session's computer's version, else the newest awake one (T-1618)", () => {
+  const a = { key: "A", device: "da", live: true, at: 10, reply: { title: "Repo", columns: ["TODO"], tickets: [
+    card("u1", null), card("u2", working("sa")), card("u3", null, { title: "old" }), card("u5", null)] } };
+  const b = { key: "B", device: "db", live: true, at: 20, reply: { title: "Repo (B)", columns: ["TODO"], tickets: [
+    card("u1", working("sb")), card("u2", null), card("u3", null, { title: "new" }), card("u4", null)],
+    peer_hosts: [{ device: "da", tickets: ["u5"] }] } };
+  const m = mergeBoards([a, b], "A");
+  assert.equal(m.lead, "A", "the paired computer speaks for the board while awake");
+  assert.equal(m.reply.title, "Repo");
+  assert.deepEqual(m.reply.tickets.map((t) => t.id), ["u1", "u2", "u3", "u5", "u4"], "the lead's order, then the rest");
+  assert.equal(m.reply.tickets[0].agent.session, "sb", "u1's session is B's");
+  assert.equal(m.reply.tickets[1].agent.session, "sa", "u2's session is A's");
+  assert.equal(m.reply.tickets[2].title, "new", "no session: the newest board's card");
+  assert.deepEqual([...m.owners], [["u1", "B"], ["u2", "A"], ["u5", "A"]], "u5 named as running on A by B's board");
+  assert.equal(ownerOf("u4", [a, b]), undefined);
+  // A higher revision wins over a fresher board where a host says one.
+  const ra = { ...a, reply: { ...a.reply, tickets: [card("u3", null, { title: "rev 5", rev: 5 })] } };
+  const rb = { ...b, reply: { ...b.reply, tickets: [card("u3", null, { title: "rev 4", rev: 4 })] } };
+  assert.equal(mergeBoards([ra, rb], "A").reply.tickets[0].title, "rev 5");
+  // The paired computer asleep: the awake one speaks, with no wall between.
+  const m2 = mergeBoards([{ ...a, live: false }, b], "A");
+  assert.equal(m2.lead, "B");
+  assert.equal(m2.reply.tickets.length, 5, "nothing drops when one computer sleeps");
+  assert.equal(m2.reply.tickets.find((t) => t.id === "u2").agent.session, "sa", "A's session is still A's, asleep");
+});
+
+test("a start goes to the person's pick while awake, else the least busy awake computer (T-1618)", () => {
+  const busy = { key: "A", live: true, reply: { tickets: [card("1", working("s1")), card("2", working("s2"))] } };
+  const calm = { key: "B", live: true, reply: { tickets: [card("3", working("s3", "sleeping")), card("4", null)] } };
+  const off = { key: "C", live: false, reply: { tickets: [] } };
+  assert.equal(pickStartHost([busy, calm, off]), "B");
+  assert.equal(pickStartHost([busy, calm, off], "A"), "A", "the sticky pick, awake");
+  assert.equal(pickStartHost([busy, calm, off], "C"), "B", "a sticky pick asleep is passed over");
+  assert.equal(pickStartHost([off]), undefined);
+});
+
+test("host chips are monochrome words, and a board on one computer draws none (T-1618)", () => {
+  assert.deepEqual(hostChips([{ key: "A", name: "MacBook", live: true, reply: { tickets: [card("1", working("s"))] } }]), []);
+  const chips = hostChips([
+    { key: "A", name: "MacBook", live: true, reply: { tickets: [card("1", working("s"))] } },
+    { key: "B", name: "Studio", live: true, reply: { tickets: [card("2", working("t", "needs attention"))] } },
+    { key: "C", name: "Mini", live: false, reply: { tickets: [card("3", working("u"))] } },
+    { key: "D", name: "Air", live: true, reply: { tickets: [card("4", working("v", "idle"))] } },
+  ]);
+  assert.deepEqual(chips.map((c) => `${c.name} · ${c.state}`), ["MacBook · Running", "Studio · Needs you", "Mini · Asleep", "Air · Idle"]);
+});
+
+test("every computer's shelf is one: the newest board, notes and page whoever wrote them (T-1618)", () => {
+  const merged = mergeShelves([
+    { host: "A", items: [{ kind: "board", at: 5, board: { tickets: [] } }, { kind: "notes", at: 9, ticket: "t1" },
+      { kind: "transcript", at: 3, ticket: "t1", session: "s" }] },
+    { host: "B", items: [{ kind: "board", at: 7, board: { tickets: [] } }, { kind: "notes", at: 4, ticket: "t1" },
+      { kind: "notes", at: 2, ticket: "t2" }, { kind: "transcript", at: 8, ticket: "t1", session: "s" }] },
+  ]);
+  assert.deepEqual(merged.map((i) => [i.kind, i.host, i.at, i.ticket]), [
+    ["board", "B", 7, undefined], ["notes", "A", 9, "t1"], ["notes", "B", 2, "t2"], ["transcript", "B", 8, "t1"],
+  ]);
+});
+
+test("away-mail on an asleep computer is withdrawn there before an awake one takes it live (T-1618)", () => {
+  const hosts = [{ key: "A", live: false }, { key: "B", live: true }];
+  const items = [
+    { id: "m1", host: "A", status: "relay", ticket: "t1" },
+    { id: "m2", host: "A", status: "local", ticket: "t1" }, // not at the relay yet
+    { id: "m3", host: "B", status: "relay", ticket: "t1" }, // the awake one collects its own
+    { id: "m4", host: "A", status: "relay", ticket: "t9" }, // no awake computer for it
+    { id: "m5", host: "A", status: "relay", ticket: "t1", withdrawing: true },
+  ];
+  const plan = reroutes(items, hosts, (i) => (i.ticket === "t1" ? "B" : undefined));
+  assert.deepEqual(plan.map((p) => [p.item.id, p.to, p.withdraw]), [["m1", "B", { kind: "withdraw", board: "A", id: "m1" }]]);
+});
+
+// A connection as the store drives it, answering nothing by itself.
+function fakeConnection(name, online = false) {
+  return {
+    name, online, incarnation: `inc-${name}`, next: 1, pending: new Map(), sent: [], connects: [],
+    features: ["start", "keys", "transcript", "preview", "park", "move", "lower_hand_by_id", "create", "notes", "permission"],
+    connect(entry) { this.connects.push(entry); },
+    stop() { this.online = false; },
+    tick() {},
+    has(op) { return [...this.pending.values()].some((p) => p.body.op === op); },
+    request(body, context) {
+      if (!this.online) return undefined;
+      const id = this.next++;
+      this.pending.set(id, { body, context });
+      this.sent.push(body);
+      return id;
+    },
+  };
+}
+function clusterStore(t, { mailPrompts = false } = {}) {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+    delete globalThis.localStorage;
+  });
+  globalThis.document = { hidden: false, documentElement: { dataset: {} }, getElementById: () => ({ replaceChildren() {} }) };
+  globalThis.matchMedia = () => ({ matches: false });
+  // The away sheet was read once already.
+  globalThis.localStorage = { getItem: (k) => (k === "mesophon-away-explained" ? "1" : null), setItem() {}, removeItem() {} };
+  const store = new Store(null);
+  for (const method of ["emit", "rememberBoard", "loadNotes", "sendWaiting", "persist", "foreground"]) t.mock.method(store, method, () => {});
+  const said = [];
+  for (const method of ["say", "sayOfSent"]) t.mock.method(store, method, (text) => said.push(text));
+  const saved = [];
+  const dropped = [];
+  store.storage = {
+    readPeers: async () => undefined,
+    savePeers: async (board, value) => saved.push([board, value]),
+    dropBoards: async (board) => dropped.push(board),
+    save: async () => {},
+    saveSent: async () => {},
+    saveNotes: async () => {},
+    savePrompts: async () => {},
+    saveBoard: async () => {},
+  };
+  const peers = new Map();
+  t.mock.method(store, "makePeer", (key) => {
+    const c = fakeConnection(key);
+    peers.set(key, c);
+    return c;
+  });
+  const entry = { pin: { board: "ctl-a", relay: "wss://relay" }, title: "Repo", collects: true, mailPrompts };
+  store.identity = { boards: [entry] };
+  store.active = entry;
+  const base = fakeConnection("A", true);
+  store.connection = base;
+  store.crypto = { mail: (pin, body) => JSON.stringify({ id: `env-${JSON.parse(body).kind || "ticket"}-${Math.random()}`, pin: JSON.parse(pin), body: JSON.parse(body) }) };
+  const mail = [];
+  store.mailbox = { ready: true, send: (frame) => (mail.push(frame), true), want() {} };
+  store.openCluster(entry);
+  return { store, base, peers, entry, saved, dropped, mail, said };
+}
+const studio = { device: HEX("b"), display_name: "Studio", control_board: HEX("c"), grant: HEX("e"), host_sign: HEX("a", 64), host_kex: HEX("f", 64) };
+const boardOf = (tickets, extra = {}) => ({ result: "board", title: "Repo", columns: ["TODO", "DONE"], tickets, ...extra });
+
+test("a board on one computer is that computer's board, with no chips and no second socket (T-1618)", (t) => {
+  const { store, base, peers } = clusterStore(t);
+  const tickets = [card("u1", working("s1")), card("u2", null)];
+  store.onReply(boardOf(tickets));
+  assert.equal(store.board.tickets.length, 2);
+  assert.deepEqual(store.hostChips, []);
+  assert.equal(peers.size, 0);
+  assert.equal(store.connection, base);
+  assert.deepEqual(store.startChoices(store.board.tickets[1]), []);
+  store.preview();
+  assert.equal(store.via("u1"), base);
+});
+
+test("a seat's other computer is reached with this browser's keys, kept, and its tickets join one board (T-1618)", (t) => {
+  const { store, base, peers, saved } = clusterStore(t);
+  const own = { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [{ ...studio, online: true, tickets: ["u2"] }] };
+  store.onReply(boardOf([card("u1", working("s1")), card("u2", null), card("u3", null)], own));
+  assert.equal(store.active.team, HEX("7"), "the pairing learns its team board");
+  assert.equal(store.active.hostName, "MacBook");
+  const b = peers.get(HEX("c"));
+  assert(b, "the peer's connection was made");
+  assert.deepEqual(b.connects[0].pin, { board: HEX("c"), grant: HEX("e"), host: { sign: HEX("a", 64), kex: HEX("f", 64) }, relay: "wss://relay" });
+  const kept = saved.at(-1);
+  assert.equal(kept[0], "ctl-a");
+  assert.deepEqual(kept[1].peers.map((p) => [p.device, p.name, p.pin.board]), [[HEX("b"), "Studio", HEX("c")]], "pins kept for a reload");
+  b.online = true;
+  store.onPeerReady(HEX("c"));
+  assert.deepEqual(b.sent.map((r) => r.op), ["snapshot"]);
+  store.onReply(boardOf([card("u1", null), card("u2", working("s2")), card("u4", null)], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+  assert.deepEqual(store.board.tickets.map((t) => t.id), ["u1", "u2", "u3", "u4"], "one board, each ticket once");
+  assert.equal(store.board.tickets.find((t) => t.id === "u2").agent.session, "s2");
+  assert.deepEqual(store.hostChips.map((c) => `${c.name} · ${c.state}`), ["MacBook · Running", "Studio · Running"]);
+  // Live actions go to the session's computer; the board's own to the lead.
+  assert.equal(store.via("u2"), b);
+  assert.equal(store.via("u1"), base);
+  store.board.selected = "u2";
+  store.sync();
+  store.preview();
+  assert.equal(b.sent.at(-1).op, "transcript");
+  assert.equal(b.sent.at(-1).session, "s2");
+  const sentOnA = base.sent.length;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  store.sendKeys({ key: "escape" });
+  assert.deepEqual([b.sent.at(-1).op, b.sent.at(-1).ticket], ["keys", "u2"]);
+  store.parkAgent("u2");
+  assert.equal(b.sent.at(-1).op, "park", "a park goes to the session's computer");
+  store.moveTicket("u2", "DONE");
+  assert.equal(base.sent.at(-1).op, "move", "a board edit goes to the paired computer");
+  assert.equal(base.sent.length, sentOnA + 1);
+});
+
+test("one computer asleep: the board stays live on the other, and its own tickets say Asleep (T-1618)", (t) => {
+  const { store, base, peers, mail, said } = clusterStore(t, { mailPrompts: true });
+  store.onReply(boardOf([card("u1", working("s1")), card("u2", null)], { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook",
+    peer_hosts: [studio] }));
+  const b = peers.get(HEX("c"));
+  b.online = true;
+  store.onReply(boardOf([card("u1", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }), undefined, undefined, HEX("c"));
+  // The paired computer sleeps.
+  base.online = false;
+  store.onBaseLost();
+  store.onBaseState("reconnecting", "Reconnecting…");
+  assert.equal(store.live, true, "no offline wall while Studio is awake");
+  assert.equal(store.connection, b, "the board speaks over Studio");
+  assert.deepEqual(store.hostChips.map((c) => `${c.name} · ${c.state}`), ["MacBook · Asleep", "Studio · Running"]);
+  const u1 = store.board.tickets.find((t) => t.id === "u1");
+  assert.equal(u1.agent.session, "s1", "MacBook's ticket keeps its card");
+  assert.equal(u1.agent.promptable, false, "and takes no live words");
+  assert.equal(store.ownerAsleep(u1).name, "MacBook");
+  assert.equal(store.keysReach(u1), false);
+  // Its words are never sent to Studio: they wait at the relay for MacBook.
+  store.board.selected = "u1";
+  store.sync();
+  assert.equal(store.mailsPrompt(u1), true);
+  const before = b.sent.length;
+  store.entry.draft = "carry on";
+  store.submitPrompt();
+  assert.equal(b.sent.length, before, "nothing went to Studio");
+  const letter = store.promptMail.of("ctl-a", "u1");
+  assert(letter, "sealed for the relay");
+  assert.equal(JSON.parse(JSON.stringify(letter.envelope)).pin.board, "ctl-a", "sealed to MacBook's pin");
+  assert.equal(mail.at(-1).kind, "deposit");
+  assert.equal(mail.at(-1).board, "ctl-a", "into MacBook's mailbox");
+  // A start of u1's sleeping session would also go to MacBook: refused, said.
+  store.board.tickets = store.board.tickets.map((t) => (t.id === "u1" ? { ...t, agent: { ...t.agent, state: "sleeping" } } : t));
+  assert.equal(store.startAgent("u1"), false);
+  assert.match(said.at(-1), /MacBook · Asleep/);
+  // A new ticket filed now is sealed for the awake computer.
+  store.sealTicket("ctl-a", store.draft(), { title: "New", description: "", column: "TODO", tags: [] });
+  assert.equal(mail.at(-1).board, HEX("c"), "Studio's mailbox");
+  assert.equal(store.sent.forBoard("ctl-a").at(-1).host, HEX("c"));
+});
+
+test("a start offers each awake computer, the sticky pick first, and goes straight to it (T-1618)", (t) => {
+  const { store, base, peers } = clusterStore(t);
+  store.onReply(boardOf([card("u1", working("s1")), card("u3", working("s3")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+  const b = peers.get(HEX("c"));
+  b.online = true;
+  store.onReply(boardOf([card("new", null)], { host_device: HEX("b"), host_name: "Studio" }), undefined, undefined, HEX("c"));
+  const fresh = store.board.tickets.find((t) => t.id === "new");
+  assert.deepEqual(store.startChoices(fresh).map((c) => c.name), ["MacBook", "Studio"]);
+  assert.equal(store.startHost(fresh), HEX("c"), "Studio runs fewer agents");
+  assert.deepEqual(store.startChoices(store.board.tickets[0]), [], "a ticket with a session goes to its computer");
+  t.mock.method(store, "say", () => {});
+  globalThis.localStorage = { setItem() {} };
+  t.after(() => delete globalThis.localStorage);
+  store.setStartOn("ctl-a");
+  assert.equal(store.startHost(fresh), "ctl-a", "the person's pick sticks while it is awake");
+  store.startAgent("new");
+  assert.deepEqual([base.sent.at(-1).op, base.sent.at(-1).ticket], ["start", "new"]);
+  assert.equal(base.sent.at(-1).host, undefined, "straight to MacBook's own connection");
+  store.starts.purge("ctl-a");
+  store.setStartOn(HEX("c"));
+  store.startAgent("new");
+  assert.deepEqual([b.sent.at(-1).op, b.sent.at(-1).ticket], ["start", "new"]);
+  assert.equal(store.startOf(fresh).host, HEX("c"), "its receipt is followed on Studio");
+  // Studio sleeps: one awake computer is no choice.
+  b.online = false;
+  store.onPeerLost(HEX("c"));
+  assert.deepEqual(store.startChoices(fresh), []);
+});
+
+test("withdraw first: a letter waiting on the asleep computer goes live only once the relay removed it (T-1618)", (t) => {
+  const { store, base, peers, mail } = clusterStore(t);
+  store.onReply(boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  const b = peers.get(HEX("c"));
+  // Sealed while everything slept: a ticket for MacBook's mailbox, at the relay.
+  const item = store.sent.add("ctl-a", { title: "Filed away", description: "words", column: "TODO", tags: [] }, 1, { id: "env-1" });
+  store.sent.deposited(item);
+  const kept = store.sent.add("ctl-a", { title: "Collected", description: "", column: "TODO", tags: [] }, 2, { id: "env-2" });
+  store.sent.deposited(kept);
+  base.online = false;
+  store.onBaseLost();
+  b.online = true;
+  store.onReply(boardOf([card("u1", null)], { host_device: HEX("b"), host_name: "Studio" }), undefined, undefined, HEX("c"));
+  const withdraws = mail.filter((f) => f.kind === "withdraw");
+  assert.deepEqual(withdraws, [{ kind: "withdraw", board: "ctl-a", id: "env-1" }, { kind: "withdraw", board: "ctl-a", id: "env-2" }]);
+  assert(!b.sent.some((r) => r.op === "create"), "nothing live before the relay answers");
+  store.onMail({ kind: "withdrawn", id: "env-2", removed: false });
+  assert(!b.sent.some((r) => r.op === "create"), "MacBook collected it: never sent twice");
+  assert.equal(kept.status, "relay");
+  store.onMail({ kind: "withdrawn", id: "env-1", removed: true });
+  assert.deepEqual(b.sent.filter((r) => r.op === "create").map((r) => r.title), ["Filed away"]);
+  assert.deepEqual([item.status, item.host], ["sending", HEX("c")]);
+  // A later board asks nothing back again.
+  mail.length = 0;
+  store.onReply(boardOf([card("u1", null)], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+  assert.deepEqual(mail.filter((f) => f.kind === "withdraw"), []);
+  // MacBook wakes and leads again: the moved ticket is still asked after on
+  // Studio, which has it, never marked unknown by MacBook.
+  base.online = true;
+  store.onReply(boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  assert.equal(store.connection, base);
+  b.pending.clear(); // its answer was lost: the page asks after it
+  store.receipts();
+  assert.equal(item.status, "sending");
+  assert.deepEqual(b.sent.filter((r) => r.op === "status").map((r) => r.command), [item.command]);
+});
+
+test("all asleep: every computer's shelf makes one board, and each answer opens with its own pin (T-1618)", (t) => {
+  const { store, base, peers, mail } = clusterStore(t);
+  store.onReply(boardOf([card("u1", working("s1"))], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  const b = peers.get(HEX("c"));
+  base.online = false;
+  store.onBaseLost();
+  store.onState("reconnecting", "Reconnecting…");
+  assert.equal(store.live, false);
+  store.down = true;
+  mail.length = 0;
+  store.peeks.again();
+  store.peekShelf();
+  assert.deepEqual(mail.map((f) => [f.kind, f.board]), [["peek", "ctl-a"], ["peek", HEX("c")]]);
+  const opened = [];
+  store.crypto.shelf = (pin, item) => {
+    opened.push(JSON.parse(pin).board);
+    return JSON.stringify(JSON.parse(item).body);
+  };
+  // Written after the page last saw either computer live.
+  const now = Date.now() + 1000;
+  const shelfBoard = (tickets, at, extra) => ({ body: { kind: "board", at, board: boardOf(tickets, extra) } });
+  store.onMail({ kind: "shelf", board: "ctl-a", items: [shelfBoard([card("u1", working("s1")), card("u2", null)], now + 100, { host_device: HEX("a") })] });
+  store.onMail({ kind: "shelf", board: HEX("c"), items: [shelfBoard([card("u2", working("s2")), card("u3", null)], now + 200, { host_device: HEX("b") }),
+    { body: { kind: "notes", at: now + 210, ticket: "u2", notes: { result: "notes", notes: [] } } }] });
+  assert.deepEqual(opened, ["ctl-a", HEX("c"), HEX("c")], "each shelf opened with its own computer's pin");
+  // The newest board leads; each ticket's session is its own computer's.
+  assert.deepEqual(store.board.tickets.map((t) => [t.id, t.agent?.session]), [["u2", "s2"], ["u3", undefined], ["u1", "s1"]]);
+  assert.equal(store.board.shelved, true);
+  void b;
+});
+
+test("a computer that revokes this browser leaves the board; forgetting the board lets go of every pin (T-1618)", async (t) => {
+  const { store, peers, saved, dropped, entry } = clusterStore(t);
+  const second = { pin: { board: "ctl-b2" }, team: HEX("7"), title: "Repo" };
+  store.identity.boards.push(second);
+  store.onReply(boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  assert.equal(store.boardRows.length, 1, "two pairings of one board are one row");
+  assert(store.showsBoard(store.boardRows[0]));
+  const b = peers.get(HEX("c"));
+  b.online = true;
+  store.onReply(boardOf([card("u1", null)], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+  assert.equal(store.cluster.size, 3);
+  b.online = false;
+  store.onPeerLost(HEX("c"));
+  store.onPeerState(HEX("c"), "revoked");
+  assert.equal(store.cluster.host(HEX("c")), undefined);
+  assert.deepEqual(saved.at(-1)[1].peers, [], "the revoked pin is gone from storage");
+  assert.deepEqual(saved.at(-1)[1].revoked, [HEX("c")]);
+  // The paired computer still names it: it is not reached again.
+  const made = peers.size;
+  store.onReply(boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  assert.equal(peers.size, made);
+  assert.equal(store.cluster.host(HEX("c")), undefined);
+  t.mock.method(store, "showPairing", () => {});
+  await store.forgetBoard(entry.pin.board);
+  assert.deepEqual(store.identity.boards, [], "both pairings of the row");
+  assert.deepEqual(dropped.sort(), ["ctl-a", "ctl-b2"]);
+  assert.equal(store.cluster.size, 0);
+  assert.equal(store.peerLists.size, 0);
+});

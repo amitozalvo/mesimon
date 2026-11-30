@@ -2,8 +2,10 @@
 // per grant: the last board it saw (titles, columns, tags and agent states,
 // never output, prompts or tool input), the tickets this browser sent it, and
 // the notes it read and the edits it sent (T-532), and the words for its
-// agents waiting for the terminal (T-881). Revoke and forget drop them all.
-const remembered = ["board:", "sent:", "notes:", "prompts:"];
+// agents waiting for the terminal (T-881), and the board's other computers
+// its hosts named, with their pins and their last boards (T-1618). Revoke
+// and forget drop them all.
+const remembered = ["board:", "sent:", "notes:", "prompts:", "peers:"];
 
 export async function openIdentity() {
   const db = await new Promise((resolve, reject) => {
@@ -34,6 +36,9 @@ export async function openIdentity() {
     readPrompts: (board) => run("readonly", (s) => s.get(`prompts:${board}`)),
     savePrompts: (board, value) =>
       run("readwrite", (s) => s.put(value, `prompts:${board}`)),
+    readPeers: (board) => run("readonly", (s) => s.get(`peers:${board}`)),
+    savePeers: (board, value) =>
+      run("readwrite", (s) => s.put(value, `peers:${board}`)),
     // One board's memory, or every board's when none is named.
     dropBoards: (board) =>
       run("readwrite", (s) => {

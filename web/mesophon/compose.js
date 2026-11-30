@@ -115,7 +115,7 @@ export function NewTicket({ store }) {
         <button type="submit" class="btn btn-quiet compose-send-top" disabled=${!ready}>Send</button>
       </header>
       <div class="compose-body">
-        ${(dest.link !== "live" || (store.identity?.boards.filter((b) => !b.revoked).length || 0) > 1) && html`<p class="compose-dest" data-link=${dest.link}>
+        ${(dest.link !== "live" || store.boardRows.filter((b) => !b.revoked).length > 1) && html`<p class="compose-dest" data-link=${dest.link}>
           <${Icon} name=${dest.icon} size=${16} />
           <span><strong>To ${board.title || "your board"}.</strong> ${dest.text}</span>
         </p>`}

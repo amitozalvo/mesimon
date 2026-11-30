@@ -726,6 +726,39 @@ function CrownLine({ store, ticket }) {
 }
 
 // What the ticket page says over an empty or a parked seat (T-498, T-510).
+// The board's computers (T-1618), each a monochrome mark: its name and what
+// it is doing. A board on one computer draws none, so its page is as it was.
+export function HostChips({ store }) {
+  const chips = store.hostChips;
+  if (!chips.length) return null;
+  return html`<ul id="host-chips" class="host-chips" aria-label="Computers">
+    ${chips.map((c) => html`<li key=${c.key} class="host-chip" data-state=${c.state === "Asleep" ? "asleep" : c.state === "Needs you" ? "needs" : "awake"}>
+      ${c.name} · ${c.state}</li>`)}
+  </ul>`;
+}
+
+// The ticket's agent runs on a computer that is asleep (T-1618): said, so
+// nothing reads as sent to it, and never sent to another computer instead.
+function HostAsleep({ store, ticket }) {
+  const asleep = store.ownerAsleep(ticket);
+  if (!asleep || !ticket.agent) return null;
+  return html`<p id="host-asleep" class="agent-line host-line" role="status">
+    <span class="host-chip" data-state="asleep">${asleep.name} · Asleep</span>
+    <span>Its agent runs there. ${store.mailsPrompt(ticket) ? "Words you write wait at the relay for it." : "Live actions wait until it wakes."}</span></p>`;
+}
+
+// Where a start goes when two or more computers are awake (T-1618): a
+// compact pick, the last one chosen while it is awake, else the least busy.
+function HostPick({ store, ticket }) {
+  const choices = store.startChoices(ticket);
+  if (!choices.length) return null;
+  const on = store.startHost(ticket);
+  return html`<label class="chip-pick host-pick"><span class="host-pick-on">On:</span>
+    <select id="start-host" value=${on} onChange=${(e) => store.setStartOn(e.currentTarget.value)}>
+      ${choices.map((c) => html`<option key=${c.key} value=${c.key} selected=${c.key === on}>${c.name}</option>`)}
+    </select></label>`;
+}
+
 function seatWords(store, agent) {
   const what = agent ? `${agent.provider} is asleep on this ticket.` : "No agent on this ticket.";
   const it = agent ? "it" : "one";
@@ -822,6 +855,7 @@ export function Detail({ store, bp }) {
         <section class="pane pane-transcript" aria-label="Transcript" aria-hidden=${String(at !== 0)} inert=${at !== 0 || undefined}>
           <div class="detail-scroll">
             <${CrownLine} store=${store} ticket=${ticket} />
+            ${ticket && html`<${HostAsleep} store=${store} ticket=${ticket} />`}
             ${store.stopped(ticket) && html`<${StoppedLine} store=${store} ticket=${ticket} />`}
             ${agent?.startup_notice && html`<p class="agent-line" role="status">${agent.startup_notice}</p>`}
             ${agent?.state === "stopping" && html`<div id="stopping-line" class="agent-line stopping-line" role="status">
@@ -831,6 +865,7 @@ export function Detail({ store, bp }) {
             ${seatOpen && html`<div class="agent-line" role="group" aria-label="Agent">
               <p id="agent-state">${seatWords(store, agent)}</p>
               ${store.startsAgents && store.live && html`<${StartButton} store=${store} ticket=${ticket} />`}
+              ${store.startsAgents && store.live && html`<${HostPick} store=${store} ticket=${ticket} />`}
             </div>`}
             ${ticket && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
             <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} />

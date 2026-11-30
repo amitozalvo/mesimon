@@ -151,10 +151,12 @@ export class Sessions {
     this.targets.set(target, key);
     return this.entries.get(key);
   }
-  lost() {
+  // Every receipt on its way, or with `incarnation` only those sent to that
+  // connection (T-1618: one of a board's computers went away).
+  lost(incarnation) {
     for (const entry of this.entries.values())
       for (const receipt of [entry.answer, entry.receipt])
-        if (receipt?.waiting) {
+        if (receipt?.waiting && (!incarnation || receipt.incarnation === incarnation)) {
           receipt.waiting = false;
           this.retain(entry, receipt.text);
           receipt.restored = true;

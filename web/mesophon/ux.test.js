@@ -49,7 +49,7 @@ export class Browser {
   seed() { return 'test-seed'; } free() {}
   auth(credential) { return JSON.stringify({kind:'auth', credential: credential ?? null}); }
   pair() { return JSON.stringify({kind:'pair'}); }
-  connect() { return JSON.stringify({kind:'connect'}); }
+  connect(pin) { return JSON.stringify({kind:'connect', board: JSON.parse(pin).board}); }
   accept() { return JSON.stringify({reply:{result:'ready',incarnation:window.fixture.incarnation,next:window.fixture.next,features:window.fixture.features}}); }
   packet(text) { return text; } open(text) { return text; }
   mail(pin, body) { return JSON.stringify({ id: crypto.randomUUID(), body: JSON.parse(body) }); }
@@ -262,12 +262,35 @@ function fixture() {
     releaseTranscript() {
       for (const release of this.heldTranscript.splice(0)) release();
     },
+    // A second computer of the board's seat (T-1618), unset in every flow
+    // but the cluster's: { board, device, name, up, tickets, requests }.
+    peer: undefined,
+    seat() {
+      const p = this.peer;
+      return p ? {
+        team_board: "7".repeat(32), host_device: "a".repeat(32), host_name: "MacBook",
+        peer_hosts: [{ device: p.device, display_name: p.name, online: p.up,
+          tickets: p.tickets.filter((t) => t.agent).map((t) => t.id),
+          control_board: p.board, grant: "9".repeat(32), host_sign: "b".repeat(64), host_kex: "c".repeat(64) }],
+      } : {};
+    },
+    // The other computer's board: the same tickets, its own agents.
+    peerSnapshot() {
+      const p = this.peer;
+      return { ...this.snapshot(), team_board: "7".repeat(32), host_device: p.device, host_name: p.name, peer_hosts: [],
+        tickets: [...this.tickets.map((t) => ({ ...t, agent: null })), ...p.tickets] };
+    },
+    peerSockets() {
+      return this.sockets.filter((s) => s.peerChannel && s.readyState === 1);
+    },
     snapshot() {
       return {
+        ...this.seat(),
         result: "board",
         title: "Mesimon",
         columns: ["TODO", "IN PROGRESS", "DONE"],
-        tickets: this.tickets,
+        // The seat's tickets are on each computer; their agents are not.
+        tickets: this.peer ? [...this.tickets, ...this.peer.tickets.map((t) => ({ ...t, agent: null }))] : this.tickets,
         ...(this.archived?.length ? { archived: this.archived } : {}),
         ...(this.omitted ? { omitted: this.omitted } : {}),
         ...(this.closedColumns ? { closed_columns: this.closedColumns } : {}),
@@ -381,7 +404,14 @@ function fixture() {
         // The relay's generic answer while the host is away.
         else if (wire.kind === "connect" && state.refuse)
           this.message({ kind: "error", code: "unavailable" });
-        else if (["pair", "connect"].includes(wire.kind)) {
+        // The seat's other computer (T-1618): its own channel, its own board.
+        else if (wire.kind === "connect" && state.peer && wire.board === state.peer.board) {
+          if (!state.peer.up) this.message({ kind: "error", code: "unavailable" });
+          else {
+            this.peerChannel = true;
+            this.message({ kind: "welcome", welcome: { board: state.peer.board } });
+          }
+        } else if (["pair", "connect"].includes(wire.kind)) {
           this.channel = true;
           this.message({ kind: "welcome", welcome: { board: "board-a" } });
         } else if (wire.kind === "peek") {
@@ -419,6 +449,24 @@ function fixture() {
             });
             this.message({ kind: "mailbox", board: wire.board, items });
           }
+        } else if (this.peerChannel) {
+          const { id, request } = wire;
+          const p = state.peer;
+          p.requests.push(request);
+          const answer = (reply) => this.message({ kind: "packet", id, reply });
+          if (request.op === "snapshot") answer(state.peerSnapshot());
+          else if (request.op === "transcript") answer({ result: "transcript", conversation: "studio", rows: [], from: 0, end: 0 });
+          else if (request.op === "preview") answer({ result: "preview", lines: ["studio screen"], cols: 80 });
+          else if (request.op === "prompt") answer({ result: "delivery", status: "submitted" });
+          else if (request.op === "start") {
+            answer({ result: "delivery", status: "starting" });
+            const t = state.tickets.find((x) => x.id === request.ticket);
+            p.tickets.push({ ...t, agent: { session: `studio-${id}`, provider: "claude", state: "working", promptable: true } });
+            state.tickets.splice(state.tickets.indexOf(t), 1);
+            for (const s of state.peerSockets()) s.message({ kind: "packet", id: 0, reply: state.peerSnapshot() });
+            state.update();
+          } else if (request.op === "status") answer({ result: "delivery", status: "started" });
+          else if (request.op === "foreground") answer({ result: "delivery", status: "observed" });
         } else {
           const { id, request } = wire;
           state.next = id + 1;
@@ -3816,6 +3864,115 @@ async function shelfFlow(browser, engineName, size, viewport) {
   }
 }
 
+// One board on two computers (T-1618): one row, a monochrome mark for each
+// computer, a ticket's words to the computer running its agent, a start's
+// pick of computer, the honest Asleep line, and no offline wall while one
+// of them is awake.
+async function clusterFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("start", "transcript", "keys");
+    window.fixture.tickets[5].agent = null;
+    window.fixture.peer = {
+      board: "d".repeat(32), device: "b".repeat(32), name: "Studio", up: true, requests: [],
+      tickets: [{ id: "studio-1", key: "T-500", title: "Runs on the studio", column: "IN PROGRESS",
+        agent: { session: "studio-session", provider: "claude", state: "working", promptable: true } }],
+    };
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const overview = async () => {
+    if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
+    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
+      await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+  };
+  const open = async (id) => {
+    await overview();
+    await page.locator(`.ticket[data-id="${id}"]`).locator("visible=true").first().click();
+  };
+  const chipsAre = (want) => until(page, (want) =>
+    JSON.stringify([...document.querySelectorAll("#host-chips .host-chip")].map((c) => c.textContent.trim())) === JSON.stringify(want), want);
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    // Studio is reached with no second code, and both are marked, in ink.
+    await chipsAre(["MacBook · Needs you", "Studio · Running"]);
+    assert.equal(await page.locator('.ticket[data-id="studio-1"]').locator("visible=true").count(), 1, "one card, from both computers");
+    const colours = await page.evaluate(() => [...document.querySelectorAll("#host-chips .host-chip")].map((c) => getComputedStyle(c).color));
+    for (const c of colours) {
+      const [r, g, b] = c.match(/\d+/g).map(Number);
+      assert(Math.max(r, g, b) - Math.min(r, g, b) < 24, `a host chip is monochrome (${c})`);
+    }
+    // One row in the board switcher for the board on both computers.
+    if (size === "desktop") {
+      await page.locator("#board-picker").click();
+      assert.equal(await page.locator("#board-list .side-board-row").count(), 1);
+      await page.locator("#board-picker").click();
+    }
+    // Words for Studio's agent go to Studio, never to MacBook.
+    await open("studio-1");
+    await page.locator("#prompt").fill("from the phone to the studio");
+    await page.locator("#send").click();
+    await until(page, () => fixture.peer.requests.some((r) => r.op === "prompt"));
+    const prompt = await page.evaluate(() => fixture.peer.requests.find((r) => r.op === "prompt"));
+    assert.deepEqual([prompt.ticket, prompt.session, prompt.text], ["studio-1", "studio-session", "from the phone to the studio"]);
+    assert.equal(await page.evaluate(() => fixture.prompts.length), 0, "MacBook got none of it");
+    // A start offers each awake computer: Studio, running fewer agents.
+    await overview();
+    await pressMode(page, "board");
+    await open("ticket-5");
+    await page.locator("#start-host").waitFor();
+    assert.deepEqual(await page.locator("#start-host option").allTextContents(), ["MacBook", "Studio"]);
+    assert.equal(await page.locator("#start-host").inputValue(), "d".repeat(32));
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster.png`) });
+    await page.locator("#detail .start-agent").click();
+    await page.locator("#start-sheet").waitFor({ state: "visible" });
+    await page.locator("#start-send").click();
+    await until(page, () => fixture.peer.requests.some((r) => r.op === "start" && r.ticket === "ticket-5"));
+    assert.equal(await page.evaluate(() => fixture.starts.length), 0, "no start on MacBook");
+    assert(!(await page.evaluate(() => fixture.peer.requests.find((r) => r.op === "start"))).host, "straight to Studio's own connection");
+    // Studio sleeps: its ticket says so, and nothing goes to MacBook instead.
+    await page.evaluate(() => {
+      fixture.peer.up = false;
+      for (const s of fixture.peerSockets()) s.close();
+    });
+    await chipsAre(["MacBook · Needs you", "Studio · Asleep"]);
+    await overview();
+    await pressMode(page, "agents");
+    await open("studio-1");
+    await until(page, () => document.querySelector("#host-asleep")?.textContent.includes("Studio · Asleep"));
+    assert(await page.locator("#send").isDisabled(), "no live words to an asleep computer");
+    // Studio wakes and MacBook sleeps: the board stays, with no wall.
+    await page.evaluate(() => (fixture.peer.up = true));
+    await chipsAre(["MacBook · Needs you", "Studio · Running"]);
+    await page.evaluate(() => {
+      fixture.refuse = true;
+      fixture.channel().close();
+    });
+    await chipsAre(["MacBook · Asleep", "Studio · Running"]);
+    await page.waitForTimeout(3500);
+    assert.equal(await page.locator("#connection").textContent(), "Connected", "no Reconnecting strip while Studio is awake");
+    assert(await page.locator('.ticket[data-id="ticket-0"]').count(), "MacBook's tickets stay on the board");
+    assert.equal(await page.locator("#host-asleep").count(), 0, "Studio's own ticket is live");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster-failover.png`) });
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: one board on two computers routes, starts, sleeps and fails over`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 // Words for an agent while the terminal is away (T-881): the first send
 // explains where they go, they wait sealed with Take back, survive a
 // reload, queue on the agent when the terminal is back, and come back to
@@ -7090,7 +7247,7 @@ const flows = {
   navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, terminal: terminalFlow,
-  shelf: shelfFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, scroll: scrollFlow, arrive: arriveFlow,
+  shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, scroll: scrollFlow, arrive: arriveFlow,
 };
 const phoneFlows = {
   "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow,

@@ -47,7 +47,7 @@ export class PromptMail {
     this.items = this.items.filter((i) => i.board !== board);
   }
   stored(board) {
-    return this.forBoard(board).map(({ id, ticket, key, session, provider, text, at, status, envelope }) => ({
+    return this.forBoard(board).map(({ id, ticket, key, session, provider, text, at, status, envelope, host }) => ({
       id,
       ticket,
       key,
@@ -57,6 +57,8 @@ export class PromptMail {
       at,
       status,
       envelope: status === "local" ? envelope : undefined,
+      // The computer whose mailbox holds it: the session's (T-1618).
+      ...(host ? { host } : {}),
     }));
   }
   restore(board, stored) {
@@ -78,6 +80,7 @@ export class PromptMail {
         at: Number.isFinite(s.at) ? s.at : 0,
         status,
         envelope: status === "local" ? envelope : undefined,
+        ...(typeof s.host === "string" ? { host: s.host } : {}),
       });
     }
   }

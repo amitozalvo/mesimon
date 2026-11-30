@@ -1,0 +1,334 @@
+// One board on several of the person's computers (T-1612, T-1618). A board
+// shared across a seat answers from each computer that holds it, each over its
+// own control board: the page keeps one `Connection` per computer (at most
+// three) and shows them as one board. Which computer a ticket's session runs
+// on decides where its live actions go; the board's own edits go to the first
+// computer that is awake. Nothing here owns a socket: the store makes the
+// connections and hands this module what each one said.
+
+// The seat's limit (`MAX_SEAT_DEVICES`).
+export const MAX_HOSTS = 3;
+
+const hex = (s, len) => typeof s === "string" && (len ? s.length === len : s.length > 0) && /^[0-9a-f]+$/i.test(s);
+
+// The pin a discovered computer is reached with (the locked wire contract):
+// its control board, its grant and its host keys, with the relay of the
+// pairing that named it when it names none. A computer that carries no pin
+// material is listed, and reached only through a computer that is awake.
+export function peerPin(peer, relay) {
+  if (!peer || !hex(peer.control_board) || !hex(peer.grant) || !hex(peer.host_sign) || !hex(peer.host_kex)) return undefined;
+  const at = typeof peer.relay === "string" && peer.relay ? peer.relay : relay;
+  return {
+    board: peer.control_board,
+    grant: peer.grant,
+    host: { sign: peer.host_sign, kex: peer.host_kex },
+    ...(at ? { relay: at } : {}),
+  };
+}
+
+// The board reply's other computers, as this page keeps them: the device,
+// its name, and its pin where there is one.
+export function peersOf(reply, relay) {
+  const listed = Array.isArray(reply?.peer_hosts) ? reply.peer_hosts : [];
+  const peers = [];
+  for (const p of listed) {
+    if (!hex(p?.device) || p.device === reply.host_device || peers.some((q) => q.device === p.device)) continue;
+    const pin = peerPin(p, relay);
+    peers.push({
+      device: p.device,
+      name: typeof p.display_name === "string" && p.display_name.trim() ? p.display_name.trim() : "Another computer",
+      online: p.online === true,
+      tickets: Array.isArray(p.tickets) ? p.tickets.filter((t) => typeof t === "string") : [],
+      ...(pin ? { pin } : {}),
+    });
+  }
+  return peers;
+}
+
+// The board switcher's rows: one per board, however many of its computers
+// this browser paired. A pairing that shares a team board with one listed
+// before it is that board, not another row; so is one that is a discovered
+// computer of a listed board.
+// `peersFor(entry)` is what each pairing's computer named.
+const named = (b) => b.peers || [];
+const together = (a, b, peersFor) =>
+  a === b ||
+  (!!a.team && a.team === b.team) ||
+  peersFor(a).some((p) => p.pin?.board === b.pin.board) ||
+  peersFor(b).some((p) => p.pin?.board === a.pin.board);
+export function groupBoards(boards = [], peersFor = named) {
+  const rows = [];
+  for (const b of boards) if (!rows.some((r) => together(r, b, peersFor))) rows.push(b);
+  return rows;
+}
+
+// The pairings of one board: `entry` and every other pairing the switcher
+// shows as the same row, newest last.
+export function pairingsOf(boards = [], entry, peersFor = named) {
+  if (!entry) return [];
+  return boards.filter((b) => together(entry, b, peersFor));
+}
+
+// The computers a board is reached on, at most three: the pairing opened,
+// the board's other pairings, then the computers it discovered with a pin.
+// A computer is its control board: one pairing's host and a discovered one
+// with the same control board are one computer.
+export function membersOf(boards = [], entry, peersFor = named) {
+  if (!entry) return [];
+  const peers = peersFor(entry);
+  const members = [];
+  const add = (m) => {
+    if (members.length >= MAX_HOSTS || !m.pin?.board || members.some((x) => x.key === m.pin.board)) return;
+    if (m.device && members.some((x) => x.device === m.device)) return;
+    members.push({ key: m.pin.board, pin: m.pin, device: m.device, name: m.name, paired: !!m.paired });
+  };
+  add({ pin: entry.pin, device: entry.device, name: entry.hostName, paired: true });
+  for (const b of pairingsOf(boards, entry, peersFor))
+    if (b !== entry && !b.revoked) add({ pin: b.pin, device: b.device, name: b.hostName, paired: true });
+  for (const p of peers) if (p.pin) add(p);
+  return members;
+}
+
+// What a ticket's session reads as on one computer's board: its agent or
+// the agent that stopped there.
+const seated = (t) => !!(t?.agent || t?.stopped);
+
+// The computer a ticket's session belongs to, by key, among `hosts` ({ key,
+// device, reply, at, live }): the computer whose own board shows the agent
+// (an awake one first, then the newest), else the one another computer's
+// board names as running it (`peer_hosts[].tickets`). Undefined: no session
+// anywhere, or one on a computer this page does not reach.
+export function ownerOf(id, hosts) {
+  const showing = hosts.filter((h) => seated(h.reply?.tickets?.find((t) => t.id === id)));
+  if (showing.length) return [...showing].sort((a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at || 0))[0].key;
+  for (const h of [...hosts].sort((a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at || 0)))
+    for (const p of Array.isArray(h.reply?.peer_hosts) ? h.reply.peer_hosts : [])
+      if (Array.isArray(p?.tickets) && p.tickets.includes(id)) {
+        const there = hosts.find((x) => x.device && x.device === p.device);
+        if (there) return there.key;
+      }
+  return undefined;
+}
+
+// The computer that speaks for the board itself: the paired one while it is
+// awake, else the first awake one, else the one with the newest board.
+export function leadOf(hosts, primary) {
+  const awake = hosts.filter((h) => h.live && h.reply);
+  return (awake.find((h) => h.key === primary) || awake[0] ||
+    [...hosts].filter((h) => h.reply).sort((a, b) => (b.at || 0) - (a.at || 0))[0] ||
+    hosts.find((h) => h.key === primary))?.key;
+}
+
+// One board from every computer's: the lead's columns, tags and order, then
+// any ticket only another computer has, in its order. A ticket is one card
+// by its ULID: its session's computer's version, else the awake computer's
+// newest (a higher `rev` first, where a host says one). `owners` maps each
+// ticket with a session to its computer's key.
+export function mergeBoards(hosts, primary) {
+  const lead = hosts.find((h) => h.key === leadOf(hosts, primary));
+  if (!lead?.reply) return undefined;
+  const byId = new Map();
+  const order = [];
+  const visit = (h) => {
+    for (const t of h.reply?.tickets || []) {
+      if (!t || typeof t.id !== "string") continue;
+      if (!byId.has(t.id)) {
+        byId.set(t.id, []);
+        order.push(t.id);
+      }
+      byId.get(t.id).push({ host: h, ticket: t });
+    }
+  };
+  visit(lead);
+  for (const h of hosts) if (h !== lead) visit(h);
+  const owners = new Map();
+  const tickets = order.map((id) => {
+    const versions = byId.get(id);
+    const owner = ownerOf(id, hosts);
+    if (owner) owners.set(id, owner);
+    const mine = owner && versions.find((v) => v.host.key === owner);
+    if (mine) return mine.ticket;
+    const best = [...versions].sort((a, b) =>
+      (Number(b.ticket.rev) || 0) - (Number(a.ticket.rev) || 0) ||
+      Number(b.host.live) - Number(a.host.live) ||
+      (b.host.at || 0) - (a.host.at || 0))[0];
+    // A session elsewhere: the card a computer without it shows carries no
+    // agent, so the newest one that does wins the seat's fields.
+    return best.ticket;
+  });
+  return { reply: { ...lead.reply, tickets }, owners, lead: lead.key };
+}
+
+// The computer a start goes to when several are awake: the one the person
+// picked last, while it is awake, else the awake one running fewest agents.
+export function pickStartHost(hosts, preferred) {
+  const awake = hosts.filter((h) => h.live);
+  if (!awake.length) return undefined;
+  if (preferred && awake.some((h) => h.key === preferred)) return preferred;
+  const running = (h) => (h.reply?.tickets || []).filter((t) => t.agent && !["sleeping", "exited"].includes(t.agent.state)).length;
+  return [...awake].sort((a, b) => running(a) - running(b))[0].key;
+}
+
+// The board's computer marks (`MacBook · Running`): none for a board on one
+// computer, so its page is as it always was.
+export function hostChips(hosts) {
+  if (hosts.length <= 1) return [];
+  return hosts.map((h) => {
+    const mine = (h.reply?.tickets || []).filter((t) => t.agent);
+    const state = !h.live
+      ? "Asleep"
+      : mine.some((t) => t.agent.state === "needs attention" || t.hand)
+        ? "Needs you"
+        : mine.some((t) => !["sleeping", "exited", "idle"].includes(t.agent.state))
+          ? "Running"
+          : "Idle";
+    return { key: h.key, name: h.name || "Computer", state };
+  });
+}
+
+// What every computer left at the relay while all are asleep (T-698), as one
+// shelf: the newest board, and per ticket (and session) the newest notes and
+// conversation, whichever computer wrote them. Each item keeps its `host`.
+export function mergeShelves(shelves) {
+  let board;
+  const notes = new Map();
+  const pages = new Map();
+  for (const { host, items } of shelves)
+    for (const item of items || []) {
+      const it = { ...item, host };
+      if (it.kind === "board") {
+        if (!board || it.at > board.at) board = it;
+      } else if (it.kind === "notes") {
+        if (!notes.has(it.ticket) || it.at > notes.get(it.ticket).at) notes.set(it.ticket, it);
+      } else if (it.kind === "transcript") {
+        const k = `${it.ticket}\n${it.session}`;
+        if (!pages.has(k) || it.at > pages.get(k).at) pages.set(k, it);
+      }
+    }
+  return [...(board ? [board] : []), ...notes.values(), ...pages.values()];
+}
+
+// Away-mail that waits on a computer while another is awake to take it live
+// (T-1618): `items` ({ id, host, status, ticket? }) at the relay for `host`.
+// Each comes back as the withdraw to send first, to that computer's own
+// mailbox; only a `withdrawn` that says removed lets it go live elsewhere, so
+// a letter is never both collected there and sent here.
+export function reroutes(items, hosts, target) {
+  const live = new Set(hosts.filter((h) => h.live).map((h) => h.key));
+  const out = [];
+  for (const item of items) {
+    if (item.status !== "relay" || !item.host || live.has(item.host) || item.withdrawing) continue;
+    const to = target(item);
+    if (to && to !== item.host && live.has(to)) out.push({ item, to, withdraw: { kind: "withdraw", board: item.host, id: item.id } });
+  }
+  return out;
+}
+
+// The computers of the board on screen, each with its connection and what it
+// last said. `make(key)` builds a connection for a computer; the paired one's
+// is the store's own and is given, not made.
+export class Cluster {
+  constructor(make) {
+    this.make = make;
+    this.hosts = new Map();
+    this.primary = undefined;
+    this.owners = new Map();
+    this.preferred = undefined;
+  }
+  get size() {
+    return this.hosts.size;
+  }
+  list() {
+    return [...this.hosts.values()].map((h) => ({ ...h, live: !!h.conn?.online && !!h.reply && h.fresh }));
+  }
+  // The computers to reach, the first the paired one on `base`. Computers no
+  // longer named stop; their boards go with them.
+  open(members, base) {
+    const keys = new Set(members.map((m) => m.key));
+    for (const [key, h] of this.hosts)
+      if (!keys.has(key)) {
+        if (h.conn !== base) h.conn?.stop();
+        this.hosts.delete(key);
+      }
+    const started = [];
+    members.forEach((m, i) => {
+      let h = this.hosts.get(m.key);
+      if (!h) {
+        h = { key: m.key, pin: m.pin, device: m.device, name: m.name, conn: i === 0 ? base : this.make(m.key), reply: undefined, at: 0, fresh: false };
+        this.hosts.set(m.key, h);
+        if (i > 0) started.push(h);
+      }
+      Object.assign(h, { pin: m.pin, device: m.device || h.device, name: m.name || h.name });
+      if (i === 0) h.conn = base;
+    });
+    this.primary = members[0]?.key;
+    return started;
+  }
+  stop(base) {
+    for (const h of this.hosts.values()) if (h.conn !== base) h.conn?.stop();
+    this.hosts.clear();
+    this.owners.clear();
+    this.primary = undefined;
+  }
+  drop(key, base) {
+    const h = this.hosts.get(key);
+    if (!h || key === this.primary) return false;
+    if (h.conn !== base) h.conn?.stop();
+    this.hosts.delete(key);
+    this.owners.delete(key);
+    return true;
+  }
+  host(key) {
+    return this.hosts.get(key);
+  }
+  // A computer's board answer: it is awake, and says who it is.
+  took(key, reply, at = Date.now()) {
+    const h = this.hosts.get(key);
+    if (!h) return;
+    Object.assign(h, { reply, at, fresh: true });
+    if (hex(reply.host_device)) h.device = reply.host_device;
+    if (typeof reply.host_name === "string" && reply.host_name.trim()) h.name = reply.host_name.trim();
+  }
+  // A computer's board from memory or the shelf: known, not awake.
+  remembered(key, reply, at) {
+    const h = this.hosts.get(key);
+    if (!h || (h.reply && h.at >= at)) return;
+    Object.assign(h, { reply, at, fresh: false });
+  }
+  lost(key) {
+    const h = this.hosts.get(key);
+    if (h) h.fresh = false;
+  }
+  merged() {
+    const m = mergeBoards(this.list(), this.primary);
+    if (m) this.owners = m.owners;
+    return m;
+  }
+  // The connection the board itself speaks over.
+  lead(base) {
+    if (this.hosts.size <= 1) return base;
+    const key = leadOf(this.list().filter((h) => h.live), this.primary);
+    return (key && this.hosts.get(key)?.conn) || base;
+  }
+  get anyLive() {
+    return this.list().some((h) => h.live);
+  }
+  // Where a ticket's live action goes: its session's computer, awake or not
+  // (`asleep`), or none known (the board's own lead).
+  route(id) {
+    const key = this.hosts.size > 1 ? this.owners.get(id) : undefined;
+    const h = key && this.list().find((x) => x.key === key);
+    return h ? { key, conn: h.conn, name: h.name || "Computer", asleep: !h.live } : undefined;
+  }
+  // The awake computers a start may choose, when there is a choice.
+  startChoices() {
+    const awake = this.list().filter((h) => h.live);
+    return awake.length >= 2 ? awake.map((h) => ({ key: h.key, name: h.name || "Computer" })) : [];
+  }
+  startHost() {
+    return pickStartHost(this.list(), this.preferred);
+  }
+  chips() {
+    return hostChips(this.list());
+  }
+}
