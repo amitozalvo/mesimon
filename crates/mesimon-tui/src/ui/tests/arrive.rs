@@ -1,0 +1,459 @@
+//! New words on the ticket page's conversation (T-1601): rows arriving
+//! line by line under a follower, the one thinking block, words crossing
+//! over in place, and what all of it costs the terminal.
+use super::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use ratatui::crossterm::event::{Event as TermEvent, KeyEvent};
+use ratatui::layout::Rect;
+use ratatui::{TerminalOptions, Viewport};
+
+use crate::arrive::{HOLD_MS, LINE_MS, MAX_STEPS, WIPE_MS};
+
+thread_local! { static MS: Cell<u64> = const { Cell::new(0) }; }
+
+const EPOCH: u64 = 1_800_000_000_000;
+
+fn clock(app: &mut App, ms: u64) {
+    MS.with(|v| v.set(ms));
+    app.now = || EPOCH + MS.with(Cell::get);
+}
+
+fn claude(kind: &str, text: &str) -> String {
+    let v = match kind {
+        "user" => serde_json::json!({
+            "type": "user", "uuid": format!("u-{text}"),
+            "message": { "role": "user", "content": text },
+        }),
+        _ => serde_json::json!({
+            "type": "assistant", "uuid": format!("a-{text}"),
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] },
+        }),
+    };
+    format!("{v}\n")
+}
+
+fn append(path: &std::path::Path, line: &str) {
+    let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    std::io::Write::write_all(&mut f, line.as_bytes()).unwrap();
+}
+
+/// The ticket page on session 31's conversation, read from `jsonl`, at the
+/// clock's zero; with the live pane at its foot when `pane`.
+fn page_on(name: &str, jsonl: &str, kind: SessionKind, pane: bool) -> (App, std::path::PathBuf) {
+    let path = write_transcript(name, jsonl);
+    let mut board = fixture(false);
+    attach_transcript(&mut board, &path);
+    board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().kind = kind;
+    let mut app = app_graphite(board);
+    clock(&mut app, 0);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert!(app.poll_page_transcript(), "the conversation opens");
+    if pane {
+        let rule = "─".repeat(78);
+        let screen = format!("{rule}\n>\n{rule}\nauto · Sonnet");
+        app.live = Some(crate::live::Live::fixed(
+            uuid_n(31),
+            crate::live::Shot { rows: crate::live::parse(&screen), cols: 78, cursor: Some((1, 1)) },
+        ));
+    }
+    (app, path)
+}
+
+/// What the file holds now, read as the page reads it.
+fn reread(app: &mut App) {
+    let rec = app.board.sessions.iter().find(|s| s.id == uuid_n(31)).unwrap().clone();
+    app.page_transcripts
+        .insert(uuid_n(31), crate::transcript::Transcript::open(&rec, None).unwrap());
+    if let Some(c) = app.page_composed.borrow_mut().get_mut(&uuid_n(31)) {
+        c.stamp = 0;
+    }
+}
+
+/// A frame at `ms`, and the soonest frame it booked.
+fn frame_at(app: &mut App, ms: u64) -> (Vec<String>, Option<std::time::Duration>) {
+    clock(app, ms);
+    let (buf, next) = crate::frame_clock::collect(|| cells(app, 120, 30));
+    (lines_of(&buf), next)
+}
+
+fn row_of(lines: &[String], words: &str) -> Option<usize> {
+    lines.iter().position(|l| l.contains(words))
+}
+
+fn many(n: usize) -> String {
+    (1..=n).map(|i| format!("Line {i} of the answer.")).collect::<Vec<_>>().join("\n\n")
+}
+
+#[test]
+fn a_short_conversation_takes_new_lines_downward_and_nothing_above_moves() {
+    let jsonl = claude("user", "fix it") + &claude("assistant", "Looking.");
+    let (mut app, path) = page_on("arrive-short", &jsonl, SessionKind::Claude, false);
+    let (before, _) = frame_at(&mut app, 0);
+    let looking = row_of(&before, "Looking.").expect("the first reply");
+    append(&path, &claude("assistant", &many(3)));
+    reread(&mut app);
+    let (first, next) = frame_at(&mut app, 1_000);
+    assert!(next.is_some_and(|d| d <= std::time::Duration::from_millis(LINE_MS)), "{next:?}");
+    assert!(!first.iter().any(|l| l.contains("Line 3 of the answer.")), "{first:#?}");
+    // Every row above the new ones, byte for byte where it was.
+    assert_eq!(first[..=looking], before[..=looking]);
+    let mut seen = vec![first];
+    let mut now = 1_000;
+    while !seen.last().unwrap().iter().any(|l| l.contains("Line 3 of the answer.")) {
+        now += LINE_MS;
+        assert!(now < 1_000 + LINE_MS * MAX_STEPS as u64, "landed within the ceiling");
+        let (lines, _) = frame_at(&mut app, now);
+        assert_eq!(lines[..=looking], before[..=looking], "nothing above moves");
+        seen.push(lines);
+    }
+    // One row a step: each frame holds one more row of words than the last.
+    let filled = |l: &[String]| l.iter().filter(|l| l.contains("Line ")).count();
+    for pair in seen.windows(2) {
+        assert!(filled(&pair[1]) >= filled(&pair[0]), "rows only come in");
+    }
+    assert!(seen.len() >= 3, "it took several frames: {}", seen.len());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn over_the_pane_rows_step_up_from_the_seam_to_the_true_end_however_tall() {
+    let jsonl = claude("user", "fix it") + &claude("assistant", &many(30));
+    let (mut app, path) = page_on("arrive-pane", &jsonl, SessionKind::Claude, true);
+    let (before, _) = frame_at(&mut app, 0);
+    let last = row_of(&before, "Line 30 of the answer.").expect("at the foot");
+    // An answer taller than the window: the page follows it to its end.
+    append(&path, &claude("assistant", &many(40).replace("Line", "Next")));
+    reread(&mut app);
+    let mut now = 1_000;
+    let mut steps = 0;
+    let mut was = last;
+    loop {
+        let (lines, next) = frame_at(&mut app, now);
+        steps += 1;
+        assert!(!lines.iter().any(|l| l.contains("Jump to bottom")), "a follower stays one");
+        assert!(app.preview.request.get().is_none(), "the reader is never left behind");
+        if let Some(y) = row_of(&lines, "Line 30 of the answer.") {
+            assert!(y <= was, "the old rows only step up");
+            was = y;
+        }
+        if lines.iter().any(|l| l.contains("Next 40 of the answer.")) {
+            break;
+        }
+        assert!(steps <= MAX_STEPS, "never more than {MAX_STEPS} steps");
+        now += next.expect("the next step is booked").as_millis() as u64;
+    }
+    assert!(now - 1_000 < LINE_MS * MAX_STEPS as u64, "{} ms", now - 1_000);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_press_or_a_reader_elsewhere_has_every_row_there_at_once() {
+    let jsonl = claude("user", "fix it") + &claude("assistant", "Looking.");
+    for case in ["press", "paged up", "unfocused", "motion off", "first draw"] {
+        let (mut app, path) = page_on(&format!("arrive-{case}"), &jsonl, SessionKind::Claude, true);
+        if case != "first draw" {
+            frame_at(&mut app, 0);
+        }
+        append(&path, &claude("assistant", &many(6)));
+        reread(&mut app);
+        match case {
+            "paged up" => {
+                let key = app.page_doc.borrow().as_ref().map(|d| d.key).unwrap();
+                app.preview.request.set(Some((key, 0)));
+            }
+            "unfocused" => app.focused = false,
+            "motion off" => app.seed_pref(|p| p.card_moves = false),
+            _ => {}
+        }
+        if case == "press" {
+            frame_at(&mut app, 1_000);
+            let esc = KeyEvent::new(KeyCode::Null, KeyModifiers::NONE);
+            app.on_event(TermEvent::Key(esc)).unwrap();
+        }
+        let (lines, _) = frame_at(&mut app, 1_001);
+        if case == "paged up" {
+            app.preview.request.set(None);
+            let (lines, _) = frame_at(&mut app, 1_002);
+            assert!(lines.iter().any(|l| l.contains("Line 6 of")), "{case}: {lines:#?}");
+        } else {
+            assert!(lines.iter().any(|l| l.contains("Line 6 of")), "{case}: {lines:#?}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
+#[test]
+fn a_tip_is_not_hung_from_rows_still_coming_in() {
+    let jsonl = claude("user", "fix it") + &claude("assistant", "Looking at T-3.");
+    let (mut app, path) = page_on("arrive-tip", &jsonl, SessionKind::Claude, true);
+    frame_at(&mut app, 0);
+    let words = |app: &App| app.tip_area.borrow().as_ref().map(|a| a.rect);
+    let rest = words(&app).expect("the conversation hangs tips at rest");
+    append(&path, &claude("assistant", &many(8)));
+    reread(&mut app);
+    frame_at(&mut app, 1_000);
+    assert_ne!(words(&app), Some(rest), "not from the conversation while rows come in");
+    frame_at(&mut app, 1_000 + LINE_MS * MAX_STEPS as u64);
+    assert_eq!(words(&app), Some(rest), "the frame after has them");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+// ---- the thinking block ---------------------------------------------------
+
+fn agy_step(index: u64, at: &str, thinking: Option<&str>, content: Option<&str>) -> String {
+    let mut v = serde_json::json!({
+        "step_index": index, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": at, "tool_calls": [{"name": "read_file", "args": {"Path": "/repo/a.rs"}}],
+    });
+    if let Some(t) = thinking {
+        v["thinking"] = t.into();
+    }
+    if let Some(c) = content {
+        v["content"] = c.into();
+        v["tool_calls"] = serde_json::json!([]);
+    }
+    format!("{v}\n")
+}
+
+fn agy_prompt(at: &str) -> String {
+    let v = serde_json::json!({
+        "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+        "created_at": at, "content": "<USER_REQUEST>\nfix the tip row\n</USER_REQUEST>",
+    });
+    format!("{v}\n")
+}
+
+fn turn_began(app: &mut App, at: &str) {
+    let ms = mesimon_core::adopt::iso_ms(at).unwrap();
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().state_changed_at =
+        Some(ms);
+}
+
+const T0: &str = "2026-11-30T10:00:00Z";
+const T1: &str = "2026-11-30T10:00:05Z";
+const T2: &str = "2026-11-30T10:00:09Z";
+
+#[test]
+fn the_block_s_words_change_in_place_and_the_document_never_shrinks() {
+    let jsonl = agy_prompt(T0) + &agy_step(1, T1, Some("Checking the schema."), None);
+    let (mut app, path) = page_on("arrive-block", &jsonl, SessionKind::Agy, true);
+    turn_began(&mut app, T0);
+    let (lines, _) = frame_at(&mut app, 0);
+    let head = row_of(&lines, "agy · thinking").expect("the block");
+    assert!(lines[head + 1].contains("Checking the schema."), "{lines:#?}");
+    let total = app.page_composed.borrow()[&uuid_n(31)].rows.len() + 3;
+    append(&path, &agy_step(2, T2, Some("Patching strip_hints."), None));
+    reread(&mut app);
+    // The new words come in over the old ones, left to right, never a
+    // blank row between them; the block stays on the same rows.
+    let (start, next) = frame_at(&mut app, 1_000);
+    assert_eq!(row_of(&start, "agy · thinking"), Some(head), "{start:#?}");
+    assert!(start[head + 1].contains("Checking the schema."), "{start:#?}");
+    assert!(next.is_some_and(|d| d <= std::time::Duration::from_millis(40)), "{next:?}");
+    let (mid, _) = frame_at(&mut app, 1_000 + WIPE_MS / 2);
+    assert!(mid[head + 1].trim().len() >= "Patching".len(), "{:?}", mid[head + 1]);
+    assert!(mid[head + 1].contains("Patch"), "{:?}", mid[head + 1]);
+    let (end, _) = frame_at(&mut app, 1_000 + WIPE_MS);
+    assert!(
+        end[head + 1].trim_start().starts_with("Patching strip_hints.  "),
+        "{:?}",
+        end[head + 1]
+    );
+    assert!(!end[head + 1].contains("schema"), "{:?}", end[head + 1]);
+    assert_eq!(app.page_doc.borrow().as_ref().unwrap().row_table.len(), total, "same rows");
+    assert_eq!(app.page_transcripts[&uuid_n(31)].messages().len(), 1, "a thought is no message");
+    assert!(!app.animating(), "no 16 ms frames for any of it");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn the_block_shimmers_grey_on_grey_and_holds_still_without_motion() {
+    let jsonl = agy_prompt(T0) + &agy_step(1, T1, Some("Checking the schema."), None);
+    let (mut app, path) = page_on("arrive-shimmer", &jsonl, SessionKind::Agy, true);
+    turn_began(&mut app, T0);
+    let (attn, dim2) = (app.theme.attn_text().fg, app.theme.rest.dim2);
+    let words_fg = |app: &mut App, ms: u64| {
+        clock(app, ms);
+        let buf = cells(app, 120, 30);
+        let lines = lines_of(&buf);
+        let y = row_of(&lines, "Checking the schema.").unwrap() as u16;
+        let x = lines[y as usize].find("Checking").unwrap() as u16;
+        (x..x + 20).map(|x| buf[(x, y)].fg).collect::<Vec<_>>()
+    };
+    let mut lifted = false;
+    for ms in (0..crate::theme::PR_SHIMMER_MS).step_by(200) {
+        let fg = words_fg(&mut app, ms);
+        assert!(fg.iter().all(|c| Some(*c) != attn), "never the needs-you ink");
+        lifted |= fg.iter().any(|c| *c != dim2);
+    }
+    assert!(lifted, "a crest crosses the words");
+    assert!(!app.animating());
+    for still in ["unfocused", "motion off"] {
+        let (mut app, _) =
+            page_on(&format!("arrive-still-{still}"), &jsonl, SessionKind::Agy, true);
+        turn_began(&mut app, T0);
+        if still == "unfocused" {
+            app.focused = false;
+        } else {
+            app.seed_pref(|p| p.card_moves = false);
+        }
+        for ms in (0..crate::theme::PR_SHIMMER_MS).step_by(300) {
+            assert!(words_fg(&mut app, ms).iter().all(|c| *c == dim2), "{still}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn only_the_running_turn_s_thought_shows_and_it_holds_across_the_turn_s_end() {
+    let jsonl = agy_prompt(T0) + &agy_step(1, T1, Some("Checking the schema."), None);
+    // A thought from before the turn began is an earlier turn's.
+    let (mut app, path) = page_on("arrive-stale", &jsonl, SessionKind::Agy, true);
+    turn_began(&mut app, T2);
+    assert!(!frame_at(&mut app, 0).0.iter().any(|l| l.contains("agy · thinking")));
+    // Dated in the same second the turn began, before it: this turn's.
+    let ms = mesimon_core::adopt::iso_ms(T1).unwrap();
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().state_changed_at =
+        Some(ms + 600);
+    // The block comes in line by line, as any rows do.
+    frame_at(&mut app, 10);
+    assert!(frame_at(&mut app, 10 + 3 * LINE_MS).0.iter().any(|l| l.contains("agy · thinking")));
+    // The turn ends: the block stays, still, while the reply is on its way.
+    app.board_mut()
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == uuid_n(31))
+        .unwrap()
+        .set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+    let (held, next) = frame_at(&mut app, 200);
+    assert!(held.iter().any(|l| l.contains("Checking the schema.")), "{held:#?}");
+    assert!(next.is_some_and(|d| d.as_millis() as u64 <= HOLD_MS), "its end is booked");
+    assert!(!frame_at(&mut app, 200 + HOLD_MS).0.iter().any(|l| l.contains("agy · thinking")));
+    // The reply ends a hold at once, in the block's place.
+    let (mut app, path2) = page_on("arrive-reply", &jsonl, SessionKind::Agy, true);
+    turn_began(&mut app, T0);
+    let (before, _) = frame_at(&mut app, 0);
+    let head = row_of(&before, "agy · thinking").unwrap();
+    append(&path2, &agy_step(2, T2, None, Some("Fixed.")));
+    reread(&mut app);
+    app.board_mut()
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == uuid_n(31))
+        .unwrap()
+        .set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+    let (after, _) = frame_at(&mut app, 50);
+    assert!(!after.iter().any(|l| l.contains("agy · thinking")), "{after:#?}");
+    assert_eq!(
+        row_of(&after, "  agy  "),
+        Some(head),
+        "the reply's head on the block's: {after:#?}"
+    );
+    assert!(after[head + 1].contains("Fixed."), "{after:#?}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    let _ = std::fs::remove_dir_all(path2.parent().unwrap());
+}
+
+#[test]
+fn a_page_of_thoughts_alone_draws_the_block_and_the_dialog_never_opens_on_it() {
+    let jsonl = agy_step(1, T1, Some("Reading the ticket."), None);
+    let (mut app, path) = page_on("arrive-only", &jsonl, SessionKind::Agy, false);
+    turn_began(&mut app, T0);
+    let (lines, _) = frame_at(&mut app, 0);
+    let head = row_of(&lines, "agy · thinking").expect("the block alone");
+    assert!(lines[head + 1].contains("Reading the ticket."), "{lines:#?}");
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("Reading the ticket.")).count(),
+        1,
+        "never twice"
+    );
+    assert!(app.page_transcripts[&uuid_n(31)].is_empty());
+    app.screen = Screen::Board;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    app.open_transcript();
+    assert!(!matches!(app.mode, Mode::Transcript { .. }), "no `0 of 0` dialog");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+// ---- what it costs ----------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct Tty(Rc<RefCell<Vec<u8>>>);
+
+impl std::io::Write for Tty {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Bytes the terminal is sent while an arrival of `added` reply rows comes
+/// in over the pane at 120×30, by frame, with nothing else moving (`(app.now)`
+/// is frozen between steps, the spinner's own clock aside).
+fn arrival_bytes(added: usize, motion: bool) -> Vec<usize> {
+    let jsonl = claude("user", "fix it") + &claude("assistant", &many(30));
+    let (mut app, path) =
+        page_on(&format!("arrive-bytes-{added}-{motion}"), &jsonl, SessionKind::Claude, true);
+    app.seed_pref(|p| p.card_moves = motion);
+    // The rail's working spinner keeps its own clock: stopped, so the count
+    // is the conversation's alone.
+    app.spin_epoch.set(Some(std::time::Instant::now() + std::time::Duration::from_secs(3600)));
+    let tty = Tty::default();
+    let options = TerminalOptions { viewport: Viewport::Fixed(Rect::new(0, 0, 120, 30)) };
+    let mut term = ratatui::Terminal::with_options(
+        crate::quiet::Quiet::for_terminal(tty.clone(), None),
+        options,
+    )
+    .unwrap();
+    let mut draw = |app: &mut App, ms: u64| -> (usize, Option<std::time::Duration>) {
+        clock(app, ms);
+        let ((), next) = crate::frame_clock::collect(|| {
+            crate::quiet::draw(&mut term, |f| crate::ui::draw(f, app)).unwrap();
+        });
+        (std::mem::take(&mut *tty.0.borrow_mut()).len(), next)
+    };
+    draw(&mut app, 0);
+    draw(&mut app, 1);
+    append(&path, &claude("assistant", &many(added).replace("Line", "Next")));
+    reread(&mut app);
+    let mut out = Vec::new();
+    let mut now = 1_000;
+    loop {
+        let (bytes, next) = draw(&mut app, now);
+        out.push(bytes);
+        match next.map(|d| d.as_millis() as u64).filter(|&d| d <= LINE_MS) {
+            Some(d) => now += d,
+            None => break,
+        }
+        assert!(out.len() <= MAX_STEPS + 1, "{added}: no more than {MAX_STEPS} steps");
+    }
+    let (idle, _) = draw(&mut app, now + 1);
+    assert_eq!(idle, 0, "a frame that changes nothing writes nothing");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    out
+}
+
+#[test]
+fn an_arrival_costs_at_most_twelve_frames_and_nothing_once_it_lands() {
+    for added in [2, 6, 40] {
+        let lined = arrival_bytes(added, true);
+        let whole = arrival_bytes(added, false);
+        assert_eq!(whole.len(), 1, "{added}: without motion, one frame");
+        assert!(lined.len() <= MAX_STEPS, "{added}: {} frames", lined.len());
+        assert!(lined.iter().all(|&b| b > 0), "{added}: every step writes: {lined:?}");
+        let sum: usize = lined.iter().sum();
+        eprintln!(
+            "T-1601 R6: {added} reply paragraphs over the pane at 120x30: {} frames, {sum} bytes \
+             (largest {}), against one frame of {} bytes without motion",
+            lined.len(),
+            lined.iter().max().unwrap(),
+            whole[0],
+        );
+    }
+}

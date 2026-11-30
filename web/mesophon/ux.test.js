@@ -3162,7 +3162,7 @@ async function chatFlow(browser, engineName, size, viewport) {
     ));
     await until(page, () => document.querySelector("#chat").textContent.includes("order-canary"));
     assert.deepEqual(
-      await chat.evaluate((n) => [...n.querySelectorAll(":scope > .chat-row")].slice(-3).map((c) => c.className.replace("chat-row chat-", "") + ":" + c.textContent.slice(0, 12))),
+      await chat.evaluate((n) => [...n.querySelectorAll(":scope > .chat-rows > .chat-row")].slice(-3).map((c) => c.className.replace("chat-row chat-", "") + ":" + c.textContent.slice(0, 12))),
       ["run:Ran 8 comman", "reply:order-canary", "doing:Run the whol"],
       "the fold, the reply after it, then the step",
     );
@@ -3355,7 +3355,7 @@ async function scrollFlow(browser, engineName, size, viewport) {
   const mark = () => chat.evaluate((n) => {
     for (const el of n.querySelectorAll("[data-mark]")) delete el.dataset.mark;
     const box = n.getBoundingClientRect();
-    const row = [...n.children].find((el) => el.dataset.rowKey && el.getBoundingClientRect().bottom > box.top);
+    const row = [...n.querySelector(".chat-rows").children].find((el) => el.dataset.rowKey && el.getBoundingClientRect().bottom > box.top);
     row.dataset.mark = "kept";
     return row.getBoundingClientRect().top - box.top;
   });
@@ -3380,7 +3380,7 @@ async function scrollFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#chat .chat-live") && document.querySelector("#chat")?.textContent.includes("Notice 300"));
     assert(await chat.evaluate((n) => n.scrollHeight - n.clientHeight - n.scrollTop < 24), "opened at the end");
     // Every row the reader can be reading carries its key.
-    assert.equal(await chat.evaluate((n) => [...n.querySelectorAll(":scope > .chat-row:not(.chat-live, .chat-doing)")].filter((el) => !el.dataset.rowKey).length), 0);
+    assert.equal(await chat.evaluate((n) => [...n.querySelectorAll(":scope > .chat-rows > .chat-row:not(.chat-live, .chat-doing, .chat-thought-live)")].filter((el) => !el.dataset.rowKey).length), 0);
 
     // S1: the page comes back to the front with the reader just off the end
     // (more than the 24 px that is the end, less than what only a live page
@@ -3406,21 +3406,22 @@ async function scrollFlow(browser, engineName, size, viewport) {
     assert((await offEnd()) > 24, "not taken to the end");
     near(await where(), s1, "the row read stayed in view");
 
-    // S2: rows folded above the reader (the thoughts, once a reply
-    // supersedes them) leave the rows in view where they were.
+    // S2: rows placed above the reader leave the rows in view where they
+    // were. Thoughts are never rows (T-1601): nothing folds when a reply
+    // lands.
     await chat.evaluate((n) => {
-      const notice = [...n.children].find((el) => el.textContent.startsWith("Notice 280"));
+      const notice = [...n.querySelector(".chat-rows").children].find((el) => el.textContent.startsWith("Notice 280"));
       const want = n.scrollTop + notice.getBoundingClientRect().top - n.getBoundingClientRect().top - 10;
       n.scrollTop = Math.min(want, n.scrollHeight - n.clientHeight - 100);
     });
     await frames();
     const s2 = await mark();
-    assert.equal(await chat.locator(".chat-thought").count(), 2);
+    assert.equal(await chat.locator(".chat-thought").count(), 0, "a thought is never a row");
     await page.evaluate(() => fixture.transcript.push({ at: 310, ms: Date.now() - 1000, kind: "reply", text: "A later reply" }));
     await until(page, () => document.querySelector("#chat").textContent.includes("A later reply"));
     await frames();
-    assert.equal(await chat.locator(".chat-thought").count(), 0, "the thoughts folded");
-    near(await where(), s2, "folded thoughts above");
+    assert.equal(await chat.locator(".chat-thought").count(), 0, "still none");
+    near(await where(), s2, "a reply under the reader");
     assert(await page.locator("#latest").isVisible());
     // A crown's act placed among the rows above, by its time.
     await page.evaluate(() => {
@@ -3456,7 +3457,7 @@ async function scrollFlow(browser, engineName, size, viewport) {
     // S4: a row that grows at the end, a picture loading, keeps the end;
     // one added since is watched too.
     await chat.evaluate((n) => {
-      const last = [...n.querySelectorAll(":scope > .chat-row:not(.chat-live, .chat-doing)")].at(-1);
+      const last = [...n.querySelectorAll(":scope > .chat-rows > .chat-row:not(.chat-live, .chat-doing, .chat-thought-live)")].at(-1);
       last.style.minHeight = `${last.offsetHeight + 300}px`;
     });
     await frames();
@@ -3465,7 +3466,7 @@ async function scrollFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#chat").textContent.includes("Newest row"));
     await frames();
     await chat.evaluate((n) => {
-      const row = [...n.children].find((el) => el.textContent.includes("Newest row"));
+      const row = [...n.querySelector(".chat-rows").children].find((el) => el.textContent.includes("Newest row"));
       row.style.minHeight = "500px";
     });
     await frames();
@@ -3506,6 +3507,169 @@ async function scrollFlow(browser, engineName, size, viewport) {
     console.log(`${engineName} ${size}: the reader's place through a check, folds, a burst, the keyboard${tabbed ? " and a tab" : ""} passed`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-scroll-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+// New words arriving (T-1601), with motion on as a person's browser has it:
+// thoughts are never rows, the newest is one bounded block at the foot whose
+// words cross over in place, rows landing under a follower come in line by
+// line and leave the follower one, all without a `style` attribute or a CSP
+// report; and with motion reduced, none of it moves.
+async function arriveFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "no-preference", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.features.push("transcript");
+    localStorage.setItem("mesophon-view", "chat");
+    window.violations = [];
+    document.addEventListener("securitypolicyviolation", (e) => window.violations.push(e.violatedDirective));
+    const t0 = Date.now() - 600000;
+    window.fixture.transcript = Array.from({ length: 8 }, (_, i) => ({ at: i * 10, ms: t0 + i * 1000,
+      kind: i % 2 ? "reply" : "prompt", text: `Row ${i}. ${"Words enough to wrap a line or two on a phone. ".repeat(4)}` }));
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const chat = page.locator("#chat");
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
+  const push = (rows) => page.evaluate((rows) => {
+    const at = fixture.transcript.at(-1).at;
+    fixture.transcript.push(...rows.map((row, i) => ({ at: at + (i + 1) * 10, ms: Date.now(), ...row })));
+  }, rows);
+  const agent = (fields) => page.evaluate((fields) => {
+    Object.assign(fixture.tickets[0].agent, fields);
+    fixture.update();
+  }, fields);
+  // Every frame from now: arrivals running, the box's height and offset, the
+  // jump pill, the `style` attributes inside the conversation and its scroll
+  // events.
+  const record = () => chat.evaluate((n) => {
+    const rec = (window.rec = { frames: [], scrolls: 0, stop: false });
+    n.addEventListener("scroll", () => rec.scrolls++);
+    const tick = () => {
+      const running = n.getAnimations({ subtree: true }).filter((a) => a.id === "arrive" && a.playState === "running").length;
+      rec.frames.push({ running, height: n.scrollHeight, off: n.scrollHeight - n.clientHeight - n.scrollTop,
+        latest: !!document.querySelector("#latest")?.getClientRects().length, styled: n.querySelectorAll("[style]").length });
+      if (!rec.stop) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const recorded = () => page.evaluate(() => {
+    window.rec.stop = true;
+    return window.rec;
+  });
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await agent({ state: "working", doing: "Read live.rs", since: Date.now() - 5000, live: undefined });
+    await page.locator('.ticket[data-id="ticket-0"]').click();
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Row 7."));
+    await frames();
+
+    // The thinking block: the newest thought alone, never a row, two lines'
+    // room whatever its length, its colour the resting ink.
+    await push([{ kind: "thought", text: "Checking the schema." }, { kind: "tool", text: "Read schema.rs" }]);
+    await until(page, () => document.querySelector("#chat .chat-thought-live p")?.textContent === "Checking the schema.");
+    await frames();
+    assert.equal(await chat.locator(".chat-thought").count(), 0, "a thought is never a row");
+    const block = chat.locator(".chat-thought-live");
+    const shortHeight = await block.evaluate((n) => n.getBoundingClientRect().height);
+    const lineHeight = await block.evaluate((n) => parseFloat(getComputedStyle(n).lineHeight));
+    assert(Math.abs(shortHeight - 2 * lineHeight) <= 1, `two lines' room: ${shortHeight} vs ${lineHeight}`);
+    const look = await block.evaluate((n) => ({ color: getComputedStyle(n).color,
+      fill: getComputedStyle(n.querySelector("p")).webkitTextFillColor }));
+    assert(!/rgba\(0, 0, 0, 0\)/.test(look.color), `a solid resting ink: ${look.color}`);
+    assert.equal(look.fill, "rgba(0, 0, 0, 0)", "the crest paints the words where motion is welcome");
+    // A longer thought: its words cross over in place, clamped, and the
+    // block's height does not move.
+    const long = `Binary inspection confirms Tip lines start with U+2514 rather than U+23BF. ${"More reasoning. ".repeat(40)}`;
+    await push([{ kind: "thought", text: long }, { kind: "tool", text: "Bash(strings agy)" }]);
+    await until(page, (long) => document.querySelector("#chat .chat-thought-live p")?.textContent === long, long);
+    const swap = await block.evaluate((n) => ({ was: n.dataset.was, text: n.textContent,
+      after: getComputedStyle(n, "::after").content, height: n.getBoundingClientRect().height }));
+    assert.equal(swap.was, "Checking the schema.", "the old words cross over");
+    assert.equal(swap.text, long, "the new words alone are the block's text");
+    assert(swap.after.includes("Checking the schema."), `drawn under the new: ${swap.after}`);
+    assert(Math.abs(swap.height - shortHeight) <= 0.5, `clamped to two lines: ${swap.height} vs ${shortHeight}`);
+    assert.equal(await chat.locator(".chat-thought-live").count(), 1);
+    // The step line's words cross over in place too.
+    await agent({ doing: "Edit live.rs" });
+    await until(page, () => document.querySelector("#chat .chat-doing .swap")?.dataset.was === "Read live.rs");
+    assert.equal((await chat.locator(".chat-doing").textContent()).trim(), "Edit live.rs");
+
+    // Rows landing under a follower come in line by line, and the follower
+    // stays one: the box's height holds while they travel, there is one
+    // scroll (the placement), no jump pill, no `style` attribute.
+    await frames();
+    await record();
+    await push([
+      { kind: "reply", text: `A reply with words. ${"Enough words to take several lines on any screen. ".repeat(6)}` },
+      { kind: "tool", text: "Read a.rs" }, { kind: "tool", text: "Read b.rs" },
+      { kind: "reply", text: `Another reply. ${"And more lines under it. ".repeat(8)}` },
+    ]);
+    await until(page, () => document.querySelector("#chat").textContent.includes("Another reply."));
+    await page.waitForTimeout(700);
+    const run = await recorded();
+    const moving = run.frames.filter((f) => f.running > 0);
+    assert(moving.length >= 2, `the rows came in over several frames: ${moving.length}`);
+    assert(moving.length * 16 <= 700, "and landed within the ceiling");
+    assert.equal(new Set(moving.map((f) => f.height)).size, 1, "the box's height holds while rows travel");
+    assert(run.frames.every((f) => !f.latest), "a follower is never offered the way to the end");
+    assert(run.frames.every((f) => f.styled === 0), "no style attribute, ever");
+    assert(run.scrolls <= 2, `the placement's scroll alone: ${run.scrolls}`);
+    assert(run.frames.at(-1).off < 24, "at the end");
+    assert(!(await page.locator("#latest").isVisible()));
+    // A reader who scrolls up while rows travel has them land where they are
+    // going first, and their place is theirs.
+    await record();
+    await push([{ kind: "reply", text: `Yet more. ${"Lines and lines. ".repeat(20)}` }]);
+    await until(page, () => window.rec.frames.some((f) => f.running > 0));
+    await chat.evaluate((n) => n.dispatchEvent(new WheelEvent("wheel", { deltaY: -200 })));
+    await chat.evaluate((n) => (n.scrollTop -= 200));
+    await frames();
+    const after = await recorded();
+    assert.equal(after.frames.at(-1).running, 0, "landed at the reader's touch");
+    await page.locator("#latest").waitFor();
+    await page.locator("#latest").click();
+    await until(page, () => { const n = document.querySelector("#chat"); return n.scrollHeight - n.clientHeight - n.scrollTop < 24; });
+
+    // A reply ended the thinking; the next thought brings the block back.
+    assert.equal(await chat.locator(".chat-thought-live").count(), 0, "a reply ends the thinking");
+    await push([{ kind: "thought", text: "Writing it up." }, { kind: "tool", text: "Read notes.md" }]);
+    await until(page, () => document.querySelector("#chat .chat-thought-live p")?.textContent === "Writing it up.");
+    // The turn ends: the block holds, still, until its reply lands in its
+    // place; then the next turn shows no earlier turn's thought.
+    await agent({ state: "idle", doing: undefined, since: Date.now() });
+    await until(page, () => document.querySelector("#chat .chat-thought-live.chat-thought-held"));
+    await push([{ kind: "reply", text: "The tip row is fixed." }]);
+    await until(page, () => document.querySelector("#chat").textContent.includes("The tip row is fixed.") && !document.querySelector("#chat .chat-thought-live"));
+    await agent({ state: "working", doing: undefined, since: Date.now() + 5000 });
+    await push([{ kind: "prompt", text: "and the narrow width?" }]);
+    await until(page, () => document.querySelector("#chat .chat-thinking"));
+    assert.equal(await chat.locator(".chat-thought-live").count(), 0, "no thought yet this turn");
+    // Motion reduced: the same words, nothing moving.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await push([{ kind: "thought", ms: Date.now() + 6000, text: "Measuring at 80 columns." }, { kind: "tool", text: "Read live.rs" },
+      { kind: "reply", text: `Measured. ${"Words. ".repeat(30)}` }]);
+    await record();
+    await until(page, () => document.querySelector("#chat").textContent.includes("Measured."));
+    await page.waitForTimeout(300);
+    const still = await recorded();
+    assert(still.frames.every((f) => f.running === 0), "no rows travel with motion reduced");
+    assert.equal(await page.evaluate(() => window.violations.length), 0, "no CSP report");
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: the thinking block, words crossing over, rows line by line under a follower and reduced motion passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-arrive-failure.png`) });
     throw error;
   } finally {
     await context.close();
@@ -5662,7 +5826,9 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
         };
         const probe = document.createElement("div");
-        probe.innerHTML = '<button class="option"><span class="option-desc">x</span></button><div class="chat"><p class="chat-edge">x</p></div>' +
+        probe.innerHTML = '<button class="option"><span class="option-desc">x</span></button><div class="chat"><p class="chat-edge">x</p>' +
+          // The thinking block's resting ink (T-1601), as its solid colour reads.
+          '<div class="chat-row chat-thought-live" id="p-thought"><p>x</p></div></div>' +
           // The hand bar (T-1598): its count and words open and quiet on the
           // bar, the Chat tab's count and the header's mark on the page.
           '<div class="hand-bar" id="p-bar"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span><span class="hand-bar-state">x</span></div>' +
@@ -5678,6 +5844,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         const drawn = [
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
           [probe.querySelector(".chat-edge"), document.body],
+          [probe.querySelector("#p-thought"), document.body],
           [bar.querySelector(".hand-bar-count"), bar],
           [bar.querySelector(".hand-bar-words"), bar],
           [bar.querySelector(".hand-bar-state"), bar],
@@ -6858,7 +7025,7 @@ const flows = {
   navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, terminal: terminalFlow,
-  shelf: shelfFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, scroll: scrollFlow,
+  shelf: shelfFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, scroll: scrollFlow, arrive: arriveFlow,
 };
 const phoneFlows = {
   "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow,

@@ -16,6 +16,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, InputPurpose, Mode, Screen, SharingRow};
 use crate::theme::{Flavor, Profile, Theme};
 
+#[path = "tests/arrive.rs"]
+mod arrive;
 mod phase1_contract;
 #[path = "tests/rail_shin.rs"]
 mod rail_shin;
@@ -18638,18 +18640,28 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
         buf[(3, (ask - 1) as u16)].modifier.contains(Modifier::BOLD),
         "spinner stays live, not faded"
     );
+    // One thinking block (T-1601): the newest thought alone, under the
+    // conversation, its steps on the prompt's head; the earlier thought is
+    // no row of its own.
+    assert_eq!(lines.iter().filter(|l| l.contains("agy · thinking")).count(), 1, "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains("Checking ticket attachment")), "{lines:#?}");
     let th_head = lines
         .iter()
         .rposition(|l| l.contains("agy · thinking"))
-        .expect("thought head on ticket page");
-    assert!(lines[th_head].contains("1 step ∙ run_command"), "{:?}", lines[th_head]);
+        .expect("the thinking block on the ticket page");
+    assert!(lines[th_head + 1].contains("Binary inspection confirms"), "{lines:#?}");
+    let you = lines.iter().position(|l| l.contains("  you  ")).expect("prompt head");
+    assert!(
+        lines[you].contains("3 steps ∙ get_ticket, read_file, run_command"),
+        "{:?}",
+        lines[you]
+    );
     let head_x = lines[th_head].find("agy · thinking").unwrap() as u16;
     assert_eq!(buf[(head_x, th_head as u16)].fg, app.theme.rest.dim2);
     assert!(!buf[(head_x, th_head as u16)].modifier.contains(Modifier::BOLD));
-    assert_eq!(buf[(head_x, (th_head + 1) as u16)].fg, app.theme.rest.dim2);
     golden("ticket_live_agy_thoughts_120x30", &lines);
 
-    // 3. Real reply lands: thoughts collapse, steps roll onto `you`, and `agy` renders in base bold.
+    // 3. Real reply lands: the block goes, the steps stay on `you`, and `agy` renders in base bold.
     let reply = serde_json::json!({
         "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
         "created_at": "2024-11-27T11:09:00Z",
@@ -18666,9 +18678,12 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
         uuid_n(31),
         crate::live::Shot { rows: crate::live::parse(&idle_pane), cols: 78, cursor: Some((2, 1)) },
     ));
+    // The reply comes in line by line (T-1601); a press has it all there.
+    let _ = cells(&app, 120, 30);
+    app.land_arrivals();
     let after_buf = cells(&app, 120, 30);
     let after = lines_of(&after_buf);
-    assert!(!after.iter().any(|l| l.contains("agy · thinking")), "thoughts collapsed: {after:#?}");
+    assert!(!after.iter().any(|l| l.contains("agy · thinking")), "the block went: {after:#?}");
     let you = after.iter().position(|l| l.contains("  you  ")).expect("prompt head");
     assert!(
         after[you].contains("3 steps ∙ get_ticket, read_file, run_command"),
@@ -18681,9 +18696,9 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     assert!(after_buf[(agy_x, agy_head as u16)].modifier.contains(Modifier::BOLD));
     assert!(after.iter().any(|l| l.contains("Fixed the spinner seam in live.rs.")), "{after:#?}");
 
-    // 4. Scrolling up on a long conversation while the newest message is a
-    // thought keeps "Jump to bottom" across further thoughts, and still counts
-    // "1 new message" once a real reply collapses those thoughts.
+    // 4. Scrolling up on a long conversation while the agent thinks keeps
+    // "Jump to bottom" across further thoughts, and counts "1 new message"
+    // once a real reply lands.
     let mut long_steps = vec![serde_json::json!({
         "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
         "created_at": "2024-11-27T11:00:00Z",
@@ -18707,7 +18722,7 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     write_steps(&mut app, &long_steps);
     let _ = render(&app, 120, 30);
     let key = app.page_doc.borrow().as_ref().map(|d| d.key).expect("conversation key");
-    // Scroll to the top while the newest message is a thought (also verify if mark was the thought key itself).
+    // Scroll to the top while the agent thinks (the mark, the newest message, is the prompt).
     let thought_key = app.page_transcripts[&uuid_n(31)].messages().last().unwrap().key;
     app.preview.request.set(Some((key, 0)));
     let scrolled = render(&app, 120, 30);
@@ -18724,7 +18739,7 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     let scrolled2 = render(&app, 120, 30);
     assert!(scrolled2.iter().any(|l| l.contains("Jump to bottom")), "{scrolled2:#?}");
 
-    // Even if `page_unseen` held the collapsed thought's own key, a real reply counts as "1 new message".
+    // From that mark a real reply counts as "1 new message".
     app.page_unseen.set(Some((key, thought_key)));
     long_steps.push(serde_json::json!({
         "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
@@ -18735,7 +18750,7 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     let after_scroll = render(&app, 120, 30);
     assert!(
         after_scroll.iter().any(|l| l.contains("1 new message")),
-        "collapsing the thought never loses the new-reply count: {after_scroll:#?}"
+        "thoughts never cost the new-reply count: {after_scroll:#?}"
     );
 
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));

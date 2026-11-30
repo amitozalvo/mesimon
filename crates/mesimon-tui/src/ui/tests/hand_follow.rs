@@ -215,6 +215,10 @@ fn explicit_end_and_jump_continue_following_fresh_output() {
         cells(&app, 120, 30);
         assert_eq!(app.preview.view.get().offset, app.preview.view.get().max);
         append(&mut app, &history, records, 11, "Workbook review complete.");
+        // The new rows come in line by line under a follower (T-1601),
+        // and a press has them all there.
+        cells(&app, 120, 30);
+        app.land_arrivals();
         let foot = preview(&cells(&app, 120, 30)).join("\n");
         assert!(
             foot.contains("Workbook review complete.") && !foot.contains("Jump to bottom"),

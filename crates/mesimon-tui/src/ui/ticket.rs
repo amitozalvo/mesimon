@@ -1437,7 +1437,18 @@ fn draw_preview(
     // no section at all — a heading over nothing is noise — UNLESS the agent
     // is mid-turn: then the section closes with the rail's own spinner and
     // state word, so a stale reply (or no reply yet) reads as in-progress.
-    let reply = peek.and_then(|p| p.text.as_deref());
+    // A thought is never a reply (T-1601): the conversation's thinking
+    // block has it, clipped, while the turn runs.
+    let reply = peek.filter(|p| !p.thought).and_then(|p| p.text.as_deref());
+    // A turn whose page holds thoughts and steps and nothing said yet: its
+    // conversation is the thinking block alone.
+    let thinking_only = record.is_some_and(|r| {
+        r.state == SessionState::Running
+            && app
+                .page_transcripts
+                .get(&r.id)
+                .is_some_and(|t| t.is_empty() && t.thinking().is_some())
+    });
     // A shell keeps no transcript, so the zone shows its pane instead. One
     // heading covers both, and PREVIEW is the honest word for either: neither
     // side is the record, both are the last of it, and the rail row beside it
@@ -1774,6 +1785,7 @@ fn draw_preview(
                     hand_head(app, rec.id, id).or(span.as_ref().map(|s| s.start))
                 });
             }
+            let mut revealing = false;
             let (shown, gutter) = match &doc {
                 Some((key, rows, true)) if picked.is_some() => {
                     let rows = Rc::new(in_view(rows.to_vec(), picked.clone(), top_n, true));
@@ -1787,7 +1799,18 @@ fn draw_preview(
                     (window(app, Some(*key), &rows, top_n, width + GUTTER.len(), true), true)
                 }
                 Some((key, rows, true)) => {
-                    (window(app, Some(*key), rows, top_n, width + GUTTER.len(), true), true)
+                    // New rows come in line by line, up from the seam
+                    // (T-1601).
+                    let vis = arriving(app, *key, rows.len(), width + GUTTER.len());
+                    revealing = vis < rows.len();
+                    let (mut shown, at) =
+                        window_at(app, Some(*key), &rows[..vis], top_n, width + GUTTER.len(), true);
+                    if !revealing && at + shown.len() == rows.len() {
+                        if let Some(last) = shown.last_mut() {
+                            block_words(app, rec.id, *key, rows.len(), last);
+                        }
+                    }
+                    (shown, true)
                 }
                 Some((key, rows, false)) => {
                     (window(app, Some(*key), rows, top_n, width, false), false)
@@ -1796,7 +1819,10 @@ fn draw_preview(
             };
             // The conversation's rows are where a ticket key's tip hangs
             // (T-1576): the window, over the pane's rows, under the heading.
-            if gutter && doc.is_some() {
+            // Not while rows are still coming in: the frame after has them.
+            if revealing {
+                // No tip hangs from rows still coming in.
+            } else if gutter && doc.is_some() {
                 let y = area.y + lines.len() as u16;
                 let rect = Rect { x: area.x, y, width: area.width, height: top_n as u16 };
                 app.tip_area.replace(Some(crate::ui::TipArea::of(
@@ -1902,13 +1928,13 @@ fn draw_preview(
         // pane will move it a frame later.
         word = Some("PREVIEW");
         lines.push(Line::default());
-    } else if reply.is_some() {
+    } else if reply.is_some() || thinking_only {
         word = Some("PREVIEW");
         lines.push(Line::default());
         lines.push(Line::default());
         // The shin is the rail's now (T-1143), so the words take the zone's
         // width, from its left column.
-        if let Some(text) = reply {
+        if let Some(text) = reply.or(Some("")) {
             // Reserve the indicator's rows so a long reply never pushes it off;
             // a parked one keeps a blank row at the zone's foot, so a
             // conversation that fills the zone never sits on the hints row
@@ -1949,9 +1975,22 @@ fn draw_preview(
                     });
                 }
                 let first_y = area.y + lines.len() as u16;
-                let shown = window(app, key, &rows, budget, width + GUTTER.len(), true);
+                // New rows come in line by line under the ones above
+                // (T-1601).
+                let vis =
+                    key.map_or(rows.len(), |k| arriving(app, k, rows.len(), width + GUTTER.len()));
+                let revealing = vis < rows.len();
+                let (mut shown, at) =
+                    window_at(app, key, &rows[..vis], budget, width + GUTTER.len(), true);
+                if let (Some(k), Some(rec), false) = (key, record, revealing) {
+                    if at + shown.len() == rows.len() {
+                        if let Some(last) = shown.last_mut() {
+                            block_words(app, rec.id, k, rows.len(), last);
+                        }
+                    }
+                }
                 let drawn = !shown.is_empty();
-                if let (Some(rec), true) = (record, drawn) {
+                if let (Some(rec), true, false) = (record, drawn, revealing) {
                     let height = shown.len() as u16;
                     let rect = Rect { x: area.x, y: first_y, width: area.width, height };
                     app.tip_area.replace(Some(crate::ui::TipArea::of(
@@ -1995,7 +2034,8 @@ fn draw_preview(
         if working {
             let compacting = record.is_some_and(glyphs::is_compacting);
             let width = area.width as usize;
-            lines.push(working_row(app, peek, compacting, width));
+            let slot = crate::text::hash64((session, "working"));
+            lines.push(working_row(app, peek, compacting, width, slot));
         }
     } else if let Some(rec) = record.filter(|r| !standalone_hands(app, r).hands.is_empty()) {
         // A conversation with no transcript to read whose agent raised
@@ -2381,11 +2421,14 @@ fn margin(rows: Vec<Line<'static>>) -> impl Iterator<Item = Line<'static>> {
 /// ∙ thinking" says one thing twice. It closes a reply that is still being
 /// written, and it IS the headline for a turn that has not said anything
 /// yet (T-308).
+/// `slot` names the row for its words' crossover (T-1601): a step that
+/// changes comes in over the one before it, in place.
 fn working_row(
     app: &App,
     peek: Option<&crate::peek::Peek>,
     compacting: bool,
     width: usize,
+    slot: u64,
 ) -> Line<'static> {
     let theme = &app.theme;
     let working_word = glyphs::state_word(&SessionState::Running);
@@ -2399,10 +2442,17 @@ fn working_row(
     };
     let row = truncate(&row, width.saturating_sub(6));
     let mark = if glyphs::pulse_lit(app.spin_frame()) { theme.dim2() } else { theme.dim3() };
-    Line::from(vec![
-        Span::styled(format!("   {} ", glyphs::pulse(app.theme.glyph_tier())), mark),
-        Span::styled(row, theme.dim2()),
-    ])
+    let mut spans =
+        vec![Span::styled(format!("   {} ", glyphs::pulse(app.theme.glyph_tier())), mark)];
+    let now = (app.now)();
+    match app.page_arrive.borrow_mut().wipe(slot, &row, now, app.page_motion()) {
+        Some((old, ms)) => {
+            spans.extend(crate::arrive::wipe_spans(theme, &old, &row, ms, theme.rest.dim2));
+            crate::frame_clock::after_ms(crate::arrive::WIPE_STEP_MS);
+        }
+        None => spans.push(Span::styled(row, theme.dim2())),
+    }
+    Line::from(spans)
 }
 
 /// A selected session with nothing to read (T-308). The zone drew NOTHING
@@ -2432,7 +2482,7 @@ fn quiet_session(
         // The pulse is the headline here: a turn in flight has a live thing
         // to say about itself, and `quiet_words` leaves the row to it. So
         // does a compaction (T-894), whatever state it began in.
-        text.push(working_row(app, peek, compacting, w));
+        text.push(working_row(app, peek, compacting, w, crate::text::hash64((rec.id, "working"))));
     } else if !headline.is_empty() {
         // A needs-you session's headline is its own question, in the
         // attention register the rail row beside it is already wearing: the
@@ -3084,7 +3134,78 @@ fn rail_shin(
 /// links by row land on `App::page_doc` for `tab`. Returns the pager's
 /// key and the rows, or `None` while the page holds no transcript for
 /// `rec`.
+///
+/// While the turn runs, the newest thought is the document's last rows, in
+/// one bounded block (T-1601): its head and one row of words, under a blank
+/// when there is a conversation above it. The block is laid onto the laid-out
+/// conversation, outside its cache, so its words changing lays out nothing
+/// else; its motion is the draw's (`block_words`).
 fn conversation(
+    app: &App,
+    rec: &mesimon_core::board::SessionRecord,
+    width: usize,
+) -> Option<(u64, Rc<Vec<Line<'static>>>)> {
+    let t = app.page_transcripts.get(&rec.id)?;
+    if width < 8 {
+        return None;
+    }
+    let body = conversation_body(app, rec, width);
+    let now = (app.now)();
+    let running = rec.state == SessionState::Running;
+    let body_len = body.as_ref().map_or(0, |(_, rows)| rows.len());
+    let block = app.page_arrive.borrow_mut().block(
+        rec.id,
+        running,
+        rec.state_changed_at,
+        t.thinking(),
+        body_len,
+        now,
+    );
+    let Some((text, live)) = block else {
+        app.page_arrive.borrow_mut().drawn_block = None;
+        return body;
+    };
+    if let Some(ms) = app.page_arrive.borrow().hold_left(now).filter(|_| !live) {
+        crate::frame_clock::after_ms(ms);
+    }
+    let theme = &app.theme;
+    let key = crate::text::hash64((8u8, rec.id));
+    let base = body.map(|(_, rows)| rows).unwrap_or_default();
+    let words = truncate(&crate::text::one_line(&text), width);
+    let agent = crate::transcript::agent_word(t.kind);
+    let rows = app.page_arrive.borrow_mut().block_doc(&base, &words, width, !live, || {
+        let mut out = Vec::with_capacity(3);
+        if !base.is_empty() {
+            out.push(Line::default());
+        }
+        out.push(Line::from(vec![
+            Span::raw(GUTTER),
+            Span::styled(format!("{agent} · thinking"), theme.dim2()),
+        ]));
+        out.push(Line::from(vec![Span::raw(GUTTER), Span::styled(words.clone(), theme.dim2())]));
+        out
+    });
+    // The document's tables name no keys on the block's rows.
+    let mut doc = app.page_doc.borrow_mut();
+    match doc.as_mut().filter(|d| d.key == key && !base.is_empty()) {
+        Some(d) => Rc::make_mut(&mut d.row_table).resize(rows.len(), NO_TABLE),
+        None => {
+            *doc = Some(crate::app::PageDoc {
+                key,
+                links: Rc::default(),
+                first: (0, 0),
+                tables: Rc::default(),
+                row_table: Rc::new(vec![NO_TABLE; rows.len()]),
+            });
+        }
+    }
+    app.page_arrive.borrow_mut().drawn_block = Some((key, rows.len(), words, live));
+    Some((key, rows))
+}
+
+/// The conversation's messages, laid out: `conversation` without the
+/// thinking block. `None` while no message is held.
+fn conversation_body(
     app: &App,
     rec: &mesimon_core::board::SessionRecord,
     width: usize,
@@ -4405,6 +4526,18 @@ pub(super) fn window(
     width: usize,
     follows_tail: bool,
 ) -> Vec<Line<'static>> {
+    window_at(app, key, rows, budget, width, follows_tail).0
+}
+
+/// `window`, and the first row it drew.
+pub(super) fn window_at(
+    app: &App,
+    key: Option<u64>,
+    rows: &[Line<'static>],
+    budget: usize,
+    width: usize,
+    follows_tail: bool,
+) -> (Vec<Line<'static>>, usize) {
     let total = rows.len();
     let at = app.preview.window(key, total, budget, follows_tail);
     app.preview_measured();
@@ -4426,7 +4559,73 @@ pub(super) fn window(
     if at + shown.len() < total {
         crate::rich::mark_cut(&mut shown, width, &app.theme);
     }
+    (shown, at)
+}
+
+/// How many of the conversation's `total` rows to draw this frame (T-1601):
+/// all of them, or, while rows that just landed come in line by line under
+/// a reader who follows the foot, the ones in so far. Never while the reader
+/// is elsewhere in it, on a hand, a picked link or a tip, or with motion
+/// off. Books the next step's frame.
+fn arriving(app: &App, key: u64, total: usize, width: usize) -> usize {
+    let first = app.page_doc.borrow().as_ref().filter(|d| d.key == key).map_or((0, 0), |d| d.first);
+    let follows = app.preview.request.get().is_none_or(|(k, _)| k != key);
+    let eligible = follows
+        && app.page_motion()
+        && app.rail_hand().is_none()
+        && app.page_link.borrow().is_none()
+        && app.tip_rise.get().is_none();
+    let now = (app.now)();
+    let mut arrive = app.page_arrive.borrow_mut();
+    let shown = arrive.visible(key, first, total, width, now, eligible);
+    if let Some(ms) = arrive.next_in(now) {
+        crate::frame_clock::after_ms(ms);
+    }
     shown
+}
+
+/// The thinking block's words, when the window ends on them (T-1601): new
+/// words cross over the old in place, then a slow crest crosses them, grey
+/// on grey. Held across the turn's end, or with motion off, they are still.
+fn block_words(app: &App, session: uuid::Uuid, key: u64, total: usize, line: &mut Line<'static>) {
+    let Some((words, live)) = app
+        .page_arrive
+        .borrow()
+        .drawn_block
+        .as_ref()
+        .filter(|(k, n, ..)| *k == key && *n == total)
+        .map(|(_, _, words, live)| (words.clone(), *live))
+    else {
+        return;
+    };
+    let now = (app.now)();
+    let motion = app.page_motion() && live;
+    let slot = crate::text::hash64((session, "thinking"));
+    let wipe = app.page_arrive.borrow_mut().wipe(slot, &words, now, motion);
+    if !motion {
+        return;
+    }
+    let theme = &app.theme;
+    let (ink, lift) = (theme.rest.dim2, theme.rest.base);
+    let mut spans = vec![Span::raw(GUTTER)];
+    match wipe {
+        Some((old, ms)) => {
+            spans.extend(crate::arrive::wipe_spans(theme, &old, &words, ms, ink));
+            crate::frame_clock::after_ms(crate::arrive::WIPE_STEP_MS);
+        }
+        None => {
+            use unicode_segmentation::UnicodeSegmentation;
+            let cells = words.width();
+            let mut at = 0;
+            for g in words.graphemes(true) {
+                spans
+                    .push(Span::styled(g.to_string(), theme.pr_shimmer(now, cells, at, ink, lift)));
+                at += g.width();
+            }
+            crate::frame_clock::after_ms(crate::frame_clock::step_ms());
+        }
+    }
+    *line = Line::from(spans);
 }
 
 /// The jump pill over the conversation's foot (T-1174), Claude Code's own

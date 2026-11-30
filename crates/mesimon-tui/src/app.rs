@@ -2771,6 +2771,9 @@ pub struct App {
     /// Each session's conversation as last laid out, whole: a draw that
     /// changes nothing it depends on takes it as it is.
     pub page_composed: std::cell::RefCell<std::collections::HashMap<uuid::Uuid, Composed>>,
+    /// How new words arrive on the zone's conversation (T-1601): rows line
+    /// by line, the thinking block, words crossing over in place.
+    pub(crate) page_arrive: std::cell::RefCell<crate::arrive::Arrive>,
     /// The zone's conversation document as the last draw laid it out.
     pub page_doc: std::cell::RefCell<Option<PageDoc>>,
     /// The keys the page's window names by place, gathered from the rows it
@@ -3412,6 +3415,7 @@ impl App {
             page_transcript_tried: None,
             page_messages: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_composed: std::cell::RefCell::new(std::collections::HashMap::new()),
+            page_arrive: std::cell::RefCell::new(crate::arrive::Arrive::default()),
             page_doc: std::cell::RefCell::new(None),
             page_shown_keys: std::cell::RefCell::new(None),
             page_unseen: std::cell::Cell::new(None),
@@ -4323,7 +4327,9 @@ impl App {
         match crate::transcript::session_of(&self.board, ticket).and_then(|rec| {
             let hand = crate::transcript::hand_of(&self.board, ticket, rec.id);
             let hands = crate::transcript::hands_for(&self.board, rec);
-            crate::transcript::Transcript::open_with(rec, hand, hands)
+            // A page of thoughts and steps alone has no message to open on
+            // (T-1601): the dialog says nothing was said yet.
+            crate::transcript::Transcript::open_with(rec, hand, hands).filter(|t| !t.is_empty())
         }) {
             Some(t) => {
                 self.transcript = Some(t);
@@ -6278,6 +6284,25 @@ impl App {
         }
     }
 
+    /// Rows of the page's conversation still coming in line by line
+    /// (T-1601) are all there: the pager's measurement is the whole
+    /// document's again, so the press that follows moves from where the
+    /// reader will see it, at its foot.
+    pub(crate) fn land_arrivals(&self) {
+        let Some((key, total)) = self.page_arrive.borrow_mut().land() else { return };
+        let v = self.preview.view.get();
+        if v.key == Some(key) && v.offset >= v.max {
+            let max = total.saturating_sub(v.page + 1);
+            self.preview.view.set(View { offset: max, max, ..v });
+        }
+    }
+
+    /// Whether the page's words may move (T-1601): `Card moves`, as the
+    /// board's other motion, and a terminal with focus.
+    pub(crate) fn page_motion(&self) -> bool {
+        self.prefs.card_moves && self.focused
+    }
+
     pub(crate) fn fast_frames(&self) -> bool {
         self.arcade.borrow().as_ref().is_some_and(|g| g.playing()) || self.animating()
     }
@@ -6342,6 +6367,13 @@ impl App {
                     | MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight))
         {
             self.set_pr_anchor(None);
+        }
+        // A key, a paste, a click or the wheel acts on the conversation as
+        // it is, all of it (T-1601): rows still coming in are there first.
+        if !matches!(ev, TermEvent::FocusGained | TermEvent::FocusLost | TermEvent::Resize(..))
+            && !matches!(ev, TermEvent::Mouse(m) if m.kind == MouseEventKind::Moved)
+        {
+            self.land_arrivals();
         }
         // A key, a paste or the mouse is the person (T-870); the terminal
         // saying whether they are looking is not.

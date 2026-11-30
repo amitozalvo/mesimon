@@ -7,7 +7,7 @@ import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { collapseThoughts, foldWords, groupRows, mergePage, stepParts, tailAsk, withActs, withHand, withLines, wordsKey } from "./transcript.js";
+import { arrivalPlan, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, groupRows, mergePage, stepParts, tailAsk, withActs, withHand, withLines, wordsKey } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
@@ -1657,7 +1657,7 @@ test("a step splits into its tool's name and what it took; three or more in a ro
   assert.equal(foldWords([tool(1, "Grep foo"), tool(2, "(no name)")]), "Searched once, 1 step");
   assert.deepEqual(groupRows([tool(1, "Read a.rs"), { at: 2, kind: "reply", text: "ok" }]).map((i) => !!i.run), [false, false], "one step is its own row");
 });
-test("intermediate thoughts stay visible while trailing and collapse once a reply or prompt lands (T-1536)", () => {
+test("a thought is never a row, and the newest one of the turn is its thinking (T-1536, T-1601)", () => {
   const working = [
     { at: 0, kind: "prompt", text: "fix the seam" },
     { at: 10, kind: "thought", text: "Inspecting live.rs anchor." },
@@ -1665,30 +1665,58 @@ test("intermediate thoughts stay visible while trailing and collapse once a repl
     { at: 20, kind: "thought", text: "Checking Tip prefix bytes." },
     { at: 20, kind: "tool", text: "run_command cargo test" },
   ];
-  assert.deepEqual(collapseThoughts(working).map((r) => r.kind), ["prompt", "thought", "tool", "thought", "tool"]);
+  const kinds = (rows) => splitThoughts(rows).rows.map((r) => r.kind);
+  const thinking = (rows) => splitThoughts(rows).thinking?.text;
+  assert.deepEqual(kinds(working), ["prompt", "tool", "tool"]);
+  assert.equal(thinking(working), "Checking Tip prefix bytes.");
+  // Mid-turn the steps already fold as they will once the reply lands, so
+  // the reply's arrival is the only change, and the fold keeps its key.
+  const mid = groupRows(splitThoughts(working).rows);
+  assert.equal(mid[1].run?.length, 2);
+  const replied = [...working, { at: 30, kind: "reply", text: "Fixed." }];
+  const after = groupRows(splitThoughts(replied).rows);
+  assert.equal(after[1].i, mid[1].i, "the fold is the same item");
+  assert.equal(thinking(replied), undefined, "a real reply ends the thinking");
 
   const interrupted = [...working, { at: 25, kind: "notice", text: "interrupted" }];
-  assert.deepEqual(collapseThoughts(interrupted).map((r) => r.kind), ["prompt", "thought", "tool", "thought", "tool", "notice"]);
+  assert.deepEqual(kinds(interrupted), ["prompt", "tool", "tool", "notice"]);
 
-  // Raising a hand on an unfinished turn keeps the turn's thoughts visible.
+  // A hand raised on an unfinished turn: still the same turn's thinking.
   const handed = [...working, { at: 28, kind: "tool", text: "raise_hand" }, { at: 28, kind: "reply", text: "Which colour?" }];
-  const withHandRows = withHand(collapseThoughts(handed), { ms: 1000, reason: "Which colour?" });
-  assert.deepEqual(withHandRows.map((r) => r.kind), ["prompt", "thought", "tool", "thought", "tool", "tool", "hand"]);
-  // Once a real non-hand reply arrives after the hand, earlier thoughts collapse while the hand stays.
-  const afterHandReply = [...handed, { at: 35, kind: "reply", text: "Used blue." }];
-  assert.deepEqual(
-    withHand(collapseThoughts(afterHandReply), null).map((r) => r.kind),
-    ["prompt", "tool", "tool", "tool", "hand", "reply"]
-  );
-
-  const replied = [...working, { at: 30, kind: "reply", text: "Fixed." }];
-  const collapsed = collapseThoughts(replied);
-  assert.deepEqual(collapsed.map((r) => r.kind), ["prompt", "tool", "tool", "reply"]);
-  const grouped = groupRows(collapsed);
-  assert.equal(grouped[1].run?.length, 2, "collapsed thoughts let consecutive tool steps fold together");
+  assert.deepEqual(withHand(splitThoughts(handed).rows, { ms: 1000, reason: "Which colour?" }).map((r) => r.kind),
+    ["prompt", "tool", "tool", "tool", "hand"]);
+  assert.equal(thinking(handed), "Checking Tip prefix bytes.");
 
   const nextTurn = [...replied, { at: 40, kind: "prompt", text: "now check tests" }, { at: 50, kind: "thought", text: "Running suite." }];
-  assert.deepEqual(collapseThoughts(nextTurn).map((r) => r.kind), ["prompt", "tool", "tool", "reply", "prompt", "thought"]);
+  assert.deepEqual(kinds(nextTurn), ["prompt", "tool", "tool", "reply", "prompt"]);
+  assert.equal(thinking(nextTurn), "Running suite.");
+  // A conversation without thoughts is handed back as it is.
+  assert.equal(splitThoughts(replied.slice(0, 1)).rows.length, 1);
+});
+test("only the running turn's own thought is its thinking (T-1601)", () => {
+  const thought = { kind: "thought", text: "Reading.", ms: 10_000 };
+  assert.equal(thoughtOfTurn(thought, 10_500, false), thought, "dated the same second, before the turn: agy's whole seconds");
+  assert.equal(thoughtOfTurn(thought, 11_000, false), thought);
+  assert.equal(thoughtOfTurn(thought, 11_001, false), null, "an earlier turn's");
+  assert.equal(thoughtOfTurn(thought, 20_000, false), null);
+  assert.equal(thoughtOfTurn(thought, 10_000, true), null, "the person's next words are on their way");
+  assert.equal(thoughtOfTurn({ ...thought, ms: undefined }, 20_000, false)?.text, "Reading.", "an undated thought is current");
+  assert.equal(thoughtOfTurn(thought, undefined, false), thought);
+  assert.equal(thoughtOfTurn(null, 1, false), null);
+});
+test("new rows come in a line a step and never take longer than twelve steps (T-1601)", () => {
+  assert.equal(arrivalPlan(0, 0, 400), null, "nothing came");
+  assert.deepEqual(arrivalPlan(0, 22, 400), { steps: 1, ms: LINE_MS });
+  assert.deepEqual(arrivalPlan(66, 66, 400), { steps: 3, ms: 3 * LINE_MS });
+  // A short page: nothing moved, the new rows are uncovered where they stand.
+  assert.deepEqual(arrivalPlan(0, 88, 400), { steps: 4, ms: 4 * LINE_MS });
+  // A box taller than the page's room and more: twelve steps, several lines each.
+  for (const [moved, newH] of [[800, 800], [5000, 5000], [300, 2000]]) {
+    const plan = arrivalPlan(moved, newH, 400);
+    assert.equal(plan.steps, MAX_STEPS);
+    assert.equal(plan.ms, MAX_STEPS * LINE_MS);
+    assert.ok(plan.ms <= 420);
+  }
 });
 test("the shin's animation follows the agent's state, a tool in flight apart from a turn with none (T-701)", () => {
   assert.equal(animOf(undefined), undefined);

@@ -2885,11 +2885,25 @@ select {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   overflow: auto;
   overflow-anchor: none;
   /* No room kept for Jump to latest: it shows only while scrolled up. */
   padding: 4px 20px 16px;
+}
+/* The rows' own box (T-1601): rows coming in travel inside it, and it clips
+   them, so the scroller is never taller than a still page and the reader who
+   follows stays one. It does not scroll. Its 4px of padding, taken back by
+   its margin, keeps a hand's 2px ring at 2px off inside the clip. */
+.chat-rows {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-x: visible;
+  overflow-y: clip;
+  padding: 4px;
+  margin: -4px;
 }
 .chat-row {
   margin: 0;
@@ -2926,13 +2940,99 @@ select {
   font-size: 1rem;
   line-height: 1.55;
 }
-/* An intermediate thought summary while agy works (T-1536): quieter and
-   smaller than a reply, on the left measure with the steps it led to. */
-.chat-thought .markdown {
+/* What the agent is thinking (T-1536, T-1601): one block at the foot under
+   the step it is on, quieter and smaller than a reply, two lines at most and
+   always two lines' room, so new words never move the rows above. Its colour
+   is the resting ink, solid; the crest only where motion is welcome. Its
+   words are the `<p>`'s own text, clamped (WebKit clamps nothing else). */
+.chat-thought-live {
+  display: grid;
   max-width: 62ch;
+  margin-top: -6px;
   color: var(--ink3);
   font-size: 0.875rem;
   line-height: 1.45;
+}
+.chat-thought-live > p,
+.chat-thought-live::after {
+  grid-area: 1 / 1;
+  min-width: 0;
+  height: 2.9em;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* Words that change in place (T-1601): the old words, out of the text,
+   in the same cell as the new ones. */
+.chat-doing .swap {
+  display: grid;
+  min-width: 0;
+}
+.swap > .swap-now,
+.swap::after {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.swap > .swap-now {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .swap[data-was]::after,
+  .chat-thought-live[data-was]::after {
+    content: attr(data-was);
+    content: attr(data-was) / "";
+    pointer-events: none;
+    animation: swap-out 0.28s ease-out forwards;
+  }
+  .swap[data-was]::after {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .swapped > .swap-now {
+    animation: swap-in 0.28s ease-out;
+  }
+  .chat-thought-live:not(.chat-thought-held) > p {
+    background: linear-gradient(90deg, var(--ink3) 0%, var(--ink3) 40%, var(--ink) 50%, var(--ink3) 60%, var(--ink3) 100%);
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: thought-crest 4s linear infinite;
+  }
+  .chat-thought-live.swapped:not(.chat-thought-held) > p {
+    animation: thought-crest 4s linear infinite, swap-in 0.28s ease-out;
+  }
+  .chat-thought-live.swapped.chat-thought-held > p {
+    animation: swap-in 0.28s ease-out;
+  }
+}
+@keyframes swap-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes swap-in {
+  from {
+    opacity: 0;
+  }
+}
+/* The crest crosses the words in 2.4 s and rests 1.6 s, the running
+   pipeline's pace on a card. */
+@keyframes thought-crest {
+  0% {
+    background-position: 100% 0;
+  }
+  60%,
+  100% {
+    background-position: 0% 0;
+  }
 }
 /* A step: the tool's name in the body face, what it took in mono. */
 .chat-tool,

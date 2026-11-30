@@ -39,6 +39,7 @@ MESOPHON_UX_FLOW=notes MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone node 
 | Ticket edits and drag, workspace, archive and crown | `edit`, `workspace`, `archive`, `crown` |
 | Questions, notes and pictures, conversation, offline shelf | `batch`, `notes`, `chat`, `shelf` |
 | The conversation's scroll: anchors, a held tail, the keyboard, a tab away | `scroll`, `chat`, `hands`, `hand-keys` |
+| New words arriving: the thinking block, line-by-line rows, words crossing over (motion on) | `arrive`, `scroll`, `chat` |
 | Ticket tabs (tablet and phone) | `tabs` |
 | Pairing, history, keyboard, service worker, rejected credentials, oversized board, forgetting a board (phone) | `pair-link`, `back`, `keyboard`, `kept`, `refused`, `big-board`, `forget` |
 

@@ -15,13 +15,13 @@
 
 
 
-   you  >1y
+
+
+
+   you  >1y                                3 steps ∙ get_ticket, read_file, run_command
  ❯ agy show intermediate agent messages in ticket preview
 
-   agy · thinking  >1y                                  2 steps ∙ get_ticket, read_file
-   Checking ticket attachment and transcript schema.
-
-   agy · thinking  >1y                                             1 step ∙ run_command     ▀█ ▄▀▀   █▀
+   agy · thinking                                                                           ▀█ ▄▀▀   █▀
    Binary inspection confirms Tip lines start with U+2514 rather than U+23BF.               ▄▀▀▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
  Earlier output                                                                             ███▀▀████▀▀█ █▀▀▀▀█
  ⣿ Tracing blank-row collapse in page_view to keep the spinner flush 4s                     █▀█▀▀▀▀██▀▀█ █▀▀▀▀█

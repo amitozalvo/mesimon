@@ -54852,3 +54852,89 @@ not drawn.
   stepping Medium→Small→none with the window equal to mono's once the shin is gone, and a short list
   left whole). Three of the four fail with `keep` emptied. `cargo ut` green. No e2e names a changed
   function. TUI-only, so no post-merge suite is owed.
+
+## New words arrive calmly: one thinking block, rows line by line, words crossing over in place (T-1601, 2026-11-30, the owner: "the transcript jumps abruptly and feels chaotic"; on the simulation: "why not a quick line by line?"; at the go: "always follow to the bottom")
+
+Phases 1 and 2 of the T-1601 proposal (ticket notes: audit, Revision 2, the Carbon stress-test,
+the owner's go). TUI ticket page and Mesophon; no daemon, core, wire or relay change.
+
+**Supersedes T-1536's page rule** that trailing `Thought` rows are messages that collapse when a
+reply lands. A thought is now never a row on either surface: its steps count on the message
+before it from the first (the fold a reply used to cause is already there), and the newest
+thought after the last prompt or non-hand reply is **one bounded block** at the conversation's
+foot while the turn runs. The card's thought line (T-1549, T-1553) is untouched.
+
+- **TUI** (`arrive.rs`, `ui/ticket.rs`, `transcript.rs`):
+  - `messages()` skips every `Thought`; `Transcript::thinking()` and `trailing_thought` give the
+    block's words. The block is a blank, `agy · thinking`, and one row cut with `…`, laid onto
+    the cached conversation outside `page_composed` (`Arrive::block_doc`), so new words lay out
+    nothing else. Shown while `Running` and the thought is the turn's (`ms + 1000 >=
+    state_changed_at`: agy dates a step by its start, in whole seconds); held still for 500 ms
+    after the turn ends unless the conversation grows.
+  - **Line by line:** under a follower (no pager request, `Card moves` on, focused, no hand row,
+    no picked link, no tip), rows added at the foot are drawn a step at a time, `per =
+    ceil(added / 12)` rows a step, 35 ms apart, first step at once: the last row lands within
+    420 ms however many came; an arrival mid-way restarts from where the eye is. With the pane
+    the rows step up from the seam; without it in a short conversation they appear downward and
+    nothing above moves. `Pager::window` is unchanged (a visible end is handed to it).
+    **Always follows to the end** (the owner overrode the proposal's stop-at-first-line, D5).
+    A key, click, wheel or paste lands the arrival before it acts (`App::land_arrivals`, from
+    `on_event`; a test's `handle_key` does not pass there). No tip hangs from rows still coming in.
+  - **In place:** words that change in the block, and in the working row without a pane, cross
+    over left to right in 360 ms (`wipe_spans`): new words behind the front, old ones ahead of
+    it, fading; no blank cell either holds. Then the block's words wear the running pipeline's
+    crest (`pr_shimmer`). Frames are booked on the frame clock (35 ms, 40 ms, the 100 ms tick);
+    nothing joins `App::animating()`.
+  - The dialog refuses a page of thoughts alone (`Transcript::is_empty`), and the zone never
+    draws the peek's thought as a reply (`peek.thought` filtered), so a thoughts-only turn shows
+    its block, not the unclipped summary.
+- **Mesophon** (`transcript.js`, `style.css`, `viewport.js`):
+  - `splitThoughts` replaces `collapseThoughts`; `thoughtOfTurn` drops a thought while a ghost
+    is waiting or dated over a second before `agent.since`. The block is one
+    `.chat-thought-live` with its words as a `<p>`'s own text, two lines' room always, solid
+    `--ink3`; the crest (`background-clip: text`, `-webkit-text-fill-color: transparent`) only
+    under `prefers-reduced-motion: no-preference`. Held still (`.chat-thought-held`) for one
+    ask (2.5 s) across the turn's end until a row lands past it.
+  - Rows live in `#chat > .chat-rows`, an un-scrolled box with `overflow-y: clip` (4 px padding
+    taken back by its margin, so a hand's ring stays inside). After the owner places a follower
+    at the end as before, the rows step there from where they stood (`translateY`, `steps(n,
+    jump-start)`, n ≤ 12 lines, 35 ms each) and new rows are uncovered top to bottom
+    (`clip-path`), by `element.animate` with no fill: no `style` attribute, no layout, and the
+    scroller's height never changes, so `chatScrolled` keeps the follower (and skips the
+    placement's own scroll). Never for the person's prompt, words read live, an earlier page,
+    a pin, a jump, the first paint, away, or reduced motion. A wheel, touch, pointer or key in
+    the box, a landing, and every anchor read finish running arrivals first.
+  - Changed words in place: the step line (`Swap`) and the block (`Thinking`) draw the old words
+    as `::after { content: attr(data-was) / "" }`, out of the text, in the same grid cell, and
+    crossfade in 280 ms; remounted by key at each change. Only under no-preference.
+  - `anchorsOf`, `restoreAnchor` and `keepAtEnd` read the rows box's children (`rowsOf`).
+
+**Refuted on the way.** The proposal's whole-block glide with capped travel (the excess over the
+cap was the jump the owner saw). `overflow-clip-margin` (WebKit support unverified; padding and a
+negative margin do the same). A bare `thought.ms < since` (hid a fresh thought in the turn's
+first second). Keying the thinking block as a row (it is the foot, as `.chat-doing` is).
+
+**R6, measured** (`ui::tests::arrive::an_arrival_costs_at_most_twelve_frames_and_nothing_once_it_lands`,
+120×30 over the pane, Quiet backend, the rail spinner stopped): 2 reply paragraphs, 5 frames,
+5,567 bytes (largest 1,123) against one 1,125-byte frame without motion; 6 paragraphs, 7 frames,
+3,344 bytes; 40 paragraphs, 12 frames, 12,010 bytes (largest 1,102) against one 265-byte frame.
+A frame after landing writes 0 bytes.
+
+**Checks.** `cargo test -p mesimon-tui --lib`: 1,839 passed, including `arrive::tests` (8),
+`ui::tests::arrive` (9: downward short case byte-equal above, pane case to the true end in ≤ 12
+steps with no pill, landing on a press and whole for a reader elsewhere, no tip mid-arrival,
+the block's words crossing over on the same rows, the crest grey-on-grey and still unfocused or
+off, the stale and held turn, a thoughts-only page and the dialog, R6), the rewritten T-1536
+tests and golden `ticket_live_agy_thoughts_120x30` (reminted and read: one block under the
+prompt, `3 steps ∙ get_ticket, read_file, run_command` on `you`). `node --test state.test.js
+assets.test.js`: 106 passed. New `arrive` browser flow (motion on, both engines, three sizes:
+no `.chat-thought`, two lines' room and the WebKit clamp, crossfade text and `::after`, a
+follower kept through an arrival with constant `scrollHeight`, no `[style]`, no
+`securitypolicyviolation`, landing on a wheel, the hold and the next turn, nothing moving under
+reduced motion); it fails with the clip box removed. The fifteen-theme sweep probes
+`.chat-thought-live`. `cargo ut`: 7 binaries, 4,170 passed; `cargo build --workspace`. The full
+`ux.test.js` matrix (chromium and webkit, three sizes): one red, webkit phone `scroll` (a 30 s
+wait for Jump to latest in S1, untouched by the motion: that flow runs with motion reduced). It
+passed alone twice (named rerun), and the flows its cell skipped after the red (`tabs`, `scroll`,
+`arrive`) passed on webkit phone; every other cell green. No e2e names a changed function;
+TUI and web only, so no post-merge suite and no rig run are owed.

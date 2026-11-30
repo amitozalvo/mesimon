@@ -18,6 +18,7 @@ pub mod test_support;
 // Public so an integration test can drive the real connect path (the
 // build-skew daemon restart lives in it); the TUI itself uses it internally.
 mod arcade;
+mod arrive;
 mod boards;
 mod chime;
 pub mod client;

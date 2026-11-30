@@ -123,20 +123,39 @@ const isHandReason = (rows, i) => {
   return row?.kind === "reply" && step?.kind === "tool" && step.at === row.at && isRaiseHand(stepParts(step.text).name);
 };
 
-// Intermediate thought summaries stay visible while trailing (including across
-// a raised hand), and collapse once a later non-hand reply or prompt
-// supersedes them (T-1536).
-export function collapseThoughts(rows) {
-  let cut = -1;
+// An intermediate thought summary (T-1536) is never a row of the
+// conversation (T-1601): the rows only ever grow. The newest one after the
+// last prompt or non-hand reply (a raised hand is the same turn) is what the
+// agent is thinking: `Chat` draws it in one bounded block at the foot while
+// its turn runs.
+export function splitThoughts(rows) {
+  let thinking = null;
   for (let i = rows.length - 1; i >= 0; i--) {
-    if (rows[i].kind === "prompt" || (rows[i].kind === "reply" && !isHandReason(rows, i))) {
-      cut = i;
+    const row = rows[i];
+    if (row.kind === "thought") {
+      thinking = row;
       break;
     }
+    if (row.kind === "prompt" || (row.kind === "reply" && !isHandReason(rows, i))) break;
   }
-  if (cut < 0 || !rows.some((r, i) => i < cut && r.kind === "thought")) return rows;
-  return rows.filter((r, i) => r.kind !== "thought" || i > cut);
+  const kept = rows.some((r) => r.kind === "thought") ? rows.filter((r) => r.kind !== "thought") : rows;
+  return { rows: kept, thinking };
 }
+
+// Whether the thought is this turn's (T-1601): none of the person's words
+// still on their way in (a ghost: the next turn has begun), and not dated
+// before the turn began. agy dates a step by its start, in whole seconds
+// (T-1549), so a thought up to a second before the turn's start is still its.
+export const STALE_SLACK_MS = 1000;
+export function thoughtOfTurn(thought, since, ghosts) {
+  if (!thought || ghosts) return null;
+  if (thought.ms != null && since != null && thought.ms + STALE_SLACK_MS < since) return null;
+  return thought;
+}
+
+// How long the block stays, still, after the turn ends and before its reply
+// lands: one ask for the tail and a little (T-1601).
+export const THOUGHT_HOLD_MS = 2500;
 
 // The rows grouped for drawing: a run of FOLD_FROM or more tool rows is
 // one item, the rest are themselves.
@@ -521,8 +540,6 @@ function Row({ row, rk }) {
     return html`<div class="chat-row chat-prompt" data-row-key=${rk}><p dir="auto"><${Linked} text=${row.text} /></p></div>`;
   if (row.kind === "reply")
     return html`<div class="chat-row chat-reply" data-row-key=${rk}><${Markdown} text=${row.text} /></div>`;
-  if (row.kind === "thought")
-    return html`<div class="chat-row chat-thought" data-row-key=${rk}><${Markdown} text=${row.text} /></div>`;
   if (row.kind === "tool")
     return html`<p class="chat-row chat-tool" dir="auto" data-row-key=${rk}><${Step} text=${row.text} /></p>`;
   return html`<p class="chat-row chat-notice" dir="auto" data-row-key=${rk}><span>${row.text}</span></p>`;
@@ -535,19 +552,22 @@ function Row({ row, rk }) {
 // does. A hand the bar pinned (T-1598) comes first, wherever it is. A row
 // is a top-level child that carries its key (`data-row-key`).
 const ANCHORS = 6;
+// The conversation's rows stand in a box of their own inside the scroller
+// (T-1601), which clips rows on their way in; a list without one is its own.
+export const rowsOf = (node) => (node.querySelector?.(":scope > .chat-rows") || node).children;
 export function anchorsOf(node, pin) {
   const box = node.getBoundingClientRect();
   const out = [];
   const at = (el) => ({ key: el.dataset.rowKey, edge: el.getBoundingClientRect().top - box.bottom });
   if (pin) {
-    const row = [...node.children].find((el) => el.dataset.hand === pin && el.dataset.rowKey);
+    const row = [...rowsOf(node)].find((el) => el.dataset.hand === pin && el.dataset.rowKey);
     if (row) out.push({ ...at(row), pin: true });
   }
   // The rows stand in order down the box: the first in view is found by
   // halves, so a long conversation reads a few rows per scroll. Only rows
   // are searched: a box with no layout (the dialog's section while it is
   // hidden) measures 0 wherever it stands.
-  const kids = [...node.children].filter((el) => el.dataset.rowKey && !el.hidden);
+  const kids = [...rowsOf(node)].filter((el) => el.dataset.rowKey && !el.hidden);
   let lo = 0, hi = kids.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
@@ -566,7 +586,7 @@ export function anchorsOf(node, pin) {
 // and whether the box could not scroll far enough to (`short`).
 export function restoreAnchor(node, anchors) {
   const keyed = new Map();
-  for (const el of node.children) if (el.dataset.rowKey) keyed.set(el.dataset.rowKey, el);
+  for (const el of rowsOf(node)) if (el.dataset.rowKey) keyed.set(el.dataset.rowKey, el);
   const box = node.getBoundingClientRect();
   for (const anchor of anchors) {
     const el = keyed.get(anchor.key);
@@ -578,6 +598,97 @@ export function restoreAnchor(node, anchors) {
     return { anchor, short: Math.abs(off()) >= 1 };
   }
   return null;
+}
+
+// ---- how new words arrive (T-1601) ----------------------------------------
+// Rows that land under a reader who follows the end come in line by line: the
+// box is placed at its end at once, as before, and then the rows step there
+// from where they stood, a line a step, while the new ones are uncovered top
+// to bottom. A step is `LINE_MS`; there are never more than `MAX_STEPS`, so the
+// last line is in place within 420 ms however much came, several lines to a
+// step when more came than that. The rows travel inside `.chat-rows`, which
+// clips them and does not scroll: the scroller's height, its offset and its
+// scroll events are the ones a still page has, so the reader stays a follower
+// (T-1599's `chatScrolled`). Nothing writes a `style` attribute: the motion is
+// the Web Animations API's, with no fill.
+export const LINE_MS = 35;
+export const MAX_STEPS = 12;
+const LINE_PX = 22;
+const ARRIVE = "arrive";
+
+// How a landing of `newH` px of rows that moved the box `moved` px plays:
+// `null` for none.
+export function arrivalPlan(moved, newH, height) {
+  const span = Math.max(moved, Math.min(newH, height));
+  if (!(span > 0)) return null;
+  const steps = Math.max(1, Math.min(MAX_STEPS, Math.ceil(span / LINE_PX)));
+  return { steps, ms: steps * LINE_MS };
+}
+
+const motion = () =>
+  typeof Element !== "undefined" && typeof Element.prototype.animate === "function" &&
+  !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+// Rows still on their way are where they are going: before anything reads a
+// row's place, and on the reader's own touch.
+export function landArrivals(node) {
+  for (const a of node?.getAnimations?.({ subtree: true }) || []) if (a.id === ARRIVE) a.finish();
+}
+
+function arrive(node, box, fresh, moved) {
+  const newH = fresh.reduce((h, el) => h + el.offsetHeight, 0);
+  const plan = arrivalPlan(moved, newH, node.clientHeight);
+  if (!plan) return;
+  const timing = { duration: plan.ms, easing: `steps(${plan.steps}, jump-start)`, fill: "none", id: ARRIVE };
+  if (moved > 0)
+    for (const el of box.children) el.animate([{ transform: `translateY(${moved}px)` }, { transform: "none" }], timing);
+  if (!newH) return;
+  const hid = "inset(0 0 100% 0)", shown = "inset(0 0 0 0)";
+  let above = 0;
+  for (const el of fresh) {
+    const a = above / newH, b = (above + el.offsetHeight) / newH;
+    above += el.offsetHeight;
+    el.animate([
+      { clipPath: hid, offset: 0 }, { clipPath: hid, offset: a },
+      { clipPath: shown, offset: Math.max(a, b) }, { clipPath: shown, offset: 1 },
+    ], timing);
+  }
+}
+
+// Words that change in place (T-1601): the new words come up over the old
+// ones as those go, never a blank between them. The old words are drawn by
+// the element's `::after` from `data-was`, out of its text: a reader copying
+// it, a test reading it and a screen reader have the new words alone. The
+// element is drawn again under a new key at each change, so the crossfade
+// starts over.
+function useSwap(text) {
+  const seen = useRef({ text, was: undefined, n: 0 });
+  if (seen.current.text !== text) seen.current = { text, was: seen.current.text, n: seen.current.n + 1 };
+  return seen.current;
+}
+
+function Swap({ text, children }) {
+  const { was, n } = useSwap(text);
+  return html`<span key=${n} class=${n ? "swap swapped" : "swap"} data-was=${was || undefined}><span class="swap-now">${children}</span></span>`;
+}
+
+// The step the agent is on, or Thinking… while it has none (T-1476), its
+// words crossing over in place as they change.
+function Doing({ doing }) {
+  const step = doing && doing !== "thinking";
+  const label = step ? doing : "Thinking…";
+  return html`<p class=${step ? "chat-row chat-doing" : "chat-row chat-doing chat-thinking"} dir="auto" role=${step ? undefined : "status"}>
+    <span class="dot" aria-hidden="true"></span><${Swap} text=${label}>${step ? html`<${Step} text=${doing} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
+}
+
+// The thinking block (T-1601): the newest thought, two lines at most and
+// always two lines' room, its words crossing over in place and a slow crest
+// crossing them while the turn runs; still once it is held across the
+// turn's end.
+function Thinking({ text, held }) {
+  const { was, n } = useSwap(text);
+  const cls = `chat-row chat-thought-live${n ? " swapped" : ""}${held ? " chat-thought-held" : ""}`;
+  return html`<div key=${n} class=${cls} dir="auto" data-was=${was || undefined}><p>${text}</p></div>`;
 }
 
 // Newest at the bottom. Scrolling near the top asks for the page before.
@@ -613,15 +724,25 @@ export function Chat({ store, entry, agent, tail }) {
   // (rows drawn away below a reader, as while the connection is checked,
   // clamp it) is kept as it was until it is reached or the reader scrolls.
   const keep = (node, pin) => {
+    landArrivals(node);
     left.current = node.scrollTop;
     entry.chatPlace = { key, anchors: anchorsOf(node, pin?.id) };
   };
+  // The rows each render left (T-1601), by key, and whether words were
+  // being written live under them: what is new is what comes in.
+  const arrived = useRef({ key: undefined, keys: new Set(), live: false });
   useLayoutEffect(() => {
     const node = ref.current;
     const visible = !!node?.getClientRects().length;
     const last = seen.current;
     seen.current = { key, visible };
-    if (!visible || !entry) return;
+    const before = arrived.current;
+    landArrivals(node);
+    if (!visible || !entry) {
+      arrived.current = { key: undefined, keys: new Set(), live: false };
+      return;
+    }
+    const from = node.scrollTop;
     // What the box shows now: the page as drawn away is shorter than the
     // live one, and its scroll is judged by that (`chatScrolled`).
     entry.chatAway = away;
@@ -655,22 +776,64 @@ export function Chat({ store, entry, agent, tail }) {
     else keep(node, entry.handPin);
     // A page too short to scroll asks for the one before by itself.
     if (chat?.floor != null && node.scrollHeight <= node.clientHeight) store.olderSoon();
+    // New rows under a follower come in line by line (T-1601): never on the
+    // page's first draw, a page drawn away, a pin or a jump, an earlier page
+    // put on top, the person's own words, or words already read live.
+    const box = node.firstElementChild;
+    const kids = [...(box?.children || [])].filter((el) => el.dataset.rowKey);
+    arrived.current = { key, keys: new Set(kids.map((el) => el.dataset.rowKey)), live: !!live && !away };
+    if (!following || pin || moved || away || !motion() || before.key !== key || last.key !== key || !last.visible) return;
+    let lastOld = -1;
+    kids.forEach((el, i) => { if (before.keys.has(el.dataset.rowKey)) lastOld = i; });
+    if (kids.slice(0, lastOld).some((el) => !before.keys.has(el.dataset.rowKey))) return;
+    let fresh = kids.slice(lastOld + 1);
+    if (before.live && !live) fresh = fresh.filter((el, i) => i > 0 || !el.classList.contains("chat-reply"));
+    fresh = fresh.filter((el) => !el.classList.contains("chat-prompt"));
+    if (fresh.length) arrive(node, box, fresh, node.scrollTop - from);
   });
+  // The reader's own touch has every row where it is going (T-1601).
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return undefined;
+    const land = () => landArrivals(node);
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
+    for (const e of events) node.addEventListener(e, land, { passive: true });
+    return () => { for (const e of events) node.removeEventListener(e, land); };
+  }, [ref.current]);
   // A resize while a hand is pinned shows the hand again; else the end holds.
   useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => entry?.handPin && (() => {
     const again = revealHand(ref.current, entry.handPin.id, true);
     if (again?.top != null) entry.handPin.top = again.top;
   })));
-  const held = collapseThoughts(chat?.rows || []);
+  const split = splitThoughts(chat?.rows || []);
+  const held = split.rows;
   // Away, the hand the board last said is not known to be up.
   const drawn = store.live ? withVisit(hands, entry?.handVisit) : null;
   const rows = withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (drawn?.length ? drawn : hand) : null)));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;
+  // The thinking block (T-1601): this turn's newest thought while it runs;
+  // held, still, across the turn's end until the tail brings a row past it,
+  // so the conversation does not shrink and grow again under the reader.
+  const thought = !away && busy ? thoughtOfTurn(split.thinking, agent?.since, ghosts.length > 0) : null;
+  const hold = useRef();
+  const newest = chat?.rows?.length ? `${chat.rows.length}|${chat.rows.at(-1).at}` : "";
+  if (thought) hold.current = { key, text: thought.text, doing, newest, at: Date.now() };
+  const kept = hold.current;
+  const holding = !thought && !away && !!kept && kept.key === key && kept.newest === newest &&
+    Date.now() - kept.at < THOUGHT_HOLD_MS;
+  if (!thought && !holding) hold.current = undefined;
+  const [, tick] = useState(0);
+  useLayoutEffect(() => {
+    if (!holding) return undefined;
+    const timer = setTimeout(() => tick((n) => n + 1), Math.max(0, kept.at + THOUGHT_HOLD_MS - Date.now()) + 20);
+    return () => clearTimeout(timer);
+  }, [holding, kept?.at]);
+  const thinking = thought?.text ?? (holding ? kept.text : undefined);
   const empty = !chat
     ? entry?.chatError || (away ? "Conversation needs your terminal." : "Reading the conversation…")
-    : held.length || chat.floor != null
+    : held.length || chat.floor != null || thinking
       ? ""
       : "Nothing said yet.";
   const toggle = (key) => setOpen((was) => {
@@ -681,11 +844,14 @@ export function Chat({ store, entry, agent, tail }) {
   return html`<div id="chat" ref=${ref} class="chat" aria-label="Conversation" tabindex="0"
       onScroll=${(e) => {
         const n = e.currentTarget;
+        // The follower's own placement at the end (T-1601) says nothing new:
+        // rows coming in under it never move the box.
+        if (entry && n.scrollTop === left.current && entry.chatFollowing !== false) return;
         // A resize's scroll keeps the place: it is held against the bottom
         // edge, which the resize keeps.
         if (entry && n.scrollTop !== left.current && n.getClientRects().length && !resizeScroll(n)) keep(n, entry.handPin);
         store.chatScrolled(n);
-      }}>
+      }}><div class="chat-rows">
     ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? "Earlier parts need your terminal" : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
     ${chat && chat.floor == null && held.length > 0 && html`<p class="chat-edge">Start of the conversation</p>`}
     ${empty && html`<p class="chat-empty">${empty}</p>`}
@@ -719,9 +885,8 @@ export function Chat({ store, entry, agent, tail }) {
       <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
-    ${!away && (doing && doing !== "thinking"
-      ? html`<p class="chat-row chat-doing" dir="auto"><span class="dot" aria-hidden="true"></span><${Step} text=${doing} /></p>`
-      : (doing || busy) && html`<p class="chat-row chat-doing chat-thinking" role="status"><span class="dot" aria-hidden="true"></span><span>Thinking…</span></p>`)}
+    ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} />`}
+    ${thinking != null && html`<${Thinking} text=${thinking} held=${!thought} />`}
     ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
-  </div>`;
+  </div></div>`;
 }

@@ -122,7 +122,10 @@ export function keepAtEnd(node, following, hold) {
   // for the box it has now (the conversation keeps its rows in view): a
   // box changed with the render is not moved again for it.
   if (hold && !end.atEnd && node.clientHeight > 0) end.height = node.clientHeight;
-  const now = new Set([node, ...node.children]);
+  // The conversation's rows stand in a box of their own (T-1601): it and
+  // they are watched too.
+  const rows = node.querySelector?.(":scope > .chat-rows");
+  const now = new Set([node, ...node.children, ...(rows ? rows.children : [])]);
   for (const el of end.watched) if (!now.has(el)) end.watch.unobserve(el);
   for (const el of now) if (!end.watched.has(el)) end.watch.observe(el);
   end.watched = now;

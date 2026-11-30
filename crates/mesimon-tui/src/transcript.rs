@@ -493,21 +493,18 @@ use mesimon_core::mesophon::step_tool as tool_name;
 
 /// The rows as messages, oldest first. Steps before the first message
 /// (a page that begins mid-run) belong to a message not held, and are
-/// dropped. Intermediate `Thought` rows stay while trailing (including across
-/// a raised hand), and collapse once a later non-hand `Reply` or `Prompt`
-/// supersedes them, rolling their steps onto the message before them (T-1536).
+/// dropped. An intermediate `Thought` (T-1536) is never a message (T-1601):
+/// its steps count on the message before it, and the newest one of a turn
+/// still running is the page's thinking block (`Transcript::thinking`), so
+/// the conversation only ever grows.
 pub(crate) fn messages(rows: &[TranscriptRow]) -> Vec<Message> {
-    let cut = (0..rows.len()).rfind(|&i| {
-        rows[i].kind == RowKind::Prompt
-            || (rows[i].kind == RowKind::Reply && !mesimon_core::mesophon::is_hand_reason(rows, i))
-    });
     let mut out: Vec<Message> = Vec::new();
     let mut nth = 0;
     let mut last_at = None;
     for (i, row) in rows.iter().enumerate() {
         nth = if last_at == Some(row.at) { nth + 1 } else { 0 };
         last_at = Some(row.at);
-        if cut.is_some_and(|c| i < c) && row.kind == RowKind::Thought {
+        if row.kind == RowKind::Thought {
             continue;
         }
         if row.kind == RowKind::Tool {
@@ -535,6 +532,19 @@ pub(crate) fn messages(rows: &[TranscriptRow]) -> Vec<Message> {
         });
     }
     out
+}
+
+/// The newest `Thought` after the last prompt or non-hand reply (T-1601).
+pub(crate) fn trailing_thought(rows: &[TranscriptRow]) -> Option<&TranscriptRow> {
+    for (i, row) in rows.iter().enumerate().rev() {
+        match row.kind {
+            RowKind::Thought => return Some(row),
+            RowKind::Prompt => return None,
+            RowKind::Reply if !mesimon_core::mesophon::is_hand_reason(rows, i) => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The agent record whose conversation the dialog reads: the ticket's
@@ -1201,14 +1211,23 @@ impl Transcript {
     }
 
     /// Messages that came after the newest one the reader has been on.
-    /// Intermediate `Thought` rows do not count as new messages (T-1536).
+    /// A thought is never one (T-1536, T-1601).
     pub(crate) fn unseen(&self) -> usize {
-        self.messages
-            .iter()
-            .rev()
-            .take_while(|m| Some(m.key) > self.seen)
-            .filter(|m| m.kind != RowKind::Thought)
-            .count()
+        self.messages.iter().rev().take_while(|m| Some(m.key) > self.seen).count()
+    }
+
+    /// The thought the agent is on (T-1601): the newest `Thought` row after
+    /// the last prompt or reply (a raised hand's reason is neither, so a
+    /// turn that raised one is still the same turn), with its time. The
+    /// ticket page draws it in one bounded block while the turn runs.
+    pub(crate) fn thinking(&self) -> Option<(&str, Option<u64>)> {
+        trailing_thought(&self.rows).map(|r| (r.text.as_str(), r.ms))
+    }
+
+    /// Whether the conversation holds no message: a page of thoughts and
+    /// steps alone, which the dialog never opens on.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.messages.is_empty()
     }
 
     /// `{ }`: one message older or newer, landing where that one was left.
@@ -1589,7 +1608,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn trailing_thoughts_stay_with_their_steps_and_collapse_once_a_reply_or_prompt_lands() {
+    fn a_thought_is_never_a_message_and_the_newest_trailing_one_is_the_thinking() {
+        let thinking = |rows: &[TranscriptRow]| trailing_thought(rows).map(|r| r.text.clone());
         let mut rows = vec![
             row(10, RowKind::Prompt, "fix it"),
             row(20, RowKind::Thought, "checking main first"),
@@ -1601,66 +1621,44 @@ pub(crate) mod tests {
         let working = messages(&rows);
         assert_eq!(
             working.iter().map(|m| (m.kind, m.steps)).collect::<Vec<_>>(),
-            [(RowKind::Prompt, 0), (RowKind::Thought, 1), (RowKind::Thought, 2)],
-            "trailing thoughts stay visible with the steps each led to"
+            [(RowKind::Prompt, 3)],
+            "the steps count on the prompt from the first, as they will once the reply lands"
         );
-        assert_eq!(working[2].tools, ["run_command", "read_file"]);
+        assert_eq!(working[0].tools, ["read_file", "run_command"]);
+        assert_eq!(thinking(&rows).as_deref(), Some("running the unit suite"));
 
-        // An interrupt notice leaves the unfinished turn's thoughts visible.
+        // An interrupt notice is no turn of its own: the thought is still the
+        // newest (the page shows it only while a turn runs, and only its own).
         rows.push(row(40, RowKind::Notice, "interrupted"));
-        let interrupted = messages(&rows);
-        assert_eq!(interrupted.iter().filter(|m| m.kind == RowKind::Thought).count(), 2);
+        assert_eq!(
+            messages(&rows).iter().map(|m| m.kind).collect::<Vec<_>>(),
+            [RowKind::Prompt, RowKind::Notice]
+        );
+        assert_eq!(thinking(&rows).as_deref(), Some("running the unit suite"));
 
         // Raising a hand emits `(Tool, "raise_hand")` + `(Reply, reason)` on
-        // an unfinished turn: the turn's thoughts stay visible above the hand.
+        // an unfinished turn: the turn is still thinking under the hand.
         let mut handed = rows[..6].to_vec();
         handed.extend(TranscriptRow::hand(40, "raise_hand", "Which option?", None));
-        let with_hand = messages(&handed);
-        assert_eq!(
-            with_hand.iter().map(|m| (m.kind, m.hand, m.steps)).collect::<Vec<_>>(),
-            [
-                (RowKind::Prompt, None, 0),
-                (RowKind::Thought, None, 1),
-                (RowKind::Thought, None, 3),
-                (RowKind::Reply, Some(Raise::Down), 0),
-            ],
-            "raise_hand never erases the unfinished turn's thoughts"
-        );
-        handed.push(row(50, RowKind::Reply, "Going with option A."));
         assert_eq!(
             messages(&handed).iter().map(|m| (m.kind, m.hand, m.steps)).collect::<Vec<_>>(),
-            [
-                (RowKind::Prompt, None, 4),
-                (RowKind::Reply, Some(Raise::Down), 0),
-                (RowKind::Reply, None, 0),
-            ],
-            "a real non-hand reply collapses the earlier thoughts while keeping the hand"
+            [(RowKind::Prompt, None, 4), (RowKind::Reply, Some(Raise::Down), 0)],
         );
+        assert_eq!(thinking(&handed).as_deref(), Some("running the unit suite"));
+        handed.push(row(50, RowKind::Reply, "Going with option A."));
+        assert_eq!(thinking(&handed), None, "a real reply ends the thinking");
 
-        // A new prompt collapses the earlier turn's thoughts onto Prompt 1,
-        // never onto the notice between them.
+        // A new prompt ends it too, and the earlier turn's steps stay put.
         let mut resumed = rows.clone();
         resumed.push(row(50, RowKind::Prompt, "try again"));
-        let next = messages(&resumed);
         assert_eq!(
-            next.iter().map(|m| (m.kind, m.steps)).collect::<Vec<_>>(),
+            messages(&resumed).iter().map(|m| (m.kind, m.steps)).collect::<Vec<_>>(),
             [(RowKind::Prompt, 3), (RowKind::Notice, 0), (RowKind::Prompt, 0)]
         );
-        assert_eq!(next[0].tools, ["read_file", "run_command"]);
+        assert_eq!(thinking(&resumed), None);
 
-        // On a normal turn, a real reply collapses the intermediate thoughts
-        // and rolls their steps onto the prompt.
-        rows.pop();
-        rows.push(row(50, RowKind::Reply, "Fixed."));
-        let done = messages(&rows);
-        assert_eq!(
-            done.iter().map(|m| (m.kind, m.steps)).collect::<Vec<_>>(),
-            [(RowKind::Prompt, 3), (RowKind::Reply, 0)]
-        );
-        assert_eq!(done[0].tools, ["read_file", "run_command"]);
-
-        // Leaving the transcript dialog on a prompt and appending thoughts
-        // never counts them as unseen ("2 new") until a real reply lands.
+        // Thoughts arriving while the reader is on the prompt are not new
+        // messages; the real reply is one.
         let dir = scratch("thought-unseen");
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines(&[("user", "fix it")])).unwrap();
@@ -1673,9 +1671,18 @@ pub(crate) mod tests {
         t.rebuild();
         assert_eq!(t.idx, 0, "stays on the prompt");
         assert_eq!(t.unseen(), 0, "thoughts are not counted as new messages");
+        assert_eq!(t.thinking().map(|(text, _)| text), Some("second thought"));
         t.rows.push(row(40, RowKind::Reply, "Fixed."));
         t.rebuild();
         assert_eq!(t.unseen(), 1, "the real reply counts as 1 new");
+        assert_eq!(t.thinking(), None);
+        // A page of thoughts alone holds no message: the dialog never opens
+        // on it, while the page draws its thinking block.
+        t.rows =
+            vec![row(60, RowKind::Thought, "only a thought"), row(60, RowKind::Tool, "Read a.rs")];
+        t.rebuild();
+        assert!(t.is_empty());
+        assert_eq!(t.thinking().map(|(text, _)| text), Some("only a thought"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
