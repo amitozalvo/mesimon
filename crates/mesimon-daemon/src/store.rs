@@ -851,7 +851,14 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     if tickets_dir.is_dir() {
         for entry in std::fs::read_dir(&tickets_dir)? {
             let entry = entry?;
-            let tp = entry.path().join("ticket.toml");
+            let mut dir = entry.path();
+            if entry.file_name().to_string_lossy().starts_with(REKEY_PREFIX) {
+                match finish_rekey(&dir, &tickets_dir, &mut notices) {
+                    Some(landed) => dir = landed,
+                    None => continue,
+                }
+            }
+            let tp = dir.join("ticket.toml");
             if tp.is_file() {
                 if let Some(t) = load_ticket(&tp, &mut notices) {
                     board.tickets.push(t);
@@ -1354,7 +1361,79 @@ pub(crate) fn ticket_path(paths: &Paths, short_key: &str) -> std::path::PathBuf 
 }
 
 pub fn save_ticket(paths: &Paths, t: &Ticket) -> Result<()> {
-    let path = ticket_path(paths, &t.short_key);
+    save_ticket_at(&ticket_path(paths, &t.short_key), t)
+}
+
+/// A ticket's directory while its key changes: named by its id, which no
+/// key ever is.
+const REKEY_PREFIX: &str = ".rekey-";
+
+/// Give tickets new keys (T-1619): each `(from, ticket)` moves the ticket's
+/// directory, notes and attachments with it, from `from` to the key the
+/// ticket now names. Two phases, so a chain (`T-3 → T-7` while `T-7 →
+/// T-9`) never meets a directory still in place: every source is first
+/// moved aside under its id with its file already naming the new key, then
+/// each lands. A crash between the two is finished by the next `load`. On
+/// failure, the number of tickets that reached their new key (they come
+/// first) and the error; a source not yet moved aside keeps its key.
+pub fn rekey_tickets(
+    paths: &Paths,
+    moves: &[(String, Ticket)],
+) -> std::result::Result<(), (usize, anyhow::Error)> {
+    let base = paths.board_dir.join("board/tickets");
+    let aside = |t: &Ticket| base.join(format!("{REKEY_PREFIX}{}", t.id));
+    let mut moved = 0;
+    let mut phase = || -> Result<()> {
+        for (from, t) in moves {
+            anyhow::ensure!(
+                mesimon_core::attachment::valid_basename(from)
+                    && mesimon_core::attachment::valid_basename(&t.short_key),
+                "invalid ticket key"
+            );
+            std::fs::rename(base.join(from), aside(t))?;
+            if let Err(e) = save_ticket_at(&aside(t).join("ticket.toml"), t) {
+                let _ = std::fs::rename(aside(t), base.join(from));
+                return Err(e);
+            }
+            moved += 1;
+        }
+        Ok(())
+    };
+    if let Err(e) = phase() {
+        // The ones moved aside already name their new key: land them.
+        for (_, t) in moves.iter().take(moved) {
+            let _ = std::fs::rename(aside(t), base.join(&t.short_key));
+        }
+        return Err((moved, e));
+    }
+    for (i, (_, t)) in moves.iter().enumerate() {
+        let target = base.join(&t.short_key);
+        if target.exists() {
+            return Err((i, anyhow::anyhow!("{} is taken", t.short_key)));
+        }
+        std::fs::rename(aside(t), target).map_err(|e| (i, e.into()))?;
+    }
+    Ok(())
+}
+
+/// A ticket directory left aside by a rename that did not finish: landed
+/// at the key its file names when that key is free.
+fn finish_rekey(dir: &Path, base: &Path, notices: &mut Vec<Notice>) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(dir.join("ticket.toml")).ok()?;
+    let key = toml::from_str::<TicketFile>(&text).ok()?.ticket.short_key;
+    let target = base.join(&key);
+    if !mesimon_core::attachment::valid_basename(&key) || target.exists() {
+        notices.push(Notice::new(
+            "ticket_rekey",
+            format!("a ticket being renamed to {key} was left aside; its key is taken"),
+        ));
+        return None;
+    }
+    std::fs::rename(dir, &target).ok()?;
+    Some(target)
+}
+
+fn save_ticket_at(path: &Path, t: &Ticket) -> Result<()> {
     std::fs::create_dir_all(path.parent().expect("a ticket file has a directory"))?;
     let schema_version = if t
         .open_hands
@@ -1369,7 +1448,7 @@ pub fn save_ticket(paths: &Paths, t: &Ticket) -> Result<()> {
         TICKET_SCHEMA_HANDS
     };
     let tf = TicketFile { schema_version, ticket: t.clone() };
-    write_atomic(&path, &toml::to_string_pretty(&tf)?, SHARED)
+    write_atomic(path, &toml::to_string_pretty(&tf)?, SHARED)
 }
 
 /// Where a ticket's note bodies live: `notes/<ULID>.md` beside `ticket.toml`.
@@ -2041,6 +2120,64 @@ pub(crate) mod tests {
         assert!(l.notices.is_empty(), "{:?}", l.notices);
         assert_eq!(l.board.next_key, 9);
         assert_eq!(l.board.columns.len(), b.columns.len());
+        cleanup(&dir, &paths);
+    }
+
+    /// T-1619: a chain of renames runs in two phases, notes travelling with
+    /// each ticket, and a rename a crash interrupted lands on the next load.
+    #[test]
+    fn a_rekey_chain_moves_every_ticket_with_its_notes_and_a_crash_lands_on_load() {
+        let (dir, paths) = scratch("rekey");
+        write(
+            &dir.join(".mesimon/board/columns.toml"),
+            "next_key = 9\n[[columns]]\nname = \"TODO\"\norder = \"a0\"\n",
+        );
+        for key in ["T-3", "T-7"] {
+            write(
+                &dir.join(format!(".mesimon/board/tickets/{key}/ticket.toml")),
+                &ticket_body(key, "TODO"),
+            );
+        }
+        let mut board = load(&paths).unwrap().board;
+        let three = board.ticket_by_key("T-3").unwrap().clone();
+        let seven = board.ticket_by_key("T-7").unwrap().clone();
+        let note = ulid::Ulid::new();
+        save_note(&paths, "T-3", note, "travels").unwrap();
+        let moves = [
+            ("T-3".to_string(), Ticket { short_key: "T-7".into(), ..three.clone() }),
+            ("T-7".to_string(), Ticket { short_key: "T-9".into(), ..seven.clone() }),
+        ];
+        rekey_tickets(&paths, &moves).map_err(|(_, e)| e).unwrap();
+        board = load(&paths).unwrap().board;
+        assert_eq!(board.ticket(three.id).unwrap().short_key, "T-7");
+        assert_eq!(board.ticket(seven.id).unwrap().short_key, "T-9");
+        assert_eq!(read_note(&paths, "T-7", note).unwrap(), "travels");
+        assert!(!dir.join(".mesimon/board/tickets/T-3").exists());
+
+        // A crash between the phases: the directory aside already names its
+        // new key, and the next load lands it there.
+        let base = dir.join(".mesimon/board/tickets");
+        let aside = base.join(format!(".rekey-{}", seven.id));
+        std::fs::rename(base.join("T-9"), &aside).unwrap();
+        save_ticket_at(
+            &aside.join("ticket.toml"),
+            &Ticket { short_key: "T-12".into(), ..seven.clone() },
+        )
+        .unwrap();
+        let l = load(&paths).unwrap();
+        assert_eq!(l.board.ticket(seven.id).unwrap().short_key, "T-12");
+        assert!(base.join("T-12/ticket.toml").exists() && !aside.exists());
+        // One whose key was taken meanwhile stays aside and is said.
+        let aside = base.join(format!(".rekey-{}", three.id));
+        std::fs::rename(base.join("T-7"), &aside).unwrap();
+        save_ticket_at(
+            &aside.join("ticket.toml"),
+            &Ticket { short_key: "T-12".into(), ..three.clone() },
+        )
+        .unwrap();
+        let l = load(&paths).unwrap();
+        assert!(l.board.ticket(three.id).is_none() && aside.exists());
+        assert!(l.notices.iter().any(|n| n.kind == "ticket_rekey"), "{:?}", l.notices);
         cleanup(&dir, &paths);
     }
 

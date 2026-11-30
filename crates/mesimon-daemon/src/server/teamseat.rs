@@ -589,8 +589,21 @@ impl Daemon {
         if self.team.inflight.iter().any(|t| matches!(t, Tag::ConfirmLink(_))) {
             return;
         }
+        // The board record goes first, its key counter with it (A4): from the
+        // confirmation on, the new computer reserves numbers past it, so a
+        // number minted here alone and not yet published would be minted
+        // twice. Minting by reservation starts with the confirmation's save.
         let board_object = ObjectId(BOARD_OBJECT).to_hex();
-        if state.outbox.iter().any(|o| o.object == board_object) {
+        let published = state.published.get(&board_object).map(|p| p.digest.clone());
+        let flushed = self
+            .team_projection()
+            .get(&ObjectId(BOARD_OBJECT))
+            .is_some_and(|body| published.as_deref() == Some(project::digest(body).as_str()));
+        let Some(state) = self.team.state.as_ref() else { return };
+        if !flushed || state.outbox.iter().any(|o| o.object == board_object) {
+            if !flushed && !state.outbox.iter().any(|o| o.object == board_object) {
+                self.team_after_broadcast();
+            }
             return;
         }
         let Some(device) = DeviceId::parse(&id) else { return };

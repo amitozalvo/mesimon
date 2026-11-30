@@ -12,7 +12,7 @@ use mesimon_team::crypto::{
 use mesimon_team::hex;
 use mesimon_team::wire::{Member, Role, StoredRecord};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// 4 (T-1612): the seat. Trust anchors, verified owners, seat certificates
@@ -242,6 +242,61 @@ pub struct TeamState {
     /// show, until a directory names this computer an owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_sas: Option<String>,
+    // ---- the shared plane (T-1619) --------------------------------------
+    /// Tickets a record from outside this computer's seat touched (B4): each
+    /// is `OwnerOnly` here and shares as tainted, for good. Only grows.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tainted_tickets: BTreeSet<ulid::Ulid>,
+    /// Each ticket's canonical number once one is known here (B5): minted
+    /// by this computer, or published by a seat owner. Never changes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub canonical_keys: BTreeMap<ulid::Ulid, u64>,
+    /// The board's key counter as the seat last agreed it: the highest
+    /// number an accepted board record named (or this computer minted
+    /// alone). The next number is one past it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shared_next_key: u64,
+    /// Numbers this computer is reserving for its tickets on a board with
+    /// more than one owner computer (A4), until the ticket's own record
+    /// naming the number is accepted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_reservations: BTreeMap<ulid::Ulid, KeyReservation>,
+    /// The genesis owner's existing `T-<n>` keys were made canonical once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub canonical_seeded: bool,
+    /// Notes whose attachments are still arriving: the manifest and the
+    /// note's author, until every chunk is here and the file verifies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting_attachments: Vec<AwaitingAttachment>,
+    /// The canonical number and taint bit of each ticket record as last
+    /// published (by whoever): a projection that differs from it in those
+    /// alone is the seat's to heal, never every member's echo.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub published_authority: BTreeMap<String, (Option<u64>, bool)>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A number reserved on the board record for one ticket (A4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyReservation {
+    pub n: u64,
+    /// The board record that names it was accepted: the number is this
+    /// computer's to publish on the ticket.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// One attachment a note names whose bytes are not assembled here yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwaitingAttachment {
+    pub ticket: ulid::Ulid,
+    pub note: ulid::Ulid,
+    /// The note record's author, hex: whose chunk ids these are.
+    pub author: String,
+    pub manifest: mesimon_core::team::SharedAttachmentManifest,
 }
 
 /// What a claimed link waits for before the board is opened here.
@@ -292,6 +347,13 @@ impl TeamState {
             repo_fingerprint: None,
             awaiting_repo: None,
             link_sas: None,
+            tainted_tickets: BTreeSet::new(),
+            canonical_keys: BTreeMap::new(),
+            shared_next_key: 0,
+            key_reservations: BTreeMap::new(),
+            canonical_seeded: false,
+            awaiting_attachments: Vec::new(),
+            published_authority: BTreeMap::new(),
         }
     }
 
@@ -329,6 +391,33 @@ impl TeamState {
         self.verified_owner = None;
         self.genesis_owner = None;
         self.seat_tenure.clear();
+    }
+
+    /// More than one owner computer may mint keys, or one is being linked:
+    /// numbers are reserved on the board record, never minted alone (A4).
+    pub fn mints_by_reservation(&self) -> bool {
+        self.verified_owners.len() >= 2 || !self.confirmed_links.is_empty()
+    }
+
+    /// Whether `me` is the seat's lowest owner computer: the one that heals
+    /// what an outsider wrote and promotes a teammate's tickets.
+    pub fn is_seat_leader(&self, me: &DeviceId) -> bool {
+        crate::team::keys::leader(self.verified_owners.keys()) == Some(me.to_hex().as_str())
+    }
+
+    /// The canonical number this computer would publish for `ticket`: known,
+    /// or reserved on an accepted board record.
+    pub fn canonical_of(&self, ticket: ulid::Ulid) -> Option<u64> {
+        self.canonical_keys
+            .get(&ticket)
+            .copied()
+            .or_else(|| self.key_reservations.get(&ticket).filter(|r| r.confirmed).map(|r| r.n))
+    }
+
+    /// The counter the board record carries: the agreed one, or past it by
+    /// this computer's reservations.
+    pub fn board_next_key(&self) -> u64 {
+        self.key_reservations.values().map(|r| r.n).fold(self.shared_next_key, u64::max)
     }
 
     /// The board id, for the seat's readers (E1).

@@ -15695,6 +15695,15 @@ impl Daemon {
     /// The single write path for `columns.toml`. Barred means a file we
     /// could not read — or one a newer mesimon wrote — is still sitting
     /// there, and writing would destroy the only copy.
+    /// A new ticket's key: the board's next `T-<n>`, or what a shared board
+    /// names it (T-1619). The caller writes `columns.toml` before the ticket.
+    fn mint_key(&mut self, id: ulid::Ulid) -> String {
+        self.team_mint_key(id).unwrap_or_else(|| {
+            self.board.next_key += 1;
+            format!("{}{}", mesimon_core::board::KEY_PREFIX, self.board.next_key)
+        })
+    }
+
     fn persist_columns(&mut self) {
         if self.columns_barred {
             return;
@@ -16393,8 +16402,16 @@ impl Daemon {
             }
             // Reserve before journaling; failure can leave a harmless gap but
             // never lets another ticket reuse a partially accepted display key.
-            self.board.next_key =
-                self.board.next_key.checked_add(1).context("ticket keys exhausted")?;
+            // A shared board names the key (T-1619).
+            let id = ulid::Ulid::new();
+            let short_key = match self.team_mint_key(id) {
+                Some(key) => key,
+                None => {
+                    self.board.next_key =
+                        self.board.next_key.checked_add(1).context("ticket keys exhausted")?;
+                    format!("{}{}", mesimon_core::board::KEY_PREFIX, self.board.next_key)
+                }
+            };
             self.write_columns()?;
             let last = self
                 .board
@@ -16407,12 +16424,8 @@ impl Daemon {
                 content,
                 origin.clone(),
                 ImportPlacement {
-                    id: ulid::Ulid::new(),
-                    short_key: format!(
-                        "{}{}",
-                        mesimon_core::board::KEY_PREFIX,
-                        self.board.next_key
-                    ),
+                    id,
+                    short_key,
                     column,
                     order: fracindex::between(&last, ""),
                     created_at: now_iso(),
@@ -16480,13 +16493,14 @@ impl Daemon {
         let order = fracindex::between(&source.order, next.map_or("", |t| t.order.as_str()));
         // Reserve the key durably before any ticket files. A failed copy may
         // leave a gap, but a restart must never reuse a partially written key.
-        self.board.next_key += 1;
+        let id = ulid::Ulid::new();
+        let short_key = self.mint_key(id);
         if let Err(e) = self.write_columns() {
             return Response::Err { message: format!("could not reserve a ticket key: {e}") };
         }
         let mut ticket = Ticket {
-            id: ulid::Ulid::new(),
-            short_key: format!("{}{}", mesimon_core::board::KEY_PREFIX, self.board.next_key),
+            id,
+            short_key,
             title: source.title,
             column: source.column,
             order,
@@ -16627,7 +16641,8 @@ impl Daemon {
         };
         // Reserve the key on disk before the ticket exists, so a crash between
         // the two cannot hand the same key to the next mint.
-        self.board.next_key += 1;
+        let id = ulid::Ulid::new();
+        let short_key = self.mint_key(id);
         if let Err(e) = self.write_columns() {
             return Err(format!("could not reserve a ticket key: {e:#}"));
         }
@@ -16639,8 +16654,8 @@ impl Daemon {
         let now = now_iso();
         let author = by.note_author();
         let mut ticket = Ticket {
-            id: ulid::Ulid::new(),
-            short_key: format!("{}{}", mesimon_core::board::KEY_PREFIX, self.board.next_key),
+            id,
+            short_key,
             title,
             column,
             order: fracindex::between(&last, ""),
@@ -22389,6 +22404,12 @@ impl Daemon {
                 message: "this board has no repository on this machine — open it where the code is"
                     .into(),
             };
+        }
+        // A provisional key names no pane, branch or worktree (T-1619).
+        if let Some(response) =
+            self.team_start_gate(ticket, kind, submit_prompt, &prompt, started_by, plan)
+        {
+            return response;
         }
         // A Claude start types the title into the empty box, or leads the
         // brief with it, and a first `!` is the box's bash mode (T-876): the

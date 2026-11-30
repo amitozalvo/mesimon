@@ -4250,8 +4250,14 @@ impl Board {
     /// The ticket a short key names (`T-12`), archived or not. A key in a
     /// note is the one way a ticket is referred to by hand, so this is the
     /// link recogniser's resolver (T-256); everything else looks up by id.
+    /// A shared board's provisional key (`P-<ulid8>`, T-1619) is a function
+    /// of the ticket's id, so it names the ticket for good, after the ticket
+    /// is promoted to its `T-<n>` too.
     pub fn ticket_by_key(&self, key: &str) -> Option<&Ticket> {
-        self.tickets.iter().find(|t| t.short_key == key)
+        self.tickets.iter().find(|t| t.short_key == key).or_else(|| {
+            crate::team::parse_provisional_key(key)?;
+            self.tickets.iter().find(|t| crate::team::is_provisional_key_of(key, t.id))
+        })
     }
 
     /// The ticket wearing the crown (T-411), if it is still on the board: a

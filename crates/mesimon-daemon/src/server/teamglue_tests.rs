@@ -1396,7 +1396,21 @@ fn a_confirmed_link_is_saved_first_and_finished_after_a_restart() {
     // The board's record, carrying the fingerprint, goes first.
     assert!(b.state().outbox.iter().any(|o| o.object == ObjectId(BOARD_OBJECT).to_hex()));
     assert!(!b.requests().iter().any(|(t, _)| matches!(t, Tag::ConfirmLink(_))));
-    b.d.team.state.as_mut().unwrap().outbox.retain(|o| o.object != ObjectId(BOARD_OBJECT).to_hex());
+    // It lands (A4: the confirmation waits for the record as it stands,
+    // its key counter with it).
+    let board_hex = ObjectId(BOARD_OBJECT).to_hex();
+    let state = b.d.team.state.as_mut().unwrap();
+    let at = state.outbox.iter().position(|o| o.object == board_hex).unwrap();
+    let landed = state.outbox.remove(at);
+    state.published.insert(
+        board_hex,
+        Published {
+            revision: 1,
+            digest: project::digest(&landed.body),
+            kind: "board".into(),
+            by: None,
+        },
+    );
 
     // A restart: the code and its claimers were in memory only.
     b.restart_state();
@@ -1939,4 +1953,493 @@ fn a_co_owner_the_relay_lists_as_left_is_revoked_and_the_key_rotates() {
     b.d.team.inflight.clear();
     b.d.team_accept_members(rows);
     assert_eq!(b.state().revocations.len(), count);
+}
+
+// ---- the shared plane (T-1619) ----------------------------------------------
+
+impl Bed {
+    /// Sharing on and the relay answering, as `MESIMON_TEAMS=1` and a pull.
+    fn sharing(mut self) -> Self {
+        self.d.team.sharing_on = true;
+        self.d.team.sync_word = "synced";
+        self
+    }
+
+    fn with_writer(&mut self, keys: &DeviceKeys, role: Role) {
+        let state = self.d.team.state.as_mut().unwrap();
+        state.verified_members.insert(
+            keys.id().to_hex(),
+            VerifiedMember {
+                public: keys.public(),
+                display_name: "Kai".into(),
+                role,
+                active: true,
+            },
+        );
+    }
+
+    /// Another of this person's computers, certified into the seat.
+    fn with_seat_mate(&mut self, keys: &DeviceKeys) {
+        self.with_writer(keys, Role::Owner);
+        let state = self.d.team.state.as_mut().unwrap();
+        state.verified_owners.insert(keys.id().to_hex(), keys.public());
+    }
+
+    fn outbound(&self, object: ObjectId) -> Option<RecordBody> {
+        let hex = object.to_hex();
+        self.state().outbox.iter().find(|o| o.object == hex).map(|o| o.body.clone())
+    }
+
+    fn accept(&mut self, object: ObjectId) {
+        let hex = object.to_hex();
+        let entry = self.state().outbox.iter().find(|o| o.object == hex).cloned().unwrap();
+        let revision = entry.expected.unwrap_or(0) + 1;
+        self.d.team.inflight.insert(Tag::Put(entry.operation.clone()));
+        self.d.team.inflight.remove(&Tag::Put(entry.operation.clone()));
+        self.d.team_on_put(
+            &entry.operation,
+            Ok(Wire::Accepted { receipt: Receipt { object, revision, seq: revision } }),
+        );
+    }
+}
+
+/// Keys whose device id sorts below (or above) `than`'s.
+fn keys_beside(than: &DeviceKeys, below: bool) -> DeviceKeys {
+    loop {
+        let k = DeviceKeys::generate();
+        if (k.id().to_hex() < than.id().to_hex()) == below {
+            return k;
+        }
+    }
+}
+
+fn shared_ticket(body: &RecordBody) -> SharedTicket {
+    let SharedObject::Ticket(t) = &body.object else { panic!("{body:?}") };
+    t.clone()
+}
+
+fn with(title: &str, edit: impl FnOnce(&mut SharedTicket)) -> RecordBody {
+    let mut t = shared_ticket(&ticket(title));
+    edit(&mut t);
+    RecordBody::new(SharedObject::Ticket(t))
+}
+
+/// B4: a teammate's ticket, its spoofed `tainted: false` and all, is the
+/// owner's to start for good; the seat's lowest owner sets the bit once, and
+/// a record arriving under a queued local edit rewrites that edit too.
+#[test]
+fn a_teammates_record_taints_its_ticket_for_good_and_the_lowest_owner_heals_it_once() {
+    let mut b = Bed::owner().sharing();
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&kai, ObjectId::from(t), 1, 0, ticket("kai's")));
+    assert!(b.state().tainted_tickets.contains(&t));
+    assert_eq!(b.d.board.ticket(t).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
+    b.d.team_after_broadcast();
+    let heal = b.outbound(ObjectId::from(t)).expect("the lowest owner heals the bit");
+    assert!(shared_ticket(&heal).tainted);
+    b.accept(ObjectId::from(t));
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(t)).is_none(), "one put, no echo");
+
+    // Another of the person's computers: its ticket runs here, until a
+    // teammate's note on it arrives while a local edit is queued.
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let u = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(u), 1, 0, ticket("the laptop's")));
+    assert_eq!(b.d.board.ticket(u).unwrap().execution_policy, ExecutionPolicy::LocalAutomation);
+    b.d.board.ticket_mut(u).unwrap().title = "renamed here".into();
+    b.d.team_after_broadcast();
+    assert!(!shared_ticket(&b.outbound(ObjectId::from(u)).unwrap()).tainted);
+    let n = ulid::Ulid::new();
+    b.apply(b.record_by(&kai, ObjectId::from(n), 1, 0, project::note_body(u, "kai's note".into())));
+    assert!(b.state().tainted_tickets.contains(&u));
+    assert_eq!(b.d.board.ticket(u).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
+    assert!(shared_ticket(&b.outbound(ObjectId::from(u)).unwrap()).tainted, "the queued edit");
+    // The seat-mate's later record cannot untaint it.
+    b.apply(b.record_by(&laptop, ObjectId::from(u), 2, 0, ticket("again")));
+    assert_eq!(b.d.board.ticket(u).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
+    b.restart_state();
+    assert!(b.state().tainted_tickets.contains(&u), "persisted");
+}
+
+/// B4: only the seat's lowest owner heals; another owner and a teammate's
+/// computer never put a record back for its taint bit alone.
+#[test]
+fn no_one_but_the_lowest_owner_echoes_a_taint_bit() {
+    let mut b = Bed::owner().sharing();
+    let lower = keys_beside(&b.local(), true);
+    b.with_seat_mate(&lower);
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&kai, ObjectId::from(t), 1, 0, ticket("kai's")));
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(t)).is_none(), "not this owner's to heal");
+
+    let mut m = Bed::new().sharing();
+    let t = ulid::Ulid::new();
+    m.apply(m.record(t, 1, 0, ticket("the owner's")));
+    m.d.team_after_broadcast();
+    assert!(m.outbound(ObjectId::from(t)).is_none(), "a member never echoes the bit");
+    // Its own edit says tainted: one put.
+    m.d.board.ticket_mut(t).unwrap().title = "edited".into();
+    m.d.team_after_broadcast();
+    assert!(shared_ticket(&m.outbound(ObjectId::from(t)).unwrap()).tainted);
+}
+
+/// B5: a lone owner computer numbers a ticket at once; a teammate's
+/// computer gets a provisional key and its claim to a number is ignored,
+/// while it echoes a number an owner published.
+#[test]
+fn a_lone_owner_numbers_at_once_and_a_teammates_claim_is_ignored() {
+    let mut b = Bed::owner().sharing();
+    b.d.board.next_key = 41;
+    let id = ulid::Ulid::new();
+    assert_eq!(b.d.team_mint_key(id).as_deref(), Some("T-42"));
+    assert_eq!(b.state().canonical_keys.get(&id), Some(&42));
+    // A teammate's ticket arrives provisional and is numbered on the tick.
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(
+        &kai,
+        ObjectId::from(t),
+        1,
+        0,
+        with("kai's", |s| s.canonical_key = Some(7)),
+    ));
+    assert_eq!(b.d.board.ticket(t).unwrap().short_key, mesimon_core::team::provisional_key(t));
+    b.d.team_keys_tick();
+    assert_eq!(b.d.board.ticket(t).unwrap().short_key, "T-43", "never the teammate's 7");
+    assert!(b
+        .d
+        .board
+        .ticket_by_key(&mesimon_core::team::provisional_key(t))
+        .is_some_and(|x| x.id == t));
+    b.d.team_after_broadcast();
+    let board = b.outbound(project::board_id()).unwrap();
+    assert!(matches!(board.object, SharedObject::Board(ref s) if s.next_key == 43));
+
+    // On a teammate's computer: provisional, the owner's number learned
+    // and echoed, a teammate's own claim ignored.
+    let mut m = Bed::new().sharing();
+    let mine = ulid::Ulid::new();
+    assert_eq!(m.d.team_mint_key(mine), Some(mesimon_core::team::provisional_key(mine)));
+    let t = ulid::Ulid::new();
+    m.apply(m.record(t, 1, 0, with("numbered", |s| s.canonical_key = Some(12))));
+    assert_eq!(m.d.board.ticket(t).unwrap().short_key, "T-12");
+    m.d.board.ticket_mut(t).unwrap().title = "edited".into();
+    m.d.team_after_broadcast();
+    assert_eq!(shared_ticket(&m.outbound(ObjectId::from(t)).unwrap()).canonical_key, Some(12));
+}
+
+/// A4: with two owner computers a number is reserved on the board record,
+/// published on the ticket, and the ticket renamed only once the relay
+/// accepts that record. The provisional key keeps resolving.
+#[test]
+fn two_owners_reserve_and_rename_only_on_the_accepted_ticket_record() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    b.d.board.next_key = 9;
+    b.d.team.state.as_mut().unwrap().shared_next_key = 9;
+    let id = ulid::Ulid::new();
+    let p = b.d.team_mint_key(id).unwrap();
+    assert_eq!(p, mesimon_core::team::provisional_key(id));
+    // The ticket arrives the way a local create leaves it: here, a seat-mate
+    // record stands in for the composer.
+    b.apply(b.record_by(&laptop, ObjectId::from(id), 1, 0, ticket("multi")));
+    let t = b.d.board.ticket_mut(id).unwrap();
+    t.created_by = "local".into();
+    assert_eq!(t.short_key, p);
+    b.d.team_keys_tick();
+    assert_eq!(b.state().key_reservations.get(&id).map(|r| (r.n, r.confirmed)), Some((10, false)));
+    b.d.team_after_broadcast();
+    assert!(matches!(b.outbound(project::board_id()).unwrap().object,
+        SharedObject::Board(ref s) if s.next_key == 10));
+    assert!(b
+        .outbound(ObjectId::from(id))
+        .is_none_or(|o| shared_ticket(&o).canonical_key.is_none()));
+    b.accept(project::board_id());
+    b.d.team_after_broadcast();
+    assert_eq!(shared_ticket(&b.outbound(ObjectId::from(id)).unwrap()).canonical_key, Some(10));
+    b.d.team_keys_tick();
+    assert_eq!(b.d.board.ticket(id).unwrap().short_key, p, "not before the ticket's receipt");
+    b.accept(ObjectId::from(id));
+    b.d.team_keys_tick();
+    assert_eq!(b.d.board.ticket(id).unwrap().short_key, "T-10");
+    assert_eq!(b.d.board.ticket_by_key(&p).map(|t| t.id), Some(id), "the alias holds");
+    assert!(store::ticket_path(&b.d.paths, "T-10").exists());
+}
+
+/// A4: a number another owner published over a pending promotion wins; the
+/// reserved one is left as a gap. A ticket a session ran on keeps its key.
+#[test]
+fn an_inbound_number_over_a_pending_promotion_wins_and_a_started_ticket_keeps_its_key() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let id = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(id), 1, 0, ticket("contested")));
+    b.d.board.ticket_mut(id).unwrap().created_by = "local".into();
+    b.d.team_keys_tick();
+    let reserved = b.state().key_reservations[&id].n;
+    // Our promotion is queued, its board record accepted, when the
+    // laptop's number lands first.
+    b.d.team_after_broadcast();
+    b.accept(project::board_id());
+    b.d.team_after_broadcast();
+    assert_eq!(
+        shared_ticket(&b.outbound(ObjectId::from(id)).unwrap()).canonical_key,
+        Some(reserved)
+    );
+    b.apply(b.record_by(
+        &laptop,
+        ObjectId::from(id),
+        2,
+        0,
+        with("contested", |s| s.canonical_key = Some(reserved + 5)),
+    ));
+    assert!(b.state().key_reservations.is_empty(), "the reservation is a gap");
+    assert_eq!(
+        shared_ticket(&b.outbound(ObjectId::from(id)).unwrap()).canonical_key,
+        Some(reserved + 5),
+        "the queued promotion names the number that won"
+    );
+    b.d.team_keys_tick();
+    assert_eq!(b.d.board.ticket(id).unwrap().short_key, format!("T-{}", reserved + 5));
+
+    // A ticket with a session is never renamed, whatever number it learns.
+    let u = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(u), 1, 0, ticket("started")));
+    let key = b.d.board.ticket(u).unwrap().short_key.clone();
+    b.d.board.sessions.push(mesimon_core::board::SessionRecord::new(
+        uuid::Uuid::new_v4(),
+        SessionKind::Claude,
+        u,
+        vec!["claude".into()],
+        "/tmp".into(),
+        mesimon_core::board::SessionState::Sleeping,
+    ));
+    b.apply(b.record_by(
+        &laptop,
+        ObjectId::from(u),
+        2,
+        0,
+        with("started", |s| s.canonical_key = Some(77)),
+    ));
+    b.d.team_keys_tick();
+    assert_eq!(b.d.board.ticket(u).unwrap().short_key, key);
+    assert_eq!(b.state().canonical_keys.get(&u), Some(&77), "known, and echoed");
+}
+
+/// B3: an outsider's head on a singleton is refused, and the seat's lowest
+/// owner puts its own state over it at that head. A counter jump past the
+/// batch is refused from an owner too.
+#[test]
+fn a_singleton_head_from_outside_the_seat_is_healed_by_the_lowest_owner() {
+    let mut b = Bed::owner().sharing();
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    let spoof = RecordBody::new(SharedObject::Board(SharedBoard {
+        title: "mine now".into(),
+        next_key: 1_000,
+        ..Default::default()
+    }));
+    b.apply(b.record_by(&kai, project::board_id(), 5, 0, spoof));
+    let hex = project::board_id().to_hex();
+    assert_eq!(b.state().rejected_heads.get(&hex), Some(&5));
+    b.d.team_after_broadcast();
+    let healed = b.outbound(project::board_id()).expect("the owner's own record");
+    assert!(matches!(healed.object, SharedObject::Board(ref s) if s.title != "mine now"));
+    let hex2 = hex.clone();
+    b.d.team.state.as_mut().unwrap().outbox.retain(|o| o.object == hex2);
+    b.d.team_pump();
+    let (_, object, expected) = next_put(&b);
+    assert_eq!((object, expected), (project::board_id(), Some(5)), "at the outsider's head");
+
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    b.d.team.state.as_mut().unwrap().shared_next_key = 10;
+    let jump = RecordBody::new(SharedObject::Board(SharedBoard {
+        title: "b".into(),
+        next_key: 10 + crate::team::keys::MAX_KEY_BATCH + 1,
+        ..Default::default()
+    }));
+    b.apply(b.record_by(&laptop, project::board_id(), 9, 0, jump));
+    assert_eq!(b.state().shared_next_key, 10);
+    assert_eq!(b.state().rejected_heads.get(&hex), Some(&9));
+}
+
+/// §3.4: the owner's column settings and tag vocabulary apply on a member's
+/// board, and a ticket's tags arrive scrubbed and capped.
+#[test]
+fn column_settings_tags_and_ticket_tags_arrive_from_the_owner() {
+    let mut b = Bed::new();
+    let todo = b.d.board.columns[0].name.clone();
+    let done = b.d.board.columns.last().unwrap().name.clone();
+    let names: Vec<String> = b.d.board.columns.iter().map(|c| c.name.clone()).collect();
+    let columns = RecordBody::new(SharedObject::Columns(SharedColumns {
+        names,
+        columns: vec![SharedColumn {
+            name: todo.clone(),
+            description: Some("soon\u{1b}[31m".into()),
+            refuses_new: true,
+            on_done: Some(done.clone()),
+            on_merged: Some("NOWHERE".into()),
+            requires_ticked: true,
+            ..Default::default()
+        }],
+    }));
+    b.apply(b.record_by(&b.author, project::columns_id(), 1, 0, columns));
+    let s = &b.d.board.column(&todo).unwrap().settings;
+    assert!(s.refuses_new && s.requires_ticked);
+    assert_eq!(s.on_done.as_deref(), Some(done.as_str()));
+    assert_eq!(s.on_merged, None, "a column this board lacks");
+    assert!(!s.description.as_deref().unwrap().contains('\u{1b}'));
+    let tags = RecordBody::new(SharedObject::Tags(SharedTags {
+        tags: vec![mesimon_core::board::Tag { name: "SHARED".into(), group: 2, color: Some(3) }],
+    }));
+    b.apply(b.record_by(&b.author, project::tags_id(), 1, 0, tags));
+    assert!(b.d.board.tags.iter().any(|t| t.name == "SHARED" && t.group == 2));
+    let t = ulid::Ulid::new();
+    b.apply(b.record(
+        t,
+        1,
+        0,
+        with("tagged", |s| {
+            s.tags = (0..20)
+                .map(|i| mesimon_core::board::TagRef { name: format!("T{i}\u{7}"), group: 1 })
+                .collect()
+        }),
+    ));
+    let tags = &b.d.board.ticket(t).unwrap().tags;
+    assert_eq!(tags.len(), project::MAX_TICKET_TAGS);
+    assert!(tags.iter().all(|t| !t.name.contains('\u{7}')));
+    // A member's computer never writes the owner's vocabulary.
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    let theirs = RecordBody::new(SharedObject::Tags(SharedTags::default()));
+    b.apply(b.record_by(&kai, project::tags_id(), 2, 0, theirs));
+    assert_eq!(b.state().rejected_heads.get(&project::tags_id().to_hex()), Some(&2));
+}
+
+/// B6 + A4: an attachment goes as chunks, all accepted before the note that
+/// names them; the receiver keeps the file only from the note's author and
+/// only whole.
+#[test]
+fn an_attachment_goes_as_chunks_before_its_note_and_arrives_verified() {
+    use mesimon_core::attachment::{Attachment, FileType, Kind};
+    use mesimon_core::team::ATTACHMENT_CHUNK_BYTES;
+    let mut b = Bed::owner().sharing();
+    b.d.team.caps = Some(seat::Capabilities { frame_safe_sync: true, ..Default::default() });
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(t), 1, 0, ticket("with a file")));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let bytes: Vec<u8> = (0..ATTACHMENT_CHUNK_BYTES * 5 + 7).map(|i| (i % 249) as u8).collect();
+    let meta = Attachment {
+        id: ulid::Ulid::new(),
+        kind: Kind::File { name: "dump.bin".into(), mime_type: FileType::Unknown },
+        bytes: bytes.len(),
+        width: 0,
+        height: 0,
+    };
+    crate::attachments::save(&b.d.paths, &key, &meta, &bytes).unwrap();
+    let note = ulid::Ulid::new();
+    let text = format!("the dump: [dump.bin](mesimon-attachment:{})", meta.id);
+    store::save_note(&b.d.paths, &key, note, &text).unwrap();
+    b.d.board.ticket_mut(t).unwrap().notes.push(NoteMeta {
+        id: note,
+        name: "the dump".into(),
+        rev: 1,
+        created_at: "@1".into(),
+        created_by: "local".into(),
+        edited_at: "@1".into(),
+        edited_by: "local".into(),
+        artifact: None,
+    });
+    let m = attachment_sync::manifest(&meta, &bytes);
+    let named = attachment_sync::read_manifest(&m).unwrap();
+    let me = b.local().id();
+    let chunks: Vec<ObjectId> =
+        (0..m.chunks).map(|i| attachment_sync::chunk_object(me, &named.sha256, i)).collect();
+    assert_eq!(chunks.len(), 6);
+    let mut accepted = 0;
+    loop {
+        b.d.team_after_broadcast();
+        let queued: Vec<ObjectId> =
+            chunks.iter().copied().filter(|c| b.outbound(*c).is_some()).collect();
+        assert!(queued.len() <= CHUNK_WINDOW);
+        if accepted < chunks.len() {
+            assert!(b.outbound(ObjectId::from(note)).is_none(), "the note waits for its chunks");
+        }
+        let Some(next) = queued.first().copied() else { break };
+        b.accept(next);
+        accepted += 1;
+    }
+    assert_eq!(accepted, chunks.len());
+    let sent = b.outbound(ObjectId::from(note)).expect("the note, after every chunk");
+    let SharedObject::Note(sent) = sent.object else { panic!() };
+    assert_eq!(sent.attachments, vec![m.clone()]);
+
+    // The receiver: a member's computer, the note's author the owner.
+    let mut r = Bed::new();
+    let rt = ulid::Ulid::new();
+    r.apply(r.record(rt, 1, 0, ticket("receiving")));
+    let rkey = r.d.board.ticket(rt).unwrap().short_key.clone();
+    let author = r.author.id();
+    let rnamed = attachment_sync::read_manifest(&m).unwrap();
+    // A squatter's chunk at the author's id first: not taken.
+    let squatter = DeviceKeys::generate();
+    r.with_writer(&squatter, Role::Contributor);
+    let first = attachment_sync::chunk_object(author, &rnamed.sha256, 0);
+    r.apply(r.record_by(&squatter, first, 1, 0, attachment_sync::chunk_body(&m, &bytes, 0)));
+    let n = ulid::Ulid::new();
+    r.apply(r.record(n, 1, 0, project::note_body_with(rt, text.clone(), vec![m.clone()])));
+    let kept = crate::attachments::directory(&r.d.paths, &rkey).join(format!("{}.json", meta.id));
+    for i in 1..m.chunks {
+        let id = attachment_sync::chunk_object(author, &rnamed.sha256, i);
+        r.apply(r.record_by(&r.author, id, 1, 0, attachment_sync::chunk_body(&m, &bytes, i)));
+    }
+    assert!(!kept.exists(), "a chunk from another author never completes the file");
+    assert_eq!(r.state().awaiting_attachments.len(), 1);
+    // The relay holds the squatter's; an owner's overwrite at revision 2.
+    r.apply(r.record_by(&r.author, first, 2, 0, attachment_sync::chunk_body(&m, &bytes, 0)));
+    assert!(kept.exists());
+    let (_, back) = crate::attachments::read(&r.d.paths, &rkey, meta.id).unwrap();
+    assert_eq!(back, bytes);
+    assert!(r.state().awaiting_attachments.is_empty());
+}
+
+/// A4: a seat-mate's counter reaching a number this computer reserved moves
+/// the reservation on, though this computer's own board record is queued
+/// (which holds the record's content back): else both would confirm it.
+#[test]
+fn a_seat_mates_counter_moves_a_reservation_under_a_queued_board_record() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let id = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(id), 1, 0, ticket("ours")));
+    b.d.board.ticket_mut(id).unwrap().created_by = "local".into();
+    b.d.team_keys_tick();
+    b.d.team_after_broadcast();
+    let reserved = b.state().key_reservations[&id].n;
+    assert!(b.outbound(project::board_id()).is_some(), "our board record is queued");
+    let theirs = RecordBody::new(SharedObject::Board(SharedBoard {
+        title: "b".into(),
+        next_key: reserved,
+        ..Default::default()
+    }));
+    b.apply(b.record_by(&laptop, project::board_id(), 1, 0, theirs));
+    let moved = b.state().key_reservations[&id];
+    assert!(moved.n > reserved && !moved.confirmed, "{moved:?}");
+    b.d.team_after_broadcast();
+    assert!(matches!(b.outbound(project::board_id()).unwrap().object,
+        SharedObject::Board(ref s) if s.next_key == moved.n));
 }

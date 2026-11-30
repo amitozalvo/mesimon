@@ -55491,3 +55491,62 @@ the kept ticket owners, which it checked against hosts not added yet and so drop
 peer's, and calls `mailReady` when the mailbox came up first, so a cold reload with every
 computer asleep syncs and peeks each one's mailbox. Kept owners fill only what no live board
 or remembered card says. Pinned by the cold-reload case (fails on the code before).
+## Teams: canonical keys, the taint ratchet, columns, tags and attachments (T-1619, 2026-11-30)
+
+Part of T-1612 (Teams enable, Stage 3 / slice D1, spec T-1614 rev. 2 §3.2–3.4 with A4 and A5),
+on C3 (T-1617). The Teams gate (`MESIMON_TEAMS=1`) is unchanged; no `TrustTicket` (A5).
+
+- **Keys (B5, A4; `team/keys.rs`).** `team.json` keeps `canonical_keys` (a number known here never
+  changes), `shared_next_key`, `key_reservations`. The seat's only owner mints `T-<n>` at once
+  (`team_mint_key`, called from create, duplicate and import); otherwise a ticket is born
+  `P-<ulid8>`. With two owners (or a link being confirmed) an owner online reserves the next free
+  number on the board record by CAS for its own provisional tickets, the lowest verified owner
+  for a teammate's; an accepted board record confirms the reservation, the ticket record then
+  carries it, and only that record's `Accepted` renames the ticket. An owner's number arriving
+  first wins and the reservation is a gap; a teammate's claim is ignored, its echo of a known
+  number kept. The rename (store `rekey_tickets`) runs on the tick, never for a ticket with a
+  session record or a worktree binding, two phases (every source moved aside as
+  `.rekey-<ulid>` naming its new key, then landed; `load` lands one a crash left). An owner's
+  board record moving the counter backwards or more than 64 is refused by an owner computer.
+  `Board::ticket_by_key` (core `board.rs`, where the resolver lives) resolves a `P-` key for good.
+  The pre-link flush: `team_drive_confirm` waits until the published board record is the
+  projection as it stands. A start on a `P-` key: an owner computer online answers
+  `Provisioning` and runs it once the ticket is renamed; any other computer is refused with the
+  brief's words.
+- **Taint (B4).** `tainted_tickets` only grows. Before the `pending || already_applied` return, a
+  ticket record from outside the seat (or saying `tainted`) and any outsider's note record taint
+  the ticket: `OwnerOnly` here, and queued edits of it rewritten. The projection's bit is
+  policy, set or not attested owner. A difference in the canonical number or the bit alone
+  (`published_authority`) is put back only by an owner holding a number the record lacks, or by
+  the lowest owner for a missing taint: no member echoes it.
+- **Singletons, columns, tags (B3, §3.4).** The lowest owner republishes a singleton whose
+  rejected head sits above its floor. The columns record carries the twelve shared settings (an
+  automove naming a column this board lacks is dropped); `TAGS_OBJECT` carries the vocabulary
+  (≤ 64, owner-only); a ticket's tags ride its record (≤ 16, scrubbed). A viewer may no longer
+  wear, forget, rename or move a tag: tags are shared now.
+- **Attachments (B6, A4; `team/attachment_sync.rs`).** Only to a `frame_safe_sync` relay: a
+  note's attachments go as `0x01` chunks (core's `ATTACHMENT_CHUNK_BYTES`, 96 KiB raw, hex, so a
+  10 MiB file is 107 chunks, not the brief's 80 × 128 KiB, which would pass the 256 KiB record
+  cap), four in the outbox at a time, the note only after every chunk is accepted. A receiver
+  stages chunks 0600 in `<state>/team-chunks/`, takes one at the note author's derived id only
+  from that author or its own seat, and keeps the file in the ticket's own `attachments/` (the
+  board's format and modes) once its SHA-256 matches the manifest.
+
+Refuted (each caught by `zero_rekey_canonical_keys_e2e` and pinned by a unit test; the first
+checked red by mutation): **taking the counter with the board record's content**: a computer whose own board
+record was queued applied the sibling's as `pending`, kept its reservation and confirmed the
+same number; the counter now moves with the triggers. **Leaving a queued promotion as queued**:
+it went out after the winning number was learned and CAS took it; learning rewrites it.
+
+Known gaps for D2: "awake" in the lowest-owner rule (no presence yet: an asleep lowest owner
+delays a heal or a teammate's number); a start waiting on its number lives in memory; tickets a
+pre-T-1619 non-genesis co-owner numbered locally stay unnumbered until renumbered by hand;
+`fake_relay.py` still refuses a contributor's `0x01` create, so the e2e squats by injection.
+
+Verified: `cargo ut` (first runs: `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`,
+then `server::mesophon::tests::permission_connection_stays_duplex_until_process_cancellation`, each
+passed alone: reruns under load, a different name each time; the last run green with no rerun);
+`cargo build --workspace`; `team_full_sync_e2e::` (three), `team_link_e2e::` (three),
+`relay_sign_in_e2e::`, `duplicate_e2e::`, `attachments_e2e::`, `tags_e2e::`,
+`execution_policy_e2e::`; `git diff --check`. `team.json`'s schema and `server.rs` changed, so the
+full workspace suite is owed after merge.
