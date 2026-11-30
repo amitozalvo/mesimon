@@ -1043,7 +1043,10 @@ fn target_runs(
         } else {
             line.push_str(token);
             if line.len() > 256 {
-                let cut = line.ceil_char_boundary(line.len() - 128);
+                let mut cut = line.len() - 128;
+                while !line.is_char_boundary(cut) {
+                    cut += 1;
+                }
                 line.drain(..cut);
             }
         }
@@ -1499,7 +1502,7 @@ pub(crate) fn picked(style: Style) -> Style {
 /// `style` marked as the picked link's occurrence `occ`: `PICK_MARK` or
 /// `PICK_MARK_NEXT` by its parity.
 fn picked_at(style: Style, occ: u32) -> Style {
-    let mark = if occ % 2 == 0 { PICK_MARK } else { PICK_MARK_NEXT };
+    let mark = if occ.is_multiple_of(2) { PICK_MARK } else { PICK_MARK_NEXT };
     style.add_modifier(Modifier::UNDERLINED).underline_color(mark)
 }
 

@@ -4256,7 +4256,7 @@ impl PrItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PrPreview {
-    Hit { pr: PrItem },
+    Hit { pr: Box<PrItem> },
     Gone,
     Pending,
     Busy,

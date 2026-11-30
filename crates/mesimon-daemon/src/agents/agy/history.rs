@@ -760,7 +760,9 @@ mod tests {
         let literal_inner = "<USER_REQUEST>\nFirst line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nSecond `<USER_REQUEST>` line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nt\n</ADDITIONAL_METADATA>";
         assert_eq!(
             request(literal_inner).as_deref(),
-            Some("First line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nSecond `<USER_REQUEST>` line")
+            Some(
+                "First line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nSecond `<USER_REQUEST>` line"
+            )
         );
     }
 

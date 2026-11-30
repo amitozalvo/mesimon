@@ -4681,7 +4681,7 @@ fn minute_and_burst_reads_poll_only_relevant_workspace_legs() {
     write(&prs_file, "[]");
     std::fs::write(
         stub_dir.join("gh"),
-        &GH_STUB.replacen(
+        GH_STUB.replacen(
             r#""pr list")"#,
             r#""pr list")
     if [ "$4" = github.com/example/spare ]; then

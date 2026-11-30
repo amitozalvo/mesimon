@@ -700,11 +700,7 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
         });
     }
     const FIXED: &[(&str, ParsedCause, &str)] = &[
-        (
-            "delivered and finished its turn",
-            ParsedCause::Delivered { finished: true },
-            "delivered",
-        ),
+        ("delivered and finished its turn", ParsedCause::Delivered { finished: true }, "delivered"),
         ("delivered", ParsedCause::Delivered { finished: false }, "delivered"),
         ("merged and finished its turn", ParsedCause::Merged { finished: true }, "merged"),
         ("merged", ParsedCause::Merged { finished: false }, "merged"),
@@ -788,9 +784,7 @@ fn parse_escaped_quote(s: &str) -> Option<(String, &str)> {
 
 fn is_duration_span(s: &str) -> bool {
     let Some((num, unit)) = s.split_once(' ') else { return false };
-    !num.is_empty()
-        && num.bytes().all(|b| b.is_ascii_digit())
-        && matches!(unit, "s" | "min" | "h")
+    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) && matches!(unit, "s" | "min" | "h")
 }
 
 fn is_tasks_words(s: &str) -> bool {
@@ -1069,9 +1063,9 @@ pub fn lines_of_with(
     ticket: ulid::Ulid,
     lookup: impl Fn(ulid::Ulid) -> Option<ResolvedSubject>,
 ) -> Vec<Line> {
-    let crown_short = board
-        .crown
-        .and_then(|c| board.ticket(c).map(|t| t.short_key.clone()).or_else(|| lookup(c).map(|s| s.key)));
+    let crown_short = board.crown.and_then(|c| {
+        board.ticket(c).map(|t| t.short_key.clone()).or_else(|| lookup(c).map(|s| s.key))
+    });
     let mut out = Vec::new();
     for a in acts {
         let own = a.crown == ticket;
@@ -1263,10 +1257,46 @@ mod tests {
         let tiers = crate::tier::MachineTiers::default();
         let book = crate::tier::Book::new(&tiers, &board);
         let acts = vec![
-            CrownAct { at_ms: 1, crown, ticket: worker, act: "asked".into(), detail: String::new(), previous_title: None, words: None, cause: None },
-            CrownAct { at_ms: 2, crown, ticket: worker, act: "renamed".into(), detail: "New title".into(), previous_title: None, words: None, cause: None },
-            CrownAct { at_ms: 3, crown, ticket: worker, act: "renamed".into(), detail: "Newer".into(), previous_title: Some("New title".into()), words: None, cause: None },
-            CrownAct { at_ms: 4, crown, ticket: gone, act: "moved".into(), detail: "DONE".into(), previous_title: None, words: None, cause: None },
+            CrownAct {
+                at_ms: 1,
+                crown,
+                ticket: worker,
+                act: "asked".into(),
+                detail: String::new(),
+                previous_title: None,
+                words: None,
+                cause: None,
+            },
+            CrownAct {
+                at_ms: 2,
+                crown,
+                ticket: worker,
+                act: "renamed".into(),
+                detail: "New title".into(),
+                previous_title: None,
+                words: None,
+                cause: None,
+            },
+            CrownAct {
+                at_ms: 3,
+                crown,
+                ticket: worker,
+                act: "renamed".into(),
+                detail: "Newer".into(),
+                previous_title: Some("New title".into()),
+                words: None,
+                cause: None,
+            },
+            CrownAct {
+                at_ms: 4,
+                crown,
+                ticket: gone,
+                act: "moved".into(),
+                detail: "DONE".into(),
+                previous_title: None,
+                words: None,
+                cause: None,
+            },
         ];
         let phone_lines = lines_of(&board, &book, &acts, crown);
         let phone_rows = crate::mesophon::ActRow::page(&phone_lines);
@@ -1280,17 +1310,38 @@ mod tests {
 
         let tui_lines = lines_of_with(&board, &book, &acts, crown, |id| {
             if id == gone {
-                Some(ResolvedSubject { key: "T-999".into(), title: "Old title".into(), show_title: true })
+                Some(ResolvedSubject {
+                    key: "T-999".into(),
+                    title: "Old title".into(),
+                    show_title: true,
+                })
             } else {
-                board.ticket(id).map(|t| ResolvedSubject { key: t.short_key.clone(), title: t.title.clone(), show_title: false })
+                board.ticket(id).map(|t| ResolvedSubject {
+                    key: t.short_key.clone(),
+                    title: t.title.clone(),
+                    show_title: false,
+                })
             }
         });
         assert_eq!(tui_lines.len(), 4);
-        assert_eq!((tui_lines[0].head.as_str(), tui_lines[0].title.as_str()), ("crown asked T-14's agent", ""));
-        assert_eq!((tui_lines[1].head.as_str(), tui_lines[1].title.as_str()), ("crown renamed T-14 “New title”", "New title"));
-        assert_eq!((tui_lines[2].head.as_str(), tui_lines[2].title.as_str(), tui_lines[2].rename), ("crown renamed T-14", "", true));
         assert_eq!(
-            (tui_lines[3].head.as_str(), tui_lines[3].title.as_str(), tui_lines[3].target_key.as_deref()),
+            (tui_lines[0].head.as_str(), tui_lines[0].title.as_str()),
+            ("crown asked T-14's agent", "")
+        );
+        assert_eq!(
+            (tui_lines[1].head.as_str(), tui_lines[1].title.as_str()),
+            ("crown renamed T-14 “New title”", "New title")
+        );
+        assert_eq!(
+            (tui_lines[2].head.as_str(), tui_lines[2].title.as_str(), tui_lines[2].rename),
+            ("crown renamed T-14", "", true)
+        );
+        assert_eq!(
+            (
+                tui_lines[3].head.as_str(),
+                tui_lines[3].title.as_str(),
+                tui_lines[3].target_key.as_deref()
+            ),
             ("crown moved T-999 “Old title” to DONE", "Old title", Some("T-999"))
         );
     }
@@ -1403,7 +1454,11 @@ mod tests {
                 key: Some("T-798".into()),
                 title: Some("Webhook retry".into()),
                 summary: "delivered".into(),
-                qualifiers: vec!["needs rebase".into(), "merge: train".into(), "opened !194".into()],
+                qualifiers: vec![
+                    "needs rebase".into(),
+                    "merge: train".into(),
+                    "opened !194".into()
+                ],
                 quote: None,
             }
         );
@@ -1475,7 +1530,9 @@ mod tests {
                     key: Some("T-14".into()),
                     title: Some("Boot".into()),
                     summary: "could not start".into(),
-                    qualifiers: vec!["its agent exited: crashed, status 1: open (os error 2) (cut".into()],
+                    qualifiers: vec![
+                        "its agent exited: crashed, status 1: open (os error 2) (cut".into()
+                    ],
                     quote: None,
                 },
             ),
@@ -1556,7 +1613,8 @@ mod tests {
 
     #[test]
     fn parse_wake_detail_handles_untitled_news_and_240_byte_cap_cuts() {
-        let full = "T-798 delivered (merge_state ahead → needs_rebase, merge: train, opened !194); \
+        let full =
+            "T-798 delivered (merge_state ahead → needs_rebase, merge: train, opened !194); \
                     T-803 has news from the forge (pipeline passed !192 !62 !29); \
                     T-835 has run its turn 10 min, past the 10 min it expected; \
                     T-840 finished its turn (nothing new to merge, column REVIEW)";

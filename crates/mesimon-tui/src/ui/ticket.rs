@@ -4061,6 +4061,7 @@ pub(super) fn ink_message(
 /// A message's first row in the zone's conversation: who, when, and at the
 /// right the steps that followed it. The transcript dialog draws the same
 /// head at its own width.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn message_head(
     theme: &crate::theme::Theme,
     kind: SessionKind,

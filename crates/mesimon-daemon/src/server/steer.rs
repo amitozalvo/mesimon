@@ -248,12 +248,12 @@ impl Daemon {
             return;
         };
         let mut result = result;
-        if result.is_ok() && job.bound.is_some() {
+        if let (true, Some(bound)) = (result.is_ok(), job.bound) {
             owed.sent_at = Some(now_ms());
             // The exact receipt, not the general steer counter, settles this delivery.
             owed.steer = None;
             owed.next_press = None;
-            if !self.dispatch_codex(id, job.bound.expect("bound steer")) {
+            if !self.dispatch_codex(id, bound) {
                 result = Err("Codex input is already pending or its seat changed".into());
                 self.control_unsent(id);
                 self.drop_owed(id);

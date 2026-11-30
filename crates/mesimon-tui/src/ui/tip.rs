@@ -501,7 +501,7 @@ fn fit_x(area: Rect, x0: u16, w: u16) -> u16 {
 fn keys_at(x: u16, w: u16, notch: Option<u16>, edge: u16) -> Option<u16> {
     let seg = edge + 2;
     let right = (x + w).checked_sub(seg + 3).filter(|s| *s >= x + 2);
-    let clear = |s: u16| notch.is_none_or(|n| n + 2 <= s || s + seg + 1 <= n);
+    let clear = |s: u16| notch.is_none_or(|n| n + 2 <= s || s + seg < n);
     right
         .filter(|s| clear(*s))
         .or_else(|| Some(x + 2).filter(|s| s + seg + 3 <= x + w && clear(*s)))
@@ -766,7 +766,7 @@ mod tests {
             let at = keys_at(tip.rect.x, tip.rect.width, Some(tip.notch), edge);
             let s = at.expect("the keys fit");
             let seg = edge + 2;
-            assert!(tip.notch + 2 <= s || s + seg + 1 <= tip.notch, "{tip:?} keys at {s}");
+            assert!(tip.notch + 2 <= s || s + seg < tip.notch, "{tip:?} keys at {s}");
             assert_eq!(tip.notch, 31, "over the key");
             // With no keys the box keeps its own width.
             let plain = place(area, a, "T", "TODO for 2d", None).unwrap();

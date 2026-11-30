@@ -47,7 +47,9 @@ impl Previews {
         self.cached.retain(|_, entry| entry.until > now);
         self.backoff.retain(|_, (_, until)| *until > now);
         let (preview, ttl) = match read {
-            PreviewRead::Found(pr) => (PrPreview::Hit { pr: item(ulid::Ulid(0), &pr) }, HIT_TTL),
+            PreviewRead::Found(pr) => {
+                (PrPreview::Hit { pr: Box::new(item(ulid::Ulid(0), &pr)) }, HIT_TTL)
+            }
             PreviewRead::Gone => (PrPreview::Gone, HIT_TTL),
             PreviewRead::Failed => (PrPreview::Unavailable, ERROR_TTL),
             PreviewRead::RateLimited(wait) => {
@@ -138,7 +140,7 @@ impl Daemon {
             })
             .max_by_key(|(_, pr)| pr.updated_ms)
         {
-            return PrPreview::Hit { pr: item(*ticket, pr) };
+            return PrPreview::Hit { pr: Box::new(item(*ticket, pr)) };
         }
         let Some(account) = self.preview_account(&id) else { return PrPreview::Unavailable };
         let now = Instant::now();

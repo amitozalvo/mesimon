@@ -251,7 +251,7 @@ fn the_crown_holds_a_ticket_out_of_the_train_for_review() {
     wait_until(std::time::Duration::from_secs(10), "the follow-up's own wake", || {
         delivered() == before + 1
     });
-    let fresh = lines_with(&worker).into_iter().filter(|l| l.contains(" delivered (")).last();
+    let fresh = lines_with(&worker).into_iter().rfind(|l| l.contains(" delivered ("));
     assert!(fresh.as_deref().is_some_and(|l| l.contains("merge: crown")), "{fresh:?}");
     wait_until(std::time::Duration::from_secs(10), "the flags to read it ahead", || {
         c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("ahead")

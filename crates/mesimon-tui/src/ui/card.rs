@@ -71,6 +71,7 @@ pub(super) fn row_fields_drawn(width: u16) -> bool {
 /// slot (T-1589): `↯` while a wake waits for the ticket's agent in `quiet`,
 /// `↗` while its notes lead somewhere in `faint`. Empty below
 /// `ROW_FIELDS_FROM`.
+#[allow(clippy::too_many_arguments)]
 fn row_fields(
     theme: &Theme,
     t_cells: usize,

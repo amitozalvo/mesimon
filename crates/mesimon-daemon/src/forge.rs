@@ -1692,7 +1692,7 @@ fn gitlab_mr_for(r: &RepoQuery, iid: u64, timeout: Duration) -> Result<forge::Mr
 }
 
 pub(crate) enum PreviewRead {
-    Found(Pr),
+    Found(Box<Pr>),
     Gone,
     Failed,
     RateLimited(Duration),
@@ -1714,7 +1714,7 @@ pub(crate) fn read_preview(query: &RepoQuery, identity: &forge::PrIdentity) -> P
     };
     match result {
         Ok(pr) if forge::PrIdentity::from_url(&pr.url).as_ref() == Some(identity) => {
-            PreviewRead::Found(pr)
+            PreviewRead::Found(Box::new(pr))
         }
         Err(OneError::Cli(e)) if rate_limited(&e) => {
             let lower = e.to_ascii_lowercase();

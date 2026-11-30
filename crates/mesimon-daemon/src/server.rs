@@ -6723,7 +6723,12 @@ impl Daemon {
             if plan_owed {
                 if bound_plan {
                     if self.codex_modes.get(&id).is_some_and(|mode| mode == "plan") {
-                        let rec = self.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+                        let rec = self
+                            .board
+                            .sessions
+                            .iter_mut()
+                            .find(|s| s.id == id)
+                            .expect("seat read at the top of this pass");
                         rec.codex_plan_required = true;
                         rec.codex_plan_owed = false;
                         dirty = true;
@@ -6886,7 +6891,12 @@ impl Daemon {
                     owed.sent.clone_from(&owed.parked);
                 }
                 if brief {
-                    self.board.sessions.iter_mut().find(|s| s.id == id).unwrap().ticket_read = true;
+                    self.board
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.id == id)
+                        .expect("seat read at the top of this pass")
+                        .ticket_read = true;
                 }
                 let action = if shell {
                     crate::agents::codex::dispatch::Action::Shell {

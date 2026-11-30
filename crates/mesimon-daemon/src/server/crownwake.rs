@@ -8525,7 +8525,8 @@ pub(in crate::server) mod tests {
         ];
         assert_eq!(all_causes.len(), 15, "all 15 WakeCause variants covered");
 
-        let second = CrownWake::new(ulid::Ulid(900), WakeCause::Merged, None, None, Owed::default());
+        let second =
+            CrownWake::new(ulid::Ulid(900), WakeCause::Merged, None, None, Owed::default());
         for (w, want_summary) in all_causes {
             let is_promo = w.cause == WakeCause::Promotion;
             *b.d.crown_wakes = vec![w.clone(), second.clone()];
@@ -8606,10 +8607,7 @@ pub(in crate::server) mod tests {
             variants[0].qualifiers.contains(&"2 background tasks running".to_string()),
             "{variants:?}"
         );
-        assert!(
-            variants[1].summary.contains("Test (ubuntu-latest, stable)"),
-            "{variants:?}"
-        );
+        assert!(variants[1].summary.contains("Test (ubuntu-latest, stable)"), "{variants:?}");
         assert!(variants[1].summary.contains("CI (ubuntu-latest"), "{variants:?}");
         assert!(variants[1].qualifiers.contains(&"after a restart".to_string()), "{variants:?}");
 
@@ -8665,8 +8663,7 @@ pub(in crate::server) mod tests {
         // Reversed unambiguous hostile title on earlier worker vs genuinely ambiguous
         // hostile title on trailing worker.
         let worker_key = b.d.board.ticket(b.worker).unwrap().short_key.clone();
-        b.d.board.ticket_mut(b.worker).unwrap().title =
-            format!(r#"a" merged; {worker_key} "b"#);
+        b.d.board.ticket_mut(b.worker).unwrap().title = format!(r#"a" merged; {worker_key} "b"#);
         b.d.board.ticket_mut(ulid::Ulid(900)).unwrap().title = "x".into();
         *b.d.crown_wakes = vec![
             CrownWake::new(b.worker, WakeCause::Delivered, None, None, Owed::default()),
@@ -8675,7 +8672,10 @@ pub(in crate::server) mod tests {
         let unambiguous = b.d.crown_wake_text();
         let parsed = mesimon_core::crownact::parse_wake(&unambiguous, Some(&crown_key))
             .expect("earlier worker hostile title is unambiguous");
-        assert_eq!((parsed[0].summary.as_str(), parsed[1].summary.as_str()), ("delivered", "finished its turn"));
+        assert_eq!(
+            (parsed[0].summary.as_str(), parsed[1].summary.as_str()),
+            ("delivered", "finished its turn")
+        );
 
         b.d.board.ticket_mut(b.worker).unwrap().title = "x".into();
         b.d.board.ticket_mut(ulid::Ulid(900)).unwrap().title = r#"a" merged; T-803 "b"#.into();

@@ -5442,17 +5442,16 @@ impl App {
                     // The editor that sent it learns the file's revision, so
                     // its next `^s` writes on it instead of creating again;
                     // its draft is never touched.
-                    (Mode::Editor(ed), Some(Settled::Ours(rev) | Settled::Empty(rev))) => {
+                    (Mode::Editor(ed), Some(Settled::Ours(rev) | Settled::Empty(rev)))
                         if matches!(ed.purpose, EditorPurpose::CrownDoc { scope, .. } if scope == sent.scope)
-                            && ed.opened_rev.is_none()
+                            && ed.opened_rev.is_none() =>
+                    {
+                        ed.opened_rev = Some(rev);
+                        if matches!(settled, Some(Settled::Ours(_)))
+                            && same_crown_body(ed.body.as_str(), &sent.body)
                         {
-                            ed.opened_rev = Some(rev);
-                            if matches!(settled, Some(Settled::Ours(_)))
-                                && same_crown_body(ed.body.as_str(), &sent.body)
-                            {
-                                ed.saved();
-                                self.status = "saved".into();
-                            }
+                            ed.saved();
+                            self.status = "saved".into();
                         }
                     }
                     _ => {}
