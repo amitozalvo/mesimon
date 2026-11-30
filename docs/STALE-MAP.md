@@ -55727,3 +55727,10 @@ the page goes to pairing. `BoardState.snapshot()` keeps a hex `holder_device` an
 takes the answering computer's known device as "self" when its board omits `host_device`.
 Verified: 138 state/assets tests, the six new ones red on the previous commit; UX
 `cluster,shelf,mail-prompt,forget,kept,navigation` (28/28); `git diff --check`.
+
+Round 2 (T-1543): `strandIfAlone` waited on `peersLoaded`, which is set before the kept
+computers are read, so a cold reload of a board whose paired computer was removed revoked it
+before Studio was known. `peersRead` now marks a read that settled (a failed one too; a failure
+alone strands nothing), cleared beside `peersLoaded`, and gates it. Pinned by a cold-reload test
+with Studio kept, red when `peersLoaded` is checked instead. 139 state/assets tests; UX
+`cluster,shelf,mail-prompt,forget,kept,navigation` (28/28); `git diff --check`.

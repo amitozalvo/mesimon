@@ -237,6 +237,9 @@ export class Store {
     this.cluster = new Cluster((key) => this.makePeer(key));
     this.peerLists = new Map();
     this.peersLoaded = new Set();
+    // The boards whose read has settled (T-1628): until then, the computers
+    // a board is on are not known.
+    this.peersRead = new Set();
     // Per board, the computers dropped for good (T-1628): control boards
     // and devices, each board's own.
     this.revokedPeers = new Map();
@@ -596,6 +599,7 @@ export class Store {
       this.boards.delete(at);
       this.peerLists.delete(at);
       this.peersLoaded.delete(at);
+      this.peersRead.delete(at);
       this.revokedPeers.delete(at);
       this.peerSigs?.delete(at);
       drops.push(this.forgetRemembered(at));
@@ -2760,6 +2764,7 @@ export class Store {
     this.base.stop();
     this.peerLists.clear();
     this.peersLoaded.clear();
+    this.peersRead.clear();
     this.revokedPeers.clear();
     this.peerRetries?.clear();
     this.sessions.entries.clear();
@@ -2880,10 +2885,12 @@ export class Store {
     try {
       saved = await this.storage.readPeers(id);
     } catch {
+      if (this.peersLoaded.has(id)) this.peersRead.add(id);
       return;
     }
     // A forget while the read was out wins over what it found.
     if (!this.peersLoaded.has(id)) return;
+    this.peersRead.add(id);
     for (const key of Array.isArray(saved?.revoked) ? saved.revoked : [])
       if (typeof key === "string") this.revokedOf(id).add(key);
     if (!this.peerLists.has(id) && Array.isArray(saved?.peers))
@@ -3118,7 +3125,7 @@ export class Store {
   strandIfAlone() {
     const chosen = this.active;
     if (!chosen?.hostRevoked || chosen.revoked || this.cluster.list().length) return false;
-    if (this.storage?.readPeers && !this.peersLoaded.has(chosen.pin.board)) return false;
+    if (this.storage?.readPeers && !this.peersRead.has(chosen.pin.board)) return false;
     this.onState("revoked", "Access revoked. Pair again from another of your computers to restore access.");
     return true;
   }

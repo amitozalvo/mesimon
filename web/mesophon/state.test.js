@@ -3452,6 +3452,8 @@ test("the paired computer removed and no other left: the board is revoked, live 
   const { store, entry } = seat(t);
   t.mock.method(store, "detail", () => {});
   store.screen = "shell";
+  // The kept computers read, as on any page by then.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   store.onReply(boardOf([card("u2", working("s2"))], { host_device: HEX("b"), revoked_hosts: [HEX("a")] }), undefined, undefined, HEX("c"));
   assert.equal(store.screen === "pair", false, "Studio carries the board");
   store.onPeerState(HEX("c"), "revoked");
@@ -3489,4 +3491,21 @@ test("a board that omits its own device still never speaks for its removal; retr
   store.peerRetries = new Map([[HEX("c"), 4]]);
   store.openCluster(store.active);
   assert.equal(store.peerRetries.size, 0);
+});
+
+test("a cold reload of a board whose paired computer was removed waits for the kept computers before giving up (T-1628 review round 2)", async (t) => {
+  const kept = { peers: [{ device: HEX("b"), name: "Studio", pin: peerPin(studio, "wss://relay") }] };
+  const { store, entry, peers } = clusterStore(t, { kept });
+  t.mock.method(store, "detail", () => {});
+  // As a fresh page: the kept computers are still being read.
+  entry.hostRevoked = true;
+  store.openBoard(entry);
+  assert.equal(entry.revoked, undefined, "not revoked while the read is out");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(entry.revoked, undefined);
+  assert.notEqual(store.screen, "pair");
+  const s = peers.get(HEX("c"));
+  assert(s, "Studio is reached");
+  assert.equal(s.connects.length, 1);
+  assert.equal(store.cluster.revoked("ctl-a"), true);
 });
