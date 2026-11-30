@@ -8,17 +8,17 @@
 
   ! May I merge MR !42?
 
-  SESSI╭─ ! ANSWER agy ∙ decision ∙ 1 of 1 ─────────────────────────────╮    1
-       │ May I merge MR !42?                                            │
- ✓ ᐱ ag│ CI passed. Staging is pending.                                 │  >1y
-       │ https://git.example/shop/-/merge_requests/42                   │
-  PREVI│ merge ∙ shop ∙ #42 ∙ head                                      │
-       │ 71bc3a9e4f0d2c8b5a6e1f7d9c3b2a4e5f6d7c8b                       │
- ▎ ! ag│                                                                │
- ▎ May │ ❯ 1  Merge MR !42 at its current head once staging has         │
-       │      finished deploying                                        │
-       │   2  Hold MR !42                                               │
-       │                                                                │
-       ╰─────────── ↑↓ 1-2 choose ∙ enter next ∙ c clarify ∙ esc close ─╯
+  PREVIEW
 
- ANSWER                                                                  ? keys
+ ▎ ! agy raised a hand  >1y
+ ▎ May I merge MR !42?
+ ▎ CI passed. Staging is pending.
+ ▎ https://git.example/shop/-/merge_requests/42
+ ▎ merge ∙ shop ∙ #42 ∙ head 71bc3a9e4f0d2c8b5a6e1f7d9c3b2a4e5f6d7c8b
+ ▎
+ ▎ ❯ 1  Merge MR !42 at its current head once staging has finished deploying
+ ▎   2  Hold MR !42
+ ▎
+ ▎   n add a note                                    shift+enter ask agy first
+
+ ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

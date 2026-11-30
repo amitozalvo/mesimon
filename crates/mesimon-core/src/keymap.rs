@@ -1167,7 +1167,7 @@ pub enum Verb {
     /// `n` on the answer sheet's confirm step (T-1607): the note field.
     AnswerNote,
     /// `d` on a kept answer's sheet (T-1607): the kept answer dropped.
-    AnswerDiscard,
+    AnswerCopy,
 }
 
 /// 04 §2.0's legend. `Grace` actions land in the undo band; `Arm` actions name
@@ -1741,22 +1741,34 @@ pub struct Ctx {
     pub ask_agy_plan: bool,
     /// The agy plan review field is set to `send plan back` (reject).
     pub ask_agy_review: bool,
-    /// Answers kept on the ticket page, not sent yet (T-1607), up to 9.
-    pub answers_kept: u8,
-    /// The answer sheet's step (T-1607): its choices count (2–9) while a
-    /// decision's choices are listed, else 0.
+    /// The open ask's choices count (2–9) while a decision's choices are
+    /// listed, else 0 (T-1607, T-1633).
     pub answer_choices: u8,
-    /// The answer sheet is on its confirm step: the answer, not sent yet.
-    pub answer_confirm: bool,
-    /// The confirm step's answer takes a note (a chosen option, a step).
+    /// The open ask's answer takes a note (`n`): a decision, a step.
     pub answer_notes: bool,
-    /// The confirm step is a kept answer reopened: `d` discards it.
-    pub answer_kept: bool,
-    /// The sheet's ask can be asked about (`c`): an open typed ask.
+    /// The open hand can be asked about (Shift+Enter): an open ask, or a
+    /// hand of words alone whose conversation is known (T-1633).
     pub answer_clarifiable: bool,
-    /// The text step is a written answer, whose Enter goes on to the
-    /// confirm step, not a question back, whose Enter sends.
+    /// The text field is a written answer, not a question back.
     pub answer_writing: bool,
+    /// The written answer's field is empty: its Shift+Enter asks the agent
+    /// first rather than breaking a line (T-1633).
+    pub answer_field_empty: bool,
+    /// The open hand is one of words alone: its one row lowers it (T-1633).
+    pub answer_lowers: bool,
+    /// One of the open hand's text fields takes the keys (T-1633): its
+    /// newline keys are offered, Alt+Enter where Shift+Enter is not spelled.
+    pub answer_typing: bool,
+    /// The open hand's words outlived its revision or the hand itself:
+    /// `c` copies them (T-1633).
+    pub answer_stale: bool,
+    /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
+    /// hand's, never the agent's ask field.
+    pub hand_focused: bool,
+    /// The terminal spells Shift+Enter itself (the kitty tier, or
+    /// Terminal.app's Escape + Return): elsewhere the hints name Alt+Enter,
+    /// whose Escape + Return is the same atom (T-1633).
+    pub shift_enter_native: bool,
     /// The agy plan review field is at `accept plan` with follow-up words typed.
     pub ask_accepts_plan_words: bool,
     /// The ask field's (or the ask room's) words are bound for ONE ticket's
@@ -3707,8 +3719,11 @@ static TICKET: &[Binding] = &[
         // press would act on the rail row instead of opening a field.
         // A parked start or a held box (T-1156) stops the agent's road
         // only: a shell's or terminal's capture stays.
+        // A NEEDS YOU row's Shift+Enter is the hand's (T-1633): it asks
+        // about that hand, or is inert, never this field.
         avail: |c| {
             c.has_ticket
+                && !c.hand_focused
                 && c.shift_enter()
                 && (c.sel_shell || c.sel_terminal || !(c.ticket_launching || c.ticket_box_held))
         },
@@ -8213,24 +8228,14 @@ static LINKS: &[Binding] = &[
     },
 ];
 
-/// The answer sheet (T-1607). The motion's hint carries the digits that
-/// choose directly, as many as there are choices.
+/// The open ask (T-1607, T-1633), unfolded in place under its bar. The
+/// digits' hint counts the choices; every send is at once.
 static ANSWER: &[Binding] = &[
     Binding {
         keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
         verb: Verb::CursorDown,
         show: "↑↓",
-        hint: |c| match c.answer_choices {
-            2 => "1-2 choose",
-            3 => "1-3 choose",
-            4 => "1-4 choose",
-            5 => "1-5 choose",
-            6 => "1-6 choose",
-            7 => "1-7 choose",
-            8 => "1-8 choose",
-            9 => "1-9 choose",
-            _ => "choose",
-        },
+        hint: |_| "choose",
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -8251,18 +8256,28 @@ static ANSWER: &[Binding] = &[
         ],
         verb: Verb::AnswerChoose,
         show: "1-9",
-        hint: |_| "that choice",
+        hint: |c| match c.answer_choices {
+            _ => "send that",
+        },
         avail: |c| c.answer_choices > 0,
         class: Class::Plain,
         group: Group::Navigate,
-        mutates: false,
-        prio: 0,
+        mutates: true,
+        prio: 11,
     },
     Binding {
         keys: &[Key::Enter],
         verb: Verb::Act,
         show: "enter",
-        hint: |c| if c.answer_choices > 0 { "next" } else { "select" },
+        hint: |c| {
+            if c.answer_lowers {
+                "lower"
+            } else if c.answer_stale || !c.answer_clarifiable {
+                "select"
+            } else {
+                "send"
+            }
+        },
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -8281,32 +8296,35 @@ static ANSWER: &[Binding] = &[
         prio: 25,
     },
     Binding {
-        keys: &[Key::Char('d')],
-        verb: Verb::AnswerDiscard,
-        show: "d",
-        hint: |_| "discard",
-        avail: |c| c.answer_kept,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 27,
-    },
-    Binding {
-        keys: &[Key::Char('c')],
+        keys: &[Key::ShiftEnter],
         verb: Verb::AnswerClarify,
-        show: "c",
-        hint: |_| "clarify",
-        avail: |c| c.answer_clarifiable && !c.answer_confirm,
+        show: "shift+enter",
+        hint: |_| "ask agent",
+        // Spelled Alt+Enter where the terminal sends Enter for Shift+Enter
+        // (`chrome::spell`): its Escape + Return is this atom, never an
+        // Enter, so it is offered there too (T-1633).
+        avail: |c| c.answer_clarifiable && (c.shift_enter() || !c.shift_enter_native),
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
         prio: 30,
     },
     Binding {
+        keys: &[Key::Char('c')],
+        verb: Verb::AnswerCopy,
+        show: "c",
+        hint: |_| "copy",
+        avail: |c| c.answer_stale,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 32,
+    },
+    Binding {
         keys: &[Key::Esc, Key::Ctrl(']')],
         verb: Verb::Back,
         show: "esc",
-        hint: |c| if c.answer_confirm { "back" } else { "close" },
+        hint: |_| "close",
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -8315,35 +8333,60 @@ static ANSWER: &[Binding] = &[
     },
 ];
 
-/// The answer sheet's text step (T-1607): a barrier, as every field is.
+/// The open ask's text fields (T-1607, T-1633): the written answer and the
+/// question back. A barrier, as every field is.
 static CLARIFY: &[Binding] = &[
     Binding {
         keys: &[Key::Enter],
         verb: Verb::Save,
         show: "enter",
-        hint: |c| if c.answer_writing { "next" } else { "send" },
+        hint: |_| "send",
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: true,
         prio: 10,
     },
+    // Shift+Enter (Alt+Enter where the terminal spells no Shift+Enter): a
+    // newline, but in an empty written answer the question back (T-1633).
     Binding {
         keys: &[Key::ShiftEnter],
         verb: Verb::EditorNewline,
         show: "shift+enter",
-        hint: |_| "newline",
-        avail: |c| c.shift_enter(),
+        hint: |c| {
+            if c.answer_writing && c.answer_field_empty {
+                "ask agent"
+            } else {
+                "newline"
+            }
+        },
+        avail: |c| {
+            c.answer_typing
+                && (c.shift_enter() || !c.shift_enter_native)
+                && (!(c.answer_writing && c.answer_field_empty) || c.answer_clarifiable)
+        },
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
         prio: 15,
     },
+    // A newline every terminal spells: raw mode reads LF as Ctrl+J.
+    Binding {
+        keys: &[Key::Ctrl('j')],
+        verb: Verb::EditorNewline,
+        show: "^j",
+        hint: |_| "newline",
+        avail: |c| c.answer_typing && !c.shift_enter_native,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 16,
+    },
     Binding {
         keys: &[Key::Esc, Key::Ctrl(']')],
         verb: Verb::Back,
         show: "esc",
-        hint: |_| "back",
+        hint: |c| if c.answer_writing { "close" } else { "back" },
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -8352,13 +8395,13 @@ static CLARIFY: &[Binding] = &[
     },
 ];
 
-/// The confirm step's note field (T-1607): one line.
+/// The open ask's note field (T-1607, T-1633): one line, in its foot row.
 static ANSWER_NOTE: &[Binding] = &[
     Binding {
         keys: &[Key::Enter],
         verb: Verb::Save,
         show: "enter",
-        hint: |_| "done",
+        hint: |_| "attach",
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -10899,6 +10942,16 @@ mod tests {
         let prompting = Ctx { prompting: true, rich_keys: true, ..Default::default() };
         assert_eq!(resolve(Scope::Input, Key::ShiftEnter, &composing), Some(Verb::SaveStart));
         assert_eq!(resolve(Scope::Board, Key::ShiftEnter, &onboard), Some(Verb::Prompt));
+        // A NEEDS YOU row's Shift+Enter is the hand's (T-1633): it never
+        // opens the agent's ask field from there, clarifiable or not.
+        let on_hand = Ctx { has_ticket: true, hand_focused: true, ..onboard.clone() };
+        assert_eq!(resolve(Scope::Ticket, Key::ShiftEnter, &on_hand), None);
+        let on_session = Ctx { has_ticket: true, ..onboard.clone() };
+        assert_eq!(resolve(Scope::Ticket, Key::ShiftEnter, &on_session), Some(Verb::Prompt));
+        // In the open hand it is the question back, where it can be asked.
+        let open = Ctx { answer_clarifiable: true, ..prompting.clone() };
+        assert_eq!(resolve(Scope::Answer, Key::ShiftEnter, &open), Some(Verb::AnswerClarify));
+        assert_eq!(resolve(Scope::Answer, Key::ShiftEnter, &prompting), None);
         // The ask field's own Shift+Enter is unbound (T-1191): the field
         // types it as a line break, and the gesture that opened it no
         // longer sends it.

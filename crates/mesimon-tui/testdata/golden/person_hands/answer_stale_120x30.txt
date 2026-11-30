@@ -4,18 +4,18 @@
  REVIEW for >1y ∙ created >1y ago
 
 
-  PREVIEW                                                                                  NEEDS YOU                 1
+  PREVIEW                                                                                  NEEDS YOU                 0
 
  ▎ ! agy raised a hand  >1y ∙ target changed                                               ! Which paper for the wint~
  ▎ Which paper for the winter catalogue?
-╭┴ ! HELD ∙ agy ∙ 1 of 1 ────────────────────────────────────────╮                         SESSIONS                  1
-│ The target changed or could not be verified. Your words are    │
-│ kept:                                                          │                        ✓ ᐱ agy                  >1y
-│ ▎ Silk                                                         │
-│   Note: Heavier stock please.                                  │
-│                                                                │
-│ ❯ Close                                                    esc │
-╰───────────────────────── ↑↓ choose ∙ enter select ∙ esc close ─╯
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.                           SESSIONS                  1
+ ▎ The target changed or could not be verified. Your words are kept:
+ ▎   “Silk”                                                                               ✓ ᐱ agy                  >1y
+ ▎   Note: Heavier stock please.
+ ▎
+ ▎ ❯ Close                                                                         esc
+ ▎
+ ▎   c copy your words
 
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ANSWER                                                                                                          ? keys
+ ANSWER  ↑↓ choose ∙ enter select ∙ c copy ∙ esc close                                                           ? keys

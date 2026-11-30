@@ -29,9 +29,24 @@ fn event_by_open_state() {
     // Columns are empty, one open and two open. A row is independent of the
     // preceding row. Both the outcome and the surviving ids are literals.
     let rows = [
-        (0, Raise { asker: A, fresh_id: "h3", reason: "Ship?" }, Ok(Outcome::Added), "h3"),
-        (1, Raise { asker: A, fresh_id: "h3", reason: "Ship?" }, Ok(Outcome::Added), "h1 h3"),
-        (2, Raise { asker: A, fresh_id: "h3", reason: "Ship?" }, Ok(Outcome::Added), "h1 h2 h3"),
+        (
+            0,
+            Raise { asker: A, conversation: "", fresh_id: "h3", reason: "Ship?" },
+            Ok(Outcome::Added),
+            "h3",
+        ),
+        (
+            1,
+            Raise { asker: A, conversation: "", fresh_id: "h3", reason: "Ship?" },
+            Ok(Outcome::Added),
+            "h1 h3",
+        ),
+        (
+            2,
+            Raise { asker: A, conversation: "", fresh_id: "h3", reason: "Ship?" },
+            Ok(Outcome::Added),
+            "h1 h2 h3",
+        ),
         (0, Lower { id: "h1", person: "local" }, Err(Refusal::UnknownHand), ""),
         (1, Lower { id: "h1", person: "local" }, Ok(Outcome::Closed), ""),
         (2, Lower { id: "h1", person: "local" }, Ok(Outcome::Closed), "h2"),
@@ -63,7 +78,12 @@ fn same_scrubbed_words_replay_the_first_hand_and_its_age() {
     assert_eq!(
         change(
             &mut record,
-            Change::Raise { asker: A, fresh_id: "unused", reason: "  Pick a\u{7} name  " },
+            Change::Raise {
+                asker: A,
+                conversation: "",
+                fresh_id: "unused",
+                reason: "  Pick a\u{7} name  "
+            },
             10_750
         ),
         Ok(Outcome::AlreadyOpen { id: "h1".into(), age_secs: 9 })
@@ -78,7 +98,7 @@ fn identical_words_from_a_different_asker_get_their_own_id() {
     assert_eq!(
         change(
             &mut record,
-            Change::Raise { asker: B, fresh_id: "h3", reason: "Pick a name" },
+            Change::Raise { asker: B, conversation: "", fresh_id: "h3", reason: "Pick a name" },
             3000
         ),
         Ok(Outcome::Added)
@@ -165,7 +185,7 @@ fn person_lower_then_asker_withdraw_records_actor_time_and_original_row() {
         assert_eq!(
             change(
                 &mut record,
-                Change::Raise { asker: A, fresh_id: "h3", reason: "Pick a name" },
+                Change::Raise { asker: A, conversation: "", fresh_id: "h3", reason: "Pick a name" },
                 9000
             ),
             Ok(Outcome::Added)
@@ -182,14 +202,18 @@ fn tenth_refused_but_replay_replace_and_withdraw_still_work_at_nine() {
         record.open_hands.push(hand(&format!("h{n}"), &format!("Ask {n}"), 1000));
     }
     let nine = record.clone();
-    let raise = |reason| Change::Raise { asker: B, fresh_id: "h10", reason };
+    let raise = |reason| Change::Raise { asker: B, conversation: "", fresh_id: "h10", reason };
     assert_eq!(
         change(&mut record, raise("Different owner"), 9000),
         Err(Refusal::Full { oldest: "h1".into() })
     );
     assert_eq!(record, nine);
     assert_eq!(
-        change(&mut record, Change::Raise { asker: A, fresh_id: "unused", reason: "Ask 5" }, 9000),
+        change(
+            &mut record,
+            Change::Raise { asker: A, conversation: "", fresh_id: "unused", reason: "Ask 5" },
+            9000
+        ),
         Ok(Outcome::AlreadyOpen { id: "h5".into(), age_secs: 8 })
     );
     assert_eq!(
@@ -455,7 +479,7 @@ fn crowns_own_rules_disclose_several_persistent_hands() {
 fn a_blank_raise_and_a_blank_edit_leave_the_entire_record_intact() {
     let mut record = pair();
     for event in [
-        Change::Raise { asker: A, fresh_id: "unused", reason: " \u{7} " },
+        Change::Raise { asker: A, conversation: "", fresh_id: "unused", reason: " \u{7} " },
         Change::Replace { asker: A, id: "h1", reason: "\u{7}" },
     ] {
         assert_eq!(change(&mut record, event, 11000), Err(Refusal::EmptyReason));

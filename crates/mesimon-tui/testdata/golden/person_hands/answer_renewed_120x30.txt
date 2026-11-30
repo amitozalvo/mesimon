@@ -6,25 +6,25 @@
 
   PREVIEW                                                                                  NEEDS YOU                 2
 
- ▎ ! agy raised a hand  >1y ∙ 2 choices                                                    ! Which paper, now that si~
+ ▎ ! agy raised a hand  >1y ∙ changed                                            1 of 2    ! Which paper, now that si~
  ▎ Which paper, now that silk is on offer?                                                 ! How many copies should w~
-╭┴ ! ANSWER agy ∙ decision ∙ changed ────────────────────────────╮
-│ agy changed this ask since you opened it.                      │                         SESSIONS                  1
-│ Your words are kept for the new one.                           │
-│                                                                │                        ✓ ᐱ agy                  >1y
-│ ❯ See the new ask                                        enter │
-│   Close                                                    esc │
-╰───────────────────────── ↑↓ choose ∙ enter select ∙ esc close ─╯
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
+ ▎ agy changed this ask since you opened it.                                               SESSIONS                  1
+ ▎ Your words are kept for the new one:
+ ▎   Note: Heavier stock please.                                                          ✓ ᐱ agy                  >1y
+ ▎
+ ▎ ❯ See the new ask                                                             enter
+ ▎   Close                                                                         esc
+ ▎
+ ▎   c copy your words
 
-
-
-
-
-
+   ! agy raised a hand  >1y
+   How many copies should we print?
+   A short run costs 5 cents more a copy.
                                                                                             ▀█ ▄▀▀   █▀
                                                                                             ▄▀▀▀▄▄▄▄▄▀▀▄
                                                                                             ████████████
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ANSWER                                                                                                          ? keys
+ ANSWER  ↑↓ choose ∙ enter select ∙ c copy ∙ esc close                                                           ? keys

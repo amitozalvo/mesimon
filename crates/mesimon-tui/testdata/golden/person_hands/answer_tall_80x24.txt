@@ -1,0 +1,24 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  2
+
+  ! Which stock for the cover?
+  ! How many copies should we print?
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y                                              1 of 2
+ ▎   ↑ 3 more rows
+ ▎   1  Stock number 1
+ ▎   2  Stock number 2
+ ▎   3  Stock number 3
+ ▎   4  Stock number 4
+ ▎   5  Stock number 5
+ ▎   6  Stock number 6
+ ▎ ❯ 7  Stock number 7
+ ▎   ↓ 4 more rows
+ ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

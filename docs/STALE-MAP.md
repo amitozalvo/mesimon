@@ -56591,3 +56591,58 @@ hand before the first row dated after it in the same way, and was not changed he
 - **Checks:** `transcript::tests::closed_hands_older_than_the_held_page_wait_for_their_page` and
   `viewport::closed_asks_older_than_the_conversation_do_not_pile_above_it` (both fail with the
   rule off); `cargo ut`. TUI-only: no e2e names the changed functions, no full suite owed.
+
+## Raise-hand answers unfold in place: immediate send, inline note, Shift+Enter clarify on every hand (T-1633, 2026-12-01)
+
+The owner's live test of T-1607's framed sheet. Proposal and stress-test on the ticket (Revision 2,
+two notes; T-1543 Carbon's six gaps); defaults D0–D6, with one owner change: a hand with no
+choices offers only Lower and Ask, never its session. **This reverses T-1607's framed sheet**: what
+T-1566/T-1543 refuted was a draft drawn as a sent message, and nothing here is.
+
+- **In place.** Enter grows the lit hand's own bar (`answers::splice`, at draw time, never in
+  `page_composed`): its choices or field, then a foot row holding the note (`n`) and the question
+  back. One head; it names `i of N` (hands that need the person) at its right when N > 1 and a
+  state word only off plain open. No frame, notch, `placed()` or sheet keys edge; the footer
+  carries the scope's keys. A run taller than the room keeps its head and windows the rest around
+  the active line, a cue row at each cut edge. The 80×24 page's SESSIONS (heading, rows, blanks)
+  steps aside while a hand is open (`Answers::hands_only`).
+- **Send at once.** Enter or a digit sends; a typed answer and a question back send on Enter.
+  Removed: `Step::Confirm`, Keep, Discard, Back, `Answers::kept`, `batch_retry`, `parked`, `b`,
+  the rail's `kept`/`changed`. Folded words are per-hand drafts (`Answers::drafts`); Enter always
+  reopens at the kind's first step. Esc returns to the origin recorded on entry (note → choices,
+  `Clarify(Back::{Page,Choose,Write})`). Repeats of Enter and 1-9 are dropped on a focused or open
+  hand; without kitty event types a send within `SEND_HOLD_MS` (300) of the open is a held key's
+  (`App::send_hold_ms`, 0 in tests). The daemon's multi-answer batch stays for T-1632; the first
+  answer wakes an idle agent alone.
+- **Clarify everywhere.** Shift+Enter on a focused NEEDS YOU row or in the open hand (an empty
+  written answer's too; with words it is a newline), or a click on the foot row's `ask … first`.
+  `c` stays the page's copy. Where the terminal sends Enter for Shift+Enter (not kitty, not
+  Terminal.app: `App::apple_terminal`, unlike `legacy_shift_enter` which any Alt+Enter flips), the
+  footer spells it `alt+enter` (`chrome::spell`) and fields add `^j`. Refuted: twin bindings per
+  scope (`no_key_bound_twice_in_a_chain`); Prompt is off NEEDS YOU rows (`Ctx::hand_focused`), and
+  Shift+Enter there is inert when the hand cannot be asked about.
+- **Hands of words alone.** `needs_person` keys on status (empty = open); a question back makes
+  one `queued → waiting`, the card no longer lit. The daemon takes `clarify` alone on one, refuses
+  `conversation unknown` first, refuses LowerHand while it is `queued`/`sending`. Renewal, one
+  helper (`PersonHands::renew`) for asks and hands: `Change::Raise` (same words, or new words in
+  that conversation → `Outcome::Renewed`, the one asked about last), `Change::Replace`, the crown
+  claim's replay probe (counts `Renewed`), a typed ask by id or without one. `for_asker` emits
+  `status`; the tail reads "Raise the hand again to renew it, or lower it if resolved."
+  (`HAND_CLARIFY_TAIL`). Folded, such a hand keeps phase 1's `›` head (crest, inline `X lower`),
+  lit once open — refuted: lighting it folded, which removed phase 1's crest and hint unasked.
+- **Ink.** The bar, `!` and head take `attn` only while the hand needs the person, `attn_faded`
+  otherwise (waiting, sent, recovery, closed); `lit_rows` finds either. A waiting hand's rows on
+  the folded paths and its NEEDS YOU row fade too, the row saying `sent` or `waiting`.
+- **Transcript return.** `App::return_to` is taken at the visit's first hand reveal (bottom when
+  no request is the document's own, else the message at the window's top via `Composed::starts`)
+  and given back when the cursor leaves the hands: the bottom of the grown transcript, or that
+  message at the same depth. A reader's own move on the hands drops it (`return_dropped`); none
+  taken leaves the window; a page opened on a hand returns to the bottom.
+- **Stale words.** A revision changed under typed words (R5) or the hand closed under them (R6,
+  from the sheet's own copy) keeps them, `c` copying, never collapsing to the page.
+- **Contract, rig, demo (D0).** `docs/phase-2-hand-answers.md` rows and the October task; the
+  uploads verdict wants two answer operations and four user words; PH6 (Claude) and
+  `hand-plain_clarify` (Codex) ask about a plain hand; `answerable-asks` guide rewritten.
+- **Checks.** `phase2_answers` (33), core `clarify_hands` (8), daemon `clarify_hands` (4, the crown
+  probe's mutation-checked), keymap cases; `cargo ut` green; e2es: `tools`, `crown_e2e`,
+  `forge_e2e`. The live Opus rig run waits for the owner's screenshots.

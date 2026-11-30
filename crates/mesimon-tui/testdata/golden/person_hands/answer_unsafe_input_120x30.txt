@@ -8,14 +8,14 @@
 
  ▎ ! agy raised a hand  >1y ∙ held: edit your answer                                       ! Which paper for the wint~
  ▎ Which paper for the winter catalogue?
-╭┴ ! ANSWER agy ∙ decision ∙ 1 of 1 ─────────────────────────────╮                         SESSIONS                  1
-│ Recycled matte is 42 cents a copy, silk 58; both include tax.  │
-│ Held: these words would run a command in the agent’s pane. Edit│                        ✓ ᐱ agy                  >1y
-│ them.                                                          │
-│                                                                │
-│ Your answer                                                    │
-│ ❯ Silk                                                         │
-╰──────────────────────────────────────── enter next ∙ esc back ─╯
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.                           SESSIONS                  1
+ ▎ Held: these words would run a command in agy’s pane. Edit them.
+ ▎                                                                                        ✓ ᐱ agy                  >1y
+ ▎   Your answer ❯ Silk
+ ▎
+ ▎                                                                       ask agy first
+
+
 
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ANSWER
+ ANSWER  enter send ∙ shift+enter newline ∙ esc close

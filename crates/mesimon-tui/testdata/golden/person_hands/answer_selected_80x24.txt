@@ -4,10 +4,11 @@
  REVIEW for >1y ∙ created >1y ago
 
 
-  NEEDS YOU                                                                  2
+  NEEDS YOU                                                                  3
 
   ! Which paper for the winter catalogue?
   ! How many copies should we print?
+  ! What should the back cover say?
 
   SESSIONS                                                                   1
 
@@ -20,5 +21,4 @@
  ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
 
 
-
- enter answer ∙ c clarify ∙ jk select row ∙ r rename ∙ d delete          ? keys
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys

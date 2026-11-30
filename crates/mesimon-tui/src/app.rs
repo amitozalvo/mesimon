@@ -83,11 +83,13 @@ pub(crate) static ANSWER_ASK: keymap::Binding = keymap::Binding {
     prio: 1,
 };
 
+/// A NEEDS YOU row's question back (T-1633), Shift+Enter where the
+/// terminal spells it, Alt+Enter (the same atom) where it does not.
 pub(crate) static CLARIFY_ASK: keymap::Binding = keymap::Binding {
-    keys: &[Key::Char('c')],
+    keys: &[Key::ShiftEnter],
     verb: Verb::Help,
-    show: "c",
-    hint: |_| "clarify",
+    show: "shift+enter",
+    hint: |_| "ask agent",
     avail: |_| true,
     class: keymap::Class::Plain,
     group: keymap::Group::Ticket,
@@ -95,40 +97,18 @@ pub(crate) static CLARIFY_ASK: keymap::Binding = keymap::Binding {
     prio: 2,
 };
 
-/// How many answers wait on this page, said before the key that sends them.
-pub(crate) static KEPT_LEAD: keymap::Binding = keymap::Binding {
-    keys: &[],
+pub(crate) static CLARIFY_ASK_ALT: keymap::Binding = keymap::Binding {
+    keys: &[Key::ShiftEnter],
     verb: Verb::Help,
-    show: "",
-    hint: |c| match c.answers_kept {
-        1 => "1 kept (not sent)",
-        2 => "2 kept (not sent)",
-        3 => "3 kept (not sent)",
-        4 => "4 kept (not sent)",
-        5 => "5 kept (not sent)",
-        6 => "6 kept (not sent)",
-        7 => "7 kept (not sent)",
-        8 => "8 kept (not sent)",
-        _ => "9 kept (not sent)",
-    },
+    show: "alt+enter",
+    hint: |_| "ask agent",
     avail: |_| true,
     class: keymap::Class::Plain,
     group: keymap::Group::Ticket,
     mutates: false,
-    prio: 1,
+    prio: 2,
 };
 
-pub(crate) static SEND_KEPT: keymap::Binding = keymap::Binding {
-    keys: &[Key::Char('b')],
-    verb: Verb::Help,
-    show: "b",
-    hint: |_| "send kept now",
-    avail: |_| true,
-    class: keymap::Class::Plain,
-    group: keymap::Group::Ticket,
-    mutates: true,
-    prio: 1,
-};
 use crate::keys::PauseStep;
 use crate::prefs::PeekLevel;
 use crate::text::{EditBuffer, TextArea};
@@ -1920,6 +1900,9 @@ pub(crate) struct Composed {
     /// Each hand's head row among `rows`, by the hand's id (phase 1): where
     /// the page reads a hand, open or lowered.
     pub heads: std::rc::Rc<Vec<(String, usize)>>,
+    /// Each message's first row among `rows`, by its key (T-1633): where a
+    /// reader's place is kept across growth and a resize (`return_to`).
+    pub starts: std::rc::Rc<Vec<((u64, usize), usize)>>,
 }
 
 /// One message's rows and links, rendered once for its words, width and
@@ -2959,6 +2942,15 @@ pub struct App {
     /// starts. Rows landing below the raise or around it keep the head
     /// there; the reader's own paging, End or a jump lets it go.
     pub(crate) hand_pin: std::cell::RefCell<Option<(u64, String, usize)>>,
+    /// Where the page returns its reader when the cursor leaves the hands
+    /// (T-1633): taken at the visit's first hand reveal, before its pin. The
+    /// conversation's pager key, and the bottom (`None`) or the message the
+    /// window's top stood in and the rows into it. No snapshot (the page
+    /// opened on a hand) is the bottom.
+    pub(crate) return_to: std::cell::RefCell<Option<(u64, Option<((u64, usize), usize)>)>>,
+    /// The reader moved the window themselves while on the hands: leaving
+    /// them keeps it where they put it (T-1633).
+    pub(crate) return_dropped: std::cell::Cell<bool>,
     /// The hand row the reader scrolled away from while staying on it
     /// (phase 1): its asker is not on the rail (dismissed), so the cursor
     /// stays and reads that conversation, and the ask is not actionable:
@@ -3250,6 +3242,15 @@ pub struct App {
     pub rich_keys: bool,
     /// Escape + Return, reported by crossterm as Alt+Enter (Terminal.app).
     pub legacy_shift_enter: bool,
+    /// The terminal is Terminal.app (`TERM_PROGRAM`), whose Shift+Enter is
+    /// Escape + Return: the hints may name Shift+Enter there (T-1633).
+    /// Unlike `legacy_shift_enter`, an Alt+Enter seen elsewhere never sets
+    /// it.
+    pub apple_terminal: bool,
+    /// How long after a hand unfolds a send from its rows is a held key's
+    /// on a terminal that reports no repeats (T-1633): `SEND_HOLD_MS`, and
+    /// none in the tests, whose keys arrive in one instant.
+    pub send_hold_ms: u64,
     /// Which terminal the board's stdout reaches (T-492), for the three
     /// iTerm2-only rows — resolved in `lib.rs::run`, never here, so no
     /// test app reads a developer's terminal. `Other` in every test app.
@@ -3576,6 +3577,8 @@ impl App {
             hand_restore: std::cell::Cell::new(None),
             page_width: std::cell::Cell::new(0),
             hand_pin: std::cell::RefCell::new(None),
+            return_to: std::cell::RefCell::new(None),
+            return_dropped: std::cell::Cell::new(false),
             hand_left: std::cell::RefCell::new(None),
             page_reading: Cell::new(None),
             ask_cues: std::cell::RefCell::new(None),
@@ -3639,6 +3642,8 @@ impl App {
             recent_tickets: Vec::new(),
             rich_keys: false,
             legacy_shift_enter: false,
+            apple_terminal: false,
+            send_hold_ms: hand_answers::SEND_HOLD_MS,
             terminal: crate::title::Terminal::Other,
             icons: None,
             ticket_shells: false,
@@ -5459,7 +5464,7 @@ impl App {
         let archive_changed = self.lay_archive(&mut board);
         self.lay_held(&mut board);
         self.note_lowered_hands(&board);
-        self.prune_kept(&board);
+        self.follow_hands(&board);
         let held = self.rail_key();
         self.prune_collect(&board);
         self.board = Arc::new(board);
@@ -6658,9 +6663,12 @@ impl App {
                 return Ok(false);
             }
             KeyEventKind::Press if self.rich_keys && !text_key => self.last_ticket_up = None,
-            // A held Enter sends nothing twice from the answer sheet
-            // (T-1607): only a fresh press acts there.
-            KeyEventKind::Repeat if key.code == KeyCode::Enter && self.answers.sheet.is_some() => {
+            // A held Enter or digit acts once on a hand (T-1607, T-1633):
+            // the press that opens it never repeats into one that sends.
+            KeyEventKind::Repeat
+                if matches!(key.code, KeyCode::Enter | KeyCode::Char('1'..='9'))
+                    && (self.answers.sheet.is_some() || self.rail_hand().is_some()) =>
+            {
                 return Ok(false);
             }
             KeyEventKind::Repeat
@@ -7027,6 +7035,7 @@ impl App {
             Target::Body { x0, y0, top } => self.point_body(at, (x0, y0), top),
             Target::Lane(_) => Ok(false),
             Target::Answer(i) => self.point_answer(i),
+            Target::AnswerClarify => self.point_clarify(),
             Target::Latest(i) => self.point_latest(i),
             Target::Shin => {
                 self.shin_blink = Some(Instant::now());
@@ -10772,27 +10781,21 @@ impl App {
         if !matches!(self.mode, Mode::Normal) || self.scope() != Scope::Ticket {
             return Vec::new();
         }
-        // A typed ask (T-1607): answered, never lowered from here.
-        if let Some(h) = self.lit_ask() {
-            let mut keys: Vec<&'static keymap::Binding> = Vec::new();
-            if self.kept_count() > 0 {
-                keys.extend([&KEPT_LEAD, &SEND_KEPT]);
-            }
-            if Self::answerable(h)
-                || matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale")
-            {
-                keys.push(&ANSWER_ASK);
-            }
-            if Self::answerable(h) {
-                keys.push(&CLARIFY_ASK);
-            }
-            return keys;
-        }
+        // The hand under the cursor (T-1607, T-1633): an ask is answered,
+        // never lowered from here; a hand of words alone is answered or
+        // lowered; either is asked about where its agent can be.
+        let Some(h) = self.lit_ask() else { return Vec::new() };
         let mut keys: Vec<&'static keymap::Binding> = Vec::new();
-        if self.kept_count() > 0 {
-            keys.extend([&KEPT_LEAD, &SEND_KEPT]);
+        // A hand of words alone that cannot be asked about is lowered, `X`
+        // says so: Enter would open nothing more.
+        if (Self::answerable(h) || Self::recovery(h)) && (h.ask.is_some() || Self::clarifiable(h)) {
+            keys.push(&ANSWER_ASK);
         }
-        if self.hand_visible(ticket) {
+        if Self::clarifiable(h) {
+            keys.push(if self.shift_enter_native() { &CLARIFY_ASK } else { &CLARIFY_ASK_ALT });
+        }
+        let in_flight = matches!(h.status.as_str(), "queued" | "sending");
+        if h.ask.is_none() && !in_flight && self.hand_visible(ticket) {
             keys.push(&LOWER_HAND);
         }
         keys
@@ -11722,13 +11725,16 @@ impl App {
             ask_agy_plan: self.field_agy_plan(),
             ask_agy_review: self.sending_plan_back(),
             // The answer sheet's (T-1607): `sheet_ctx` fills them below.
-            answers_kept: 0,
             answer_choices: 0,
-            answer_confirm: false,
             answer_notes: false,
-            answer_kept: false,
             answer_clarifiable: false,
             answer_writing: false,
+            answer_field_empty: false,
+            answer_typing: false,
+            answer_lowers: false,
+            answer_stale: false,
+            hand_focused: false,
+            shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
                 Mode::Input { purpose: InputPurpose::Prompt { review: Some(_), .. }, .. }
@@ -12161,9 +12167,23 @@ impl App {
                         .and_then(|(row, _)| self.visit_reads.borrow().get(&row.id).copied());
                     self.hand_reveal.set(landed.is_some());
                     self.hand_restore.set(kept);
+                    let left_hands =
+                        matches!(self.rail_rows(ticket).get(was), Some(RailRow::Hand(_)));
+                    match (left_hands, landed.is_some()) {
+                        // Into the hands from a reading (T-1633): where it was.
+                        (false, true) => self.keep_return(),
+                        // Out of them: back there, the bottom grown or not.
+                        (true, false) => self.give_return(),
+                        _ => {}
+                    }
                 }
             }
             (Some(_), _) => self.end_visit(),
+            // The page opened on a hand (T-1633): leaving the hands goes to
+            // the conversation's bottom.
+            (None, Screen::Ticket { .. }) if self.rail_hand().is_some() => {
+                *self.return_to.borrow_mut() = Some((0, None));
+            }
             _ => {}
         }
     }
@@ -14387,7 +14407,7 @@ impl App {
             | Verb::PrevNote
             | Verb::ReaderWrap => {}
             // The answer sheet reads its own keys first (`answer_key`).
-            Verb::AnswerChoose | Verb::AnswerClarify | Verb::AnswerNote | Verb::AnswerDiscard => {}
+            Verb::AnswerChoose | Verb::AnswerClarify | Verb::AnswerNote | Verb::AnswerCopy => {}
         }
         Ok(())
     }
@@ -21559,8 +21579,62 @@ impl App {
         })
     }
 
+    /// The reader's place as the cursor enters the hands (T-1633): the
+    /// conversation the last frame drew, at its bottom (no request of its
+    /// own: following its foot) or at the message its window's top stood in.
+    fn keep_return(&self) {
+        let v = self.preview.view.get();
+        self.return_dropped.set(false);
+        // No conversation drawn before the hands: back to the bottom.
+        let Some(key) = v.key else {
+            *self.return_to.borrow_mut() = Some((0, None));
+            return;
+        };
+        let follows = self.preview.request.get().is_none_or(|(k, _)| k != key);
+        let at = (!follows)
+            .then(|| {
+                let composed = self.page_composed.borrow();
+                let c = composed.values().find(|c| c.doc.key == key)?;
+                let (msg, start) =
+                    c.starts.iter().take_while(|(_, row)| *row <= v.offset).last().copied()?;
+                Some((msg, v.offset - start))
+            })
+            .flatten();
+        self.return_dropped.set(false);
+        // A move made before the hands is not one made on them.
+        self.preview.moved.set(false);
+        if follows || at.is_some() {
+            *self.return_to.borrow_mut() = Some((key, at));
+        }
+    }
+
+    /// The reader back where the hands found them (T-1633): at the bottom
+    /// of the conversation as it is now, or at the message they were in, as
+    /// far into it as it still reaches; a message gone is the bottom.
+    fn give_return(&self) {
+        self.hand_pin.borrow_mut().take();
+        let back = self.return_to.borrow_mut().take();
+        // Nothing taken (or the reader's own move since): the window stays.
+        if self.return_dropped.replace(false) || back.is_none() {
+            return;
+        }
+        self.page_reading.set(None);
+        let row = back.and_then(|(key, at)| {
+            let (msg, into) = at?;
+            let composed = self.page_composed.borrow();
+            let c = composed.values().find(|c| c.doc.key == key)?;
+            let i = c.starts.iter().position(|(m, _)| *m == msg)?;
+            let start = c.starts[i].1;
+            let end = c.starts.get(i + 1).map_or(c.rows.len(), |(_, r)| *r);
+            Some((key, start + into.min(end.saturating_sub(start + 1))))
+        });
+        self.preview.request.set(row);
+    }
+
     /// Forget the page's NEEDS YOU rows (phase 1): the person left it.
     pub(crate) fn end_visit(&self) {
+        self.return_to.borrow_mut().take();
+        self.return_dropped.set(false);
         self.visit.borrow_mut().take();
         self.visit_reads.borrow_mut().clear();
         self.read_at.borrow_mut().take();
@@ -21592,6 +21666,9 @@ impl App {
         self.hand_pin.borrow_mut().take();
         self.hand_reveal.set(false);
         self.hand_restore.set(None);
+        // The reader's own move: theirs, not the place the hands found.
+        self.return_to.borrow_mut().take();
+        self.return_dropped.set(true);
         match at {
             Some(rail_idx) => {
                 let before = self.rail_before();
@@ -23722,9 +23799,10 @@ pub(crate) mod test_support {
                 cap_readback: false,
             };
             tune(&mut fake);
-            let app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
+            let mut app = App::new(Box::new(fake), PathBuf::from("/repo/kanban-tui"), theme)
                 .expect("fake transport snapshot")
                 .with_spin_held();
+            app.send_hold_ms = 0;
             (app, sent)
         }
     }

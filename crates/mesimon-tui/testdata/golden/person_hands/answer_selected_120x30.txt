@@ -4,19 +4,19 @@
  REVIEW for >1y ∙ created >1y ago
 
 
-  PREVIEW                                                                                  NEEDS YOU                 2
+  PREVIEW                                                                                  NEEDS YOU                 3
 
  ▎ ! agy raised a hand  >1y ∙ 2 choices                                    enter answer    ! Which paper for the wint~
  ▎ Which paper for the winter catalogue?                                                   ! How many copies should w~
- ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
-                                                                                           SESSIONS                  1
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.                           ! What should the back cov~
+
+   ! agy raised a hand  >1y                                                                SESSIONS                  1
+   How many copies should we print?
+   A short run costs 5 cents more a copy.                                                 ✓ ᐱ agy                  >1y
+
    ! agy raised a hand  >1y
-   How many copies should we print?                                                       ✓ ᐱ agy                  >1y
-   A short run costs 5 cents more a copy.
-
-
-
-
+   What should the back cover say?
+   The printer needs it today.
 
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter answer ∙ c clarify ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                     ? keys
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                         ? keys

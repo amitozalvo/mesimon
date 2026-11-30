@@ -8,15 +8,15 @@
 
  ▎ ! agy raised a hand  >1y ∙ undelivered                                                  ! Which paper for the wint~
  ▎ Which paper for the winter catalogue?
-╭┴ ! UNDELIVERED ∙ agy ∙ 1 of 1 ─────────────────────────────────╮                         SESSIONS                  1
-│ The conversation that asked is gone. Your words are kept:      │
-│ ▎ Silk                                                         │                        ✓ ᐱ agy                  >1y
-│   Note: Heavier stock please.                                  │
-│                                                                │
-│ ❯ Cancel the undelivered batch                                 │
-│   Close                                                    esc │
-╰───────────────────────── ↑↓ choose ∙ enter select ∙ esc close ─╯
-
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.                           SESSIONS                  1
+ ▎ The conversation that asked is gone. Your words are kept:
+ ▎   “Silk”                                                                               ✓ ᐱ agy                  >1y
+ ▎   Note: Heavier stock please.
+ ▎
+ ▎ ❯ Cancel the undelivered answer
+ ▎   Close                                                                         esc
+ ▎
+ ▎   c copy your words
 
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ANSWER                                                                                                          ? keys
+ ANSWER  ↑↓ choose ∙ enter select ∙ c copy ∙ esc close                                                           ? keys

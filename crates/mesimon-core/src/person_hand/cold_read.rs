@@ -52,7 +52,7 @@ fn changing_only_case_opens_a_second_hand() {
     assert_eq!(
         change(
             &mut record,
-            Change::Raise { asker: A, fresh_id: "h3", reason: "Pick a NAME" },
+            Change::Raise { asker: A, conversation: "", fresh_id: "h3", reason: "Pick a NAME" },
             3000
         ),
         Ok(Outcome::Added)
@@ -66,7 +66,7 @@ fn a_replay_before_the_original_clock_has_zero_age() {
     assert_eq!(
         change(
             &mut record,
-            Change::Raise { asker: A, fresh_id: "unused", reason: "Pick a date" },
+            Change::Raise { asker: A, conversation: "", fresh_id: "unused", reason: "Pick a date" },
             1
         ),
         Ok(Outcome::AlreadyOpen { id: "h2".into(), age_secs: 0 })

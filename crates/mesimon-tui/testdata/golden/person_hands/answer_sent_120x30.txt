@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 2
+
+   ! agy raised a hand  >1y                                                                ! Which paper for the~ sent
+   Which paper for the winter catalogue?                                                   ! How many copies should w~
+   Recycled matte is 42 cents a copy, silk 58; both include tax.                           ! What should the back cov~
+
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                                    enter answer    SESSIONS                  1
+ ▎ How many copies should we print?
+ ▎ A short run costs 5 cents more a copy.                                                 ✓ ᐱ agy                  >1y
+
+   ! agy raised a hand  >1y
+   What should the back cover say?
+   The printer needs it today.
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                         ? keys

@@ -1,5 +1,6 @@
-//! The answer sheet on the ticket page (T-1607): keys, pointer hits and
-//! frames through `App`, the writes it sends recorded at the transport.
+//! Answering a hand in place on the ticket page (T-1607, T-1633): keys,
+//! pointer hits and frames through `App`, the writes it sends recorded at
+//! the transport.
 use super::*;
 use crate::client::Transport;
 use mesimon_core::command::{Command, Response};
@@ -117,6 +118,11 @@ impl Page {
         .with_spin_held();
         app.now = || 1_800_000_000_000;
         app.opener = Some("open".into());
+        // Terminal.app: Shift+Enter is spelled (Escape + Return), and keys
+        // report no repeats; the held-key guard has its own test.
+        app.apple_terminal = true;
+        app.legacy_shift_enter = true;
+        app.send_hold_ms = 0;
         app.reconcile_train();
         app.reconcile_worn_theme();
         let mut p = Self { app, size, writes, snapshot, refuse };
@@ -171,9 +177,6 @@ impl Page {
         assert!(op.as_str().is_some_and(|s| !s.trim().is_empty()));
         assert_eq!(cmd, json!({"cmd":"send_hand_answers","ticket":ulid_n(5),"answers":expected}));
     }
-    pub fn clear(&self) {
-        self.writes.borrow_mut().clear();
-    }
 }
 
 pub(super) fn answer(id: &str, kind: &str, text: &str) -> Value {
@@ -212,9 +215,14 @@ pub(super) fn notice() -> Value {
     )
 }
 
+/// A hand of words alone (`raise_hand` with no ask), raised by the
+/// conversation the board knows.
 pub(super) fn legacy() -> Value {
     let mut h = paper();
-    h.as_object_mut().unwrap().remove("ask");
+    let o = h.as_object_mut().unwrap();
+    o.remove("ask");
+    o.remove("status");
+    o.insert("revision".into(), json!(0));
     h
 }
 
@@ -236,54 +244,43 @@ fn golden_of(name: &str, p: &Page) {
 #[test]
 fn answer_frames_at_both_sizes() {
     for size in SIZES {
-        let mut p = Page::new(snapshot(vec![paper(), run()]), size);
+        let mut p = Page::new(snapshot(vec![paper(), run(), question()]), size);
         golden_of("answer_selected", &p);
         p.enter();
         golden_of("answer_choose", &p);
-        p.press(KeyCode::Char('c'));
-        p.typed("Is the silk heavier?");
-        golden_of("answer_clarify", &p);
-        p.press(KeyCode::Esc);
-        p.enter();
         p.press(KeyCode::Char('n'));
         p.typed("The client wants it to feel premium.");
+        golden_of("answer_note_edit", &p);
         p.enter();
-        golden_of("answer_confirm", &p);
+        golden_of("answer_note_attached", &p);
+        p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        p.typed("Is the silk heavier?");
+        golden_of("answer_clarify", &p);
         p.untouched();
     }
 }
 
 #[test]
 fn answer_frames_at_120() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    p.enter();
-    golden_of("answer_confirm_arrive", &p);
-    p.press(KeyCode::Char('n'));
-    p.typed("Premium feel");
-    golden_of("answer_confirm_note_edit", &p);
-    p.enter();
-    // Keep it: on to the run's choices, then its answer sends both.
-    p.press(KeyCode::Down);
-    p.press(KeyCode::Down);
-    p.enter();
-    p.press(KeyCode::Char('1'));
-    golden_of("answer_confirm_last", &p);
-    p.press(KeyCode::Esc);
-    p.press(KeyCode::Esc);
-    p.press(KeyCode::Up);
-    p.enter();
-    golden_of("answer_kept", &p);
-    p.untouched();
-    for (name, h) in
-        [("answer_notice", notice()), ("answer_step", step()), ("answer_legacy", legacy())]
-    {
+    for (name, h) in [("answer_notice", notice()), ("answer_step", step())] {
         let mut p = Page::new(snapshot(vec![h]), (120, 30));
         p.enter();
         golden_of(name, &p);
     }
+    for size in SIZES {
+        // A hand of words alone: focused, open, asked about.
+        let mut p = Page::new(snapshot(vec![legacy()]), size);
+        golden_of("answer_legacy_selected", &p);
+        p.enter();
+        golden_of("answer_legacy", &p);
+        p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        p.typed("Ship to the warehouse unless it is over 20 kg.");
+        golden_of("answer_legacy_clarify", &p);
+        p.untouched();
+    }
     let mut p = Page::new(snapshot(vec![question()]), (120, 30));
     p.enter();
+    golden_of("answer_write_empty", &p);
     p.typed("The shop’s opening hours");
     golden_of("answer_write", &p);
     for status in ["delivery_unknown", "asker_unavailable", "stale", "unsafe_input"] {
@@ -291,10 +288,9 @@ fn answer_frames_at_120() {
         p.enter();
         golden_of(&format!("answer_{status}"), &p);
     }
-    // Renewed while a draft was open: the sheet says the ask changed.
+    // Renewed while words were in it: the open hand says the ask changed.
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.enter();
-    p.press(KeyCode::Char('2'));
     p.press(KeyCode::Char('n'));
     p.typed("Heavier stock please.");
     p.enter();
@@ -303,7 +299,43 @@ fn answer_frames_at_120() {
     renewed["reason"] = json!("Which paper, now that silk is on offer?");
     p.refresh(snapshot(vec![renewed, run()]));
     golden_of("answer_renewed", &p);
+    // Withdrawn while words were in it: kept, to copy.
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    p.typed("Heavier stock please.");
+    p.enter();
+    let mut closed = paper();
+    closed["closed_by"] = json!(format!("agent:{}", uuid_n(51)));
+    closed["closed_ms"] = json!(1730973900000u64);
+    closed["withdrawal_reason"] = json!("the client chose silk");
+    let mut b = snapshot(vec![run()]);
+    b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+        serde_json::from_value(json!([closed])).unwrap();
+    p.refresh(b);
+    golden_of("answer_closed", &p);
     p.untouched();
+}
+
+#[test]
+fn answer_frames_after_a_send() {
+    for size in SIZES {
+        let mut p = Page::new(snapshot(vec![paper(), run(), question()]), size);
+        p.enter();
+        p.enter();
+        let mut sent = paper();
+        sent["status"] = json!("queued");
+        sent["revision"] = json!(2);
+        p.refresh(snapshot(vec![sent, run(), question()]));
+        golden_of("answer_sent", &p);
+        // Asked about: the hand is its agent's, faded.
+        let mut p = Page::new(snapshot(vec![paper(), run()]), size);
+        let mut waiting = paper();
+        waiting["status"] = json!("waiting");
+        waiting["revision"] = json!(2);
+        p.refresh(snapshot(vec![waiting, run()]));
+        golden_of("answer_waiting", &p);
+    }
 }
 
 #[test]
@@ -311,8 +343,6 @@ fn answer_mono_frames() {
     let mut p = Page::themed(snapshot(vec![paper(), run()]), (120, 30), Profile::Mono);
     p.enter();
     golden_of("answer_mono_choose", &p);
-    p.enter();
-    golden_of("answer_mono_confirm", &p);
 }
 
 #[test]
@@ -337,123 +367,233 @@ fn a_forge_ask_wraps_its_head_and_its_options_whole() {
     golden_of("answer_forge_wrap", &p);
 }
 
+#[test]
+fn nine_choices_keep_the_head_and_scroll_to_the_cursor() {
+    let options: Vec<String> = (1..=9).map(|n| format!("Stock number {n}")).collect();
+    let h = hand(
+        "stock",
+        "Which stock for the cover?",
+        json!({"kind":"decision","why":"The printer lists nine stocks for the cover.","options":options}),
+        1730973600000,
+    );
+    let mut p = Page::new(snapshot(vec![h, run()]), (80, 24));
+    p.enter();
+    for _ in 0..6 {
+        p.press(KeyCode::Down);
+    }
+    let text = p.text();
+    assert!(text.contains("❯ 7  Stock number 7"), "{text}");
+    assert!(text.contains("▎ ! agy raised a hand"), "the head stays: {text}");
+    assert!(text.contains("more rows"), "a cut edge says so: {text}");
+    golden_of("answer_tall", &p);
+}
+
 // ---- keys ------------------------------------------------------------------
 
 #[test]
-fn three_enters_send_the_first_choice_and_nothing_before() {
+fn enter_opens_and_enter_sends_the_choice_at_once() {
     for size in SIZES {
         let mut p = Page::new(snapshot(vec![paper(), run()]), size);
         p.enter();
         p.untouched();
-        p.enter();
-        p.untouched();
-        assert!(p.text().contains("not sent yet"), "the confirm step says so");
+        assert!(!p.text().contains("not sent yet"), "no confirm step");
         p.enter();
         p.sent(json!([answer("paper", "answer", MATTE)]));
-        assert!(p.app.answers.sheet.is_none(), "the sheet closes");
-        // The cursor moves on to the next open ask.
+        assert!(p.app.answers.sheet.is_none(), "the hand folds");
+        // The cursor moves on to the next hand that waits on the person.
         assert_eq!(p.app.selected_hand(ulid_n(5)), Some("run"));
     }
 }
 
 #[test]
-fn a_held_enter_sends_nothing_twice() {
+fn a_held_enter_or_digit_repeats_nothing() {
     use ratatui::crossterm::event::{KeyEvent, KeyEventKind, KeyEventState};
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    p.enter();
-    let repeat = KeyEvent {
-        code: KeyCode::Enter,
+    let repeat = |code| KeyEvent {
+        code,
         modifiers: KeyModifiers::NONE,
         kind: KeyEventKind::Repeat,
         state: KeyEventState::NONE,
     };
-    p.frame();
-    p.app.on_terminal_key(repeat).unwrap();
+    // Focused: a held Enter opens once and never goes on to send.
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.enter();
+    for code in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Char('2')] {
+        p.frame();
+        p.app.on_terminal_key(repeat(code)).unwrap();
+    }
     p.untouched();
     assert!(p.app.answers.sheet.is_some());
 }
 
+static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[test]
-fn a_digit_chooses_and_jk_move_without_sending() {
+fn a_send_on_the_heels_of_the_open_is_a_held_key_where_no_repeats_are_reported() {
+    use std::sync::atomic::Ordering;
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    CLOCK.store(1_800_000_000_000, Ordering::SeqCst);
+    p.app.now = || CLOCK.load(Ordering::SeqCst);
+    p.app.send_hold_ms = crate::app::hand_answers::SEND_HOLD_MS;
+    p.app.rich_keys = false;
+    p.enter();
+    CLOCK.fetch_add(120, Ordering::SeqCst);
+    p.enter();
+    p.press(KeyCode::Char('1'));
+    p.untouched();
+    CLOCK.fetch_add(300, Ordering::SeqCst);
+    p.enter();
+    p.sent(json!([answer("paper", "answer", MATTE)]));
+    // The kitty tier reports repeats itself: no clock there.
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.app.now = || CLOCK.load(Ordering::SeqCst);
+    p.app.send_hold_ms = crate::app::hand_answers::SEND_HOLD_MS;
+    p.app.rich_keys = true;
+    p.enter();
+    p.enter();
+    p.sent(json!([answer("paper", "answer", MATTE)]));
+}
+
+#[test]
+fn a_digit_sends_that_choice_and_jk_move_without_sending() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.enter();
-    p.press(KeyCode::Char('2'));
-    assert!(p.text().contains(&format!("▎ {SILK}")), "{}", p.text());
     for c in ['j', 'j', 'k', 'j', 'k', 'k'] {
         p.press(KeyCode::Char(c));
     }
-    // Letters typed on the confirm step reach nobody.
-    p.typed("yes please");
     p.untouched();
-    p.press(KeyCode::Char('k'));
-    p.enter();
+    p.press(KeyCode::Char('2'));
     p.sent(json!([answer("paper", "answer", SILK)]));
 }
 
 #[test]
-fn a_note_goes_in_its_own_field() {
+fn a_note_attaches_in_the_foot_row_and_goes_with_the_choice() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.enter();
-    p.enter();
+    assert!(p.text().contains("n add a note"), "{}", p.text());
     p.press(KeyCode::Char('n'));
     p.typed("The client wants it to feel premium.");
+    assert!(p.text().contains("Note ❯ The client wants it to feel premium."), "{}", p.text());
     p.enter();
     p.untouched();
-    p.enter();
-    p.sent(json!([noted("paper", "answer", MATTE, "The client wants it to feel premium.")]));
+    let text = p.text();
+    assert!(text.contains("Note “The client wants it to feel premium.”  n edit"), "{text}");
+    p.press(KeyCode::Char('2'));
+    p.sent(json!([noted("paper", "answer", SILK, "The client wants it to feel premium.")]));
 }
 
 #[test]
-fn esc_steps_back_one_and_keeps_what_was_chosen_and_written() {
+fn a_step_reports_with_what_happened_and_a_notice_takes_no_note() {
+    let mut p = Page::new(snapshot(vec![step()]), (120, 30));
+    p.enter();
+    assert!(p.text().contains("n add what happened"), "{}", p.text());
+    p.press(KeyCode::Char('n'));
+    p.typed("Approved at 10:40");
+    p.enter();
+    p.enter();
+    p.sent(json!([noted("proof", "done", "I’ve done it", "Approved at 10:40")]));
+    let mut p = Page::new(snapshot(vec![notice()]), (120, 30));
+    p.enter();
+    // `n` on a notice is the open hand's, and nothing: never the page's note.
+    p.press(KeyCode::Char('n'));
+    assert!(matches!(p.app.mode, Mode::Normal) && p.app.answers.sheet.is_some());
+    assert!(p.app.answers.sheet.as_ref().unwrap().note_edit.is_none());
+    p.enter();
+    p.sent(json!([answer("quote", "acknowledge", "Acknowledge")]));
+}
+
+#[test]
+fn a_question_is_written_and_sent_at_once() {
+    let mut p = Page::new(snapshot(vec![question()]), (120, 30));
+    p.enter();
+    p.typed("Opening hours");
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    p.typed("and the phone");
+    p.key(KeyCode::Char('j'), KeyModifiers::CONTROL);
+    p.typed("number");
+    p.untouched();
+    p.enter();
+    p.sent(json!([answer("back", "answer", "Opening hours\nand the phone\nnumber")]));
+}
+
+#[test]
+fn esc_returns_exactly_where_the_person_came_from() {
+    use crate::app::hand_answers::{Back, Step};
+    let step = |p: &Page| p.app.answers.sheet.as_ref().map(|s| s.step);
+    // Focused → open → note → Esc: the choices, the note as it was.
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.enter();
-    p.press(KeyCode::Char('2'));
+    p.press(KeyCode::Down);
+    p.press(KeyCode::Char('n'));
+    p.typed("Heavier");
+    p.press(KeyCode::Esc);
+    assert_eq!(step(&p), Some(Step::Choose));
+    assert!(p.text().contains("n add a note"), "the typing was dropped: {}", p.text());
     p.press(KeyCode::Char('n'));
     p.typed("Heavier");
     p.enter();
+    // Open → Esc: folded, the words kept; Enter reopens at the choices,
+    // never at the note or a confirm step.
     p.press(KeyCode::Esc);
-    // Back on the choices, the cursor on the one chosen.
+    assert!(p.app.answers.sheet.is_none());
+    p.enter();
+    assert_eq!(step(&p), Some(Step::Choose));
     let text = p.text();
-    assert!(text.contains(&format!("❯ 2  {SILK}")), "{text}");
+    assert!(text.contains(&format!("❯ 2  {SILK}")) && text.contains("Note “Heavier”"), "{text}");
+    // Clarify from the choices → Esc: the choices.
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_eq!(step(&p), Some(Step::Clarify(Back::Choose)));
     p.press(KeyCode::Esc);
-    assert!(p.app.answers.sheet.is_none(), "Esc closes the choices");
+    assert_eq!(step(&p), Some(Step::Choose));
+    // Clarify from the page → Esc: the page.
+    p.press(KeyCode::Esc);
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_eq!(step(&p), Some(Step::Clarify(Back::Page)));
+    p.typed("Is it heavier?");
+    p.press(KeyCode::Esc);
+    assert!(p.app.answers.sheet.is_none(), "back on the page, folded");
+    // The question back's words are kept for the next Shift+Enter.
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert!(p.text().contains("Ask agy ❯ Is it heavier?"), "{}", p.text());
+    // An empty written answer's Shift+Enter → Esc: the field.
+    let mut p = Page::new(snapshot(vec![question()]), (120, 30));
     p.enter();
-    assert!(p.text().contains(&format!("❯ 2  {SILK}")), "reopened where it was");
-    p.enter();
-    assert!(p.text().contains("Note: “Heavier”"), "the note is kept");
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_eq!(step(&p), Some(Step::Clarify(Back::Write)));
+    p.press(KeyCode::Esc);
+    assert_eq!(step(&p), Some(Step::Write));
     p.untouched();
 }
 
 #[test]
-fn clarify_types_the_question_alone_and_sends_it_alone() {
-    for from_page in [true, false] {
+fn clarify_from_focus_or_while_answering_sends_the_question_alone() {
+    for from_focus in [true, false] {
         let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-        if !from_page {
+        if !from_focus {
             p.enter();
         }
-        p.press(KeyCode::Char('c'));
+        p.key(KeyCode::Enter, KeyModifiers::SHIFT);
         p.typed("Is the silk heavier?");
         let text = p.text();
         assert!(!text.contains("withdraw it if resolved"), "no template: {text}");
-        assert!(!text.contains("> Which paper"), "no quote: {text}");
-        assert!(text.contains("❯ Is the silk heavier?"), "{text}");
+        assert!(text.contains("Ask agy ❯ Is the silk heavier?"), "{text}");
         p.untouched();
-        p.press(KeyCode::Esc);
-        p.press(KeyCode::Char('c'));
-        assert!(p.text().contains("❯ Is the silk heavier?"), "Esc keeps the words");
         p.enter();
         p.sent(json!([answer("paper", "clarify", "Is the silk heavier?")]));
         assert!(p.app.answers.sheet.is_none());
-        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
     }
+    // `c` is the page's copy, never a question back.
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.press(KeyCode::Char('c'));
+    assert!(p.app.answers.sheet.is_none());
+    p.enter();
+    p.press(KeyCode::Char('c'));
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().step, crate::app::hand_answers::Step::Choose);
 }
 
 #[test]
-fn an_empty_question_takes_no_enter() {
+fn an_empty_question_back_takes_no_enter() {
     let mut p = Page::new(snapshot(vec![paper()]), (120, 30));
-    p.press(KeyCode::Char('c'));
-    p.enter();
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
     p.typed("   ");
     p.enter();
     p.untouched();
@@ -461,277 +601,110 @@ fn an_empty_question_takes_no_enter() {
 }
 
 #[test]
-fn the_scope_names_each_step() {
+fn the_footer_names_each_state_and_shift_enter_where_it_is_spelled() {
     use mesimon_core::keymap::Scope;
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     assert_eq!(p.app.scope(), Scope::Ticket);
     let footer = p.lines().last().unwrap().clone();
-    assert!(footer.contains("enter answer ∙ c clarify"), "{footer}");
-    assert!(!footer.contains("X lower"), "a typed ask is answered, not lowered: {footer}");
+    assert!(footer.contains("enter answer ∙ shift+enter ask agent"), "{footer}");
+    assert!(!footer.contains("X lower"), "an ask is answered, not lowered: {footer}");
     p.enter();
     assert_eq!(p.app.scope(), Scope::Answer);
-    assert!(p.lines().last().unwrap().starts_with(" ANSWER"));
-    assert!(p.text().contains("↑↓ 1-2 choose ∙ enter next ∙ c clarify ∙ esc close"));
-    p.press(KeyCode::Char('c'));
+    let footer = p.lines().last().unwrap().clone();
+    assert!(footer.contains("1-9 send that"), "{footer}");
+    assert!(footer.contains("shift+enter ask agent"), "{footer}");
+    assert!(footer.contains("enter send") && footer.contains("n note"), "{footer}");
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
     assert_eq!(p.app.scope(), Scope::Clarify);
-    assert!(p.lines().last().unwrap().starts_with(" CLARIFY"));
     p.press(KeyCode::Esc);
-    p.enter();
     p.press(KeyCode::Char('n'));
     assert_eq!(p.app.scope(), Scope::AnswerNote);
-    assert!(p.lines().last().unwrap().starts_with(" NOTE"));
-}
-
-// ---- pointer ---------------------------------------------------------------
-
-#[test]
-fn every_row_is_a_hit_and_a_click_outside_sends_nothing() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    let at = spot_of(&p.lines(), &format!("2  {SILK}"));
-    click(&mut p.app, at);
-    assert!(p.text().contains(&format!("▎ {SILK}")), "the click chose: {}", p.text());
-    let lines = p.lines();
-    let back = spot_of(&lines, "Back to the choices");
-    click(&mut p.app, back);
-    assert!(p.text().contains("Clarify…"), "back on the choices");
-    // Outside the sheet: it closes, nothing sent.
-    click(&mut p.app, (110, 28));
-    assert!(p.app.answers.sheet.is_none());
-    p.untouched();
-    // Reopened as it was closed: the cursor on the choice made.
-    p.enter();
-    p.enter();
-    let send = spot_of(&p.lines(), "Send to agy now");
-    click(&mut p.app, send);
-    p.sent(json!([answer("paper", "answer", SILK)]));
-}
-
-// ---- ink -------------------------------------------------------------------
-
-fn recedes(p: &Page, x: u16, y: u16, unlit: &ratatui::buffer::Buffer) -> bool {
-    let lit = p.frame();
-    lit[(x, y)].fg != unlit[(x, y)].fg
-}
-
-#[test]
-fn the_lit_ask_alone_keeps_its_ink_and_its_ground_is_the_pages() {
-    let p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    let lit = p.frame();
-    let lines = lines_of(&lit);
-    let theme = &p.app.theme;
-    let (bx, by) = spot_of(&lines, "▎ ! agy raised a hand");
-    assert_eq!(lit[(bx, by)].fg, theme.attn, "the bar wears the needs-you colour");
-    let (qx, qy) = spot_of(&lines, PAPER);
-    assert_eq!(lit[(qx, qy)].bg, theme.bg.unwrap(), "the ask is on the page's ground");
-    // The other ask recedes; the rail keeps its ink.
-    let (ox, oy) = spot_of(&lines, RUN);
-    assert_ne!(lit[(ox, oy)].fg, theme.attn, "the other ask recedes");
-    let (rx, ry) = spot_of(&lines, "SESSIONS");
-    assert_eq!(lit[(rx, ry)].fg, theme.rest.dim1, "the rail stays lit");
-}
-
-#[test]
-fn under_the_sheet_only_the_asks_head_and_question_stay_lit() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    let before = p.frame();
-    p.enter();
-    let open = p.frame();
-    let lines = lines_of(&open);
-    let theme = &p.app.theme;
-    let (hx, hy) = spot_of(&lines, "▎ ! agy raised a hand");
-    assert_eq!(open[(hx, hy)].fg, theme.attn);
-    let (qx, qy) = spot_of(&lines, PAPER);
-    assert_eq!(open[(qx, qy)].fg, before[(qx, qy)].fg, "the question stays lit");
-    for word in ["SESSIONS", "NEEDS YOU", "TICKET"] {
-        let (x, y) = spot_of(&lines, word);
-        assert_ne!(open[(x, y)].fg, before[(x, y)].fg, "{word} recedes");
-    }
-    let _ = recedes;
-}
-
-#[test]
-fn one_saturated_colour_in_the_sheet_only_marks_and_bars() {
-    for open in [1, 2] {
-        let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-        for _ in 0..open {
-            p.enter();
-        }
-        let buf = p.frame();
-        let theme = &p.app.theme;
-        let frame = *p.app.frames.borrow().last().expect("the sheet's frame");
-        for y in frame.y..frame.bottom() {
-            for x in frame.x..frame.right() {
-                let c = &buf[(x, y)];
-                if c.fg == theme.attn && c.symbol() != " " {
-                    assert!(["!", "▎"].contains(&c.symbol()), "{:?} at {x},{y}", c.symbol());
-                }
-                assert_ne!(c.bg, theme.attn, "no needs-you ground");
-            }
-        }
-    }
-}
-
-// ---- placement -------------------------------------------------------------
-
-#[test]
-fn the_sheet_hangs_inside_the_conversation_and_keeps_the_footer() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    let lines = p.lines();
-    let frame = *p.app.frames.borrow().last().unwrap();
-    let rail = rail_heading_x(&lines);
-    assert!(frame.right() < rail, "the rail is not covered: {frame:?}");
-    assert!(frame.bottom() <= 28, "the footer and the row above it stay: {frame:?}");
-    let (_, head) = spot_of(&lines, "▎ ! agy raised a hand");
-    assert_eq!(frame.y, head + 2, "hung under the head and the question");
-    assert!(lines[frame.y as usize].contains('┴'), "a notch toward the ask");
-    // The shin stands where it stood.
-    assert!(lines.iter().any(|l| l.contains("████████████")));
-
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (80, 24));
-    p.enter();
-    let text = p.text();
-    assert!(text.contains(&format!("! {PAPER}")) && text.contains(&format!("! {RUN}")), "{text}");
-    let frame = *p.app.frames.borrow().last().unwrap();
-    assert!(frame.bottom() <= 22, "{frame:?}");
-}
-
-// ---- links -----------------------------------------------------------------
-
-#[test]
-fn a_picked_link_owns_enter_in_the_sheet() {
-    let mut p = Page::new(snapshot(vec![step()]), (120, 30));
-    p.enter();
-    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    p.enter();
-    p.untouched();
-    assert!(p.app.status.contains("opening https://example.com/proofs/winter"), "{}", p.app.status);
-    assert!(p.app.answers.sheet.is_some(), "the sheet stays");
-    p.enter();
-    assert!(p.text().contains("not sent yet"), "Enter is the row's again");
-}
-
-// ---- batch -----------------------------------------------------------------
-
-#[test]
-fn keep_moves_on_and_one_batch_goes_in_ask_order() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    p.press(KeyCode::Char('2'));
-    let keep = spot_of(&p.lines(), "Keep it and answer agy’s other ask first (1 left)");
-    click(&mut p.app, keep);
-    p.untouched();
-    assert_eq!(p.app.selected_hand(ulid_n(5)), Some("run"));
-    let text = p.text();
-    assert!(text.contains("ANSWER agy ∙ decision ∙ 2 of 2"), "{text}");
-    assert!(text.contains(" kept"), "the kept row says so: {text}");
-    p.press(KeyCode::Char('1'));
-    let text = p.text();
-    assert!(text.contains("Send both answers to agy"), "{text}");
-    assert!(text.contains(&format!("Kept for agy: {SILK}")), "{text}");
-    p.enter();
-    p.sent(json!([answer("paper", "answer", SILK), answer("run", "answer", FOUR)]));
-    assert!(p.app.answers.kept.is_empty());
-}
-
-#[test]
-fn b_sends_the_kept_answers_once_and_a_changed_one_holds_the_batch() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    p.press(KeyCode::Char('2'));
-    p.press(KeyCode::Down);
-    p.press(KeyCode::Down);
-    p.enter();
-    p.press(KeyCode::Esc);
-    let footer = p.lines().last().unwrap().clone();
-    assert!(footer.contains("1 kept (not sent) ∙ b send kept now"), "{footer}");
-    // The asker renews the kept ask: the batch waits for a review.
-    let mut renewed = paper();
-    renewed["revision"] = json!(2);
-    p.refresh(snapshot(vec![renewed, run()]));
-    assert!(p.text().contains("changed"), "{}", p.text());
-    p.press(KeyCode::Char('b'));
-    p.untouched();
-    // Back as it was: `b` sends it, once.
-    p.refresh(snapshot(vec![paper(), run()]));
-    p.press(KeyCode::Char('b'));
-    p.sent(json!([answer("paper", "answer", SILK)]));
-    p.press(KeyCode::Char('b'));
-    assert_eq!(p.writes().len(), 1, "nothing kept to send twice");
-}
-
-#[test]
-fn a_kept_answer_reopens_as_kept_and_discards() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    p.press(KeyCode::Char('2'));
-    p.press(KeyCode::Down);
-    p.press(KeyCode::Down);
-    p.enter();
-    p.press(KeyCode::Esc);
-    p.press(KeyCode::Up);
-    p.enter();
-    let text = p.text();
-    assert!(text.contains("kept, not sent") && text.contains("Discard the kept answer"), "{text}");
-    assert!(text.contains("Change the choice"), "{text}");
-    p.press(KeyCode::Char('d'));
-    assert!(p.app.answers.kept.is_empty());
-    assert!(!p.text().contains(" kept"), "{}", p.text());
-    p.untouched();
-}
-
-// ---- kinds and recovery ----------------------------------------------------
-
-#[test]
-fn a_notice_is_got_and_sends_the_acknowledgement_alone() {
-    let mut p = Page::new(snapshot(vec![notice()]), (120, 30));
-    p.enter();
-    p.enter();
-    p.sent(json!([answer("quote", "acknowledge", "Acknowledge")]));
-}
-
-#[test]
-fn a_question_is_written_reviewed_then_sent() {
+    // Where the terminal sends a plain Enter for Shift+Enter, every hint
+    // says Alt+Enter, and the field offers ^j.
     let mut p = Page::new(snapshot(vec![question()]), (120, 30));
+    p.app.apple_terminal = false;
+    p.app.legacy_shift_enter = false;
+    p.app.rich_keys = false;
+    let footer = p.lines().last().unwrap().clone();
+    assert!(footer.contains("alt+enter ask agent") && !footer.contains("shift+enter"), "{footer}");
     p.enter();
-    p.typed("Opening hours");
-    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
-    p.typed("and the phone number");
+    assert!(p.text().contains("alt+enter ask agy first"), "{}", p.text());
+    p.typed("Hours");
+    let footer = p.lines().last().unwrap().clone();
+    assert!(footer.contains("alt+enter newline") && footer.contains("^j newline"), "{footer}");
+    // The same atom arrives for Alt+Enter: a newline here.
+    p.key(KeyCode::Enter, KeyModifiers::ALT);
+    p.typed("and phone");
     p.enter();
-    let text = p.text();
-    assert!(text.contains("not sent yet") && !text.contains("Add a note"), "{text}");
-    p.untouched();
-    p.enter();
-    p.sent(json!([answer("back", "answer", "Opening hours\nand the phone number")]));
+    p.sent(json!([answer("back", "answer", "Hours\nand phone")]));
 }
 
-#[test]
-fn a_step_is_reported_with_what_happened() {
-    let mut p = Page::new(snapshot(vec![step()]), (120, 30));
-    p.enter();
-    p.enter();
-    assert!(p.text().contains("Add what happened (optional)…"));
-    p.press(KeyCode::Char('n'));
-    p.typed("Approved at 10:40");
-    p.enter();
-    p.enter();
-    p.sent(json!([noted("proof", "done", "I’ve done it", "Approved at 10:40")]));
-}
+// ---- hands of words alone ---------------------------------------------------
 
 #[test]
-fn a_hand_of_words_alone_offers_its_session_and_x_on_the_page() {
+fn a_hand_of_words_alone_is_lowered_or_asked_about_and_nothing_else() {
     let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
     let footer = p.lines().last().unwrap().clone();
-    assert!(footer.contains("X lower"), "{footer}");
+    assert!(footer.contains("X lower") && footer.contains("shift+enter ask agent"), "{footer}");
+    assert!(!p.text().contains("session"), "no session to open: {}", p.text());
     p.enter();
     let text = p.text();
-    assert!(text.contains("agy gave no choices.") && text.contains("Lower the hand"), "{text}");
+    assert!(text.contains("❯ Lower the hand"), "{text}");
+    assert!(!text.contains("Open") && !text.contains("gave no choices"), "{text}");
+    assert!(text.contains("shift+enter ask agy first"), "{text}");
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    p.typed("Which warehouse?");
+    p.enter();
+    p.sent(json!([{"id":"paper","revision":0,"kind":"clarify","text":"Which warehouse?"}]));
+    // Enter on its one row lowers it.
+    let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
+    p.enter();
     p.enter();
     assert!(p.app.answers.sheet.is_none());
-    assert!(matches!(p.app.rail_row(), Some(crate::app::RailRow::Session(_))), "on its session");
+    let w = p.writes();
+    assert!(w.iter().any(|w| w["cmd"].as_str().is_some_and(|c| c.contains("lower"))), "{w:?}");
+}
+
+#[test]
+fn a_hand_raised_before_its_conversation_was_kept_is_only_lowered() {
+    let mut h = legacy();
+    h.as_object_mut().unwrap().remove("conversation");
+    let mut p = Page::new(snapshot(vec![h]), (120, 30));
+    let footer = p.lines().last().unwrap().clone();
+    assert!(!footer.contains("ask agent"), "{footer}");
+    // Shift+Enter is the hand's and inert: never the agent's ask field.
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert!(p.app.answers.sheet.is_none() && matches!(p.app.mode, Mode::Normal));
+    p.enter();
+    assert!(!p.text().contains("ask agy"), "{}", p.text());
     p.untouched();
 }
+
+#[test]
+fn a_hand_asked_about_is_its_agents_faded_and_holds_x_while_on_its_way() {
+    for status in ["queued", "waiting"] {
+        let mut h = legacy();
+        h["status"] = json!(status);
+        h["revision"] = json!(1);
+        let mut p = Page::new(snapshot(vec![h]), (120, 30));
+        let buf = p.frame();
+        let theme = &p.app.theme;
+        let lines = lines_of(&buf);
+        let (x, y) = spot_of(&lines, "! agy raised a hand");
+        assert_ne!(buf[(x, y)].fg, theme.attn, "{status}: the mark is faded");
+        let (rx, ry) = spot_of(&lines, "! Which paper");
+        assert_ne!(buf[(rx, ry)].fg, theme.attn, "{status}: the rail row is faded");
+        assert!(!lines.last().unwrap().contains("enter answer"), "{status}");
+        p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert!(p.app.answers.sheet.is_none() && matches!(p.app.mode, Mode::Normal), "{status}");
+        p.press(KeyCode::Char('X'));
+        if status == "queued" {
+            p.untouched();
+        }
+    }
+}
+
+// ---- recovery and stale words ----------------------------------------------
 
 #[test]
 fn recovery_states_offer_only_what_they_can() {
@@ -750,6 +723,7 @@ fn recovery_states_offer_only_what_they_can() {
 
     let mut p = Page::new(snapshot(vec![recovering("asker_unavailable")]), (120, 30));
     p.enter();
+    assert!(p.text().contains("Cancel the undelivered answer"));
     p.enter();
     let w = p.writes();
     assert_eq!(w[0]["cmd"], "cancel_undelivered_hand_answers");
@@ -758,41 +732,216 @@ fn recovery_states_offer_only_what_they_can() {
     let mut p = Page::new(snapshot(vec![recovering("stale")]), (120, 30));
     p.enter();
     let text = p.text();
-    assert!(!text.contains("Send") && text.contains(SILK), "{text}");
+    assert!(!text.contains("Send") && text.contains(SILK) && text.contains("c copy"), "{text}");
     p.enter();
     p.untouched();
 
     let mut p = Page::new(snapshot(vec![recovering("unsafe_input")]), (120, 30));
     p.enter();
-    assert!(p.text().contains(&format!("❯ {SILK}")), "the held words, to edit");
+    assert!(p.text().contains(&format!("Your answer ❯ {SILK}")), "the held words, to edit");
 }
 
 #[test]
-fn a_refused_send_keeps_the_sheet_and_says_why() {
+fn words_outlive_a_changed_or_closed_ask_and_copy() {
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    p.typed("Is the silk heavier?");
+    let mut renewed = paper();
+    renewed["revision"] = json!(2);
+    p.refresh(snapshot(vec![renewed.clone(), run()]));
+    let text = p.text();
+    assert!(text.contains("agy changed this ask since you opened it."), "{text}");
+    assert!(text.contains("Ask agy: “Is the silk heavier?”"), "{text}");
+    crate::clipboard::COPIED.with(|c| c.borrow_mut().clear());
+    p.press(KeyCode::Char('c'));
+    let copied = crate::clipboard::COPIED.with(|c| c.borrow().clone());
+    assert_eq!(copied, vec!["Is the silk heavier?".to_string()]);
+    // See the new ask: the words kept for it.
+    p.enter();
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert!(p.text().contains("Ask agy ❯ Is the silk heavier?"), "{}", p.text());
+    p.untouched();
+    // Closed under the words: nothing sent, the words to copy, Esc lets go.
+    let mut b = snapshot(vec![run()]);
+    let mut closed = renewed;
+    closed["closed_by"] = json!(format!("agent:{}", uuid_n(51)));
+    closed["closed_ms"] = json!(1730973900000u64);
+    b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+        serde_json::from_value(json!([closed])).unwrap();
+    p.refresh(b);
+    let text = p.text();
+    assert!(text.contains("closed this ask while you wrote. Nothing was sent."), "{text}");
+    p.typed("more words");
+    p.enter();
+    p.untouched();
+    assert!(p.app.answers.sheet.is_none(), "Close lets the words go");
+}
+
+#[test]
+fn a_refused_send_keeps_the_hand_open_and_says_why() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     *p.refuse.borrow_mut() = Some("asker unavailable".into());
-    p.enter();
     p.enter();
     p.enter();
     assert!(p.app.answers.sheet.is_some());
     assert!(p.text().contains("asker unavailable"), "{}", p.text());
 }
 
+// ---- pointer ---------------------------------------------------------------
+
 #[test]
-fn leaving_the_page_sends_nothing_and_keeps_what_was_kept() {
+fn a_click_on_a_choice_sends_it_and_one_on_ask_first_asks() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.enter();
-    p.press(KeyCode::Char('2'));
-    p.press(KeyCode::Down);
-    p.press(KeyCode::Down);
+    let at = spot_of(&p.lines(), "ask agy first");
+    click(&mut p.app, at);
+    assert_eq!(
+        p.app.answers.sheet.as_ref().map(|s| s.step),
+        Some(crate::app::hand_answers::Step::Clarify(crate::app::hand_answers::Back::Choose))
+    );
+    p.press(KeyCode::Esc);
+    let at = spot_of(&p.lines(), &format!("2  {SILK}"));
+    click(&mut p.app, at);
+    p.sent(json!([answer("paper", "answer", SILK)]));
+}
+
+// ---- ink and placement -----------------------------------------------------
+
+#[test]
+fn the_lit_ask_alone_keeps_its_ink_and_its_ground_is_the_pages() {
+    let p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    let lit = p.frame();
+    let lines = lines_of(&lit);
+    let theme = &p.app.theme;
+    let (bx, by) = spot_of(&lines, "▎ ! agy raised a hand");
+    assert_eq!(lit[(bx, by)].fg, theme.attn, "the bar wears the needs-you colour");
+    let (qx, qy) = spot_of(&lines, PAPER);
+    assert_eq!(lit[(qx, qy)].bg, theme.bg.unwrap(), "the ask is on the page's ground");
+    let (ox, oy) = spot_of(&lines, RUN);
+    assert_ne!(lit[(ox, oy)].fg, theme.attn, "the other ask recedes");
+    let (rx, ry) = spot_of(&lines, "SESSIONS");
+    assert_eq!(lit[(rx, ry)].fg, theme.rest.dim1, "the rail stays lit");
+}
+
+#[test]
+fn the_open_hand_is_one_structure_under_its_head_and_the_rail_stays() {
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    let before = p.frame();
     p.enter();
+    let open = p.frame();
+    let lines = lines_of(&open);
+    let theme = &p.app.theme;
+    // One head, no frame, no second title.
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("▎ ! agy raised a hand")).count(),
+        1,
+        "{lines:#?}"
+    );
+    assert!(!lines.iter().any(|l| l.contains('╭') || l.contains("ANSWER agy")), "{lines:#?}");
+    let (_, head) = spot_of(&lines, "▎ ! agy raised a hand");
+    let (_, choice) = spot_of(&lines, &format!("1  {MATTE}"));
+    let (_, foot) = spot_of(&lines, "n add a note");
+    for y in head..=foot {
+        assert!(
+            lines[y as usize].trim_start().starts_with('▎'),
+            "row {y} wears the bar: {lines:#?}"
+        );
+    }
+    assert!(choice > head && foot > choice);
+    let (qx, qy) = spot_of(&lines, PAPER);
+    assert_eq!(open[(qx, qy)].fg, before[(qx, qy)].fg, "the question stays lit");
+    let (rx, ry) = spot_of(&lines, "SESSIONS");
+    assert_eq!(open[(rx, ry)].fg, before[(rx, ry)].fg, "the rail stays lit");
+    assert!(lines.iter().any(|l| l.contains("████████████")), "the shin stays");
+    // The one saturated colour marks only the bar in the rows the answer
+    // adds (the head and a raised hand's words wear it by design, T-1607).
+    let rail = rail_heading_x(&lines);
+    for y in choice - 1..=foot {
+        for x in 0..rail.saturating_sub(1) {
+            let c = &open[(x, y)];
+            if c.fg == theme.attn && c.symbol() != " " {
+                assert!(["!", "▎"].contains(&c.symbol()), "{:?} at {x},{y}", c.symbol());
+            }
+            assert_ne!(c.bg, theme.attn, "no needs-you ground");
+        }
+    }
+}
+
+#[test]
+fn the_narrow_page_steps_sessions_aside_while_a_hand_is_open() {
+    let mut p = Page::new(snapshot(vec![paper(), run(), question()]), (80, 24));
+    assert!(p.text().contains("SESSIONS"));
+    p.enter();
+    let text = p.text();
+    assert!(!text.contains("SESSIONS"), "{text}");
+    assert!(text.contains(&format!("! {RUN}")) && text.contains("n add a note"), "{text}");
     p.press(KeyCode::Esc);
-    p.press(KeyCode::Esc);
-    assert!(matches!(p.app.screen, Screen::Board), "Esc reaches the board");
+    assert!(p.text().contains("SESSIONS"), "back once it folds");
+}
+
+// ---- links -----------------------------------------------------------------
+
+#[test]
+fn a_picked_link_owns_enter_in_the_open_hand() {
+    let mut p = Page::new(snapshot(vec![step()]), (120, 30));
+    p.enter();
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    p.enter();
     p.untouched();
-    hand_rail::open_ticket(&mut p.app);
-    assert_eq!(p.app.kept_count(), 1);
-    p.untouched();
+    assert!(p.app.status.contains("opening https://example.com/proofs/winter"), "{}", p.app.status);
+    assert!(p.app.answers.sheet.is_some(), "the hand stays open");
+    p.enter();
+    p.sent(json!([answer("proof", "done", "I’ve done it")]));
+}
+
+// ---- the transcript the hands came from (T-1633) ---------------------------
+
+/// The paper ask's agent with a conversation long enough to scroll, its
+/// raise early, `extra` more replies after it.
+fn long_board(extra: usize) -> Board {
+    let mut lines = vec![agy_call(0, T1, PAPER)];
+    for i in 0..30 + extra {
+        lines.push(json!({"step_index":i + 1,"source":"MODEL","type":"PLANNER_RESPONSE",
+            "status":"DONE","created_at":iso(T1 + 1000 * (i as u64 + 1)),
+            "content":format!("Working through proof page {i}.")}));
+    }
+    let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let path = write_transcript(&format!("long-{extra}"), &jsonl);
+    let mut b = snapshot(vec![paper(), run()]);
+    let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    rec.transcript_path = Some(path.display().to_string());
+    b
+}
+
+#[test]
+fn leaving_the_hands_returns_to_the_bottom_grown_or_to_where_the_reader_was() {
+    // Opened on a hand, the page returns to the conversation's bottom.
+    let mut p = Page::new(long_board(0), (120, 30));
+    p.frame();
+    assert!(p.app.preview.view.get().offset < p.app.preview.view.get().max, "the hand is up");
+    select_first_session(&mut p.app);
+    p.frame();
+    let v = p.app.preview.view.get();
+    assert_eq!(v.offset, v.max, "the bottom: {v:?}");
+    // At the bottom, into a hand and back while the conversation grew.
+    select_hand_from_top(&mut p.app, 0);
+    p.frame();
+    p.refresh(long_board(12));
+    p.frame();
+    select_first_session(&mut p.app);
+    p.frame();
+    let v = p.app.preview.view.get();
+    assert_eq!(v.offset, v.max, "the new bottom: {v:?}");
+    // Mid-scroll: back to the same place.
+    p.press(KeyCode::Char('{'));
+    p.frame();
+    let at = p.app.preview.view.get().offset;
+    assert!(at < p.app.preview.view.get().max);
+    select_hand_from_top(&mut p.app, 0);
+    p.frame();
+    select_first_session(&mut p.app);
+    p.frame();
+    assert_eq!(p.app.preview.view.get().offset, at, "where the reader was");
 }
 
 // ---- clean rows ------------------------------------------------------------
@@ -984,79 +1133,6 @@ fn a_renewed_ask_keeps_its_first_raise_above_the_question_back_and_leads_to_the_
 }
 
 #[test]
-fn b_sends_what_was_kept_from_any_row_of_the_page() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    p.press(KeyCode::Char('2'));
-    p.press(KeyCode::Down);
-    p.press(KeyCode::Down);
-    p.enter();
-    p.press(KeyCode::Esc);
-    select_first_session(&mut p.app);
-    assert_eq!(p.app.selected_hand(ulid_n(5)), None);
-    let footer = p.lines().last().unwrap().clone();
-    assert!(footer.contains("b send kept now"), "{footer}");
-    p.press(KeyCode::Char('b'));
-    p.sent(json!([answer("paper", "answer", SILK)]));
-}
-
-#[test]
-fn a_kept_answer_whose_ask_closed_is_dropped_and_said() {
-    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-    p.enter();
-    p.press(KeyCode::Char('2'));
-    p.press(KeyCode::Down);
-    p.press(KeyCode::Down);
-    p.enter();
-    p.press(KeyCode::Esc);
-    assert_eq!(p.app.kept_count(), 1);
-    // The asker withdraws the paper ask.
-    let mut b = snapshot(vec![run()]);
-    let mut closed = paper();
-    closed["closed_by"] = json!(format!("agent:{}", uuid_n(51)));
-    closed["closed_ms"] = json!(1730973900000u64);
-    b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
-        serde_json::from_value(json!([closed])).unwrap();
-    p.refresh(b);
-    assert!(p.app.answers.kept.is_empty(), "no phantom kept answer");
-    assert!(p.app.status.contains("kept answer was dropped"), "{}", p.app.status);
-    assert!(!p.lines().last().unwrap().contains("b send kept"));
-    p.press(KeyCode::Char('b'));
-    p.untouched();
-}
-
-#[test]
-fn a_kept_answers_edited_note_is_the_one_sent() {
-    for (edit, want) in [("Heavier stock", Some("Heavier stock")), ("", None)] {
-        let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
-        p.enter();
-        p.press(KeyCode::Char('2'));
-        p.press(KeyCode::Char('n'));
-        p.typed("First thought");
-        p.enter();
-        p.press(KeyCode::Down);
-        p.press(KeyCode::Down);
-        p.enter();
-        p.press(KeyCode::Esc);
-        // Reopened as kept, the note rewritten, the sheet closed.
-        p.press(KeyCode::Up);
-        p.enter();
-        p.press(KeyCode::Char('n'));
-        p.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
-        p.typed(edit);
-        p.enter();
-        p.press(KeyCode::Esc);
-        p.press(KeyCode::Esc);
-        p.press(KeyCode::Char('b'));
-        let a = match want {
-            Some(n) => noted("paper", "answer", SILK, n),
-            None => answer("paper", "answer", SILK),
-        };
-        p.sent(json!([a]));
-    }
-}
-
-#[test]
 fn two_operations_with_the_same_words_are_two_delivered_prompts() {
     use mesimon_core::crownact::words_key;
     let words = "I’ve done it";
@@ -1108,38 +1184,4 @@ fn the_transcript_dialog_breaks_a_typed_asks_lines_as_the_page_does() {
     let why = lines.iter().find(|l| l.contains(PAPER_WHY.split(';').next().unwrap()));
     let why = why.unwrap_or_else(|| panic!("{}", lines.join("\n")));
     assert!(!why.contains(RENEWED) && !why.contains(PAPER), "{why}");
-}
-
-#[test]
-fn a_picked_link_on_the_sheet_copies_lets_go_and_stays_in_view() {
-    let options: Vec<String> = (1..=9).map(|n| format!("Stock number {n}")).collect();
-    let h = hand(
-        "stock",
-        "Which stock for the cover?",
-        json!({"kind":"decision","why":"The printer lists nine stocks for the cover.",
-               "url":"https://example.com/stocks","options":options}),
-        1730973600000,
-    );
-    let mut p = Page::new(snapshot(vec![h]), (80, 24));
-    p.enter();
-    // The cursor on the last choice: the sheet scrolls, the link out of view.
-    for _ in 0..8 {
-        p.press(KeyCode::Down);
-    }
-    assert!(p.text().contains("❯ 9  Stock number 9"), "{}", p.text());
-    assert!(!p.text().contains("https://example.com/stocks"), "{}", p.text());
-    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    let text = p.text();
-    assert!(text.contains("https://example.com/stocks"), "the pick is in view: {text}");
-    assert!(text.contains("esc let go") && text.contains("c copy"), "{text}");
-    assert!(!text.contains("❯ 9"), "no row is the cursor's while a link is picked: {text}");
-    crate::clipboard::COPIED.with(|c| c.borrow_mut().clear());
-    p.press(KeyCode::Char('c'));
-    let copied = crate::clipboard::COPIED.with(|c| c.borrow().clone());
-    assert_eq!(copied, vec!["https://example.com/stocks".to_string()]);
-    assert_eq!(p.app.answers.sheet.as_ref().unwrap().step, crate::app::hand_answers::Step::Choose);
-    p.press(KeyCode::Esc);
-    assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.link.is_none()), "Esc lets go");
-    assert!(p.text().contains("❯ 9  Stock number 9"), "the cursor is back");
-    p.untouched();
 }

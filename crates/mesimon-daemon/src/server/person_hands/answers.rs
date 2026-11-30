@@ -178,37 +178,41 @@ impl Daemon {
                 return error("ask already closed");
             };
             let h = &hands.open_hands[idx];
-            if h.ask.is_none() || h.by != by_name || h.conversation != recipient.conversation {
+            // A hand of words alone waiting on this asker after the person's
+            // question back becomes the ask (T-1633); any other is not one.
+            let upgrade = h.ask.is_none() && h.waiting() && edit.ask.is_some();
+            if (h.ask.is_none() && !upgrade)
+                || h.by != by_name
+                || h.conversation != recipient.conversation
+            {
                 return error("not this conversation’s ask");
             }
-            if Some(h.revision) != edit.revision {
+            // Its revision is not the asker's to know: `get_ticket` lists the
+            // hand by id and status.
+            if Some(h.revision) != edit.revision && !(upgrade && edit.revision.is_none()) {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
             if !matches!(h.status.as_str(), "open" | "waiting" | "stale" | "unsafe_input") {
                 return error("this revision already has a response");
             }
             if let Some(a) = edit.ask {
-                let renewed = h.status == "waiting";
-                let mut h = hands.open_hands.remove(idx);
-                if renewed {
-                    let mut old = h.clone();
-                    // The occurrence is the revision the person saw before sending.
-                    if let Some(r) = old.responses.last() {
-                        old.details.revision = r.revision;
-                    }
-                    old.details.responses.clear();
-                    old.details.history.clear();
-                    old.details.operations.clear();
-                    h.details.history.push(old);
-                    h.at_ms = now.max(h.at_ms.saturating_add(1));
-                    h.details.occurrence = None;
+                let renewed = h.waiting();
+                if renewed
+                    && hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN
+                {
+                    return error("nine hands are open");
                 }
+                // Renewed: the latest raise, its earlier occurrence kept.
+                let index = if renewed {
+                    hands.renew(idx, now)
+                } else {
+                    hands.open_hands[idx].details.revision += 1;
+                    idx
+                };
+                let h = &mut hands.open_hands[index];
                 h.reason = reason;
-                h.details.revision += 1;
                 h.details.ask = Some(a);
                 h.details.status = "open".into();
-                let index = if renewed { hands.open_hands.len() } else { idx };
-                hands.open_hands.insert(index, h);
                 (index, if renewed { "renewed" } else { "updated" })
             } else {
                 let h = &mut hands.open_hands[idx];
@@ -230,6 +234,18 @@ impl Daemon {
                     && h.needs_person()
             }) {
                 (idx, "already_open")
+            } else if let Some(idx) = hands.waiting_for(session, &recipient.conversation) {
+                // A hand of words alone waiting on this conversation after
+                // the person's question back: the ask renews it (T-1633).
+                if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
+                    return error("nine hands are open");
+                }
+                let index = hands.renew(idx, now);
+                let h = &mut hands.open_hands[index];
+                h.reason = reason;
+                h.details.ask = Some(a);
+                h.details.status = "open".into();
+                (index, "renewed")
             } else if self.hand_is_the_crowns(ticket) {
                 let mut words = format!("{reason} {}", a.why);
                 for option in &a.options {
@@ -376,8 +392,35 @@ impl Daemon {
                 return error("ask no longer open");
             };
             let h = &mut hands.open_hands[index];
-            let Some(spec) = &h.ask else { return error("ordinary hand takes Lower") };
-            if h.revision != a.revision || !matches!(h.status.as_str(), "open" | "unsafe_input") {
+            // A hand of words alone takes the person's question back alone
+            // (T-1633), to the conversation that raised it, or Lower.
+            let ordinary = h.ask.is_none();
+            if ordinary {
+                if a.kind != "clarify" || answers.len() != 1 {
+                    return error("ordinary hand takes Lower");
+                }
+                if a.note.is_some() {
+                    return error("a note goes only with a chosen option or a step report");
+                }
+                if h.conversation.is_empty() {
+                    return error("conversation unknown");
+                }
+            }
+            let spec = h.ask.clone().unwrap_or(AskSpec {
+                kind: String::new(),
+                why: String::new(),
+                options: Vec::new(),
+                url: None,
+                context_url: None,
+                recommend: None,
+                forge_target: None,
+            });
+            let open = if ordinary {
+                h.status.is_empty() || h.status == "open"
+            } else {
+                matches!(h.status.as_str(), "open" | "unsafe_input")
+            };
+            if h.revision != a.revision || !open {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
             // An asker on another of the person's computers (T-1612 D2): the
@@ -421,8 +464,8 @@ impl Daemon {
                     "These words would run a provider command. Edit the answer before sending.",
                 );
             }
-            if super::delivery::forge_check(spec, &a.kind, &a.text).is_some()
-                && !super::delivery::permitted_choice(spec, &a.text)
+            if super::delivery::forge_check(&spec, &a.kind, &a.text).is_some()
+                && !super::delivery::permitted_choice(&spec, &a.text)
                 && a.kind == "answer"
             {
                 return error("the selected grant needs a forge target and its full commit");

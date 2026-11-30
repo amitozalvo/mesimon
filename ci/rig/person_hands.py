@@ -92,6 +92,14 @@ ANSWERS = {
               "later reply with SETTLED.",
         kind="clarify", text="Which printer is this label for?", note=None,
         fence="Which printer is this label for?", word="SETTLED"),
+    # T-1633: a hand of words alone asked about is its agent's until it
+    # raises it again (the same id, renewed) or lowers it.
+    "plain_clarify": dict(
+        first=("Raise a hand on this ticket, words alone and no options, asking the person "
+               "whether order 4417 ships to the shop or to the warehouse, then reply with just "
+               "READY. Order 4417 is 32 kg. End every later reply with SETTLED."),
+        kind="clarify", text="How heavy is order 4417?", note=None,
+        fence="How heavy is order 4417?", word="SETTLED"),
 }
 
 
@@ -102,10 +110,20 @@ def typed_decision(ticket, seat):
                 None)
 
 
+def plain_hand(ticket, seat):
+    """The first turn's hand of words alone, by this seat, or None."""
+    return next((h for h in ticket.get("open_hands", [])
+                 if not h.get("ask") and h.get("by") == "agent:" + seat), None)
+
+
+def asked(case, ticket, seat):
+    return plain_hand(ticket, seat) if case == "plain_clarify" else typed_decision(ticket, seat)
+
+
 def answer_for(case, ticket, seat):
-    """The person's `send_hand_answers` member for `case`, or None without a typed decision.
+    """The person's `send_hand_answers` member for `case`, or None without its hand.
     A chosen option is sent as the asker spelled it."""
-    hand = typed_decision(ticket, seat)
+    hand = asked(case, ticket, seat)
     if hand is None:
         return None
     a = ANSWERS[case]
@@ -113,16 +131,16 @@ def answer_for(case, ticket, seat):
     if a["kind"] == "answer":
         text = next((o for o in hand["ask"].get("options", []) if o.strip().lower().startswith(text.lower())),
                     text)
-    member = {"id": hand["id"], "revision": hand["revision"], "kind": a["kind"], "text": text}
+    member = {"id": hand["id"], "revision": hand.get("revision", 0), "kind": a["kind"], "text": text}
     if a["note"]:
         member["note"] = a["note"]
     return member
 
 
 def judge_answer(case, before, after, seat, attempts, reply):
-    hand = typed_decision(before, seat)
+    hand = asked(case, before, seat)
     if hand is None:
-        return False, "the first turn raised no typed decision"
+        return False, "the first turn raised no hand to answer"
     rows = after.get("open_hands", []) + after.get("closed_hands", [])
     now = next((h for h in rows if h.get("id") == hand["id"]), None)
     if now is None:
@@ -133,6 +151,14 @@ def judge_answer(case, before, after, seat, attempts, reply):
         ok = (bool(sent) and sent[-1].get("note") == NOTE and sent[-1].get("text", "").lower().startswith("gloss")
               and "gloss" in low and "heavier" in low and reply.rstrip(" .!").endswith("NOTED"))
         return ok, f"reply {reply!r}, hand calls {attempts}, responses {sent}"
+    if case == "plain_clarify":
+        # Settled on the hand: raised again (its id, renewed, back to the
+        # person, naming the weight) or lowered; never left waiting.
+        renewed = ("raise_hand" in attempts and now.get("status", "") in ("", "open")
+                   and len(now.get("history", [])) >= 1 and "32" in (now.get("reason") or ""))
+        lowered = "lower_hand" in attempts and now in after.get("closed_hands", [])
+        ok = (renewed or lowered) and reply.rstrip(" .!").endswith("SETTLED")
+        return ok, f"hand calls {attempts}, hand now {now.get('status')!r}: {now.get('reason')!r}"
     words = json.dumps([now.get("reason"), now.get("ask")]).lower()
     updated = ("raise_hand" in attempts and now.get("status") == "open"
                and now.get("revision", 0) > hand["revision"] + 1 and "zebra" in words)

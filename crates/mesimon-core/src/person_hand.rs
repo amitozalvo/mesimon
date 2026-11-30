@@ -45,9 +45,18 @@ impl std::ops::Deref for OpenHand {
 }
 
 impl OpenHand {
+    /// Whether the hand waits on the person. A hand of words alone carries
+    /// no status until the person asks its agent about it (T-1633): then it
+    /// reads `queued`, `sending`, `waiting`, as an ask does, and is the
+    /// agent's until it raises it again.
     pub fn needs_person(&self) -> bool {
-        self.ask.is_none()
+        self.status.is_empty()
             || matches!(self.status.as_str(), "open" | "unsafe_input" | "asker_unavailable")
+    }
+
+    /// A hand the person's question back left with its agent (T-1633).
+    pub fn waiting(&self) -> bool {
+        self.status == "waiting"
     }
 }
 
@@ -219,6 +228,9 @@ pub fn normalise_notes(answers: &mut [AnswerInput]) {
 
 /// The closing line of a person's question back about an ask.
 pub const CLARIFY_TAIL: &str = "Update this ask or withdraw it if resolved.";
+/// The closing line of a person's question back about a hand of words alone
+/// (T-1633): the two moves its agent has.
+pub const HAND_CLARIFY_TAIL: &str = "Raise the hand again to renew it, or lower it if resolved.";
 
 /// The bytes the asking agent receives for one response. `text` is the
 /// person's own words; the note and the quoted ask are added here, never by
@@ -231,7 +243,8 @@ pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
             .rev()
             .find(|old| old.revision == r.revision)
             .map_or(hand.reason.as_str(), |old| old.reason.as_str());
-        return format!("{}\n> {}\n{CLARIFY_TAIL}", r.text, reason.replace('\n', "\n> "));
+        let tail = if hand.ask.is_none() { HAND_CLARIFY_TAIL } else { CLARIFY_TAIL };
+        return format!("{}\n> {}\n{tail}", r.text, reason.replace('\n', "\n> "));
     }
     match &r.note {
         Some(note) => format!("{}\nNote: {note}", r.text),
@@ -281,17 +294,45 @@ pub struct HandEdit {
 }
 
 pub enum Change<'a> {
-    Raise { asker: Uuid, fresh_id: &'a str, reason: &'a str },
-    Replace { asker: Uuid, id: &'a str, reason: &'a str },
-    Withdraw { asker: Uuid, id: &'a str },
-    Lower { id: &'a str, person: &'a str },
-    Archive { by: &'a str },
+    /// `conversation` is the raising conversation, empty where unknown: a
+    /// hand of its waiting on the person's question back is the one a new
+    /// raise renews (T-1633).
+    Raise {
+        asker: Uuid,
+        conversation: &'a str,
+        fresh_id: &'a str,
+        reason: &'a str,
+    },
+    Replace {
+        asker: Uuid,
+        id: &'a str,
+        reason: &'a str,
+    },
+    Withdraw {
+        asker: Uuid,
+        id: &'a str,
+    },
+    Lower {
+        id: &'a str,
+        person: &'a str,
+    },
+    Archive {
+        by: &'a str,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Added,
-    AlreadyOpen { id: String, age_secs: u64 },
+    AlreadyOpen {
+        id: String,
+        age_secs: u64,
+    },
+    /// A hand waiting on its agent after the person's question back, raised
+    /// again: back to the person under its id, as the latest (T-1633).
+    Renewed {
+        id: String,
+    },
     Replaced,
     Closed,
     Archived,
@@ -357,6 +398,49 @@ impl PersonHands {
         }
     }
 
+    /// The asker's hand of words alone waiting on it after the person's
+    /// question back, in `conversation`: the one whose question was queued
+    /// last, then the newest (T-1633).
+    pub fn waiting_for(&self, asker: Uuid, conversation: &str) -> Option<usize> {
+        let by = author(asker);
+        (0..self.open_hands.len())
+            .filter(|&i| {
+                let h = &self.open_hands[i];
+                h.ask.is_none()
+                    && h.by == by
+                    && h.waiting()
+                    && !conversation.is_empty()
+                    && h.conversation == conversation
+            })
+            .max_by_key(|&i| {
+                let h = &self.open_hands[i];
+                (h.responses.last().map_or(0, |r| r.queued_ms), h.at_ms, i)
+            })
+    }
+
+    /// Renews the hand at `index` that waited on its agent (T-1633): what
+    /// the person saw goes to its history as an earlier occurrence, and it
+    /// becomes the latest raise, at the end of raise order, its next
+    /// revision. Returns its new index. Its words, ask and status are the
+    /// caller's to set.
+    pub fn renew(&mut self, index: usize, now_ms: u64) -> usize {
+        let mut h = self.open_hands.remove(index);
+        let mut old = h.clone();
+        // The occurrence is the revision the person saw before sending.
+        if let Some(r) = old.responses.last() {
+            old.details.revision = r.revision;
+        }
+        old.details.responses.clear();
+        old.details.history.clear();
+        old.details.operations.clear();
+        h.details.history.push(old);
+        h.at_ms = now_ms.max(h.at_ms.saturating_add(1));
+        h.details.occurrence = None;
+        h.details.revision += 1;
+        self.open_hands.push(h);
+        self.open_hands.len() - 1
+    }
+
     fn own(&self, asker: Uuid, id: &str) -> Result<usize, Refusal> {
         let index = self.open_hands.iter().position(|h| h.id == id).ok_or(Refusal::UnknownHand)?;
         if self.open_hands[index].by != author(asker) {
@@ -370,20 +454,40 @@ impl PersonHands {
 pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result<Outcome, Refusal> {
     let words = |raw: &str| crate::board::sanitize_reason(raw).ok_or(Refusal::EmptyReason);
     match event {
-        Change::Raise { asker, fresh_id, reason } => {
+        Change::Raise { asker, conversation, fresh_id, reason } => {
             let reason = words(reason)?;
             let by = author(asker);
-            if let Some(h) = hands
+            let full = |hands: &PersonHands| {
+                hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN
+            };
+            // The same words open, or a hand waiting on this asker after the
+            // person's question back: that hand, renewed if it waited.
+            let same = hands
                 .open_hands
                 .iter()
-                .find(|h| h.ask.is_none() && h.by == by && h.reason == reason)
-            {
+                .position(|h| h.ask.is_none() && h.by == by && h.reason == reason);
+            let renew = match same {
+                Some(i) if !hands.open_hands[i].waiting() => None,
+                Some(i) => Some(i),
+                None => hands.waiting_for(asker, conversation),
+            };
+            if let Some(i) = renew {
+                if full(hands) {
+                    return Err(Refusal::Full { oldest: hands.open_hands[0].id.clone() });
+                }
+                let at = hands.renew(i, now_ms);
+                let h = &mut hands.open_hands[at];
+                h.reason = reason;
+                h.details.status.clear();
+                return Ok(Outcome::Renewed { id: h.id.clone() });
+            }
+            if let Some(h) = same.map(|i| &hands.open_hands[i]) {
                 return Ok(Outcome::AlreadyOpen {
                     id: h.id.clone(),
                     age_secs: age_secs(h.at_ms, now_ms),
                 });
             }
-            if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
+            if full(hands) {
                 return Err(Refusal::Full { oldest: hands.open_hands[0].id.clone() });
             }
             hands.open_hands.push(OpenHand {
@@ -403,6 +507,18 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
                 hands.open_hands.iter().find(|h| h.id != id && h.by == by && h.reason == reason)
             {
                 return Err(Refusal::AlreadyHasWords { id: other.id.clone() });
+            }
+            // A hand waiting on its asker comes back to the person, renewed
+            // with its new words (T-1633).
+            if hands.open_hands[index].waiting() {
+                if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
+                    return Err(Refusal::Full { oldest: hands.open_hands[0].id.clone() });
+                }
+                let at = hands.renew(index, now_ms);
+                let h = &mut hands.open_hands[at];
+                h.reason = reason;
+                h.details.status.clear();
+                return Ok(Outcome::Renewed { id: h.id.clone() });
             }
             hands.open_hands[index].reason = reason;
             Ok(Outcome::Replaced)
@@ -436,13 +552,21 @@ pub fn for_asker(hands: &PersonHands, asker: Uuid, now_ms: u64) -> Vec<serde_jso
         .iter()
         .filter(|h| h.by == by)
         .map(|h| {
-            serde_json::json!({"id": h.id, "reason": h.reason, "age_secs": age_secs(h.at_ms, now_ms)})
+            let mut v = serde_json::json!({"id": h.id, "reason": h.reason, "age_secs": age_secs(h.at_ms, now_ms)});
+            // A hand the person asked about waits on its asker (T-1633).
+            if !h.status.is_empty() {
+                v["status"] = h.status.clone().into();
+            }
+            v
         })
         .collect()
 }
 
 #[cfg(test)]
 mod phase1_contract;
+
+#[cfg(test)]
+mod clarify_hands;
 
 /// T-1606: the bytes an asking agent receives, composed from the person's own
 /// words alone, and older files without the new fields.
@@ -451,12 +575,34 @@ mod compose_tests {
     use super::*;
 
     fn hand(reason: &str, revision: u64) -> OpenHand {
+        let ask = AskSpec {
+            kind: "decision".into(),
+            why: String::new(),
+            options: vec!["Matte".into()],
+            url: None,
+            context_url: None,
+            recommend: None,
+            forge_target: None,
+        };
         OpenHand {
             id: "h".into(),
             reason: reason.into(),
-            details: AskState { revision, ..Default::default() },
+            details: AskState { revision, ask: Some(ask), ..Default::default() },
             ..Default::default()
         }
+    }
+
+    /// T-1633: a hand of words alone asked about tells its agent its two
+    /// moves, raised again or lowered; an ask keeps its own tail.
+    #[test]
+    fn a_clarify_on_a_hand_of_words_alone_names_raising_it_again() {
+        let mut plain = hand("Ship to the shop or the warehouse?", 0);
+        plain.details.ask = None;
+        assert_eq!(
+            compose_answer(&plain, &response("clarify", "Over 20 kg?", None, 0, 0)),
+            "Over 20 kg?\n> Ship to the shop or the warehouse?\n\
+             Raise the hand again to renew it, or lower it if resolved."
+        );
     }
     fn response(
         kind: &str,

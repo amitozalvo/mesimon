@@ -6,14 +6,14 @@
 
   PREVIEW                                                                                  NEEDS YOU                 1
 
- ▎ ! agy raised a hand  >1y ∙ your written answer                                          ! What should the back cov~
+ ▎ ! agy raised a hand  >1y                                                                ! What should the back cov~
  ▎ What should the back cover say?
-╭┴ ! ANSWER agy ∙ question ∙ 1 of 1 ─────────────────────────────╮                         SESSIONS                  1
-│ The printer needs it today.                                    │
-│                                                                │                        ✓ ᐱ agy                  >1y
-│ Your answer                                                    │
-│ ❯ The shop’s opening hours                                     │
-╰──────────────────────────────────────── enter next ∙ esc back ─╯
+ ▎ The printer needs it today.                                                             SESSIONS                  1
+ ▎
+ ▎   Your answer ❯ The shop’s opening hours                                               ✓ ᐱ agy                  >1y
+ ▎
+ ▎                                                                       ask agy first
+
 
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ANSWER
+ ANSWER  enter send ∙ shift+enter newline ∙ esc close

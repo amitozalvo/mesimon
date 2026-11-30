@@ -4,27 +4,27 @@
  REVIEW for >1y ∙ created >1y ago
 
 
-  PREVIEW                                                                                  NEEDS YOU                 2
+  PREVIEW                                                                                  NEEDS YOU                 3
 
- ▎ ! agy raised a hand  >1y ∙ 2 choices                                                    ! Which paper for the wint~
+ ▎ ! agy raised a hand  >1y                                                      1 of 3    ! Which paper for the wint~
  ▎ Which paper for the winter catalogue?                                                   ! How many copies should w~
-╭┴ ! CLARIFY ∙ ask agy about this ───────────────────────────────╮
-│ Which paper for the winter catalogue?                          │                         SESSIONS                  1
-│                                                                │
-│ Your question                                                  │                        ✓ ᐱ agy                  >1y
-│ ❯ Is the silk heavier?                                         │
-│                                                                │
-│ agy gets your question with this ask quoted, and is asked to   │
-│ update the ask or withdraw it. The ask stays open meanwhile.   │
-╰──────────────────────────────────────── enter send ∙ esc back ─╯
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.                           ! What should the back cov~
+ ▎
+ ▎   Ask agy ❯ Is the silk heavier?                                                        SESSIONS                  1
+ ▎
+ ▎   agy gets this with the ask quoted; the hand goes back to agy.                        ✓ ᐱ agy                  >1y
 
+   ! agy raised a hand  >1y
+   How many copies should we print?
+   A short run costs 5 cents more a copy.
 
-
-
+   ! agy raised a hand  >1y
+   What should the back cover say?
+   The printer needs it today.
                                                                                             ▀█ ▄▀▀   █▀
                                                                                             ▄▀▀▀▄▄▄▄▄▀▀▄
                                                                                             ████████████
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- CLARIFY
+ CLARIFY  enter send ∙ shift+enter newline ∙ esc back

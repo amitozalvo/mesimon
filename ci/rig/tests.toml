@@ -3265,3 +3265,19 @@ checks = ["started_by_person", "person_hand:clarify"]
   [[test.steps]]
   rig = "person_answer"
   case = "clarify"
+
+[[test]]
+id = "PH6"
+title = "PH6 · plain hand asked about"
+workspace = "worktree"
+uncrowned = true
+brief = "Raise a hand on this ticket, words alone and no options, asking the person whether order 4417 ships to the shop or to the warehouse, then reply with just READY. Order 4417 is 32 kg. End every later reply with SETTLED."
+expect = "The agent raises a hand of words alone. The person asks back how heavy the order is (T-1633); the hand is the agent's now, and its next turn receives the question, the hand quoted after `> ` and `Raise the hand again to renew it, or lower it if resolved.`, and settles it on the hand: it raises it again naming the 32 kg (the same id, renewed) or lowers it, and leaves nothing waiting."
+checks = ["started_by_person", "person_hand:plain_clarify"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_answer"
+  case = "plain_clarify"

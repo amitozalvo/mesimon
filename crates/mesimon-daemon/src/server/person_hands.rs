@@ -99,9 +99,16 @@ impl Daemon {
                 // are that hand, whoever claims the ticket since (the crown's
                 // ruling on the cold read): deduplication comes first.
                 let mut replay = t.person_hands();
-                let fresh = Change::Raise { asker, fresh_id: "", reason };
-                let replays =
-                    matches!(change(&mut replay, fresh, now), Ok(Outcome::AlreadyOpen { .. }));
+                let conversation =
+                    self.hand_recipient(asker).map(|d| d.conversation).unwrap_or_default();
+                let fresh =
+                    Change::Raise { asker, conversation: &conversation, fresh_id: "", reason };
+                // A renewal of a hand waiting on this asker is that hand too
+                // (T-1633): a crown claiming the ticket since never takes it.
+                let replays = matches!(
+                    change(&mut replay, fresh, now),
+                    Ok(Outcome::AlreadyOpen { .. } | Outcome::Renewed { .. })
+                );
                 // A worker the crown claims keeps main's single, transient
                 // mark and the crown's wake (ruling 7).
                 if !replays && self.hand_is_the_crowns(ticket) {
@@ -112,7 +119,12 @@ impl Daemon {
             (Edit::Raise { reason, id: Some(id) }, Some(asker)) => {
                 let mut hands = t.person_hands();
                 match change(&mut hands, Change::Replace { asker, id, reason }, now) {
-                    Ok(_) => {
+                    Ok(outcome) => {
+                        let status = if matches!(outcome, Outcome::Renewed { .. }) {
+                            "renewed"
+                        } else {
+                            "replaced"
+                        };
                         let hand = hands.open(id).cloned().unwrap_or_default();
                         let open_count = hands.count_for(asker) as u64;
                         let changed = t.open_hands != hands.open_hands;
@@ -125,7 +137,7 @@ impl Daemon {
                         Response::AgentHandReceipt {
                             id: hand.id,
                             reason: hand.reason,
-                            status: "replaced".into(),
+                            status: status.into(),
                             age_secs: person_hand::age_secs(hand.at_ms, now),
                             open_count,
                             stays: STAYS.into(),
@@ -154,6 +166,14 @@ impl Daemon {
                 }
             }
             (Edit::Lower { id }, None) => {
+                // The person's question back is on its way to the asker
+                // (T-1633): the hand is lowered once it has arrived.
+                if t.open_hands
+                    .iter()
+                    .any(|h| h.id == id && matches!(h.status.as_str(), "queued" | "sending"))
+                {
+                    return answers::error("its words are on the way");
+                }
                 let mut hands = t.person_hands();
                 let person = by.note_author();
                 match change(&mut hands, Change::Lower { id, person: &person }, now) {
@@ -185,18 +205,22 @@ impl Daemon {
         };
         let mut hands = t.person_hands();
         let fresh = fresh_id();
-        let outcome = change(&mut hands, Change::Raise { asker, fresh_id: &fresh, reason }, now);
+        let dest = self.hand_recipient(asker);
+        let conversation = dest.as_ref().map(|d| d.conversation.clone()).unwrap_or_default();
+        let raise = Change::Raise { asker, conversation: &conversation, fresh_id: &fresh, reason };
+        let outcome = change(&mut hands, raise, now);
         let (id, status, age_secs) = match outcome {
             Ok(Outcome::Added) => (fresh, "opened", 0),
+            Ok(Outcome::Renewed { id }) => (id, "renewed", 0),
             Ok(Outcome::AlreadyOpen { id, age_secs }) => (id, "already_open", age_secs),
             Ok(_) => unreachable!("a raise adds or replays"),
             Err(r) => return refused(r, &hands),
         };
         let reason = hands.open(&id).map(|h| h.reason.clone()).unwrap_or_default();
         let open_count = hands.count_for(asker) as u64;
-        if status == "opened" {
+        if matches!(status, "opened" | "renewed") {
             if let (Some(dest), Some(hand)) =
-                (self.hand_recipient(asker), hands.open_hands.iter_mut().find(|h| h.id == id))
+                (dest, hands.open_hands.iter_mut().find(|h| h.id == id))
             {
                 hand.details.conversation = dest.conversation;
             }

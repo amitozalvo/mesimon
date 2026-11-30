@@ -1,10 +1,9 @@
-//! The answer sheet (T-1607): a framed sheet hung from a typed ask on the
-//! ticket page, over a receded page. Nothing unsent is ever drawn in the
-//! conversation: the person's choice, note, question back or written answer
-//! lives here until Send, and kept answers live on the client until the
-//! person sends that conversation's batch. The daemon composes what the
-//! agent receives (`person_hand::compose_answer`); this side sends the
-//! person's own words alone.
+//! Answering a hand in place (T-1607, T-1633). Enter unfolds the selected
+//! hand under its own bar on the ticket page: an ask's choices or its
+//! field, then a foot row holding the note and the question back. Every
+//! answer sends at once. Nothing unsent is drawn as a message: the person's
+//! words live in the open hand's fields until they are sent, and the daemon
+//! composes what the agent receives (`person_hand::compose_answer`).
 use super::*;
 use mesimon_core::person_hand::{AnswerInput, OpenHand};
 use ulid::Ulid;
@@ -17,42 +16,38 @@ pub(crate) const ANSWER_MAX: usize = 8192;
 pub(crate) const DONE_WORDS: &str = "I’ve done it";
 /// What a notice's acknowledgement says, the daemon's exact words.
 const ACK_WORDS: &str = "Acknowledge";
+/// A send that follows the open within this long on a terminal that
+/// reports no key repeats is a held key's, and is dropped (T-1633).
+pub(crate) const SEND_HOLD_MS: u64 = 300;
 
-/// Where the sheet stands.
+/// Where the open hand stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
-    /// The ask's rows: a decision's choices, a notice's `Got it`, a step's
-    /// `I’ve done it`, a legacy hand's two rows, a recovery state's.
+    /// The hand's rows: a decision's choices, a notice's `Got it`, a step's
+    /// `I’ve done it`, a hand of words alone's `Lower the hand`, a recovery
+    /// state's.
     Choose,
     /// A question's answer field (and a held answer's words to edit).
     Write,
     /// The person's question back; Esc returns to where it was opened.
     Clarify(Back),
-    /// The answer, not sent yet, with its rows.
-    Confirm,
 }
 
 /// Where Clarify's Esc returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Back {
+    /// The page: the hand folds.
     Page,
     Choose,
     Write,
 }
 
-/// What a sheet row does.
+/// What a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
     Choose(usize),
     GotIt,
     Done,
-    Clarify,
-    Send,
-    Note,
-    Keep,
-    Discard,
-    Back,
-    OpenAsker,
     Lower,
     Resend,
     CancelUndelivered,
@@ -60,8 +55,8 @@ pub(crate) enum Act {
     Close,
 }
 
-/// One selectable row: its words, a quiet word after them (`recommended`,
-/// `ask claude a question first`), and the key at its right edge.
+/// One selectable row: its words, a quiet word after them (`recommended`),
+/// and the key at its right edge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     pub label: String,
@@ -93,40 +88,43 @@ pub(crate) struct Sheet {
     pub revision: u64,
     pub step: Step,
     pub cursor: usize,
-    /// The choices' cursor, kept while the sheet is past them.
-    pub choose_cursor: usize,
-    pub choice: Option<usize>,
     pub field: EditBuffer,
     pub clarify: EditBuffer,
     pub note: String,
     pub note_edit: Option<EditBuffer>,
-    /// Reopened from a kept answer.
-    pub kept: bool,
     pub operation: uuid::Uuid,
     /// A resend's first Enter: the second sends.
     pub armed: bool,
-    /// The sheet's picked link (`^n ^p`), an index into `sheet_links`.
+    /// The picked link (`^n ^p`), an index into `sheet_links`.
     pub link: Option<usize>,
+    /// The hand as last seen open: what a hand closed under the person's
+    /// words is drawn from.
+    pub seen: OpenHand,
+    /// The hand closed while the person had words in it (T-1633): the words
+    /// stay, to copy, and nothing can be sent.
+    pub closed: Option<String>,
+    /// When the hand unfolded, on the app's clock: the held-key guard.
+    pub opened_ms: u64,
 }
 
 impl Sheet {
-    fn new(ticket: Ulid, h: &OpenHand, step: Step) -> Self {
+    fn new(ticket: Ulid, h: &OpenHand, step: Step, now: u64) -> Self {
         Sheet {
             ticket,
             id: h.id.clone(),
             revision: h.revision,
             step,
             cursor: 0,
-            choose_cursor: 0,
-            choice: None,
             field: EditBuffer::new(ANSWER_MAX),
             clarify: EditBuffer::new(ANSWER_MAX),
             note: String::new(),
             note_edit: None,
-            kept: false,
             operation: uuid::Uuid::new_v4(),
             armed: false,
             link: None,
+            seen: h.clone(),
+            closed: None,
+            opened_ms: now,
         }
     }
 
@@ -143,30 +141,74 @@ impl Sheet {
     }
 
     pub(crate) fn is_typing(&self) -> bool {
-        self.note_edit.is_some() || matches!(self.step, Step::Write | Step::Clarify(_))
+        self.closed.is_none()
+            && (self.note_edit.is_some() || matches!(self.step, Step::Write | Step::Clarify(_)))
+    }
+
+    /// The person's words in it: the note, the written answer, the question
+    /// back.
+    pub(crate) fn words(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.field.as_str().trim().is_empty() {
+            out.push(self.field.as_str().trim_end().to_string());
+        }
+        if !self.clarify.as_str().trim().is_empty() {
+            out.push(self.clarify.as_str().trim_end().to_string());
+        }
+        if !self.note.trim().is_empty() {
+            out.push(self.note.trim().to_string());
+        }
+        out
     }
 }
 
-/// An answer held on this page until its conversation's batch is sent.
+/// One drawn line of the open hand's rows: its row (for the pointer) and,
+/// on the foot row, where its `ask … first` stands (cells from the bar).
 #[derive(Clone, Debug)]
-pub(crate) struct Kept {
-    pub ticket: Ulid,
-    pub by: String,
-    pub conversation: String,
-    pub answer: AnswerInput,
+pub(crate) struct DrawnLine {
+    pub row: Option<usize>,
+    pub clarify: Option<(u16, u16)>,
+}
+
+/// The open hand's rows as the frame's splice laid them (T-1633).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Drawn {
+    pub lines: Vec<DrawnLine>,
+    /// The field's caret: its line among `lines`, and its cell from the bar.
+    pub caret: Option<(usize, u16)>,
+}
+
+/// Where the frame's splice put the open hand's rows in the document drawn
+/// under pager `key`: the head's row, the lit run's length from it, the
+/// row the inserted lines start at, and how many it removed and inserted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Spliced {
+    pub key: u64,
+    pub head: usize,
+    pub run: usize,
+    pub at: usize,
+    pub removed: usize,
+    pub inserted: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct Answers {
+    /// The hand open on the page.
     pub sheet: Option<Sheet>,
-    pub kept: Vec<Kept>,
-    /// The last refusal, said on the sheet (or the footer with none open).
+    /// Hands folded with Esc, one per hand: Enter on the same hand opens it
+    /// again at its first step, its unsent words kept (T-1633).
+    pub drafts: Vec<Sheet>,
+    /// The last refusal, said in the open hand (or the footer with none).
     pub error: String,
-    /// A batch whose write failed keeps its operation for the retry.
-    pub batch_retry: Option<(Ulid, Vec<AnswerInput>, uuid::Uuid)>,
-    /// A sheet closed with Esc: Enter on the same ask reopens it as it was,
-    /// its cursor and its unsent words kept.
-    pub parked: Option<Sheet>,
+    /// The rows the page last gave the open hand's document: a lit run
+    /// taller than it keeps its head and windows the rest (T-1633).
+    pub room: std::cell::Cell<usize>,
+    /// This frame's splice of the open hand into its document.
+    pub spliced: std::cell::Cell<Option<Spliced>>,
+    pub drawn: std::cell::RefCell<Option<Drawn>>,
+    /// The narrow page's rail draws NEEDS YOU alone this frame: a hand is
+    /// open under it and SESSIONS steps aside (T-1633).
+    pub hands_only: std::cell::Cell<bool>,
 }
 
 /// The kind a typed ask's answer goes under, and whether it takes a note.
@@ -185,7 +227,7 @@ impl App {
         self.board.ticket(self.ticket_page()?)?.open_hands.iter().find(|h| h.id == id)
     }
 
-    /// The word the sheet names an ask's agent by.
+    /// The word the page names a hand's agent by.
     pub(crate) fn asker_word(&self, h: &OpenHand) -> &'static str {
         crate::transcript::asker_of(&self.board, &h.by)
             .word("")
@@ -193,136 +235,83 @@ impl App {
             .unwrap_or("the agent")
     }
 
-    /// The selected NEEDS YOU row's typed ask, open.
+    /// The selected NEEDS YOU row's hand, open: lit on the page, whatever
+    /// its shape (T-1633).
     pub(crate) fn lit_ask(&self) -> Option<&OpenHand> {
         let t = self.ticket_page()?;
         let id = self.selected_hand(t)?;
-        self.open_hand(id).filter(|h| h.ask.is_some())
+        self.open_hand(id)
     }
 
-    /// Whether an open typed ask takes an answer from the person now.
+    /// Whether an open hand takes an answer from the person now: an ask
+    /// open or held, or a hand of words alone not yet asked about.
     pub(crate) fn answerable(h: &OpenHand) -> bool {
-        h.ask.is_some() && matches!(h.status.as_str(), "open" | "unsafe_input")
-    }
-
-    /// The open asks of `h`'s conversation that take an answer, raise order.
-    pub(crate) fn answer_group(&self, h: &OpenHand) -> Vec<&OpenHand> {
-        let Some(t) = self.ticket_page().and_then(|t| self.board.ticket(t)) else {
-            return Vec::new();
-        };
-        t.open_hands
-            .iter()
-            .filter(|o| o.by == h.by && o.conversation == h.conversation && Self::answerable(o))
-            .collect()
-    }
-
-    /// The answer kept for `id`, on this page.
-    pub(crate) fn kept_for(&self, id: &str) -> Option<&Kept> {
-        let t = self.ticket_page()?;
-        self.answers.kept.iter().find(|k| k.ticket == t && k.answer.id == id)
-    }
-
-    /// A kept answer whose ask moved on since: a new revision, or no longer
-    /// waiting on the person.
-    pub(crate) fn kept_changed(&self, k: &Kept) -> bool {
-        self.open_hand(&k.answer.id)
-            .is_none_or(|h| h.revision != k.answer.revision || !Self::answerable(h))
-    }
-
-    /// The kept answers of `h`'s conversation, raise order.
-    fn kept_group(&self, h: &OpenHand) -> Vec<Kept> {
-        let Some(ticket) = self.ticket_page() else { return Vec::new() };
-        let order: Vec<String> = self
-            .board
-            .ticket(ticket)
-            .map(|t| t.open_hands.iter().map(|o| o.id.clone()).collect())
-            .unwrap_or_default();
-        let mut kept: Vec<Kept> = self
-            .answers
-            .kept
-            .iter()
-            .filter(|k| k.ticket == ticket && k.by == h.by && k.conversation == h.conversation)
-            .cloned()
-            .collect();
-        kept.sort_by_key(|k| order.iter().position(|id| *id == k.answer.id).unwrap_or(usize::MAX));
-        kept
-    }
-
-    /// How many answers are kept on this page, for asks still open.
-    pub(crate) fn kept_count(&self) -> usize {
-        let Some(t) = self.ticket_page() else { return 0 };
-        self.answers
-            .kept
-            .iter()
-            .filter(|k| k.ticket == t && self.open_hand(&k.answer.id).is_some())
-            .count()
-    }
-
-    /// Lets go of the kept answers whose ask `next` no longer holds open
-    /// (withdrawn, lowered, the ticket gone), saying so: nothing kept
-    /// stands for an ask that cannot take it.
-    pub(crate) fn prune_kept(&mut self, next: &Board) {
-        let before = self.answers.kept.len();
-        self.answers.kept.retain(|k| {
-            next.ticket(k.ticket).is_some_and(|t| t.open_hands.iter().any(|h| h.id == k.answer.id))
-        });
-        let dropped = before - self.answers.kept.len();
-        if dropped > 0 {
-            self.answers.batch_retry = None;
-            self.status = if dropped == 1 {
-                "a kept answer was dropped: its ask closed".into()
-            } else {
-                format!("{dropped} kept answers were dropped: their asks closed")
-            };
+        match &h.ask {
+            Some(_) => matches!(h.status.as_str(), "open" | "unsafe_input"),
+            None => h.status.is_empty() || h.status == "open",
         }
     }
 
-    /// The asks of `h`'s conversation still unanswered besides `h`: neither
-    /// kept nor `h` itself.
-    fn others_left(&self, h: &OpenHand) -> Vec<&OpenHand> {
-        self.answer_group(h)
-            .into_iter()
-            .filter(|o| o.id != h.id && self.kept_for(&o.id).is_none())
-            .collect()
+    /// Whether the person can ask the hand's agent about it (T-1633): an
+    /// ask that takes an answer, or a hand of words alone whose raising
+    /// conversation the board knows.
+    pub(crate) fn clarifiable(h: &OpenHand) -> bool {
+        Self::answerable(h) && (h.ask.is_some() || !h.conversation.is_empty())
     }
 
-    /// The ask the open sheet is about, at its current revision.
+    /// A hand in a state the open hand recovers: delivery unknown, its
+    /// asker gone, its target stale.
+    pub(crate) fn recovery(h: &OpenHand) -> bool {
+        matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale")
+    }
+
+    /// The open hand and the hand it is about: open, or as last seen where
+    /// it closed under the person's words.
     pub(crate) fn sheet_hand(&self) -> Option<(&Sheet, &OpenHand)> {
         let s = self.answers.sheet.as_ref()?;
         if Some(s.ticket) != self.ticket_page() {
             return None;
         }
-        Some((s, self.open_hand(&s.id)?))
+        match self.open_hand(&s.id) {
+            Some(h) if s.closed.is_none() => Some((s, h)),
+            _ if s.closed.is_some() => Some((s, &s.seen)),
+            _ => None,
+        }
     }
 
-    /// The links the sheet shows: the ask's target and its supporting page.
+    /// The hand whose rows the page draws lit: an ask under the cursor, a
+    /// hand of words alone once it is open (folded, it keeps phase 1's `›`
+    /// head), or the one closed under the person's words (T-1633).
+    pub(crate) fn lit_hand(&self) -> Option<&OpenHand> {
+        if let Some((s, h)) = self.sheet_hand().filter(|(s, _)| s.closed.is_some()) {
+            let row = self.rail_hand().map(|(r, _)| r.id);
+            return (row.as_deref() == Some(s.id.as_str())).then_some(h);
+        }
+        let open = self.sheet_hand().map(|(s, _)| s.id.clone());
+        self.lit_ask().filter(|h| h.ask.is_some() || open.as_deref() == Some(h.id.as_str()))
+    }
+
+    /// The links the open hand shows: the ask's target and its page.
     pub(crate) fn sheet_links(h: &OpenHand) -> Vec<String> {
         let Some(spec) = &h.ask else { return Vec::new() };
         spec.url.iter().chain(spec.context_url.iter()).cloned().collect()
     }
 
-    /// The words of the answer the confirm step holds.
-    pub(crate) fn sheet_answer_words(s: &Sheet, h: &OpenHand) -> String {
-        let Some(spec) = &h.ask else { return String::new() };
-        match spec.kind.as_str() {
-            "decision" => s.choice.and_then(|i| spec.options.get(i)).cloned().unwrap_or_default(),
-            "step" => DONE_WORDS.into(),
-            "notice" => ACK_WORDS.into(),
-            _ => s.field.as_str().to_string(),
-        }
+    /// Where `i of N` places a hand on its page: among the hands that wait
+    /// on the person, `None` while it is the only one or waits on no one.
+    pub(crate) fn hand_place(&self, h: &OpenHand) -> Option<(usize, usize)> {
+        let t = self.board.ticket(self.ticket_page()?)?;
+        let waiting: Vec<&OpenHand> = t.open_hands.iter().filter(|o| o.needs_person()).collect();
+        let at = waiting.iter().position(|o| o.id == h.id)?;
+        (waiting.len() > 1).then_some((at + 1, waiting.len()))
     }
 
-    /// The sheet's selectable rows for its step.
+    /// The open hand's selectable rows for its step.
     pub(crate) fn sheet_rows(&self, s: &Sheet, h: &OpenHand) -> Vec<Row> {
         let who = self.asker_word(h);
-        let Some(spec) = &h.ask else {
-            let mut rows = Vec::new();
-            if self.ticket_page().and_then(|t| self.asking_session_row(t, h)).is_some() {
-                rows.push(Row::new(format!("Open {who}’s session"), Act::OpenAsker).key("enter"));
-            }
-            rows.push(Row::new("Lower the hand", Act::Lower).key("X"));
-            return rows;
-        };
+        if s.closed.is_some() {
+            return vec![Row::new("Close", Act::Close).key("esc")];
+        }
         if s.revision != h.revision {
             return vec![
                 Row::new("See the new ask", Act::Review).key("enter"),
@@ -339,166 +328,186 @@ impl App {
             }
             "asker_unavailable" => {
                 return vec![
-                    Row::new("Cancel the undelivered batch", Act::CancelUndelivered),
+                    Row::new("Cancel the undelivered answer", Act::CancelUndelivered),
                     Row::new("Close", Act::Close).key("esc"),
                 ]
             }
             "stale" => return vec![Row::new("Close", Act::Close).key("esc")],
             _ => {}
         }
-        let clarify = || {
-            Row::new("Clarify…", Act::Clarify)
-                .detail(format!("ask {who} a question first"))
-                .key("c")
+        let Some(spec) = &h.ask else {
+            // A hand of words alone (T-1633): lowered, or asked about.
+            if !Self::answerable(h) {
+                return Vec::new();
+            }
+            return vec![Row::new("Lower the hand", Act::Lower).key("X")];
         };
         match s.step {
-            Step::Choose => {
-                let mut rows: Vec<Row> = match spec.kind.as_str() {
-                    "decision" => spec
-                        .options
-                        .iter()
-                        .enumerate()
-                        .map(|(i, o)| {
-                            let mut r = Row::new(o.clone(), Act::Choose(i));
-                            r.digit = Some(i + 1);
-                            if spec.recommend.as_deref() == Some(o.as_str()) {
-                                r.detail = "recommended".into();
-                            }
-                            r
-                        })
-                        .collect(),
-                    "notice" => vec![Row::new("Got it", Act::GotIt).key("enter")],
-                    "step" => vec![Row::new(DONE_WORDS, Act::Done).key("enter")],
-                    _ => Vec::new(),
-                };
-                rows.push(clarify());
-                rows
-            }
-            Step::Confirm => {
-                let (_, notes) = answer_kind(&spec.kind);
-                let kept = self.kept_group(h);
-                let others = self.others_left(h).len();
-                let last = !s.kept && others == 0 && kept.iter().any(|k| k.answer.id != h.id);
-                let total = kept.iter().filter(|k| k.answer.id != h.id).count() + 1;
-                let send = if last && total == 2 {
-                    format!("Send both answers to {who}")
-                } else if last {
-                    format!("Send all {total} answers to {who}")
-                } else {
-                    format!("Send to {who} now")
-                };
-                let mut rows = vec![Row::new(send, Act::Send).key("enter")];
-                if notes {
-                    let label = if spec.kind == "step" {
-                        "Add what happened (optional)…".to_string()
-                    } else {
-                        format!("Add a note for {who} (optional)…")
-                    };
-                    rows.push(if s.note.is_empty() {
-                        Row::new(label, Act::Note).key("n")
-                    } else {
-                        Row::new(format!("Note: “{}”", s.note), Act::Note).key("n edit")
-                    });
-                }
-                if s.kept {
-                    rows.push(Row::new("Discard the kept answer", Act::Discard).key("d"));
-                } else if others > 0 {
-                    rows.push(Row::new(
-                        format!("Keep it and answer {who}’s other ask first ({others} left)"),
-                        Act::Keep,
-                    ));
-                }
-                let back = match (s.kept, spec.kind.as_str()) {
-                    (true, _) => "Change the choice",
-                    (false, "decision") => "Back to the choices",
-                    (false, "question") => "Back to your answer",
-                    _ => "Back",
-                };
-                rows.push(Row::new(back, Act::Back).key("esc"));
-                rows
-            }
+            Step::Choose => match spec.kind.as_str() {
+                "decision" => spec
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| {
+                        let mut r = Row::new(o.clone(), Act::Choose(i));
+                        r.digit = Some(i + 1);
+                        if spec.recommend.as_deref() == Some(o.as_str()) {
+                            r.detail = "recommended".into();
+                        }
+                        r
+                    })
+                    .collect(),
+                "notice" => vec![Row::new("Got it", Act::GotIt)],
+                "step" => vec![Row::new(DONE_WORDS, Act::Done)],
+                _ => Vec::new(),
+            },
             Step::Write | Step::Clarify(_) => Vec::new(),
         }
     }
 
-    /// The footer's `b` (State 1), and the rail's `kept` words.
+    /// Whether the open hand's answer takes a note (`n`): a decision's or a
+    /// step's, on its choices.
+    pub(crate) fn sheet_notes(s: &Sheet, h: &OpenHand) -> bool {
+        s.closed.is_none()
+            && s.revision == h.revision
+            && s.step == Step::Choose
+            && Self::answerable(h)
+            && h.ask.as_ref().is_some_and(|a| answer_kind(&a.kind).1)
+    }
+
+    /// The open hand's words outlived it: its revision changed, it closed,
+    /// or it holds them unsent in a recovery state.
+    pub(crate) fn sheet_stale(s: &Sheet, h: &OpenHand) -> bool {
+        (s.closed.is_some() || s.revision != h.revision || Self::recovery(h))
+            && (!s.words().is_empty() || !h.responses.is_empty())
+    }
+
+    /// The footer's keys for the open hand.
     pub(crate) fn sheet_ctx(&self, c: &mut Ctx) {
-        c.answers_kept = self.kept_count().min(9) as u8;
+        c.shift_enter_native = self.shift_enter_native();
+        if let Some(h) = self.lit_ask() {
+            c.hand_focused = true;
+            c.answer_clarifiable = Self::clarifiable(h);
+        } else if self.rail_hand().is_some() {
+            c.hand_focused = true;
+        }
         let Some((s, h)) = self.sheet_hand() else { return };
-        let Some(spec) = &h.ask else { return };
-        let stale = s.revision != h.revision || !Self::answerable(h);
-        c.answer_choices = if s.step == Step::Choose && spec.kind == "decision" && !stale {
-            spec.options.len().min(9) as u8
-        } else {
-            0
+        let live = s.closed.is_none() && s.revision == h.revision;
+        let decision = h.ask.as_ref().filter(|a| a.kind == "decision");
+        c.answer_choices = match decision {
+            Some(spec) if s.step == Step::Choose && live && Self::answerable(h) => {
+                spec.options.len().min(9) as u8
+            }
+            _ => 0,
         };
-        c.answer_confirm = s.step == Step::Confirm && !stale;
-        c.answer_notes = c.answer_confirm && matches!(spec.kind.as_str(), "decision" | "step");
-        c.answer_kept = s.kept && c.answer_confirm;
-        c.answer_clarifiable = Self::answerable(h) && !stale;
+        c.answer_notes = Self::sheet_notes(s, h);
+        c.answer_clarifiable = live && Self::clarifiable(h);
         c.answer_writing = s.step == Step::Write;
-        // A link picked on the sheet holds the pick's keys (`Scope::Link`).
+        c.answer_field_empty = s.field.as_str().trim().is_empty();
+        c.answer_typing = Self::sheet_typing_live(s, h);
+        c.answer_lowers = live && h.ask.is_none() && Self::answerable(h);
+        c.answer_stale = Self::sheet_stale(s, h);
+        // A link picked in the open hand holds the pick's keys.
         if s.link.is_some() {
             c.link_picked = true;
         }
     }
 
-    /// The sheet's scope while it is open on this page.
+    /// Whether the terminal spells Shift+Enter itself, so the hints may
+    /// name it: the kitty tier, or Terminal.app (T-1633).
+    pub(crate) fn shift_enter_native(&self) -> bool {
+        self.rich_keys || self.apple_terminal
+    }
+
+    /// Whether the open hand's field takes keys: one of its fields is open
+    /// and its ask is still the revision the words were typed for.
+    pub(crate) fn sheet_typing_live(s: &Sheet, h: &OpenHand) -> bool {
+        s.is_typing() && s.revision == h.revision
+    }
+
+    /// The open hand's scope.
     pub(crate) fn sheet_scope(&self) -> Option<Scope> {
-        let (s, _) = self.sheet_hand()?;
-        Some(if s.note_edit.is_some() {
+        let (s, h) = self.sheet_hand()?;
+        let live = Self::sheet_typing_live(s, h);
+        Some(if s.note_edit.is_some() && live {
             Scope::AnswerNote
-        } else if s.is_typing() {
+        } else if live {
             Scope::Clarify
         } else {
             Scope::Answer
         })
     }
 
-    /// Opens the sheet on `h` at the step Enter finds.
+    /// The hand's draft, taken: its words as they were folded.
+    fn take_draft(&mut self, ticket: Ulid, id: &str) -> Option<Sheet> {
+        let at = self.answers.drafts.iter().position(|d| d.ticket == ticket && d.id == id)?;
+        Some(self.answers.drafts.remove(at))
+    }
+
+    /// Folds the open hand, its unsent words kept for its next opening.
+    fn fold_sheet(&mut self) {
+        let Some(mut s) = self.answers.sheet.take() else { return };
+        if s.closed.is_some() {
+            return;
+        }
+        s.note_edit = None;
+        s.link = None;
+        s.armed = false;
+        self.answers.drafts.retain(|d| !(d.ticket == s.ticket && d.id == s.id));
+        self.answers.drafts.push(s);
+    }
+
+    /// Opens `h` at its first step (T-1633): an ask's choices or its field,
+    /// never its note or its question back, the words of an earlier opening
+    /// kept.
     fn open_sheet(&mut self, h: &OpenHand) {
         let Some(ticket) = self.ticket_page() else { return };
         self.answers.error.clear();
         if self.page_link.borrow().is_some() {
             self.let_go_link();
         }
-        let Some(spec) = &h.ask else {
-            self.answers.sheet = Some(Sheet::new(ticket, h, Step::Choose));
-            return;
-        };
-        // A kept answer reopens on its confirm step, as kept.
-        if let Some(k) = self.kept_for(&h.id).cloned() {
-            if !self.kept_changed(&k) {
-                let mut s = Sheet::new(ticket, h, Step::Confirm);
-                s.kept = true;
-                s.choice = spec.options.iter().position(|o| *o == k.answer.text);
-                s.choose_cursor = s.choice.unwrap_or(0);
-                if spec.kind == "question" {
-                    s.field = EditBuffer::from_text(k.answer.text.clone(), ANSWER_MAX);
-                }
-                s.note = k.answer.note.clone().unwrap_or_default();
-                self.answers.sheet = Some(s);
-                return;
+        let now = (self.now)();
+        let first = match &h.ask {
+            Some(spec)
+                if h.status == "unsafe_input"
+                    || (spec.kind == "question" && h.status == "open") =>
+            {
+                Step::Write
             }
-            self.answers.kept.retain(|o| !(o.ticket == ticket && o.answer.id == h.id));
-        }
-        let step = if matches!(h.status.as_str(), "unsafe_input")
-            || (spec.kind == "question" && h.status == "open")
-        {
-            Step::Write
-        } else {
-            Step::Choose
+            _ => Step::Choose,
         };
-        let mut s = Sheet::new(ticket, h, step);
-        if h.status == "unsafe_input" {
+        let mut s = Sheet::new(ticket, h, first, now);
+        if let Some(d) = self.take_draft(ticket, &h.id) {
+            s.field = d.field;
+            s.clarify = d.clarify;
+            s.note = d.note;
+            if d.revision == h.revision {
+                s.cursor = d.cursor;
+            }
+        }
+        if h.status == "unsafe_input" && s.field.as_str().is_empty() {
             if let Some(r) = h.responses.last() {
                 s.field = EditBuffer::from_text(String::new(), ANSWER_MAX);
                 s.field.paste_lines(&r.text);
             }
         }
-        // The cursor starts on the first choice, whatever is recommended:
-        // the recommendation is a word beside it, not a default.
         self.answers.sheet = Some(s);
+    }
+
+    /// Opens the question back on `h` (T-1633), from `back`: the page (the
+    /// hand folded), its choices or its written answer.
+    fn open_clarify(&mut self, h: &OpenHand, back: Back) {
+        if !Self::clarifiable(h) {
+            return;
+        }
+        if back == Back::Page {
+            self.open_sheet(h);
+        }
+        if let Some(sh) = self.answers.sheet.as_mut() {
+            sh.note_edit = None;
+            sh.link = None;
+            sh.step = Step::Clarify(back);
+        }
     }
 
     /// The rail row of the session that raised `h`, if the rail holds it.
@@ -526,8 +535,8 @@ impl App {
         }
     }
 
-    /// The next open ask after `id` that waits on the person, raise order,
-    /// wrapping; none when no other one waits.
+    /// The next open hand after `id` that waits on the person, raise
+    /// order, wrapping; none when no other one waits.
     fn next_open_ask(&self, id: &str) -> Option<String> {
         let ticket = self.ticket_page()?;
         let hands = self.visit_hands(ticket);
@@ -551,197 +560,95 @@ impl App {
         }
     }
 
-    /// The answer the confirm step would send, note included.
-    fn confirm_answer(&self, s: &Sheet, h: &OpenHand) -> Option<AnswerInput> {
-        let spec = h.ask.as_ref()?;
-        let text = Self::sheet_answer_words(s, h);
-        if text.trim().is_empty() {
-            return None;
+    /// Sends one answer at once (T-1633). On success the hand folds, its
+    /// draft goes, and the cursor moves to the next hand that waits on the
+    /// person, or, with none left, back to the asker's conversation.
+    fn send_answer(&mut self, answer: AnswerInput) {
+        let Some((s, h)) = self.sheet_hand().map(|(s, h)| (s.clone(), h.clone())) else { return };
+        let ticket = s.ticket;
+        let id = answer.id.clone();
+        let sent = self.answer_write(Command::SendHandAnswers {
+            ticket,
+            operation: s.operation,
+            answers: vec![answer],
+        });
+        if !sent {
+            return;
         }
-        let (kind, notes) = answer_kind(&spec.kind);
-        let note = Some(s.note.trim().to_string()).filter(|n| notes && !n.is_empty());
-        Some(AnswerInput { id: h.id.clone(), revision: h.revision, kind: kind.into(), text, note })
-    }
-
-    /// Sends `answers` as one operation; on success the sheet closes, the
-    /// kept answers among them go, and the cursor moves to the next ask.
-    fn send_answers(&mut self, ticket: Ulid, operation: uuid::Uuid, answers: Vec<AnswerInput>) {
-        let first = answers.first().map(|a| a.id.clone()).unwrap_or_default();
-        let ids: Vec<String> = answers.iter().map(|a| a.id.clone()).collect();
-        if self.answer_write(Command::SendHandAnswers { ticket, operation, answers }) {
-            self.answers.batch_retry = None;
-            self.answers.kept.retain(|k| !(k.ticket == ticket && ids.contains(&k.answer.id)));
-            self.answers.sheet = None;
-            if let Some(next) = self.next_open_ask(&first).filter(|n| !ids.contains(n)) {
-                self.focus_answer(&next);
+        self.answers.sheet = None;
+        self.answers.drafts.retain(|d| !(d.ticket == ticket && d.id == id));
+        match self.next_open_ask(&id) {
+            Some(next) => self.focus_answer(&next),
+            None => {
+                // Back to the conversation the hand came from (T-1633): the
+                // page restores where its reader was (`return_to`).
+                if let Some(at) = self.asking_session_row(ticket, &h) {
+                    self.screen = Screen::Ticket { ticket, rail_idx: at };
+                    self.ctx_dirty();
+                }
             }
         }
     }
 
-    /// `b` on the page: the kept answers of the selected ask's conversation
-    /// (or of the only conversation holding any), as one batch.
-    fn send_kept(&mut self) {
-        let Some(ticket) = self.ticket_page() else { return };
-        let anchor = self
-            .lit_ask()
-            .filter(|h| {
-                self.answers.kept.iter().any(|k| k.by == h.by && k.conversation == h.conversation)
-            })
-            .cloned()
-            .or_else(|| {
-                self.answers
-                    .kept
-                    .iter()
-                    .filter(|k| k.ticket == ticket)
-                    .find_map(|k| self.open_hand(&k.answer.id))
-                    .cloned()
-            });
-        let Some(h) = anchor else { return };
-        let group = self.kept_group(&h);
-        if group.is_empty() {
-            return;
-        }
-        if let Some(changed) = group.iter().find(|k| self.kept_changed(k)) {
-            let words = self
-                .open_hand(&changed.answer.id)
-                .map_or(changed.answer.id.clone(), |h| h.reason.clone());
-            self.answers.error = format!("“{words}” changed. Review the kept answer.");
-            self.status = self.answers.error.clone();
-            return;
-        }
-        let answers: Vec<AnswerInput> = group.into_iter().map(|k| k.answer).collect();
-        let operation = self
-            .answers
-            .batch_retry
-            .as_ref()
-            .filter(|(t, held, _)| *t == ticket && *held == answers)
-            .map_or_else(uuid::Uuid::new_v4, |(_, _, op)| *op);
-        self.answers.batch_retry = Some((ticket, answers.clone(), operation));
-        self.send_answers(ticket, operation, answers);
-        if !self.answers.error.is_empty() {
-            self.status = self.answers.error.clone();
-        }
+    /// The answer a row's choice sends, the note with it where one goes.
+    fn row_answer(s: &Sheet, h: &OpenHand, kind: &str, text: String) -> AnswerInput {
+        let notes = h.ask.as_ref().is_some_and(|a| answer_kind(&a.kind).1);
+        let note = Some(s.note.trim().to_string()).filter(|n| notes && !n.is_empty());
+        AnswerInput { id: h.id.clone(), revision: h.revision, kind: kind.into(), text, note }
     }
 
-    /// Acts on one sheet row.
+    /// Whether a send from the rows comes too soon after the open, on a
+    /// terminal that reports no key repeats: a held Enter's (T-1633).
+    fn held_too_soon(&self, s: &Sheet) -> bool {
+        !self.rich_keys && (self.now)().saturating_sub(s.opened_ms) < self.send_hold_ms
+    }
+
+    /// Acts on one row.
     fn act_row(&mut self, act: Act) -> Result<()> {
         let Some((s, h)) = self.sheet_hand().map(|(s, h)| (s.clone(), h.clone())) else {
             self.answers.sheet = None;
             return Ok(());
         };
         let ticket = s.ticket;
+        let sends = matches!(act, Act::Choose(_) | Act::GotIt | Act::Done | Act::Lower);
+        if sends && self.held_too_soon(&s) {
+            return Ok(());
+        }
         match act {
             Act::Choose(i) => {
-                if let Some(sh) = self.answers.sheet.as_mut() {
-                    sh.choice = Some(i);
-                    sh.choose_cursor = i;
-                    sh.step = Step::Confirm;
-                    sh.cursor = 0;
-                }
-            }
-            Act::Done => {
-                if let Some(sh) = self.answers.sheet.as_mut() {
-                    sh.choose_cursor = sh.cursor;
-                    sh.step = Step::Confirm;
-                    sh.cursor = 0;
-                }
-            }
-            Act::GotIt => {
-                let answer = AnswerInput {
-                    id: h.id.clone(),
-                    revision: h.revision,
-                    kind: "acknowledge".into(),
-                    text: ACK_WORDS.into(),
-                    note: None,
+                let Some(text) = h.ask.as_ref().and_then(|a| a.options.get(i)).cloned() else {
+                    return Ok(());
                 };
-                self.send_answers(ticket, s.operation, vec![answer]);
+                self.send_answer(Self::row_answer(&s, &h, "answer", text));
             }
-            Act::Clarify => self.open_clarify(match s.step {
-                Step::Write => Back::Write,
-                _ => Back::Choose,
-            }),
-            Act::Note => {
-                if let Some(sh) = self.answers.sheet.as_mut() {
-                    sh.note_edit = Some(EditBuffer::from_text(sh.note.clone(), NOTE_MAX));
-                }
+            Act::Done => self.send_answer(Self::row_answer(&s, &h, "done", DONE_WORDS.into())),
+            Act::GotIt => {
+                let mut a = Self::row_answer(&s, &h, "acknowledge", ACK_WORDS.into());
+                a.note = None;
+                self.send_answer(a);
             }
-            Act::Send => {
-                let Some(mine) = self.confirm_answer(&s, &h) else { return Ok(()) };
-                let mut answers: Vec<AnswerInput> = self
-                    .kept_group(&h)
-                    .into_iter()
-                    .filter(|k| k.answer.id != h.id)
-                    .map(|k| k.answer)
-                    .collect();
-                let last = !s.kept && self.others_left(&h).is_empty() && !answers.is_empty();
-                if last {
-                    if let Some(changed) = self
-                        .kept_group(&h)
-                        .iter()
-                        .find(|k| k.answer.id != h.id && self.kept_changed(k))
-                    {
-                        let words = self
-                            .open_hand(&changed.answer.id)
-                            .map_or(changed.answer.id.clone(), |o| o.reason.clone());
-                        self.answers.error = format!("“{words}” changed. Review the kept answer.");
-                        return Ok(());
-                    }
-                    answers.push(mine);
-                    let order: Vec<String> = self
-                        .board
-                        .ticket(ticket)
-                        .map(|t| t.open_hands.iter().map(|o| o.id.clone()).collect())
-                        .unwrap_or_default();
-                    answers.sort_by_key(|a| order.iter().position(|id| *id == a.id));
+            Act::Close => {
+                if s.closed.is_some() {
+                    self.answers.sheet = None;
                 } else {
-                    answers = vec![mine];
-                }
-                self.send_answers(ticket, s.operation, answers);
-            }
-            Act::Keep => {
-                let Some(mine) = self.confirm_answer(&s, &h) else { return Ok(()) };
-                self.answers.kept.retain(|k| !(k.ticket == ticket && k.answer.id == h.id));
-                self.answers.kept.push(Kept {
-                    ticket,
-                    by: h.by.clone(),
-                    conversation: h.conversation.clone(),
-                    answer: mine,
-                });
-                self.answers.sheet = None;
-                // On to the agent's next open ask, the sheet open on it.
-                if let Some(next) = self.others_left(&h).first().map(|o| (*o).clone()) {
-                    self.focus_answer(&next.id);
-                    self.open_sheet(&next);
+                    self.fold_sheet();
                 }
             }
-            Act::Discard => {
-                self.answers.kept.retain(|k| !(k.ticket == ticket && k.answer.id == h.id));
-                self.answers.batch_retry = None;
-                self.answers.sheet = None;
-            }
-            Act::Back => self.sheet_back(),
-            Act::Close => self.answers.sheet = None,
             Act::Review => {
-                let kept_note = s.note.clone();
-                let words = s.clarify.as_str().to_string();
+                let words = (s.field.clone(), s.clarify.clone(), s.note.clone());
+                self.answers.sheet = None;
                 self.open_sheet(&h);
                 if let Some(sh) = self.answers.sheet.as_mut() {
-                    sh.note = kept_note;
-                    if !words.is_empty() {
-                        sh.clarify = EditBuffer::from_text(String::new(), ANSWER_MAX);
-                        sh.clarify.paste_lines(&words);
-                    }
-                }
-            }
-            Act::OpenAsker => {
-                if let Some(at) = self.asking_session_row(ticket, &h) {
-                    self.answers.sheet = None;
-                    self.screen = Screen::Ticket { ticket, rail_idx: at };
-                    self.ctx_dirty();
+                    (sh.field, sh.clarify, sh.note) = words;
                 }
             }
             Act::Lower => {
+                // Never while the person's question back is on its way.
+                if matches!(h.status.as_str(), "queued" | "sending") {
+                    return Ok(());
+                }
                 self.answers.sheet = None;
+                self.answers.drafts.retain(|d| !(d.ticket == ticket && d.id == h.id));
                 self.acknowledge(background::Ack::Hand(ticket, h.id.clone()))?;
             }
             Act::Resend => {
@@ -775,85 +682,38 @@ impl App {
         Ok(())
     }
 
-    /// Opens Clarify over the sheet (or straight from the page), its words
-    /// kept from an earlier visit.
-    fn open_clarify(&mut self, back: Back) {
-        if back == Back::Page {
-            let Some(h) = self.lit_ask().cloned() else { return };
-            if !Self::answerable(&h) {
-                return;
-            }
-            let keep = self
-                .answers
-                .sheet
-                .take()
-                .filter(|s| s.id == h.id && s.revision == h.revision)
-                .map(|s| s.clarify);
-            self.open_sheet(&h);
-            if let Some(sh) = self.answers.sheet.as_mut() {
-                if let Some(words) = keep {
-                    sh.clarify = words;
-                }
-                sh.step = Step::Clarify(Back::Page);
-            }
-            return;
-        }
-        if let Some(sh) = self.answers.sheet.as_mut() {
-            if sh.step == Step::Choose {
-                sh.choose_cursor = sh.cursor;
-            }
-            sh.step = Step::Clarify(back);
-        }
-    }
-
-    /// Esc on the sheet: one step back, the cursor where it was.
+    /// Esc in the open hand: back to exactly where the person came from
+    /// (T-1633). The note's field to the choices, the question back to
+    /// where it was opened, the choices or the field to the page.
     fn sheet_back(&mut self) {
         self.answers.error.clear();
-        let question = self
-            .answers
-            .sheet
-            .as_ref()
-            .and_then(|sh| self.open_hand(&sh.id))
-            .and_then(|h| h.ask.as_ref())
-            .is_some_and(|a| a.kind == "question");
         let Some(sh) = self.answers.sheet.as_mut() else { return };
         if sh.note_edit.take().is_some() {
             return;
         }
         match sh.step {
-            Step::Confirm if question => {
-                sh.step = Step::Write;
-                sh.kept = false;
-            }
-            Step::Confirm => {
-                sh.step = Step::Choose;
-                sh.cursor = sh.choose_cursor;
-                sh.kept = false;
-            }
-            Step::Clarify(Back::Choose) => {
-                sh.step = Step::Choose;
-                sh.cursor = sh.choose_cursor;
-            }
+            Step::Clarify(Back::Choose) => sh.step = Step::Choose,
             Step::Clarify(Back::Write) => sh.step = Step::Write,
-            // Back to the page: the sheet closes, its words kept for the
-            // same ask's next Enter or `c`.
-            Step::Clarify(Back::Page) | Step::Choose | Step::Write => {
-                if matches!(sh.step, Step::Clarify(_)) {
-                    sh.step = if question { Step::Write } else { Step::Choose };
+            Step::Clarify(Back::Page) => {
+                // Folded: the next Enter opens it at its first step anyway.
+                self.fold_sheet();
+            }
+            Step::Choose | Step::Write => {
+                if sh.closed.is_some() {
+                    self.answers.sheet = None;
+                } else {
+                    self.fold_sheet();
                 }
-                let keep = sh.clone();
-                self.answers.sheet = None;
-                self.answers.parked = Some(keep);
             }
         }
     }
 
-    /// Whether the keys go into one of the sheet's fields.
+    /// Whether the keys go into one of the open hand's fields.
     pub(crate) fn sheet_typing(&self) -> bool {
-        self.sheet_hand().is_some_and(|(s, _)| s.is_typing())
+        self.sheet_hand().is_some_and(|(s, h)| Self::sheet_typing_live(s, h))
     }
 
-    /// A paste into the sheet's field, if one is open: a note keeps one
+    /// A paste into the open hand's field, if one is open: a note keeps one
     /// line, the others their lines.
     pub(crate) fn sheet_paste(&mut self, text: &str) -> bool {
         if !self.sheet_typing() {
@@ -871,9 +731,42 @@ impl App {
         true
     }
 
-    /// The ticket page's answer keys, before the page's own: the sheet's
-    /// while it is open, and Enter, `c` and `b` on a lit ask. `Ok(false)`
-    /// lets the key through.
+    /// A new board (T-1633): the open hand keeps up with its hand. One that
+    /// closed under the person's words keeps them, to copy; one that closed
+    /// with none folds away, and so do the drafts of hands gone.
+    pub(crate) fn follow_hands(&mut self, next: &Board) {
+        let find = |ticket: Ulid, id: &str| {
+            next.ticket(ticket).and_then(|t| t.open_hands.iter().find(|h| h.id == id))
+        };
+        self.answers.drafts.retain(|d| find(d.ticket, &d.id).is_some());
+        let Some(s) = self.answers.sheet.as_mut() else { return };
+        if s.closed.is_some() {
+            return;
+        }
+        match find(s.ticket, &s.id) {
+            Some(h) => s.seen = h.clone(),
+            None if s.words().is_empty() => self.answers.sheet = None,
+            None => {
+                let gone = next
+                    .ticket(s.ticket)
+                    .and_then(|t| t.closed_hands.iter().rev().find(|c| c.hand.id == s.id));
+                let why = gone.map_or(String::new(), |c| c.hand.withdrawal_reason.clone());
+                let by_asker = gone.is_some_and(|c| c.closed_by == s.seen.by);
+                s.closed = Some(match (by_asker, why.trim().is_empty()) {
+                    (true, false) => format!("withdrawn: {}", why.trim()),
+                    (true, true) => "withdrawn".into(),
+                    _ => "lowered".into(),
+                });
+                s.note_edit = None;
+                s.step = Step::Choose;
+                s.cursor = 0;
+            }
+        }
+    }
+
+    /// The ticket page's hand keys, before the page's own: the open hand's
+    /// while it is open, and Enter, Shift+Enter and `X` on a NEEDS YOU row.
+    /// `Ok(false)` lets the key through.
     pub(crate) fn answer_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<bool> {
         if !matches!(self.mode, Mode::Normal) || self.help {
             return Ok(false);
@@ -883,103 +776,70 @@ impl App {
             return Ok(false);
         };
         if self.answers.sheet.as_ref().is_some_and(|s| s.ticket != ticket) {
-            self.answers.sheet = None;
+            self.fold_sheet();
         }
         if self.answers.sheet.is_some() {
             if self.sheet_hand().is_none() {
-                // The ask is gone (withdrawn, lowered): nothing to answer.
+                // The hand is gone, with nothing of the person's in it.
                 self.answers.sheet = None;
                 return Ok(true);
             }
+            // Every key is the open hand's: nothing reaches the page.
             return self.sheet_key(code, mods).map(|()| true);
         }
-        // `b` sends what was kept wherever the footer offers it: any row of
-        // the page, the conversation scrolled or not.
-        if code == KeyCode::Char('b')
-            && mods.is_empty()
-            && self.kept_count() > 0
-            && self.scope() == Scope::Ticket
-        {
-            self.send_kept();
-            self.ctx_dirty();
-            return Ok(true);
-        }
-        let Some(id) = self.selected_hand(ticket).map(str::to_string) else { return Ok(false) };
+        let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
+        let Some(id) = self.selected_hand(ticket).map(str::to_string) else {
+            // A NEEDS YOU row whose hand waits on no one: Shift+Enter there
+            // is the hand's, and inert, never the agent's ask field.
+            return Ok(shift_enter && self.rail_hand().is_some());
+        };
         let Some(h) = self.open_hand(&id).cloned() else { return Ok(false) };
-        let plain = mods.is_empty();
         match code {
-            KeyCode::Enter if plain => {
-                if h.ask.is_some() && !(Self::answerable(&h) || self.recovery(&h)) {
+            KeyCode::Enter if mods.is_empty() => {
+                if !(Self::answerable(&h) || Self::recovery(&h)) {
                     return Ok(true);
                 }
                 if h.ask.is_none() && !self.hand_visible(ticket) {
                     return Ok(false);
                 }
-                let parked = self.answers.parked.take().filter(|p| {
-                    p.ticket == ticket
-                        && p.id == h.id
-                        && p.revision == h.revision
-                        && h.ask.is_some()
-                });
-                match parked {
-                    Some(p) if self.kept_for(&h.id).is_none() => {
-                        self.answers.sheet = Some(p);
-                    }
-                    _ => self.open_sheet(&h),
-                }
+                self.open_sheet(&h);
                 self.ctx_dirty();
                 Ok(true)
             }
-            KeyCode::Char('c') if plain && h.ask.is_some() => {
-                if Self::answerable(&h) {
-                    let parked = self.answers.parked.take();
-                    self.answers.sheet = parked
-                        .filter(|p| p.ticket == ticket && p.id == h.id && p.revision == h.revision);
-                    self.open_clarify(Back::Page);
-                    self.ctx_dirty();
-                }
+            KeyCode::Enter if shift_enter => {
+                self.open_clarify(&h, Back::Page);
+                self.ctx_dirty();
                 Ok(true)
             }
-            // A typed ask is answered, never lowered from here.
-            KeyCode::Char('X') if h.ask.is_some() => Ok(true),
+            // A typed ask is answered, never lowered from here; a hand whose
+            // question back is on its way is lowered once it has arrived.
+            KeyCode::Char('X')
+                if h.ask.is_some() || matches!(h.status.as_str(), "queued" | "sending") =>
+            {
+                Ok(true)
+            }
             _ => Ok(false),
         }
-    }
-
-    /// An ask in a state the sheet recovers: delivery unknown, its asker
-    /// gone, its target stale.
-    fn recovery(&self, h: &OpenHand) -> bool {
-        matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale")
     }
 
     fn sheet_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
         let Some((s, h)) = self.sheet_hand().map(|(s, h)| (s.clone(), h.clone())) else {
             return Ok(());
         };
-        // The note field: one line.
-        if s.note_edit.is_some() {
+        let esc = matches!(code, KeyCode::Esc)
+            || (mods == KeyModifiers::CONTROL && matches!(code, KeyCode::Char(']' | '5')));
+        let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
+        let newline = shift_enter || (code == KeyCode::Char('j') && mods == KeyModifiers::CONTROL);
+        let typing = Self::sheet_typing_live(&s, &h);
+        // The note's field: one line.
+        if s.note_edit.is_some() && typing {
             let sh = self.answers.sheet.as_mut().unwrap();
             let buf = sh.note_edit.as_mut().unwrap();
             match (code, mods) {
-                (KeyCode::Esc, _) | (KeyCode::Char(']' | '5'), KeyModifiers::CONTROL) => {
-                    sh.note_edit = None
-                }
-                (KeyCode::Enter, _) => {
+                _ if esc => sh.note_edit = None,
+                (KeyCode::Enter, m) if m.is_empty() => {
                     sh.note = crate::text::one_line(buf.as_str()).trim().to_string();
                     sh.note_edit = None;
-                    sh.cursor = 0;
-                    // A kept answer's note is the kept answer's: the batch
-                    // sends what the sheet shows.
-                    if sh.kept {
-                        let (ticket, id) = (sh.ticket, sh.id.clone());
-                        let note = Some(sh.note.clone()).filter(|n| !n.is_empty());
-                        for k in &mut self.answers.kept {
-                            if k.ticket == ticket && k.answer.id == id {
-                                k.answer.note = note.clone();
-                            }
-                        }
-                        self.answers.batch_retry = None;
-                    }
                 }
                 (KeyCode::Char('u'), KeyModifiers::CONTROL) => buf.kill_to_start(),
                 (KeyCode::Char('w'), KeyModifiers::CONTROL) => buf.delete_word_back(),
@@ -999,42 +859,39 @@ impl App {
             self.ctx_dirty();
             return Ok(());
         }
-        // The text steps: the person's words alone.
-        if s.is_typing() {
-            let esc = matches!(code, KeyCode::Esc)
-                || (mods == KeyModifiers::CONTROL && matches!(code, KeyCode::Char(']' | '5')));
+        // The text fields: the person's words alone.
+        if typing {
             if esc {
                 self.sheet_back();
+                self.ctx_dirty();
+                return Ok(());
+            }
+            // An empty written answer's Shift+Enter asks the agent first.
+            if shift_enter && s.step == Step::Write && s.field.as_str().trim().is_empty() {
+                self.open_clarify(&h, Back::Write);
                 self.ctx_dirty();
                 return Ok(());
             }
             let sh = self.answers.sheet.as_mut().unwrap();
             let buf = sh.typing().unwrap();
             match (code, mods) {
-                (KeyCode::Enter, KeyModifiers::SHIFT) => buf.newline(),
+                _ if newline => buf.newline(),
                 (KeyCode::Enter, m) if m.is_empty() => {
-                    if buf.as_str().trim().is_empty() {
+                    let words = buf.as_str().trim_end().to_string();
+                    if words.trim().is_empty() {
                         return Ok(());
                     }
-                    match s.step {
-                        Step::Write => {
-                            sh.step = Step::Confirm;
-                            sh.cursor = 0;
-                        }
-                        Step::Clarify(_) => {
-                            let answer = AnswerInput {
-                                id: h.id.clone(),
-                                revision: h.revision,
-                                kind: "clarify".into(),
-                                text: buf.as_str().trim_end().to_string(),
-                                note: None,
-                            };
-                            self.send_answers(s.ticket, s.operation, vec![answer]);
-                            // A question back keeps the cursor on its ask.
-                            self.focus_answer(&h.id);
-                        }
-                        _ => {}
-                    }
+                    let kind = match s.step {
+                        Step::Clarify(_) => "clarify",
+                        _ => "answer",
+                    };
+                    self.send_answer(AnswerInput {
+                        id: h.id.clone(),
+                        revision: h.revision,
+                        kind: kind.into(),
+                        text: words,
+                        note: None,
+                    });
                 }
                 (KeyCode::Char('u'), KeyModifiers::CONTROL) => buf.kill_to_start(),
                 (KeyCode::Char('w'), KeyModifiers::CONTROL) => buf.delete_word_back(),
@@ -1060,21 +917,30 @@ impl App {
             self.ctx_dirty();
             return Ok(());
         }
-        // The list steps.
+        // The rows.
         let rows = self.sheet_rows(&s, &h);
         let n = rows.len().max(1);
         let links = Self::sheet_links(&h);
         let plain = mods.is_empty() || mods == KeyModifiers::SHIFT;
+        let live = s.closed.is_none() && s.revision == h.revision;
         match code {
             KeyCode::Char('n' | 'p') if mods == KeyModifiers::CONTROL && !links.is_empty() => {
                 let sh = self.answers.sheet.as_mut().unwrap();
                 let up = code == KeyCode::Char('p');
                 sh.link = walk_stop(sh.link, links.len(), up);
             }
-            // The picked link's `c` copies it, as a pick's does anywhere.
-            KeyCode::Char('c') if mods.is_empty() && s.link.is_some() => {
+            // The picked link's `c` copies it, as a pick's does anywhere;
+            // with none picked, the person's words that outlived the hand.
+            KeyCode::Char('c') if mods.is_empty() => {
                 if let Some(url) = s.link.and_then(|i| links.get(i)) {
                     self.status = crate::clipboard::copy_status("link", url);
+                } else if Self::sheet_stale(&s, &h) {
+                    let mut words = s.words();
+                    if words.is_empty() {
+                        words =
+                            h.responses.last().map(|r| vec![r.text.clone()]).unwrap_or_default();
+                    }
+                    self.status = crate::clipboard::copy_status("your words", &words.join("\n"));
                 }
             }
             KeyCode::Enter if s.link.is_some() && mods.is_empty() => {
@@ -1085,14 +951,18 @@ impl App {
                     sh.link = None;
                 }
             }
-            KeyCode::Esc => {
+            _ if esc => {
                 if s.link.is_some() {
                     self.answers.sheet.as_mut().unwrap().link = None;
                 } else {
                     self.sheet_back();
                 }
             }
-            KeyCode::Char(']' | '5') if mods == KeyModifiers::CONTROL => self.sheet_back(),
+            KeyCode::Enter if shift_enter => {
+                if live {
+                    self.open_clarify(&h, Back::Choose);
+                }
+            }
             KeyCode::Down | KeyCode::Char('j') if plain => {
                 let sh = self.answers.sheet.as_mut().unwrap();
                 sh.cursor = (sh.cursor + 1).min(n - 1);
@@ -1111,33 +981,25 @@ impl App {
             KeyCode::Char(d @ '1'..='9') if plain && s.step == Step::Choose => {
                 let i = d as usize - '1' as usize;
                 if let Some(row) = rows.iter().find(|r| r.digit == Some(i + 1)) {
+                    if let Some(sh) = self.answers.sheet.as_mut() {
+                        sh.cursor = i;
+                    }
                     self.act_row(row.act.clone())?;
                 }
             }
-            KeyCode::Char('c') if plain && s.step == Step::Choose => {
-                if rows.iter().any(|r| r.act == Act::Clarify) {
-                    self.act_row(Act::Clarify)?;
+            KeyCode::Char('n') if mods.is_empty() && Self::sheet_notes(&s, &h) => {
+                if let Some(sh) = self.answers.sheet.as_mut() {
+                    sh.note_edit = Some(EditBuffer::from_text(sh.note.clone(), NOTE_MAX));
                 }
             }
-            KeyCode::Char('n') if plain && s.step == Step::Confirm => {
-                if rows.iter().any(|r| r.act == Act::Note) {
-                    if let Some(at) = rows.iter().position(|r| r.act == Act::Note) {
-                        self.answers.sheet.as_mut().unwrap().cursor = at;
-                    }
-                    self.act_row(Act::Note)?;
-                }
-            }
-            KeyCode::Char('d') if plain && s.kept && s.step == Step::Confirm => {
-                self.act_row(Act::Discard)?;
-            }
-            KeyCode::Char('X') if h.ask.is_none() => self.act_row(Act::Lower)?,
+            KeyCode::Char('X') if h.ask.is_none() && live => self.act_row(Act::Lower)?,
             _ => {}
         }
         self.ctx_dirty();
         Ok(())
     }
 
-    /// The asks the page's `→ latest ask` rows lead to, in the order the
+    /// The hands the page's `→ latest ask` rows lead to, in the order the
     /// last frame showed them.
     pub(crate) fn visible_latest(&self) -> Vec<String> {
         self.page_visible(false, |on| {
@@ -1160,7 +1022,8 @@ impl App {
         })
     }
 
-    /// A click on a sheet row: the cursor goes there and the row acts.
+    /// A click on an open hand's row: the cursor goes there and the row
+    /// acts.
     pub(crate) fn point_answer(&mut self, row: usize) -> Result<bool> {
         let Some((s, h)) = self.sheet_hand().map(|(s, h)| (s.clone(), h.clone())) else {
             return Ok(false);
@@ -1172,6 +1035,29 @@ impl App {
                 sh.cursor = row;
             }
             app.act_row(r.act)
+        })
+    }
+
+    /// A click on the foot row's `ask … first` (T-1633): the question back,
+    /// on every terminal.
+    pub(crate) fn point_clarify(&mut self) -> Result<bool> {
+        let open = self.sheet_hand().map(|(s, h)| (s.step, s.closed.is_some(), h.clone()));
+        let lit = self.lit_ask().cloned();
+        self.person(|app| {
+            match (open, lit) {
+                (Some((step, false, h)), _) => {
+                    let back = match step {
+                        Step::Write => Back::Write,
+                        Step::Clarify(b) => b,
+                        Step::Choose => Back::Choose,
+                    };
+                    app.open_clarify(&h, back);
+                }
+                (None, Some(h)) => app.open_clarify(&h, Back::Page),
+                _ => {}
+            }
+            app.ctx_dirty();
+            Ok(())
         })
     }
 }

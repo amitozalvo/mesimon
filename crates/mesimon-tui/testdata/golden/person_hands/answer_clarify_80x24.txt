@@ -4,21 +4,21 @@
  REVIEW for >1y ∙ created >1y ago
 
 
-  NEEDS YOU                                                                  2
+  NEEDS YOU                                                                  3
 
   ! Which paper for the winter catalogue?
   ! How many copies should we print?
+  ! What should the back cover say?
 
-  SESSI╭─ ! CLARIFY ∙ ask agy about this ───────────────────────────────╮    1
-       │ Which paper for the winter catalogue?                          │
- ✓ ᐱ ag│                                                                │  >1y
-       │ Your question                                                  │
-  PREVI│ ❯ Is the silk heavier?                                         │
-       │                                                                │
- ▎ ! ag│ agy gets your question with this ask quoted, and is asked to   │
- ▎ Whic│ update the ask or withdraw it. The ask stays open meanwhile.   │
-       ╰──────────────────────────────────────── enter send ∙ esc back ─╯
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y                                              1 of 3
+ ▎ Which paper for the winter catalogue?
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
+ ▎
+ ▎   Ask agy ❯ Is the silk heavier?
+ ▎
+ ▎   agy gets this with the ask quoted; the hand goes back to agy.
 
 
-
- CLARIFY
+ CLARIFY  enter send ∙ shift+enter newline ∙ esc back

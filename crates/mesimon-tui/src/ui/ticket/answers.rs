@@ -1,10 +1,14 @@
-//! The lit ask and its answer sheet (T-1607). A selected typed ask wears a
-//! bar in the needs-you colour down its rows and a bold head that names what
-//! Enter finds; everything else in PREVIEW recedes. Enter hangs a framed
-//! sheet from it, over a page receded whole but for the ask's head and
-//! question. Nothing unsent is ever drawn in the conversation.
+//! The lit hand and its answer, unfolded in place (T-1607, T-1633). A
+//! selected hand wears a bar down its rows, in the needs-you colour while
+//! it waits on the person and faded once it does not, and a bold head that
+//! names what Enter finds; everything else in PREVIEW recedes. Enter grows
+//! the same bar downward: the ask's choices or its field, then a foot row
+//! holding the note and the question back. One structure, one head: no
+//! frame, no second title. Nothing unsent enters a document: the open
+//! hand's rows are spliced in at draw time (`splice`), never laid out into
+//! the conversation's cache.
 use super::*;
-use crate::app::hand_answers::{Act, Row, Sheet, Step};
+use crate::app::hand_answers::{Drawn, DrawnLine, Row, Sheet, Spliced, Step};
 use mesimon_core::person_hand::OpenHand;
 
 /// The bar's glyph: a quarter block, the description bar's stroke, and `|`
@@ -17,13 +21,22 @@ pub(crate) fn bar_char(theme: &crate::theme::Theme) -> char {
     }
 }
 
-fn bar_style(theme: &crate::theme::Theme) -> Style {
-    theme.attn_text().add_modifier(Modifier::BOLD)
+/// The bar's ink: the needs-you colour while the hand waits on the person,
+/// faded once it does not (T-1633): the one saturated colour is never on a
+/// hand that needs no one.
+fn bar_style(theme: &crate::theme::Theme, needs: bool) -> Style {
+    let ink = if needs { theme.attn_text() } else { theme.attn_faded() };
+    ink.add_modifier(Modifier::BOLD)
 }
 
 /// The bar span that takes a lit row's gutter.
-fn bar(theme: &crate::theme::Theme) -> Span<'static> {
-    Span::styled(format!("{} ", bar_char(theme)), bar_style(theme))
+fn bar(theme: &crate::theme::Theme, needs: bool) -> Span<'static> {
+    Span::styled(format!("{} ", bar_char(theme)), bar_style(theme, needs))
+}
+
+/// Whether `h` waits on the person now, as its ink says.
+fn needs(app: &App, h: &OpenHand) -> bool {
+    h.needs_person() && !app.sheet_hand().is_some_and(|(s, o)| o.id == h.id && s.closed.is_some())
 }
 
 /// The words an earlier occurrence's `→ latest ask` row says.
@@ -49,26 +62,20 @@ pub(super) fn latest_row(theme: &crate::theme::Theme, picked: bool) -> Line<'sta
     Line::from(vec![Span::raw(GUTTER), Span::styled(format!("{arrow} {LATEST_WORDS}"), style)])
 }
 
-/// What a lit ask's head says Enter finds, and the key at its right.
-fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
-    let who = app.asker_word(h);
-    let Some(spec) = &h.ask else { return (String::new(), "") };
-    if app.kept_for(&h.id).is_some_and(|k| !app.kept_changed(k)) {
-        return ("kept, not sent".into(), if folded(app, &h.id) { "" } else { "enter review" });
-    }
-    if folded(app, &h.id) {
-        let (what, _) = head_words_open(app, h, spec, who);
-        return (what, "");
-    }
-    head_words_open(app, h, spec, who)
+/// Whether the open hand is `id`'s: its rows unfold under its head.
+pub(super) fn folded(app: &App, id: &str) -> bool {
+    app.sheet_hand().is_some_and(|(s, _)| s.id == id)
 }
 
-fn head_words_open(
-    _app: &App,
-    h: &OpenHand,
-    spec: &mesimon_core::person_hand::AskSpec,
-    who: &str,
-) -> (String, &'static str) {
+/// What a folded lit hand's head says Enter finds, and the key at its right.
+fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
+    let who = app.asker_word(h);
+    let Some(spec) = &h.ask else {
+        return match h.status.as_str() {
+            "" | "open" => (String::new(), "enter answer"),
+            other => status_words(other, who),
+        };
+    };
     match h.status.as_str() {
         "open" => (
             match spec.kind.as_str() {
@@ -79,6 +86,12 @@ fn head_words_open(
             },
             "enter answer",
         ),
+        other => status_words(other, who),
+    }
+}
+
+fn status_words(status: &str, who: &str) -> (String, &'static str) {
+    match status {
         "unsafe_input" => ("held: edit your answer".into(), "enter answer"),
         "queued" | "sending" => (format!("sending to {who}"), ""),
         "waiting" | "delivered" => (format!("waiting for {who}"), ""),
@@ -89,57 +102,87 @@ fn head_words_open(
     }
 }
 
-/// The lit ask's head (State 1): the bar, `! <agent> raised a hand`, its
-/// time, what Enter finds, all bold in the needs-you ink but the time, and
-/// `enter answer` at the right in `dim1`. `width` is the row's cells.
+/// An open hand's head word, where it is not plainly open (T-1633).
+fn open_words(s: &Sheet, h: &OpenHand) -> String {
+    if let Some(closed) = &s.closed {
+        return closed.clone();
+    }
+    if s.revision != h.revision {
+        return "changed".into();
+    }
+    match h.status.as_str() {
+        "unsafe_input" => "held: edit your answer".into(),
+        "delivery_unknown" => "delivery unknown".into(),
+        "asker_unavailable" => "undelivered".into(),
+        "stale" => "target changed".into(),
+        _ => String::new(),
+    }
+}
+
+/// The lit hand's head: the bar, `! <agent> raised a hand`, its time, all
+/// bold in the bar's ink but the time. Folded, it names what Enter finds,
+/// with the key at its right in `dim1`; open, only a state that is not
+/// plainly open, with `i of N` at its right (T-1633). `width` is the row's
+/// cells.
 pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     let theme = &app.theme;
     let now = mesimon_core::clock::now_ms();
-    let ink = theme.attn_text().add_modifier(Modifier::BOLD);
+    let lit = needs(app, h);
+    let ink = bar_style(theme, lit);
     let time = super::super::transcript::when(Some(h.at_ms), now);
-    let (what, key) = head_words(app, h);
+    let open = app.sheet_hand().filter(|(s, _)| s.id == h.id);
+    let (what, right) = match open {
+        Some((s, o)) => {
+            let at = app.hand_place(o).map(|(i, n)| format!("{i} of {n}")).unwrap_or_default();
+            (open_words(s, o), at)
+        }
+        None => {
+            let (what, key) = head_words(app, h);
+            (what, key.to_string())
+        }
+    };
+    let mark = if open.is_some_and(|(s, _)| s.closed.is_some()) {
+        crate::glyphs::lowered_mark(theme.glyph_tier()).to_string()
+    } else {
+        "!".to_string()
+    };
     let mut spans = vec![
-        bar(theme),
-        Span::styled(format!("! {} raised a hand", app.asker_word(h)), ink),
+        bar(theme, lit),
+        Span::styled(format!("{mark} {} raised a hand", app.asker_word(h)), ink),
         Span::styled(format!("  {time}"), theme.dim2()),
     ];
     if !what.is_empty() {
         spans.push(Span::styled(format!(" ∙ {what}"), ink));
     }
     let used = super::super::spans_width(&spans);
-    if !key.is_empty() && used + key.width() + 2 <= width {
-        spans.push(Span::raw(" ".repeat(width - used - key.width())));
-        spans.push(Span::styled(key, theme.dim1()));
+    if !right.is_empty() && used + right.width() + 2 <= width {
+        spans.push(Span::raw(" ".repeat(width - used - right.width())));
+        let style = if open.is_some() { theme.dim2() } else { theme.dim1() };
+        spans.push(Span::styled(right, style));
     }
     Line::from(spans)
 }
 
-/// A lit ask's word rows: the bar where the gutter was.
-pub(super) fn lit_body(app: &App, rows: &mut [Line<'static>]) {
+/// A lit hand's word rows: the bar where the gutter was.
+pub(super) fn lit_body(app: &App, h: &OpenHand, rows: &mut [Line<'static>]) {
+    let lit = needs(app, h);
     for row in rows {
         match row.spans.first_mut() {
-            Some(first) if first.content == GUTTER => *first = bar(&app.theme),
-            _ => row.spans.insert(0, bar(&app.theme)),
+            Some(first) if first.content == GUTTER => *first = bar(&app.theme, lit),
+            _ => row.spans.insert(0, bar(&app.theme, lit)),
         }
     }
 }
 
-/// Whether the sheet is open on `id`: its ask folds to its head and
-/// question.
-pub(super) fn folded(app: &App, id: &str) -> bool {
-    app.sheet_hand().is_some_and(|(s, _)| s.id == id)
-}
-
-/// What a page row's lit ask stamp depends on: the sheet over it, its
-/// state and whether an answer is kept for it.
+/// What a page row's lit hand stamp depends on: its open hand, its state.
 pub(super) fn lit_stamp(app: &App, id: Option<&str>) -> u64 {
     let Some(id) = id else { return 0 };
     let h = app.open_hand(id);
-    crate::text::hash64((
-        folded(app, id),
-        h.map(|h| (h.status.as_str(), h.revision, h.ask.is_some())),
-        app.kept_for(id).map(|k| (k.answer.revision, app.kept_changed(k))),
-    ))
+    let open = app
+        .sheet_hand()
+        .filter(|(s, _)| s.id == id)
+        .map(|(s, o)| (s.closed.clone(), s.revision, app.hand_place(o), o.status.clone()));
+    crate::text::hash64((open, h.map(|h| (h.status.as_str(), h.revision, h.ask.is_some()))))
 }
 
 /// The lit rows on screen inside `area`: the rows whose gutter holds the
@@ -148,11 +191,12 @@ fn lit_rows(f: &mut Frame, app: &App, area: Rect) -> Option<(u16, std::ops::Rang
     let buf = f.buffer_mut();
     let theme = &app.theme;
     let glyph = bar_char(theme).to_string();
-    // The bar stands in the gutter's first cell, in the needs-you ink where
-    // the profile has colour: a bold `|` or `▎` a line of words begins with
-    // is never it.
+    // The bar stands in the gutter's first cell, in the needs-you ink or its
+    // faded twin where the profile has colour: a bold `|` or `▎` a line of
+    // words begins with is never it.
+    let faded = theme.attn_faded().fg;
     let inked = |c: &ratatui::buffer::Cell| {
-        theme.profile == crate::theme::Profile::Mono || c.fg == theme.attn
+        theme.profile == crate::theme::Profile::Mono || c.fg == theme.attn || Some(c.fg) == faded
     };
     let mut found: Option<(u16, u16, u16)> = None;
     for y in area.y..area.bottom() {
@@ -216,11 +260,10 @@ fn recede(
     }
 }
 
-/// The lit ask's page, after everything else is drawn: State 1 recedes the
-/// rest of PREVIEW (`preview`); an open sheet recedes the whole page but the
-/// ask's head and question, then hangs from it.
-pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, two_zone: bool) {
-    let screen = f.area();
+/// The lit hand's page, after everything else is drawn: the rest of
+/// PREVIEW recedes, and an open hand's rows take the pointer and its field
+/// the terminal's cursor.
+pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone: bool) {
     let Some(preview) = preview else { return };
     // A muted conversation (T-1611) is a picture: none of its rows is the
     // pointer's.
@@ -229,69 +272,134 @@ pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, two_zone:
     }
     let lit = lit_rows(f, app, preview);
     let keep_x = preview.x..preview.right();
-    if app.sheet_hand().is_none() {
-        if app.lit_ask().is_some() && lit.is_some() {
-            recede(f, app, preview, lit.clone().map(|(_, rows)| (rows, keep_x)));
+    if app.lit_hand().is_some() || app.sheet_hand().is_some() {
+        if let Some((_, rows)) = lit.clone() {
+            recede(f, app, preview, Some((rows, keep_x)));
         }
-        return;
     }
-    let page = Rect { height: screen.height.saturating_sub(1), ..screen };
-    // The narrow page's sheet stands over the ask and carries its question:
-    // nothing of the page stays lit beside it.
-    let keep = lit.clone().filter(|_| two_zone).map(|(_, rows)| (rows, keep_x.clone()));
-    recede(f, app, page, keep);
-    draw_sheet(f, app, preview, lit, two_zone);
+    let Some((x, rows)) = lit else { return };
+    let Some(drawn) = app.answers.drawn.borrow().clone() else { return };
+    let Some(sp) = app.answers.spliced.get() else { return };
+    // Where the lit run's first drawn row stands in the document: the
+    // window's top where it cuts the run, else the head; a document drawn
+    // under no pager is the run's end on screen.
+    let v = app.preview.view.get();
+    let first = if v.key == Some(sp.key) {
+        v.offset.max(sp.head)
+    } else {
+        (sp.head + sp.run).saturating_sub((rows.end - rows.start) as usize)
+    };
+    let y_of = |doc: usize| -> Option<u16> {
+        let y = rows.start as usize + doc.checked_sub(first)?;
+        (y < rows.end as usize).then_some(y as u16)
+    };
+    let mut hits = app.hits.borrow_mut();
+    let width = preview.right().saturating_sub(x);
+    for (i, d) in drawn.lines.iter().enumerate() {
+        let Some(y) = y_of(sp.at + i) else { continue };
+        if let Some(r) = d.row {
+            hits.record(Rect { x, y, width, height: 1 }, crate::mouse::Target::Answer(r));
+        }
+        if let Some((from, w)) = d.clarify {
+            let rect = Rect { x: x + from, y, width: w.min(width.saturating_sub(from)), height: 1 };
+            hits.record(rect, crate::mouse::Target::AnswerClarify);
+        }
+    }
+    drop(hits);
+    if let Some((line, cell)) = drawn.caret {
+        if let Some(y) = y_of(sp.at + line) {
+            f.set_cursor_position(((x + cell).min(preview.right().saturating_sub(1)), y));
+        }
+    }
 }
 
-/// One drawn line of the sheet's body, and the row it belongs to.
-struct Drawn {
+/// One built line of the open hand, with what the pointer reads off it.
+struct Built {
     line: Line<'static>,
     row: Option<usize>,
+    clarify: Option<(u16, u16)>,
 }
 
-fn words_lines(text: &str, width: usize, style: Style, lead: &str) -> Vec<Drawn> {
+impl Built {
+    fn of(line: Line<'static>) -> Self {
+        Built { line, row: None, clarify: None }
+    }
+}
+
+/// A bar row of `spans`, padded to `width`, `ground` behind all but the bar.
+fn bar_row(
+    theme: &crate::theme::Theme,
+    lit: bool,
+    spans: Vec<Span<'static>>,
+    width: usize,
+    ground: Style,
+) -> Line<'static> {
+    let used = super::super::spans_width(&spans);
+    let mut out = vec![bar(theme, lit)];
+    out.extend(spans.into_iter().map(|s| {
+        let style = ground.patch(s.style);
+        Span::styled(s.content, style)
+    }));
+    if ground != Style::default() {
+        out.push(Span::styled(" ".repeat(width.saturating_sub(used)), ground));
+    }
+    Line::from(out)
+}
+
+fn blank(theme: &crate::theme::Theme, lit: bool) -> Built {
+    Built::of(Line::from(vec![bar(theme, lit)]))
+}
+
+/// Words wrapped under the bar, each line led by `lead`.
+fn words_lines(
+    theme: &crate::theme::Theme,
+    lit: bool,
+    text: &str,
+    width: usize,
+    style: Style,
+    lead: &str,
+) -> Vec<Built> {
     let mut out = Vec::new();
     for para in text.split('\n') {
         let clean = mesimon_core::text::scrub_cells(para, true);
         let rows = crate::peek::wrap(&clean, width.saturating_sub(lead.width()).max(1), usize::MAX);
-        if rows.is_empty() {
-            out.push(Drawn { line: Line::default(), row: None });
-        }
         for r in rows {
-            out.push(Drawn {
-                line: Line::from(vec![Span::raw(lead.to_string()), Span::styled(r, style)]),
-                row: None,
-            });
+            out.push(Built::of(bar_row(
+                theme,
+                lit,
+                vec![Span::raw(lead.to_string()), Span::styled(r, style)],
+                width,
+                Style::default(),
+            )));
         }
     }
     out
 }
 
-fn blank() -> Drawn {
-    Drawn { line: Line::default(), row: None }
-}
-
-/// A selectable row, wrapped, never cut: its lead (`❯` on the cursor's),
-/// its digit or key letter, its words, and its quiet detail and key at the
-/// right of its first line.
-fn row_lines(app: &App, row: &Row, idx: usize, selected: bool, width: usize) -> Vec<Drawn> {
+/// A selectable row, wrapped, never cut: `❯` on the cursor's, its digit,
+/// its words, its quiet detail and the key at its right.
+fn row_lines(
+    app: &App,
+    lit: bool,
+    row: &Row,
+    idx: usize,
+    selected: bool,
+    width: usize,
+) -> Vec<Built> {
     let theme = &app.theme;
     let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { '>' } else { '❯' };
-    let lead = if selected { format!(" {mark} ") } else { "   ".to_string() };
-    let num = match (row.digit, row.act == Act::Clarify) {
-        (Some(d), _) => format!("{d}  "),
-        (None, true) => "c  ".to_string(),
-        _ => String::new(),
-    };
+    let lead = if selected { format!("{mark} ") } else { "  ".to_string() };
+    let num = row.digit.map_or(String::new(), |d| format!("{d}  "));
     let label_style = if selected {
         Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
     } else {
         theme.base()
     };
-    let right = if row.act == Act::Clarify { String::new() } else { row.key.clone() };
-    let detail = row.detail.clone();
+    let ground = if selected { theme.selected_row() } else { Style::default() };
+    let right = row.key.clone();
     let after = |w: &str| if w.is_empty() { 0 } else { w.width() + 2 };
     let room = width.saturating_sub(lead.width() + num.width() + after(&right) + 1).max(8);
+    let detail = row.detail.clone();
     let inline_detail = !detail.is_empty() && row.label.width() + 2 + detail.width() <= room;
     let label_room = if inline_detail { room.saturating_sub(detail.width() + 2) } else { room };
     let words = crate::peek::wrap(
@@ -299,11 +407,10 @@ fn row_lines(app: &App, row: &Row, idx: usize, selected: bool, width: usize) -> 
         label_room.max(1),
         usize::MAX,
     );
-    let row_style = if selected { theme.selected_row() } else { Style::default() };
     let mut out = Vec::new();
     for (i, w) in words.iter().enumerate() {
         let mut spans = vec![
-            Span::styled(if i == 0 { lead.clone() } else { "   ".into() }, label_style),
+            Span::styled(if i == 0 { lead.clone() } else { "  ".into() }, label_style),
             Span::styled(
                 if i == 0 { num.clone() } else { " ".repeat(num.width()) },
                 if selected { label_style } else { theme.dim2() },
@@ -313,106 +420,169 @@ fn row_lines(app: &App, row: &Row, idx: usize, selected: bool, width: usize) -> 
         if i == 0 && inline_detail {
             spans.push(Span::styled(format!("  {detail}"), theme.dim2()));
         }
-        let used = super::super::spans_width(&spans);
         if i == 0 && !right.is_empty() {
+            let used = super::super::spans_width(&spans);
             spans.push(Span::raw(" ".repeat(width.saturating_sub(used + right.width() + 1))));
             spans.push(Span::styled(right.clone(), theme.dim2()));
             spans.push(Span::raw(" "));
-        } else {
-            spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
         }
-        out.push(Drawn { line: Line::from(spans).style(row_style), row: Some(idx) });
+        out.push(Built {
+            line: bar_row(theme, lit, spans, width, ground),
+            row: Some(idx),
+            clarify: None,
+        });
     }
     if !inline_detail && !detail.is_empty() {
         let pad = " ".repeat(lead.width() + num.width());
         for w in crate::peek::wrap(&detail, room.max(1), usize::MAX) {
-            let used = pad.width() + w.width();
-            out.push(Drawn {
-                line: Line::from(vec![
-                    Span::raw(pad.clone()),
-                    Span::styled(w, theme.dim2()),
-                    Span::raw(" ".repeat(width.saturating_sub(used))),
-                ])
-                .style(row_style),
+            let spans = vec![Span::raw(pad.clone()), Span::styled(w, theme.dim2())];
+            out.push(Built {
+                line: bar_row(theme, lit, spans, width, ground),
                 row: Some(idx),
+                clarify: None,
             });
         }
     }
     out
 }
 
-/// A text field's rows: `label`, then the words behind `❯`, at most five
-/// rows, the cursor's row kept in. Returns the lines and where the cursor
-/// stands among them (row, cell).
+/// A text field's rows under the bar: `label ❯ words`, its later rows under
+/// its words, at most five rows, the caret's kept in. Returns the lines and
+/// the caret (line, cell from the bar).
 fn field_lines(
     app: &App,
+    lit: bool,
     label: &str,
     buf: &crate::text::EditBuffer,
     width: usize,
-) -> (Vec<Drawn>, (usize, u16)) {
+) -> (Vec<Built>, (usize, u16)) {
     let theme = &app.theme;
     let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { '>' } else { '❯' };
-    let mut out = vec![Drawn {
-        line: Line::from(Span::styled(
-            format!(" {label}"),
-            theme.dim1().add_modifier(Modifier::BOLD),
-        )),
-        row: None,
-    }];
-    let (rows, cx, cy) = crate::text::edit_rows(buf, width.saturating_sub(4).max(1), 5);
-    for (i, r) in rows.into_iter().enumerate() {
-        out.push(Drawn {
-            line: Line::from(vec![
-                Span::styled(if i == 0 { format!(" {mark} ") } else { "   ".into() }, theme.dim2()),
-                Span::styled(r, theme.base()),
-            ]),
-            row: None,
-        });
-    }
-    (out, (1 + cy, 3 + cx))
-}
-
-/// The sheet's title: `!` in the needs-you colour, the rest `dim1` bold.
-fn title(app: &App, words: String) -> Vec<Span<'static>> {
-    let theme = &app.theme;
-    let mut spans =
-        vec![Span::styled("! ".to_string(), theme.attn_text().add_modifier(Modifier::BOLD))];
-    spans.extend(super::super::dialog::title(&theme.rest, words));
-    spans
-}
-
-/// The ask's place among NEEDS YOU's rows, `1 of 2`.
-fn place(app: &App, h: &OpenHand) -> String {
-    let Some(t) = app.ticket_page() else { return String::new() };
-    let hands = app.visit_hands(t);
-    match hands.iter().position(|v| v.id == h.id) {
-        Some(i) => format!("{} of {}", i + 1, hands.len()),
-        None => String::new(),
-    }
-}
-
-/// The ask's reason, link and forge target, as the sheet carries them.
-fn reason_lines(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Vec<Drawn> {
-    let theme = &app.theme;
-    let Some(spec) = &h.ask else { return Vec::new() };
+    let lead = format!("  {label} {mark} ");
+    let pad = " ".repeat(lead.width());
+    let (rows, cx, cy) =
+        crate::text::edit_rows(buf, width.saturating_sub(lead.width() + 1).max(1), 5);
     let mut out = Vec::new();
-    if !spec.why.trim().is_empty() {
-        out.extend(words_lines(&spec.why, width, theme.dim1(), " "));
+    for (i, r) in rows.into_iter().enumerate() {
+        let head = if i == 0 {
+            vec![
+                Span::raw("  "),
+                Span::styled(label.to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {mark} "), theme.dim2()),
+            ]
+        } else {
+            vec![Span::raw(pad.clone())]
+        };
+        let mut spans = head;
+        spans.push(Span::styled(r, theme.base()));
+        out.push(Built::of(bar_row(theme, lit, spans, width, Style::default())));
     }
-    for (i, url) in crate::app::App::sheet_links(h).iter().enumerate() {
-        let picked = s.link == Some(i);
-        let mut style = theme.dim1().add_modifier(Modifier::UNDERLINED);
-        if picked {
-            style = theme.selected_row().fg(theme.sel.base).add_modifier(Modifier::BOLD);
-        }
-        for w in crate::peek::wrap(url, width.saturating_sub(2).max(1), usize::MAX) {
-            out.push(Drawn {
-                line: Line::from(vec![Span::raw(" "), Span::styled(w, style)]),
-                row: None,
-            });
+    if out.is_empty() {
+        out.push(Built::of(bar_row(
+            theme,
+            lit,
+            vec![
+                Span::raw("  "),
+                Span::styled(label.to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {mark} "), theme.dim2()),
+            ],
+            width,
+            Style::default(),
+        )));
+    }
+    // The bar takes two cells before the lead.
+    (out, (cy, 2 + lead.width() as u16 + cx))
+}
+
+/// The foot row: the note's slot at its left, the question back's offer at
+/// its right (T-1633).
+fn foot_line(
+    app: &App,
+    lit: bool,
+    left: Vec<Span<'static>>,
+    ask: Option<String>,
+    width: usize,
+) -> Built {
+    let theme = &app.theme;
+    let mut spans = vec![Span::raw("  ")];
+    spans.extend(left);
+    let mut clarify = None;
+    if let Some(words) = ask {
+        let used = super::super::spans_width(&spans);
+        let room = width.saturating_sub(used + 1);
+        if words.width() + 2 <= room {
+            let pad = width.saturating_sub(used + words.width() + 1);
+            spans.push(Span::raw(" ".repeat(pad)));
+            // The bar's two cells come first.
+            clarify = Some(((2 + used + pad) as u16, words.width() as u16));
+            spans.push(Span::styled(words, theme.dim2()));
         }
     }
-    if let Some(f) = &spec.forge_target {
+    Built { line: bar_row(theme, lit, spans, width, Style::default()), row: None, clarify }
+}
+
+/// The question back's offer: its key where the terminal spells one, the
+/// words alone on a field with words in it (a click target), none where the
+/// hand cannot be asked about.
+fn ask_words(app: &App, s: &Sheet, h: &OpenHand) -> Option<String> {
+    if s.closed.is_some() || s.revision != h.revision || !crate::app::App::clarifiable(h) {
+        return None;
+    }
+    let who = app.asker_word(h);
+    let key = if app.shift_enter_native() { "shift+enter" } else { "alt+enter" };
+    let typed = s.step == Step::Write && !s.field.as_str().trim().is_empty();
+    let noted = !s.note.is_empty() && s.note_edit.is_none();
+    Some(match (typed, noted) {
+        (true, _) => format!("ask {who} first"),
+        (false, true) => format!("{key} ask {who}"),
+        (false, false) => format!("{key} ask {who} first"),
+    })
+}
+
+/// The words the person's last operation carried, as the recovery states
+/// show them.
+fn sent_words(app: &App, lit: bool, h: &OpenHand, width: usize) -> Vec<Built> {
+    let theme = &app.theme;
+    let mut out = Vec::new();
+    let last = h.responses.last().map(|l| l.operation);
+    for r in h.responses.iter().filter(|r| Some(r.operation) == last) {
+        out.extend(words_lines(theme, lit, &format!("“{}”", r.text), width, theme.base(), "  "));
+        if let Some(n) = &r.note {
+            out.extend(words_lines(theme, lit, &format!("Note: {n}"), width, theme.dim1(), "  "));
+        }
+    }
+    out
+}
+
+/// The person's own unsent words, quoted, as a stale draft shows them.
+fn draft_words(app: &App, lit: bool, s: &Sheet, who: &str, width: usize) -> Vec<Built> {
+    let theme = &app.theme;
+    let mut out = Vec::new();
+    if !s.field.as_str().trim().is_empty() {
+        let w = format!("“{}”", s.field.as_str().trim_end());
+        out.extend(words_lines(theme, lit, &w, width, theme.base(), "  "));
+    }
+    if !s.clarify.as_str().trim().is_empty() {
+        let w = format!("Ask {who}: “{}”", s.clarify.as_str().trim_end());
+        out.extend(words_lines(theme, lit, &w, width, theme.base(), "  "));
+    }
+    if !s.note.trim().is_empty() {
+        let w = format!("Note: {}", s.note.trim());
+        out.extend(words_lines(theme, lit, &w, width, theme.dim1(), "  "));
+    }
+    out
+}
+
+/// The open hand's rows under its words (T-1633): what follows its last
+/// lit row, with its caret. `width` is the row's cells after the bar.
+fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Option<(usize, u16)>) {
+    let theme = &app.theme;
+    let lit = needs(app, h);
+    let who = app.asker_word(h);
+    let rows = app.sheet_rows(s, h);
+    let mut out: Vec<Built> = Vec::new();
+    // A forge ask's exact target, what its grant acts on (T-1607).
+    if let Some(f) = h.ask.as_ref().and_then(|a| a.forge_target.as_ref()) {
         let mut words =
             format!("{} ∙ {} ∙ #{} ∙ head {}", f.action, f.project, f.number, f.head_oid);
         if let Some(run) = f.run {
@@ -421,387 +591,249 @@ fn reason_lines(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Vec<Drawn> 
         if let Some(env) = &f.environment {
             words.push_str(&format!(" ∙ {env}"));
         }
-        out.extend(words_lines(&words, width, theme.dim2(), " "));
+        out.extend(words_lines(theme, lit, &words, width, theme.dim2(), ""));
     }
-    out
-}
-
-/// The sheet's title, body and rows for its step. Returns the lines, the
-/// line the text cursor stands on (row, cell) if a field is open, and the
-/// line of the cursor's row.
-fn sheet_body(
-    app: &App,
-    s: &Sheet,
-    h: &OpenHand,
-    width: usize,
-    with_question: bool,
-) -> (Vec<Span<'static>>, Vec<Drawn>, Option<(usize, u16)>, usize) {
-    let theme = &app.theme;
-    let who = app.asker_word(h);
-    let rows = app.sheet_rows(s, h);
-    let mut lines: Vec<Drawn> = Vec::new();
+    out.push(blank(theme, lit));
     let mut caret = None;
-    let kind = h.ask.as_ref().map_or("", |a| a.kind.as_str());
-    let at = place(app, h);
-    let question = mesimon_core::text::scrub_cells(&h.reason, true);
-    let push_rows = |lines: &mut Vec<Drawn>, gap_before: &[usize]| {
+    let push_rows = |out: &mut Vec<Built>| {
         for (i, r) in rows.iter().enumerate() {
-            if gap_before.contains(&i) {
-                lines.push(blank());
-            }
-            lines.extend(row_lines(
-                app,
-                r,
-                i,
-                s.link.is_none() && i == s.cursor.min(rows.len().saturating_sub(1)),
-                width,
-            ));
+            let selected =
+                s.link.is_none() && s.note_edit.is_none() && i == s.cursor.min(rows.len() - 1);
+            out.extend(row_lines(app, lit, r, i, selected, width));
         }
     };
-    let title_words;
-    if h.ask.is_none() {
-        title_words = title(app, format!("{who} raised a hand ∙ {at}"));
-        lines.extend(words_lines(&format!("{who} gave no choices."), width, theme.dim1(), " "));
-        lines.push(blank());
-        push_rows(&mut lines, &[]);
-    } else if s.revision != h.revision {
-        title_words = title(app, format!("ANSWER {who} ∙ {kind} ∙ changed"));
-        lines.extend(words_lines(
-            &format!("{who} changed this ask since you opened it."),
+    let copy_foot = |out: &mut Vec<Built>| {
+        out.push(blank(theme, lit));
+        out.push(foot_line(
+            app,
+            lit,
+            vec![Span::styled("c copy your words", theme.dim2())],
+            None,
             width,
-            theme.dim1(),
-            " ",
         ));
-        if !s.note.is_empty() || !s.clarify.as_str().is_empty() {
-            lines.extend(words_lines(
-                "Your words are kept for the new one.",
-                width,
-                theme.dim2(),
-                " ",
-            ));
+    };
+    let say = |out: &mut Vec<Built>, words: &str| {
+        out.extend(words_lines(theme, lit, words, width, theme.dim1(), ""));
+    };
+    if s.closed.is_some() {
+        out.pop();
+        say(
+            &mut out,
+            &format!("{who} closed this ask while you wrote. Nothing was sent. Your words:"),
+        );
+        out.extend(draft_words(app, lit, s, who, width));
+        out.push(blank(theme, lit));
+        push_rows(&mut out);
+        copy_foot(&mut out);
+    } else if s.revision != h.revision {
+        out.pop();
+        say(&mut out, &format!("{who} changed this ask since you opened it."));
+        let words = draft_words(app, lit, s, who, width);
+        if !words.is_empty() {
+            say(&mut out, "Your words are kept for the new one:");
+            out.extend(words);
         }
-        lines.push(blank());
-        push_rows(&mut lines, &[]);
-    } else if matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale") {
-        let (name, say) = match h.status.as_str() {
-            "delivery_unknown" => (
-                "DELIVERY UNKNOWN",
-                format!("Your answer may not have reached {who}. The words as sent:"),
-            ),
-            "asker_unavailable" => (
-                "UNDELIVERED",
-                format!("The conversation that asked is gone. Your words are kept:"),
-            ),
-            _ => (
-                "HELD",
-                "The target changed or could not be verified. Your words are kept:".to_string(),
-            ),
-        };
-        title_words = title(app, format!("{name} ∙ {who} ∙ {at}"));
-        lines.extend(words_lines(&say, width, theme.dim1(), " "));
-        for r in h
-            .responses
-            .iter()
-            .filter(|r| Some(r.operation) == h.responses.last().map(|l| l.operation))
-        {
-            lines.extend(words_lines(&r.text, width, theme.base(), " ▎ "));
-            if let Some(n) = &r.note {
-                lines.extend(words_lines(&format!("Note: {n}"), width, theme.dim1(), "   "));
+        out.push(blank(theme, lit));
+        push_rows(&mut out);
+        if !s.words().is_empty() {
+            copy_foot(&mut out);
+        }
+    } else if crate::app::App::recovery(h) {
+        out.pop();
+        let line = match h.status.as_str() {
+            "delivery_unknown" => {
+                format!("Your answer may not have reached {who}. The words as sent:")
             }
+            "asker_unavailable" => {
+                "The conversation that asked is gone. Your words are kept:".into()
+            }
+            _ => "The target changed or could not be verified. Your words are kept:".into(),
+        };
+        say(&mut out, &line);
+        out.extend(sent_words(app, lit, h, width));
+        out.push(blank(theme, lit));
+        push_rows(&mut out);
+        if h.status != "delivery_unknown" {
+            copy_foot(&mut out);
         }
-        lines.push(blank());
-        push_rows(&mut lines, &[]);
     } else {
         match s.step {
             Step::Choose => {
-                title_words = title(app, format!("ANSWER {who} ∙ {kind} ∙ {at}"));
-                if with_question {
-                    lines.extend(words_lines(
-                        &question,
-                        width,
-                        theme.base().add_modifier(Modifier::BOLD),
-                        " ",
-                    ));
+                push_rows(&mut out);
+                let notes = crate::app::App::sheet_notes(s, h);
+                let step = h.ask.as_ref().is_some_and(|a| a.kind == "step");
+                let left: Vec<Span<'static>> = match (&s.note_edit, notes) {
+                    (Some(_), _) => Vec::new(),
+                    (None, true) if s.note.is_empty() => {
+                        let words = if step { "n add what happened" } else { "n add a note" };
+                        vec![Span::styled(words, theme.dim2())]
+                    }
+                    (None, true) => vec![
+                        Span::styled("Note ", theme.dim1().add_modifier(Modifier::BOLD)),
+                        Span::styled(format!("“{}”", s.note), theme.base()),
+                        Span::styled("  n edit", theme.dim2()),
+                    ],
+                    (None, false) => Vec::new(),
+                };
+                out.push(blank(theme, lit));
+                match &s.note_edit {
+                    Some(buf) => {
+                        let (field, (cy, cx)) = field_lines(app, lit, "Note", buf, width);
+                        caret = Some((out.len() + cy, cx));
+                        out.extend(field);
+                    }
+                    None => out.push(foot_line(app, lit, left, ask_words(app, s, h), width)),
                 }
-                lines.extend(reason_lines(app, s, h, width));
-                if !lines.is_empty() {
-                    lines.push(blank());
-                }
-                let clarify = rows.iter().position(|r| r.act == Act::Clarify);
-                push_rows(&mut lines, &clarify.into_iter().filter(|i| *i > 0).collect::<Vec<_>>());
             }
             Step::Write => {
-                title_words = title(app, format!("ANSWER {who} ∙ {kind} ∙ {at}"));
-                if with_question {
-                    lines.extend(words_lines(
-                        &question,
-                        width,
-                        theme.base().add_modifier(Modifier::BOLD),
-                        " ",
-                    ));
-                }
-                lines.extend(reason_lines(app, s, h, width));
                 if h.status == "unsafe_input" {
-                    lines.extend(words_lines(
-                        "Held: these words would run a command in the agent’s pane. Edit them.",
-                        width,
-                        theme.dim1(),
-                        " ",
-                    ));
+                    out.pop();
+                    say(
+                        &mut out,
+                        &format!(
+                            "Held: these words would run a command in {who}’s pane. Edit them."
+                        ),
+                    );
+                    out.push(blank(theme, lit));
                 }
-                if !lines.is_empty() {
-                    lines.push(blank());
+                let (field, (cy, cx)) = field_lines(app, lit, "Your answer", &s.field, width);
+                caret = Some((out.len() + cy, cx));
+                out.extend(field);
+                if let Some(ask) = ask_words(app, s, h) {
+                    out.push(blank(theme, lit));
+                    out.push(foot_line(app, lit, Vec::new(), Some(ask), width));
                 }
-                let (field, (cy, cx)) = field_lines(app, "Your answer", &s.field, width);
-                caret = Some((lines.len() + cy, cx));
-                lines.extend(field);
             }
             Step::Clarify(_) => {
-                title_words = title(app, format!("CLARIFY ∙ ask {who} about this"));
-                lines.extend(words_lines(&question, width, theme.dim1(), " "));
-                lines.push(blank());
-                let (field, (cy, cx)) = field_lines(app, "Your question", &s.clarify, width);
-                caret = Some((lines.len() + cy, cx));
-                lines.extend(field);
-                lines.push(blank());
-                lines.extend(words_lines(
-                    &format!(
-                        "{who} gets your question with this ask quoted, and is asked to update the ask or withdraw it. The ask stays open meanwhile."
-                    ),
+                let label = format!("Ask {who}");
+                let (field, (cy, cx)) = field_lines(app, lit, &label, &s.clarify, width);
+                caret = Some((out.len() + cy, cx));
+                out.extend(field);
+                out.push(blank(theme, lit));
+                let what = if h.ask.is_some() { "the ask" } else { "the hand" };
+                out.extend(words_lines(
+                    theme,
+                    lit,
+                    &format!("{who} gets this with {what} quoted; the hand goes back to {who}."),
                     width,
                     theme.dim2(),
-                    " ",
+                    "  ",
                 ));
-            }
-            Step::Confirm => {
-                let last = rows.first().is_some_and(|r| {
-                    r.label.starts_with("Send both") || r.label.starts_with("Send all")
-                });
-                let state = if s.note_edit.is_some() {
-                    "writing a note".to_string()
-                } else if s.kept {
-                    "kept, not sent".to_string()
-                } else if last {
-                    format!("not sent yet ∙ {at}")
-                } else {
-                    "not sent yet".to_string()
-                };
-                title_words = title(app, format!("YOUR ANSWER TO {who} ∙ {state}"));
-                lines.extend(words_lines(&question, width, theme.dim1(), " "));
-                let words = crate::app::App::sheet_answer_words(s, h);
-                for w in words.split('\n') {
-                    for r in crate::peek::wrap(
-                        &mesimon_core::text::scrub_cells(w, true),
-                        width.saturating_sub(4).max(1),
-                        usize::MAX,
-                    ) {
-                        lines.push(Drawn {
-                            line: Line::from(vec![
-                                Span::raw(" "),
-                                Span::styled(format!("{} ", bar_char(theme)), bar_style(theme)),
-                                Span::styled(r, theme.base().add_modifier(Modifier::BOLD)),
-                            ]),
-                            row: None,
-                        });
-                    }
-                }
-                if last {
-                    let kept: Vec<String> = app
-                        .answers
-                        .kept
-                        .iter()
-                        .filter(|k| {
-                            Some(k.ticket) == app.ticket_page()
-                                && k.by == h.by
-                                && k.conversation == h.conversation
-                                && k.answer.id != h.id
-                        })
-                        .map(|k| match &k.answer.note {
-                            Some(n) => format!("{} ∙ Note: “{n}”", k.answer.text),
-                            None => k.answer.text.clone(),
-                        })
-                        .collect();
-                    lines.push(blank());
-                    for k in kept {
-                        lines.extend(words_lines(
-                            &format!("Kept for {who}: {k}"),
-                            width,
-                            theme.dim1(),
-                            " ",
-                        ));
-                    }
-                }
-                lines.push(blank());
-                // The rows, the note row a field while it is written.
-                for (i, r) in rows.iter().enumerate() {
-                    if r.act == Act::Note {
-                        if let Some(buf) = &s.note_edit {
-                            let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii {
-                                '>'
-                            } else {
-                                '❯'
-                            };
-                            let lead = format!(" {mark} Note: ");
-                            let (shown, x) = crate::text::edit_window(
-                                buf.as_str(),
-                                buf.width_before_cursor(),
-                                width.saturating_sub(lead.width() + 1).max(1),
-                            );
-                            caret = Some((lines.len(), lead.width() as u16 + x));
-                            let used = lead.width() + shown.width();
-                            lines.push(Drawn {
-                                line: Line::from(vec![
-                                    Span::styled(
-                                        lead,
-                                        Style::default()
-                                            .fg(theme.sel.base)
-                                            .add_modifier(Modifier::BOLD),
-                                    ),
-                                    Span::styled(shown, theme.base()),
-                                    Span::raw(" ".repeat(width.saturating_sub(used))),
-                                ])
-                                .style(theme.selected_row()),
-                                row: Some(i),
-                            });
-                            continue;
-                        }
-                    }
-                    let selected = s.note_edit.is_none()
-                        && s.link.is_none()
-                        && i == s.cursor.min(rows.len().saturating_sub(1));
-                    lines.extend(row_lines(app, r, i, selected, width));
-                }
             }
         }
     }
     if !app.answers.error.is_empty() {
-        lines.push(blank());
-        lines.extend(words_lines(&app.answers.error, width, theme.err_text(), " "));
+        out.extend(words_lines(theme, lit, &app.answers.error, width, theme.err_text(), "  "));
     }
-    // The line kept in view: a picked link's, else the cursor's row's.
-    let picked = s.link.and_then(|i| crate::app::App::sheet_links(h).get(i).cloned());
-    let link_line = picked.and_then(|url| {
-        let head: String = url.chars().take(24).collect();
-        lines.iter().position(|d| {
-            d.line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>().contains(&head)
-        })
-    });
-    let cursor_line = link_line
-        .or_else(|| lines.iter().position(|d| d.row == Some(s.cursor)))
-        .or(caret.map(|(y, _)| y))
-        .unwrap_or(0);
-    (title_words, lines, caret, cursor_line)
+    (out, caret)
 }
 
-/// Where the sheet stands (State 2's placer): on a two-zone page inside
-/// the conversation zone, at most `dialog::MAX_W` wide, hung one row under
-/// the ask's lit rows from its bar, or clamped upward inside the zone; on
-/// the narrow page under NEEDS YOU, centred. The footer and the row above
-/// it stay the page's. Returns the area and whether it hangs from the ask.
-fn placed(
-    app: &App,
-    screen: Rect,
-    zone: Rect,
-    lit: Option<(u16, std::ops::Range<u16>)>,
-    rows: u16,
-    two_zone: bool,
-) -> (Rect, bool) {
-    let limit = screen.bottom().saturating_sub(2);
-    let want_h = rows + 2;
-    if two_zone {
-        // Its left edge one cell before the bar, so the notch in its top
-        // edge stands under the bar it hangs from.
-        let x = lit.as_ref().map_or(zone.x, |(x, _)| x.saturating_sub(1)).max(screen.x);
-        let mut w = (super::super::dialog::MAX_W + 2).min(zone.right().saturating_sub(x));
-        let x = if w < 40 {
-            w = (super::super::dialog::MAX_W + 2).min(zone.width);
-            zone.x
-        } else {
-            x
-        };
-        let top = zone.y;
-        let below = lit.as_ref().map_or(top, |(_, r)| r.end);
-        if below + want_h <= limit {
-            return (Rect { x, y: below, width: w, height: want_h }, lit.is_some());
-        }
-        let h = want_h.min(limit.saturating_sub(top));
-        let y = limit.saturating_sub(h).max(top);
-        return (Rect { x, y, width: w, height: h.max(3) }, false);
-    }
-    let w = (super::super::dialog::MAX_W + 2).min(screen.width.saturating_sub(2));
-    let x = screen.x + screen.width.saturating_sub(w) / 2;
-    let top = app.needs_you_bottom.get().map_or(zone.y, |y| y + 1).min(limit.saturating_sub(3));
-    let h = want_h.min(limit.saturating_sub(top)).max(3);
-    (Rect { x, y: top, width: w, height: h }, false)
+/// The row an open hand's lines keep in view: its caret's, else its cursor
+/// row's, else its last.
+fn active_line(lines: &[Built], caret: Option<(usize, u16)>, cursor: usize) -> usize {
+    caret
+        .map(|(y, _)| y)
+        .or_else(|| lines.iter().rposition(|b| b.row == Some(cursor)))
+        .unwrap_or(lines.len().saturating_sub(1))
 }
 
-fn draw_sheet(
-    f: &mut Frame,
+/// The open hand's rows spliced into `rows` (T-1633), the document drawn
+/// under pager `key`: after the lit run (its head and words), so the
+/// structure is the hand's own. A run taller than the room the page last
+/// gave it keeps its head and shows the rest as a window around the active
+/// line, a cue row at each cut edge. `None` where no hand is open in it.
+pub(super) fn splice(
     app: &App,
-    zone: Rect,
-    lit: Option<(u16, std::ops::Range<u16>)>,
-    two_zone: bool,
-) {
-    let Some((s, h)) = app.sheet_hand() else { return };
+    key: u64,
+    rows: &[Line<'static>],
+    width: usize,
+) -> Option<(Vec<Line<'static>>, Spliced)> {
+    let (s, h) = app.sheet_hand()?;
     let theme = &app.theme;
-    let screen = f.area();
-    let inner_w = usize::from(super::super::dialog::MAX_W)
-        .min(usize::from(if two_zone { zone.width } else { screen.width }).saturating_sub(4));
-    let (title_words, lines, caret, cursor_line) = sheet_body(app, s, h, inner_w, !two_zone);
-    let (area, hung) = placed(app, screen, zone, lit.clone(), lines.len() as u16, two_zone);
-    let scope = if s.link.is_some() {
-        mesimon_core::keymap::Scope::Link
+    let glyph = format!("{} ", bar_char(theme));
+    let is_bar = |l: &Line<'static>| l.spans.first().is_some_and(|sp| sp.content == glyph);
+    let head = rows.iter().position(|l| is_bar(l))?;
+    let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
+    let (lines, caret) = block(app, s, h, width);
+    let room = app.answers.room.get().max(4);
+    let body = end - head - 1;
+    let mut drawn = Drawn::default();
+    let (insert, removed) = if 1 + body + lines.len() <= room {
+        drawn.caret = caret;
+        drawn.lines = lines.iter().map(|b| DrawnLine { row: b.row, clarify: b.clarify }).collect();
+        (lines.into_iter().map(|b| b.line).collect::<Vec<_>>(), 0)
     } else {
-        app.sheet_scope().unwrap_or(mesimon_core::keymap::Scope::Answer)
-    };
-    let inner_w = usize::from(area.width.saturating_sub(2));
-    let tail = super::super::dialog::keys(app, scope, &theme.rest, inner_w.saturating_sub(4));
-    let inner = super::super::dialog::frame(
-        f,
-        app,
-        area,
-        None,
-        &theme.rest,
-        super::super::dialog::Edges { title: title_words, tail },
-    );
-    if hung && theme.glyph_tier() == crate::glyphs::Tier::Unicode {
-        if let Some((x, _)) = lit {
-            let g = crate::glyphs::frame_set(theme.glyph_tier());
-            let nx = x.clamp(area.x + 1, area.right().saturating_sub(2));
-            let cell = &mut f.buffer_mut()[(nx, area.y)];
-            if cell.symbol().chars().eq([g.h]) {
-                cell.set_char(g.up);
+        // The head stays; the ask's words and the rows scroll under it.
+        let mut all: Vec<Built> = rows[head + 1..end].iter().cloned().map(Built::of).collect();
+        let off = all.len();
+        all.extend(lines);
+        let active = active_line(&all, caret.map(|(y, x)| (y + off, x)), s.cursor);
+        let want = room - 1;
+        let lit = needs(app, h);
+        let cue = |n: usize, up: bool| {
+            let arrow = match (theme.glyph_tier() == crate::glyphs::Tier::Ascii, up) {
+                (true, true) => "^",
+                (true, false) => "v",
+                (false, true) => "↑",
+                (false, false) => "↓",
+            };
+            let words = if n == 1 { "1 more row".to_string() } else { format!("{n} more rows") };
+            let spans = vec![Span::styled(format!("  {arrow} {words}"), theme.dim2())];
+            bar_row(theme, lit, spans, width, Style::default())
+        };
+        // The window under the head, a cue row taking each cut edge's place,
+        // moved until the active line is inside it with a line after it.
+        let total = all.len();
+        let shown_of = |from: usize| {
+            let avail = want - usize::from(from > 0);
+            avail - usize::from(from + avail < total)
+        };
+        let mut from = (active + 2).saturating_sub(want).min(total.saturating_sub(want));
+        loop {
+            let n = shown_of(from);
+            if active >= from + n {
+                from += active + 1 - (from + n);
+            } else if active < from {
+                from = active;
+            } else {
+                break;
             }
         }
-    }
-    // A list taller than its room scrolls, the cursor's line kept in.
-    let room = usize::from(inner.height);
-    let first = if lines.len() <= room {
-        0
-    } else {
-        let end = lines
-            .iter()
-            .rposition(|d| d.row.is_some_and(|r| Some(r) == lines[cursor_line].row))
-            .unwrap_or(cursor_line);
-        (end + 1).saturating_sub(room).min(lines.len() - room)
+        let shown_n = shown_of(from);
+        let top_cut = from > 0;
+        let mut out = Vec::new();
+        let mut meta = Vec::new();
+        if top_cut {
+            out.push(cue(from, true));
+            meta.push(DrawnLine { row: None, clarify: None });
+        }
+        let stop = (from + shown_n).min(all.len());
+        for (i, b) in all.iter().enumerate().take(stop).skip(from) {
+            if let Some((y, x)) = caret {
+                if i == y + off {
+                    drawn.caret = Some((meta.len(), x));
+                }
+            }
+            out.push(b.line.clone());
+            meta.push(DrawnLine { row: b.row, clarify: b.clarify });
+        }
+        if stop < all.len() {
+            out.push(cue(all.len() - stop, false));
+            meta.push(DrawnLine { row: None, clarify: None });
+        }
+        drawn.lines = meta;
+        (out, body)
     };
-    let mut hits = app.hits.borrow_mut();
-    let mut shown = Vec::new();
-    for (i, d) in lines.iter().enumerate().skip(first).take(room) {
-        if let Some(r) = d.row {
-            let y = inner.y + (i - first) as u16;
-            hits.record(Rect { y, height: 1, ..inner }, crate::mouse::Target::Answer(r));
-        }
-        shown.push(d.line.clone());
-    }
-    drop(hits);
-    f.render_widget(Paragraph::new(shown), inner);
-    if let Some((y, x)) = caret {
-        if y >= first && y < first + room {
-            let at = (inner.x + x.min(inner.width.saturating_sub(1)), inner.y + (y - first) as u16);
-            f.set_cursor_position(at);
-        }
-    }
+    let mut doc: Vec<Line<'static>> = Vec::with_capacity(rows.len() + insert.len());
+    doc.extend(rows[..end - removed].iter().cloned());
+    let inserted = insert.len();
+    doc.extend(insert);
+    doc.extend(rows[end..].iter().cloned());
+    *app.answers.drawn.borrow_mut() = Some(drawn);
+    let run = end - removed - head + inserted;
+    let spliced = Spliced { key, head, run, at: end - removed, removed, inserted };
+    app.answers.spliced.set(Some(spliced));
+    Some((doc, spliced))
 }
 
 #[cfg(test)]
@@ -810,9 +842,10 @@ mod tests {
     use crate::theme::{Flavor, Profile, Theme};
 
     /// The lit rows are the gutter's bar alone: a bold bar glyph a line of
-    /// words begins with, or one in another ink, is never taken for it.
+    /// words begins with, or one in another ink, is never taken for it; the
+    /// faded bar of a hand that waits on no one is (T-1633).
     #[test]
-    fn the_lit_rows_are_the_gutters_needs_you_bar_alone() {
+    fn the_lit_rows_are_the_gutters_bar_alone() {
         for profile in [Profile::TrueColor, Profile::Mono] {
             let app = App::for_test(Default::default(), Theme::new(Flavor::Graphite, profile));
             let mut terminal =
@@ -825,16 +858,15 @@ mod tests {
                     let glyph = bar_char(theme).to_string();
                     let buf = f.buffer_mut();
                     // A content line two cells in, bold in the needs-you ink.
-                    buf[(area.x + 2, 2)].set_symbol(&glyph).set_style(bar_style(theme));
+                    buf[(area.x + 2, 2)].set_symbol(&glyph).set_style(bar_style(theme, true));
                     // One in the gutter, bold, another ink (a tag's stripe).
                     if theme.has_colour() {
                         buf[(area.x, 3)]
                             .set_symbol(&glyph)
                             .set_style(theme.base().add_modifier(Modifier::BOLD));
                     }
-                    for y in 5..7 {
-                        buf[(area.x, y)].set_symbol(&glyph).set_style(bar_style(theme));
-                    }
+                    buf[(area.x, 5)].set_symbol(&glyph).set_style(bar_style(theme, true));
+                    buf[(area.x, 6)].set_symbol(&glyph).set_style(bar_style(theme, false));
                     found = lit_rows(f, &app, area);
                 })
                 .unwrap();

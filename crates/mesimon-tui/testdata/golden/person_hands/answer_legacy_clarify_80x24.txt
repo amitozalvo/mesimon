@@ -1,0 +1,24 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Which paper for the winter catalogue?
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y
+ ▎ Which paper for the winter catalogue?
+ ▎
+ ▎   Ask agy ❯ Ship to the warehouse unless it is over 20 kg.
+ ▎
+ ▎   agy gets this with the hand quoted; the hand goes back to agy.
+
+
+
+
+
+ CLARIFY  enter send ∙ shift+enter newline ∙ esc back

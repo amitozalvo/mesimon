@@ -4,18 +4,18 @@
  REVIEW for >1y ∙ created >1y ago
 
 
-  PREVIEW                                                                                  NEEDS YOU                 1
+  PREVIEW                                                                                  NEEDS YOU                 0
 
  ▎ ! agy raised a hand  >1y ∙ delivery unknown                                             ! Which paper for the wint~
  ▎ Which paper for the winter catalogue?
-╭┴ ! DELIVERY UNKNOWN ∙ agy ∙ 1 of 1 ────────────────────────────╮                         SESSIONS                  1
-│ Your answer may not have reached agy. The words as sent:       │
-│ ▎ Silk                                                         │                        ✓ ᐱ agy                  >1y
-│   Note: Heavier stock please.                                  │
-│                                                                │
-│ ❯ Resend  it may reach agy twice                               │
-│   Close                                                    esc │
-╰───────────────────────── ↑↓ choose ∙ enter select ∙ esc close ─╯
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.                           SESSIONS                  1
+ ▎ Your answer may not have reached agy. The words as sent:
+ ▎   “Silk”                                                                               ✓ ᐱ agy                  >1y
+ ▎   Note: Heavier stock please.
+ ▎
+ ▎ ❯ Resend  it may reach agy twice
+ ▎   Close                                                                         esc
+
 
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ANSWER                                                                                                          ? keys
+ ANSWER  ↑↓ choose ∙ enter select ∙ c copy ∙ esc close                                                           ? keys

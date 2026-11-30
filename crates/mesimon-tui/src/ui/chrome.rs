@@ -804,7 +804,7 @@ fn footer_spans(
     tier: crate::glyphs::Tier,
     budget: usize,
 ) -> Vec<Span<'static>> {
-    spell(items, ink, budget, true, |b| {
+    spell(items, ink, budget, true, ctx.shift_enter_native, |b| {
         let fact = b.prio == 0 && keymap::ticket_fact(b, ctx).is_some();
         match (b.verb, fact) {
             (keymap::Verb::Links, true) => {
@@ -827,7 +827,7 @@ pub(super) fn hint_spans(
     ink: &Ramp,
     budget: usize,
 ) -> Vec<Span<'static>> {
-    spell(items, ink, budget, false, |b| word_with_count(b, ctx))
+    spell(items, ink, budget, false, ctx.shift_enter_native, |b| word_with_count(b, ctx))
 }
 
 /// A hint's word, with the one count a `&'static` hint cannot carry: the
@@ -849,6 +849,7 @@ fn spell(
     ink: &Ramp,
     budget: usize,
     top_only: bool,
+    native: bool,
     word_of: impl Fn(&Binding) -> std::borrow::Cow<'static, str>,
 ) -> Vec<Span<'static>> {
     let key = Style::default().fg(ink.base).add_modifier(Modifier::BOLD);
@@ -858,7 +859,11 @@ fn spell(
     let mut used = 0usize;
     for b in items {
         let hint = word_of(b);
-        let w = b.show.width() + 1 + hint.width();
+        // Where the terminal sends a plain Enter for Shift+Enter, its key is
+        // spelled Alt+Enter, whose Escape + Return arrives as the same atom
+        // (T-1633): a hint never names a press that would act as Enter.
+        let show = if !native && b.show == "shift+enter" { "alt+enter" } else { b.show };
+        let w = show.width() + 1 + hint.width();
         let add = if out.is_empty() { w } else { w + 3 };
         if used + add > budget {
             if top_only {
@@ -871,17 +876,17 @@ fn spell(
         }
         // A binding with no key is a statement the keys after it act on
         // (the answers kept on a ticket page, T-1607).
-        if b.show.is_empty() {
+        if show.is_empty() {
             out.push(Span::styled(hint.to_string(), word));
             used += add - 1;
             continue;
         }
-        out.push(Span::styled(b.show.to_string(), key));
+        out.push(Span::styled(show.to_string(), key));
         out.push(Span::styled(format!(" {hint}"), word));
         used += add;
         // Spelled, so clickable wherever it lands whole (T-716).
         if let Some(k) = keymap::click_key(b) {
-            crate::mouse::note_hint(b.show, &hint, k);
+            crate::mouse::note_hint(show, &hint, k);
         }
     }
     out
@@ -903,7 +908,6 @@ pub(super) fn key_spans(items: &[&Binding], style: Style, budget: usize) -> Vec<
 /// then carries only the mode chip and the right cluster.
 fn dialog_open(app: &App) -> bool {
     app.tag_armed.is_some()
-        || (matches!(app.mode, Mode::Normal) && app.sheet_scope().is_some())
         || matches!(
             app.mode,
             Mode::Menu { .. }

@@ -1,0 +1,159 @@
+//! T-1633: the person's question back about a hand of words alone, at the
+//! writer. It gives the hand to its agent (`waiting`, the card no longer
+//! lit), and the agent's next raise renews it under its id, however made.
+use super::*;
+
+fn call(d: &mut Daemon, principal: Principal, wire: Value) -> Value {
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let command = serde_json::from_value(wire.clone()).unwrap_or_else(|e| panic!("{wire}: {e}"));
+    serde_json::to_value(d.handle(Envelope { principal, command }, &Arc::new(Mutex::new(stream))))
+        .unwrap()
+}
+
+fn clarify(t: ulid::Ulid, id: &str, revision: u64, note: Option<&str>) -> Value {
+    let mut a = json!({"id":id,"revision":revision,"kind":"clarify","text":"Which warehouse?"});
+    if let Some(n) = note {
+        a["note"] = json!(n);
+    }
+    json!({"cmd":"send_hand_answers","ticket":t,"operation":uuid::Uuid::new_v4(),"answers":[a]})
+}
+
+fn failed(actual: &Value, contains: &str) {
+    assert_eq!(actual["resp"], "err", "{actual}");
+    assert!(actual["message"].as_str().unwrap().to_lowercase().contains(contains), "{actual}");
+}
+
+/// A hand of words alone raised by `s`'s live conversation, its id.
+fn plain(d: &mut Daemon, t: ulid::Ulid, s: uuid::Uuid, reason: &str) -> String {
+    let r =
+        d.edit_person_hand(&Principal::Agent { session: s }, t, Edit::Raise { reason, id: None });
+    let Response::AgentHandReceipt { id, .. } = r else { panic!("{r:?}") };
+    id
+}
+
+fn hand<'a>(d: &'a Daemon, t: ulid::Ulid, id: &str) -> &'a mesimon_core::person_hand::OpenHand {
+    d.board.ticket(t).unwrap().open_hands.iter().find(|h| h.id == id).expect("open")
+}
+
+#[test]
+fn a_question_back_gives_a_plain_hand_to_its_agent_and_its_raise_renews_it() {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let id = plain(d, t, s, "Ship to the shop or the warehouse?");
+        assert!(!hand(d, t, &id).conversation.is_empty(), "the raising conversation is kept");
+        // A note goes with no question back; the question alone is taken.
+        failed(&call(d, Principal::Local, clarify(t, &id, 0, Some("soon"))), "note");
+        // Only a question back: a plain hand takes nothing else.
+        let mut answer = clarify(t, &id, 0, None);
+        answer["answers"][0]["kind"] = json!("answer");
+        failed(&call(d, Principal::Local, answer), "lower");
+        let sent = call(d, Principal::Local, clarify(t, &id, 0, None));
+        assert_eq!(sent["status"], "queued", "{sent}");
+        assert!(!hand(d, t, &id).needs_person(), "the card is no longer the person's");
+        // Lowered once its words have arrived, never while on their way.
+        let lower = json!({"cmd":"lower_hand_by_id","ticket":t,"hand":id});
+        failed(&call(d, Principal::Local, lower), "on the way");
+        // Arrived: the agent holds it; the same words raised again renew it.
+        let mut hands = d.board.ticket(t).unwrap().person_hands();
+        hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = "waiting".into();
+        d.save_person_hands(t, hands).unwrap();
+        let r = d.edit_person_hand(
+            &Principal::Agent { session: s },
+            t,
+            Edit::Raise { reason: "Ship to the shop or the warehouse?", id: None },
+        );
+        let Response::AgentHandReceipt { id: again, status, .. } = r else { panic!("{r:?}") };
+        assert_eq!((again.as_str(), status.as_str()), (id.as_str(), "renewed"));
+        let h = hand(d, t, &id);
+        assert!(h.needs_person() && h.history.len() == 1, "{h:?}");
+        // The asker's own read says a waiting hand waits on it, and an open one does not.
+        let read =
+            mesimon_core::person_hand::for_asker(&d.board.ticket(t).unwrap().person_hands(), s, 0);
+        assert!(read.iter().all(|h| h.get("status").is_none_or(|v| v != "waiting")), "{read:?}");
+    });
+}
+
+#[test]
+fn a_plain_hand_raised_before_its_conversation_was_kept_takes_no_question_back() {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let id = plain(d, t, s, "Ship?");
+        let mut hands = d.board.ticket(t).unwrap().person_hands();
+        hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.conversation.clear();
+        d.save_person_hands(t, hands).unwrap();
+        failed(&call(d, Principal::Local, clarify(t, &id, 0, None)), "conversation unknown");
+        assert!(hand(d, t, &id).needs_person());
+    });
+}
+
+#[test]
+fn an_ask_renews_a_waiting_plain_hand_into_itself_and_new_words_renew_it_too() {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        for typed in [false, true] {
+            let id = plain(d, t, s, &format!("Ship? {typed}"));
+            assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
+            let mut hands = d.board.ticket(t).unwrap().person_hands();
+            hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status =
+                "waiting".into();
+            d.save_person_hands(t, hands).unwrap();
+            let renewed = if typed {
+                call(
+                    d,
+                    Principal::Agent { session: s },
+                    json!({"cmd":"agent_hand","operation":uuid::Uuid::new_v4(),
+                        "reason":"Which warehouse?",
+                        "ask":{"kind":"decision","why":"Both are open.","options":["North","South"]}}),
+                )
+            } else {
+                let r = d.edit_person_hand(
+                    &Principal::Agent { session: s },
+                    t,
+                    Edit::Raise { reason: "Ship to the north warehouse?", id: None },
+                );
+                let Response::AgentHandReceipt { id, status, .. } = r else { panic!("{r:?}") };
+                json!({"id":id,"status":status})
+            };
+            assert_eq!(renewed["id"], json!(id), "{typed}: {renewed}");
+            assert_eq!(renewed["status"], "renewed", "{typed}: {renewed}");
+            let h = hand(d, t, &id);
+            assert_eq!(h.ask.is_some(), typed);
+            assert!(h.needs_person() && h.history.len() == 1, "{h:?}");
+            // Lowered for the next round.
+            if !typed {
+                let lower = json!({"cmd":"agent_lower_hand","id":id});
+                let done = call(d, Principal::Agent { session: s }, lower);
+                assert_ne!(done["resp"], "err", "{done}");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_crown_watching_since_the_raise_never_takes_its_renewal() {
+    with_hand(|d, t, s| {
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let id = plain(d, t, s, "Ship?");
+        assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
+        let mut hands = d.board.ticket(t).unwrap().person_hands();
+        hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = "waiting".into();
+        d.save_person_hands(t, hands).unwrap();
+        // The crown watches the ticket now: a fresh raise would be its, but
+        // the renewal of the person's hand stays the person's.
+        let crown = ulid::Ulid::from(2u128);
+        let mut holder = worker_ticket(crown, "TODO", "a");
+        holder.short_key = "T-2".into();
+        d.board.tickets.push(holder);
+        d.board.crown = Some(crown);
+        d.crown_watched.insert(t);
+        let r = d.edit_person_hand(
+            &Principal::Agent { session: s },
+            t,
+            Edit::Raise { reason: "Ship north?", id: None },
+        );
+        let Response::AgentHandReceipt { id: again, status, .. } = r else { panic!("{r:?}") };
+        assert_eq!((again.as_str(), status.as_str()), (id.as_str(), "renewed"));
+        assert!(hand(d, t, &id).needs_person());
+        assert!(!d.crown_wakes.iter().any(|w| w.worker == t), "no crown wake for it");
+    });
+}

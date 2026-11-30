@@ -192,6 +192,8 @@ class AnswerVerdicts(unittest.TestCase):
         self.assertEqual(ids["PH5"]["checks"][-1], "person_hand:clarify")
         self.assertIn(hands.ANSWERS["note"]["first"], ids["PH4"]["brief"])
         self.assertIn(hands.ANSWERS["clarify"]["first"], ids["PH5"]["brief"])
+        self.assertEqual(ids["PH6"]["checks"][-1], "person_hand:plain_clarify")
+        self.assertIn(hands.ANSWERS["plain_clarify"]["first"], ids["PH6"]["brief"])
 
 
 class UploadVerdicts(unittest.TestCase):
@@ -199,21 +201,22 @@ class UploadVerdicts(unittest.TestCase):
         self.u = load("uploads", HERE / "rig/uploads.py")
         self.review = {"no_unnecessary_questions": True, "native_calls_and_receipts": "native rows 3, 7, 11",
                        "unnecessary_questions": "all turns inspected", "amount_hand": "amount",
-                       "focused_hands_sufficient": True, "cancel_kept_draft_unsent": True,
+                       "focused_hands_sufficient": True, "cancel_draft_unsent": True,
                        "csv_matches_my_choices": True}
         def hand(hid):
             return {"id":hid, "revision":1, "reason":hid, "ask":{"why":"The profile selects one."},
                     "status":"open", "by":"agent:seat"}
         amount, ref = hand("amount"), hand("reference")
         renewed = dict(amount, revision=3, ask={"why": "18.45 in decimal or 1845 in cents."})
+        # T-1633: each answer is its own operation, sent as it is chosen.
         def answered(h, words):
             return dict(h, status="delivered", responses=[{"revision":h["revision"], "kind":"answer",
-                        "operation":"batch", "text":words, "recipient":{"session":"seat"}}])
+                        "operation":"op-" + h["id"], "text":words, "recipient":{"session":"seat"}}])
         self.stages = [[amount,ref], [dict(amount,status="waiting"),ref], [ref,renewed],
                        [answered(ref,"Invoice number"),answered(renewed,"Integer cents")]]
         self.words = [self.u.title("october"),
                       self.u.FOLLOW + "\n> amount\nUpdate this ask or withdraw it if resolved.",
-                      "Integer cents\nInvoice number"]
+                      "Invoice number", "Integer cents"]
 
     def grade(self, **changes):
         args = dict(month="october", stages=self.stages, final=self.u.expected("october"),
@@ -233,8 +236,9 @@ class UploadVerdicts(unittest.TestCase):
             stages[2][1][field] = val
             with self.assertRaises(AssertionError):
                 self.grade(stages=stages)
+        # One operation for both is the retired batch.
         stages = copy.deepcopy(self.stages)
-        stages[-1][0]["responses"][0]["operation"] = "other"
+        stages[-1][0]["responses"][0]["operation"] = stages[-1][1]["responses"][0]["operation"]
         with self.assertRaises(AssertionError):
             self.grade(stages=stages)
 
@@ -243,17 +247,17 @@ class UploadVerdicts(unittest.TestCase):
         quoted = ("What would the first amount look like each way?\n"
                   "> Which unit?\n> The first amount is 18.45.\n"
                   "Update this ask or withdraw it if resolved.")
-        words = [self.words[0], quoted, self.words[2]]
+        words = [self.words[0], quoted, *self.words[2:]]
         self.grade(user_words=words)
         # The plain question alone is the retired client-side switch.
         for wrong in [self.u.FOLLOW, quoted + "\n", quoted.replace("unit?", "currency?")]:
             with self.assertRaises(AssertionError):
-                self.grade(user_words=[words[0], wrong, words[2]])
+                self.grade(user_words=[words[0], wrong, *words[2:]])
 
-    def test_a_batch_members_note_is_on_its_own_line_after_its_answer(self):
+    def test_an_answers_note_is_on_its_own_line_after_it(self):
         stages = copy.deepcopy(self.stages)
         stages[-1][1]["responses"][0]["note"] = "The importer rounds."
-        noted = [self.words[0], self.words[1], "Integer cents\nNote: The importer rounds.\nInvoice number"]
+        noted = [self.words[0], self.words[1], "Invoice number", "Integer cents\nNote: The importer rounds."]
         self.grade(stages=stages, user_words=noted)
         with self.assertRaises(AssertionError):
             self.grade(stages=stages)

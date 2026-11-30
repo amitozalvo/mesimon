@@ -278,6 +278,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     // gate on extended keys; Escape + Return is supported independently.
     app.rich_keys = kitty_keyboard_supported();
     app.legacy_shift_enter = term_program.as_deref() == Some("Apple_Terminal");
+    app.apple_terminal = app.legacy_shift_enter;
     // The intro (T-869): a machine that never saw it, the installer's or
     // this, sees it here once, before the board's first frame.
     intro::before_board(&mut terminal, &app.theme)?;

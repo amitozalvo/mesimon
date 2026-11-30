@@ -1,0 +1,24 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  3
+
+  ! Which paper for the winter catalogue?
+  ! How many copies should we print?
+  ! What should the back cover say?
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y                                              1 of 3
+ ▎ Which paper for the winter catalogue?
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
+ ▎
+ ▎ ❯ 1  Recycled matte  recommended
+ ▎   2  Silk
+ ▎
+ ▎   Note “The client wants it to feel premium.”  n edit   shift+enter ask agy
+
+ ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

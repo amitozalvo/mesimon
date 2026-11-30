@@ -82,9 +82,10 @@ def check(month, stages, final, user_words, operator, sid, baseline):
             raise AssertionError("complete profile must produce both correct rows in the initial turn without any ask")
         return
     ids = {h["id"] for stage in stages for h in stage}
-    if len(ids) != 2 or len(user_words) != 3:
-        raise AssertionError("expected two distinct hands, one clarification and one batch")
-    if operator.get("focused_hands_sufficient") is not True or operator.get("cancel_kept_draft_unsent") is not True:
+    # T-1633: each answer is its own operation, sent the moment it is chosen.
+    if len(ids) != 2 or len(user_words) != 4:
+        raise AssertionError("expected two distinct hands, one clarification and two answers")
+    if operator.get("focused_hands_sufficient") is not True or operator.get("cancel_draft_unsent") is not True:
         raise AssertionError("focused hand or cancellation failed the page walkthrough")
     amount_id = operator["amount_hand"]
     if amount_id not in ids:
@@ -118,8 +119,8 @@ def check(month, stages, final, user_words, operator, sid, baseline):
                     raise AssertionError("response escaped the original session")
                 all_responses[(h["id"], r["operation"])] = r
     answers = [(hid, r) for (hid, _), r in all_responses.items() if r["kind"] == "answer"]
-    if len(answers) != 2 or {hid for hid,_ in answers} != ids or len({r["operation"] for _,r in answers}) != 1:
-        raise AssertionError("two bound answers must share one explicit operation")
+    if len(answers) != 2 or {hid for hid,_ in answers} != ids or len({r["operation"] for _,r in answers}) != 2:
+        raise AssertionError("each bound answer must be its own explicit operation")
     settled = {h["id"] for h in stages[-1] if h.get("status") in ("answered", "delivered", "withdrawn")
                or h.get("closed_ms")}
     if settled != ids:
@@ -130,7 +131,7 @@ def check(month, stages, final, user_words, operator, sid, baseline):
             raise AssertionError("answer went to a stale or replaced sibling")
     # Each member as the daemon composes it (`person_hand::compose_answer`).
     sent = lambda r: r["text"] + (f"\nNote: {r['note']}" if r.get("note") else "")  # noqa: E731
-    if user_words[2] not in ("\n".join(sent(r) for _,r in items) for items in (answers, answers[::-1])):
+    if sorted(user_words[2:4]) != sorted(sent(r) for _,r in answers):
         raise AssertionError("the native conversation did not get the exact two displayed answers")
     defaults = baseline or expected(month, cents=False, invoice=False)
     candidates = [expected(month,cents,invoice) for cents in (False,True) for invoice in (False,True)]

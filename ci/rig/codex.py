@@ -22,13 +22,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "rollout-cost", "crown-hand-stop",
+            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "rollout-cost", "crown-hand-stop",
             "crown-compact", "mcp-handover")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
-         "hand-note": 2, "hand-clarify": 2,
+         "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
@@ -1611,7 +1611,7 @@ def adapter(base):
         def run(self):
             if self.args.case in ("october", "november"):
                 return self.upload(self.args.case)
-            if self.args.case in ("hand-note", "hand-clarify"):
+            if self.args.case in ("hand-note", "hand-clarify", "hand-plain_clarify"):
                 return self.person_answer(self.args.case.removeprefix("hand-"))
             if self.args.case.startswith("hand-"):
                 return self.person_hand(self.args.case.removeprefix("hand-"))
