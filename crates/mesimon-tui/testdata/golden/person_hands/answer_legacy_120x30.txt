@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! agy raised a hand  >1y                                                                ! Which paper for the wint~
+ ▎ Which paper for the winter catalogue?
+╭┴ ! agy raised a hand ∙ 1 of 1 ─────────────────────────────────╮                         SESSIONS                  1
+│ agy gave no choices.                                           │
+│                                                                │                        ✓ ᐱ agy                  >1y
+│ ❯ Open agy’s session                                     enter │
+│   Lower the hand                                             X │
+╰───────────────────────── ↑↓ choose ∙ enter select ∙ esc close ─╯
+
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ ANSWER                                                                                                          ? keys

@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! agy raised a hand  >1y ∙ a step for you                                               ! Approve the proof on the~
+ ▎ Approve the proof on the printer’s site
+╭┴ ! ANSWER agy ∙ step ∙ 1 of 1 ─────────────────────────────────╮                         SESSIONS                  1
+│ They print once it is approved.                                │
+│ https://example.com/proofs/winter                              │                        ✓ ᐱ agy                  >1y
+│                                                                │
+│ ❯ I’ve done it                                           enter │
+│                                                                │
+│   c  Clarify…  ask agy a question first                        │
+╰───────────── ↑↓ choose ∙ enter select ∙ c clarify ∙ esc close ─╯
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ ANSWER                                                                                                          ? keys

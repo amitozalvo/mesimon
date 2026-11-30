@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! agy raised a hand  >1y ∙ a notice                                                     ! The quote holds until 15~
+ ▎ The quote holds until 15 December
+╭┴ ! ANSWER agy ∙ notice ∙ 1 of 1 ───────────────────────────────╮                         SESSIONS                  1
+│ After that the price may change.                               │
+│                                                                │                        ✓ ᐱ agy                  >1y
+│ ❯ Got it                                                 enter │
+│                                                                │
+│   c  Clarify…  ask agy a question first                        │
+╰───────────── ↑↓ choose ∙ enter select ∙ c clarify ∙ esc close ─╯
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ ANSWER                                                                                                          ? keys

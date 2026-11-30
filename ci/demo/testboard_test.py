@@ -62,6 +62,35 @@ class Scenario(unittest.TestCase):
         b = next(t for t in sc["ticket"] if t["name"] == "B")
         self.assertFalse(b.get("crown"))
 
+    def test_answerable_asks_raises_every_kind(self):
+        sc = testboard.load_scenario(testboard.scenario_path("answerable-asks"))
+        kinds = {}
+        for t in sc["ticket"]:
+            asks = [s["args"].get("ask") for s in t["steps"] if s.get("call") == "raise_hand"]
+            kinds[t["name"]] = [a["kind"] if a else "plain" for a in asks]
+            for a in filter(None, asks):
+                # The daemon's rule: two to nine choices on a decision, a
+                # recommendation among them, and no choices on any other kind.
+                if a["kind"] == "decision":
+                    self.assertTrue(2 <= len(a["options"]) <= 9)
+                    self.assertIn(a.get("recommend", a["options"][0]), a["options"])
+                else:
+                    self.assertNotIn("options", a)
+                    self.assertNotIn("recommend", a)
+                self.assertNotIn("forge_target", a)
+        # The batch is one agent's two decisions with nothing else open, so
+        # answering the second offers to send both.
+        self.assertEqual(kinds, {"Catalogue": ["decision", "decision"],
+                                 "Proof": ["question", "step", "notice"], "B": ["plain"]})
+        self.assertFalse(any(t.get("crown") for t in sc["ticket"]),
+                         "a crowned ticket's ask goes to the crown, not the person")
+        for name, want in kinds.items():
+            expect = next(c for c in sc["check"] if c.get("ticket") == name and "kinds" in c)
+            self.assertEqual(expect["kinds"], want)
+        steps = testboard.start_here_text(sc)
+        for retired in ("draft", "Tab", "View asking session"):
+            self.assertNotIn(retired, steps)
+
     def test_every_board_process_starts_with_banners_and_sounds_off(self):
         """The daemon's environment from `lay` and the board client's from
         `open`, for a scripted board and a live one, even where the person's
@@ -185,6 +214,19 @@ class Hands(unittest.TestCase):
                                   "hand_done": [{"raised": {"reason": "gone"}, "reason": "gone"}],
                                   "closed_keys": [{"key": "k", "id": "i"}]}}}
         self.assertEqual(testboard.open_hands(f), ["one", "two"])
+
+    def test_kinds_are_the_asks_in_raise_order_and_plain_for_words_alone(self):
+        f = {"open_hands": [{"id": "H1", "reason": "a", "ask": {"kind": "decision"}},
+                            {"id": "H2", "reason": "b"},
+                            {"id": "H3", "reason": "c", "ask": {"kind": "notice"}}],
+             "closed_hands": [{"id": "H0", "reason": "z", "ask": {"kind": "step"}}]}
+        self.assertEqual(testboard.open_kinds(f), ["decision", "plain", "notice"])
+        self.assertEqual(testboard.open_kinds({"title": "a"}), [])
+        self.assertTrue(testboard.judge({"kinds": ["decision", "plain"]}, ["a", "b"],
+                                        ["decision", "plain"])[0])
+        self.assertFalse(testboard.judge({"kinds": ["plain", "decision"]}, ["a", "b"],
+                                         ["decision", "plain"])[0])
+        testboard.validate(scenario(check=[{"expect": "x", "ticket": "A", "kinds": []}]))
 
     def test_judge(self):
         self.assertEqual(testboard.judge({"hands": 2}, ["a", "b"])[0], True)

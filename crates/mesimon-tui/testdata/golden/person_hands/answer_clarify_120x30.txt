@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 2
+
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                                                    ! Which paper for the wint~
+ ▎ Which paper for the winter catalogue?                                                   ! How many copies should w~
+╭┴ ! CLARIFY ∙ ask agy about this ───────────────────────────────╮
+│ Which paper for the winter catalogue?                          │                         SESSIONS                  1
+│                                                                │
+│ Your question                                                  │                        ✓ ᐱ agy                  >1y
+│ ❯ Is the silk heavier?                                         │
+│                                                                │
+│ agy gets your question with this ask quoted, and is asked to   │
+│ update the ask or withdraw it. The ask stays open meanwhile.   │
+╰──────────────────────────────────────── enter send ∙ esc back ─╯
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ CLARIFY

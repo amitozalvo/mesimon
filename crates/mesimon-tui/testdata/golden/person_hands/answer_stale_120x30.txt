@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! agy raised a hand  >1y ∙ target changed                                               ! Which paper for the wint~
+ ▎ Which paper for the winter catalogue?
+╭┴ ! HELD ∙ agy ∙ 1 of 1 ────────────────────────────────────────╮                         SESSIONS                  1
+│ The target changed or could not be verified. Your words are    │
+│ kept:                                                          │                        ✓ ᐱ agy                  >1y
+│ ▎ Silk                                                         │
+│   Note: Heavier stock please.                                  │
+│                                                                │
+│ ❯ Close                                                    esc │
+╰───────────────────────── ↑↓ choose ∙ enter select ∙ esc close ─╯
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ ANSWER                                                                                                          ? keys

@@ -67,6 +67,8 @@ pub(crate) enum Target {
     /// The ticket page's shin: a click blinks it (T-1177). The one spot no
     /// key presses, as the blink is the person playing, not working.
     Shin,
+    /// A row of the answer sheet (T-1607), by its index among the rows.
+    Answer(usize),
 }
 
 impl Target {

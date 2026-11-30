@@ -5,6 +5,7 @@
 
 mod background;
 pub(crate) mod boards;
+pub(crate) mod hand_answers;
 mod images;
 mod import;
 mod pr_preview;
@@ -63,6 +64,65 @@ pub(crate) static LOWER_HAND: keymap::Binding = keymap::Binding {
     verb: Verb::Help,
     show: "X",
     hint: |_| "lower hand",
+    avail: |_| true,
+    class: keymap::Class::Plain,
+    group: keymap::Group::Ticket,
+    mutates: true,
+    prio: 1,
+};
+/// A typed ask's keys on the ticket page (T-1607), page-local as `X` is.
+pub(crate) static ANSWER_ASK: keymap::Binding = keymap::Binding {
+    keys: &[Key::Enter],
+    verb: Verb::Help,
+    show: "enter",
+    hint: |_| "answer",
+    avail: |_| true,
+    class: keymap::Class::Plain,
+    group: keymap::Group::Ticket,
+    mutates: true,
+    prio: 1,
+};
+
+pub(crate) static CLARIFY_ASK: keymap::Binding = keymap::Binding {
+    keys: &[Key::Char('c')],
+    verb: Verb::Help,
+    show: "c",
+    hint: |_| "clarify",
+    avail: |_| true,
+    class: keymap::Class::Plain,
+    group: keymap::Group::Ticket,
+    mutates: false,
+    prio: 2,
+};
+
+/// How many answers wait on this page, said before the key that sends them.
+pub(crate) static KEPT_LEAD: keymap::Binding = keymap::Binding {
+    keys: &[],
+    verb: Verb::Help,
+    show: "",
+    hint: |c| match c.answers_kept {
+        1 => "1 kept (not sent)",
+        2 => "2 kept (not sent)",
+        3 => "3 kept (not sent)",
+        4 => "4 kept (not sent)",
+        5 => "5 kept (not sent)",
+        6 => "6 kept (not sent)",
+        7 => "7 kept (not sent)",
+        8 => "8 kept (not sent)",
+        _ => "9 kept (not sent)",
+    },
+    avail: |_| true,
+    class: keymap::Class::Plain,
+    group: keymap::Group::Ticket,
+    mutates: false,
+    prio: 1,
+};
+
+pub(crate) static SEND_KEPT: keymap::Binding = keymap::Binding {
+    keys: &[Key::Char('b')],
+    verb: Verb::Help,
+    show: "b",
+    hint: |_| "send kept now",
     avail: |_| true,
     class: keymap::Class::Plain,
     group: keymap::Group::Ticket,
@@ -2894,6 +2954,10 @@ pub struct App {
     /// The cursor landing on a hand row asks the next draw to bring that
     /// raise into view in its asker's conversation.
     pub(crate) hand_reveal: std::cell::Cell<bool>,
+    /// The answer sheet and the answers kept on the ticket page (T-1607).
+    pub(crate) answers: hand_answers::Answers,
+    /// The screen row under NEEDS YOU's last drawn row, this frame.
+    pub(crate) needs_you_bottom: std::cell::Cell<Option<u16>>,
     /// The archived tickets while something shows them (T-842): the
     /// archived list, the picker ranking them, or the page on one. The
     /// snapshot leaves every archived ticket out, so `poll_archive` asks
@@ -3493,6 +3557,8 @@ impl App {
             ask_cues: std::cell::RefCell::new(None),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
+            answers: hand_answers::Answers::default(),
+            needs_you_bottom: std::cell::Cell::new(None),
             archive: None,
             archived: snap.archived,
             key_cache: KeyCache::new(),
@@ -6559,7 +6625,7 @@ impl App {
     /// we do not ask for. So a held `k` arrives as a stream of presses even
     /// where a held `↑` arrives as repeats, and only the gap can tell a
     /// fresh `k` from a held one.
-    fn on_terminal_key(&mut self, key: KeyEvent) -> Result<bool> {
+    pub(crate) fn on_terminal_key(&mut self, key: KeyEvent) -> Result<bool> {
         let text_key = matches!(key.code, KeyCode::Char(_));
         match key.kind {
             KeyEventKind::Release => {
@@ -6567,6 +6633,11 @@ impl App {
                 return Ok(false);
             }
             KeyEventKind::Press if self.rich_keys && !text_key => self.last_ticket_up = None,
+            // A held Enter sends nothing twice from the answer sheet
+            // (T-1607): only a fresh press acts there.
+            KeyEventKind::Repeat if key.code == KeyCode::Enter && self.answers.sheet.is_some() => {
+                return Ok(false);
+            }
             KeyEventKind::Repeat
                 if key.modifiers.is_empty()
                     && matches!(key.code, KeyCode::Up | KeyCode::Char('k'))
@@ -6930,6 +7001,7 @@ impl App {
             Target::Title { x0, skip } => self.point_title(at.0, x0, skip),
             Target::Body { x0, y0, top } => self.point_body(at, (x0, y0), top),
             Target::Lane(_) => Ok(false),
+            Target::Answer(i) => self.point_answer(i),
             Target::Shin => {
                 self.shin_blink = Some(Instant::now());
                 Ok(true)
@@ -7371,6 +7443,9 @@ impl App {
         self.pending_spawn_focus = None;
         self.status.clear();
         self.merge_note.clear();
+        if matches!(self.mode, Mode::Normal) && self.sheet_paste(text) {
+            return Ok(true);
+        }
         if matches!(self.mode, Mode::Move { .. }) {
             self.mode = Mode::Normal;
             return Ok(true);
@@ -10671,11 +10746,30 @@ impl App {
         if !matches!(self.mode, Mode::Normal) || self.scope() != Scope::Ticket {
             return Vec::new();
         }
-        if self.hand_visible(ticket) {
-            vec![&LOWER_HAND]
-        } else {
-            Vec::new()
+        // A typed ask (T-1607): answered, never lowered from here.
+        if let Some(h) = self.lit_ask() {
+            let mut keys: Vec<&'static keymap::Binding> = Vec::new();
+            if self.kept_count() > 0 {
+                keys.extend([&KEPT_LEAD, &SEND_KEPT]);
+            }
+            if Self::answerable(h)
+                || matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale")
+            {
+                keys.push(&ANSWER_ASK);
+            }
+            if Self::answerable(h) {
+                keys.push(&CLARIFY_ASK);
+            }
+            return keys;
         }
+        let mut keys: Vec<&'static keymap::Binding> = Vec::new();
+        if self.kept_count() > 0 {
+            keys.extend([&KEPT_LEAD, &SEND_KEPT]);
+        }
+        if self.hand_visible(ticket) {
+            keys.push(&LOWER_HAND);
+        }
+        keys
     }
 
     /// The conversation a hand row shows beside it (phase 1): its asker's
@@ -11099,6 +11193,7 @@ impl App {
     /// title's letters, not a stray key, so the layout pause is not read.
     pub(crate) fn text_field(&self) -> bool {
         self.typing()
+            || self.sheet_typing()
             || matches!(
                 self.mode,
                 Mode::Search(_)
@@ -11160,6 +11255,12 @@ impl App {
         }
         if self.diff.as_ref().is_some_and(|d| d.z_armed) && matches!(self.screen, Screen::Diff) {
             return Scope::DiffView;
+        }
+        // The answer sheet over the ticket page (T-1607).
+        if matches!(self.mode, Mode::Normal) {
+            if let Some(scope) = self.sheet_scope() {
+                return scope;
+            }
         }
         match &self.mode {
             Mode::Move { .. } => Scope::Move,
@@ -11594,6 +11695,14 @@ impl App {
             },
             ask_agy_plan: self.field_agy_plan(),
             ask_agy_review: self.sending_plan_back(),
+            // The answer sheet's (T-1607): `sheet_ctx` fills them below.
+            answers_kept: 0,
+            answer_choices: 0,
+            answer_confirm: false,
+            answer_notes: false,
+            answer_kept: false,
+            answer_clarifiable: false,
+            answer_writing: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
                 Mode::Input { purpose: InputPurpose::Prompt { review: Some(_), .. }, .. }
@@ -11882,6 +11991,7 @@ impl App {
             ctx.col_on_sort =
                 keymap::column_items(&ctx).get(*idx).map(|m| m.verb) == Some(Verb::SortColumn);
         }
+        self.sheet_ctx(&mut ctx);
         ctx
     }
 
@@ -12129,6 +12239,11 @@ impl App {
             if let Some(out) = self.key_link(key) {
                 return out;
             }
+        }
+        // The answer sheet's keys and a lit ask's (T-1607), before the
+        // page's own.
+        if self.answer_key(code, mods)? {
+            return Ok(());
         }
         if let Mode::Editor(Editor { reading: true, .. }) = self.mode {
             return self.key_reader(code, mods);
@@ -14245,6 +14360,8 @@ impl App {
             | Verb::NextNote
             | Verb::PrevNote
             | Verb::ReaderWrap => {}
+            // The answer sheet reads its own keys first (`answer_key`).
+            Verb::AnswerChoose | Verb::AnswerClarify | Verb::AnswerNote | Verb::AnswerDiscard => {}
         }
         Ok(())
     }

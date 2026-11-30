@@ -55069,3 +55069,55 @@ assets.test.js`; `ux.test.js` chromium phone for navigation, start, edit, worksp
 crown (with a joined and a viewer's board) on all three chromium sizes; `relay_sign_in_e2e`.
 Not run: the full `ux.test.js` matrix (the ticket asked for a targeted check). `team.json`'s
 schema gained a field, so the full workspace suite is owed after merge.
+## Phase 2 hand answers, the ticket page's sheet (T-1607, 2026-11-30)
+
+Slice 2 of 2, on Slice 1's backend (T-1606). The frozen build's inline expansion (`6ee83f8d`: the
+`you ∙ draft` row, the client-side clarify template, Tab's plain variant) is not ported; the
+page takes the two-reviewer agreed UX (T-1566 + T-1543): a framed sheet hung from the ask, over a
+receded page, and nothing unsent ever drawn in the conversation. [Contract](phase-2-hand-answers.md)
+
+- **State 1, the lit ask.** A selected typed ask wears a bar (`▎`, `|` in Mono and Ansi8) in the
+  needs-you colour down its rows and a bold head naming what Enter finds (`∙ 2 choices`,
+  `∙ kept, not sent`, `∙ waiting for agy`) with `enter answer` at its right; the rest of PREVIEW
+  recedes (`theme.recede`, a pass over the drawn buffer, so the live shot and `you` grounds go
+  too). A hand of words alone keeps main's `›` head and `X lower`. A typed ask's conversation row
+  is its question, reason and link, a line each (`transcript::ask_words`, `PersonHand::typed`).
+- **The sheet** (`app/hand_answers.rs`, `ui/ticket/answers.rs`): scopes `ANSWER`, `CLARIFY`,
+  `NOTE` in the keymap, so `?` lists them and the frame's bottom edge carries their keys. Two
+  zones: inside the conversation zone, `dialog::MAX_W` wide, hung under the ask's lit rows with a
+  notch under its bar, clamped upward when it does not fit; the rail and the shin are never
+  covered. One zone: under NEEDS YOU, centred, the sheet carrying the question. The ask folds to
+  its head and question while the sheet is open. The placer finds the lit rows by the bar in the
+  drawn buffer, so the transcript, the narrow preview and a hand with no conversation share it.
+- **Keys.** Choices: `↑↓ jk`, a digit chooses, Enter goes on, `c` clarifies, Esc closes and a
+  second Enter reopens the sheet as it was (`Answers::parked`). Confirm: a cursor list (Send, the
+  note row, Keep with no key, Back); no letter there reaches an agent; a repeated Enter
+  (`KeyEventKind::Repeat`) is dropped, no timer. Clarify and the written answer: the person's
+  words alone, Shift+Enter a newline, Esc back where it was opened with the words kept.
+- **Batch.** Keep holds the answer and its note on the page and opens the agent's next open ask;
+  the rail row reads `kept` (`changed` once the ask moved on). On the last unanswered ask the
+  first row sends all of them in raise order, the kept ones listed above the rows; `b` in NEEDS
+  YOU sends what was kept; a changed member holds the batch. Kept answers survive leaving the page.
+- **Kinds and recovery.** A notice's `Got it` sends `acknowledge` (nothing reaches the agent); a
+  question is written then confirmed, no note; a step's note row reads `Add what happened`.
+  `delivery_unknown` resends on a second Enter with the duplicate warning; `asker_unavailable`
+  cancels the undelivered batch; `stale` keeps the words with no Send; `unsafe_input` reopens the
+  writing step with the held words; a revision that changed under an open sheet says so and
+  reopens on the new one with the note kept.
+- **Clean rows.** A delivered answer's prompt is found by its `wire_key` (`crownact::words_key`
+  of the whole message) near its `sent_ms` and shows the person's words and `Note: …` instead of
+  the delivered bytes (`transcript::delivered_to`, `Transcript::place_answers`), on the page and
+  in the `{ }` dialog, for Claude, Codex and agy. Not done: `reply_step_index` is not read (the
+  key and the window decide), and an earlier occurrence of a renewed ask carries no
+  `→ latest ask` link.
+- **Demo.** `ci/demo/testboard answerable-asks` is offline (scripted agents): two decisions on
+  one ticket so Keep ends in `Send both`, a question, a step and a notice on another, and a hand
+  of words alone; `--check` asserts the kinds (`expect … kinds`). The scripted agent now keeps a
+  pasted newline in the prompt it records, so a noted answer reads as received. Refuted: one
+  agent raising all five kinds, whose open question, step and notice keep the batch from ever
+  reaching `Send both`.
+- **Checks.** `ui/tests/phase2_answers.rs` (29 tests: keys, pointer, ink, placement, links,
+  batch, kinds, recovery, wire, clean rows on all three providers) and 24 `answer_*` goldens
+  under `testdata/golden/person_hands/`, each read; `cargo ut` green (4242);
+  `ci/demo/testboard answerable-asks --check` 3/3 on this branch's binary. TUI, keymap and demo
+  only: no post-merge workspace suite is owed.

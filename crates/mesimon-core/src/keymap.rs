@@ -313,13 +313,23 @@ pub enum Scope {
     /// Step 2 of the starter `CROWN.md` offer and Settings › Crown › Playbook
     /// (`♛ CROWN PLAYBOOK`, T-1554): full wrapped playbook disclosure preview.
     CrownPlaybook,
+    /// The answer sheet hung from a typed ask on the ticket page (T-1607):
+    /// its choices, or the answer waiting to be sent with its note, Keep
+    /// and Back rows. Nothing typed here reaches the agent; Enter acts on
+    /// the row under the cursor.
+    Answer,
+    /// The sheet's text step (T-1607): the person's question back about the
+    /// ask, or the written answer to a question ask. Only the words typed.
+    Clarify,
+    /// The one-line note field on the answer sheet's confirm step (T-1607).
+    AnswerNote,
 }
 
 impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 43] = [
+    pub const ALL: [Scope; 46] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -363,6 +373,9 @@ impl Scope {
         Scope::CrownOffer,
         Scope::CrownPlaybook,
         Scope::Import,
+        Scope::Answer,
+        Scope::Clarify,
+        Scope::AnswerNote,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -395,6 +408,7 @@ impl Scope {
             | Scope::Transcript
             | Scope::Reader
             | Scope::PullRequests
+            | Scope::Answer
             | Scope::Tour => Some(Scope::Global),
             Scope::Global
             | Scope::Arcade
@@ -406,6 +420,8 @@ impl Scope {
             | Scope::SnoozeChord
             | Scope::TagChord
             | Scope::Input
+            | Scope::Clarify
+            | Scope::AnswerNote
             | Scope::Editor
             | Scope::Search
             | Scope::MergeChord
@@ -463,6 +479,9 @@ impl Scope {
             Scope::Tour => "TOUR",
             Scope::Setup => "SETUP",
             Scope::Arcade => "PLAY",
+            Scope::Answer => "ANSWER",
+            Scope::Clarify => "CLARIFY",
+            Scope::AnswerNote => "NOTE",
         }
     }
 }
@@ -1140,6 +1159,15 @@ pub enum Verb {
     PrevNote,
     /// `w` in the note reader (T-1139): the wrap off, or on again.
     ReaderWrap,
+    /// A digit on the answer sheet (T-1607): that choice, and on to the
+    /// answer waiting to be sent.
+    AnswerChoose,
+    /// `c` on a typed ask or its sheet (T-1607): the person's question back.
+    AnswerClarify,
+    /// `n` on the answer sheet's confirm step (T-1607): the note field.
+    AnswerNote,
+    /// `d` on a kept answer's sheet (T-1607): the kept answer dropped.
+    AnswerDiscard,
 }
 
 /// 04 §2.0's legend. `Grace` actions land in the undo band; `Arm` actions name
@@ -1713,6 +1741,22 @@ pub struct Ctx {
     pub ask_agy_plan: bool,
     /// The agy plan review field is set to `send plan back` (reject).
     pub ask_agy_review: bool,
+    /// Answers kept on the ticket page, not sent yet (T-1607), up to 9.
+    pub answers_kept: u8,
+    /// The answer sheet's step (T-1607): its choices count (2–9) while a
+    /// decision's choices are listed, else 0.
+    pub answer_choices: u8,
+    /// The answer sheet is on its confirm step: the answer, not sent yet.
+    pub answer_confirm: bool,
+    /// The confirm step's answer takes a note (a chosen option, a step).
+    pub answer_notes: bool,
+    /// The confirm step is a kept answer reopened: `d` discards it.
+    pub answer_kept: bool,
+    /// The sheet's ask can be asked about (`c`): an open typed ask.
+    pub answer_clarifiable: bool,
+    /// The text step is a written answer, whose Enter goes on to the
+    /// confirm step, not a question back, whose Enter sends.
+    pub answer_writing: bool,
     /// The agy plan review field is at `accept plan` with follow-up words typed.
     pub ask_accepts_plan_words: bool,
     /// The ask field's (or the ask room's) words are bound for ONE ticket's
@@ -8169,6 +8213,182 @@ static LINKS: &[Binding] = &[
     },
 ];
 
+/// The answer sheet (T-1607). The motion's hint carries the digits that
+/// choose directly, as many as there are choices.
+static ANSWER: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "↑↓",
+        hint: |c| match c.answer_choices {
+            2 => "1-2 choose",
+            3 => "1-3 choose",
+            4 => "1-4 choose",
+            5 => "1-5 choose",
+            6 => "1-6 choose",
+            7 => "1-7 choose",
+            8 => "1-8 choose",
+            9 => "1-9 choose",
+            _ => "choose",
+        },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[
+            Key::Char('1'),
+            Key::Char('2'),
+            Key::Char('3'),
+            Key::Char('4'),
+            Key::Char('5'),
+            Key::Char('6'),
+            Key::Char('7'),
+            Key::Char('8'),
+            Key::Char('9'),
+        ],
+        verb: Verb::AnswerChoose,
+        show: "1-9",
+        hint: |_| "that choice",
+        avail: |c| c.answer_choices > 0,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| if c.answer_choices > 0 { "next" } else { "select" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('n')],
+        verb: Verb::AnswerNote,
+        show: "n",
+        hint: |_| "note",
+        avail: |c| c.answer_notes,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 25,
+    },
+    Binding {
+        keys: &[Key::Char('d')],
+        verb: Verb::AnswerDiscard,
+        show: "d",
+        hint: |_| "discard",
+        avail: |c| c.answer_kept,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 27,
+    },
+    Binding {
+        keys: &[Key::Char('c')],
+        verb: Verb::AnswerClarify,
+        show: "c",
+        hint: |_| "clarify",
+        avail: |c| c.answer_clarifiable && !c.answer_confirm,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 30,
+    },
+    Binding {
+        keys: &[Key::Esc, Key::Ctrl(']')],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |c| if c.answer_confirm { "back" } else { "close" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
+/// The answer sheet's text step (T-1607): a barrier, as every field is.
+static CLARIFY: &[Binding] = &[
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Save,
+        show: "enter",
+        hint: |c| if c.answer_writing { "next" } else { "send" },
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::ShiftEnter],
+        verb: Verb::EditorNewline,
+        show: "shift+enter",
+        hint: |_| "newline",
+        avail: |c| c.shift_enter(),
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 15,
+    },
+    Binding {
+        keys: &[Key::Esc, Key::Ctrl(']')],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "back",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
+/// The confirm step's note field (T-1607): one line.
+static ANSWER_NOTE: &[Binding] = &[
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Save,
+        show: "enter",
+        hint: |_| "done",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Ctrl('u')],
+        verb: Verb::EditKillToStart,
+        show: "^u",
+        hint: |_| "clear",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 15,
+    },
+    Binding {
+        keys: &[Key::Esc, Key::Ctrl(']')],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "cancel",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
 /// The pull requests dialog (T-759): the links dialog's shapes. Enter
 /// opens the row's PR with the board's opener, and `^h` closes the dialog
 /// it opened.
@@ -9603,6 +9823,9 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Tour => TOUR,
         Scope::Setup => SETUP,
         Scope::Arcade => ARCADE,
+        Scope::Answer => ANSWER,
+        Scope::Clarify => CLARIFY,
+        Scope::AnswerNote => ANSWER_NOTE,
     }
 }
 
@@ -10106,6 +10329,9 @@ mod tests {
                 Scope::CrownOffer => 40,
                 Scope::CrownPlaybook => 41,
                 Scope::Import => 42,
+                Scope::Answer => 43,
+                Scope::Clarify => 44,
+                Scope::AnswerNote => 45,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -12961,6 +13187,8 @@ mod tests {
                     // Asked first while a pick is live; `?` falls to the
                     // surface's scope, which has it.
                     | Scope::Link
+                    | Scope::Clarify
+                    | Scope::AnswerNote
             ) {
                 continue; // chord tails, pending move and text fields own every key
             }

@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! agy raised a hand  >1y ∙ held: edit your answer                                       ! Which paper for the wint~
+ ▎ Which paper for the winter catalogue?
+╭┴ ! ANSWER agy ∙ decision ∙ 1 of 1 ─────────────────────────────╮                         SESSIONS                  1
+│ Recycled matte is 42 cents a copy, silk 58; both include tax.  │
+│ Held: these words would run a command in the agent’s pane. Edit│                        ✓ ᐱ agy                  >1y
+│ them.                                                          │
+│                                                                │
+│ Your answer                                                    │
+│ ❯ Silk                                                         │
+╰──────────────────────────────────────── enter next ∙ esc back ─╯
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ ANSWER

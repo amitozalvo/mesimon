@@ -6,6 +6,7 @@
 //! from the body but a breathing row — no band, no rule (L1); the zone
 //! divider is a 2-cell gap.
 
+pub(crate) mod answers;
 use mesimon_core::board::{NoteMeta, Reason, SessionKind, SessionState, StopReason};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -291,6 +292,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     app.ask_cues.borrow_mut().take();
     // The conversation's zone, where the page's bolt lands (T-1162).
     let mut page_zone: Option<Rect> = None;
+    // Where PREVIEW draws, for the lit ask's recede and its sheet (T-1607).
+    let mut preview_area: Option<Rect> = None;
     // ---- row 0: the header (chip + breadcrumb, `chrome::draw_header`);
     // row 2: the TITLE, the page's own headline (T-158 — it lived only in
     // the breadcrumb before). `r` edits it right here (hardware cursor,
@@ -1077,6 +1080,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         });
         let zone = Rect { x: area.x + 1, y: body_y, width: left_w, height: content_h };
         page_zone = Some(zone);
+        preview_area = Some(zone);
         let (used, composer) = draw_preview(
             f,
             zone,
@@ -1271,6 +1275,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     height: room as u16,
                 };
                 f.render_widget(Paragraph::new(rows), rect);
+                preview_area = Some(rect);
                 app.tip_area.replace(Some(crate::ui::TipArea::of(
                     rect,
                     Some(ticket_id),
@@ -1295,6 +1300,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     height: room as u16,
                 };
                 f.render_widget(Paragraph::new(rows), rect);
+                preview_area = Some(rect);
                 if let Some((rec, offset, budget, first, last)) = cues {
                     let (mut cue_top, bottom) = (top + first as u16, top + last as u16);
                     // The conversation's rows under the rail, the heading
@@ -1355,6 +1361,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         Paragraph::new(footer),
         Rect { x: area.x, y: area.y + area.height - 1, width: area.width, height: 1 },
     );
+    answers::overlay(f, app, preview_area, two_zone);
     if let Some(zone) = page_zone {
         crate::strike::draw_page(f, app, ticket_id, zone);
     }
@@ -3245,9 +3252,16 @@ fn conversation_body(
         t.hand(),
         t.person_hands(),
         &picked,
+        answers::lit_stamp(app, picked.as_deref()),
         t.acts_stamp(),
         now / 60_000,
     ));
+    // The selected hand, where it is a typed ask (T-1607): lit, not muted.
+    // A hand of words alone is lit while its sheet is open.
+    let lit = picked
+        .as_deref()
+        .and_then(|id| app.open_hand(id))
+        .filter(|h| h.ask.is_some() || answers::folded(app, &h.id));
     // Laid out already for all of that: as it is (the session's own
     // entry, so a note read in between evicts nothing).
     if let Some(c) = app.page_composed.borrow().get(&rec.id) {
@@ -3315,7 +3329,10 @@ fn conversation_body(
     let mut cache = app.page_messages.borrow_mut();
     let mut selected = selected;
     for m in messages {
-        let newline = if m.kind == RowKind::Prompt { Newline::Break } else { Newline::Space };
+        // A typed ask's question, reason and link are a line each (T-1607).
+        let typed = t.person_hand(m).is_some_and(|h| h.typed);
+        let newline =
+            if m.kind == RowKind::Prompt || typed { Newline::Break } else { Newline::Space };
         let text = t.text(m);
         // A hand's words change in place when it is raised again, and a
         // prompt's head when the crown's act that carried it lands.
@@ -3389,7 +3406,10 @@ fn conversation_body(
             )
         });
         let head_at = rows.len();
-        if hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str())) {
+        let lit_here = lit.filter(|l| hand.is_some_and(|h| h.id == l.id && h.ms == l.at_ms));
+        if let Some(l) = lit_here {
+            rows.push(answers::lit_head(app, l, width + GUTTER.len()));
+        } else if hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str())) {
             rows.push(picked_row(theme, lower_hint(theme, head)));
         } else {
             rows.push(gutter(head));
@@ -3432,6 +3452,23 @@ fn conversation_body(
                 rows.extend(entry.rows.iter().cloned());
             }
         }
+        if let Some(l) = lit_here {
+            // Its rows wear the bar; with the sheet open it folds to its
+            // question, the sheet carrying the rest.
+            if answers::folded(app, &l.id) {
+                let q = crate::rich::render_all(
+                    &crate::peek::sanitize(&l.reason),
+                    width,
+                    theme,
+                    Newline::Break,
+                )
+                .len()
+                .max(1);
+                rows.truncate((body_at + q).min(rows.len()));
+                links.retain(|link| link.row < rows.len());
+            }
+            answers::lit_body(app, &mut rows[body_at..]);
+        }
         row_table.resize(rows.len(), table);
         if focused {
             focus = Some(focus_from..rows.len());
@@ -3448,7 +3485,8 @@ fn conversation_body(
         for l in &mut links {
             l.muted = !focus.contains(&l.row);
         }
-        for (i, row) in rows.iter_mut().enumerate() {
+        // A lit ask's page recedes as it is drawn (`answers::overlay`).
+        for (i, row) in rows.iter_mut().enumerate().filter(|_| lit.is_none()) {
             if !focus.contains(&i) {
                 for span in &mut row.spans {
                     span.style = span.style.add_modifier(Modifier::DIM);
@@ -3690,11 +3728,15 @@ fn alone_rows(
         let open =
             app.board.ticket(ticket).and_then(|t| t.open_hands.iter().find(|h| h.id == hand.id));
         one.push((
-            crate::transcript::PersonHand {
-                id: hand.id.clone(),
-                ms: open.map_or(0, |h| h.at_ms),
-                reason: hand.reason.clone(),
-                closed: None,
+            match open {
+                Some(h) => crate::transcript::PersonHand::of(h, None),
+                None => crate::transcript::PersonHand {
+                    id: hand.id.clone(),
+                    ms: 0,
+                    reason: hand.reason.clone(),
+                    closed: None,
+                    typed: false,
+                },
             },
             None,
         ));
@@ -3793,7 +3835,12 @@ fn hand_rows(
                 Span::styled(format!("  {time}"), theme.dim2()),
             ]);
             let selected = !h.id.is_empty() && picked == Some(h.id.as_str());
-            if selected {
+            let lit = app
+                .open_hand(&h.id)
+                .filter(|o| selected && (o.ask.is_some() || answers::folded(app, &o.id)));
+            if let Some(l) = lit {
+                rows.push(answers::lit_head(app, l, width + GUTTER.len()));
+            } else if selected {
                 rows.push(picked_row(theme, lower_hint(theme, head)));
             } else {
                 let mut spans = vec![Span::raw(GUTTER)];
@@ -3807,15 +3854,24 @@ fn hand_rows(
                 .and_then(|(_, j)| found.get(j))
                 .map(|(f, _)| f);
             let body_at = rows.len();
-            let body_lines: Vec<Line<'static>> =
-                crate::peek::wrap(&h.reason, width.max(8), usize::MAX)
-                    .into_iter()
-                    .map(|row| {
-                        let mut spans = vec![Span::raw(GUTTER)];
-                        spans.extend(crate::rich::style_plain_links(&row, ink, sel_source));
-                        Line::from(spans)
-                    })
-                    .collect();
+            // A typed ask's question, reason and link are a line each
+            // (T-1607); with its sheet open it folds to the question.
+            let words = match lit {
+                Some(l) if answers::folded(app, &l.id) => l.reason.clone(),
+                _ => h.reason.clone(),
+            };
+            let mut body_lines: Vec<Line<'static>> = words
+                .split(if h.typed { '\n' } else { '\u{0}' })
+                .flat_map(|line| crate::peek::wrap(line, width.max(8), usize::MAX))
+                .map(|row| {
+                    let mut spans = vec![Span::raw(GUTTER)];
+                    spans.extend(crate::rich::style_plain_links(&row, ink, sel_source));
+                    Line::from(spans)
+                })
+                .collect();
+            if lit.is_some() {
+                answers::lit_body(app, &mut body_lines);
+            }
             for (j, (source, link)) in found.iter().enumerate() {
                 let r = row_of(&body_lines, &source.spelling());
                 doc_links.push(crate::app::PageLink {
@@ -3836,12 +3892,15 @@ fn hand_rows(
         }
     });
     // The open hand the person is on stands out; the others are muted,
-    // their links too (T-1595).
+    // their links too (T-1595). A lit ask's page recedes as it is drawn.
+    let lit = picked
+        .and_then(|id| app.open_hand(id))
+        .is_some_and(|o| o.ask.is_some() || answers::folded(app, &o.id));
     if let Some(focus) = focus {
         for l in &mut doc_links {
             l.muted = !focus.contains(&l.row);
         }
-        for (i, row) in rows.iter_mut().enumerate() {
+        for (i, row) in rows.iter_mut().enumerate().filter(|_| !lit) {
             if !focus.contains(&i) {
                 for s in &mut row.spans {
                     s.style = s.style.add_modifier(Modifier::DIM);
@@ -4014,6 +4073,7 @@ fn standalone_hands(
             ms: mesimon_core::board::stamp_secs(&r.at).unwrap_or(0) * 1000,
             reason: r.reason.clone(),
             closed: None,
+            typed: false,
         };
         let order = crate::transcript::raise_order(&mark);
         let at = hands
@@ -4795,15 +4855,24 @@ fn draw_rail(
             // which is selected, as the sessions' and notes' rows do (the
             // person: no `›` on the rail).
             let mark = if up { "! ".to_string() } else { format!("{lowered} ") };
-            let budget = w.saturating_sub(2 + mark.width());
+            // An answer kept for it (T-1607): `kept` at the right, quiet,
+            // or `changed` once the ask moved on since. Still in NEEDS YOU.
+            let kept =
+                app.kept_for(&h.id).map(|k| if app.kept_changed(k) { "changed" } else { "kept" });
+            let tail = kept.map_or(0, |k| k.width() + 1);
+            let budget = w.saturating_sub(2 + mark.width() + tail);
             let words = truncate(&h.reason, budget);
-            let used = 1 + mark.width() + words.width();
-            let spans = vec![
+            let used = 1 + mark.width() + words.width() + tail;
+            let mut spans = vec![
                 Span::raw(" "),
                 Span::styled(mark, ink),
                 Span::styled(words, ink),
                 Span::raw(" ".repeat(w.saturating_sub(used))),
             ];
+            if let Some(k) = kept {
+                spans.push(Span::styled(k, theme.dim2()));
+                spans.push(Span::raw(" "));
+            }
             let row_style = if selected { theme.selected_row() } else { Style::default() };
             lines.push(Line::from(spans).style(row_style));
             if selected {
@@ -5242,6 +5311,15 @@ fn draw_rail(
             app.hand_shown.set(crate::app::HandShown::Drawn(Some((ticket_id, id))));
         }
     }
+    // Where NEEDS YOU's last row is on screen: the narrow page hangs the
+    // answer sheet under it (T-1607).
+    let hands_end =
+        owners.iter().filter(|(_, _, idx)| *idx < hands.len()).map(|(_, to, _)| *to).max();
+    app.needs_you_bottom.set(
+        hands_end
+            .filter(|to| *to > skip)
+            .map(|to| area.y.saturating_add((to - skip).min(height) as u16)),
+    );
     let used = lines.len().min(area.height as usize);
     f.render_widget(Paragraph::new(lines), area);
     let mut hits = app.hits.borrow_mut();

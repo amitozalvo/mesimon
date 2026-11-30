@@ -254,7 +254,8 @@ class Agent:
         self.hook("PostToolUse", {"tool_name": tool, "tool_use_id": use, "tool_input": args,
                                   "tool_response": text}, tool)
         if plain and not failed:
-            self.pane.say(f"raised: {args.get('reason', '')}")
+            kind = (args.get("ask") or {}).get("kind")
+            self.pane.say(f"{f'asked ({kind})' if kind else 'raised'}: {args.get('reason', '')}")
         elif show and not failed and name == "raise_hand":
             self.pane.say("  ⎿ " + receipt_words(text))
         elif show or failed:
@@ -318,8 +319,11 @@ class Agent:
             self.mark(f"prompt-{self.prompts}")
 
     def keys(self):
+        # The box shows a pasted line break as a space; the words sent keep
+        # it (`raw`), as Claude Code's prompt does, so a board's multi-line
+        # message (a hand answer with its note) arrives as it was sent.
         fd = sys.stdin.fileno()
-        esc, paste = "", False
+        esc, paste, raw = "", False, ""
         while True:
             data = os.read(fd, 4096)
             if not data:
@@ -337,16 +341,17 @@ class Agent:
                 if ch == "\x1b":
                     esc = ch
                 elif ch in "\r\n" and not paste:
-                    words, self.pane.box = self.pane.box.strip(), ""
+                    words, self.pane.box, raw = raw.strip(), "", ""
                     self.pane.frame()
                     if words:
                         threading.Thread(target=self.typed, args=(words,), daemon=True).start()
                 elif ch == "\x03":
-                    self.pane.box = ""
+                    self.pane.box, raw = "", ""
                 elif ch in "\x7f\x08":
-                    self.pane.box = self.pane.box[:-1]
+                    self.pane.box, raw = self.pane.box[:-1], raw[:-1]
                 elif ch >= " " or (paste and ch in "\r\n"):
                     self.pane.box += " " if ch in "\r\n" else ch
+                    raw += "\n" if ch in "\r\n" else ch
             self.pane.frame()
 
     def main(self):

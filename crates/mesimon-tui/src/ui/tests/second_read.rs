@@ -67,7 +67,13 @@ fn recorded_call(id: &str, millis: u64, reason: &str) -> serde_json::Value {
 }
 
 fn personal(id: &str, millis: u64, reason: &str) -> PersonHand {
-    PersonHand { id: id.into(), ms: SECOND + millis, reason: reason.into(), closed: None }
+    PersonHand {
+        id: id.into(),
+        ms: SECOND + millis,
+        reason: reason.into(),
+        closed: None,
+        typed: false,
+    }
 }
 
 fn transcript(name: &str, records: &[serde_json::Value], hands: Vec<PersonHand>) -> Transcript {

@@ -170,9 +170,23 @@ pub(crate) struct PersonHand {
     pub reason: String,
     /// Closed: the head's clause, `lowered by you 05:29`.
     pub closed: Option<String>,
+    /// A typed ask (T-1607): `reason` is its question, its reason and its
+    /// link, a line each.
+    pub typed: bool,
 }
 
 impl PersonHand {
+    /// A board hand as its conversation shows it.
+    pub(crate) fn of(h: &mesimon_core::person_hand::OpenHand, closed: Option<String>) -> Self {
+        PersonHand {
+            id: h.id.clone(),
+            ms: h.at_ms,
+            reason: ask_words(h),
+            closed,
+            typed: h.ask.is_some(),
+        }
+    }
+
     pub(crate) fn up(&self) -> bool {
         self.closed.is_none()
     }
@@ -223,11 +237,74 @@ impl Asker {
 pub(crate) struct BoardHands {
     pub hands: Vec<PersonHand>,
     pub askers: Vec<Asker>,
+    /// The person's answers this conversation was sent (T-1607).
+    pub delivered: Vec<Delivered>,
+}
+
+/// One message of the person's answers as the asking conversation got it
+/// (T-1607): the delivered words' key and when they went, and what the
+/// page shows in their place, the person's own words and notes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Delivered {
+    pub key: u64,
+    pub sent_ms: u64,
+    pub shown: String,
+}
+
+/// How far a delivered answer's prompt may sit from its dispatch and still
+/// be it: the record is dated when the agent took the words.
+const DELIVERED_BEFORE_MS: u64 = 5_000;
+const DELIVERED_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// The answers `session` was sent on `ticket` (T-1607), one per message,
+/// each member's words and its note in position order. A question back is
+/// its question alone: the quote the daemon added is the agent's, not the
+/// person's.
+pub(crate) fn delivered_to(
+    board: &mesimon_core::board::Board,
+    ticket: ulid::Ulid,
+    session: uuid::Uuid,
+) -> Vec<Delivered> {
+    let Some(t) = board.ticket(ticket) else { return Vec::new() };
+    let mut sent: Vec<(u64, u64, usize, String)> = Vec::new();
+    let hands = t
+        .open_hands
+        .iter()
+        .chain(t.closed_hands.iter().map(|c| &c.hand))
+        .flat_map(|h| std::iter::once(h).chain(h.history.iter()));
+    for h in hands {
+        for r in &h.responses {
+            let (Some(key), Some(ms)) = (r.wire_key, r.sent_ms) else { continue };
+            if r.recipient.as_ref().is_none_or(|dest| dest.session != session) {
+                continue;
+            }
+            let mut words = r.text.clone();
+            if let Some(n) = &r.note {
+                words.push_str("\nNote: ");
+                words.push_str(n);
+            }
+            if !sent.iter().any(|(k, _, p, w)| *k == key && *p == r.position && *w == words) {
+                sent.push((key, ms, r.position, words));
+            }
+        }
+    }
+    sent.sort_by_key(|(k, ms, p, _)| (*ms, *k, *p));
+    let mut out: Vec<Delivered> = Vec::new();
+    for (key, ms, _, words) in sent {
+        match out.iter_mut().find(|d| d.key == key) {
+            Some(d) => {
+                d.shown.push('\n');
+                d.shown.push_str(&words);
+            }
+            None => out.push(Delivered { key, sent_ms: ms, shown: words }),
+        }
+    }
+    out
 }
 
 impl From<Vec<PersonHand>> for BoardHands {
     fn from(hands: Vec<PersonHand>) -> Self {
-        BoardHands { askers: vec![Asker::Own; hands.len()], hands }
+        BoardHands { askers: vec![Asker::Own; hands.len()], hands, delivered: Vec::new() }
     }
 }
 
@@ -273,22 +350,12 @@ pub(crate) fn person_hands_of(
         .iter()
         .filter_map(|h| {
             let a = whose(&h.by)?;
-            let hand = PersonHand {
-                id: h.id.clone(),
-                ms: h.at_ms,
-                reason: h.reason.clone(),
-                closed: None,
-            };
+            let hand = PersonHand::of(h, None);
             Some((hand, a))
         })
         .chain(t.closed_hands.iter().filter_map(|c| {
             let a = whose(&c.hand.by)?;
-            let hand = PersonHand {
-                id: c.hand.id.clone(),
-                ms: c.hand.at_ms,
-                reason: c.hand.reason.clone(),
-                closed: Some(clause(c, a)),
-            };
+            let hand = PersonHand::of(&c.hand, Some(clause(c, a)));
             Some((hand, a))
         }))
         .collect();
@@ -296,7 +363,23 @@ pub(crate) fn person_hands_of(
     // place.
     out.sort_by(|(a, _), (b, _)| raise_order(a).cmp(&raise_order(b)));
     let (hands, askers) = out.into_iter().unzip();
-    BoardHands { hands, askers }
+    BoardHands { hands, askers, delivered: delivered_to(board, ticket, session) }
+}
+
+/// A typed ask's words in its conversation (T-1607): the question, then
+/// its reason and its link, a line each. A hand of words alone is its words.
+pub(crate) fn ask_words(h: &mesimon_core::person_hand::OpenHand) -> String {
+    let Some(spec) = &h.ask else { return h.reason.clone() };
+    let mut out = h.reason.clone();
+    if !spec.why.trim().is_empty() {
+        out.push('\n');
+        out.push_str(&spec.why);
+    }
+    if let Some(url) = spec.url.as_ref().or(spec.context_url.as_ref()) {
+        out.push('\n');
+        out.push_str(url);
+    }
+    out
 }
 
 pub(crate) fn raise_order(h: &PersonHand) -> (u64, bool, &str) {
@@ -611,29 +694,22 @@ pub(crate) fn unheld_hands(board: &mesimon_core::board::Board, ticket: ulid::Uli
         .iter()
         .filter(|h| off(&h.by))
         .map(|h| {
-            let hand = PersonHand {
-                id: h.id.clone(),
-                ms: h.at_ms,
-                reason: h.reason.clone(),
-                closed: None,
-            };
+            let hand = PersonHand::of(h, None);
             (hand, asker_of(board, &h.by))
         })
         .chain(t.closed_hands.iter().filter(|c| off(&c.hand.by)).map(|c| {
             let asker = asker_of(board, &c.hand.by);
             let word = asker.word("").filter(|w| !w.is_empty()).unwrap_or("its agent");
-            let hand = PersonHand {
-                id: c.hand.id.clone(),
-                ms: c.hand.at_ms,
-                reason: c.hand.reason.clone(),
-                closed: Some(closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, word)),
-            };
+            let hand = PersonHand::of(
+                &c.hand,
+                Some(closed_clause(&c.hand.by, &c.closed_by, c.closed_ms, word)),
+            );
             (hand, asker)
         }))
         .collect();
     out.sort_by(|(a, _), (b, _)| raise_order(a).cmp(&raise_order(b)));
     let (hands, askers) = out.into_iter().unzip();
-    BoardHands { hands, askers }
+    BoardHands { hands, askers, delivered: Vec::new() }
 }
 
 /// A page as the reader answers it.
@@ -704,6 +780,10 @@ pub(crate) struct Transcript {
     person_hands: Vec<PersonHand>,
     /// Who asked each of `person_hands`, in step with it.
     askers: Vec<Asker>,
+    /// The person's answers this conversation was sent (T-1607), and the
+    /// prompts that hold them, by message key, to what each shows.
+    delivered: Vec<Delivered>,
+    answered: HashMap<(u64, usize), usize>,
     /// The crown's acts this conversation says (T-1162), and whether it is
     /// the ticket's newest, which alone says the acts after its last words.
     acts: Vec<ActLine>,
@@ -769,7 +849,7 @@ impl Transcript {
         hand: Option<Hand>,
         person_hands: impl Into<BoardHands>,
     ) -> Option<Self> {
-        let BoardHands { hands: person_hands, askers } = person_hands.into();
+        let BoardHands { hands: person_hands, askers, delivered } = person_hands.into();
         let record = PathBuf::from(rec.transcript_path.as_ref()?);
         let path = mesimon_daemon::agents::transcript_file(rec.kind, &record);
         let stat = stat_of(&path);
@@ -789,6 +869,8 @@ impl Transcript {
             hand,
             person_hands,
             askers,
+            delivered,
+            answered: HashMap::new(),
             acts: Vec::new(),
             newest: true,
             acts_stamp: stamp_acts(&[], true),
@@ -821,6 +903,7 @@ impl Transcript {
         self.end = page.end;
         self.floor = page.next_before;
         self.messages = self.composed();
+        self.answered = self.place_answers();
         self.idx = self.messages.len().saturating_sub(1);
         self.seen = None;
         self.saw();
@@ -901,6 +984,9 @@ impl Transcript {
         if let Some(h) = m.person.and_then(|i| self.person_hands.get(i)) {
             return &h.reason;
         }
+        if let Some(d) = self.answered.get(&m.key).and_then(|i| self.delivered.get(*i)) {
+            return &d.shown;
+        }
         match (&self.hand, m.hand) {
             (Some(h), Some(Raise::Board)) => &h.reason,
             _ => self.row_slice(m),
@@ -929,6 +1015,31 @@ impl Transcript {
         match newest.filter(|&i| same_words(&self.rows[out[i].row].text, &h.reason)) {
             Some(i) => out[i].hand = Some(Raise::Up),
             None => place_hand(&mut out, h),
+        }
+        out
+    }
+
+    /// The prompts that hold the person's delivered answers (T-1607): the
+    /// first unclaimed prompt whose words are the dispatched words, dated
+    /// near their dispatch. Each shows the person's words in their place.
+    fn place_answers(&self) -> HashMap<(u64, usize), usize> {
+        use mesimon_core::crownact::words_key;
+        let mut out = HashMap::new();
+        for (i, d) in self.delivered.iter().enumerate() {
+            let found = self.messages.iter().find(|m| {
+                m.kind == RowKind::Prompt
+                    && m.crown.is_none()
+                    && m.hand.is_none()
+                    && !out.contains_key(&m.key)
+                    && m.ms.is_none_or(|ms| {
+                        ms + DELIVERED_BEFORE_MS >= d.sent_ms
+                            && ms <= d.sent_ms.saturating_add(DELIVERED_AFTER_MS)
+                    })
+                    && words_key(self.row_slice(m)) == d.key
+            });
+            if let Some(m) = found {
+                out.insert(m.key, i);
+            }
         }
         out
     }
@@ -1174,12 +1285,13 @@ impl Transcript {
     /// The board's hands for the person, as each snapshot says them: true
     /// when the messages moved.
     pub(crate) fn set_person_hands(&mut self, hands: impl Into<BoardHands>) -> bool {
-        let BoardHands { hands, askers } = hands.into();
-        if self.person_hands == hands && self.askers == askers {
+        let BoardHands { hands, askers, delivered } = hands.into();
+        if self.person_hands == hands && self.askers == askers && self.delivered == delivered {
             return false;
         }
         self.person_hands = hands;
         self.askers = askers;
+        self.delivered = delivered;
         self.rebuild();
         true
     }
@@ -1260,6 +1372,7 @@ impl Transcript {
         self.links.get_mut().take();
         let on = self.message().map(|m| m.key);
         self.messages = self.composed();
+        self.answered = self.place_answers();
         self.idx = match on {
             Some(k) => self.messages.partition_point(|m| m.key <= k).saturating_sub(1),
             None => self.messages.len().saturating_sub(1),
@@ -1763,6 +1876,7 @@ pub(crate) mod tests {
             ms,
             reason: reason.into(),
             closed: None,
+            typed: false,
         };
         held.set_person_hands(vec![
             native("h1", 2_000, "first ask, reworded"),
@@ -1790,8 +1904,13 @@ pub(crate) mod tests {
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines(&[("user", "pick one"), ("a", "asking")])).unwrap();
         let mut t = Transcript::open(&rec(&path), None).expect("a conversation");
-        let hand =
-            PersonHand { id: "h1".into(), ms: 0, reason: "Auth0 or cookie?".into(), closed: None };
+        let hand = PersonHand {
+            id: "h1".into(),
+            ms: 0,
+            reason: "Auth0 or cookie?".into(),
+            closed: None,
+            typed: false,
+        };
         assert!(t.set_person_hands(vec![hand.clone()]));
         assert!(!t.set_person_hands(vec![hand.clone()]), "the same hand moves nothing");
         assert_eq!((t.idx, t.messages().len(), t.unseen()), (1, 3, 1));

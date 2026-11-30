@@ -1,0 +1,30 @@
+ TICKET (T-5)   mesimon › kanban-tui
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! agy raised a hand  >1y ∙ delivery unknown                                             ! Which paper for the wint~
+ ▎ Which paper for the winter catalogue?
+╭┴ ! DELIVERY UNKNOWN ∙ agy ∙ 1 of 1 ────────────────────────────╮                         SESSIONS                  1
+│ Your answer may not have reached agy. The words as sent:       │
+│ ▎ Silk                                                         │                        ✓ ᐱ agy                  >1y
+│   Note: Heavier stock please.                                  │
+│                                                                │
+│ ❯ Resend  it may reach agy twice                               │
+│   Close                                                    esc │
+╰───────────────────────── ↑↓ choose ∙ enter select ∙ esc close ─╯
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ ANSWER                                                                                                          ? keys

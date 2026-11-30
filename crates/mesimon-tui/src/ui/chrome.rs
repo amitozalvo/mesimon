@@ -869,6 +869,13 @@ fn spell(
         if !out.is_empty() {
             out.push(Span::styled(" ∙ ".to_string(), sep));
         }
+        // A binding with no key is a statement the keys after it act on
+        // (the answers kept on a ticket page, T-1607).
+        if b.show.is_empty() {
+            out.push(Span::styled(hint.to_string(), word));
+            used += add - 1;
+            continue;
+        }
         out.push(Span::styled(b.show.to_string(), key));
         out.push(Span::styled(format!(" {hint}"), word));
         used += add;
@@ -896,6 +903,7 @@ pub(super) fn key_spans(items: &[&Binding], style: Style, budget: usize) -> Vec<
 /// then carries only the mode chip and the right cluster.
 fn dialog_open(app: &App) -> bool {
     app.tag_armed.is_some()
+        || (matches!(app.mode, Mode::Normal) && app.sheet_scope().is_some())
         || matches!(
             app.mode,
             Mode::Menu { .. }
@@ -959,6 +967,8 @@ fn mode_word(app: &App) -> Option<&'static str> {
         Mode::ColumnSettings { env_naming: Some(_), .. } => "ENVIRONMENT",
         Mode::Sharing { .. } if app.key_dialog => "LICENSE KEY",
         Mode::Sharing { .. } if app.mesophon_dialog => "REMOTE CONTROL",
+        // A written answer is the answer sheet's, not a question back.
+        _ if scope == Scope::Clarify && app.frame_ctx().answer_writing => Scope::Answer.word(),
         _ => scope.word(),
     };
     let resting = matches!(

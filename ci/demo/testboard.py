@@ -40,8 +40,10 @@ A scenario is one TOML file:
                                           (`turn-ended`, `prompt-N`, `steps-done` come free)
         type = "…", into = "<ticket>"     keys typed into its pane, then Enter
         settle = <seconds>
-        expect = "<words>", ticket, hands = N and/or reasons = [ … ]
-                                          the open hands in its ticket.toml
+        expect = "<words>", ticket, hands = N, reasons = [ … ] and/or kinds = [ … ]
+                                          the open hands in its ticket.toml; kinds
+                                          are their asks' kinds in raise order
+                                          (`plain` for a hand of words alone)
 
 Everything lives in one new directory under the system temp directory: the
 repository (so the board, its daemon and its tmux are its own), and a
@@ -202,8 +204,8 @@ def validate(sc):
         if "expect" in c:
             if c.get("ticket") not in names:
                 raise ScenarioError(f"expect names no ticket: {c}")
-            if "hands" not in c and "reasons" not in c:
-                raise ScenarioError(f"expect needs hands or reasons: {c}")
+            if not any(k in c for k in ("hands", "reasons", "kinds")):
+                raise ScenarioError(f"expect needs hands, reasons or kinds: {c}")
         if "type" in c and c.get("into") not in names:
             raise ScenarioError(f"type names no ticket to type into: {c}")
     return sc
@@ -313,14 +315,26 @@ def open_hands(ticket_file):
     return found
 
 
-def judge(c, reasons):
+def open_kinds(ticket_file):
+    """The kind of every hand in a parsed `ticket.toml`'s `open_hands`, in
+    raise order: its typed ask's kind (phase 2's `decision`, `question`,
+    `step`, `notice`), or `plain` for a hand raised with words alone."""
+    return [(h.get("ask") or {}).get("kind") or "plain"
+            for h in ticket_file.get("open_hands") or [] if isinstance(h, dict)]
+
+
+def judge(c, reasons, kinds=()):
     """One `expect`: (passed, what was found)."""
     ok = True
     if "hands" in c:
         ok = ok and len(reasons) == int(c["hands"])
     if "reasons" in c:
         ok = ok and sorted(reasons) == sorted(c["reasons"])
+    if "kinds" in c:
+        ok = ok and list(kinds) == list(c["kinds"])
     found = f"{len(reasons)} open" + (": " + "; ".join(reasons) if reasons else "")
+    if "kinds" in c:
+        found += f" (kinds {', '.join(kinds) or 'none'})"
     return ok, found
 
 
@@ -664,10 +678,12 @@ class TestBoard:
                 self.type_into(c["into"], c["type"])
                 say(f"  {at()}  ·     typed into {c['into']}'s pane: {c['type']}")
             elif "expect" in c:
-                ok, found = judge(c, open_hands(self.ticket_file(c["ticket"])))
+                f = self.ticket_file(c["ticket"])
+                ok, found = judge(c, open_hands(f), open_kinds(f))
                 want = " and ".join(
                     ([f"{c['hands']} open"] if "hands" in c else [])
-                    + ([f"reasons {c['reasons']}"] if "reasons" in c else []))
+                    + ([f"reasons {c['reasons']}"] if "reasons" in c else [])
+                    + ([f"kinds {c['kinds']}"] if "kinds" in c else []))
                 say(f"  {at()}  {'pass' if ok else 'FAIL'}  {c['expect']}: "
                     f"{c['ticket']} wants {want}, has {found}")
                 passed, failed = passed + ok, failed + (not ok)

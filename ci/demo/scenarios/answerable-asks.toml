@@ -1,0 +1,90 @@
+# Phase 2 of hands and asks: an agent's ask is answered on its ticket page,
+# in a sheet hung from the ask (T-1607). The catalogue ticket's scripted
+# agent raises two decisions (answer one, keep it, answer the other, send
+# both); the proof ticket's raises a question, a step and a notice; B keeps
+# an older hand of words alone. Scripted agents, offline: `--check` asserts
+# the asks landed with their kinds. What the person sends goes into the
+# scripted agent's pane as its next prompt, so the pane shows the words the
+# agent got.
+
+title = "Answerable asks"
+start_here = [
+    "Space on the catalogue ticket opens its page. NEEDS YOU sits above the session and lists its agent's two asks: the up arrow from the session enters it. The selected ask lights up and says what Enter does; the rest of the conversation recedes.",
+    "On the paper ask press Enter: a sheet lists the choices. Up and down (or j and k) move, a digit chooses, Enter goes on, Esc closes. Choose one: the next sheet is your answer, not sent yet. n adds a note. Keep it holds the answer and moves the sheet to the agent's other ask.",
+    "Choose a print run: with the paper answer kept, the first row now sends both answers together. Or Esc back to NEEDS YOU, where b sends what you kept. On a choice sheet, c asks the agent about the ask instead: type only your question; Enter sends it, Esc goes back. Enter on the session opens its pane, with the words the agent got; leave it with {leave}.",
+    "Esc to the board, Space on the proof ticket: its question takes your written answer, its step takes I’ve done it with an optional line on what happened, its notice takes Got it, which closes it and tells the agent nothing.",
+    "Space on B: its hand is an older one of words alone; Enter offers its session or lowering it. To quit: Esc back to the board, then q stops the test board and removes everything.",
+]
+
+[[ticket]]
+name = "Catalogue"
+title = "Winter catalogue print order"
+description = """
+Prepare the print order for the winter catalogue from the printer's quote: 400 copies, recycled matte at 42 cents a copy or silk at 58 cents. The paper and the run are mine to decide.
+"""
+steps = [
+    { say = "Reading the printer's quote…" },
+    { wait = 2 },
+    { call = "raise_hand", args = { reason = "Which paper for the winter catalogue?", ask = { kind = "decision", why = "The printer quotes recycled matte at 42 cents a copy and silk at 58 cents: 168 or 232 dollars for 400 copies.", options = ["Recycled matte", "Silk"], recommend = "Recycled matte" } } },
+    { wait = 2 },
+    { call = "raise_hand", args = { reason = "How many copies should we print?", ask = { kind = "decision", why = "400 is the approved run. A short run of 200 costs 5 cents a copy more on either paper.", options = ["400 copies", "200 copies"], recommend = "400 copies" } }, mark = "asked" },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "Proof"
+title = "Winter catalogue proof"
+steps = [
+    { call = "raise_hand", args = { reason = "What should the back cover say under the shop's address?", ask = { kind = "question", why = "The proof has an empty line there, and the printer needs the final text by Friday." } } },
+    { wait = 2 },
+    { call = "raise_hand", args = { reason = "Approve the proof on the printer's site", ask = { kind = "step", why = "The printer holds the press slot until the PDF proof is approved; only your account can approve it.", url = "https://example.com/proofs/winter-catalogue" } } },
+    { wait = 2 },
+    { call = "raise_hand", args = { reason = "The quote holds until 15 December", ask = { kind = "notice", why = "After that the printer may reprice the paper. Nothing to decide now." } }, mark = "asked" },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "B"
+title = "B: one plain hand"
+steps = [
+    { call = "raise_hand", args = { reason = "Should the order ship to the shop or the warehouse?" } },
+    { turn = "end", mark = "raised" },
+]
+
+# What --check does, in order, and what must hold in the ticket files.
+[[check]]
+until = "Catalogue:asked"
+
+[[check]]
+until = "Proof:asked"
+
+[[check]]
+until = "B:raised"
+
+[[check]]
+settle = 1
+
+[[check]]
+expect = "the two decisions are open, in raise order"
+ticket = "Catalogue"
+reasons = [
+    "Which paper for the winter catalogue?",
+    "How many copies should we print?",
+]
+kinds = ["decision", "decision"]
+
+[[check]]
+expect = "the question, the step and the notice are open, in raise order"
+ticket = "Proof"
+reasons = [
+    "What should the back cover say under the shop's address?",
+    "Approve the proof on the printer's site",
+    "The quote holds until 15 December",
+]
+kinds = ["question", "step", "notice"]
+
+[[check]]
+expect = "B's hand is a plain one"
+ticket = "B"
+hands = 1
+kinds = ["plain"]

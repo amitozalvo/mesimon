@@ -1,0 +1,24 @@
+ TICKET (T-5)   mesimon › kanban-tui  !1
+
+ Print the winter catalogue
+ REVIEW for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  2
+
+  ! Which paper for the winter catalogue?
+  ! How many copies should we print?
+
+  SESSI╭─ ! YOUR ANSWER TO agy ∙ not sent yet ──────────────────────────╮    1
+       │ Which paper for the winter catalogue?                          │
+ ✓ ᐱ ag│ ▎ Recycled matte                                               │  >1y
+       │                                                                │
+  PREVI│ ❯ Send to agy now                                        enter │
+       │   Note: “The client wants it to feel premium.”          n edit │
+ ▎ ! ag│   Keep it and answer agy’s other ask first (1 left)            │
+ ▎ Whic│   Back to the choices                                      esc │
+       ╰───────────────── ↑↓ choose ∙ enter select ∙ n note ∙ esc back ─╯
+
+
+
+ ANSWER                                                                  ? keys
