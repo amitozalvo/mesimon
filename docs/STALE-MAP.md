@@ -54999,6 +54999,14 @@ dropped. [Contract and operator rubric](phase-2-hand-answers.md)
   At dispatch every member records `wire_key` (`crownact::words_key` of the whole message) and
   `sent_ms`, on all three roads, and a resend clears both. Forge checks and `command_input` read
   `text` alone, so a note can neither grant nor start a command.
+- **Measured: `ticket.toml` holds no integer past `i64::MAX`.** A `words_key` is a full u64, so half
+  of all keys failed the ticket's write and the next load lost the ticket (the restart e2e's
+  `get_ticket` read "no such ticket"). `wire_key` stays a `u64` in Rust and is written as a decimal
+  string, read back from either form (`person_hand::key_text`).
+- **Measured: an e2e run from a tmux pane sends its hook frames from that pane.** `hook_send`
+  inherits the runner's `TMUX`, so a receipt it fakes names a pane on another server, and the
+  receipt gate (the seat's own pane, or none) rightly ignores it. The restart e2e sends its
+  receipts with `hook_send_from_pane` and the seat's `pane_key`, as Claude's hook in that pane does.
 - **What agents are told.** `ask.options`: a chosen one may be followed by `Note: …` from the
   person. The opened ask's receipt (`follow_up`): a question back arrives with the ask quoted and is
   settled by updating the ask or withdrawing it. The lint now reads nested schema properties.

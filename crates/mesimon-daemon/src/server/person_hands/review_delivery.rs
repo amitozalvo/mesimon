@@ -467,6 +467,16 @@ fn every_member_carries_the_key_of_the_words_dispatched_and_a_resend_clears_then
         assert_eq!((*k, status.as_str()), (Some(key), "sending"));
         assert!(at.is_some());
     }
+    // The ticket file holds the stamps as written.
+    let saved = store::load(&d.paths).unwrap().board;
+    let on_disk: Vec<_> = saved
+        .ticket(ticket)
+        .unwrap()
+        .open_hands
+        .iter()
+        .filter_map(|h| h.responses.last().filter(|r| r.operation == op).map(|r| r.wire_key))
+        .collect();
+    assert_eq!(on_disk, [Some(key), Some(key)]);
     // One member's own words are not the message: no receipt from them.
     d.answer_evidence(sid, Some("Two"), None, false);
     assert!(member_stamps(&d, ticket, op).iter().all(|(_, _, s)| s == "sending"));

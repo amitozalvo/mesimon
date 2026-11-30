@@ -172,10 +172,39 @@ pub struct HandResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// `crownact::words_key` of the whole message this response went out in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Written as a decimal string: `ticket.toml` holds no integer past
+    /// `i64::MAX`, and half of all keys are.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "key_text")]
     pub wire_key: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_ms: Option<u64>,
+}
+
+/// A full-width `u64` as text in a file format capped at `i64` (TOML), read
+/// back from either a string or a number.
+mod key_text {
+    use serde::{de, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(key: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+        match key {
+            Some(k) => s.serialize_str(&k.to_string()),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Key {
+            Text(String),
+            Number(u64),
+        }
+        match Option::<Key>::deserialize(d)? {
+            None => Ok(None),
+            Some(Key::Number(n)) => Ok(Some(n)),
+            Some(Key::Text(t)) => t.parse().map(Some).map_err(de::Error::custom),
+        }
+    }
 }
 
 /// A note that is empty or only whitespace is no note. Applied before an
@@ -547,6 +576,20 @@ mod compose_tests {
         assert_eq!(answers[2].note.as_deref(), Some(" kept "));
         let wire = serde_json::to_value(&answers[0]).unwrap();
         assert!(wire.get("note").is_none(), "no note is omitted from the wire: {wire}");
+    }
+
+    #[test]
+    fn a_full_width_wire_key_survives_the_ticket_file() {
+        let mut r = response("answer", "Matte", None, 1, 0);
+        r.wire_key = Some(u64::MAX - 7);
+        r.sent_ms = Some(1_796_000_000_000);
+        let text = toml::to_string(&r).unwrap();
+        assert_eq!(toml::from_str::<HandResponse>(&text).unwrap(), r, "{text}");
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(serde_json::from_value::<HandResponse>(json).unwrap(), r);
+        let number: HandResponse =
+            serde_json::from_value(serde_json::json!({"wire_key": 42})).unwrap();
+        assert_eq!(number.wire_key, Some(42));
     }
 
     #[test]

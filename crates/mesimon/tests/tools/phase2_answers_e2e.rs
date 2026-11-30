@@ -141,11 +141,29 @@ fn retry_across_restart_before_and_after_pane_io_needs_correlated_evidence_or_ex
     .unwrap();
     assert!(!matches!(c.request(retry), Response::Err { .. }));
     wait_until(Duration::from_secs(12), "confirmed resend", || copies() == 2);
-    hook_send(
+    // The receipt comes from the seat's own pane, as Claude's hook in it would
+    // send it (a runner's own tmux names another pane). The person's question
+    // alone is not the message the asker was sent (T-1606).
+    let pane = c.board().session(sid).unwrap().pane_key.clone().expect("the seat's pane");
+    hook_send_from_pane(
         &h.paths.hook_sock(),
         &sid.to_string(),
         "UserPromptSubmit",
+        None,
+        Some(&pane),
         &json!({"prompt":words}).to_string(),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_ne!(status(&mut s, &id)["status"], "waiting", "a member's own words are no receipt");
+    let sent =
+        format!("{words}\n> Where should the CSV go?\nUpdate this ask or withdraw it if resolved.");
+    hook_send_from_pane(
+        &h.paths.hook_sock(),
+        &sid.to_string(),
+        "UserPromptSubmit",
+        None,
+        Some(&pane),
+        &json!({"prompt":sent}).to_string(),
     );
     wait_until(Duration::from_secs(8), "matching native receipt", || {
         status(&mut s, &id)["status"] == "waiting"

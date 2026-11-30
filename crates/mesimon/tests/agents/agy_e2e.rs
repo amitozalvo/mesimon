@@ -664,7 +664,8 @@ fn an_agy_seat_takes_words_by_its_box_and_wakes_into_its_conversation() {
     assert_eq!(pair(&args, "--session"), [id.to_string().as_str()]);
     assert_eq!(
         config["mcpServers"]["mesimon"]["tools"],
-        serde_json::json!({ "get_ticket": { "eager": true } })
+        // A writable seat also declares the typed ask up front (T-1606).
+        serde_json::json!({ "get_ticket": { "eager": true }, "raise_hand": { "eager": true } })
     );
     assert_eq!(read(&settings)["permissions"]["allow"], serde_json::json!(["mcp(mesimon/*)"]));
     // The shim answered as agy dials it: `server/discover` refused at once,
