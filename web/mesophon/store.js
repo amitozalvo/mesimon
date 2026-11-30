@@ -278,7 +278,7 @@ export class Store {
   // this page kept of the seat (T-1630): a board remembered, shelved or
   // switched back to holds the card's holder before any computer's answer.
   routeOf(id, card = this.board?.tickets?.find((t) => t.id === id)) {
-    return this.cluster?.route(id, card, (device) => this.peerName(device));
+    return this.cluster?.route(id, card, (device) => this.peerName(device), this.board?.receivedAt || 0);
   }
   // A seat computer's name as the paired one last listed it.
   peerName(device) {
@@ -384,11 +384,15 @@ export class Store {
     } catch {
       return;
     }
-    if (!saved?.snapshot || this.boards.has(chosen.pin.board)) return;
+    // A board laid meanwhile stands unless it is only an older remembered
+    // one (T-1630): one remerged from the computers' older boards before
+    // this read came back gives way to the board as it was last shown.
+    const held = this.boards.get(chosen.pin.board);
+    if (!saved?.snapshot || (held && (!held.cached || held.shelved || (held.receivedAt || 0) >= (saved.savedAt || 0)))) return;
     const board = new BoardState(chosen.selected);
     board.update(saved.snapshot, { cached: true, at: saved.savedAt });
     this.boards.set(chosen.pin.board, board);
-    if (this.active === chosen && !this.board) {
+    if (this.active === chosen && (!this.board || this.board === held)) {
       this.board = board;
       this.sync();
     }
@@ -1693,10 +1697,16 @@ export class Store {
     if (!this.active || this.active.revoked || this.cluster.revoked(key) ||
       (key !== this.active.pin.board && !this.cluster.host(key))) return this.sync();
     // The paired computer's own shelved board says who it is and the seat's
-    // others (T-1630), as its live answer would, while none is known yet.
+    // others (T-1630), as its live answer would: at once while no other is
+    // known; once some are, only a shelf that lists the seat and is newer
+    // than what that computer last said, so an older or bare one never drops
+    // a computer the page learned since.
     const own = key === this.active.pin.board;
-    if (own && this.cluster.size <= 1)
-      for (const item of opened) if (item.kind === "board") this.learnHost(this.active, item.board);
+    if (own)
+      for (const item of opened)
+        if (item.kind === "board" && (this.cluster.size <= 1 ||
+            (Array.isArray(item.board.peer_hosts) && item.board.peer_hosts.length && item.at > (this.cluster.host(key)?.at || 0))))
+          this.learnHost(this.active, item.board);
     if (this.cluster.size <= 1) {
       for (const item of opened) {
         // Held for routing: its cards name where each session is held.

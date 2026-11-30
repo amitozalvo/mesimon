@@ -55869,3 +55869,20 @@ Cold review (T-1543 Carbon, note `01M8Q3TBKGANY46TH1PWN78TYW`), one blocker and 
 3. A board on one computer wears `asleepCard` too, so a card held out of reach is never promptable.
 
 Mutation-checked: each of the seven changes, reverted alone, turns its test red.
+
+Re-review round 2 (T-1543 Carbon, note `01M8Q5D2PSPN22DFGMMP6ZA1K5`), three computers (MacBook
+paired, Studio pinned, Mini unpinned):
+
+1. **An older kept Studio board masked the newer holder on the card**: `heldBy` dropped the card
+   whenever any computer's answer had the ticket. While some computer's answer is not held, the
+   card is now one more word in `holderOf`, weighed by `holder_since_ms` like the others (as of the
+   board's `receivedAt`). `restoreBoard` no longer bails on a board remerged from the computers'
+   older boards before its read came back: a cached, unshelved and older board gives way to the
+   board as last shown.
+2. **The paired computer's own shelf learns the seat at any cluster size.** Refuted as asked (learn
+   from every own shelf): `learnHost` takes the list as authoritative, so a shelved board listing
+   no computers, or one older than what the page learned since, dropped Studio (three T-1618/T-1628
+   shelf tests went red). With other computers known, it learns only from a shelf that lists the
+   seat and is newer than the paired computer's held answer.
+
+Mutation-checked: each reverted alone (and the unguarded learn) turns a three-computer test red.

@@ -135,13 +135,16 @@ const isDevice = (h, device) =>
 const peerHosts = (h) => (Array.isArray(h?.reply?.peer_hosts) ? h.reply.peer_hosts : []);
 
 // The holder a ticket is held by (T-1630): the daemons' word on any
-// computer's answer (`holderOf`), else, where no computer's answer this page
-// holds has the ticket at all (a board remembered or shelved whole, before
-// each computer's is read), the `holder_device` on the card itself.
-export function heldBy(id, hosts, card) {
-  const holder = holderOf(id, hosts);
-  if (holder || hosts.some((h) => h.reply?.tickets?.some((t) => t?.id === id))) return holder;
-  return card?.id === id && hex(card.holder_device) ? card.holder_device.toLowerCase() : undefined;
+// computer's answer (`holderOf`). While a computer's answer is not held (a
+// board remembered or shelved whole, before each computer's is read), the
+// board's card (`card`, as of `cardAt`) is one more word, weighed as theirs
+// are: the latest `holder_since_ms` first, so an older computer's board
+// never masks a newer holder on the card.
+export function heldBy(id, hosts, card, cardAt = 0) {
+  const extra = card?.id === id && hex(card.holder_device) && hosts.some((h) => !h.reply)
+    ? [{ live: false, at: cardAt, reply: { tickets: [card] } }]
+    : [];
+  return holderOf(id, extra.length ? [...hosts, ...extra] : hosts);
 }
 
 // The holder of a ticket when it is none of `hosts` (T-1630): a computer
@@ -151,7 +154,7 @@ export function heldBy(id, hosts, card) {
 // (`peer_hosts[].tickets`). Its device and its name: as a computer's board
 // gives it, else `nameOf(device)` (what this page kept of the seat). Undefined
 // where no holder is known, or it is one of `hosts`, awake or not.
-export function strandedHolder(id, hosts, card, nameOf = () => undefined) {
+export function strandedHolder(id, hosts, card, nameOf = () => undefined, cardAt = 0) {
   const named = (device) => {
     for (const h of hosts)
       for (const p of peerHosts(h))
@@ -159,7 +162,7 @@ export function strandedHolder(id, hosts, card, nameOf = () => undefined) {
           return p.display_name.trim();
     return nameOf(device) || "Another computer";
   };
-  const holder = heldBy(id, hosts, card);
+  const holder = heldBy(id, hosts, card, cardAt);
   if (holder) return hosts.some((h) => isDevice(h, holder)) ? undefined : { device: holder, name: named(holder) };
   if (hosts.some((h) => seated(h.reply?.tickets?.find((t) => t?.id === id)))) return undefined;
   let running;
@@ -431,15 +434,16 @@ export class Cluster {
   // name that this page reaches on no computer (T-1630) is `unreachable`,
   // with no key and no connection, and never the board's lead: it is also
   // `asleep`, so every gate that holds an asleep computer's actions holds it.
-  // `card` is the board's card for the ticket and `nameOf` what this page
-  // kept of the seat's names: they speak where no computer's answer does.
-  route(id, card, nameOf) {
+  // `card` is the board's card for the ticket (as of `cardAt`) and `nameOf`
+  // what this page kept of the seat's names: they speak where a computer's
+  // answer is not held.
+  route(id, card, nameOf, cardAt) {
     const hosts = this.list();
-    const away = strandedHolder(id, hosts, card, nameOf);
+    const away = strandedHolder(id, hosts, card, nameOf, cardAt);
     if (away) return { key: undefined, conn: undefined, name: away.name, device: away.device, asleep: true, unreachable: true };
     let key = this.hosts.size > 1 ? this.owners.get(id) : undefined;
     if (!key && this.hosts.size > 1) {
-      const holder = heldBy(id, hosts, card);
+      const holder = heldBy(id, hosts, card, cardAt);
       key = holder && hosts.find((h) => isDevice(h, holder))?.key;
     }
     const h = key && hosts.find((x) => x.key === key);

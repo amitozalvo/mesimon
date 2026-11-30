@@ -3694,3 +3694,51 @@ test("switching boards while away and back refuses away-mail for a holder out of
   assert.equal(store.cluster.host("ctl-a").reply, undefined, "the cluster let go of MacBook's answer");
   refusesAway(store, mail);
 });
+
+// ---- T-1630 round 2 (T-1543 Carbon): three computers ------------------------------
+// MacBook paired, Studio pinned, Mini unpinned; what the last visit kept.
+const studioKept = { device: HEX("b"), name: "Studio", pin: { board: HEX("c"), grant: HEX("e"), host: { sign: HEX("a", 64), kex: HEX("f", 64) } } };
+
+test("a cold reload never lets Studio's older board mask the newer holder on the board last shown (T-1630 round 2 BLOCKER 1)", async (t) => {
+  const older = new BoardState();
+  older.update(boardOf([card("u1", working("s1"))], { host_device: HEX("b") }));
+  const shown = new BoardState();
+  shown.update(boardOf([card("u1", working("s1"), takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a") }));
+  const kept = { peers: [studioKept, { device: HEX("d"), name: "Mini" }],
+    boards: { [HEX("c")]: { snapshot: older.snapshot(), at: Date.now() - 120000 } } };
+  const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept });
+  // The computers' read lands first and remerges Studio's older board.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.cluster.size, 2);
+  assert.equal(store.board.tickets.find((x) => x.id === "u1").holder_device, undefined, "Studio's older card");
+  store.storage.readBoard = async () => ({ snapshot: shown.snapshot(), savedAt: Date.now() - 60000 });
+  await store.restoreBoard(store.active);
+  assert.equal(store.board.tickets.find((x) => x.id === "u1").holder_device, HEX("d"), "the board as last shown");
+  assert.notEqual(store.routeOf("u1")?.key, HEX("c"), "never Studio's mailbox");
+  refusesAway(store, mail);
+});
+
+test("the paired computer's newer shelf reaches a computer it names, with others already known (T-1630 round 2 FIX 1)", async (t) => {
+  const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept: { peers: [studioKept] } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.cluster.size, 2);
+  store.crypto.shelf = (pin, item) => item;
+  store.onShelf([{ kind: "board", at: Date.now(), board: boardOf([card("u1", working("s1"), takenOver(HEX("d")))],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio, miniPinned] }) }]);
+  assert.equal(store.cluster.size, 3, "Mini is reached from MacBook's shelf");
+  assert.equal(store.routeOf("u1")?.key, HEX("9"));
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  assert.equal(store.mailsPrompt(u1), true);
+  store.board.selected = "u1";
+  store.sync();
+  store.entry.draft = "carry on";
+  store.submitPrompt();
+  assert.equal(store.promptMail.of("ctl-a", "u1")?.host, HEX("9"));
+  assert.equal(mail.at(-1).envelope.pin.board, HEX("9"), "sealed to Mini's pin");
+  // An older shelf, or one listing no computers, drops none.
+  store.onShelf([{ kind: "board", at: Date.now() - 60000, board: boardOf([card("u1", working("s1"), takenOver(HEX("d")))],
+    { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }) }]);
+  store.onShelf([{ kind: "board", at: Date.now() + 1000, board: boardOf([card("u1", working("s1"), takenOver(HEX("d")))],
+    { team_board: HEX("7"), host_device: HEX("a") }) }]);
+  assert.equal(store.cluster.size, 3);
+});
