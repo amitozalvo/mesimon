@@ -136,12 +136,14 @@ const peerHosts = (h) => (Array.isArray(h?.reply?.peer_hosts) ? h.reply.peer_hos
 
 // The holder a ticket is held by (T-1630): the daemons' word on any
 // computer's answer (`holderOf`). While a computer's answer is not held (a
-// board remembered or shelved whole, before each computer's is read), the
+// board remembered or shelved whole, before each computer's is read), or a
+// computer's answer is only an older memory than the board's (T-1634), the
 // board's card (`card`, as of `cardAt`) is one more word, weighed as theirs
 // are: the latest `holder_since_ms` first, so an older computer's board
 // never masks a newer holder on the card.
 export function heldBy(id, hosts, card, cardAt = 0) {
-  const extra = card?.id === id && hex(card.holder_device) && hosts.some((h) => !h.reply)
+  const extra = card?.id === id && hex(card.holder_device) &&
+    hosts.some((h) => !h.reply || (!h.live && cardAt > (h.at || 0)))
     ? [{ live: false, at: cardAt, reply: { tickets: [card] } }]
     : [];
   return holderOf(id, extra.length ? [...hosts, ...extra] : hosts);
@@ -190,15 +192,17 @@ export function strandedHolder(id, hosts, card, nameOf = () => undefined, cardAt
 // sealed to. The daemons' word (`heldBy`, the card's included) decides
 // first: its computer among `hosts` (`{ key, device }`), or, when none of
 // them, `{ device, name, stranded }`. Only where no computer names a holder
-// does another computer's list of what it runs speak, then `kept`, the
-// computer this page last knew the session on (a remembered owner), so an
-// older remembered session never outweighs a newer holder.
+// does the session's computer by the boards speak (`ownerOf`: the one
+// showing it, else the one another's list names), then `kept`, the computer
+// this page last knew the session on (a remembered owner), so an older
+// remembered session never outweighs what the computers' boards say.
 export function holdingOf(id, hosts, card, nameOf = () => undefined, cardAt = 0, kept = undefined) {
   const holder = heldBy(id, hosts, card, cardAt);
   const away = holder ? (hosts.some((h) => isDevice(h, holder)) ? undefined : holder) : runningAway(id, hosts);
   if (away) return { device: away, name: nameIn(hosts, away, nameOf), stranded: true };
-  const h = holder ? hosts.find((x) => isDevice(x, holder)) : kept !== undefined && hosts.find((x) => x.key === kept);
-  return h ? { key: h.key, device: holder } : undefined;
+  const key = holder ? hosts.find((x) => isDevice(x, holder))?.key : ownerOf(id, hosts) ?? kept;
+  const h = key !== undefined && hosts.find((x) => x.key === key);
+  return h ? { key: h.key, device: holder || h.device } : undefined;
 }
 
 // The computer a ticket's session belongs to, by key, among `hosts` ({ key,

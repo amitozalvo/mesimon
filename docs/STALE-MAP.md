@@ -55992,3 +55992,12 @@ holder (pinned). Pinned by three `state.test.js` cases (T-1634): Mini newer rout
 Mini's pin, Studio's own newer word still Studio, no holder named keeps the kept owner. Verified:
 `node --test` over the six unit files (169 pass, 3 skipped, 0 fail); the browser matrix was not
 run: Playwright is not installed in the worktree.
+
+Cold review (T-1543): `heldBy` also weighs the card when a computer's answer is only an older
+memory than the board (`!live && cardAt > at`), not just when one is missing, so shelves that
+give every computer an older answer no longer hide a newer holder card. The multi-computer
+`onShelf` keeps each computer's shelved board (`persistPeers`) and lays the merge only over a
+shelved board or an older one, never over a newer remembered board. With no holder named,
+`holdingOf` asks `ownerOf` (the computer showing the session, else the one another's list names)
+before the kept owner. The reload test now goes through `openBoard` (board read back before the
+computers'), so the kept owner is the one restore sets. Each fix's test was checked by reverting it.

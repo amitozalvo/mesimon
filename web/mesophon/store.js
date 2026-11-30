@@ -1727,16 +1727,22 @@ export class Store {
       grew = this.cluster.remembered(item.host, item.board, item.at) || grew;
     // A removed computer's tickets and sessions leave the board at once.
     const whole = (grew || cut) && this.cluster.merged();
+    // What each computer's shelf gave is kept, as a live answer is, so a
+    // reload shows it before the relay is read again (T-1634).
+    if (grew) this.persistPeers(this.active.pin.board);
     if (whole) {
       // Laid even when an older computer's board is the one that arrived:
-      // it adds its tickets and sessions to the newer one's.
+      // it adds its tickets and sessions to the newer one's. Never over a
+      // board this page remembered newer than every shelf (T-1634).
       const at = Math.max(...this.cluster.list().map((h) => h.at || 0));
       if (!this.board) {
         this.board = new BoardState(this.active.selected);
         this.boards.set(this.active.pin.board, this.board);
       }
-      this.board.update(whole.reply, { cached: true, at, shelved: true });
-      this.rememberBoard();
+      if (this.board.shelved || at > (this.board.receivedAt || 0)) {
+        this.board.update(whole.reply, { cached: true, at, shelved: true });
+        this.rememberBoard();
+      }
     }
     for (const item of merged.filter((i) => i.kind !== "board")) this.takeShelved(item);
     this.sync();

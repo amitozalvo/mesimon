@@ -2772,7 +2772,7 @@ function fakeConnection(name, online = false) {
     },
   };
 }
-function clusterStore(t, { mailPrompts = false, kept = undefined, awake = true } = {}) {
+function clusterStore(t, { mailPrompts = false, kept = undefined, awake = true, open = true } = {}) {
   t.after(() => {
     delete globalThis.document;
     delete globalThis.matchMedia;
@@ -2812,7 +2812,7 @@ function clusterStore(t, { mailPrompts = false, kept = undefined, awake = true }
   store.crypto = { mail: (pin, body) => JSON.stringify({ id: `env-${JSON.parse(body).kind || "ticket"}-${Math.random()}`, pin: JSON.parse(pin), body: JSON.parse(body) }) };
   const mail = [];
   store.mailbox = { ready: true, send: (frame) => (mail.push(frame), true), want() {} };
-  store.openCluster(entry);
+  if (open) store.openCluster(entry);
   return { store, base, peers, entry, saved, dropped, mail, said };
 }
 const studio = { device: HEX("b"), display_name: "Studio", control_board: HEX("c"), grant: HEX("e"), host_sign: HEX("a", 64), host_kex: HEX("f", 64) };
@@ -3755,14 +3755,19 @@ async function rememberedStudioNewerMini(t, { since = 50 } = {}) {
   shown.update(boardOf([card("u1", working("s1"), takenOver(HEX("d"), since))], { team_board: HEX("7"), host_device: HEX("a") }));
   const kept = { peers: [studioKept, miniKept], owners: { u1: HEX("c") },
     boards: { [HEX("c")]: { snapshot: older.snapshot(), at: Date.now() - 120000 } } };
-  const made = clusterStore(t, { mailPrompts: true, awake: false, kept });
-  const { store } = made;
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(store.cluster.size, 3, "MacBook, Studio and Mini");
+  const made = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
+  const { store, entry } = made;
+  t.mock.method(store, "detail", () => {});
+  // A reload as `openBoard` makes it: the board last shown is read back
+  // before what was kept of the board's computers.
   store.storage.readBoard = async () => ({ snapshot: shown.snapshot(), savedAt: Date.now() - 60000 });
-  await store.restoreBoard(store.active);
-  // What the last visit kept of whose session it was, as a reload restores it.
-  store.cluster.owners.set("u1", HEX("c"));
+  const readPeers = store.storage.readPeers;
+  store.storage.readPeers = async (id) => (await new Promise((resolve) => setTimeout(resolve, 0)), readPeers(id));
+  store.openBoard(entry);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(store.cluster.size, 3, "MacBook, Studio and Mini");
+  assert.equal(store.cluster.owners.get("u1"), HEX("c"), "the last visit's owner, restored by the reload");
+  assert.equal(store.board.tickets.find((x) => x.id === "u1").holder_device, HEX("d"), "the board as last shown");
   return made;
 }
 
@@ -3804,4 +3809,66 @@ test("where no computer names a holder, the remembered session still routes (T-1
   assert.equal(c.route("u1", card("u1", working("s1")))?.key, "B", "no holder said: what was kept");
   // A holder named on the card, the computers' answers not held: it wins over what was kept.
   assert.equal(c.route("u1", card("u1", working("s1"), takenOver(HEX("a"))))?.key, "A");
+});
+
+// ---- T-1634 cold review (T-1543 Carbon) -------------------------------------------
+import { holdingOf } from "./cluster.js";
+
+test("a newer holder card outweighs every computer's older memory, and an older shelf keeps the newer board (T-1634 FIX 1)", async (t) => {
+  const studioOld = new BoardState();
+  studioOld.update(boardOf([card("u1", working("s1"), takenOver(HEX("b"), 10))], { host_device: HEX("b") }));
+  const miniOld = new BoardState();
+  miniOld.update(boardOf([], { host_device: HEX("d") }));
+  const shown = new BoardState();
+  shown.update(boardOf([card("u1", working("s1"), takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a") }));
+  const now = Date.now();
+  const kept = { peers: [studioKept, miniKept], boards: {
+    [HEX("c")]: { snapshot: studioOld.snapshot(), at: now - 120000 },
+    [HEX("9")]: { snapshot: miniOld.snapshot(), at: now - 120000 } } };
+  const { store, mail, saved } = clusterStore(t, { mailPrompts: true, awake: false, kept });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  store.storage.readBoard = async () => ({ snapshot: shown.snapshot(), savedAt: now - 60000 });
+  store.board = undefined;
+  store.boards.clear();
+  await store.restoreBoard(store.active);
+  assert.equal(store.board.receivedAt, now - 60000);
+  // MacBook's shelf, older than the board shown: every computer now holds an answer, all older.
+  store.crypto.shelf = (pin, item) => item;
+  saved.length = 0;
+  store.onShelf([{ kind: "board", at: now - 90000, board: boardOf([card("u1", working("s1"))],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook" }) }]);
+  assert.ok(store.cluster.list().every((h) => h.reply && !h.live), "no computer lacks an answer");
+  assert.equal(store.board.receivedAt, now - 60000, "the older shelf never lays over the newer board");
+  assert.equal(store.board.tickets.find((x) => x.id === "u1").holder_device, HEX("d"));
+  assert.equal(store.routeOf("u1")?.key, HEX("9"), "routed to Mini");
+  sealsFor(store, mail, HEX("9"));
+  // Studio's shelf is kept for a reload, as its live answer would be.
+  saved.length = 0;
+  store.onShelf([{ kind: "board", at: now - 30000, board: boardOf([card("u1", working("s1"), takenOver(HEX("b"), 10))],
+    { host_device: HEX("b") }) }], HEX("c"));
+  assert.equal(saved.at(-1)?.[1]?.boards?.[HEX("c")]?.at, now - 30000, "Studio's shelved board is kept");
+  // A live computer's answer is not an older memory: the card does not speak over it.
+  const live = [{ key: "B", device: HEX("b"), live: true, at: 1, reply: { tickets: [card("u1", working("s1"), takenOver(HEX("b"), 10))] } }];
+  assert.equal(heldBy("u1", live, card("u1", working("s1"), takenOver(HEX("d"), 50)), 2), HEX("b"));
+  assert.equal(heldBy("u1", [{ ...live[0], live: false }], card("u1", working("s1"), takenOver(HEX("d"), 50)), 2), HEX("d"));
+  assert.equal(heldBy("u1", [{ ...live[0], live: false, at: 3 }], card("u1", working("s1"), takenOver(HEX("d"), 50)), 2), HEX("b"),
+    "a card no newer than the computer's memory is not one more word");
+});
+
+test("with no holder named, the computer showing the session outweighs a stale kept owner (T-1634 FIX 2)", (t) => {
+  const a = { key: "A", device: HEX("a"), live: false, at: 5, reply: { tickets: [card("u1", working("s1"))] } };
+  const b = { key: "B", device: HEX("b"), live: false, at: 9, reply: { tickets: [card("u1", null)] } };
+  assert.deepEqual(holdingOf("u1", [a, b], undefined, undefined, 0, "B"), { key: "A", device: HEX("a") }, "A shows it");
+  // Named as running on B by A's list, shown by none: B, whatever was kept.
+  const listed = { ...a, reply: { tickets: [card("u1", null)], peer_hosts: [{ device: HEX("b"), tickets: ["u1"] }] } };
+  assert.deepEqual(holdingOf("u1", [listed, { ...b, key: "B" }], undefined, undefined, 0, "A"), { key: "B", device: HEX("b") });
+  // No board says: the kept owner.
+  assert.deepEqual(holdingOf("u1", [{ ...a, reply: { tickets: [] } }, b], undefined, undefined, 0, "B"), { key: "B", device: HEX("b") });
+  // Through the cluster: the kept owner never routes past the computer showing the session.
+  const c = new Cluster(() => ({ stop() {} }));
+  c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {} });
+  c.remembered("A", a.reply, 5);
+  c.remembered("B", b.reply, 9);
+  c.owners.set("u1", "B");
+  assert.equal(c.route("u1", card("u1", working("s1")))?.key, "A");
 });
