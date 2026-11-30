@@ -79,7 +79,7 @@ pub(crate) enum RepoCheck {
 /// A directory that verified: its members, and the seat its chain names.
 pub(super) struct Checked {
     verified: BTreeMap<String, VerifiedMember>,
-    seat: VerifiedSeat,
+    pub(super) seat: VerifiedSeat,
 }
 
 /// Check a directory against what this device trusts. `None` refuses it.
@@ -441,6 +441,74 @@ impl Daemon {
         self.team.vault_owed = true;
         self.team.state_dirty = true;
         self.team_save()
+    }
+
+    /// A certified co-owner the seat no longer lists in two readings running
+    /// (T-1617's edge: a computer that signed out released its place, and
+    /// stayed a certified owner of the board): revoked here, the key
+    /// rotated, so the computer linked in its place makes three owners, not
+    /// four. One reading is never enough: a listing taken before a link was
+    /// confirmed leaves the new computer out. A confirmation still owed, or
+    /// a listing that leaves this computer out, revokes nothing.
+    pub(super) fn team_revoke_released_owners(&mut self) {
+        let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) else { return };
+        let me = keys.id();
+        let listed: BTreeSet<String> =
+            self.team.seat_devices.iter().map(|d| d.device.to_hex()).collect();
+        let Some(state) = self.team.state.as_ref() else { return };
+        let Some(board) = state.board_id() else { return };
+        if !state.is_attested_same_seat(&me)
+            || !listed.contains(&me.to_hex())
+            || self.team.grant.is_some()
+            || !state.confirmed_links.is_empty()
+            || self.team.inflight.iter().any(|t| matches!(t, Tag::ConfirmLink(_)))
+        {
+            self.team.seat_absent.clear();
+            return;
+        }
+        let revoked = state.revoked_devices();
+        let absent: BTreeSet<String> = state
+            .verified_owners
+            .keys()
+            .filter(|id| **id != me.to_hex() && !listed.contains(*id))
+            .filter(|id| DeviceId::parse(id).is_some_and(|d| !revoked.contains(&d)))
+            .cloned()
+            .collect();
+        let gone: Vec<DeviceId> = absent
+            .intersection(&self.team.seat_absent)
+            .filter_map(|id| DeviceId::parse(id))
+            .collect();
+        self.team.seat_absent = absent;
+        if gone.is_empty() {
+            return;
+        }
+        let Some(state) = self.team.state.as_mut() else { return };
+        let mut any = false;
+        for device in gone {
+            any |= revoke_seat_owner(state, &keys, board, device);
+        }
+        if !any {
+            return;
+        }
+        for published in state.published.values_mut() {
+            published.digest.clear();
+        }
+        self.team.note_revs.clear();
+        self.team.vault_owed = true;
+        self.team.state_dirty = true;
+        self.team.seat_absent.clear();
+        if self.team_save() {
+            self.feed.board_detail(
+                "mesimon",
+                "team_seat_released",
+                "revoked",
+                "a computer that left the seat",
+            );
+            // As a phantom owner's revocation: rotated once the relay's
+            // member list is read again.
+            self.team.rotate_after_members = true;
+            self.team.want_members = true;
+        }
     }
 
     // ---- results -------------------------------------------------------------

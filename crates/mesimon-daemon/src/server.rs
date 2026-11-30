@@ -134,6 +134,7 @@ mod same_column_move_tests;
 mod session_saves;
 mod shelf;
 mod shells;
+mod start_guard;
 mod steer;
 mod structure;
 mod teamglue;
@@ -4644,9 +4645,9 @@ impl Daemon {
             }
             Command::TeamConfirmLink { device } => self.team_confirm_link(device),
             Command::TeamReleaseSeatDevice { device } => self.team_release_seat_device(device),
-            Command::SpawnSessionTakeover { .. } => Response::Err {
-                message: "taking an agent over from another computer is not in this build".into(),
-            },
+            Command::SpawnSessionTakeover { ticket, kind, submit_prompt, plan } => {
+                self.spawn_session_takeover(ticket, kind, submit_prompt, plan)
+            }
             Command::AddColumn { name, after } => self.add_column(name, after),
             Command::RenameColumn { name, to } => self.rename_column(&name, &to),
             Command::DeleteColumn { name } => self.delete_column(&name),
@@ -11269,6 +11270,13 @@ impl Daemon {
                 };
                 if let Some(message) = self.crown_budget_refusal() {
                     return Response::Err { message };
+                }
+                // Another of the person's computers holds it (T-1612 D2):
+                // refused before its workspace or tier moves here.
+                if matches!(start, crown::Start::Spawn { .. }) {
+                    if let Some(message) = self.seat_start_refusal(target, Some(ticket)) {
+                        return Response::Err { message };
+                    }
                 }
                 // The crown's tier (T-584), judged before anything changes:
                 // one it may name, and not over a person's own start.
@@ -22419,6 +22427,11 @@ impl Daemon {
                 message: "this board has no repository on this machine — open it where the code is"
                     .into(),
             };
+        }
+        // Another of the person's computers holds the ticket, awake or with
+        // its lid closed (T-1612 D2): a second agent is never started here.
+        if let Some(message) = self.seat_start_refusal(ticket, started_by) {
+            return Response::Err { message };
         }
         // A provisional key names no pane, branch or worktree (T-1619).
         if let Some(response) =

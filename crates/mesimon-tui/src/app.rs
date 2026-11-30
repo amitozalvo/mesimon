@@ -15772,6 +15772,19 @@ impl App {
         Some(initials(name))
     }
 
+    /// Another of the person's computers holds this ticket's session or
+    /// worktree (T-1612 D2): `Studio · running` while it wrote its presence
+    /// lately, `Studio · asleep` once it went quiet with the ticket still
+    /// its. What a card's and a ticket page's host badge reads; none on a
+    /// board with one computer.
+    pub fn remote_host(&self, ticket: ulid::Ulid) -> Option<String> {
+        let id = ticket.to_string();
+        let run = self.team.board.as_ref()?.remote_runs.iter().find(|r| r.ticket == id)?;
+        let host = mesimon_core::text::scrub_cells(&run.host, false);
+        let host = if host.trim().is_empty() { "another computer".to_string() } else { host };
+        Some(format!("{host} · {}", if run.awake { "running" } else { "asleep" }))
+    }
+
     /// Who changed a note elsewhere since it was opened here, if anyone
     /// (T-335): the editor keeps the draft and says so on its context row.
     pub fn note_changed_elsewhere(&self, ed: &Editor) -> Option<String> {

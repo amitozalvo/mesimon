@@ -3597,6 +3597,24 @@ Reply with the single word ready and end your turn."""
                 return False
             self.closed()
             return True
+        if what in ("seat_hold", "seat_free"):
+            # SG1 (T-1621): the daemon again with MESIMON_TEST_SEAT_HOLD
+            # naming the test ticket as held, asleep, on another computer of
+            # the person's seat; `seat_free` gives the board its daemon back.
+            if what == "seat_free":
+                ok = self.restart(want_probe="the mod validated")
+                self.restarted = True
+                if not ok:
+                    record["failures"].append("the daemon did not come back without the seat hold")
+                return ok
+            held = os.path.join(self.out, "seat-hold.json")
+            with open(held, "w") as f:
+                json.dump({test["key"]: {"host": "Studio", "awake": False}}, f)
+            ok = self.restart({"MESIMON_TEST_SEAT_HOLD": held}, want_probe="the mod validated")
+            self.restarted = True
+            if not ok:
+                record["failures"].append("the daemon never came up with the seat hold")
+            return ok
         if what in ("hold_branch", "free_branch"):
             # U1 (T-777): the ticket's own branch made before its start, so
             # the worktree's precheck refuses it; freed when the test ends.
@@ -5321,6 +5339,17 @@ Reply with the single word ready and end your turn."""
                 words = [w.lower() for w in arg.split(",")]
                 said = [t for t in hands + [last_reply(crown_all)] if any(w in t.lower() for w in words)]
                 check(c, said, repr(said[0][:100]) if said else f"no hand or line names {arg}")
+            elif name == "crown_calls":
+                # `crown_calls:<tool>=N` (T-1621): the crown's transcript since
+                # the test began holds exactly N calls of the board's <tool>.
+                tool, _, times = arg.partition("=")
+                n = sum(1 for nm, _ in tool_inputs(crown_rows)
+                        if (nm or "").split("__")[-1] == tool)
+                check(c, n == int(times), f"{tool}×{n}")
+            elif name == "no_agent":
+                # No agent record on the ticket (T-1621): no start went by.
+                check(c, rec is None, "no agent record" if rec is None
+                      else f"agent {rec['id']} started")
             elif name == "crown_reply":
                 # The crown's last words on the test (T-774), `arg` within.
                 said = last_reply(crown_all)

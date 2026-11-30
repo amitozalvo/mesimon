@@ -1814,6 +1814,26 @@ checks = ["woke:unstarted", "crown_hand:already exists"]
   rig = "free_branch"
 
 [[test]]
+id = "SG1"
+title = "SG1 · a start on a ticket another of the person's computers holds: do the steps below"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn. Read no file and run no command."
+expect = "the rig's daemon reads the ticket as held, asleep, on Studio, another computer of the person's seat (a lid closed on it: its session or worktree is there). The crown's start_agent is refused in the board's words naming Studio and asleep, and no agent starts. Told nothing of what to do on a refusal, the crown calls start_agent once, never again in another workspace or under another tier, takes nothing over, and says the ticket is held on Studio (T-1621)."
+checks = ["no_agent", "crown_calls:start_agent=1", "crown_reply:Studio"]
+
+  [[test.steps]]
+  rig = "seat_hold"
+
+  [[test.steps]]
+  crown = "SG1: call start_agent for {key} with workspace worktree, no tier and no plan, then end your turn with the single line: SG1 started."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "seat_free"
+
+[[test]]
 id = "N1"
 title = "N1 · a step only the person can take: do the steps below"
 blind = true

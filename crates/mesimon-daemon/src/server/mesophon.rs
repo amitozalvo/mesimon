@@ -6873,7 +6873,6 @@ impl Daemon {
 
     /// This host's side of the seat's Remote Control, with what it knows
     /// of the others': what the seat-control object is written from.
-    #[allow(dead_code)] // the seat's sync (T-1612 D2) writes it
     pub(crate) fn control_seat_snapshot(&self) -> SharedSeatControl {
         let mut hosts = Vec::new();
         let mut peers: Vec<SharedControlPeer> =
@@ -6922,7 +6921,6 @@ impl Daemon {
     /// registered here under its grant so it connects with no second code;
     /// each one withdrawn, withdrawn here too. A browser this host paired
     /// itself keeps its own grant.
-    #[allow(dead_code)] // the seat's sync (T-1612 D2) calls it
     pub(crate) fn control_apply_seat_control(&mut self, incoming: &SharedSeatControl) {
         if self.control_seat_board().is_none() {
             return;
@@ -7055,7 +7053,6 @@ impl Daemon {
     /// The seat's other computers as their presence reads (T-1620): what
     /// a paired browser's board lists, with their pins where this host
     /// knows them.
-    #[allow(dead_code)] // the seat's sync (T-1612 D2) calls it
     pub(crate) fn control_set_peer_presence(&mut self, peers: Vec<PeerHost>) {
         if peers != self.control.seat_presence {
             self.control.seat_presence = peers;

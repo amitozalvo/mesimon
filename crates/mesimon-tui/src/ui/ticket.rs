@@ -519,6 +519,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     } else if ticket.workspace_strategy() == mesimon_core::board::WorkspaceStrategy::Worktree {
         wt_spans.push(Span::styled(" ⎇ worktree", d2));
     }
+    // Another of the person's computers holds the ticket (T-1612 D2): where
+    // its session or worktree lives, on the row that says where the code
+    // does, in the quiet step — `Studio · running`, `Studio · asleep`.
+    if let Some(remote) = app.remote_host(ticket.id) {
+        let lead = if wt_spans.is_empty() { " " } else { " ∙ " };
+        wt_spans.push(Span::styled(format!("{lead}{}", truncate(&remote, 48)), d2));
+    }
     // What mesimon owes this ticket, in the card's own words (2026-09-04):
     // `queued ∙ after T-12`, `train ∙ merges when quiet`. The value step,
     // never calm — calm is the `m` offer's register on this row. A queued

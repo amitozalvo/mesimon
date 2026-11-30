@@ -19,6 +19,7 @@ pub mod device;
 pub mod keys;
 pub mod project;
 pub mod repo_id;
+pub mod seat_plane;
 pub mod state;
 pub mod sync;
 pub mod verify;

@@ -55582,3 +55582,66 @@ passed alone: reruns under load, a different name each time; the last run green 
 `relay_sign_in_e2e::`, `duplicate_e2e::`, `attachments_e2e::`, `tags_e2e::`,
 `execution_policy_e2e::`; `git diff --check`. `team.json`'s schema and `server.rs` changed, so the
 full workspace suite is owed after merge.
+
+## Teams: the seat plane syncs CROWN.md, hands, presence and Remote Control; the duplicate-agent guard (T-1621, 2026-11-30)
+
+Part of T-1612 (Teams enable, Stage 4 / slice D2, spec T-1614 rev. 2 §3.5, §4.1–4.2, §5.1–5.2), on
+D1 (T-1619) and E1 (T-1620). The Teams gate (`MESIMON_TEAMS=1`) is unchanged.
+
+- **Receive (`teamglue::team_apply_record`, `server/seatplane.rs`).** A `0x03` record other than
+  the vault is opened only if its author `is_attested_same_seat`, under `seat_key(epoch)` (missing:
+  `Deferred`, vault owed), never the board key; a seat kind under the board key, or a board kind
+  under the seat key, is refused. Each kind at its one id (presence at its author's own id,
+  hands at `ObjectId::seat_hands` blinded by `derive_seat_id_key(seat_key(0))`), every string
+  `scrub_lines`-clean, within 32 KiB (control and presence 128 KiB).
+- **Send.** A diff on each pull (`team_seat_outgoing`), only with a sibling in the seat and a
+  relay serving the plane: each object goes when its comparable part moved from what was last
+  sent or taken (`team.json` `seat_digests`), so a sibling's state is never echoed. **CROWN.md**:
+  `<repo>/.mesimon/CROWN.md` alone (`crowndocs::Sampler::write`, never the global one);
+  `SharedCrownDoc.edited_ms` (defaulted) makes it last writer wins: a sibling's doc is written
+  unless an edit here is queued or the file here changed after it. **Hands**: `SharedSeatHands`
+  per ticket, merged, not replaced (`team::seat_plane::merge_hands`: union, closed wins, the copy
+  further along by revision, answers, newest answer, delivery step; the raised mark by a pick
+  both computers make the same), so the two copies converge. An answer on B for an asker on A
+  takes a `Recipient` from the hand's own conversation (`seat_remote_recipient`), B's drain leaves
+  it queued, and A's drain delivers it to its waiting agent. **Presence**: what this computer
+  holds (`SharedSeatRun.has_session`/`has_worktree`, defaulted), on a change and every 30 s
+  only while one of its sessions has a pane; none while it holds nothing. **Control**:
+  `control_seat_snapshot()` sorted, sent when this computer's own part (its host, the browsers
+  it paired, every withdrawal) moved, and again when a sibling's copy misstates that part; taken
+  with `control_apply_seat_control`, presence fed to `control_set_peer_presence`.
+- **Ownership.** `team.json` `seat_presence` keeps each sibling's latest presence across a
+  restart; a ticket it lists stays its own, awake (≤ 90 s, `MESIMON_SEAT_AWAKE_MS` for e2es,
+  heartbeat a third of it) or asleep, until a newer presence leaves it out or the computer leaves
+  the seat. `is_seat_leader` passes over an owner whose presence went quiet (never heard from:
+  still counted). `TeamBoard.remote_runs` feeds the TUI's monochrome `<host> · running|asleep`
+  badge on a card and the ticket page (dim ink; no remote run draws nothing new).
+- **The guard (`server/start_guard.rs`).** `spawn_session`, which every fresh start reaches, and
+  the crown's start road before its workspace or tier moves, refuse a ticket a sibling holds,
+  naming it and its state; the crown's words offer no takeover. `SpawnSessionTakeover` (Local
+  alone, C1's authorization) starts past it.
+- **T-1617's two edges.** A co-owner the seat listing leaves out twice running (signed out, its
+  place released) is revoked and the key rotated, so its replacement makes three owners, not four;
+  a confirmation in flight or a listing without this computer revokes nothing. A directory signed
+  by a co-owner a teammate has not verified (the relay serves only the newest record, so the
+  genesis owner's own was overwritten) is opened with the roster's key, trusted for nothing, and
+  kept only when the chain from the teammate's anchors certifies that key; otherwise deferred.
+- **Rig SG1** (`MESIMON_TEST_SEAT_HOLD` names a held ticket; `seat_hold`/`seat_free` steps;
+  agentless `crown_calls:<tool>=N` and `no_agent`): blind, the crown's start is refused and it
+  calls `start_agent` once and reports the hold. `fake_relay.py` (fork): Remote Control per
+  control board (ACL, shelf, mail, live sockets), `revoke_control_peer` purging all three with
+  the host stopped, `relay-control.json`; `team_rig.rs` holds the multi-daemon harness.
+
+Not done, decided: **`Principal::Paired` gets no takeover** (the brief asked for one): C1 made
+`SpawnSessionTakeover` Local-only by authorization and changing that boundary is the person's
+call; a phone starts on the computer that holds the ticket. **No TUI takeover confirmation**: the
+command exists; the key and its confirmation are a moving TUI change owed frames. **An answer to a
+sleeping asker** waits queued on its computer as a local one does; nothing wakes it.
+
+Verified: `cargo ut` green, no rerun; `cargo build --workspace`; `py_compile fake_relay.py`;
+`team_adversarial_e2e::`, `mesophon_multihost_e2e::`, `team_full_sync_e2e::`, `team_link_e2e::`,
+`relay_sign_in_e2e::` together, green, no rerun; `phase2_answers_e2e::`; `crown_e2e::` (128 of
+129; `a_crown_wake_after_a_restart_waits_for_an_empty_box` red under the parallel load, green
+alone twice: a rerun); `ci/rig_test.py`; live rig `SG1` on Opus 5.5, PASS (one `start_agent`, no
+agent, "held on Studio (asleep)"); `git diff --check`. `team.json`'s schema and `server.rs`
+changed, so the full workspace suite is owed after merge.

@@ -142,6 +142,11 @@ impl Daemon {
         }
         for (t, op, _) in self.answer_operations("queued") {
             let Some(b) = self.batch(t, op) else { continue };
+            // The asker runs on another of the person's computers (T-1612
+            // D2): the answer is that computer's to deliver.
+            if self.board.session(b.dest.session).is_none() && self.seat_remote_owner(t).is_some() {
+                continue;
+            }
             if !self.asker_available(&b) {
                 self.set_batch(&b, "queued", "asker_unavailable", None);
                 continue;

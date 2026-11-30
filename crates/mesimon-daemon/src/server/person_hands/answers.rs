@@ -380,10 +380,12 @@ impl Daemon {
             if h.revision != a.revision || !matches!(h.status.as_str(), "open" | "unsafe_input") {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
-            let dest =
-                h.by.strip_prefix("agent:")
-                    .and_then(|s| s.parse().ok())
-                    .and_then(|sid| self.hand_recipient(sid));
+            // An asker on another of the person's computers (T-1612 D2): the
+            // answer waits in the hands, and that computer delivers it.
+            let dest = h.by.strip_prefix("agent:").and_then(|s| s.parse().ok()).and_then(|sid| {
+                self.hand_recipient(sid)
+                    .or_else(|| self.seat_remote_recipient(ticket, sid, &h.conversation))
+            });
             let Some(dest) = dest.filter(|d| d.conversation == h.conversation) else {
                 return error("asker unavailable");
             };

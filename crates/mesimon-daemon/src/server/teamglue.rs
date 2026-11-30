@@ -175,6 +175,16 @@ pub(super) struct TeamCtx {
     upload: Option<(ulid::Ulid, std::sync::Arc<Vec<u8>>)>,
     /// Attachments (by digest) the relay refused: notes go without them.
     unsendable: HashSet<String>,
+    // ---- the seat plane (T-1612 D2) --------------------------------------
+    /// When this computer's presence last went out, epoch ms.
+    presence_sent_ms: u64,
+    /// How many siblings' presence read asleep at the last pass.
+    seat_asleep: usize,
+    /// The start a person confirmed taking over from another computer.
+    takeover: Option<ulid::Ulid>,
+    /// Co-owners the last seat listing left out: one the next listing leaves
+    /// out too released its place (signed out) and is revoked here.
+    seat_absent: BTreeSet<String>,
     /// Sharing on for a unit test, which never sets `MESIMON_TEAMS`.
     #[cfg(test)]
     sharing_on: bool,
@@ -262,6 +272,10 @@ impl TeamCtx {
             manifests: HashMap::new(),
             upload: None,
             unsendable: HashSet::new(),
+            presence_sent_ms: 0,
+            seat_asleep: 0,
+            takeover: None,
+            seat_absent: BTreeSet::new(),
             #[cfg(test)]
             sharing_on: false,
         }
@@ -624,6 +638,7 @@ impl Daemon {
             pending_links: self.team_pending_link_rows(),
             link_sas: s.link_sas.clone(),
             seat_devices: self.team_seat_device_rows(),
+            remote_runs: self.seat_remote_runs(),
         });
         let boards = self
             .team
@@ -1001,6 +1016,9 @@ impl Daemon {
             self.team.call(Tag::Head, Request::Head { board });
         }
         self.team_keys_tick();
+        if pull_due {
+            self.team_seat_outgoing();
+        }
         self.team_pump();
         if self.team.state_dirty {
             self.team_save();
@@ -1241,7 +1259,8 @@ impl Daemon {
             }
             (Tag::ConfirmLink(device), result) => self.team_on_link_confirmed(&device, result),
             (Tag::SeatDevices, Ok(Wire::SeatDevices { devices, .. })) => {
-                self.team.seat_devices = devices
+                self.team.seat_devices = devices;
+                self.team_revoke_released_owners();
             }
             (Tag::SeatDevices, Err(_)) => {}
             (Tag::ReleaseSeatDevice, Ok(_)) => {
@@ -2457,8 +2476,34 @@ impl Daemon {
         if record.record.author == keys.id() {
             return ApplyOutcome::Rejected;
         }
-        let Some(author) = state.verified_members.get(&record.record.author.to_hex()).cloned()
-        else {
+        // A directory signed by a co-owner this computer has not verified
+        // yet (T-1617's edge): the relay serves only an object's newest
+        // record, so a newly linked owner's directory over the genesis
+        // owner's is all a teammate ever sees. It is opened with the relay
+        // roster's key, trusted for nothing, and kept only if its chain from
+        // this device's anchors certifies that very key (below).
+        let known = state.verified_members.get(&record.record.author.to_hex()).cloned();
+        let tentative = known.is_none() && record.object == ObjectId(MEMBERS_OBJECT);
+        let author = known.or_else(|| {
+            let author = record.record.author;
+            state
+                .members
+                .iter()
+                .filter(|_| tentative && !state.revoked_devices().contains(&author))
+                .find(|m| {
+                    m.device == author
+                        && m.public.id() == author
+                        && m.status == MemberStatus::Active
+                        && m.role == Role::Owner
+                })
+                .map(|m| VerifiedMember {
+                    public: m.public,
+                    display_name: m.display_name.clone(),
+                    role: Role::Owner,
+                    active: true,
+                })
+        });
+        let Some(author) = author else {
             self.team.want_members = true;
             return ApplyOutcome::Deferred;
         };
@@ -2468,9 +2513,30 @@ impl Daemon {
         if !author.active || !author.role.may_write() {
             return ApplyOutcome::Rejected;
         }
-        let Some(key) = state.key(record.record.epoch) else {
-            self.team.want_keys = true;
-            return ApplyOutcome::Deferred;
+        // The seat plane less its vault (T-1612 D2) opens under the seat key
+        // and only from a computer of this seat: a teammate's, or a record a
+        // relay placed there, is never opened.
+        let seat_sealed =
+            record.object.is_seat_plane() && record.object != ObjectId(SEAT_VAULT_OBJECT);
+        let key = if seat_sealed {
+            if !state.is_attested_same_seat(&record.record.author) {
+                return ApplyOutcome::Rejected;
+            }
+            match state.seat_key(record.record.epoch) {
+                Some(seat) => seat.as_record_key(),
+                None => {
+                    if state.is_seat_owner(&keys.id()) {
+                        self.team.vault_owed = true;
+                    }
+                    return ApplyOutcome::Deferred;
+                }
+            }
+        } else {
+            let Some(key) = state.key(record.record.epoch) else {
+                self.team.want_keys = true;
+                return ApplyOutcome::Deferred;
+            };
+            key
         };
         let scope = RecordScope { board, object: record.object, revision: record.revision };
         let plaintext = match crypto::open(&key, scope, &record.record, &author.public) {
@@ -2500,17 +2566,13 @@ impl Daemon {
                 return ApplyOutcome::Rejected;
             }
         };
-        // The seat plane's objects (T-1612) other than its vault wait for the
-        // slice that reads them; tags and attachment chunks apply (T-1619).
-        if body.object.is_schema_3_kind()
-            && !matches!(
-                body.object,
-                SharedObject::SeatVault(_)
-                    | SharedObject::Tags(_)
-                    | SharedObject::AttachmentChunk(_)
-            )
-        {
+        // A seat kind lives under the seat key alone, and the seat key opens
+        // nothing else (T-1612 D2).
+        if seat_sealed != body.object.is_seat_sealed() {
             return ApplyOutcome::Rejected;
+        }
+        if body.object.is_seat_sealed() {
+            return self.team_apply_seat(record, &body);
         }
         // Every kind lives at its own ids: a ticket or a note never in the
         // reserved planes, each singleton at its one id, a chunk in `0x01`.
@@ -2555,6 +2617,8 @@ impl Daemon {
                 | SharedObject::Tags(_)
                 | SharedObject::SeatVault(_)
         ) && !from_owner
+            // A roster-read directory author is judged by its chain below.
+            && !(tentative && matches!(body.object, SharedObject::Members(_)))
         {
             return ApplyOutcome::Rejected;
         }
@@ -2583,8 +2647,19 @@ impl Daemon {
             }
             let Some(checked) = seat::check_directory(state, board, members, record.record.author)
             else {
+                // An author read off the roster that no chain vouches for is
+                // no verdict on the record: a directory this computer can
+                // verify may still name it.
+                if tentative {
+                    return ApplyOutcome::Deferred;
+                }
                 return ApplyOutcome::Rejected;
             };
+            if tentative
+                && checked.seat.owners.get(&record.record.author.to_hex()) != Some(&author.public)
+            {
+                return ApplyOutcome::Deferred;
+            }
             let old = self.team.state.clone();
             let state = self.team.state.as_mut().expect("sharing state");
             if seat::commit_directory(state, &keys, checked, members, record.revision, &body)
@@ -4824,6 +4899,9 @@ mod tests {
 
 #[path = "teamseat.rs"]
 pub(super) mod seat;
+
+#[path = "seatplane.rs"]
+mod seatplane;
 
 #[cfg(test)]
 #[path = "teamglue_tests.rs"]

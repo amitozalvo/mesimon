@@ -13,6 +13,9 @@ Seams, files in the state directory:
   records it names to a board (a stand-in for a relay that lies), then
   rename it `inject.done`.
 - `relay-frames.log`: every request line, as it arrived.
+- `relay-control.json`: written after each Remote Control change: per
+  control board, its host, whether it is connected, its ACL, each browser's
+  shelf size, its mail and the browsers connected to it.
 """
 import base64
 import hashlib
@@ -164,17 +167,87 @@ def main():
 
     mu = threading.Lock()
     teams = {"devices": {}, "seats": {}, "boards": {}}
+    # Remote Control, per control board (T-1612): each host connection is
+    # keyed by the board its `host` frame publishes, with that frame's
+    # devices as the board's ACL, and a shelf and a mailbox per board that
+    # outlive the host's connection, so a browser reads a stopped host's
+    # shelf and leaves it mail.
     state = {
-        "host": None,          # (sock, lock)
-        "host_device": "00" * 16,
-        "board": None,
-        "invites": set(),
-        "devices": set(),
+        "hosts": {},           # control board hex -> see `control_board`
         "browsers": {},        # cred_hex -> {"device": dev_hex, "name": str, "public": dict}
-        "peers": {},           # peer_id -> (sock, lock)
+        "peers": {},           # peer_id -> {"conn": (sock, lock), "device": dev, "board": hex | None}
         "next_peer": 1,
         "registrations": {},
     }
+
+    def control_board(board):
+        """The relay's record of one control board (under `mu`)."""
+        return state["hosts"].setdefault(board, {
+            "conn": None, "device": None, "devices": set(), "invites": set(),
+            "collecting": False, "mail": {}, "shelves": {},
+        })
+
+    def dump_control():
+        """`relay-control.json`: what each control board holds now (under `mu`)."""
+        out = {}
+        for board, h in state["hosts"].items():
+            live = sorted({p["device"] for p in state["peers"].values() if p["board"] == board})
+            out[board] = {
+                "host": h["device"],
+                "online": h["conn"] is not None,
+                "devices": sorted(h["devices"]),
+                "shelves": {d: len(items) for d, items in h["shelves"].items() if items},
+                "mail": [{"id": i, "device": m["device"], "stage": m["stage"]} for i, m in h["mail"].items()],
+                "live": live,
+            }
+        path = os.path.join(state_dir, "relay-control.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(out, f, sort_keys=True)
+        os.replace(path + ".tmp", path)
+
+    def host_of_board(board):
+        h = state["hosts"].get(board)
+        return h["conn"] if h else None
+
+    def send_mail(board):
+        """Waiting envelopes to a collecting, connected host (under `mu`)."""
+        h = state["hosts"].get(board)
+        if not h or not h["conn"] or not h["collecting"]:
+            return
+        items = [{"device": m["device"], "envelope": m["envelope"]}
+                 for m in h["mail"].values() if m["stage"] == "waiting"]
+        if not items:
+            return
+        for m in h["mail"].values():
+            if m["stage"] == "waiting":
+                m["stage"] = "sent"
+        h["collecting"] = False
+        ws_send(h["conn"][0], h["conn"][1], json.dumps({"kind": "mail", "items": items}))
+
+    def purge_control_peer(board, browser):
+        """`revoke_control_peer`: the browser leaves the board's ACL, its
+        shelf and mail there go, and its live connections to it close, the
+        host away or not (under `mu`)."""
+        h = state["hosts"].get(board)
+        if h is None:
+            return False
+        h["devices"].discard(browser)
+        h["shelves"].pop(browser, None)
+        for i in [i for i, m in h["mail"].items() if m["device"] == browser]:
+            del h["mail"][i]
+        for pid, p in list(state["peers"].items()):
+            if p["board"] == board and p["device"] == browser:
+                p["board"] = None
+                try:
+                    p["conn"][0].shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    p["conn"][0].close()
+                except Exception:
+                    pass
+        dump_control()
+        return True
 
     def register(req):
         code = req.get("code")
@@ -360,6 +433,10 @@ def main():
                         return {"kind": "linked", "board": bid, "granter": member_json(board, link["granter"]),
                                 "granter_tag": link["tag"]}
                 return err("link_invalid")
+            # Remote Control's own requests (`control_info`, …) are no
+            # board's, from a signed-in Teams device too.
+            if kind not in TEAM_KINDS or not isinstance(req, dict):
+                return None
             board_id = req.get("board") or req.get("team_board")
             board = boards.get(board_id)
             if board is None:
@@ -398,7 +475,16 @@ def main():
                 more = any(o["seq"] > nxt for o in ordered)
                 return {"kind": "records", "records": out, "next": nxt, "more": more}
             if kind == "revoke_control_peer":
-                return {"kind": "ok"} if writer(board, dev, owner=True) else err("denied")
+                if not writer(board, dev, owner=True):
+                    return err("denied")
+                # Only a control board a computer of the caller's own seat runs.
+                with mu:
+                    h = state["hosts"].get(req["control_board"])
+                    host = h["device"] if h else None
+                    if host is None or host not in seat_of(dev):
+                        return err("denied")
+                    purge_control_peer(req["control_board"], req["browser"])
+                return {"kind": "ok"}
             if kind == "leave":
                 if dev not in board["members"]:
                     return err("not_found")
@@ -602,36 +688,79 @@ def main():
         cred = auth.get("credential")
         reg = auth.get("register")
 
-        # Host connection (uses its pre-saved host credential, not in browsers map).
+        # A host connects with its relay credential, which no browser holds.
         with mu:
             is_browser_cred = cred in state["browsers"] if cred else False
+            host_dev = next((d for d, c in state["registrations"].items() if c == cred), None)
 
         if cred and not is_browser_cred:
-            with mu:
-                state["host"] = (conn, wlock)
-                dev = state["host_device"]
-            ws_send(conn, wlock, json.dumps({"kind": "authenticated", "device": dev, "credential": None}))
-            try:
-                while True:
-                    msg = ws_recv(conn, wlock)
-                    if msg is None:
-                        break
-                    wire = json.loads(msg)
-                    kind = wire.get("kind")
+            serve_host(conn, wlock, host_dev or "00" * 16)
+            return
+        serve_browser(conn, wlock, reg, cred, is_browser_cred)
+
+    def serve_host(conn, wlock, dev):
+        ws_send(conn, wlock, json.dumps({"kind": "authenticated", "device": dev, "credential": None}))
+        board = None
+        try:
+            while True:
+                msg = ws_recv(conn, wlock)
+                if msg is None:
+                    break
+                wire = json.loads(msg)
+                kind = wire.get("kind")
+                with mu:
                     if kind == "host":
-                        with mu:
-                            state["board"] = wire["board"]
-                            state["invites"] = set(wire.get("invites", []))
-                            state["devices"] = set(wire.get("devices", []))
+                        if board is not None and board != wire["board"]:
+                            old = state["hosts"].get(board)
+                            if old and old["conn"] and old["conn"][0] is conn:
+                                old["conn"] = None
+                        board = wire["board"]
+                        h = control_board(board)
+                        h["conn"] = (conn, wlock)
+                        h["device"] = dev
+                        h["invites"] = set(wire.get("invites", []))
+                        h["devices"] = set(wire.get("devices", []))
+                        # A browser no longer listed loses its shelf, as the
+                        # relay forgets a board's browsers (T-698).
+                        for d in [d for d in h["shelves"] if d not in h["devices"]]:
+                            del h["shelves"][d]
                         ws_send(conn, wlock, json.dumps({"kind": "published"}))
                     elif kind == "collect":
-                        ws_send(conn, wlock, json.dumps({"kind": "mail", "items": []}))
+                        h = control_board(wire["board"])
+                        h["collecting"] = True
+                        if any(m["stage"] == "waiting" for m in h["mail"].values()):
+                            send_mail(wire["board"])
+                    elif kind == "collected" and board is not None:
+                        h = control_board(board)
+                        r = wire["receipt"]
+                        m = h["mail"].get(r["id"])
+                        if m is not None:
+                            m["stage"] = "answered"
+                            m["receipt"] = r
+                            for p in state["peers"].values():
+                                if p["board"] == board and p["device"] == m["device"] and p.get("subscribed"):
+                                    ws_send(p["conn"][0], p["conn"][1],
+                                            json.dumps({"kind": "receipt", "board": board, "receipt": r}))
+                    elif kind == "discard" and board is not None:
+                        h = control_board(board)
+                        m = h["mail"].get(wire["id"])
+                        if m is not None and m["device"] == wire["device"]:
+                            m["stage"] = "gone"
+                    elif kind == "shelve" and board is not None:
+                        h = control_board(board)
+                        device = wire["device"]
+                        if device in h["devices"]:
+                            shelf = h["shelves"].setdefault(device, {})
+                            keep = set(wire.get("keep", []))
+                            for slot in [k for k in shelf if k not in keep]:
+                                del shelf[slot]
+                            item = wire.get("item")
+                            if item is not None and item["id"] in keep:
+                                shelf[item["id"]] = item
                     elif kind in ("welcome", "packet", "close"):
-                        peer_id = wire.get("peer")
-                        with mu:
-                            target = state["peers"].get(peer_id)
+                        target = state["peers"].get(wire.get("peer"))
                         if target:
-                            psock, plock = target
+                            psock, plock = target["conn"]
                             if kind == "close":
                                 try:
                                     psock.close()
@@ -639,13 +768,17 @@ def main():
                                     pass
                             else:
                                 ws_send(psock, plock, json.dumps(wire))
-            finally:
-                with mu:
-                    if state["host"] and state["host"][0] is conn:
-                        state["host"] = None
-            return
+                    dump_control()
+        finally:
+            with mu:
+                if board is not None:
+                    h = state["hosts"].get(board)
+                    if h and h["conn"] and h["conn"][0] is conn:
+                        h["conn"] = None
+                        h["collecting"] = False
+                dump_control()
 
-        # Browser connection.
+    def serve_browser(conn, wlock, reg, cred, is_browser_cred):
         if reg:
             pub = reg["public"]
             dev_hex = device_id_of(pub)
@@ -670,10 +803,20 @@ def main():
             ws_send(conn, wlock, json.dumps({"kind": "error", "code": "denied"}))
             return
 
+        dev = info["device"]
         with mu:
             peer_id = f"peer-{state['next_peer']}"
             state["next_peer"] += 1
-            state["peers"][peer_id] = (conn, wlock)
+            me = {"conn": (conn, wlock), "device": dev, "board": None}
+            state["peers"][peer_id] = me
+
+        def reply(payload):
+            ws_send(conn, wlock, json.dumps(payload))
+
+        def to_host(board, payload):
+            target = host_of_board(board)
+            if target:
+                ws_send(target[0], target[1], json.dumps(payload))
 
         try:
             while True:
@@ -682,61 +825,83 @@ def main():
                     break
                 wire = json.loads(msg)
                 kind = wire.get("kind")
-                if kind == "pair":
-                    with mu:
-                        host = state["host"]
-                    if host:
-                        ws_send(host[0], host[1], json.dumps({
-                            "kind": "peer",
-                            "peer": peer_id,
-                            "device": info["device"],
-                            "name": info["name"],
-                            "public": wire["public"],
-                            "proof": wire["proof"],
-                            "challenge": wire["challenge"],
-                        }))
-                elif kind == "connect":
-                    with mu:
-                        host = state["host"]
-                    if host:
-                        ws_send(host[0], host[1], json.dumps({
-                            "kind": "peer",
-                            "peer": peer_id,
-                            "device": info["device"],
-                            "name": info["name"],
-                            "public": wire["public"],
-                            "proof": None,
-                            "challenge": wire["challenge"],
-                        }))
-                elif kind == "packet":
-                    with mu:
-                        host = state["host"]
-                    if host:
-                        ws_send(host[0], host[1], json.dumps({
-                            "kind": "packet",
-                            "peer": peer_id,
-                            "record": wire["record"],
-                        }))
-                elif kind == "sync":
-                    ws_send(conn, wlock, json.dumps({
-                        "kind": "mailbox",
-                        "board": wire["board"],
-                        "items": [],
-                    }))
-                elif kind == "peek":
-                    ws_send(conn, wlock, json.dumps({
-                        "kind": "shelf",
-                        "board": wire["board"],
-                        "items": [],
-                        "last": True,
-                    }))
+                with mu:
+                    if kind == "pair":
+                        # By the invite's hash; one host alone takes any pair.
+                        boards = [b for b, h in state["hosts"].items() if wire["hash"] in h["invites"] and h["conn"]]
+                        if not boards:
+                            boards = [b for b, h in state["hosts"].items() if h["conn"]]
+                            boards = boards if len(boards) == 1 else []
+                        if not boards:
+                            reply({"kind": "error", "code": "offline"})
+                            continue
+                        me["board"] = boards[0]
+                        to_host(boards[0], {
+                            "kind": "peer", "peer": peer_id, "device": dev, "name": info["name"],
+                            "public": wire["public"], "proof": wire["proof"], "challenge": wire["challenge"],
+                        })
+                    elif kind == "connect":
+                        h = state["hosts"].get(wire["board"])
+                        if h is None or dev not in h["devices"] or (h["device"] not in (None, "00" * 16) and h["device"] != wire["host"]):
+                            reply({"kind": "error", "code": "denied"})
+                            continue
+                        if not h["conn"]:
+                            reply({"kind": "error", "code": "offline"})
+                            continue
+                        me["board"] = wire["board"]
+                        to_host(wire["board"], {
+                            "kind": "peer", "peer": peer_id, "device": dev, "name": info["name"],
+                            "public": wire["public"], "proof": None, "challenge": wire["challenge"],
+                        })
+                    elif kind == "packet":
+                        if me["board"] is not None:
+                            to_host(me["board"], {"kind": "packet", "peer": peer_id, "record": wire["record"]})
+                    elif kind == "deposit":
+                        h = state["hosts"].get(wire["board"])
+                        env = wire["envelope"]
+                        if h is None or dev not in h["devices"]:
+                            reply({"kind": "refused", "id": env["id"], "code": "denied"})
+                            continue
+                        h["mail"][env["id"]] = {"device": dev, "envelope": env, "stage": "waiting", "receipt": None}
+                        reply({"kind": "deposited", "id": env["id"]})
+                        send_mail(wire["board"])
+                    elif kind == "withdraw":
+                        h = state["hosts"].get(wire["board"])
+                        m = h["mail"].get(wire["id"]) if h else None
+                        removed = m is not None and m["device"] == dev and m["stage"] == "waiting"
+                        if removed:
+                            del h["mail"][wire["id"]]
+                        reply({"kind": "withdrawn", "id": wire["id"], "removed": removed})
+                    elif kind == "sync":
+                        h = state["hosts"].get(wire["board"])
+                        me["subscribed"] = True
+                        items = []
+                        for i in wire.get("ids", []):
+                            m = h["mail"].get(i) if h else None
+                            if m is None or m["device"] != dev:
+                                items.append({"id": i, "stage": "gone"})
+                            else:
+                                item = {"id": i, "stage": m["stage"]}
+                                if m["receipt"] is not None:
+                                    item["receipt"] = m["receipt"]
+                                items.append(item)
+                        reply({"kind": "mailbox", "board": wire["board"], "items": items})
+                    elif kind == "peek":
+                        h = state["hosts"].get(wire["board"])
+                        items = []
+                        if h is not None and dev in h["devices"]:
+                            items = list(h["shelves"].get(dev, {}).values())
+                        reply({"kind": "shelf", "board": wire["board"], "items": items, "last": True})
+                    dump_control()
         finally:
             with mu:
                 state["peers"].pop(peer_id, None)
-                host = state["host"]
-            if host:
+                board = me["board"]
+                target = host_of_board(board) if board else None
+                dump_control()
+            if target:
                 try:
-                    ws_send(host[0], host[1], json.dumps({"kind": "gone", "peer": peer_id}))
+                    ws_send(target[0], target[1], json.dumps({"kind": "gone", "peer": peer_id}))
                 except Exception:
                     pass
 

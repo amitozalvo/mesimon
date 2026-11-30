@@ -270,6 +270,17 @@ pub struct TeamState {
     /// alone is the seat's to heal, never every member's echo.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub published_authority: BTreeMap<String, (Option<u64>, bool)>,
+    // ---- the seat plane (T-1612 D2) --------------------------------------
+    /// Each sibling computer's latest presence, by device id hex: what it
+    /// holds, kept across a restart and a lid closed on it, so a ticket it
+    /// owns stays its own until a newer presence releases it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_presence: BTreeMap<String, mesimon_core::team::SharedSeatPresence>,
+    /// Per seat-plane object, hex: the digest of what this computer last
+    /// sent or took for it, so its own state is sent only when it moved and
+    /// a sibling's is never echoed back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_digests: BTreeMap<String, String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -350,6 +361,8 @@ impl TeamState {
             key_reservations: BTreeMap::new(),
             awaiting_attachments: Vec::new(),
             published_authority: BTreeMap::new(),
+            seat_presence: BTreeMap::new(),
+            seat_digests: BTreeMap::new(),
         }
     }
 
@@ -397,8 +410,21 @@ impl TeamState {
 
     /// Whether `me` is the seat's lowest owner computer: the one that heals
     /// what an outsider wrote and promotes a teammate's tickets.
+    ///
+    /// An owner whose presence went quiet (T-1612 D2) is passed over: a lid
+    /// closed on the lowest one no longer holds a heal or a teammate's
+    /// number back. One that never wrote a presence still counts.
     pub fn is_seat_leader(&self, me: &DeviceId) -> bool {
-        crate::team::keys::leader(self.verified_owners.keys()) == Some(me.to_hex().as_str())
+        let now = crate::team::seat_plane::now_ms();
+        let me = me.to_hex();
+        let awake = self.verified_owners.keys().filter(|id| {
+            **id == me
+                || self
+                    .seat_presence
+                    .get(*id)
+                    .is_none_or(|p| crate::team::seat_plane::awake(p, now))
+        });
+        crate::team::keys::leader(awake) == Some(me.as_str())
     }
 
     /// The canonical number this computer would publish for `ticket`: known,

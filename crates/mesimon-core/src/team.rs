@@ -370,13 +370,17 @@ pub struct SharedSeatVault {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedCrownDoc {
     pub body: String,
+    /// When the writing computer's file last changed, epoch ms (T-1612 D2):
+    /// of two computers' edits, the later one is the doc. Absent: unknown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edited_ms: u64,
 }
 
 impl SharedCrownDoc {
     /// The doc as it is shared: scrubbed and capped at
     /// [`CROWN_DOC_MAX_BYTES`] by [`crate::board::sanitize_note`].
     pub fn new(raw: &str) -> Self {
-        Self { body: crate::board::sanitize_note(raw) }
+        Self { body: crate::board::sanitize_note(raw), edited_ms: 0 }
     }
 }
 
@@ -410,6 +414,23 @@ pub struct SharedSeatRun {
     /// `working` | `idle` | `asleep` | `needs_you`: words, so a newer host
     /// never blanks an older one.
     pub state: String,
+    /// The host holds a session record for the ticket, live or asleep
+    /// (T-1612 D2). With `has_worktree`, what "owned" means: a lid closed
+    /// on it keeps it, and only a newer presence without it lets it go.
+    /// Absent from an older host's record: read with `state`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_session: bool,
+    /// The host holds the ticket's worktree.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_worktree: bool,
+}
+
+impl SharedSeatRun {
+    /// The ticket is the host's: a session or a worktree there, or, from a
+    /// host that wrote neither flag, any state it named.
+    pub fn owned(&self) -> bool {
+        self.has_session || self.has_worktree || !self.state.is_empty()
+    }
 }
 
 /// The seat's Remote Control pairings: per host, the control board it runs
@@ -708,6 +729,25 @@ pub struct TeamBoard {
     /// them (`SeatDevices`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seat_devices: Vec<TeamSeatDevice>,
+    /// Tickets another of the person's computers holds a session or a
+    /// worktree for (T-1612 D2): what a card's and a ticket page's host
+    /// badge reads, and what a start here is refused over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_runs: Vec<TeamRemoteRun>,
+}
+
+/// A ticket held on another computer of this seat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamRemoteRun {
+    /// The ticket's ULID.
+    pub ticket: String,
+    /// That computer's device id, hex.
+    pub device: String,
+    /// Its display name, scrubbed.
+    pub host: String,
+    /// It wrote its presence in the last 90 seconds; false reads `asleep`.
+    #[serde(default)]
+    pub awake: bool,
 }
 
 /// A computer waiting to join this board's seat.
@@ -979,7 +1019,11 @@ mod tests {
                 host: "11".repeat(16),
                 display_name: "Studio".into(),
                 at_ms: 1,
-                tickets: vec![SharedSeatRun { ticket, state: "working".into() }],
+                tickets: vec![SharedSeatRun {
+                    ticket,
+                    state: "working".into(),
+                    ..Default::default()
+                }],
             }),
             SharedObject::SeatControl(SharedSeatControl {
                 hosts: vec![SharedControlHost {

@@ -1596,6 +1596,80 @@ fn golden_sharing_members_120() {
     golden("sharing_members_120x30", &rows);
 }
 
+// ---- another of the person's computers holds a ticket (T-1612 D2) ---------
+
+/// The shared board with T-1 held by the studio, awake, and T-5 by the
+/// desk, asleep.
+fn app_seat_runs() -> App {
+    let mut app = app_graphite(fixture(false));
+    let mut team = crate::app::shared_team_fixture();
+    let run = |n: u128, host: &str, awake: bool| mesimon_core::team::TeamRemoteRun {
+        ticket: ulid_n(n).to_string(),
+        device: "5a".repeat(16),
+        host: host.into(),
+        awake,
+    };
+    team.board.as_mut().unwrap().remote_runs = vec![run(1, "Studio", true), run(5, "Desk", false)];
+    app.team = team;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    app
+}
+
+/// A card another computer holds says which and whether it is awake, in
+/// the quiet ink: no saturated colour, which is needs-you's alone.
+#[test]
+fn a_ticket_another_computer_holds_wears_its_host_badge() {
+    let app = app_seat_runs();
+    assert_eq!(app.remote_host(ulid_n(1)).as_deref(), Some("Studio · running"));
+    assert_eq!(app.remote_host(ulid_n(5)).as_deref(), Some("Desk · asleep"));
+    assert_eq!(app.remote_host(ulid_n(2)), None);
+    let buffer = cells(&app, 120, 30);
+    let lines = lines_of(&buffer);
+    for badge in ["Studio · running", "Desk · asleep"] {
+        let y =
+            lines.iter().position(|l| l.contains(badge)).unwrap_or_else(|| panic!("{lines:#?}"));
+        let x = lines[y][..lines[y].find(badge).unwrap()].width() as u16;
+        let quiet = app.theme.dim2().fg;
+        for dx in 0..badge.width() as u16 {
+            let cell = &buffer[(x + dx, y as u16)];
+            if cell.symbol() != " " {
+                assert_eq!(Some(cell.fg), quiet, "{badge} at {dx}: {:?}", cell.fg);
+            }
+        }
+    }
+    golden("board_seat_runs_120x30", &lines);
+}
+
+/// A run named for a ticket this board does not have draws nothing: the
+/// board reads exactly as the same board with no runs at all.
+#[test]
+fn a_board_without_a_held_ticket_draws_no_badge() {
+    let mut app = app_seat_runs();
+    let unlisted = mesimon_core::team::TeamRemoteRun {
+        ticket: ulid_n(999).to_string(),
+        host: "Studio".into(),
+        awake: true,
+        ..Default::default()
+    };
+    app.team.board.as_mut().unwrap().remote_runs = vec![unlisted];
+    let with_stray = render(&app, 120, 30);
+    app.team.board.as_mut().unwrap().remote_runs.clear();
+    assert_eq!(with_stray, render(&app, 120, 30));
+    assert!(!with_stray.iter().any(|l| l.contains(" · running") || l.contains(" · asleep")));
+}
+
+/// The ticket page names the computer on the row that says where the
+/// code lives.
+#[test]
+fn golden_ticket_held_on_another_computer_120() {
+    let mut app = app_seat_runs();
+    app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    let lines = render(&app, 120, 30);
+    assert!(lines.iter().any(|l| l.contains("Desk · asleep")), "{lines:#?}");
+    golden("ticket_seat_run_120x30", &lines);
+}
+
 /// A joined board as a contributor (T-335): the members and `Leave this
 /// board`, then the other boards — one Dana can open, one she owns from a
 /// checkout elsewhere; this one is the section above (T-513). The cursor

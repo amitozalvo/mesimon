@@ -640,6 +640,7 @@ fn sample_card(
         false,
         false,
         None,
+        None,
     )
     .0
 }

@@ -9,7 +9,7 @@ AGENTLESS_CHECKS = set("""
     woke woke_once no_wake_after crown_hand crown_reply crown_line crown_obstacle
     crown crown_board peer_fed board_exchange filed crown_wrote_nothing title_words
     title_never title_is title_match described create_start hand_said hand_unread
-    refusal_named wake_said wake_count woke_after no_fed_after
+    refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent
 """.split())
 
 # Steps that operate on the test ticket's worker. The forge setup/teardown
@@ -35,6 +35,7 @@ BOARD_STEPS = set("""
     peer_board peer_stop hold_branch free_branch train_on train_off binary_moved
     block_train binary_back restart restart_old_claude restart_mods_off restart_dead_launch
     async_review restart_plain gate_pipeline gate_off doctor_mcp doctor forge_lab forge_off
+    seat_hold seat_free
 """.split())
 
 

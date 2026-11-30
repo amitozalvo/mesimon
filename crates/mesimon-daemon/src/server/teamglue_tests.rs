@@ -2659,3 +2659,379 @@ fn a_note_stays_on_its_ticket_and_a_saved_taint_wins_over_the_ticket_file() {
     let saved = store::load(&b.d.paths).unwrap().board;
     assert_eq!(saved.ticket(other).unwrap().execution_policy, ExecutionPolicy::OwnerOnly);
 }
+
+// ---- the seat plane (T-1612 D2) ----------------------------------------------
+
+use mesimon_core::team::{
+    SharedCrownDoc, SharedSeatHands, SharedSeatPresence, SharedSeatRun, SEAT_CONTROL_OBJECT,
+};
+
+impl Bed {
+    /// This computer and a sibling of its seat, both holding the seat key,
+    /// on a relay that serves the seat plane.
+    fn seat_pair() -> (Self, DeviceKeys, SeatKey) {
+        let mut b = Bed::owner().sharing();
+        b.d.team.caps =
+            Some(seat::Capabilities { frame_safe_sync: true, seat_plane: true, link_v2: true });
+        let mate = DeviceKeys::generate();
+        b.with_seat_mate(&mate);
+        let seat = SeatKey::generate();
+        b.d.team.state.as_mut().unwrap().add_seat_key(0, &seat);
+        (b, mate, seat)
+    }
+
+    fn seat_record(
+        &self,
+        by: &DeviceKeys,
+        seat: &SeatKey,
+        object: ObjectId,
+        revision: u64,
+        object_body: SharedObject,
+    ) -> StoredRecord {
+        self.sealed(by, &seat.as_record_key(), 0, object, revision, &RecordBody::new(object_body))
+    }
+
+    fn presence(
+        &self,
+        by: &DeviceKeys,
+        seat: &SeatKey,
+        revision: u64,
+        at_ms: u64,
+        tickets: Vec<SharedSeatRun>,
+    ) -> StoredRecord {
+        let p = SharedSeatPresence {
+            host: by.id().to_hex(),
+            display_name: "Studio".into(),
+            at_ms,
+            tickets,
+        };
+        self.seat_record(
+            by,
+            seat,
+            ObjectId::seat_presence(by.id()),
+            revision,
+            SharedObject::SeatPresence(p),
+        )
+    }
+}
+
+fn held(ticket: ulid::Ulid) -> SharedSeatRun {
+    SharedSeatRun { ticket, state: "working".into(), has_session: true, has_worktree: false }
+}
+
+/// S2: a sibling that holds a ticket keeps it with its lid closed: a stale
+/// presence still refuses a start here, for the crown and for a person,
+/// naming the computer asleep, until a newer presence lets the ticket go.
+/// The person's takeover alone starts past it.
+#[test]
+fn a_ticket_a_sibling_holds_stays_its_own_asleep_until_released() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("on the studio")));
+    let long_ago = crate::team::seat_plane::now_ms() - 10 * 60_000;
+    let r = b.presence(&studio, &seat, 1, long_ago, vec![held(t)]);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let (host, awake) = b.d.seat_remote_owner(t).unwrap();
+    assert_eq!((host.as_str(), awake), ("Studio", false), "quiet past 90 s: asleep, still held");
+    let crown = ulid::Ulid::new();
+    let Some(words) = b.d.seat_start_refusal(t, Some(crown)) else { panic!("held") };
+    assert!(words.contains("held on Studio (asleep)") && !words.contains("over"), "{words}");
+    assert!(b.d.seat_start_refusal(t, None).unwrap().contains("Taking it over"));
+    let runs = b.d.team_info().board.unwrap().remote_runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].ticket.as_str(), runs[0].awake), (t.to_string().as_str(), false));
+    // The state is durable: a restart keeps the sibling's hold.
+    b.d.team_save();
+    let reloaded = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+    assert!(reloaded.seat_presence.contains_key(&studio.id().to_hex()));
+    // The person confirms a takeover: that start is not refused.
+    b.d.seat_arm_takeover(Some(t));
+    assert!(b.d.seat_start_refusal(t, None).is_none());
+    b.d.seat_arm_takeover(None);
+    // A newer presence without the ticket releases it.
+    let now = crate::team::seat_plane::now_ms();
+    let r = b.presence(&studio, &seat, 2, now, vec![]);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert!(b.d.seat_start_refusal(t, Some(crown)).is_none());
+    // A computer that leaves the seat holds nothing.
+    let r = b.presence(&studio, &seat, 3, now, vec![held(t)]);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert!(b.d.seat_remote_owner(t).unwrap().1, "awake now");
+    b.d.team.state.as_mut().unwrap().verified_owners.remove(&studio.id().to_hex());
+    assert!(b.d.seat_start_refusal(t, Some(crown)).is_none());
+}
+
+/// S3: a seat-plane record opens only from this computer's own seat and
+/// only under the seat key; a seat kind at a board id, or a board kind at a
+/// seat id, is refused before anything is written.
+#[test]
+fn the_seat_plane_opens_only_from_the_seat_and_only_under_the_seat_key() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    let doc = ObjectId(SEAT_CROWN_DOC_OBJECT);
+    let body = SharedObject::SeatCrownDoc(SharedCrownDoc::new("# from Kai"));
+    let r = b.seat_record(&kai, &seat, doc, 1, body.clone());
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "a teammate's");
+    // Under the board key: never a seat kind.
+    let key0 = b.state().key(0).unwrap();
+    let r = b.sealed(&studio, &key0, 0, doc, 1, &RecordBody::new(body.clone()));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
+    let r = b.sealed(&studio, &key0, 0, ObjectId::random(), 1, &RecordBody::new(body));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "a seat kind at a ticket id");
+    // A board kind under the seat key at a seat id.
+    let r = b.seat_record(&studio, &seat, doc, 1, SharedObject::Board(Default::default()));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
+    // Another computer's presence at this sibling's id.
+    let other = DeviceKeys::generate();
+    let p = SharedSeatPresence { host: other.id().to_hex(), ..Default::default() };
+    let r = b.seat_record(
+        &studio,
+        &seat,
+        ObjectId::seat_presence(studio.id()),
+        1,
+        SharedObject::SeatPresence(p),
+    );
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
+    // Without the seat key, a sibling's record waits for the vault.
+    b.d.team.state.as_mut().unwrap().seat_keys.clear();
+    let r = b.presence(&studio, &seat, 1, 1, vec![]);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Deferred);
+    assert!(b.d.team.vault_owed);
+    assert!(b.state().seat_presence.is_empty());
+}
+
+/// The board's CROWN.md: a sibling's is written to `<repo>/.mesimon/CROWN.md`
+/// and never the global one, and is not sent back; one edited here after the
+/// sibling's was is kept and goes out.
+#[test]
+fn the_board_crown_doc_syncs_between_the_seat_s_computers_only() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let doc = ObjectId(SEAT_CROWN_DOC_OBJECT);
+    let theirs = SharedCrownDoc { body: "# Crown\nship on green".into(), edited_ms: 1 };
+    let r = b.seat_record(&studio, &seat, doc, 1, SharedObject::SeatCrownDoc(theirs));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let file = b.d.paths.board_crown_file();
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), "# Crown\nship on green");
+    if let Some(global) = b.d.paths.global_crown_file() {
+        assert!(!global.exists(), "the global CROWN.md is never written");
+    }
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    b.d.team_seat_outgoing();
+    assert!(b.outbound(doc).is_none(), "the sibling's doc is not echoed back");
+    // Edited here, later than the sibling's next: ours stays and goes out.
+    std::fs::write(&file, "# Crown\nmine, later\n").unwrap();
+    b.d.refresh_crown_docs();
+    let older = SharedCrownDoc { body: "# Crown\nolder".into(), edited_ms: 1 };
+    let r = b.seat_record(&studio, &seat, doc, 2, SharedObject::SeatCrownDoc(older));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("mine, later"));
+    b.d.team_seat_outgoing();
+    let Some(RecordBody { object: SharedObject::SeatCrownDoc(sent), .. }) = b.outbound(doc) else {
+        panic!("ours goes out")
+    };
+    assert_eq!(sent.body, "# Crown\nmine, later");
+}
+
+/// A hand answered on a sibling comes back merged: the asker's computer
+/// takes the queued answer (its drain delivers it), and its own copy, further
+/// along, is never put back.
+#[test]
+fn a_hand_answered_on_a_sibling_is_queued_here_for_the_asker() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+    let hand = |status: &str, revision: u64| mesimon_core::person_hand::OpenHand {
+        id: "01J0000000000000000000000A".into(),
+        by: format!("agent:{}", uuid::Uuid::nil()),
+        at_ms: 5,
+        reason: "which provider?".into(),
+        details: mesimon_core::person_hand::AskState {
+            revision,
+            status: status.into(),
+            ..Default::default()
+        },
+    };
+    b.d.save_ticket_change(t, |t| t.open_hands = vec![hand("open", 0)]).unwrap();
+    b.d.team_seat_outgoing();
+    let id = b.d.seat_hands_object(t).unwrap();
+    assert!(b.outbound(id).is_some(), "the raise goes to the seat");
+    let answered = SharedSeatHands {
+        ticket: t,
+        hands: mesimon_core::person_hand::PersonHands {
+            open_hands: vec![hand("queued", 1)],
+            closed_hands: vec![],
+        },
+        raised: None,
+    };
+    let r = b.seat_record(&studio, &seat, id, 1, SharedObject::SeatHands(answered.clone()));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert_eq!(b.d.board.ticket(t).unwrap().open_hands[0].status, "queued");
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    b.d.team_seat_outgoing();
+    assert!(b.outbound(id).is_none(), "taken as it came: nothing to send back");
+    // A hand blinded for another ticket is refused.
+    let wrong = SharedSeatHands { ticket: ulid::Ulid::new(), ..answered };
+    let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(wrong));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
+}
+
+/// Presence: none while this computer holds nothing; on what it holds
+/// moving; and a heartbeat only while a session runs.
+#[test]
+fn presence_goes_out_on_a_change_and_never_while_idle() {
+    let (mut b, _studio, _seat) = Bed::seat_pair();
+    let me = ObjectId::seat_presence(b.local().id());
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    b.d.team_seat_outgoing();
+    assert!(b.outbound(me).is_none(), "nothing held: no churn");
+    let t = ulid::Ulid::new();
+    b.d.worktrees.insert(
+        t,
+        crate::worktree::Binding {
+            path: "/tmp/wt".into(),
+            branch: "msmn/T-1".into(),
+            base_oid: String::new(),
+            branch_oid: String::new(),
+            status: crate::worktree::BindingStatus::Attached,
+            locked: false,
+            repos: Vec::new(),
+            init: None,
+        },
+    );
+    b.d.team_seat_outgoing();
+    let Some(RecordBody { object: SharedObject::SeatPresence(p), .. }) = b.outbound(me) else {
+        panic!("a worktree here is held")
+    };
+    assert_eq!(p.tickets.len(), 1);
+    assert!(p.tickets[0].has_worktree && !p.tickets[0].has_session);
+    b.accept(me);
+    b.d.team_seat_outgoing();
+    assert!(b.outbound(me).is_none(), "no session runs: no heartbeat");
+    let _ = SEAT_CONTROL_OBJECT;
+}
+
+/// D1's lowest-owner rule passes over an owner whose lid is closed: its
+/// quiet presence hands the heal and a teammate's number to the next one.
+#[test]
+fn an_asleep_lowest_owner_hands_the_seat_s_lead_to_the_next() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    b.d.team.state.as_mut().unwrap().verified_owners.remove(&studio.id().to_hex());
+    let me = b.local();
+    let lower = keys_beside(&me, true);
+    b.with_seat_mate(&lower);
+    assert!(!b.state().is_seat_leader(&me.id()), "never heard from: still counted");
+    let now = crate::team::seat_plane::now_ms();
+    let r = b.presence(&lower, &seat, 1, now, vec![]);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert!(!b.state().is_seat_leader(&me.id()), "awake: it leads");
+    let r = b.presence(&lower, &seat, 2, now - 10 * 60_000, vec![]);
+    b.d.team.state.as_mut().unwrap().seat_presence.clear();
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert!(b.state().is_seat_leader(&me.id()), "asleep: this computer leads");
+}
+
+/// T-1617's edge: a computer that signed out released its place in the
+/// seat and stayed a certified owner, so linking its replacement named
+/// four. Two seat listings without it revoke it and rotate; one does not
+/// (a listing read before a confirmation leaves the new computer out).
+#[test]
+fn a_co_owner_released_from_the_seat_is_revoked_before_its_replacement_links() {
+    let mut b = Bed::owner().sharing();
+    let me = b.local();
+    let board = b.board();
+    let laptop = DeviceKeys::generate();
+    let desk = DeviceKeys::generate();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        for k in [&laptop, &desk] {
+            state.verified_owners.insert(k.id().to_hex(), k.public());
+            state.verified_members.insert(k.id().to_hex(), owner_pin(k, "Amit", true));
+            state.seat_certs.push(SeatCert::sign(&me, board, k.public(), 0, 1));
+        }
+    }
+    let entry = |k: &DeviceKeys| mesimon_team::wire::SeatDeviceEntry {
+        device: k.id(),
+        display_name: "Amit".into(),
+        registered_at: 1,
+        current: k.id() == me.id(),
+    };
+    let listing = Wire::SeatDevices { limit: 3, devices: vec![entry(&me), entry(&laptop)] };
+    b.answer(Tag::SeatDevices, Ok(listing.clone()));
+    assert!(b.state().is_seat_owner(&desk.id()), "one listing is not enough");
+    b.answer(Tag::SeatDevices, Ok(listing.clone()));
+    let state = b.state();
+    assert!(!state.is_seat_owner(&desk.id()), "released: revoked");
+    assert!(state.is_seat_owner(&laptop.id()));
+    state
+        .revocations
+        .iter()
+        .find(|r| r.revoked == desk.id())
+        .unwrap()
+        .verify(&me.public())
+        .unwrap();
+    assert!(b.d.team.rotate_after_members && b.d.team.want_members);
+    // A link being confirmed holds it: the new computer may not be listed yet.
+    let phone = DeviceKeys::generate();
+    let state = b.d.team.state.as_mut().unwrap();
+    state.verified_owners.insert(phone.id().to_hex(), phone.public());
+    state.confirmed_links.insert(phone.id().to_hex(), phone.public());
+    b.answer(Tag::SeatDevices, Ok(listing.clone()));
+    b.answer(Tag::SeatDevices, Ok(listing));
+    assert!(b.state().is_seat_owner(&phone.id()));
+}
+
+/// T-1617's edge: the relay serves only an object's newest record, so a
+/// teammate that never saw the genesis owner's directory reads only the one
+/// a newly linked co-owner wrote over it. Opened with the roster's key, it
+/// is kept because the chain from the teammate's anchor certifies that key;
+/// a stranger the roster lists as an owner is certified by nothing.
+#[test]
+fn a_directory_by_a_co_owner_not_yet_verified_applies_through_the_chain() {
+    let mut b = Bed::new();
+    let board = b.board();
+    let laptop = DeviceKeys::generate();
+    let me = b.local();
+    let row = |keys: &DeviceKeys, role: Role| Member {
+        device: keys.id(),
+        public: keys.public(),
+        display_name: "Amit".into(),
+        role,
+        status: MemberStatus::Active,
+        proof: None,
+        epochs: vec![0],
+        standing: Default::default(),
+        link_proof: None,
+    };
+    let rogue = DeviceKeys::generate();
+    b.d.team
+        .state
+        .as_mut()
+        .unwrap()
+        .members
+        .extend([row(&laptop, Role::Owner), row(&rogue, Role::Owner)]);
+    let kai = VerifiedMember {
+        public: me.public(),
+        display_name: "Dana".into(),
+        role: Role::Contributor,
+        active: true,
+    };
+    let members =
+        [owner_pin(&b.author, "Amit", true), owner_pin(&laptop, "Amit", true), kai.clone()];
+    let cert = SeatCert::sign(&b.author, board, laptop.public(), 0, 1);
+    let studio = b.author.id();
+    let key0 = b.state().key(0).unwrap();
+    let object = ObjectId(MEMBERS_OBJECT);
+    // A stranger the roster calls an owner: no chain names it, nothing moves.
+    let forged = seat_directory(&[owner_pin(&rogue, "Amit", true), kai], &[], &[]);
+    let r = b.sealed(&rogue, &key0, 0, object, 4, &forged);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Deferred);
+    assert!(!b.state().is_seat_owner(&rogue.id()));
+    // The laptop's, over the studio's the teammate never saw.
+    let body = seat_directory(&members, &[cert], &[]);
+    let r = b.sealed(&laptop, &key0, 0, object, 5, &body);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let state = b.state();
+    assert!(state.is_seat_owner(&laptop.id()) && state.is_seat_owner(&studio));
+    assert_eq!(state.membership_revision, 5);
+}

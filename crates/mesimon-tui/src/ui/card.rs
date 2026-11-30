@@ -853,6 +853,7 @@ pub(super) fn render(
     moved: bool,
     ghost: bool,
     collect: Option<bool>,
+    remote: Option<&str>,
 ) -> (Vec<Line<'static>>, Option<crate::tags::StripeEnd>) {
     let theme = ctx.theme;
     let t_cells = (ctx.width as usize).saturating_sub(crate::tags::BAR + 2);
@@ -1472,6 +1473,28 @@ pub(super) fn render(
         let used = super::spans_width(&row);
         row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used + brief_w + 1))));
         row.extend(brief.iter().cloned());
+        row.push(Span::raw(" "));
+        lines.push(Line::from(row).style(acc_style));
+        drew_line2 = true;
+    }
+    // Another of the person's computers holds the ticket (T-1612 D2): its
+    // name and whether it is awake, `Studio · running` or `Studio ·
+    // asleep`, in the quiet ink — status, never the saturated colour. It
+    // takes line 2 where nothing else does, beside the PR marks, and a row
+    // of its own under what does. Not on a table row, a trail or the
+    // delete flash.
+    if let Some(remote) = remote.filter(|_| !(ctx.row || trail || doomed)) {
+        let beside = !drew_line2;
+        let room = if beside { brief_room } else { 0 };
+        let words = truncate(remote, t_cells.saturating_sub(glyph_cells + room));
+        let ink = if cursorish { Style::default().fg(theme.sel.dim2) } else { theme.dim2() };
+        let mut row = bar_spans();
+        row.push(Span::raw(" ".repeat(1 + glyph_cells)));
+        row.push(Span::styled(words, ink));
+        let shown = if beside { brief.clone() } else { Vec::new() };
+        let used = super::spans_width(&row) + super::spans_width(&shown);
+        row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used + 1))));
+        row.extend(shown);
         row.push(Span::raw(" "));
         lines.push(Line::from(row).style(acc_style));
         drew_line2 = true;
