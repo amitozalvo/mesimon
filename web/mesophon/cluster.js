@@ -108,15 +108,38 @@ export function membersOf(boards = [], entry, peersFor = named) {
 // the agent that stopped there.
 const seated = (t) => !!(t?.agent || t?.stopped);
 
+// Awake first, then the newest board.
+const fresher = (a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at || 0);
+
+// The device the daemons name as holding a ticket's session or worktree
+// (T-1628): `holder_device` on any computer's card, the latest
+// `holder_since_ms` first, then an awake computer's word, then the newest.
+// Undefined where no computer says (a host older than the field).
+export function holderOf(id, hosts) {
+  let best;
+  for (const h of hosts) {
+    const t = h.reply?.tickets?.find((x) => x?.id === id);
+    if (!hex(t?.holder_device)) continue;
+    const since = Number.isFinite(t.holder_since_ms) ? t.holder_since_ms : 0;
+    if (!best || since > best.since || (since === best.since && fresher(best.host, h) > 0))
+      best = { device: t.holder_device.toLowerCase(), since, host: h };
+  }
+  return best?.device;
+}
+
 // The computer a ticket's session belongs to, by key, among `hosts` ({ key,
-// device, reply, at, live }): the computer whose own board shows the agent
-// (an awake one first, then the newest), else the one another computer's
-// board names as running it (`peer_hosts[].tickets`). Undefined: no session
-// anywhere, or one on a computer this page does not reach.
+// device, reply, at, live }): the one the daemons name as its holder
+// (`holderOf`), awake or not, and none when that one is not among them.
+// Only where no computer names one: the computer whose own board shows the
+// agent (an awake one first, then the newest), else the one another
+// computer's board names as running it (`peer_hosts[].tickets`). Undefined:
+// no session anywhere, or one on a computer this page does not reach.
 export function ownerOf(id, hosts) {
+  const holder = holderOf(id, hosts);
+  if (holder) return hosts.find((h) => typeof h.device === "string" && h.device.toLowerCase() === holder)?.key;
   const showing = hosts.filter((h) => seated(h.reply?.tickets?.find((t) => t.id === id)));
-  if (showing.length) return [...showing].sort((a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at || 0))[0].key;
-  for (const h of [...hosts].sort((a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at || 0)))
+  if (showing.length) return [...showing].sort(fresher)[0].key;
+  for (const h of [...hosts].sort(fresher))
     for (const p of Array.isArray(h.reply?.peer_hosts) ? h.reply.peer_hosts : [])
       if (Array.isArray(p?.tickets) && p.tickets.includes(id)) {
         const there = hosts.find((x) => x.device && x.device === p.device);
@@ -229,13 +252,17 @@ export function mergeShelves(shelves) {
 // Each comes back as the withdraw to send first, to that computer's own
 // mailbox; only a `withdrawn` that says removed lets it go live elsewhere, so
 // a letter is never both collected there and sent here.
-export function reroutes(items, hosts, target) {
+// A letter waiting on a computer in `gone` (revoked, T-1628) is withdrawn
+// whether or not another can take it: `to` is then the awake target, or none.
+export function reroutes(items, hosts, target, gone = new Set()) {
   const live = new Set(hosts.filter((h) => h.live).map((h) => h.key));
   const out = [];
   for (const item of items) {
     if (item.status !== "relay" || !item.host || live.has(item.host) || item.withdrawing) continue;
     const to = target(item);
-    if (to && to !== item.host && live.has(to)) out.push({ item, to, withdraw: { kind: "withdraw", board: item.host, id: item.id } });
+    const there = to && to !== item.host && live.has(to);
+    if (there || gone.has(item.host))
+      out.push({ item, to: there ? to : undefined, withdraw: { kind: "withdraw", board: item.host, id: item.id } });
   }
   return out;
 }
@@ -254,8 +281,9 @@ export class Cluster {
   get size() {
     return this.hosts.size;
   }
+  // The computers the board is on: a revoked one is none of them.
   list() {
-    return [...this.hosts.values()].map((h) => ({ ...h, live: !!h.conn?.online && !!h.reply && h.fresh }));
+    return [...this.hosts.values()].filter((h) => !h.revoked).map((h) => ({ ...h, live: !!h.conn?.online && !!h.reply && h.fresh }));
   }
   // The computers to reach, the first the paired one on `base`. Computers no
   // longer named stop; their boards go with them.
@@ -291,8 +319,26 @@ export class Cluster {
     if (!h || key === this.primary) return false;
     if (h.conn !== base) h.conn?.stop();
     this.hosts.delete(key);
-    this.owners.delete(key);
+    this.unown(key);
     return true;
+  }
+  unown(key) {
+    for (const [id, k] of this.owners) if (k === key) this.owners.delete(id);
+  }
+  // A computer the seat removed (T-1628): its socket closes, what it said is
+  // dropped, and nothing is merged from or routed to it again. Any other
+  // computer goes; the paired one stays as the board's own key, emptied.
+  revoke(key, base) {
+    const h = this.hosts.get(key);
+    if (!h) return false;
+    if (key !== this.primary) return this.drop(key, base);
+    if (h.conn !== base) h.conn?.stop();
+    Object.assign(h, { revoked: true, reply: undefined, at: 0, fresh: false });
+    this.unown(key);
+    return true;
+  }
+  revoked(key) {
+    return !!this.hosts.get(key)?.revoked;
   }
   host(key) {
     return this.hosts.get(key);
@@ -300,7 +346,7 @@ export class Cluster {
   // A computer's board answer: it is awake, and says who it is.
   took(key, reply, at = Date.now()) {
     const h = this.hosts.get(key);
-    if (!h) return;
+    if (!h || h.revoked) return;
     Object.assign(h, { reply, at, fresh: true });
     if (hex(reply.host_device)) h.device = reply.host_device;
     if (typeof reply.host_name === "string" && reply.host_name.trim()) h.name = reply.host_name.trim();
@@ -309,7 +355,7 @@ export class Cluster {
   // Whether it was newer than what the page held for that computer.
   remembered(key, reply, at) {
     const h = this.hosts.get(key);
-    if (!h || (h.reply && h.at >= at)) return false;
+    if (!h || h.revoked || (h.reply && h.at >= at)) return false;
     Object.assign(h, { reply, at, fresh: false });
     return true;
   }

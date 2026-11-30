@@ -55681,3 +55681,36 @@ Cold review (round 1, T-1543 Carbon), two blockers, three fixes and a nit, each 
 Verified: `cargo ut` green, no rerun; `cargo build --workspace`; `py_compile`; the five board
 e2e files together (9, green), `phase2_answers_e2e::` (3), `crown_e2e::` (129, green), no rerun;
 `git diff --check`. The rig's SG1 was not run again: the crown's refusal words are unchanged.
+
+## Mesophon: the daemons' holder, removed seat computers, and unverified siblings (T-1628, 2026-11-30)
+
+Phase F remediation, `web/mesophon` only, against the wire contract `R2` ships: `Reply::Board`
+`revoked_hosts?: string[]`, `Ticket` `holder_device?` and `holder_since_ms?`.
+
+1. **The holder routes (Astra H).** `cluster.js` `holderOf` reads `holder_device` from any
+   computer's card, the latest `holder_since_ms` first, then an awake one's word, then the newest
+   board; `ownerOf` returns that computer, awake or asleep, so after a takeover an awake laptop
+   still showing the stopped session no longer takes the ticket's live actions, its resume, its
+   `#host-asleep` line or its away-mail (sealed to the holder's pin, into its mailbox). A holder
+   this page does not reach is no owner at all; the old heuristics apply only where no card names
+   one (older hosts).
+2. **`revoked_hosts` (Fable M2).** A board answer naming a device cuts that computer off for
+   good: a peer goes through `forgetPeer` (socket closed, pin and board dropped, device and
+   control board kept in `revoked`, and a pairing made on it marked `revoked`); the paired
+   computer itself stays the board's storage key but is `Cluster.revoke`d (out of `list()`, so
+   out of merge, lead, route, chips and mailbox keys), its pairing marked `hostRevoked` so a
+   reload never reaches it, and the board goes on over the computers that remain. Away-mail for
+   it is given back if still in this browser and withdrawn at the relay otherwise (`reroutes`
+   with the `gone` set), going live elsewhere only for tickets and notes; `sealPin` and `deposit`
+   refuse a removed computer. A computer never speaks for its own removal. Accepted limit: a seat
+   member is trusted until the seat removes it, so between two computers naming each other the
+   first word this page hears wins.
+3. **`unverified` is not `Revoked` (Fable L2).** A sibling whose frame did not verify is reached
+   again after 3 s, doubling to 60 s, reset by its next board; only an authenticated `revoked`
+   drops it. The paired computer's own `unverified` is unchanged (pairing screen, not marked).
+   The T-1618 test that pinned `revoked: [control board]` now also pins the device.
+
+Verified: `node --test state.test.js assets.test.js` (132, green); the five new cases fail on the
+old `cluster.js`/`store.js`; targeted UX `shelf,mail-prompt,forget,refused`; the full `ux.test.js`
+matrix, one red (webkit tablet `terminal`, a `ResizeObserver loop` page error), green alone on a
+named rerun; `git diff --check`.
