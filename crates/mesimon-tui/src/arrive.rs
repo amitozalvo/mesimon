@@ -109,6 +109,8 @@ struct Wipe {
     old: String,
     new: String,
     at: u64,
+    /// The frame that last drew the row.
+    drawn: u64,
 }
 
 /// The ticket page's arrivals, kept beside its pager (`App::page_arrive`).
@@ -122,9 +124,21 @@ pub(crate) struct Arrive {
     seen: Option<Seen>,
     block: Option<BlockDoc>,
     wipes: HashMap<u64, Wipe>,
+    /// Frames drawn so far (`next_frame`).
+    frame: u64,
 }
 
 impl Arrive {
+    /// A frame begins (`ui::draw`). A row the last frame did not draw is
+    /// forgotten: words seen again after it was off the screen (another
+    /// turn, a page left and come back to, a reader paged up) are simply
+    /// there, never crossing over from what it said before.
+    pub(crate) fn next_frame(&mut self) {
+        let last = self.frame;
+        self.frame += 1;
+        self.wipes.retain(|_, w| w.drawn == last);
+    }
+
     /// How many of a conversation's `total` rows to draw this frame. A
     /// follower (`eligible`) of the same document, at the same width, whose
     /// rows grew at the end, gets them line by line; anything else is drawn
@@ -269,11 +283,14 @@ impl Arrive {
         now: u64,
         motion: bool,
     ) -> Option<(String, u64)> {
+        let frame = self.frame;
         let w = self.wipes.entry(slot).or_insert_with(|| Wipe {
             old: String::new(),
             new: words.to_string(),
             at: 0,
+            drawn: frame,
         });
+        w.drawn = frame;
         if w.new != words {
             let old = std::mem::replace(&mut w.new, words.to_string());
             (w.old, w.at) = if motion { (old, now) } else { (String::new(), 0) };
@@ -465,6 +482,22 @@ mod tests {
         assert_eq!(a.wipe(1, "second", 100 + WIPE_MS, true), None);
         assert_eq!(a.wipe(1, "third", 1_000, false), None, "motion off");
         assert_eq!(a.wipe(1, "third", 1_010, true), None, "and it does not play later");
+    }
+
+    #[test]
+    fn a_row_off_the_screen_for_a_frame_comes_back_without_its_old_words() {
+        let mut a = Arrive::default();
+        a.next_frame();
+        assert_eq!(a.wipe(1, "turn one", 0, true), None);
+        a.next_frame();
+        assert_eq!(a.wipe(1, "turn one", 100, true), None);
+        // A frame that does not draw the row (the reply, the board, a page up).
+        a.next_frame();
+        a.next_frame();
+        assert_eq!(a.wipe(1, "turn two", 60_000, true), None, "simply there");
+        // Drawn on consecutive frames, a change still crosses over.
+        a.next_frame();
+        assert_eq!(a.wipe(1, "turn two, later", 60_100, true), Some(("turn two".into(), 0)));
     }
 
     #[test]

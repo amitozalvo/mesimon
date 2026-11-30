@@ -231,6 +231,10 @@ fn turn_began(app: &mut App, at: &str) {
         Some(ms);
 }
 
+fn seat_of(app: &mut App) -> &mut SessionRecord {
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap()
+}
+
 const T0: &str = "2026-11-30T10:00:00Z";
 const T1: &str = "2026-11-30T10:00:05Z";
 const T2: &str = "2026-11-30T10:00:09Z";
@@ -354,6 +358,50 @@ fn only_the_running_turn_s_thought_shows_and_it_holds_across_the_turn_s_end() {
     assert!(after[head + 1].contains("Fixed."), "{after:#?}");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
     let _ = std::fs::remove_dir_all(path2.parent().unwrap());
+}
+
+#[test]
+fn a_later_turn_and_a_page_come_back_to_never_cross_over_from_old_words() {
+    let jsonl = agy_prompt(T0) + &agy_step(1, T1, Some("Checking the schema."), None);
+    let (mut app, path) = page_on("arrive-turns", &jsonl, SessionKind::Agy, true);
+    turn_began(&mut app, T0);
+    let (lines, _) = frame_at(&mut app, 0);
+    assert!(lines.iter().any(|l| l.contains("Checking the schema.")), "{lines:#?}");
+    frame_at(&mut app, 100);
+    // Turn 1 ends with its reply; minutes later Turn 2 thinks.
+    append(&path, &agy_step(2, T2, None, Some("Fixed.")));
+    reread(&mut app);
+    seat_of(&mut app).set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+    frame_at(&mut app, 200);
+    frame_at(&mut app, 200 + HOLD_MS);
+    const T3: &str = "2026-11-30T10:05:00Z";
+    const T4: &str = "2026-11-30T10:05:02Z";
+    append(&path, &agy_prompt(T3).replace("\"step_index\":0", "\"step_index\":3"));
+    append(&path, &agy_step(4, T4, Some("Patching strip_hints."), None));
+    reread(&mut app);
+    seat_of(&mut app).set_state(SessionState::Running);
+    turn_began(&mut app, T3);
+    let mut saw = false;
+    for ms in (300_000..300_000 + 2 * WIPE_MS + LINE_MS * MAX_STEPS as u64).step_by(20) {
+        let (lines, _) = frame_at(&mut app, ms);
+        assert!(!lines.iter().any(|l| l.contains("schema")), "{ms}: turn one's words: {lines:#?}");
+        saw |= lines.iter().any(|l| l.contains("Patching strip_hints."));
+    }
+    assert!(saw, "turn two's thought, alone");
+    // Away to the board and back, a newer thought is simply there.
+    app.screen = Screen::Board;
+    frame_at(&mut app, 400_000);
+    append(&path, &agy_step(5, T4, Some("Measuring at eighty columns."), None));
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    reread(&mut app);
+    for ms in (400_100..400_100 + 2 * WIPE_MS + LINE_MS * MAX_STEPS as u64).step_by(20) {
+        let (lines, _) = frame_at(&mut app, ms);
+        assert!(
+            !lines.iter().any(|l| l.contains("strip_hints")),
+            "{ms}: the page's old words: {lines:#?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]

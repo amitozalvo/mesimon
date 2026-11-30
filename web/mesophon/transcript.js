@@ -660,35 +660,38 @@ function arrive(node, box, fresh, moved) {
 // the element's `::after` from `data-was`, out of its text: a reader copying
 // it, a test reading it and a screen reader have the new words alone. The
 // element is drawn again under a new key at each change, so the crossfade
-// starts over.
-function useSwap(text) {
-  const seen = useRef({ text, was: undefined, n: 0 });
-  if (seen.current.text !== text) seen.current = { text, was: seen.current.text, n: seen.current.n + 1 };
+// starts over. `scope` is the conversation the words belong to: words of
+// another ticket's or another session's conversation never cross over
+// from this one's (the page keeps `Chat` mounted across both).
+function useSwap(text, scope) {
+  const seen = useRef({ scope, text, was: undefined, n: 0 });
+  if (seen.current.scope !== scope) seen.current = { scope, text, was: undefined, n: 0 };
+  else if (seen.current.text !== text) seen.current = { scope, text, was: seen.current.text, n: seen.current.n + 1 };
   return seen.current;
 }
 
-function Swap({ text, children }) {
-  const { was, n } = useSwap(text);
-  return html`<span key=${n} class=${n ? "swap swapped" : "swap"} data-was=${was || undefined}><span class="swap-now">${children}</span></span>`;
+function Swap({ text, scope, children }) {
+  const { was, n } = useSwap(text, scope);
+  return html`<span key=${`${scope}|${n}`} class=${n ? "swap swapped" : "swap"} data-was=${was || undefined}><span class="swap-now">${children}</span></span>`;
 }
 
 // The step the agent is on, or Thinking… while it has none (T-1476), its
 // words crossing over in place as they change.
-function Doing({ doing }) {
+function Doing({ doing, scope }) {
   const step = doing && doing !== "thinking";
   const label = step ? doing : "Thinking…";
   return html`<p class=${step ? "chat-row chat-doing" : "chat-row chat-doing chat-thinking"} dir="auto" role=${step ? undefined : "status"}>
-    <span class="dot" aria-hidden="true"></span><${Swap} text=${label}>${step ? html`<${Step} text=${doing} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
+    <span class="dot" aria-hidden="true"></span><${Swap} text=${label} scope=${scope}>${step ? html`<${Step} text=${doing} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
 }
 
 // The thinking block (T-1601): the newest thought, two lines at most and
 // always two lines' room, its words crossing over in place and a slow crest
 // crossing them while the turn runs; still once it is held across the
 // turn's end.
-function Thinking({ text, held }) {
-  const { was, n } = useSwap(text);
+function Thinking({ text, held, scope }) {
+  const { was, n } = useSwap(text, scope);
   const cls = `chat-row chat-thought-live${n ? " swapped" : ""}${held ? " chat-thought-held" : ""}`;
-  return html`<div key=${n} class=${cls} dir="auto" data-was=${was || undefined}><p>${text}</p></div>`;
+  return html`<div key=${`${scope}|${n}`} class=${cls} dir="auto" data-was=${was || undefined}><p>${text}</p></div>`;
 }
 
 // Newest at the bottom. Scrolling near the top asks for the page before.
@@ -785,7 +788,10 @@ export function Chat({ store, entry, agent, tail }) {
     if (!following || pin || moved || away || !motion() || before.key !== key || last.key !== key || !last.visible) return;
     let lastOld = -1;
     kids.forEach((el, i) => { if (before.keys.has(el.dataset.rowKey)) lastOld = i; });
-    if (kids.slice(0, lastOld).some((el) => !before.keys.has(el.dataset.rowKey))) return;
+    // An earlier page put on top: new rows before the last one known. With
+    // none known (a conversation of thoughts alone so far), every row is new
+    // and comes in.
+    if (lastOld > 0 && kids.slice(0, lastOld).some((el) => !before.keys.has(el.dataset.rowKey))) return;
     let fresh = kids.slice(lastOld + 1);
     if (before.live && !live) fresh = fresh.filter((el, i) => i > 0 || !el.classList.contains("chat-reply"));
     fresh = fresh.filter((el) => !el.classList.contains("chat-prompt"));
@@ -885,8 +891,8 @@ export function Chat({ store, entry, agent, tail }) {
       <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
-    ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} />`}
-    ${thinking != null && html`<${Thinking} text=${thinking} held=${!thought} />`}
+    ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} />`}
+    ${thinking != null && html`<${Thinking} text=${thinking} held=${!thought} scope=${key} />`}
     ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
   </div></div>`;
 }

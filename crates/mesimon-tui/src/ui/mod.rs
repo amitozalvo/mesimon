@@ -113,6 +113,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     // The live window is a fact of the frame that draws it (T-1143).
     app.live_rect.set(None);
     app.tip_area.replace(None);
+    app.page_arrive.borrow_mut().next_frame();
     draw_screen(f, app);
     // A picked link's look (T-1192), over whichever surface drew it.
     let marks = pick::paint(f, app);

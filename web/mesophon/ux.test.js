@@ -3605,6 +3605,26 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await agent({ doing: "Edit live.rs" });
     await until(page, () => document.querySelector("#chat .chat-doing .swap")?.dataset.was === "Read live.rs");
     assert.equal((await chat.locator(".chat-doing").textContent()).trim(), "Edit live.rs");
+    // Another working ticket's conversation, and back: its words are simply
+    // there, never crossing over from the ticket left (the page keeps the
+    // conversation mounted across tickets where it can).
+    const crossovers = () => page.evaluate(() => document.querySelectorAll("#chat .swapped, #chat [data-was]").length);
+    const open = async (id) => {
+      if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
+      await page.locator(`.ticket[data-id="${id}"]`).click();
+    };
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[2].agent, { state: "working", doing: "Run the other suite", since: Date.now() - 5000 });
+      fixture.update();
+    });
+    await open("ticket-2");
+    await until(page, () => document.querySelector("#chat .chat-doing")?.textContent.includes("Run the other suite"));
+    assert.equal(await crossovers(), 0, "no words cross over from another ticket's conversation");
+    await open("ticket-0");
+    await until(page, () => document.querySelector("#chat .chat-doing")?.textContent.includes("Edit live.rs"));
+    assert.equal(await crossovers(), 0, "nor back");
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Row 7."));
+    await until(page, () => { const n = document.querySelector("#chat"); return n.scrollHeight - n.clientHeight - n.scrollTop < 24; });
 
     // Rows landing under a follower come in line by line, and the follower
     // stays one: the box's height holds while they travel, there is one
@@ -3656,6 +3676,23 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await push([{ kind: "prompt", text: "and the narrow width?" }]);
     await until(page, () => document.querySelector("#chat .chat-thinking"));
     assert.equal(await chat.locator(".chat-thought-live").count(), 0, "no thought yet this turn");
+    // A new conversation of thoughts alone so far: its first rows (a fold
+    // and a reply, every one of them new) come in too.
+    await page.evaluate(() => {
+      fixture.conversation = "conversation-b";
+      fixture.transcript = [{ at: 0, ms: Date.now(), kind: "thought", text: "Reading the ticket." }];
+    });
+    await agent({ state: "working", doing: "Read live.rs", since: Date.now() - 1000 });
+    await until(page, () => document.querySelector("#chat .chat-thought-live p")?.textContent === "Reading the ticket.");
+    await frames();
+    assert.equal(await chat.evaluate((n) => n.querySelectorAll(".chat-rows > [data-row-key]").length), 0, "thoughts alone so far");
+    await record();
+    await push([{ kind: "tool", text: "Read a.rs" }, { kind: "tool", text: "Read b.rs" },
+      { kind: "reply", text: `First words. ${"Lines that come in. ".repeat(12)}` }]);
+    await until(page, () => document.querySelector("#chat .chat-run") && document.querySelector("#chat").textContent.includes("First words."));
+    await page.waitForTimeout(500);
+    const first = await recorded();
+    assert(first.frames.some((f) => f.running > 0), "a conversation's first rows come in line by line");
     // Motion reduced: the same words, nothing moving.
     await page.emulateMedia({ reducedMotion: "reduce" });
     await push([{ kind: "thought", ms: Date.now() + 6000, text: "Measuring at 80 columns." }, { kind: "tool", text: "Read live.rs" },

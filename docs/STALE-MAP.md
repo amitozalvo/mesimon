@@ -54938,3 +54938,25 @@ wait for Jump to latest in S1, untouched by the motion: that flow runs with moti
 passed alone twice (named rerun), and the flows its cell skipped after the red (`tabs`, `scroll`,
 `arrive`) passed on webkit phone; every other cell green. No e2e names a changed function;
 TUI and web only, so no post-merge suite and no rig run are owed.
+
+### T-1601 review fold-in (cross-family cold read `HOLD`, 2026-11-30)
+
+- **B1, words crossing over between tickets (Mesophon):** `Chat` stays mounted across a ticket or
+  session change, and `useSwap` kept the last words unscoped, so another ticket's step or thought
+  crossed over onto the one opened. `useSwap(text, scope)` starts over, with nothing crossing, when
+  the conversation key changes, and the swapped elements are keyed by it too.
+- **B2, old words resurrected (TUI):** `Arrive::wipes` kept a row's words for the process's life, so
+  Turn 2's first thought, or a page come back to, crossed over from Turn 1's. `Arrive::next_frame`
+  (from `ui::draw`) forgets every row the previous frame did not draw: words seen again after a
+  frame off the screen are simply there.
+- **F1, a conversation's first rows (Mesophon):** with no keyed row known yet (thoughts alone so far),
+  `kids.slice(0, -1)` was read as an earlier page on top and the rows came in whole. The prepend
+  test now needs a known row.
+- **Checks:** `arrive::tests::a_row_off_the_screen_for_a_frame_comes_back_without_its_old_words` and
+  `ui::tests::arrive::a_later_turn_and_a_page_come_back_to_never_cross_over_from_old_words` (Turn 1 →
+  reply → Turn 2, every frame free of Turn 1's words; board and back, free of the page's old ones):
+  both fail with `next_frame`'s forgetting removed. The `arrive` flow switches to another working
+  ticket and back (no `.swapped` or `[data-was]`) and lands a fold and a reply on a thoughts-only
+  conversation (rows come in); each fails with its fix reverted. `cargo ut`: 7 binaries, 4,172
+  passed. `node --test state.test.js assets.test.js`: 106 passed. `MESOPHON_UX_FLOW=arrive,scroll,chat,hands`:
+  24 of 24 cells, chromium and webkit at three sizes, twice, no reruns.
