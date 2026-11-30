@@ -3588,3 +3588,109 @@ test("with no holder named, or the paired computer named, a ticket's actions go 
     assert.equal(base.sent.at(-1)?.op, "prompt", "the words went to MacBook");
   }
 });
+
+// ---- T-1630 cold review (T-1543 Carbon) -----------------------------------------
+import { heldBy } from "./cluster.js";
+
+test("an unpinned computer a board names as running a ticket is its stranded holder, matched in any case (T-1630 FIX 1)", () => {
+  const runs = { ...mini, tickets: ["u1"] };
+  const a = { key: "A", device: HEX("a"), live: true, at: 30, reply: { peer_hosts: [runs], tickets: [card("u1", null)] } };
+  assert.deepEqual(strandedHolder("u1", [a]), { device: HEX("d"), name: "Mini" });
+  assert.equal(ownerOf("u1", [a]), undefined);
+  // A computer here that is the one named, its id in another case: routed, not stranded.
+  const d = { key: "D", device: HEX("d"), live: false, at: 5, reply: { tickets: [] } };
+  const upper = { ...a, reply: { ...a.reply, peer_hosts: [{ ...runs, device: HEX("d").toUpperCase() }] } };
+  assert.equal(strandedHolder("u1", [upper, d]), undefined);
+  assert.equal(ownerOf("u1", [upper, d]), "D");
+  // A computer here showing the session wins over another's list.
+  const seatedHere = { ...a, reply: { ...a.reply, tickets: [card("u1", working("s1"))] } };
+  assert.equal(strandedHolder("u1", [seatedHere]), undefined);
+  // The card's own holder speaks only where no computer's answer has the ticket.
+  const bare = { key: "A", device: HEX("a"), live: false, at: 0 };
+  const held = card("u1", working("s1"), takenOver(HEX("d")));
+  assert.equal(heldBy("u1", [bare], held), HEX("d"));
+  assert.deepEqual(strandedHolder("u1", [bare], held, () => "Mini"), { device: HEX("d"), name: "Mini" });
+  assert.equal(heldBy("u1", [{ ...bare, reply: { tickets: [card("u1", working("s1"))] } }], held), undefined);
+});
+
+test("a card held out of reach on a board on one computer takes no words live (T-1630 FIX 2)", (t) => {
+  const { store } = clusterStore(t);
+  store.onReply(boardOf([card("u1", working("s1"), takenOver(HEX("d"))), card("u2", working("s2"))], { host_device: HEX("a") }));
+  const [u1, u2] = ["u1", "u2"].map((id) => store.board.tickets.find((x) => x.id === id));
+  assert.equal(u1.agent.promptable, false, "the stranded card is not promptable");
+  assert.equal(u2.agent.promptable, true, "the paired computer's own card is");
+});
+
+// Words for Mini's agent, written while the page is away, on a board whose
+// computers' answers the page does not hold: none leave for MacBook's pin.
+function refusesAway(store, mail, name = "Mini") {
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  assert.equal(store.holderAway(u1)?.name, name);
+  assert.equal(store.mailsPrompt(u1), false);
+  store.board.selected = "u1";
+  store.sync();
+  mail.length = 0;
+  store.entry.draft = "carry on";
+  store.submitPrompt();
+  store.sealPrompt(store.entry, u1);
+  assert.equal(store.promptMail.of(store.active.pin.board, "u1"), undefined, "no letter");
+  assert.deepEqual(mail.filter((f) => f.kind === "deposit"), [], "nothing deposited");
+  assert.equal(store.entry.draft, "carry on");
+  assert.match(store.entry.delivery, new RegExp(`${name} · Out of reach`));
+}
+
+test("a cold reload while away refuses away-mail for a holder out of reach (T-1630 BLOCKER 1)", async (t) => {
+  const kept = new BoardState();
+  kept.update(boardOf([card("u1", working("s1"), takenOver(HEX("d")))], { team_board: HEX("7"), host_device: HEX("a") }));
+  const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept: { peers: [{ device: HEX("d"), name: "Mini" }] } });
+  store.storage.readBoard = async () => ({ snapshot: kept.snapshot(), savedAt: Date.now() - 60000 });
+  await store.restoreBoard(store.active);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.live, false);
+  assert.equal(store.cluster.host("ctl-a").reply, undefined, "no computer's answer is held");
+  refusesAway(store, mail);
+});
+
+test("a shelf read on a board on one computer is held for routing and learns the seat (T-1630 BLOCKER 1)", (t) => {
+  const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false });
+  store.crypto.shelf = (pin, item) => item;
+  const shelved = (peers) => [{ kind: "board", at: Date.now(), board: boardOf([card("u1", working("s1"), takenOver(HEX("d")))],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: peers }) }];
+  store.onShelf(shelved([mini]));
+  assert.equal(store.cluster.host("ctl-a").reply?.tickets?.[0]?.holder_device, HEX("d"), "the paired computer's board is held");
+  assert.equal(store.cluster.size, 1);
+  refusesAway(store, mail);
+  // A later shelf gives Mini's pin: its words now wait at Mini's mailbox.
+  store.entry.delivery = "";
+  store.onShelf(shelved([miniPinned]));
+  assert.equal(store.cluster.size, 2, "Mini is reached from the shelf's list");
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  assert.equal(store.routeOf("u1")?.key, HEX("9"));
+  assert.equal(store.mailsPrompt(u1), true);
+  store.submitPrompt();
+  assert.equal(store.promptMail.of("ctl-a", "u1")?.host, HEX("9"));
+  assert.equal(mail.at(-1).envelope.pin.board, HEX("9"), "sealed to Mini's pin");
+});
+
+test("switching boards while away and back refuses away-mail for a holder out of reach (T-1630 BLOCKER 1)", async (t) => {
+  const { store, base, mail } = clusterStore(t, { mailPrompts: true });
+  t.mock.method(store, "detail", () => {});
+  let reads = 0;
+  store.storage.readPeers = async () => (reads++, undefined);
+  const other = { pin: { board: "ctl-b", relay: "wss://relay" }, title: "Other", collects: true, mailPrompts: true };
+  store.identity.boards.push(other);
+  store.onReply(boardOf([card("u1", working("s1"), takenOver(HEX("d")))], { team_board: HEX("7"), host_device: HEX("a"),
+    host_name: "MacBook", peer_hosts: [mini] }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // MacBook drops; the page goes to the other board and back, offline.
+  base.online = false;
+  store.openBoard(other);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const before = reads;
+  store.openBoard(store.identity.boards[0]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reads, before + 1, "what was kept of the board's computers is read again");
+  assert.equal(store.live, false);
+  assert.equal(store.cluster.host("ctl-a").reply, undefined, "the cluster let go of MacBook's answer");
+  refusesAway(store, mail);
+});

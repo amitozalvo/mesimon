@@ -55850,3 +55850,22 @@ holder one of the page's computers, is unchanged.
 
 Pinned in `state.test.js` (the three T-1630 tests); reverting the route or the store guards turns
 the second red.
+
+Cold review (T-1543 Carbon, note `01M8Q3TBKGANY46TH1PWN78TYW`), one blocker and two fixes, each pinned:
+
+1. **Away-mail on a cold reload, a one-computer shelf read or an offline switch back** sealed for the
+   paired computer: on each, the board's cards carried `holder_device` while the cluster held no
+   computer's answer, so `route` found nothing. `Cluster.route(id, card, nameOf)` now also takes the
+   card's own `holder_device` (`heldBy`) where no computer's answer has the ticket, named from the
+   paired computer's kept list (`store.peerName`, since `BoardState.snapshot()` drops `peer_hosts`);
+   every store call goes through `store.routeOf`. A shelf read on one computer holds the paired
+   computer's board in the cluster and learns the seat from it (so a pin on the shelf reaches that
+   computer), and reopening a board reads its kept computers again. Refuted: feeding
+   `restoreBoard`'s snapshot to the cluster as the paired computer's answer, since that snapshot is
+   the merged board, with every computer's tickets, and would bring back other computers' deleted
+   cards and seat their sessions on the paired one; the card rule covers that path instead.
+2. A board's `peer_hosts[].tickets` naming an unpinned computer, before `holder_device` lands, is a
+   stranded holder too; `ownerOf` matches that list's device in any case.
+3. A board on one computer wears `asleepCard` too, so a card held out of reach is never promptable.
+
+Mutation-checked: each of the seven changes, reverted alone, turns its test red.

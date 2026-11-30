@@ -271,19 +271,30 @@ export class Store {
   // runs on, else the board's own. A holder out of reach (T-1630) is
   // nowhere, never the board's own.
   via(id) {
-    const route = this.cluster?.route(id);
+    const route = this.routeOf(id);
     return route?.unreachable ? NOWHERE : route?.conn || this.connection;
+  }
+  // The cluster's route for a ticket, told the board's card and the names
+  // this page kept of the seat (T-1630): a board remembered, shelved or
+  // switched back to holds the card's holder before any computer's answer.
+  routeOf(id, card = this.board?.tickets?.find((t) => t.id === id)) {
+    return this.cluster?.route(id, card, (device) => this.peerName(device));
+  }
+  // A seat computer's name as the paired one last listed it.
+  peerName(device) {
+    const p = (this.peerLists.get(this.active?.pin.board) || []).find((x) => typeof x?.device === "string" && x.device.toLowerCase() === device);
+    return p?.name;
   }
   // The ticket's session is held on a computer this page has no way to
   // reach (T-1630): its route, so nothing goes to another computer instead.
   holderAway(ticket) {
-    const route = ticket && this.cluster?.route(ticket.id);
+    const route = ticket && this.routeOf(ticket.id, ticket);
     return route?.unreachable ? route : undefined;
   }
   // The ticket's session is on a computer that is asleep: its name, so the
   // page says so rather than sending the words to another computer.
   ownerAsleep(ticket) {
-    const route = ticket && this.cluster?.route(ticket.id);
+    const route = ticket && this.routeOf(ticket.id, ticket);
     return route?.asleep ? route : undefined;
   }
   // Whether the ticket's own computer is live, for what only it can do.
@@ -929,7 +940,7 @@ export class Store {
     const id = ticket.id;
     // A wake or a resume goes to the computer the session is on, and says so
     // when it sleeps; a fresh start to the computer picked (T-1618).
-    const route = this.cluster.route(id);
+    const route = this.routeOf(id);
     if (route?.asleep) {
       this.say(`Not started: ${hostState(route)}. It runs this ticket's agent.`, undefined, undefined, { ticket: id, err: true });
       this.emit();
@@ -1681,8 +1692,17 @@ export class Store {
         cut = this.revokeHosts(key, item.board) || cut;
     if (!this.active || this.active.revoked || this.cluster.revoked(key) ||
       (key !== this.active.pin.board && !this.cluster.host(key))) return this.sync();
+    // The paired computer's own shelved board says who it is and the seat's
+    // others (T-1630), as its live answer would, while none is known yet.
+    const own = key === this.active.pin.board;
+    if (own && this.cluster.size <= 1)
+      for (const item of opened) if (item.kind === "board") this.learnHost(this.active, item.board);
     if (this.cluster.size <= 1) {
-      for (const item of opened) this.takeShelved(item);
+      for (const item of opened) {
+        // Held for routing: its cards name where each session is held.
+        if (own && item.kind === "board") this.cluster.remembered(key, item.board, item.at);
+        this.takeShelved(item);
+      }
       this.sync();
       return;
     }
@@ -2883,6 +2903,9 @@ export class Store {
     this.cluster.preferred = this.startOn;
     this.joinPeers(chosen);
     if (chosen.hostRevoked) this.cluster.revoke(chosen.pin.board, this.base);
+    // A board opened again (T-1630): what was kept of its computers is read
+    // again, since the cluster let go of their boards and owners.
+    if (this.peersRead.has(chosen.pin.board)) this.peersLoaded.delete(chosen.pin.board);
     this.restorePeers(chosen);
   }
   // Reach each named computer not reached yet; stop those no longer named.
@@ -3172,13 +3195,13 @@ export class Store {
   // one running fewest agents. A ticket whose session is on a computer goes
   // there and offers no choice.
   startChoices(ticket) {
-    if (!ticket || this.cluster.size <= 1 || this.cluster.route(ticket.id)) return [];
+    if (!ticket || this.cluster.size <= 1 || this.routeOf(ticket.id, ticket)) return [];
     return this.cluster.startChoices();
   }
   // The one connection a ticket's request and its pictures go over: a fresh
   // start's chosen computer, else the session's own, else the board's.
   targetOf(ticket, starts = false) {
-    const on = starts && ticket && !this.cluster.route(ticket.id) ? this.startHost(ticket) : undefined;
+    const on = starts && ticket && !this.routeOf(ticket.id, ticket) ? this.startHost(ticket) : undefined;
     return (on && this.cluster.host(on)?.conn) || this.via(ticket?.id);
   }
   startHost(ticket) {
@@ -3215,7 +3238,7 @@ export class Store {
     (this.rerouting ||= new Map());
     const gone = new Set(this.clusterGone());
     for (const { item, to, withdraw } of reroutes(rows.map(({ kind, item }) => ({ ...own(item), kind, withdrawing: this.rerouting.has(item.id) || !!item.heldThere })), hosts,
-      (i) => (i.kind === "prompt" ? this.cluster.route(i.ticket)?.key : lead), gone)) {
+      (i) => (i.kind === "prompt" ? this.routeOf(i.ticket)?.key : lead), gone)) {
       const row = rows.find((r) => r.item.id === item.id);
       if (this.mailbox.send(withdraw)) this.rerouting.set(item.id, { ...row, to });
     }
@@ -3440,7 +3463,11 @@ export class Store {
       if (this.cluster.size > 1 || key !== this.active?.pin.board || reply.team_board || reply.peer_hosts?.length) {
         reply = this.clusterBoard(key, reply);
         if (!reply) return;
-      } else this.cluster.took(key, reply);
+      } else {
+        this.cluster.took(key, reply);
+        // A session held where this page cannot reach takes no words (T-1630).
+        if (Array.isArray(reply.tickets)) reply = { ...reply, tickets: reply.tickets.map((t) => this.asleepCard(t)) };
+      }
       this.refused = undefined;
       if (!this.board) {
         this.board = new BoardState(this.active.selected);
@@ -3984,7 +4011,7 @@ export class Store {
     const { session, provider } = ticket.agent;
     // For the computer the session runs on (T-1618); never sealed for
     // another when the one holding it is out of reach (T-1630).
-    const route = this.cluster.route(ticket.id);
+    const route = this.routeOf(ticket.id, ticket);
     if (route?.unreachable) {
       this.refuse(entry, `Not sent: ${hostState(route)}. It runs this ticket's agent.`);
       return;
