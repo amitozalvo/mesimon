@@ -421,9 +421,18 @@ mod tests {
             claude_at_default(&lines("Would you like to proceed?\n❯ 1. Yes")),
             Err(NOT_RECOGNISED)
         );
-        // The label of row 1 is the harness's: any acceptance wording goes.
+        // The label of row 1 is the harness's: any acceptance wording goes,
+        // with or without a separate manual-approval row, while `No,` or `Tell `
+        // on row 1 is refused.
         let edits = CLAUDE.replace("Yes, and use auto mode", "Yes, auto-accept edits");
         assert_eq!(claude_at_default(&lines(&edits)), Ok(()));
+        let two_rows =
+            "Would you like to proceed?\n❯ 1. Yes, and use auto mode\n  2. Tell Claude what to change";
+        assert_eq!(claude_at_default(&lines(two_rows)), Ok(()));
+        let no_first = CLAUDE.replace("Yes, and use auto mode", "No, keep planning");
+        assert_eq!(claude_at_default(&lines(&no_first)), Err(NOT_AT_DEFAULT));
+        let tell_first = "Would you like to proceed?\n❯ 1. Tell Claude what to change";
+        assert_eq!(claude_at_default(&lines(tell_first)), Err(NOT_AT_DEFAULT));
     }
 
     #[test]

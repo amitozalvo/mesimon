@@ -7535,7 +7535,9 @@ fn dialog_shape(dialog: &api::Dialog, screen: &str) -> bool {
                 && screen.contains("Esctocancel")
         }
         api::DialogContent::Plan { .. } => {
-            crate::plan_dialog::drawn(screen) && squeeze(screen).contains("TellClaudewhattochange")
+            crate::plan_dialog::claude_at_default(&input_screen(screen).lines)
+                != Err(crate::plan_dialog::NOT_RECOGNISED)
+                && dialog_rows(screen).is_some_and(|rows| cursor(&rows).is_ok())
         }
         api::DialogContent::Trust { .. } => crate::trust_dialog::read_text(screen).is_some(),
     }
@@ -8792,6 +8794,18 @@ fn dialog_step(
     if let api::DialogContent::Trust { .. } = &dialog.content {
         return trust_step(&plan, screen);
     }
+    if let api::DialogContent::Plan { .. } = &dialog.content {
+        if !dialog_shape(dialog, screen) {
+            return Err(Miss::ShapeUnrecognised);
+        }
+        return match plan {
+            Plan::Accept => crate::plan_dialog::claude_at_default(&input_screen(screen).lines)
+                .map(|()| DialogStep::Submit)
+                .map_err(|_| Miss::ShapeUnrecognised),
+            Plan::Reject => Ok(DialogStep::Reject),
+            _ => Err(Miss::ShapeUnrecognised),
+        };
+    }
     if let api::DialogContent::Questions { questions } = &dialog.content {
         if dialog_batched(questions) {
             return batch_step(questions, &plan, screen, walk);
@@ -8806,8 +8820,7 @@ fn dialog_step(
             api::QuestionAnswer::Text { .. } => ("Type something.".into(), String::new()),
             api::QuestionAnswer::Choices { .. } => return Err(Miss::ShapeUnrecognised),
         },
-        (_, Plan::Accept) => ("Yes, manually approve edits".into(), String::new()),
-        (_, Plan::Reject) => (String::new(), String::new()),
+        (api::DialogContent::Questions { .. }, Plan::Reject) => (String::new(), String::new()),
         _ => return Err(Miss::ShapeUnrecognised),
     };
     if !dialog_shape(dialog, screen) {
@@ -10401,24 +10414,59 @@ mod tests {
     }
 
     #[test]
-    fn plan_accept_never_selects_auto_accept_and_reject_requires_the_dialog() {
+    fn plan_accept_selects_default_row_one_and_refuses_non_default_or_non_accept_rows() {
         let dialog = api::Dialog {
             request: "p".into(),
             content: api::DialogContent::Plan { markdown: "plan".into() },
         };
+        let step = |response, screen: &str| {
+            dialog_step_for(
+                SessionKind::Claude,
+                Standing::Dialog(&dialog, &response),
+                screen,
+                80,
+                None,
+                &Walk::default(),
+            )
+        };
         let screen = "1. Read the code\n2. Write the code\nWould you like to\n proceed?\n❯ 1. Yes, auto-accept edits\n  2. Yes, manually approve edits\n  3. Tell Claude what to change";
+        assert_eq!(step(api::DialogAnswer::Accept, screen), Ok(DialogStep::Submit));
+        assert_eq!(step(api::DialogAnswer::Reject, screen), Ok(DialogStep::Reject));
         assert_eq!(
-            dialog_step(&dialog, &api::DialogAnswer::Accept, screen, &Walk::default()),
-            Ok(DialogStep::Down)
+            step(api::DialogAnswer::Accept, plan_2_1_330("w80-row-one")),
+            Ok(DialogStep::Submit)
         );
+        // Any non-refusal wording on row 1 is accepted, without requiring a manual-approve row 2.
+        let two_rows = "Would you like to proceed?\n❯ 1. Yes, and use auto mode\n  2. Tell Claude what to change";
+        assert!(dialog_shape_for(SessionKind::Claude, &dialog, two_rows));
+        assert_eq!(step(api::DialogAnswer::Accept, two_rows), Ok(DialogStep::Submit));
+        // A moved cursor keeps the card standing (and rejectable) while refusing blind accept.
+        let moved = screen.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.");
+        assert!(dialog_shape_for(SessionKind::Claude, &dialog, &moved));
+        assert_eq!(step(api::DialogAnswer::Accept, &moved), Err(Miss::ShapeUnrecognised));
+        assert_eq!(step(api::DialogAnswer::Reject, &moved), Ok(DialogStep::Reject));
+        assert!(dialog_shape_for(SessionKind::Claude, &dialog, plan_2_1_330("w80-empty")));
         assert_eq!(
-            dialog_step(&dialog, &api::DialogAnswer::Reject, screen, &Walk::default()),
-            Ok(DialogStep::Reject)
-        );
-        assert_eq!(
-            dialog_step(&dialog, &api::DialogAnswer::Reject, "❯ composer", &Walk::default()),
+            step(api::DialogAnswer::Accept, plan_2_1_330("w80-empty")),
             Err(Miss::ShapeUnrecognised)
         );
+        // Fail closed if row 1 ever begins with `No,` or `Tell `.
+        let no_first =
+            "Would you like to proceed?\n❯ 1. No, keep planning\n  2. Tell Claude what to change";
+        assert_eq!(step(api::DialogAnswer::Accept, no_first), Err(Miss::ShapeUnrecognised));
+        let tell_first = "Would you like to proceed?\n❯ 1. Tell Claude what to change";
+        assert_eq!(step(api::DialogAnswer::Accept, tell_first), Err(Miss::ShapeUnrecognised));
+        // Unrecognised shapes fail closed for both accept and reject.
+        for bad in [
+            "❯ composer",
+            "Would you like to proceed?\n❯ 1. Yes, and use auto mode\n❯ 2. Tell Claude what to change",
+            "Would you like to proceed?\n❯ 1. Yes, and use auto mode\n  3. Tell Claude what to change",
+            plan_2_1_330("w80-pasted"),
+        ] {
+            assert!(!dialog_shape_for(SessionKind::Claude, &dialog, bad), "{bad:?}");
+            assert_eq!(step(api::DialogAnswer::Accept, bad), Err(Miss::ShapeUnrecognised));
+            assert_eq!(step(api::DialogAnswer::Reject, bad), Err(Miss::ShapeUnrecognised));
+        }
     }
 
     /// The friend's dialog (T-567): labels long enough to wrap, each with its

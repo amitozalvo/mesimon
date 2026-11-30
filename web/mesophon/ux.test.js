@@ -5922,15 +5922,24 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await attention("Send answer").click();
     assert.equal(await page.locator("#attention input").inputValue(), "Purple");
     assert.deepEqual(await page.evaluate(() => fixture.requests.filter((r) => r.op === "dialog").at(-1).response), { answer: "text", text: "Purple" });
+    const lastReview = () => page.evaluate(() => {
+      const { request, response } = fixture.requests.filter((r) => r.op === "dialog").at(-1);
+      return [request, response];
+    });
     await page.evaluate(() => {
       fixture.tickets[0].agent.dialog = { request: "plan-1", kind: "plan", markdown: "# Plan\\nReview <img src=x onerror=alert(1)> then implement." };
       fixture.update();
     });
     await until(page, () => document.querySelector("#attention").textContent.includes("Review plan"));
     assert.equal(await page.locator("#attention img").count(), 0);
+    assert.equal(await page.locator("#attention .attention-note").count(), 0);
+    const claudePlanText = await page.locator("#attention").textContent();
+    assert(!claudePlanText.includes("Never auto-accept") && !claudePlanText.includes("manually"));
     await page.locator("#attention").screenshot({ path: path.join(output, `${engineName}-${size}-plan.png`) });
+    await attention("Accept plan").click();
+    assert.deepEqual(await lastReview(), ["plan-1", { answer: "accept" }]);
     await attention("Reject plan").click();
-    assert.equal(await page.evaluate(() => fixture.requests.filter((r) => r.op === "dialog").at(-1).request), "plan-1");
+    assert.deepEqual(await lastReview(), ["plan-1", { answer: "reject" }]);
     await page.evaluate(() => {
       fixture.tickets[0].agent.provider = "agy";
       fixture.tickets[0].agent.dialog.request = "agy-review";
@@ -5938,10 +5947,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     await page.getByLabel("Feedback if rejecting").fill("Keep the existing title");
     await attention("Reject plan").click();
-    const lastReview = () => page.evaluate(() => {
-      const { request, response } = fixture.requests.filter((r) => r.op === "dialog").at(-1);
-      return [request, response];
-    });
     assert.deepEqual(await lastReview(), ["agy-review", { answer: "text", text: "Keep the existing title" }]);
     await page.evaluate(() => {
       fixture.tickets[0].agent.dialog = { request: "agy-rewrite", kind: "plan", markdown: "Revised greeting" };

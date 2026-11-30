@@ -289,7 +289,8 @@ there are no hook settings: the mod runs the approval itself, in the same words.
 ## Questions and plans
 
 Questions, single-line free-text answers, and plan accept/reject use verified
-native dialog selections. Plans are accepted with manual edit approval.
+native dialog selections. Plans are accepted on the dialog's default row, as on
+the board.
 
 A question that takes one choice is answered by tapping it, on the ticket or
 on its Now card. A question that takes several choices, or a dialog that asks
