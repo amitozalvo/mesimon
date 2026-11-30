@@ -302,9 +302,7 @@ impl Daemon {
         Some(match &body.object {
             SharedObject::SeatCrownDoc(d) => digest_of(&d.body),
             SharedObject::SeatHands(h) => digest_of(h),
-            SharedObject::SeatPresence(p) => {
-                digest_of(&(&p.display_name, &p.tickets, p.overflow))
-            }
+            SharedObject::SeatPresence(p) => digest_of(&(&p.display_name, &p.tickets, p.overflow)),
             SharedObject::SeatControl(c) => digest_of(
                 &self.seat_control_own_part(&normalise_control(c.clone()), self.seat_me()?),
             ),
@@ -540,6 +538,7 @@ impl Daemon {
                 .filter(|p| p.revoked || mine.contains(&p.device))
                 .cloned()
                 .collect(),
+            revoked_gens: c.revoked_gens.clone(),
         }
     }
 
@@ -728,7 +727,11 @@ impl Daemon {
     /// The sibling's Remote Control: taken, and answered with this
     /// computer's own part where the sibling's copy says otherwise of it.
     fn seat_take_control(&mut self, hex: &str, theirs: &SharedSeatControl) -> Result<(), String> {
-        self.control_apply_seat_control(theirs);
+        // A failed save defers the record (T-1631, A-H4): its revision is
+        // not taken, so the next pull applies it again.
+        if !self.control_apply_seat_control(theirs) {
+            return Err("could not save the seat's Remote Control".into());
+        }
         let Some(me) = self.seat_me() else { return Ok(()) };
         let theirs = normalise_control(theirs.clone());
         let said = digest_of(&self.seat_control_own_part(&theirs, me));

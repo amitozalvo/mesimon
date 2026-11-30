@@ -199,8 +199,21 @@ pub struct TeamState {
     /// on a board it shared, the computer whose link it claimed, the owner
     /// its invite named. Replaced by the verified owners once a directory
     /// chains to them, so a revoked anchor is never trusted again.
+    ///
+    /// Since T-1631 an older build's copy only: what is checked is
+    /// [`Self::trust_pins`]. Read only for a file whose pins could not be
+    /// seeded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trust_anchors: BTreeMap<String, DevicePublic>,
+    /// The devices this computer pinned itself (T-1631, A-H1): the board's
+    /// founder (itself on a board it shared, else the genesis owner its first
+    /// verified directory named), the owner its invite named, the computer
+    /// whose link it claimed and each computer the person confirmed by its
+    /// six characters here. Never a device merely derived from a chain: every
+    /// directory is checked from these against the cutoffs, so a certificate
+    /// taken before its issuer's revocation arrived falls with its issuer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trust_pins: BTreeMap<String, DevicePublic>,
     /// The seat's co-owners as the last verified directory chains them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub verified_owners: BTreeMap<String, DevicePublic>,
@@ -335,6 +348,12 @@ pub struct TeamState {
     /// new id is made from this verified copy once its chunks are gone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assembled: BTreeMap<String, (ulid::Ulid, ulid::Ulid)>,
+    /// Who delivered each assembled file's verified chunks, by its SHA-256
+    /// hex → note authors, hex (T-1631, A-M6): a kept copy is reused only
+    /// for an author who sent those bytes itself, or a computer of this
+    /// seat, so naming a digest never draws a file out of this computer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assembled_by: BTreeMap<String, BTreeSet<String>>,
     /// The seat's Remote Control as this computer last read it (T-1620),
     /// kept here since T-1627 whether Remote Control is on here or not: a
     /// lost sibling's browsers and every browser's withdrawal survive a
@@ -358,22 +377,61 @@ pub struct SeatControlCache {
     /// pairing of that browser from at or before it is never adopted again,
     /// however long ago its tombstone rolled off; an explicit pairing after
     /// it still is.
+    ///
+    /// Since T-1631 kept for an older build: what decides is
+    /// [`Self::revoked_gens`], which no clock moves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub withdrawn: BTreeMap<String, u64>,
+    /// Browser device id hex → its revocation generation (T-1631, A-H5),
+    /// as the seat's copy carries it: a grant of that browser counts only
+    /// while its own generation is above it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revoked_gens: BTreeMap<String, u64>,
 }
 
 impl SeatControlCache {
     pub fn is_empty(&self) -> bool {
-        self.hosts.is_empty() && self.peers.is_empty() && self.withdrawn.is_empty()
+        self.hosts.is_empty()
+            && self.peers.is_empty()
+            && self.withdrawn.is_empty()
+            && self.revoked_gens.is_empty()
     }
-    /// Whether a pairing of `device` made at `at_ms` is past its latest
-    /// withdrawal.
-    pub fn admits(&self, device: &str, at_ms: u64) -> bool {
-        self.withdrawn.get(device).is_none_or(|w| at_ms > *w)
+    /// The generation `device`'s latest withdrawal set; 0 when none.
+    pub fn revoked_gen(&self, device: &str) -> u64 {
+        self.revoked_gens.get(device).copied().unwrap_or(0)
+    }
+    /// Whether a grant of `device` at generation `gen` is past its latest
+    /// withdrawal (T-1631): a browser never withdrawn admits any.
+    pub fn admits(&self, device: &str, gen: u64) -> bool {
+        self.revoked_gens.get(device).is_none_or(|r| gen > *r)
+    }
+    /// Raise `device`'s revocation generation to `gen`; it never falls.
+    pub fn revoke_gen(&mut self, device: &str, gen: u64) {
+        let r = self.revoked_gens.entry(device.to_owned()).or_insert(gen);
+        *r = (*r).max(gen);
     }
     pub fn withdraw(&mut self, device: &str, at_ms: u64) {
         let w = self.withdrawn.entry(device.to_owned()).or_insert(at_ms);
         *w = (*w).max(at_ms);
+    }
+    /// A copy from before the generations (T-1631): each browser it had
+    /// withdrawn is at generation 1, and a live entry paired after that
+    /// withdrawal's time at 2, as the watermark judged it then.
+    pub fn seed_gens(&mut self) {
+        let unseeded: Vec<(String, u64)> = self
+            .withdrawn
+            .iter()
+            .filter(|(device, _)| !self.revoked_gens.contains_key(*device))
+            .map(|(device, at)| (device.clone(), *at))
+            .collect();
+        for (device, at) in unseeded {
+            for p in self.peers.iter_mut() {
+                if !p.revoked && p.device == device && p.revocation_gen == 0 && p.at_ms > at {
+                    p.revocation_gen = 2;
+                }
+            }
+            self.revoked_gens.insert(device, 1);
+        }
     }
 }
 
@@ -437,6 +495,7 @@ impl TeamState {
             membership_revision: 0,
             needs_rejoin: false,
             trust_anchors: BTreeMap::new(),
+            trust_pins: BTreeMap::new(),
             verified_owners: BTreeMap::new(),
             genesis_owner: None,
             seat_certs: Vec::new(),
@@ -467,6 +526,7 @@ impl TeamState {
             owed_control_revokes: BTreeSet::new(),
             note_tickets: BTreeMap::new(),
             assembled: BTreeMap::new(),
+            assembled_by: BTreeMap::new(),
             seat_control: SeatControlCache::default(),
         }
     }
@@ -489,10 +549,62 @@ impl TeamState {
                 until: u32::MAX,
             });
         }
-        self.trust_anchors.insert(id.clone(), public);
+        self.pin_trust(&id, public);
         self.verified_owners.insert(id.clone(), public);
         self.verified_members
             .insert(id, VerifiedMember { public, display_name, role: Role::Owner, active: true });
+    }
+
+    /// Pin `id` as one of this computer's own trust anchors (T-1631).
+    pub fn pin_trust(&mut self, id: &str, public: DevicePublic) {
+        if public.id().to_hex() != id {
+            return;
+        }
+        self.trust_pins.insert(id.to_owned(), public);
+        self.trust_anchors.insert(id.to_owned(), public);
+    }
+
+    /// The roots every directory is checked from: the pins, or for a file
+    /// none could be seeded for, what an older build trusted.
+    pub fn anchors(&self) -> &BTreeMap<String, DevicePublic> {
+        if !self.trust_pins.is_empty() {
+            &self.trust_pins
+        } else if !self.trust_anchors.is_empty() {
+            &self.trust_anchors
+        } else {
+            &self.verified_owners
+        }
+    }
+
+    /// The pins a file from before T-1631 still proves: the genesis owner
+    /// (its founder), and the owner pin when that is the invite's owner or
+    /// the founder itself. A computer whose link was claimed is reached
+    /// from the founder; its own pin is not a root.
+    fn seed_trust_pins(&mut self) {
+        if !self.trust_pins.is_empty() {
+            return;
+        }
+        let public_of = |state: &Self, id: &str| {
+            state
+                .seat_tenure
+                .get(id)
+                .map(|t| t.public)
+                .or_else(|| state.verified_members.get(id).map(|m| m.public))
+                .or_else(|| state.trust_anchors.get(id).copied())
+                .filter(|p| p.id().to_hex() == id)
+        };
+        let mut seeds = Vec::new();
+        if let Some(g) = self.genesis_owner.clone() {
+            seeds.extend(public_of(self, &g).map(|p| (g, p)));
+        }
+        if let Some(pin) = self.verified_owner.clone() {
+            if !self.is_owner() || self.genesis_owner.as_deref() == Some(pin.as_str()) {
+                seeds.extend(public_of(self, &pin).map(|p| (pin, p)));
+            }
+        }
+        for (id, public) in seeds {
+            self.trust_pins.insert(id, public);
+        }
     }
 
     /// Every identity this state trusts, gone: a test that turns one kind
@@ -501,6 +613,7 @@ impl TeamState {
     pub fn forget_trust_for_test(&mut self) {
         self.verified_members.clear();
         self.trust_anchors.clear();
+        self.trust_pins.clear();
         self.verified_owners.clear();
         self.verified_owner = None;
         self.genesis_owner = None;
@@ -627,7 +740,10 @@ impl TeamState {
     }
     /// A seat key a vault put carries, saved before the put.
     pub fn staged_seat_key(&self, epoch: u32) -> Option<SeatKey> {
-        self.staged_seat_keys.get(&epoch).and_then(|k| hex::decode::<32>(k)).map(SeatKey::from_bytes)
+        self.staged_seat_keys
+            .get(&epoch)
+            .and_then(|k| hex::decode::<32>(k))
+            .map(SeatKey::from_bytes)
     }
     /// Whether a vault the relay holds already covers `epoch`: its key is
     /// another holder's to hand over, never this computer's to mint.
@@ -789,6 +905,7 @@ impl TeamState {
                 state.cut(&r.revoked.to_hex(), r.new_epoch);
             }
         }
+        state.seed_trust_pins();
         state.schema_version = TEAM_SCHEMA;
         if state.verified_members.iter().any(|(id, m)| m.public.id().to_hex() != *id) {
             anyhow::bail!("{} holds an inconsistent member identity", path.display());

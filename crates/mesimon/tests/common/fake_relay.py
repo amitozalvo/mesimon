@@ -486,7 +486,16 @@ def main():
                 with mu:
                     h = state["hosts"].get(req["control_board"])
                     host = h["device"] if h else None
-                    if host is None or h.get("team_board") != board_id:
+                    if host is None:
+                        # No such control board: nothing is left to withdraw.
+                        return err("not_found")
+                    if h.get("team_board") != board_id:
+                        # Run by a member of this board but not bound to it
+                        # yet (T-1631): locked, so the seat retries once its
+                        # host has published the binding.
+                        hm = board["members"].get(host)
+                        if hm is not None and hm["role"] == "owner":
+                            return err("stale_revision")
                         return err("denied")
                     sibling = host in seat_of(dev)
                     hm = board["members"].get(host)
@@ -548,6 +557,13 @@ def main():
                 if target in board["members"]:
                     board["members"][target]["status"] = "revoked"
                 board["rotation_required"] = True
+                # Every control board the removed computer bound to this
+                # board loses its browsers (T-1631).
+                with mu:
+                    for cb, h in list(state["hosts"].items()):
+                        if h["device"] == target and h.get("team_board") == board_id:
+                            for browser in list(h["devices"]):
+                                purge_control_peer(cb, browser)
                 return {"kind": "ok"}
             if kind == "put_keys":
                 epoch = req["epoch"]
@@ -720,6 +736,18 @@ def main():
                 kind = wire.get("kind")
                 with mu:
                     if kind == "host":
+                        # A computer removed from a team board publishes no
+                        # control board bound to it, nor unbinds one it bound
+                        # (T-1631).
+                        bound = state["hosts"].get(wire["board"], {}).get("team_board")
+                        refused = False
+                        for tb in {wire.get("team_board"), bound} - {None}:
+                            m = teams["boards"].get(tb, {}).get("members", {}).get(dev)
+                            if m is not None and m.get("status") == "revoked":
+                                refused = True
+                        if refused:
+                            ws_send(conn, wlock, json.dumps({"kind": "error", "code": "denied"}))
+                            continue
                         if board is not None and board != wire["board"]:
                             old = state["hosts"].get(board)
                             if old and old["conn"] and old["conn"][0] is conn:

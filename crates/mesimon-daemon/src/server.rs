@@ -16285,6 +16285,9 @@ impl Daemon {
         id: ulid::Ulid,
         f: impl FnOnce(&mut Ticket),
     ) -> Result<(), String> {
+        if self.ticket_stranded(id) {
+            return Err(teamglue::STRANDED.into());
+        }
         let Some(t) = self.board.ticket_mut(id) else { return Err("no such ticket".into()) };
         let before = t.clone();
         f(t);
@@ -16300,6 +16303,9 @@ impl Daemon {
     }
 
     fn with_ticket(&mut self, id: ulid::Ulid, f: impl FnOnce(&mut Ticket)) -> Response {
+        if self.ticket_stranded(id) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
         let Some(t) = self.board.ticket_mut(id) else { return no_such_ticket() };
         f(t);
         let t = t.clone();
@@ -16737,6 +16743,9 @@ impl Daemon {
     }
 
     fn delete_ticket(&mut self, id: ulid::Ulid, discard_worktree: bool) -> Response {
+        if self.ticket_stranded(id) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
         let Some(pos) = self.board.tickets.iter().position(|t| t.id == id) else {
             return no_such_ticket();
         };
@@ -18697,6 +18706,9 @@ impl Daemon {
         mark: Option<(mesimon_core::board::NoteOpens, Option<u64>)>,
     ) -> Response {
         use mesimon_core::board::{note_name, note_size_error, sanitize_note, NoteMeta};
+        if self.ticket_stranded(ticket) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
         // Too long is refused before anything is touched (T-328): the
         // existing note stays whole and the receipt says why. The cap inside
         // `sanitize_note` never fires past this line; it is the floor.

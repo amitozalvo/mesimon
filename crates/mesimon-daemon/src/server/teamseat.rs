@@ -89,10 +89,8 @@ pub(super) fn check_directory(
     members: &mesimon_core::team::SharedMembers,
     author: DeviceId,
 ) -> Option<Checked> {
-    let anchors =
-        if state.trust_anchors.is_empty() { &state.verified_owners } else { &state.trust_anchors };
     let seat = verify::verify_owner_graph(
-        anchors,
+        state.anchors(),
         &known_seat(state),
         &state.revoked_devices(),
         board,
@@ -145,12 +143,14 @@ fn known_seat(state: &TeamState) -> verify::Known {
             .iter()
             .filter_map(|(id, at)| Some((DeviceId::parse(id)?, *at)))
             .collect(),
+        certs: state.seat_certs.clone(),
     }
 }
 
 /// Make a verified directory this device's authority, in one change: the
-/// members, the owners (which become the trust anchors), the seat's
-/// history, the membership revision and this device's role.
+/// members, the owners, the seat's history, the membership revision and
+/// this device's role. The owners never become trust pins (T-1631): only
+/// the founder the directory names is pinned, once its chain verified.
 ///
 /// True when it promoted a claimed link to an owner. The seat plane was
 /// withheld from this computer while it was pending, so its read starts
@@ -218,6 +218,16 @@ pub(super) fn commit_directory(
     }
     if state.genesis_owner.is_none() {
         state.genesis_owner = members.genesis_owner.clone();
+    }
+    // The founder, as the verified chain reached it, roots every later
+    // check (T-1631): a computer linked by a co-owner keeps the seat when
+    // that co-owner is revoked.
+    let founder =
+        state.genesis_owner.clone().and_then(|g| state.seat_tenure.get(&g).map(|t| (g, t.public)));
+    if let Some((g, public)) = founder {
+        if !state.trust_pins.contains_key(&g) {
+            state.pin_trust(&g, public);
+        }
     }
     state.membership_revision = revision;
     let object = ObjectId(MEMBERS_OBJECT).to_hex();
@@ -468,6 +478,10 @@ impl Daemon {
                     }
                 }
             }
+            // The control board is a member's but not bound to this team
+            // board yet (T-1631, A-H6): the relay's lock, owed until its host
+            // publishes the binding; kept and sent again next pull.
+            Err(ErrorCode::StaleRevision) => {}
             Err(code) => self.team.error = Some(format!("withdrawing a browser: {code}")),
         }
     }
@@ -725,7 +739,7 @@ impl Daemon {
         let mut state = TeamState::new(board, Role::Owner, false, name.clone());
         let id = granter.device.to_hex();
         state.verified_owner = Some(keys.id().to_hex());
-        state.trust_anchors.insert(id.clone(), granter.public);
+        state.pin_trust(&id, granter.public);
         state.verified_owners.insert(id.clone(), granter.public);
         state.verified_members.insert(
             id,
@@ -846,7 +860,7 @@ impl Daemon {
             state.seat_certs.push(SeatCert::sign(&keys, board, public, epoch, now_secs()));
         }
         state.verified_owners.insert(id.to_owned(), public);
-        state.trust_anchors.insert(id.to_owned(), public);
+        state.pin_trust(id, public);
         state.seat_tenure.entry(id.to_owned()).or_insert(verify::Tenure {
             public,
             from: epoch,
@@ -989,6 +1003,7 @@ impl Daemon {
         }
         self.team_drive_confirm();
         self.team_heal_vault();
+        self.team_refetch_chunks();
     }
 
     /// A linked computer's first whole read: everything that waited for the
@@ -1058,6 +1073,29 @@ impl Daemon {
         if self.team.head_seq.is_none_or(|head| state.cursor < head) {
             return;
         }
+        // A vault this computer accepted whose epoch it never noted (a file
+        // from before T-1627): what it covers is learned from the vault
+        // itself, read again from the board's first record, before any key
+        // is minted or any vault is put over it (T-1631, A-H2). A relay that
+        // never serves it holds the heal here, never a mint.
+        if state.seat_vault_epoch.is_none()
+            && state.revision(&ObjectId(SEAT_VAULT_OBJECT).to_hex()).is_some_and(|r| r > 0)
+        {
+            if !self.team.vault_recovery {
+                self.team.vault_recovery = true;
+                let Some(state) = self.team.state.as_mut() else { return };
+                state.cursor = 0;
+                self.team.state_dirty = true;
+                self.team.last_pull = 0;
+                self.feed.board_detail(
+                    "mesimon",
+                    "team_seat_vault_recovery",
+                    "reading",
+                    "reading the seat's keys again before any is made",
+                );
+            }
+            return;
+        }
         // An epoch a vault on the relay already covers has its key (T-1627):
         // it is recovered from that vault (this computer's own wrap of it
         // included) or handed over by a holder, never minted a second time.
@@ -1072,9 +1110,10 @@ impl Daemon {
                 // Its holders' to hand over: a vault short of this computer
                 // is owed by whichever holder reads it.
                 None if state.seat_epoch_established(e) => return,
-                None => match state.staged_seat_key(e).or_else(|| {
-                    staged.as_ref().filter(|(s, _)| *s == e).map(|(_, k)| k.clone())
-                }) {
+                None => match state
+                    .staged_seat_key(e)
+                    .or_else(|| staged.as_ref().filter(|(s, _)| *s == e).map(|(_, k)| k.clone()))
+                {
                     Some(key) => key,
                     None => {
                         minted = true;
@@ -1196,8 +1235,12 @@ impl Daemon {
         let Some(state) = self.team.state.as_mut() else { return ApplyOutcome::Rejected };
         let Some(board) = state.board_id() else { return ApplyOutcome::Rejected };
         let object = record.object.to_hex();
+        // The vault this computer accepted before it noted its epoch is read
+        // again, at the same revision, for that epoch alone (T-1631, A-H2).
+        let recovering = state.seat_vault_epoch.is_none()
+            && state.revision(&object).is_some_and(|r| r > 0 && r == record.revision);
         if record.object != ObjectId(SEAT_VAULT_OBJECT)
-            || state.revision(&object).is_some_and(|r| record.revision <= r)
+            || (state.revision(&object).is_some_and(|r| record.revision <= r) && !recovering)
         {
             return ApplyOutcome::Rejected;
         }

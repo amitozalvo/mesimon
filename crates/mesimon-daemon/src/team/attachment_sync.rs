@@ -31,8 +31,11 @@ pub const MAX_CHUNKS: u16 = mesimon_core::team::ATTACHMENT_MAX_CHUNKS;
 const _: () = assert!(MAX_BYTES.div_ceil(ATTACHMENT_CHUNK_BYTES) <= MAX_CHUNKS as usize);
 
 /// The most bytes of chunks one author outside the seat may have waiting
-/// here (FABLE-M5, T-1627), and how long a waiting chunk is kept.
-pub const MAX_STAGED_PER_AUTHOR: u64 = 16 * 1024 * 1024;
+/// here (FABLE-M5, T-1627), and how long a waiting chunk is kept. Room for
+/// a note naming three whole 10 MiB files at once (T-1631, A-M6); a chunk
+/// refused past it is read again once room is made.
+pub const MAX_STAGED_PER_AUTHOR: u64 = 32 * 1024 * 1024;
+const _: () = assert!(MAX_STAGED_PER_AUTHOR >= 3 * MAX_BYTES as u64);
 pub const STAGED_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// The bytes `author`'s chunks take in `dir`, every chunk past
@@ -167,6 +170,11 @@ pub fn stage(
     bytes.extend_from_slice(&data);
     std::fs::create_dir_all(dir)?;
     crate::store::write_atomic_bytes(&staged_path(dir, object), &bytes, crate::store::PRIVATE)
+}
+
+/// Whether `object`'s chunk is waiting here.
+pub fn is_staged(dir: &Path, object: ObjectId) -> bool {
+    staged_path(dir, object).is_file()
 }
 
 /// The whole file a manifest names, once every chunk is staged from an

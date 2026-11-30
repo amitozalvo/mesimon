@@ -32,8 +32,7 @@ pub fn canonical_key(n: u64) -> String {
 /// value. A record with no counter (`0`, an older build's) moves nothing.
 pub fn accepts_next_key(prev: u64, next: u64) -> bool {
     next == 0
-        || (next <= MAX_KEY_NUMBER
-            && (prev == 0 || (next >= prev && next - prev <= MAX_KEY_BATCH)))
+        || (next <= MAX_KEY_NUMBER && (prev == 0 || (next >= prev && next - prev <= MAX_KEY_BATCH)))
 }
 
 /// Whether an owner's ticket record naming number `k` may be learned and

@@ -2014,10 +2014,7 @@ fn a_co_owner_the_relay_lists_as_left_is_noticed_and_removed_only_by_the_person(
     assert_eq!(state.revocation_cutoffs[&stranger.id().to_hex()], 1);
     assert!(state.owed_revokes.contains(&stranger.id().to_hex()));
     assert!(!b.d.notices.iter().any(|n| n.kind == "team_seat_suspect"));
-    assert!(b
-        .requests()
-        .iter()
-        .any(|(t, _)| *t == Tag::Revoke(stranger.id().to_hex())));
+    assert!(b.requests().iter().any(|(t, _)| *t == Tag::Revoke(stranger.id().to_hex())));
     // A second removal is never dropped behind the first: its own tag.
     let Response::Ok = b.d.team_revoke(laptop.id().to_hex()) else { panic!("removal") };
     assert!(b.requests().iter().any(|(t, _)| *t == Tag::Revoke(laptop.id().to_hex())));
@@ -2028,10 +2025,7 @@ fn a_co_owner_the_relay_lists_as_left_is_noticed_and_removed_only_by_the_person(
     assert!(b.state().owed_revokes.contains(&stranger.id().to_hex()), "durable");
     b.d.team.inflight.clear();
     b.d.team_drain_revokes();
-    assert!(b
-        .requests()
-        .iter()
-        .any(|(t, _)| *t == Tag::Revoke(stranger.id().to_hex())));
+    assert!(b.requests().iter().any(|(t, _)| *t == Tag::Revoke(stranger.id().to_hex())));
     b.answer(Tag::Revoke(stranger.id().to_hex()), Ok(Wire::Ok));
     assert!(!b.state().owed_revokes.contains(&stranger.id().to_hex()), "acknowledged");
     assert!(b.d.team.rotate_after_members && b.d.team.want_members);
@@ -3476,9 +3470,16 @@ fn an_owed_control_withdrawal_survives_failure_and_restart_until_acknowledged() 
     b.d.team.inflight.clear();
     b.d.team_drain_control_revokes();
     assert_eq!(b.requests().len(), 3, "retried");
+    // A-H6 (T-1631): the relay's lock on a control board not bound yet
+    // keeps it owed; only `Ok` or `NotFound` discharge one.
+    b.answer(Tag::RevokeControlPeer(one.0.clone(), one.1.clone()), Err(ErrorCode::StaleRevision));
+    assert!(b.state().owed_control_revokes.contains(&one), "locked, still owed");
     b.answer(Tag::RevokeControlPeer(one.0.clone(), one.1.clone()), Ok(Wire::Ok));
     assert!(!b.state().owed_control_revokes.contains(&one), "acknowledged");
     assert_eq!(b.state().owed_control_revokes.len(), 2);
+    let two = (laptop_board.to_hex(), phone.to_hex());
+    b.answer(Tag::RevokeControlPeer(two.0.clone(), two.1.clone()), Err(ErrorCode::NotFound));
+    assert!(!b.state().owed_control_revokes.contains(&two), "nothing left to withdraw");
 }
 
 /// ASTRA-H: the owner's titles-only choice reaches every computer of its
@@ -3539,7 +3540,11 @@ fn an_overflowing_sibling_presence_refuses_every_start() {
     assert!(refusal.contains("may be held on Studio"), "{refusal}");
     // More runs than a presence lists read as an overflow whatever it says.
     let runs: Vec<SharedSeatRun> = (0..=crate::team::seat_plane::MAX_RUNS)
-        .map(|_| SharedSeatRun { ticket: ulid::Ulid::new(), state: "idle".into(), ..Default::default() })
+        .map(|_| SharedSeatRun {
+            ticket: ulid::Ulid::new(),
+            state: "idle".into(),
+            ..Default::default()
+        })
         .collect();
     assert!(crate::team::seat_plane::overflows(&runs));
 }
@@ -3572,9 +3577,7 @@ fn one_authors_deferred_records_are_capped_without_pausing_the_board() {
     let mut b = Bed::new();
     let eve = DeviceKeys::generate();
     b.with_writer(&eve, Role::Contributor);
-    let theirs = |b: &Bed| {
-        b.record_by(&eve, ObjectId::random(), 1, 0, ticket("held"))
-    };
+    let theirs = |b: &Bed| b.record_by(&eve, ObjectId::random(), 1, 0, ticket("held"));
     for _ in 0..MAX_AUTHOR_RECORDS {
         let r = theirs(&b);
         b.d.team.state.as_mut().unwrap().pending_records.push(PendingRecord::deferred(r));
@@ -3631,6 +3634,14 @@ fn staged_chunks_are_capped_per_author_and_kept_bytes_are_reused() {
     let key = b.d.board.ticket(t).unwrap().short_key.clone();
     crate::attachments::save(&b.d.paths, &key, &meta, &bytes).unwrap();
     b.d.team.state.as_mut().unwrap().assembled.insert(m.sha256.clone(), (t, meta.id));
+    // Its chunks came from the same author (T-1631, A-M6): the provenance
+    // a kept copy is reused by.
+    b.d.team
+        .state
+        .as_mut()
+        .unwrap()
+        .assembled_by
+        .insert(m.sha256.clone(), [b.author.id().to_hex()].into());
     let u = ulid::Ulid::new();
     b.apply(b.record(u, 1, 0, ticket("second")));
     let again = file(ulid::Ulid::new());
@@ -3716,8 +3727,11 @@ fn a_teammates_ticket_words_are_scrubbed_and_checked() {
     assert_ne!(made.created_at, "<script>");
     assert!(!made.created_by.contains('\u{1b}') && !made.created_by.contains('\u{202e}'));
     assert!(made.created_by.starts_with("member:Eve"));
-    assert!(made.tags.iter().all(|tag| tag.name.len() <= mesimon_core::board::TAG_MAX_BYTES
-        && !tag.name.contains('\u{1b}')));
+    assert!(made
+        .tags
+        .iter()
+        .all(|tag| tag.name.len() <= mesimon_core::board::TAG_MAX_BYTES
+            && !tag.name.contains('\u{1b}')));
 }
 
 /// Cold review of T-1627 (BLOCKER 2a): a member at its share of held-back
@@ -3811,9 +3825,11 @@ fn a_deleted_note_moved_elsewhere_is_tombstoned_back_by_the_leader() {
     b.with_writer(&eve, Role::Contributor);
     let (mine, other, note) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
     b.d.team.state.as_mut().unwrap().note_tickets.insert(note, mine);
-    let moved = b.record_by(&eve, ObjectId::from(note), 5, 0, project::note_body(other, "x".into()));
+    let moved =
+        b.record_by(&eve, ObjectId::from(note), 5, 0, project::note_body(other, "x".into()));
     assert_eq!(b.d.team_receive_record(moved), ApplyOutcome::Rejected);
-    let entry = b.state().outbox.iter().find(|o| o.object == ObjectId::from(note).to_hex()).cloned();
+    let entry =
+        b.state().outbox.iter().find(|o| o.object == ObjectId::from(note).to_hex()).cloned();
     let entry = entry.expect("the leader queues the note's tombstone");
     assert_eq!(entry.body, project::note_tombstone(mine));
     assert_eq!(b.state().cas_revision(&ObjectId::from(note).to_hex()), Some(5), "over the head");
@@ -3829,4 +3845,321 @@ fn numbering_alone_stays_within_the_boards_range() {
     b.d.team_number_solo();
     assert!(b.state().shared_next_key <= keys::MAX_KEY_NUMBER);
     assert!(b.state().canonical_keys.values().all(|n| *n <= keys::MAX_KEY_NUMBER));
+}
+
+/// A-H1 (T-1631): a certificate taken before its issuer's revocation
+/// arrived never becomes a root of its own. Every directory is checked from
+/// the pins this computer made itself, so when the revocation lands the
+/// certificate its issuer signed past it falls with it.
+#[test]
+fn a_certificate_taken_before_its_issuers_revocation_falls_with_the_issuer() {
+    let mut b = Bed::new();
+    let me = b.local();
+    let a = DeviceKeys::from_seed(*b.author.seed());
+    let stolen = DeviceKeys::generate();
+    let planted = DeviceKeys::generate();
+    let board = b.board();
+    let contributor = VerifiedMember {
+        public: me.public(),
+        display_name: "Dana".into(),
+        role: Role::Contributor,
+        active: true,
+    };
+    let certs = [
+        SeatCert::sign(&a, board, stolen.public(), 0, 1),
+        // Signed by the stolen computer at an epoch past its revocation.
+        SeatCert::sign(&stolen, board, planted.public(), 2, 2),
+    ];
+    let first = seat_directory(
+        &[
+            owner_pin(&a, "Amit", true),
+            owner_pin(&stolen, "Amit", true),
+            owner_pin(&planted, "Amit", true),
+            contributor.clone(),
+        ],
+        &certs,
+        &[],
+    );
+    b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 5, 0, first));
+    assert!(b.state().verified_owners.contains_key(&planted.id().to_hex()), "taken at first");
+    let pins: Vec<_> = b.state().trust_pins.keys().cloned().collect();
+    assert_eq!(pins, vec![a.id().to_hex()], "a derived owner is never pinned");
+    let revoke = SeatRevocation::sign(&a, board, stolen.id(), 1, 3).unwrap();
+    let second = seat_directory(
+        &[
+            owner_pin(&a, "Amit", true),
+            owner_pin(&stolen, "Amit", false),
+            owner_pin(&planted, "Amit", false),
+            contributor,
+        ],
+        &certs,
+        &[revoke],
+    );
+    b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 6, 0, second));
+    let state = b.state();
+    assert_eq!(state.membership_revision, 6, "the revocation's directory verified");
+    let owners: Vec<_> = state.verified_owners.keys().cloned().collect();
+    assert_eq!(owners, vec![a.id().to_hex()], "the planted computer fell with its issuer");
+    assert!(!state.is_seat_owner(&planted.id()));
+    // After a restart the pins are what was saved, never the owners.
+    b.restart_state();
+    assert_eq!(b.state().trust_pins.keys().cloned().collect::<Vec<_>>(), vec![a.id().to_hex()]);
+}
+
+/// A-H1 (T-1631): a `team.json` from before the pins, whose anchors are the
+/// owners a chain derived, is seeded with only what it pinned itself.
+#[test]
+fn a_file_from_before_the_pins_seeds_them_from_what_it_pinned_itself() {
+    let mut b = Bed::new();
+    let derived = DeviceKeys::generate();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.trust_pins.clear();
+        state.trust_anchors.insert(derived.id().to_hex(), derived.public());
+    }
+    b.restart_state();
+    let pins: Vec<_> = b.state().trust_pins.keys().cloned().collect();
+    assert_eq!(pins, vec![b.author.id().to_hex()], "the invite's owner, never a derived owner");
+}
+
+/// A-H2 (T-1631): a `team.json` from before T-1627 accepted a vault at a
+/// revision and never noted its epoch. Nothing is minted or put over it
+/// until the vault itself is read again from the board's first record; the
+/// vault at that same revision is taken for what it covers.
+#[test]
+fn a_vault_whose_epoch_was_never_noted_is_read_again_before_any_mint() {
+    let mut b = Bed::owner();
+    let me = b.local();
+    let object = ObjectId(SEAT_VAULT_OBJECT);
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.remember_revision(&object.to_hex(), 3);
+        state.seat_vault_epoch = None;
+        state.cursor = 7;
+    }
+    b.d.team.head_seq = Some(7);
+    b.d.team_heal_vault();
+    assert!(b.d.team.vault.is_none(), "no key minted over an unread vault");
+    assert!(b.state().staged_seat_keys.is_empty());
+    assert_eq!(b.state().cursor, 0, "the board is read again from its first record");
+    b.d.team.head_seq = Some(7);
+    b.d.team.state.as_mut().unwrap().cursor = 7;
+    b.d.team_heal_vault();
+    assert!(b.d.team.vault.is_none(), "still none while the vault is unread");
+    // The vault at the revision already accepted: its epoch, and its key.
+    let held = SeatKey::generate();
+    let w = crypto::wrap_seat_key(&held, 0, b.board(), &me, &me.public());
+    let vault = SharedSeatVault {
+        epoch: 0,
+        wraps: vec![serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap()],
+    };
+    let key0 = b.state().key(0).unwrap();
+    let record =
+        b.sealed(&me, &key0, 0, object, 3, &RecordBody::new(SharedObject::SeatVault(vault)));
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied);
+    assert_eq!(b.state().seat_vault_epoch, Some(0));
+    assert_eq!(b.state().seat_key(0), Some(held));
+    // Lost here now: established, so a holder hands it over; none is minted.
+    b.d.team.state.as_mut().unwrap().seat_keys.clear();
+    b.d.team_heal_vault();
+    assert!(b.d.team.vault.is_none());
+}
+
+/// A-M2 (T-1631): a ticket made here whose provisional key's directory is
+/// already on disk, holding another ticket or nothing readable, takes a
+/// wider key before anything is written (a duplicate's key is minted the
+/// same way); its own directory keeps its key.
+#[test]
+fn a_provisional_key_whose_directory_holds_another_ticket_is_widened() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let mine = ulid::Ulid::new();
+    let narrow = mesimon_core::team::provisional_key(mine);
+    let other = ulid::Ulid::new();
+    let dir = b.d.paths.board_dir.join("board/tickets").join(&narrow);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ticket.toml"), format!("id = \"{other}\"\n")).unwrap();
+    let key = b.d.team_mint_key(mine).unwrap();
+    assert_ne!(key, narrow, "another ticket's directory");
+    assert!(mesimon_core::team::is_provisional_key_of(&key, mine) && key.len() > narrow.len());
+    // Nothing readable in it: never written over either.
+    std::fs::remove_file(dir.join("ticket.toml")).unwrap();
+    assert_ne!(b.d.team_mint_key(mine).unwrap(), narrow);
+    // Its own directory: the narrow key is its own.
+    std::fs::write(dir.join("ticket.toml"), format!("id = \"{mine}\"\n")).unwrap();
+    assert_eq!(b.d.team_mint_key(mine).unwrap(), narrow);
+}
+
+/// A-M3 (T-1631): an incoming create that wrote its ticket's directory
+/// before `save_columns` failed finds its own directory on the retry and
+/// finishes, rather than waiting for good.
+#[test]
+fn an_incoming_create_whose_columns_save_failed_finishes_on_its_retry() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    let columns = b.d.paths.board_dir.join("board/columns.toml");
+    let _ = std::fs::remove_file(&columns);
+    std::fs::create_dir_all(&columns).unwrap();
+    let record = b.record(t, 1, 0, ticket("arrives"));
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Deferred);
+    assert!(b.d.board.ticket(t).is_none());
+    let key = mesimon_core::team::provisional_key(t);
+    assert_eq!(store::key_dir(&b.d.paths, &key), store::KeyDir::Holds(t), "its own, on disk");
+    std::fs::remove_dir(&columns).unwrap();
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied);
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "arrives");
+}
+
+/// A-M4 (T-1631): a ticket a failed rename left aside is written by no
+/// one here (a note, an edit, a teammate's record) until its directory
+/// lands; then it carries the key its file names and writes go again.
+#[test]
+fn a_ticket_left_aside_by_a_rename_takes_no_write_until_it_lands() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("renamed")));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let base = b.d.paths.board_dir.join("board/tickets");
+    let aside = base.join(format!(".rekey-{t}"));
+    std::fs::rename(base.join(&key), &aside).unwrap();
+    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
+    std::fs::write(aside.join("ticket.toml"), text.replace(&key, "T-9")).unwrap();
+    std::fs::create_dir_all(base.join("T-9")).unwrap();
+    b.d.team.stranded.insert(t);
+    let refused = b.d.write_note(t, None, "words".into(), None, &Principal::Local);
+    assert!(matches!(refused, Response::Err { ref message } if message == STRANDED), "{refused:?}");
+    assert!(b.d.save_ticket_change(t, |t| t.title = "edited".into()).is_err());
+    assert_eq!(b.d.team_apply_record(&b.record(t, 2, 0, ticket("theirs"))), ApplyOutcome::Deferred);
+    assert!(!base.join(&key).exists(), "no second directory under the old key");
+    b.d.team_land_stranded();
+    assert!(b.d.ticket_stranded(t), "its key is still taken");
+    std::fs::remove_dir(base.join("T-9")).unwrap();
+    b.d.team_land_stranded();
+    assert!(!b.d.ticket_stranded(t));
+    assert_eq!(b.d.board.ticket(t).unwrap().short_key, "T-9");
+    let written = b.d.write_note(t, None, "words".into(), None, &Principal::Local);
+    assert!(matches!(written, Response::NoteWritten { .. }), "{written:?}");
+}
+
+/// A-M5 (T-1631): a `team.json` from before `note_tickets` binds every note
+/// on the board to its ticket at start, and a tombstone emitted for a note
+/// binds it too, saved, so a later record cannot carry it to another ticket.
+#[test]
+fn an_upgraded_file_binds_its_notes_and_a_tombstone_keeps_the_binding() {
+    let mut b = Bed::new();
+    let (t, n, gone) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    b.apply(b.record(t, 1, 0, ticket("current")));
+    b.apply(b.record(n, 1, 0, project::note_body(t, "kept".into())));
+    b.apply(b.record(gone, 1, 0, project::note_body(t, "deleted".into())));
+    b.d.team.state.as_mut().unwrap().note_tickets.clear();
+    b.d.team_backfill_note_tickets();
+    assert_eq!(b.state().note_tickets.get(&n), Some(&t), "backfilled from the board");
+    // Deleted here before it was bound: its tombstone binds it.
+    b.d.team.state.as_mut().unwrap().note_tickets.clear();
+    b.d.board.ticket_mut(t).unwrap().notes.retain(|m| m.id != gone);
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(gone)).is_some(), "the tombstone goes");
+    assert_eq!(b.state().note_tickets.get(&gone), Some(&t));
+    assert!(b.d.team_save());
+    b.restart_state();
+    assert_eq!(b.state().note_tickets.get(&gone), Some(&t), "saved");
+}
+
+/// A-M6 (T-1631): a note naming two 9 MiB files from one author outside
+/// the seat finishes: the author's share holds both.
+#[test]
+fn an_authors_share_holds_a_note_with_two_large_files() {
+    use mesimon_core::attachment::{Attachment, FileType, Kind};
+    let mut b = Bed::new();
+    let eve = DeviceKeys::generate();
+    b.with_writer(&eve, Role::Contributor);
+    let dir = attachment_sync::stage_dir(&b.d.paths.state_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // One 9 MiB file staged whole, the second all but its last chunk.
+    let mut filler = eve.id().0.to_vec();
+    filler.resize(18 * 1024 * 1024 - 64 * 1024, 0);
+    std::fs::write(dir.join("filler"), &filler).unwrap();
+    let bytes = vec![5u8; 64];
+    let meta = Attachment {
+        id: ulid::Ulid::new(),
+        kind: Kind::File { name: "b.bin".into(), mime_type: FileType::Unknown },
+        bytes: bytes.len(),
+        width: 0,
+        height: 0,
+    };
+    let m = attachment_sync::manifest(&meta, &bytes);
+    let named = attachment_sync::read_manifest(&m).unwrap();
+    let object = attachment_sync::chunk_object(eve.id(), &named.sha256, 0);
+    let r = b.record_by(&eve, object, 1, 0, attachment_sync::chunk_body(&m, &bytes, 0));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied, "within the author's share");
+}
+
+/// A-M6 (T-1631): a kept copy is reused only for an author who sent its
+/// bytes or this seat: another author naming the digest gets nothing from
+/// it. One still short of its bytes once the read caught up reads the board
+/// again, at most so often, and a chunk read again at the revision already
+/// taken is staged once more while it is awaited.
+#[test]
+fn a_kept_copy_is_reused_only_by_its_provenance_and_a_missing_chunk_is_read_again() {
+    use mesimon_core::attachment::{Attachment, FileType, Kind};
+    let mut b = Bed::new();
+    let eve = DeviceKeys::generate();
+    b.with_writer(&eve, Role::Contributor);
+    let bytes = vec![9u8; 64];
+    let file = |id| Attachment {
+        id,
+        kind: Kind::File { name: "c.bin".into(), mime_type: FileType::Unknown },
+        bytes: bytes.len(),
+        width: 0,
+        height: 0,
+    };
+    let meta = file(ulid::Ulid::new());
+    let m = attachment_sync::manifest(&meta, &bytes);
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("first")));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    crate::attachments::save(&b.d.paths, &key, &meta, &bytes).unwrap();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.assembled.insert(m.sha256.clone(), (t, meta.id));
+        state.assembled_by.insert(m.sha256.clone(), [b.author.id().to_hex()].into());
+    }
+    let u = ulid::Ulid::new();
+    b.apply(b.record(u, 1, 0, ticket("eve's")));
+    let theirs = file(ulid::Ulid::new());
+    let m2 = attachment_sync::manifest(&theirs, &bytes);
+    b.d.team.state.as_mut().unwrap().awaiting_attachments.push(
+        crate::team::state::AwaitingAttachment {
+            ticket: u,
+            note: ulid::Ulid::new(),
+            author: eve.id().to_hex(),
+            manifest: m2.clone(),
+        },
+    );
+    b.d.team_assemble_attachments();
+    let ukey = b.d.board.ticket(u).unwrap().short_key.clone();
+    assert!(crate::attachments::read(&b.d.paths, &ukey, theirs.id).is_err(), "not drawn out");
+    assert_eq!(b.state().awaiting_attachments.len(), 1, "waits for eve's own chunks");
+    // Caught up and still short: read again, once per window.
+    b.d.team.state.as_mut().unwrap().cursor = 9;
+    b.d.team.head_seq = Some(9);
+    b.d.team_refetch_chunks();
+    assert_eq!(b.state().cursor, 0, "the board is read again");
+    b.d.team.state.as_mut().unwrap().cursor = 9;
+    b.d.team_refetch_chunks();
+    assert_eq!(b.state().cursor, 9, "not again within the window");
+    // Eve's chunk at a revision already taken, its bytes let go: staged
+    // again because it is awaited, and the file assembles.
+    let named = attachment_sync::read_manifest(&m2).unwrap();
+    let object = attachment_sync::chunk_object(eve.id(), &named.sha256, 0);
+    b.d.team.state.as_mut().unwrap().remember_revision(&object.to_hex(), 1);
+    let r = b.record_by(&eve, object, 1, 0, attachment_sync::chunk_body(&m2, &bytes, 0));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let (_, back) = crate::attachments::read(&b.d.paths, &ukey, theirs.id).unwrap();
+    assert_eq!(back, bytes);
+    assert!(b.state().awaiting_attachments.is_empty());
+    assert!(b.state().assembled_by[&m2.sha256].contains(&eve.id().to_hex()), "its provenance");
+    // Not awaited any more: the same revision again is refused.
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
 }

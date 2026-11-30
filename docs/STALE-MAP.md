@@ -55886,3 +55886,58 @@ paired, Studio pinned, Mini unpinned):
    seat and is newer than the paired computer's held answer.
 
 Mutation-checked: each reverted alone (and the unguarded learn) turns a three-computer test red.
+## Teams: Astra round-2 remediation, mesimon crates (T-1631, 2026-11-30)
+
+Part of T-1612 (R4-rust): the 13 findings of Astra round 2 (T-1624). The Teams gate is unchanged.
+Relay (R4-relay) and Mesophon (R4-web) land apart; `fake_relay.py` matches R4-relay's contract below.
+
+- **A-H1 trust pins.** `TeamState.trust_pins` (new, defaulted) holds what this computer pinned
+  itself: founder, invite owner, claimed link's granter, each SAS-confirmed admission. Every
+  directory is checked from them against `revocation_cutoffs`, over the kept history
+  (`Known.certs`) beside the directory's. `trust_anchors` is now an older build's copy only.
+  Migration seeds the pins from the genesis owner and the invite pin, never from derived owners.
+  Refuted: re-rooting at every verified owner (the T-1627 behaviour), because a certificate taken
+  before its issuer's revocation arrived became a root that outlived it.
+- **A-H2.** A vault revision > 0 with `seat_vault_epoch == None` mints and puts nothing. The board
+  is read again from cursor 0, once per daemon life (`vault_recovery`), and the vault is taken at
+  its own revision for its epoch.
+- **A-H3.** `CROWN.md` goes through `DocDir`: `.mesimon` is opened once, `O_DIRECTORY|O_NOFOLLOW`,
+  from the repository root's descriptor. Reads, staging, `linkat`, `renameat` and `unlinkat` all
+  name the file relative to that descriptor.
+- **A-H4.** `control_apply_seat_control` returns false on a failed save, and `seat_take_control`
+  then defers the record without taking its revision. `team.json` is written before
+  `mesophon.json`. At start, `control_reconcile_withdrawals` strips and saves every grant the seat
+  copy withdrew, before anything connects.
+- **A-H5.** Per-browser revocation generations replace the wall-clock watermark for decisions.
+  They live in `SharedSeatControl.revoked_gens`, `SharedControlPeer.revocation_gen`,
+  `SeatControlCache.revoked_gens` and `Grant.revocation_gen`. A revoke sets max(known)+1, a local
+  pairing takes revoked+1, and a grant counts only above it. Legacy `withdrawn` maps are seeded
+  (`seed_gens`). Test changed by decision: the withdrawn-browser test pins generations, including
+  a clock running an hour ahead.
+- **A-H6.** Our host entry reaches the seat only once a `Published` answers a `Host` publish that
+  carried the team board (`Control.publishing`/`bound`). `StaleRevision` keeps an owed control
+  revoke; only `Ok` or `NotFound` discharge one. `fake_relay.py`: `Revoke` purges the revoked
+  host's bound control boards; an unbound member's control board answers `stale_revision`; an
+  unknown one answers `not_found`; a revoked host's publish on a bound board is denied.
+- **A-M1.** `control_seat_board` requires a verified local seat owner, no `link_sas`, and a matched
+  repository. Until then a claimant projects, binds and withdraws nothing.
+- **A-M2.** A provisional key whose directory holds another ULID, or nothing readable
+  (`store::key_dir`), is widened (`provisional_key_wide`, 8 to 26 characters) before anything is
+  written. Test changed by decision: 9–26 character `P-` keys now parse.
+- **A-M3.** An incoming create finds its own ULID's directory on retry and finishes.
+- **A-M4.** `rekey_tickets` names the ids it leaves aside, and `team.stranded` refuses note, edit,
+  delete and teammate writes to them. `store::save_ticket` refuses while `.rekey-<id>` exists, and
+  `team_land_stranded` lands them every pass.
+- **A-M5.** `team_backfill_note_tickets` runs at start; every tombstone emission binds its note.
+- **A-M6.** The per-author staging cap is 32 MiB. `assembled_by` (provenance) gates reuse of a
+  kept copy to an author who sent those bytes, or this seat; the existing reuse test now records
+  provenance. A missing chunk after catch-up re-reads from cursor 0 (10 min apart, 3 a daemon
+  life), and an awaited chunk is re-staged at its taken revision.
+- **A-M7.** `fracindex::MAX_LEN = 512`. Open ends step one digit (≈60 filings per byte, not 5).
+
+Verified: `cargo build --workspace`; `cargo ut` (daemon lib green once; two runs each red on a
+different Codex runtime descendant test, `_eperm` then `_esrch`, untouched code, `_eperm` green
+alone); e2e `team_link`, `team_full_sync`, `team_adversarial`, `mesophon_multihost`,
+`relay_sign_in`, `crown_rules`, `duplicate` (16/16); `py_compile fake_relay.py`;
+`git diff --check`. `team.json`, `mesophon.json` and the seat-control object gained defaulted
+fields: the full workspace suite is owed after merge.

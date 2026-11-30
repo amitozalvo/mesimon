@@ -109,8 +109,20 @@ pub fn verify_owner_graph(
     if members.seat_certs.len() > MAX_SEAT_HISTORY || members.revocations.len() > MAX_SEAT_HISTORY {
         return Err(SeatError::History);
     }
-    let certs = seat_certs(&members.seat_certs)?;
+    let carried = seat_certs(&members.seat_certs)?;
     let revocations = seat_revocations(&members.revocations)?;
+    // The graph is the history this device kept and the directory's
+    // (T-1631): a directory that drops a certificate drops no owner the
+    // pins reach through it.
+    let mut certs = carried.clone();
+    for c in &known.certs {
+        if certs.len() >= 2 * MAX_SEAT_HISTORY {
+            break;
+        }
+        if !certs.contains(c) {
+            certs.push(c.clone());
+        }
+    }
     let genesis = known.genesis.or_else(|| directory_genesis(anchors, members));
     let entry = entry_epochs(anchors, known, genesis, board, &certs);
     let (mut reach, mut accepted) =
@@ -159,7 +171,7 @@ pub fn verify_owner_graph(
     let effective =
         revocations.into_iter().filter(|r| admits(r, board, &reach, &accepted)).collect();
     let cutoffs = accepted.iter().map(|(id, at)| (id.to_hex(), *at)).collect();
-    Ok(VerifiedSeat { owners, certs, revocations: effective, tenure, cutoffs })
+    Ok(VerifiedSeat { owners, certs: carried, revocations: effective, tenure, cutoffs })
 }
 
 /// Whether `r` counts against `reach` and the cutoffs `accepted`: for this
@@ -257,6 +269,10 @@ pub struct Known {
     /// saved them (`TeamState::revocation_cutoffs`): they hold whatever a
     /// directory carries.
     pub cutoffs: BTreeMap<DeviceId, u32>,
+    /// The seat certificates this device kept from earlier verified
+    /// directories (`TeamState::seat_certs`, T-1631): traversed beside a
+    /// directory's own, from the same pins.
+    pub certs: Vec<SeatCert>,
 }
 
 impl Known {
@@ -795,8 +811,9 @@ mod tests {
             ..Known::default()
         };
         let revoked: BTreeSet<DeviceId> = [s.b.id()].into();
-        let v = verify_owner_graph(&anchors(&[&s.a]), &known, &revoked, s.board, &omitted, s.a.id())
-            .unwrap();
+        let v =
+            verify_owner_graph(&anchors(&[&s.a]), &known, &revoked, s.board, &omitted, s.a.id())
+                .unwrap();
         assert_eq!(owners(&v), ids(&[&s.a]), "B and the C it certified past its cutoff");
         assert_eq!(v.cutoffs, [(s.b.id().to_hex(), 2)].into());
         assert_eq!(v.tenure[&s.b.id().to_hex()].until, 2);

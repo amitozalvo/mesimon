@@ -44,6 +44,11 @@ const CHUNK_WINDOW: usize = 4;
 const MAX_NOTE_ATTACHMENTS: usize = 16;
 /// How many assembled files' digests are remembered for reuse.
 const MAX_ASSEMBLED: usize = 1024;
+/// An attachment still short of a chunk once the read reached the relay's
+/// head is read again from the board's first record (T-1631, A-M6): at most
+/// this often, and this many times a daemon life.
+const CHUNK_REFETCH_EVERY: Duration = Duration::from_secs(10 * 60);
+const CHUNK_REFETCH_TRIES: u32 = 3;
 
 /// Ticks between pulls (250 ms each): 3 s. `MESIMON_TEAM_SYNC_MS` overrides
 /// for tests.
@@ -202,6 +207,15 @@ pub(super) struct TeamCtx {
     seat_suspects: BTreeSet<String>,
     /// A seat-plane pass is running: a broadcast inside it starts none.
     seat_passing: bool,
+    /// The board was read again from its first record this daemon life to
+    /// learn what the seat vault on the relay covers (T-1631, A-H2).
+    pub(super) vault_recovery: bool,
+    /// Tickets a failed rename left aside (`.rekey-<id>`, T-1631, A-M4):
+    /// no write here reaches them until their directory lands.
+    pub(super) stranded: BTreeSet<ulid::Ulid>,
+    /// The last read again for missing attachment chunks, and how many this
+    /// daemon life (T-1631, A-M6).
+    pub(super) chunk_refetch: Option<(Instant, u32)>,
     /// Sharing on for a unit test, which never sets `MESIMON_TEAMS`.
     #[cfg(test)]
     sharing_on: bool,
@@ -220,6 +234,10 @@ struct KeySpawn {
 
 /// What a start on a provisional key answers where no owner computer can
 /// assign the permanent one.
+/// What a write to a ticket a failed rename left aside answers (T-1631).
+pub(super) const STRANDED: &str =
+    "this ticket's directory is being renamed and is not back yet; try again shortly";
+
 pub(super) const KEY_GATE: &str = "Connect an owner computer to assign a permanent T-N key \
      before starting a session or worktree";
 
@@ -296,6 +314,9 @@ impl TeamCtx {
             seat_absent_twice: BTreeSet::new(),
             seat_suspects: BTreeSet::new(),
             seat_passing: false,
+            vault_recovery: false,
+            stranded: BTreeSet::new(),
+            chunk_refetch: None,
             #[cfg(test)]
             sharing_on: false,
         }
@@ -456,6 +477,7 @@ impl Daemon {
                 ));
             }
         }
+        self.team_backfill_note_tickets();
         self.team_save();
         self.team_reconcile_taint();
         if let Some(state) = &self.team.state {
@@ -1876,6 +1898,10 @@ impl Daemon {
                                 project::note_tombstone(note.ticket),
                                 None,
                             );
+                            // The tombstone's ticket is the note's for good
+                            // (T-1631, A-M5).
+                            state.note_tickets.entry(id).or_insert(note.ticket);
+                            self.team.state_dirty = true;
                         }
                     }
                     self.team_after_broadcast();
@@ -2165,6 +2191,9 @@ impl Daemon {
                     project::note_tombstone(ticket),
                     in_flight.as_deref(),
                 );
+                // A note deleted here keeps the ticket its tombstone names
+                // (T-1631, A-M5): a record moving it later is refused.
+                state.note_tickets.entry(note).or_insert(ticket);
                 state.forget_published(&key);
                 changed = true;
             }
@@ -2299,9 +2328,8 @@ impl Daemon {
                 .pending_records
                 .iter()
                 .filter(|p| p.publication.is_none() && p.record.record.author == author);
-            let (count, bytes) = theirs.fold((0usize, 0usize), |(n, b), p| {
-                (n + 1, b + p.record.record.ciphertext.len())
-            });
+            let (count, bytes) = theirs
+                .fold((0usize, 0usize), |(n, b), p| (n + 1, b + p.record.record.ciphertext.len()));
             if count >= MAX_AUTHOR_RECORDS
                 || bytes + record.record.ciphertext.len() > MAX_AUTHOR_BYTES
             {
@@ -2738,10 +2766,7 @@ impl Daemon {
         // (T-1627): before the match, only the directory, the seat vault and
         // the board's own record (for its fingerprint) are read; a seat
         // record or an attachment chunk waits encrypted.
-        if state
-            .awaiting_repo
-            .as_ref()
-            .is_some_and(|a| !a.matched || state.link_sas.is_some())
+        if state.awaiting_repo.as_ref().is_some_and(|a| !a.matched || state.link_sas.is_some())
             && !matches!(
                 body.object,
                 SharedObject::Members(_) | SharedObject::SeatVault(_) | SharedObject::Board(_)
@@ -3172,6 +3197,9 @@ impl Daemon {
         own_seat: bool,
         applied_at: &str,
     ) -> Result<()> {
+        if self.ticket_stranded(id) {
+            anyhow::bail!("{STRANDED}");
+        }
         let now = now_iso();
         let exists = self.board.ticket(id).is_some();
         if shared.deleted {
@@ -3223,7 +3251,15 @@ impl Daemon {
                 );
                 anyhow::bail!("the key {short_key} is another ticket's");
             }
-            if store::ticket_path(&self.paths, &short_key).parent().is_some_and(|d| d.exists()) {
+            // The same ticket's own directory (T-1631, A-M3): a create that
+            // wrote it before `save_columns` failed is finished on its retry,
+            // never deferred for good.
+            let held_elsewhere = match store::key_dir(&self.paths, &short_key) {
+                store::KeyDir::Free => false,
+                store::KeyDir::Holds(holder) => holder != id,
+                store::KeyDir::Unreadable => true,
+            };
+            if held_elsewhere {
                 self.feed.board_detail(
                     "relay",
                     "team_key_collision",
@@ -3349,6 +3385,9 @@ impl Daemon {
         note_author: DeviceId,
     ) -> Result<()> {
         let Some(t) = self.board.ticket(shared.ticket) else { return Ok(()) };
+        if self.ticket_stranded(t.id) {
+            anyhow::bail!("{STRANDED}");
+        }
         let mut updated = t.clone();
         let key = t.short_key.clone();
         let ticket = t.id;
@@ -3545,7 +3584,7 @@ impl Daemon {
             // The board's numbers are spent: the ticket keeps its provisional
             // key rather than take a number twice.
             let Some(n) = self.team_pick_number() else {
-                return Some(mesimon_core::team::provisional_key(id));
+                return Some(self.team_free_provisional_key(id));
             };
             let state = self.team.state.as_mut()?;
             state.shared_next_key = state.shared_next_key.max(n);
@@ -3554,7 +3593,33 @@ impl Daemon {
             self.team.state_dirty = true;
             return Some(keys::canonical_key(n));
         }
-        Some(mesimon_core::team::provisional_key(id))
+        Some(self.team_free_provisional_key(id))
+    }
+
+    /// The narrowest provisional key of `id` no other ticket holds, on the
+    /// board or on disk (T-1631, A-M2): a directory naming another ULID, or
+    /// none readable, widens the key before anything of the ticket or its
+    /// copied notes is written, so neither its write nor a failed write's
+    /// cleanup ever touches another ticket's directory. The whole ULID is
+    /// the last width, which no other ticket names.
+    pub(super) fn team_free_provisional_key(&self, id: ulid::Ulid) -> String {
+        for width in [8, 10, 12, 16, 20] {
+            let key = mesimon_core::team::provisional_key_wide(id, width);
+            let on_board = self
+                .board
+                .tickets
+                .iter()
+                .any(|t| t.id != id && t.short_key.eq_ignore_ascii_case(&key));
+            let on_disk = match store::key_dir(&self.paths, &key) {
+                store::KeyDir::Free => false,
+                store::KeyDir::Holds(holder) => holder != id,
+                store::KeyDir::Unreadable => true,
+            };
+            if !on_board && !on_disk {
+                return key;
+            }
+        }
+        mesimon_core::team::provisional_key_wide(id, 26)
     }
 
     /// An owner published `k` as `id`'s number: known here from now on. A
@@ -3667,7 +3732,57 @@ impl Daemon {
         if self.team.rekey_owed {
             self.team_rekey_pass();
         }
+        self.team_land_stranded();
         self.team_replay_key_spawns();
+    }
+
+    /// A file from before `note_tickets` (T-1631, A-M5): every note on the
+    /// board is its ticket's from the start, so a record moving one to
+    /// another ticket is refused on an upgraded computer too.
+    pub(super) fn team_backfill_note_tickets(&mut self) {
+        let Some(state) = self.team.state.as_mut() else { return };
+        for t in &self.board.tickets {
+            for n in &t.notes {
+                if !state.note_tickets.contains_key(&n.id) {
+                    state.note_tickets.insert(n.id, t.id);
+                    self.team.state_dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Whether a failed rename left `ticket`'s directory aside: every write
+    /// to it waits (T-1631, A-M4).
+    pub(super) fn ticket_stranded(&self, ticket: ulid::Ulid) -> bool {
+        self.team.stranded.contains(&ticket)
+    }
+
+    /// Land each ticket a failed rename left aside, where the key its file
+    /// names is free now: it takes that key, and its writes go again.
+    pub(super) fn team_land_stranded(&mut self) {
+        if self.team.stranded.is_empty() {
+            return;
+        }
+        for id in self.team.stranded.clone() {
+            match store::land_aside(&self.paths, id) {
+                store::Aside::Stuck => continue,
+                store::Aside::Landed(key) => {
+                    if let Some(live) = self.board.ticket_mut(id) {
+                        live.short_key = key.clone();
+                    }
+                    self.feed.board_detail(
+                        "mesimon",
+                        "team_rekey",
+                        "landed",
+                        &format!("a ticket left aside is {key} now"),
+                    );
+                    self.team.promoted.push(id);
+                }
+                store::Aside::Gone => {}
+            }
+            self.team.stranded.remove(&id);
+            self.broadcast();
+        }
     }
 
     /// Alone in the seat, number every ticket that has no number yet,
@@ -3732,6 +3847,7 @@ impl Daemon {
             .board
             .tickets
             .iter()
+            .filter(|t| !self.team.stranded.contains(&t.id))
             .filter_map(|t| {
                 let want = keys::canonical_key(*state.canonical_keys.get(&t.id)?);
                 (t.short_key != want
@@ -3755,7 +3871,10 @@ impl Daemon {
         let result = store::rekey_tickets(&self.paths, &renamed);
         let moved: Vec<usize> = match &result {
             Ok(()) => (0..renamed.len()).collect(),
-            Err((done, _)) => done.clone(),
+            Err((done, stranded, _)) => {
+                self.team.stranded.extend(stranded.iter().copied());
+                done.clone()
+            }
         };
         for (from, t) in moved.iter().map(|i| &renamed[*i]) {
             if let Some(live) = self.board.ticket_mut(t.id) {
@@ -3769,7 +3888,7 @@ impl Daemon {
             );
             self.team.promoted.push(t.id);
         }
-        if let Err((_, e)) = result {
+        if let Err((_, _, e)) = result {
             self.team.error = Some(format!("renaming a ticket to its permanent key: {e:#}"));
         }
         self.broadcast();
@@ -3900,10 +4019,7 @@ impl Daemon {
     /// copy. Any other computer leaves it to the leader.
     fn team_heal_note(&mut self, note: ulid::Ulid, owner: ulid::Ulid, keys: &crypto::DeviceKeys) {
         let in_flight = self.team.put_inflight().map(str::to_owned);
-        let here = self
-            .board
-            .ticket(owner)
-            .is_some_and(|t| t.notes.iter().any(|n| n.id == note));
+        let here = self.board.ticket(owner).is_some_and(|t| t.notes.iter().any(|n| n.id == note));
         let Some(state) = self.team.state.as_mut() else { return };
         if !state.is_owner() || !state.is_seat_leader(&keys.id()) || state.notes_withheld {
             return;
@@ -3913,7 +4029,12 @@ impl Daemon {
                 p.digest.clear();
             }
         } else {
-            state.enqueue(ObjectId::from(note), project::note_tombstone(owner), in_flight.as_deref());
+            state.enqueue(
+                ObjectId::from(note),
+                project::note_tombstone(owner),
+                in_flight.as_deref(),
+            );
+            state.note_tickets.entry(note).or_insert(owner);
         }
         self.team.note_revs.remove(&note);
         self.team.state_dirty = true;
@@ -4110,10 +4231,16 @@ impl Daemon {
     ) -> ApplyOutcome {
         let object = record.object.to_hex();
         let Some(state) = self.team.state.as_ref() else { return ApplyOutcome::Rejected };
-        if state.revision(&object).is_some_and(|r| record.revision <= r) {
+        let dir = attachment_sync::stage_dir(&self.paths.state_dir);
+        // A chunk read again for an attachment still waiting on it (T-1631,
+        // A-M6): its bytes were let go here, so it is staged once more at
+        // the revision already taken.
+        let refill = state.revision(&object) == Some(record.revision)
+            && self.team_awaits_chunk(record.object)
+            && !attachment_sync::is_staged(&dir, record.object);
+        if state.revision(&object).is_some_and(|r| record.revision <= r) && !refill {
             return ApplyOutcome::Rejected;
         }
-        let dir = attachment_sync::stage_dir(&self.paths.state_dir);
         // An author outside the seat keeps at most its share waiting here
         // (FABLE-M5, T-1627); a chunk past it is refused, named.
         let author = record.record.author;
@@ -4143,6 +4270,72 @@ impl Daemon {
         }
         self.team_assemble_attachments();
         ApplyOutcome::Applied
+    }
+
+    /// Whether `object` is a chunk an awaited attachment still needs.
+    fn team_awaits_chunk(&self, object: ObjectId) -> bool {
+        let Some(state) = self.team.state.as_ref() else { return false };
+        state.awaiting_attachments.iter().any(|a| {
+            let (Some(author), Some(named)) =
+                (DeviceId::parse(&a.author), attachment_sync::read_manifest(&a.manifest))
+            else {
+                return false;
+            };
+            (0..a.manifest.chunks)
+                .any(|i| attachment_sync::chunk_object(author, &named.sha256, i) == object)
+        })
+    }
+
+    /// An attachment still short of a chunk once the read reached the
+    /// relay's head (a chunk refused past its author's share, or a kept copy
+    /// since deleted whose chunks were let go): the board is read again from
+    /// its first record so the relay serves the chunks once more (T-1631,
+    /// A-M6). Bounded: [`CHUNK_REFETCH_EVERY`] apart, [`CHUNK_REFETCH_TRIES`]
+    /// a daemon life, and reset once nothing waits.
+    pub(super) fn team_refetch_chunks(&mut self) {
+        let Some(state) = self.team.state.as_ref() else { return };
+        if state.awaiting_attachments.is_empty() {
+            self.team.chunk_refetch = None;
+            return;
+        }
+        if self.team.head_seq.is_none_or(|head| state.cursor < head) {
+            return;
+        }
+        let now = Instant::now();
+        let tries = self.team.chunk_refetch.map_or(0, |(_, n)| n);
+        if tries >= CHUNK_REFETCH_TRIES
+            || self.team.chunk_refetch.is_some_and(|(at, _)| now < at + CHUNK_REFETCH_EVERY)
+        {
+            return;
+        }
+        let dir = attachment_sync::stage_dir(&self.paths.state_dir);
+        let short = state.awaiting_attachments.iter().any(|a| {
+            let (Some(author), Some(named)) =
+                (DeviceId::parse(&a.author), attachment_sync::read_manifest(&a.manifest))
+            else {
+                return false;
+            };
+            (0..a.manifest.chunks).any(|i| {
+                !attachment_sync::is_staged(
+                    &dir,
+                    attachment_sync::chunk_object(author, &named.sha256, i),
+                )
+            })
+        });
+        if !short {
+            return;
+        }
+        let Some(state) = self.team.state.as_mut() else { return };
+        state.cursor = 0;
+        self.team.state_dirty = true;
+        self.team.last_pull = 0;
+        self.team.chunk_refetch = Some((now, tries + 1));
+        self.feed.board_detail(
+            "mesimon",
+            "team_attachment_refetch",
+            "reading",
+            "an attachment is short of its bytes: reading the board again",
+        );
     }
 
     /// A note's record named attachments: each one not kept here yet waits
@@ -4213,13 +4406,23 @@ impl Daemon {
             // The same bytes already kept here, verified (FABLE-M5, T-1627):
             // a file sent again under a new id finds its chunks gone once the
             // first was assembled, and is made from the kept copy instead.
-            let cached = state.assembled.get(&a.manifest.sha256).and_then(|(ticket, id)| {
-                let key = self.board.ticket(*ticket)?.short_key.clone();
-                let (_, bytes) = crate::attachments::read(&self.paths, &key, *id).ok()?;
-                (bytes.len() as u64 == a.manifest.size
-                    && <sha2::Sha256 as sha2::Digest>::digest(&bytes)[..] == named.sha256)
-                    .then_some(bytes)
-            });
+            // Only for an author who sent those bytes itself, or this seat
+            // (T-1631, A-M6).
+            let vouched = state.is_attested_same_seat(&author)
+                || state
+                    .assembled_by
+                    .get(&a.manifest.sha256)
+                    .is_some_and(|by| by.contains(&a.author));
+            let cached = state.assembled.get(&a.manifest.sha256).filter(|_| vouched).and_then(
+                |(ticket, id)| {
+                    let key = self.board.ticket(*ticket)?.short_key.clone();
+                    let (_, bytes) = crate::attachments::read(&self.paths, &key, *id).ok()?;
+                    (bytes.len() as u64 == a.manifest.size
+                        && <sha2::Sha256 as sha2::Digest>::digest(&bytes)[..] == named.sha256)
+                        .then_some(bytes)
+                },
+            );
+            let from_cache = cached.is_some();
             let staged = match cached {
                 Some(bytes) => Ok(Some(bytes)),
                 None => attachment_sync::assemble(&dir, author, &a.manifest, |d| {
@@ -4235,7 +4438,10 @@ impl Daemon {
             match result {
                 Ok(false) => continue,
                 Ok(true) => {
-                    assembled.push((a.manifest.sha256.clone(), a.ticket, named.id));
+                    // Its chunks' author is the file's provenance; a copy made
+                    // from the cache adds none.
+                    let by = (!from_cache).then(|| a.author.clone());
+                    assembled.push((a.manifest.sha256.clone(), a.ticket, named.id, by));
                     self.feed.board("mesimon", "team_attachment", Some(a.ticket))
                 }
                 Err(e) => {
@@ -4256,9 +4462,14 @@ impl Daemon {
             return;
         }
         let Some(state) = self.team.state.as_mut() else { return };
-        for (sha, ticket, id) in assembled {
+        for (sha, ticket, id, by) in assembled {
             if state.assembled.len() >= MAX_ASSEMBLED && !state.assembled.contains_key(&sha) {
-                state.assembled.pop_first();
+                if let Some((gone, _)) = state.assembled.pop_first() {
+                    state.assembled_by.remove(&gone);
+                }
+            }
+            if let Some(by) = by {
+                state.assembled_by.entry(sha.clone()).or_default().insert(by);
             }
             state.assembled.insert(sha, (ticket, id));
         }

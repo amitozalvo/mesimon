@@ -468,6 +468,12 @@ pub struct SharedSeatControl {
     /// kept as `revoked` so a sibling that slept withdraws them too.
     #[serde(default)]
     pub peers: Vec<SharedControlPeer>,
+    /// Browser device id hex → its revocation generation (T-1631, A-H5):
+    /// the durable per-browser withdrawal, never capped as the tombstones
+    /// above are. A grant counts only while its own generation is above it,
+    /// whatever any computer's clock reads.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub revoked_gens: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,6 +514,11 @@ pub struct SharedControlPeer {
     /// browser's latest withdrawal; absent is 0, before any.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at_ms: u64,
+    /// The revocation generation (T-1631, A-H5): on a live entry, the
+    /// grant's own, one past the browser's withdrawal its pairing saw; on a
+    /// withdrawn one, the generation the withdrawal set.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub revocation_gen: u64,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -580,22 +591,35 @@ pub struct SharedNote {
 /// eight characters of its ULID, lowercase, so a key minted on two
 /// computers at once never reads as the same `T-<n>`.
 pub fn provisional_key(ticket: ulid::Ulid) -> String {
-    let text = ticket.to_string();
-    format!("P-{}", text[text.len() - 8..].to_ascii_lowercase())
+    provisional_key_wide(ticket, PROVISIONAL_TAIL)
 }
 
-/// The eight characters of a provisional key, lowercase, or `None` for
-/// anything else. Case is the reader's.
+/// The characters of a ULID a provisional key carries, at its narrowest.
+pub const PROVISIONAL_TAIL: usize = 8;
+
+/// A provisional key carrying the last `width` characters of the ULID
+/// (8 to 26): a ticket made here whose narrow key another ticket's
+/// directory already holds takes a wider one (T-1631).
+pub fn provisional_key_wide(ticket: ulid::Ulid, width: usize) -> String {
+    let text = ticket.to_string();
+    let width = width.clamp(PROVISIONAL_TAIL, text.len());
+    format!("P-{}", text[text.len() - width..].to_ascii_lowercase())
+}
+
+/// The ULID characters of a provisional key (8 to 26), lowercase, or `None`
+/// for anything else. Case is the reader's.
 pub fn parse_provisional_key(key: &str) -> Option<String> {
     let tail = key.strip_prefix("P-").or_else(|| key.strip_prefix("p-"))?;
     let crockford =
         |c: char| c.is_ascii_digit() || (c.is_ascii_alphabetic() && !"ILOUilou".contains(c));
-    (tail.len() == 8 && tail.chars().all(crockford)).then(|| tail.to_ascii_lowercase())
+    ((PROVISIONAL_TAIL..=26).contains(&tail.len()) && tail.chars().all(crockford))
+        .then(|| tail.to_ascii_lowercase())
 }
 
-/// Whether `key` is `ticket`'s provisional key.
+/// Whether `key` is `ticket`'s provisional key, at any width.
 pub fn is_provisional_key_of(key: &str, ticket: ulid::Ulid) -> bool {
-    parse_provisional_key(key).is_some_and(|tail| provisional_key(ticket)[2..] == tail)
+    parse_provisional_key(key)
+        .is_some_and(|tail| provisional_key_wide(ticket, tail.len())[2..] == tail)
 }
 
 /// The fixed object ids of the two singletons. Ticket and note ids are
@@ -1072,7 +1096,9 @@ mod tests {
                     grant: "88".repeat(16),
                     revoked: true,
                     at_ms: 7,
+                    revocation_gen: 3,
                 }],
+                revoked_gens: [("33".repeat(16), 3)].into(),
             }),
         ];
         let kinds = [
@@ -1170,7 +1196,13 @@ mod tests {
         assert_eq!(parse_provisional_key("p-3HVTRS8Y").as_deref(), Some("3hvtrs8y"));
         assert!(is_provisional_key_of("P-3HVTRS8Y", ticket));
         assert!(!is_provisional_key_of(&provisional_key(ulid::Ulid::new()), ticket));
-        for bad in ["T-12", "P-3hvtrs8", "P-3hvtrs8yy", "P-3hvtrsiy", "3hvtrs8y", "P-", ""] {
+        // A wider key names the same ticket (T-1631).
+        let wide = provisional_key_wide(ticket, 12);
+        assert_eq!(wide.len(), 14);
+        assert!(wide.ends_with(&key[2..]) && is_provisional_key_of(&wide, ticket));
+        assert!(is_provisional_key_of(&provisional_key_wide(ticket, 40), ticket), "clamped");
+        let too_wide = format!("P-{}", "3".repeat(27));
+        for bad in ["T-12", "P-3hvtrs8", too_wide.as_str(), "P-3hvtrsiy", "3hvtrs8y", "P-", ""] {
             assert_eq!(parse_provisional_key(bad), None, "{bad}");
         }
     }

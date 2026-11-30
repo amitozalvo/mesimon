@@ -21,16 +21,30 @@ fn mid(a: usize, b: usize) -> Option<usize> {
     }
 }
 
+/// The longest order key a teammate's record may carry (T-1631, A-M7). The
+/// generator's ends step by one digit, so a board reaches it only after tens
+/// of thousands of filings at one end of a column; a pinned test files well
+/// past what any board holds and stays under it.
+pub const MAX_LEN: usize = 512;
+
 /// Whether `key` is an order key this board could have made (T-1627): its
-/// digits only, never empty, at most 64 bytes. What a teammate's record
-/// says of an order is taken only when it is one.
+/// digits only, never empty, at most [`MAX_LEN`] bytes. What a teammate's
+/// record says of an order is taken only when it is one.
 pub fn is_valid(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| DIGITS.contains(&b))
+    !key.is_empty() && key.len() <= MAX_LEN && key.bytes().all(|b| DIGITS.contains(&b))
 }
 
 /// A key strictly between `a` and `b` (lexicographically). `""` = unbounded.
 /// Precondition: `a < b` when both are non-empty.
+///
+/// At an open end (filing at the bottom, `b == ""`, or at the top, `a ==
+/// ""`) the key steps one digit past its neighbour rather than halving the
+/// gap (T-1631): halving spends a digit position every five filings, so a
+/// column filed at its top grew a byte per handful of tickets and passed
+/// what another computer accepts.
 pub fn between(a: &str, b: &str) -> String {
+    let open_top = a.is_empty() && !b.is_empty();
+    let open_bottom = b.is_empty() && !a.is_empty();
     let a = a.as_bytes();
     let b = b.as_bytes();
     let mut out: Vec<u8> = Vec::new();
@@ -40,7 +54,14 @@ pub fn between(a: &str, b: &str) -> String {
         let da = if i < a.len() { idx(a[i]) } else { 0 };
         // Digit of b at i, or virtual maximum (one past 'z').
         let db = if i < b.len() { idx(b[i]) } else { DIGITS.len() };
-        if let Some(m) = mid(da, db) {
+        let step = if open_bottom && da + 1 < db {
+            Some(da + 1)
+        } else if open_top && db > 1 && db - 1 > da {
+            Some(db - 1)
+        } else {
+            None
+        };
+        if let Some(m) = step.or_else(|| mid(da, db)) {
             out.push(DIGITS[m]);
             return String::from_utf8(out).expect("ascii");
         }
@@ -114,6 +135,29 @@ mod tests {
             assert!(m > lo && m < hi, "{lo} < {m} < {hi}");
             lo = m;
         }
+    }
+
+    /// A-M7 (T-1631): a column filed at its top or its bottom thousands of
+    /// times keeps every key one another computer takes, in order.
+    #[test]
+    fn repeated_filing_at_either_end_stays_valid() {
+        let mut top = between("", "");
+        let mut bottom = top.clone();
+        for _ in 0..5000 {
+            let t = between("", &top);
+            assert!(t < top && is_valid(&t), "{t:?} before {top:?}");
+            top = t;
+            let b = between(&bottom, "");
+            assert!(b > bottom && is_valid(&b), "{b:?} after {bottom:?}");
+            bottom = b;
+        }
+        assert!(
+            top.len() < MAX_LEN / 4 && bottom.len() < MAX_LEN / 4,
+            "{}/{}",
+            top.len(),
+            bottom.len()
+        );
+        assert!(is_valid(&"z".repeat(MAX_LEN)) && !is_valid(&"z".repeat(MAX_LEN + 1)));
     }
 
     #[test]

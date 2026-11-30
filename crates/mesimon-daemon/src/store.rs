@@ -1355,13 +1355,80 @@ pub fn save_machine_file<T: MachineFile>(path: &Path, body: &T) -> Result<()> {
     write_atomic(path, &toml::to_string_pretty(&f)?, PRIVATE)
 }
 
+/// What a ticket key's directory on disk holds (T-1631).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyDir {
+    /// No directory: the key is free on disk.
+    Free,
+    /// A directory whose `ticket.toml` names this ticket.
+    Holds(ulid::Ulid),
+    /// A directory with no readable ticket in it: never written over.
+    Unreadable,
+}
+
+/// Who `short_key`'s directory holds, read without loading the ticket.
+pub fn key_dir(paths: &Paths, short_key: &str) -> KeyDir {
+    let file = ticket_path(paths, short_key);
+    let Some(dir) = file.parent() else { return KeyDir::Unreadable };
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return KeyDir::Free,
+        Err(_) => return KeyDir::Unreadable,
+        Ok(md) if !md.is_dir() => return KeyDir::Unreadable,
+        Ok(_) => {}
+    }
+    std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .and_then(|v| v.get("id")?.as_str()?.parse::<ulid::Ulid>().ok())
+        .map_or(KeyDir::Unreadable, KeyDir::Holds)
+}
+
 /// Where a ticket's own file lives: `board/tickets/<key>/ticket.toml`.
 pub(crate) fn ticket_path(paths: &Paths, short_key: &str) -> std::path::PathBuf {
     paths.board_dir.join("board/tickets").join(short_key).join("ticket.toml")
 }
 
 pub fn save_ticket(paths: &Paths, t: &Ticket) -> Result<()> {
+    // A ticket whose directory a rename left aside is written only once it
+    // lands (T-1631, A-M4): a write by its key would make it a second one.
+    anyhow::ensure!(
+        !aside_dir(paths, t.id).exists(),
+        "{} is being renamed; its directory is not back yet",
+        t.short_key
+    );
     save_ticket_at(&ticket_path(paths, &t.short_key), t)
+}
+
+fn aside_dir(paths: &Paths, id: ulid::Ulid) -> std::path::PathBuf {
+    paths.board_dir.join("board/tickets").join(format!("{REKEY_PREFIX}{id}"))
+}
+
+/// Where a ticket a rename left aside stands (T-1631).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aside {
+    /// Not aside: its directory is wherever its key says.
+    Gone,
+    /// Landed now at this key, which its file names.
+    Landed(String),
+    /// Still aside: the key its file names is taken.
+    Stuck,
+}
+
+/// Land the ticket `id` if a rename left it aside (T-1631, A-M4).
+pub fn land_aside(paths: &Paths, id: ulid::Ulid) -> Aside {
+    let dir = aside_dir(paths, id);
+    if !dir.exists() {
+        return Aside::Gone;
+    }
+    let base = paths.board_dir.join("board/tickets");
+    let mut notices = Vec::new();
+    match finish_rekey(&dir, &base, &mut notices) {
+        Some(landed) => landed
+            .file_name()
+            .map(|n| Aside::Landed(n.to_string_lossy().into_owned()))
+            .unwrap_or(Aside::Stuck),
+        None => Aside::Stuck,
+    }
 }
 
 /// A ticket's directory while its key changes: named by its id, which no
@@ -1379,10 +1446,12 @@ const REKEY_PREFIX: &str = ".rekey-";
 /// and puts back what it cannot land. On failure: the indices of the
 /// tickets now at their new key, and the error. A crash between the phases
 /// is finished by the next `load`.
+/// The tickets still aside after a failure are named too (T-1631): their
+/// writes wait until [`land_aside`] lands them.
 pub fn rekey_tickets(
     paths: &Paths,
     moves: &[(String, Ticket)],
-) -> std::result::Result<(), (Vec<usize>, anyhow::Error)> {
+) -> std::result::Result<(), RekeyFailure> {
     let base = paths.board_dir.join("board/tickets");
     let aside = |t: &Ticket| base.join(format!("{REKEY_PREFIX}{}", t.id));
     let vacated: std::collections::HashSet<&str> = moves.iter().map(|(f, _)| f.as_str()).collect();
@@ -1407,7 +1476,7 @@ pub fn rekey_tickets(
             anyhow::ensure!(!aside(t).exists(), "a rename of {from} is already under way");
             Ok(())
         };
-        check().map_err(|e| (Vec::new(), e))?;
+        check().map_err(|e| (Vec::new(), Vec::new(), e))?;
     }
     // Back under its old key: the file names it again, the directory
     // returns to where the first phase found it.
@@ -1454,15 +1523,16 @@ pub fn rekey_tickets(
     Err(settle_rekeys(&base, moves, e))
 }
 
+/// What a rename that failed left: the indices of the tickets at their new
+/// key, the ids still aside, and the error.
+pub type RekeyFailure = (Vec<usize>, Vec<ulid::Ulid>, anyhow::Error);
+
 /// Where a failed rename left each ticket (T-1627): a directory still aside
 /// is landed at the key its file names now, before any other write can make
 /// a second directory for it; the indices at their new key are returned,
-/// and one that stays aside is named in the error.
-fn settle_rekeys(
-    base: &Path,
-    moves: &[(String, Ticket)],
-    e: anyhow::Error,
-) -> (Vec<usize>, anyhow::Error) {
+/// and one that stays aside is named in the error and returned by id
+/// (T-1631).
+fn settle_rekeys(base: &Path, moves: &[(String, Ticket)], e: anyhow::Error) -> RekeyFailure {
     let holds = |key: &str, id: ulid::Ulid| {
         std::fs::read_to_string(base.join(key).join("ticket.toml"))
             .ok()
@@ -1471,6 +1541,7 @@ fn settle_rekeys(
     };
     let mut renamed = Vec::new();
     let mut stranded = Vec::new();
+    let mut ids = Vec::new();
     for (i, (from, t)) in moves.iter().enumerate() {
         let aside = base.join(format!("{REKEY_PREFIX}{}", t.id));
         if aside.exists() {
@@ -1481,16 +1552,19 @@ fn settle_rekeys(
             renamed.push(i);
         } else if !holds(from, t.id) {
             stranded.push(format!("{from} → {}", t.short_key));
+            if aside.exists() {
+                ids.push(t.id);
+            }
         }
     }
     if stranded.is_empty() {
-        return (renamed, e);
+        return (renamed, ids, e);
     }
     let e = e.context(format!(
-        "a rename could not be undone and was left aside ({}); restart mesimon to land it",
+        "a rename could not be undone and was left aside ({}); its writes wait until it lands",
         stranded.join(", ")
     ));
-    (renamed, e)
+    (renamed, ids, e)
 }
 
 /// A ticket directory left aside by a rename that did not finish: landed
@@ -2229,7 +2303,9 @@ pub(crate) mod tests {
             ("T-3".to_string(), Ticket { short_key: "T-7".into(), ..three.clone() }),
             ("T-7".to_string(), Ticket { short_key: "T-9".into(), ..seven.clone() }),
         ];
-        let Err((renamed, _)) = rekey_tickets(&paths, &chain) else { panic!("it cannot finish") };
+        let Err((renamed, _, _)) = rekey_tickets(&paths, &chain) else {
+            panic!("it cannot finish")
+        };
         std::fs::set_permissions(base.join("T-7"), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(renamed.is_empty());
         let names: Vec<String> = std::fs::read_dir(&base)
@@ -2268,7 +2344,7 @@ pub(crate) mod tests {
         let aside = base.join(format!("{REKEY_PREFIX}{}", three.id));
         std::fs::rename(base.join("T-3"), &aside).unwrap();
         save_ticket_at(&aside.join("ticket.toml"), &moved).unwrap();
-        let (renamed, _) =
+        let (renamed, landed_aside, _) =
             settle_rekeys(&base, &[("T-3".into(), moved)], anyhow::anyhow!("phase two failed"));
         assert_eq!(renamed, vec![0]);
         assert!(base.join("T-5/ticket.toml").exists() && !aside.exists());
@@ -2277,10 +2353,25 @@ pub(crate) mod tests {
         let aside = base.join(format!("{REKEY_PREFIX}{}", four.id));
         std::fs::rename(base.join("T-4"), &aside).unwrap();
         save_ticket_at(&aside.join("ticket.toml"), &blocked).unwrap();
-        let (renamed, e) =
-            settle_rekeys(&base, &[("T-4".into(), blocked)], anyhow::anyhow!("phase two failed"));
+        let (renamed, stranded, e) = settle_rekeys(
+            &base,
+            &[("T-4".into(), blocked.clone())],
+            anyhow::anyhow!("phase two failed"),
+        );
         assert!(renamed.is_empty());
         assert!(format!("{e:#}").contains("left aside (T-4 → T-5)"), "{e:#}");
+        // A-M4 (T-1631): the one still aside is named by id, and its
+        // writes wait until it lands.
+        assert!(landed_aside.is_empty());
+        assert_eq!(stranded, vec![four.id]);
+        let at_old = Ticket { short_key: "T-4".into(), ..four.clone() };
+        assert!(save_ticket(&paths, &at_old).is_err(), "no second directory for it");
+        assert!(!base.join("T-4").exists());
+        assert_eq!(land_aside(&paths, four.id), Aside::Stuck);
+        std::fs::rename(base.join("T-5"), base.join("T-6")).unwrap();
+        assert_eq!(land_aside(&paths, four.id), Aside::Landed("T-5".into()));
+        assert_eq!(land_aside(&paths, four.id), Aside::Gone);
+        save_ticket(&paths, &blocked).unwrap();
         cleanup(&dir, &paths);
     }
 
@@ -2308,7 +2399,7 @@ pub(crate) mod tests {
             ("T-3".to_string(), Ticket { short_key: "T-7".into(), ..three.clone() }),
             ("T-7".to_string(), Ticket { short_key: "T-9".into(), ..seven.clone() }),
         ];
-        rekey_tickets(&paths, &moves).map_err(|(_, e)| e).unwrap();
+        rekey_tickets(&paths, &moves).map_err(|(_, _, e)| e).unwrap();
         board = load(&paths).unwrap().board;
         assert_eq!(board.ticket(three.id).unwrap().short_key, "T-7");
         assert_eq!(board.ticket(seven.id).unwrap().short_key, "T-9");

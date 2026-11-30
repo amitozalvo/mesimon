@@ -7,8 +7,13 @@
 //! tool calls read nothing when untouched while ignoring symlinks and FIFOs.
 
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{
+    linkat, mkdirat, openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags, CWD,
+};
 
 use mesimon_core::board::{note_size_error, sanitize_note, NOTE_MAX_BYTES};
 use mesimon_core::command::{CrownDocMeta, CrownScope, Response};
@@ -98,7 +103,9 @@ fn disk_rev(bytes: &[u8], disk_bytes: u64) -> u64 {
 /// The board doc's directory, `<repo>/.mesimon`, is a real directory or not
 /// there yet (T-1627): never a symlink, which would carry a read, a write or
 /// an unlink of `CROWN.md` out of the repository. The global doc's directory
-/// is the daemon's own and is made private by `own_private_dir`.
+/// is the daemon's own and is made private by `own_private_dir`. A cheap
+/// `lstat` for the sampler's gate; every read and write goes through
+/// [`DocDir`], which holds the directory itself.
 fn real_parent(scope: CrownScope, path: &Path) -> std::io::Result<()> {
     if scope != CrownScope::Board {
         return Ok(());
@@ -115,22 +122,132 @@ fn real_parent(scope: CrownScope, path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `path` opened for reading when it is a regular file, both by its name
-/// and by the descriptor opened without following a symlink.
-fn open_regular(path: PathBuf) -> Option<(PathBuf, std::fs::File, std::fs::Metadata)> {
-    let regular = |md: &std::fs::Metadata| md.file_type().is_file();
-    std::fs::symlink_metadata(&path).ok().filter(regular)?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
+/// The directory holding a `CROWN.md`, opened once without following a
+/// symlink (T-1631, A-H3): every read, staged write, publish, replace and
+/// unlink names the file relative to this descriptor, so a `.mesimon`
+/// swapped for a symlink after it was checked carries nothing out of the
+/// repository.
+struct DocDir {
+    fd: OwnedFd,
+    name: std::ffi::OsString,
+    shown: PathBuf,
+}
+
+fn dir_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+fn refused_dir(parent: &Path, e: rustix::io::Errno) -> std::io::Error {
+    if e == rustix::io::Errno::LOOP || e == rustix::io::Errno::NOTDIR {
+        std::io::Error::other(format!(
+            "{} is not a directory (a symlink is refused)",
+            parent.display()
+        ))
+    } else {
+        e.into()
+    }
+}
+
+impl DocDir {
+    /// `path`'s directory, made first when `create`; `None` when it is not
+    /// there and `create` is off. The board's `.mesimon` is opened by name
+    /// from the repository root with `O_NOFOLLOW`; the global directory is
+    /// the daemon's own, made private by `own_private_dir`, and opened the
+    /// same way.
+    fn open(scope: CrownScope, path: &Path, create: bool) -> anyhow::Result<Option<DocDir>> {
+        let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
+        let name =
+            path.file_name().ok_or_else(|| anyhow::anyhow!("missing file name"))?.to_os_string();
+        let opened = match scope {
+            CrownScope::Global => {
+                if create {
+                    own_private_dir(parent)?;
+                }
+                openat(CWD, parent, dir_flags(), Mode::empty())
+            }
+            CrownScope::Board => {
+                let root = parent.parent().ok_or_else(|| anyhow::anyhow!("missing repository"))?;
+                let leaf =
+                    parent.file_name().ok_or_else(|| anyhow::anyhow!("missing board directory"))?;
+                let root_fd = match openat(
+                    CWD,
+                    root,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                ) {
+                    Ok(fd) => fd,
+                    Err(e) if e == rustix::io::Errno::NOENT && !create => return Ok(None),
+                    Err(e) => return Err(std::io::Error::from(e).into()),
+                };
+                if create {
+                    match mkdirat(&root_fd, leaf, Mode::from_raw_mode(0o777)) {
+                        Ok(()) => {}
+                        Err(e) if e == rustix::io::Errno::EXIST => {}
+                        Err(e) => return Err(std::io::Error::from(e).into()),
+                    }
+                }
+                openat(&root_fd, leaf, dir_flags(), Mode::empty())
+            }
+        };
+        match opened {
+            Ok(fd) => Ok(Some(DocDir { fd, name, shown: path.to_path_buf() })),
+            Err(e) if e == rustix::io::Errno::NOENT && !create => Ok(None),
+            Err(e) => Err(refused_dir(parent, e).into()),
+        }
+    }
+
+    /// The file's type, never following a symlink; `None` when absent.
+    fn kind(&self) -> std::io::Result<Option<FileType>> {
+        match statat(&self.fd, &self.name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => Ok(Some(FileType::from_raw_mode(st.st_mode as _))),
+            Err(e) if e == rustix::io::Errno::NOENT => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The file's size when it is a regular one.
+    fn regular_len(&self) -> std::io::Result<Option<u64>> {
+        match statat(&self.fd, &self.name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if FileType::from_raw_mode(st.st_mode as _) == FileType::RegularFile => {
+                Ok(Some(st.st_size as u64))
+            }
+            Ok(_) => Ok(None),
+            Err(e) if e == rustix::io::Errno::NOENT => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The file opened for reading when it is a regular file, by a
+    /// descriptor opened without following a symlink.
+    fn open_regular(&self) -> Option<(std::fs::File, std::fs::Metadata)> {
+        let fd = openat(
+            &self.fd,
+            &self.name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
         .ok()?;
-    let fd_md = file.metadata().ok().filter(regular)?;
-    Some((path, file, fd_md))
+        let file = std::fs::File::from(fd);
+        let md = file.metadata().ok().filter(|md| md.file_type().is_file())?;
+        Some((file, md))
+    }
+
+    fn unlink(&self, name: &std::ffi::OsStr) -> std::io::Result<()> {
+        match unlinkat(&self.fd, name, AtFlags::empty()) {
+            Ok(()) => Ok(()),
+            Err(e) if e == rustix::io::Errno::NOENT => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
 }
 
 fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Option<LoadedDoc>) {
-    let Some((path, file, fd_md)) = path.and_then(open_regular) else {
+    let Some(path) = path else {
+        return (None, None);
+    };
+    let Some((file, fd_md)) =
+        DocDir::open(scope, &path, false).ok().flatten().and_then(|dir| dir.open_regular())
+    else {
         return (None, None);
     };
     let stamp = Some(FileStamp::from_metadata(&fd_md));
@@ -165,10 +282,7 @@ impl Sampler {
         // A board doc behind a symlinked `.mesimon` reads as none (T-1627).
         let board = paths.board_crown_file();
         let board = real_parent(CrownScope::Board, &board).is_ok().then_some(board);
-        let targets = [
-            (CrownScope::Global, paths.global_crown_file()),
-            (CrownScope::Board, board),
-        ];
+        let targets = [(CrownScope::Global, paths.global_crown_file()), (CrownScope::Board, board)];
         let next_stamps = [
             targets[0].1.as_deref().and_then(FileStamp::of_regular),
             targets[1].1.as_deref().and_then(FileStamp::of_regular),
@@ -256,12 +370,12 @@ impl Sampler {
             // `is absent` is the one answer a client may create on, so it is
             // reserved for a path that is not there (T-1557): a regular file
             // the daemon cannot open (mode 000, a read error) is refused.
-            None => match paths.crown_file_for(scope).map(|p| (std::fs::symlink_metadata(&p), p)) {
+            None => match paths.crown_file_for(scope).map(|p| (kind_of(scope, &p), p)) {
                 None => Response::Err { message: "global state directory unavailable".into() },
-                Some((Err(e), _)) if e.kind() == ErrorKind::NotFound => {
+                Some((Ok(None), _)) => {
                     Response::Err { message: format!("{} is absent", scope.rail_label()) }
                 }
-                Some((Ok(md), p)) if !md.file_type().is_file() => Response::Err {
+                Some((Ok(Some(kind)), p)) if kind != FileType::RegularFile => Response::Err {
                     message: format!(
                         "{} is not a regular file; edit or remove {} directly on disk",
                         scope.rail_label(),
@@ -376,8 +490,8 @@ impl Sampler {
             let message = format!("could not write {}: {e}", scope.rail_label());
             return (Response::Err { message }, pre);
         }
-        if let Ok(md) = std::fs::symlink_metadata(&path) {
-            if !md.file_type().is_file() {
+        if let Ok(Some(kind)) = kind_of(scope, &path) {
+            if kind != FileType::RegularFile {
                 return (
                     Response::Err {
                         message: format!(
@@ -389,7 +503,12 @@ impl Sampler {
                     pre,
                 );
             }
-            if md.len() > NOTE_MAX_BYTES as u64
+            let len = DocDir::open(scope, &path, false)
+                .ok()
+                .flatten()
+                .and_then(|d| d.regular_len().ok().flatten())
+                .unwrap_or(0);
+            if len > NOTE_MAX_BYTES as u64
                 || self.docs[idx(scope)].as_ref().is_some_and(LoadedDoc::exceeds_editor_limit)
             {
                 return (
@@ -473,19 +592,26 @@ fn merge_refresh(a: Refresh, b: Refresh) -> Refresh {
     }
 }
 
+/// The type of `scope`'s file at `path`, never following a symlink:
+/// `Ok(None)` when it or its directory is absent, an error when the
+/// directory is refused.
+fn kind_of(scope: CrownScope, path: &Path) -> anyhow::Result<Option<FileType>> {
+    match DocDir::open(scope, path, false)? {
+        Some(dir) => Ok(dir.kind()?),
+        None => Ok(None),
+    }
+}
+
 fn remove_if_present(scope: CrownScope, path: &Path) -> anyhow::Result<()> {
-    real_parent(scope, path)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(md) if !md.file_type().is_file() => {
+    let Some(dir) = DocDir::open(scope, path, false)? else {
+        return Ok(());
+    };
+    match dir.kind()? {
+        Some(kind) if kind != FileType::RegularFile => {
             anyhow::bail!("{} is not a regular file", path.display());
         }
-        Ok(_) => match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        },
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
+        Some(_) => Ok(dir.unlink(&dir.name)?),
+        None => Ok(()),
     }
 }
 
@@ -507,24 +633,19 @@ impl From<anyhow::Error> for CreateErr {
     }
 }
 
-/// Writes `text`, newline-terminated, to a fresh temporary file beside
-/// `path` in the scope's mode, synced: its path and the rev it will read
-/// as. `None` when `path` exists and is not a regular file.
-fn stage(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<Option<(PathBuf, u64)>> {
-    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("missing parent directory"))?;
-    match scope {
-        CrownScope::Global => own_private_dir(parent)?,
-        CrownScope::Board => {
-            real_parent(scope, path)?;
-            std::fs::create_dir_all(parent)?;
-            // Made by now: still a real directory, not one swapped in.
-            real_parent(scope, path)?;
-        }
-    }
-    if let Ok(md) = std::fs::symlink_metadata(path) {
-        if !md.file_type().is_file() {
-            return Ok(None);
-        }
+/// Writes `text`, newline-terminated, to a fresh temporary file in the
+/// scope's directory, in the scope's mode, synced: the directory, the
+/// temporary's name and the rev it will read as. `None` when `path` exists
+/// and is not a regular file.
+fn stage(
+    scope: CrownScope,
+    path: &Path,
+    text: &str,
+) -> anyhow::Result<Option<(DocDir, std::ffi::OsString, u64)>> {
+    let dir = DocDir::open(scope, path, true)?
+        .ok_or_else(|| anyhow::anyhow!("{} could not be made", path.display()))?;
+    if dir.kind()?.is_some_and(|k| k != FileType::RegularFile) {
+        return Ok(None);
     }
     let disk = mesimon_core::crowndoc::with_final_newline(text);
     let written_rev = disk_rev(disk.as_bytes(), disk.len() as u64);
@@ -532,55 +653,56 @@ fn stage(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<Option<(P
         CrownScope::Global => store::PRIVATE,
         CrownScope::Board => store::SHARED,
     };
-    let temporary = parent.join(format!(".CROWN.{}.{}.tmp", std::process::id(), ulid::Ulid::new()));
+    let temporary: std::ffi::OsString =
+        format!(".CROWN.{}.{}.tmp", std::process::id(), ulid::Ulid::new()).into();
     let staged = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&temporary)?;
+        let fd = openat(
+            &dir.fd,
+            &temporary,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(mode as _),
+        )?;
+        let mut file = std::fs::File::from(fd);
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.write_all(disk.as_bytes())?;
         file.sync_all()
     })();
     if let Err(e) = staged {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = dir.unlink(&temporary);
         return Err(e.into());
     }
-    Ok(Some((temporary, written_rev)))
+    Ok(Some((dir, temporary, written_rev)))
 }
 
 fn create_file_no_replace(scope: CrownScope, path: &Path, text: &str) -> Result<u64, CreateErr> {
-    let Some((temporary, written_rev)) = stage(scope, path, text)? else {
+    let Some((dir, temporary, written_rev)) = stage(scope, path, text)? else {
         return Err(CreateErr::NotRegular);
     };
-    // Publish ONLY to an absent path: `link(2)` never follows a symlink at
-    // `path` and never replaces an existing entry (empty or non-empty).
-    let result = match std::fs::hard_link(&temporary, path) {
+    // Publish ONLY to an absent name: `linkat(2)` without `AT_SYMLINK_FOLLOW`
+    // never follows a symlink and never replaces an existing entry (empty or
+    // non-empty), both names relative to the one directory descriptor.
+    let result = match linkat(&dir.fd, &temporary, &dir.fd, &dir.name, AtFlags::empty()) {
         Ok(()) => Ok(written_rev),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(CreateErr::AlreadyExists),
-        Err(e) => Err(e.into()),
+        Err(e) if e == rustix::io::Errno::EXIST => Err(CreateErr::AlreadyExists),
+        Err(e) => Err(std::io::Error::from(e).into()),
     };
-    let _ = std::fs::remove_file(&temporary);
+    let _ = dir.unlink(&temporary);
     result
 }
 
 fn write_file(scope: CrownScope, path: &Path, text: &str) -> anyhow::Result<u64> {
-    let Some((temporary, written_rev)) = stage(scope, path, text)? else {
+    let Some((dir, temporary, written_rev)) = stage(scope, path, text)? else {
         anyhow::bail!("{} is not a regular file", path.display());
     };
     let result = (|| -> anyhow::Result<u64> {
-        if let Ok(md) = std::fs::symlink_metadata(path) {
-            if !md.file_type().is_file() {
-                anyhow::bail!("{} is not a regular file", path.display());
-            }
+        if dir.kind()?.is_some_and(|k| k != FileType::RegularFile) {
+            anyhow::bail!("{} is not a regular file", dir.shown.display());
         }
-        std::fs::rename(&temporary, path)?;
+        renameat(&dir.fd, &temporary, &dir.fd, &dir.name).map_err(std::io::Error::from)?;
         Ok(written_rev)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = dir.unlink(&temporary);
     }
     result
 }
@@ -1085,6 +1207,45 @@ mod tests {
         let (d, _) = s.write(&paths, CrownScope::Board, String::new(), None);
         assert!(matches!(d, Response::Err { .. }));
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not the board's\n");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A-H3 (T-1631): `.mesimon` swapped for a symlink after the directory
+    /// was opened carries no read, publish, replace or unlink outside it:
+    /// every name resolves against the descriptor held.
+    #[test]
+    fn a_board_directory_swapped_after_it_was_opened_carries_nothing_out() {
+        let (base, paths) = temp_paths("swap");
+        let file = paths.board_crown_file();
+        std::fs::write(&file, "inside\n").unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("CROWN.md"), "outside\n").unwrap();
+        let dir = DocDir::open(CrownScope::Board, &file, false).unwrap().unwrap();
+        let moved = base.join("repo/.mesimon-moved");
+        std::fs::rename(&paths.board_dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &paths.board_dir).unwrap();
+        let (mut held, _) = dir.open_regular().expect("the held directory's file");
+        let mut text = String::new();
+        held.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "inside\n", "read through the held directory");
+        let tmp = std::ffi::OsString::from(".t");
+        let fd = openat(
+            &dir.fd,
+            &tmp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+            Mode::from_raw_mode(0o644),
+        )
+        .unwrap();
+        std::fs::File::from(fd).write_all(b"replaced\n").unwrap();
+        renameat(&dir.fd, &tmp, &dir.fd, &dir.name).unwrap();
+        assert_eq!(std::fs::read_to_string(moved.join("CROWN.md")).unwrap(), "replaced\n");
+        dir.unlink(&dir.name).unwrap();
+        assert!(!moved.join("CROWN.md").exists());
+        assert_eq!(std::fs::read_to_string(outside.join("CROWN.md")).unwrap(), "outside\n");
+        // A fresh open refuses the link outright.
+        assert!(DocDir::open(CrownScope::Board, &file, false).is_err());
+        assert!(DocDir::open(CrownScope::Board, &file, true).is_err());
         let _ = std::fs::remove_dir_all(base);
     }
 }
