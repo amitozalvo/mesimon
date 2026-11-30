@@ -2454,3 +2454,186 @@ fn crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note() {
     });
     c.await_state(worker_id, "worker running after approval", |s| *s == SessionState::Running);
 }
+
+/// T-1593: agy's feedback survey drawn over a crown-started worker's
+/// witnessed plan is skipped once (`0`) on both of the crown's roads, the
+/// change sent back and the plain accept; and a park and a wake keep the
+/// witnessed plan the crown's to decide, under a fresh request.
+#[test]
+fn crown_decides_an_agy_plan_over_its_survey_and_across_a_park() {
+    use mesimon_core::board::{AgentProvider, CrownMode};
+    use mesimon_core::Principal;
+    use std::os::unix::fs::PermissionsExt;
+
+    const FAKE_AGY: &str = include_str!("../common/fake_agy.py");
+    let env = [
+        ("MESIMON_SLEEP_MIN_AGE_MS", "0"),
+        ("MESIMON_PANE_QUIET_MS", "600000"),
+        ("MESIMON_NOTIFY", "off"),
+        ("MESIMON_SOUND", "off"),
+    ];
+    let Some(h) = Harness::boot_staged("plan_agy_survey", None, &env, |owner, repo| {
+        init_repo(repo, "README.md", "agy survey fixture.\n");
+        let fake = owner.dir.join("fake_agy.py");
+        std::fs::write(&fake, FAKE_AGY).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = owner.dir.join("agy-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let trusted = serde_json::json!({ "trustedWorkspaces": [repo.display().to_string()] });
+        std::fs::write(home.join("settings.json"), trusted.to_string()).unwrap();
+        owner.set_env("MESIMON_AGY_BIN", &fake);
+        owner.set_env("MESIMON_AGY_HOME", &home);
+    }) else {
+        return;
+    };
+    let mut c = h.client("plan_agy_survey");
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    let crown_t = c.create_ticket("Crown");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
+    let crown = Principal::Agent { session: c.spawn_claude(crown_t) };
+    assert!(matches!(
+        c.request(Command::SetAgentProvider { provider: AgentProvider::Agy }),
+        Response::Ok
+    ));
+    let cue_dir = h.dir.join("agy-cue");
+    std::fs::create_dir_all(&cue_dir).unwrap();
+    let lines = |name: &str| -> Vec<serde_json::Value> {
+        std::fs::read_to_string(h.dir.join(name))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    };
+    let prompted = |how: &str, text: &str| {
+        lines("agy-prompts.jsonl").iter().any(|v| v["how"] == how && v["text"] == text)
+    };
+    let skips = || lines("agy-survey.jsonl").len();
+
+    let worker_t = c.create_ticket("Crown agy survey");
+    let key = c.board().ticket(worker_t).unwrap().short_key.clone();
+    let read = |c: &mut TestClient| {
+        let Response::AgentTicket { ticket } = c.send(
+            crown.clone(),
+            Command::AgentReadTicket { key: key.clone(), full: true, plan: true },
+        ) else {
+            panic!("read the worker's ticket")
+        };
+        ticket
+    };
+    let start = |c: &mut TestClient| {
+        let seen = read(c).seen;
+        c.send(
+            crown.clone(),
+            Command::AgentStartTicket {
+                key: key.clone(),
+                seen,
+                plan: false,
+                tier: None,
+                workspace: Some("worktree".into()),
+                expect_secs: None,
+            },
+        )
+    };
+    assert!(matches!(start(&mut c), Response::AgentStarted { .. }));
+    wait_until(Duration::from_secs(15), "crown agy worktree spawned", || {
+        c.board().live_agent(worker_t).is_some()
+    });
+    let worker = c.board().live_agent(worker_t).unwrap().id;
+    wait_until(Duration::from_secs(10), "crown agy opening prompt", || {
+        lines("agy-prompts.jsonl").iter().any(|v| v["text"] == "Crown agy survey")
+    });
+    let at_plan = |c: &mut TestClient, body: &str, why: &str| {
+        std::fs::write(cue_dir.join("auto-proposal"), body).unwrap();
+        c.await_state(worker, why, |s| *s == SessionState::RequiresAction { reason: Reason::Plan });
+        let view = read(c);
+        let needs = view.needs_you.clone().expect("the plan needs the crown");
+        assert_eq!(needs.detail, None, "{why}: a witnessed plan, not the pane's");
+        (view.seen, needs.request.expect("its request"))
+    };
+    let survey = || {
+        std::fs::write(cue_dir.join("survey"), "").unwrap();
+        wait_until(Duration::from_secs(5), "the survey is drawn", || {
+            !cue_dir.join("survey").exists()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+    };
+
+    // 1. The change sent back over the survey: `0` once, then the review.
+    let (seen, request) = at_plan(&mut c, "# Draft\n\nfirst take\n", "stopped on the draft");
+    survey();
+    let revised = c.send(
+        crown.clone(),
+        Command::AgentRevisePlan {
+            key: key.clone(),
+            seen,
+            request,
+            text: "Add the rollback.".into(),
+        },
+    );
+    assert!(
+        matches!(revised, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "input_sent"),
+        "{revised:?}"
+    );
+    wait_until(Duration::from_secs(10), "the change delivered", || {
+        prompted("turn", "[Rejected] proposal.md") && prompted("steer", "Add the rollback.")
+    });
+    assert_eq!(skips(), 1, "the survey's `0`, once");
+    c.await_state(worker, "running after the change", |s| *s == SessionState::Running);
+
+    // 2. The plain accept over the survey (the crown's press road).
+    let (seen, request) = at_plan(&mut c, "# Final\n\nwith rollback\n", "stopped on the final");
+    survey();
+    let accepted =
+        c.send(crown.clone(), Command::AgentAcceptPlan { key: key.clone(), seen, request });
+    assert!(
+        matches!(accepted, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "accepted"),
+        "{accepted:?}"
+    );
+    wait_until(Duration::from_secs(10), "the approval delivered", || {
+        prompted("turn", "[Approved] proposal.md")
+    });
+    assert_eq!(skips(), 2, "one `0` for this survey");
+    assert!(lines("agy-wrong-view.jsonl").is_empty(), "no key went into the survey but `0`");
+    c.await_state(worker, "running after the approval", |s| *s == SessionState::Running);
+
+    // 3. Park and wake on a witnessed plan: the crown's to decide again.
+    let (seen, parked) = at_plan(&mut c, "# Next\n\nafter the park\n", "stopped on the next");
+    assert!(matches!(
+        c.send(crown.clone(), Command::AgentSleepTicket { key: key.clone(), seen }),
+        Response::AgentTicketUpdated { .. }
+    ));
+    c.await_state(worker, "parked", |s| *s == SessionState::Sleeping);
+    assert!(matches!(start(&mut c), Response::AgentStarted { .. }));
+    c.await_state(worker, "woken onto its review", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    let mut woken = None;
+    wait_until(Duration::from_secs(10), "the review is the crown's card again", || {
+        let view = read(&mut c);
+        woken = view
+            .needs_you
+            .as_ref()
+            .filter(|n| n.detail.is_none())
+            .and_then(|n| n.request.clone().map(|r| (view.seen.clone(), r)));
+        woken.is_some()
+    });
+    let (seen, request) = woken.unwrap();
+    assert_ne!(request, parked, "a fresh request for the woken review");
+    assert!(request.ends_with("/proposal.md"), "{request}");
+    let accepted = c.send(crown, Command::AgentAcceptPlan { key: key.clone(), seen, request });
+    assert!(
+        matches!(accepted, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "accepted"),
+        "{accepted:?}"
+    );
+    wait_until(Duration::from_secs(10), "the woken approval delivered", || {
+        lines("agy-prompts.jsonl")
+            .iter()
+            .filter(|v| v["how"] == "turn" && v["text"] == "[Approved] proposal.md")
+            .count()
+            == 2
+    });
+}

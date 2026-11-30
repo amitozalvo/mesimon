@@ -2097,6 +2097,7 @@ impl Daemon {
             ArtifactView::Closed => "C-r",
             ArtifactView::Selected if accept => "y",
             ArtifactView::Selected => "n",
+            ArtifactView::Survey => "0",
         };
         if !crate::agents::agy::artifacts::current(rec, request) {
             return Err("artifact changed; read the current card");
@@ -2640,9 +2641,20 @@ impl Daemon {
                     let (view, accept) = match step {
                         DialogStep::OpenArtifacts => (ArtifactView::Closed, false),
                         DialogStep::ReviewArtifact { accept } => (ArtifactView::Selected, accept),
-                        DialogStep::Wait => return self.artifact_screen(&sid).map(|_| false),
+                        DialogStep::SkipSurvey => (ArtifactView::Survey, false),
+                        DialogStep::Wait => {
+                            if pending.walk.survey_skipped {
+                                pending.walk.survey_waits += 1;
+                            }
+                            return self.artifact_screen(&sid).map(|_| false);
+                        }
                         _ => return Err("artifact panel changed"),
                     };
+                    if view == ArtifactView::Survey {
+                        self.press_artifact_key(id, &pending.request, view, false)?;
+                        pending.walk.survey_skipped = true;
+                        return Ok(false);
+                    }
                     let board_accept =
                         accept && matches!(pending.by, Deliverer::BoardReview { .. });
                     if board_accept {
@@ -2673,9 +2685,9 @@ impl Daemon {
                             false
                         })
                     }
-                    DialogStep::OpenArtifacts | DialogStep::ReviewArtifact { .. } => {
-                        return Err("artifact changed")
-                    }
+                    DialogStep::OpenArtifacts
+                    | DialogStep::ReviewArtifact { .. }
+                    | DialogStep::SkipSurvey => return Err("artifact changed"),
                     DialogStep::EscapeNext => {
                         self.backend.dialog_key(&sid, DialogKey::Escape).map(|_| false)
                     }
@@ -3980,13 +3992,22 @@ impl Daemon {
                 // Retire the old card before attempting to replace the note.
                 observation.metadata_changed |= rec.agy_plan_request.take().is_some();
             }
+            // A review bound again at a wake (T-1593) stands only on the
+            // plan note it left: a note the person edited or deleted while
+            // the seat slept is theirs, never written over, and the review
+            // is the pane's.
+            let recovered = std::mem::take(&mut observation.agy_candidate_recovered);
             let note_saved = observation.plan.take().is_some_and(|text| {
-                self.saved_plan(id).as_ref() == Some(&text) || self.record_plan(id, text)
+                self.saved_plan(id).as_ref() == Some(&text)
+                    || (!recovered && self.record_plan(id, text))
             });
             let projection = candidate.filter(|_| note_saved);
             let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
                 return;
             };
+            if recovered && projection.is_none() {
+                rec.agy_artifact = mesimon_core::board::AgyArtifact::PaneOnly;
+            }
             let request = projection.as_ref().map(|(request, _)| request.clone());
             let detail = request.is_none().then(|| agy::artifacts::IN_PANE.to_owned());
             observation.metadata_changed |= rec.agy_plan_request != request || rec.detail != detail;
@@ -7289,6 +7310,8 @@ enum DialogStep {
     ReviewArtifact {
         accept: bool,
     },
+    /// `0` on agy's feedback survey drawn over the review (T-1593), once.
+    SkipSurvey,
     Reject,
     Paste {
         question: usize,
@@ -7307,6 +7330,10 @@ struct Walk {
     review_pane: Option<String>,
     decision_seen: bool,
     artifacts_opened: bool,
+    /// agy's feedback survey had its `0` (T-1593), and the passes since
+    /// that still read it: a slow repaint has two before the walk stops.
+    survey_skipped: bool,
+    survey_waits: u8,
     pasted: Vec<usize>,
     toggled: Option<(usize, usize)>,
     /// The row a plan sent back's last arrow put the cursor on (T-943).
@@ -7375,6 +7402,8 @@ enum Miss {
     /// The plan dialog's feedback field holds words that are not the
     /// crown's (T-943): a person's, never added to or submitted.
     FieldTouched,
+    /// agy's feedback survey still stands after its `0` (T-1593).
+    AgySurvey,
 }
 impl Miss {
     fn word(self) -> &'static str {
@@ -7386,6 +7415,7 @@ impl Miss {
             Miss::AnswerDiffers => "answer_differs",
             Miss::CursorMoved => "cursor_moved",
             Miss::FieldTouched => "field_touched",
+            Miss::AgySurvey => AGY_SURVEY_OPEN,
         }
     }
 }
@@ -7530,6 +7560,10 @@ const CHANGE_LEFT_TYPED: &str = "change typed, not sent: the same change sends i
 /// after `steps` keys says the cursor is no longer where the dialog opened,
 /// and one whose plan change was pasted (`typed`, T-1432) says the words
 /// are in the field, unsent.
+/// The receipt's word for agy's feedback survey that stands after its skip
+/// (T-1593), on the dialog walk and on the crown's accept alike.
+pub(super) const AGY_SURVEY_OPEN: &str = "agy_survey_open";
+
 fn walk_reason(reason: &str, steps: u8, typed: bool) -> String {
     if typed {
         format!("{reason}; {CHANGE_LEFT_TYPED}")
@@ -8632,6 +8666,9 @@ fn agy_dialog_step(
             Some(ArtifactView::Closed) if walk.artifacts_opened => Ok(DialogStep::Wait),
             Some(ArtifactView::Closed) => Ok(DialogStep::OpenArtifacts),
             Some(ArtifactView::Selected) => Ok(DialogStep::ReviewArtifact { accept }),
+            Some(ArtifactView::Survey) if !walk.survey_skipped => Ok(DialogStep::SkipSurvey),
+            Some(ArtifactView::Survey) if walk.survey_waits < 2 => Ok(DialogStep::Wait),
+            Some(ArtifactView::Survey) => Err(Miss::AgySurvey),
             None => Err(Miss::ShapeUnrecognised),
         };
     }
@@ -9360,6 +9397,39 @@ mod tests {
     /// A walk that has pasted into the first question's text row.
     fn pasted() -> Walk {
         Walk { pasted: vec![0], ..Walk::default() }
+    }
+
+    /// T-1593: agy's feedback survey over the one review is skipped once,
+    /// waited out over a slow repaint, then the walk opens the review; a
+    /// survey that stands stops the walk in its own word.
+    #[test]
+    fn agy_plan_walk_skips_the_feedback_survey_once() {
+        let dialog = api::Dialog {
+            request: "agy-plan/conversation/nonce:stamp/proposal.md".into(),
+            content: api::DialogContent::Plan { markdown: "# Plan".into() },
+        };
+        let survey = "1 artifact · /artifact to review\n How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n/…/repo | Gemini 4 Carbon | ░░░░\n";
+        let closed = "1 artifact · /artifact to review\n──────────\n>\n──────────\n/…/repo | Gemini 4 Carbon | ░░░░\n";
+        let panel = "1 artifact · /artifact to review\n──────────\n>\n──────────\nAction required (1 left)\n› □ new proposal.md   open  approve reject\n\nKeyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview  esc Done\n";
+        let change = api::DialogAnswer::Text { text: "Split it".into() };
+        for answer in [api::DialogAnswer::Accept, change] {
+            let accept = matches!(answer, api::DialogAnswer::Accept);
+            let step = |screen: &str, walk: &Walk| agy_dialog_step(&dialog, &answer, screen, walk);
+            assert_eq!(step(survey, &Walk::default()), Ok(DialogStep::SkipSurvey));
+            let skipped = Walk { survey_skipped: true, ..Walk::default() };
+            assert_eq!(step(survey, &skipped), Ok(DialogStep::Wait));
+            let waited = Walk { survey_waits: 1, ..skipped.clone() };
+            assert_eq!(step(survey, &waited), Ok(DialogStep::Wait));
+            let stuck = Walk { survey_waits: 2, ..skipped.clone() };
+            assert_eq!(step(survey, &stuck), Err(Miss::AgySurvey));
+            assert_eq!(Miss::AgySurvey.word(), "agy_survey_open");
+            assert_eq!(step(closed, &skipped), Ok(DialogStep::OpenArtifacts));
+            let opened = Walk { artifacts_opened: true, ..skipped.clone() };
+            assert_eq!(step(closed, &opened), Ok(DialogStep::Wait));
+            assert_eq!(step(panel, &opened), Ok(DialogStep::ReviewArtifact { accept }));
+        }
+        // The review still stands under the survey.
+        assert!(agy_dialog_shape(&dialog, survey));
     }
     fn question() -> api::Dialog {
         api::Dialog {
@@ -14859,6 +14929,172 @@ mod t1476_tests {
         assert_eq!(member_notes.len(), 1);
         assert!(member_crown.is_empty());
         assert!(matches!(d.control_note(&member, &tid, "crown:global"), Reply::Rejected { .. }));
+    }
+}
+
+#[cfg(test)]
+mod t1593_tests {
+    use super::*;
+
+    /// T-1593: a parked agy seat's one witnessed review is the card again at
+    /// its wake, over the plan note it left; a note the person edited or
+    /// deleted while it slept is theirs, never written over, and the review
+    /// is the pane's.
+    #[test]
+    fn a_woken_agy_review_stands_only_on_the_plan_note_it_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy_home = dir.path().join("agy-home");
+        let lead = "11111111-2222-4333-8444-555555555555";
+        let conv_dir = agy_home.join("brain").join(lead);
+        let logs = conv_dir.join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        crate::agents::agy::with_test_home(&agy_home, || {
+            let conv_dir = conv_dir.canonicalize().unwrap();
+            let transcript = logs.canonicalize().unwrap().join("transcript_full.jsonl");
+            let proposal = conv_dir.join("proposal.md");
+            let body = "# Proposal\n\nKeep the binding strict.";
+            std::fs::write(&proposal, body).unwrap();
+            std::fs::write(
+                conv_dir.join("proposal.md.metadata.json"),
+                r#"{"userFacing":true,"requestFeedback":true}"#,
+            )
+            .unwrap();
+            let steps = format!(
+                "{}\n{}\n",
+                serde_json::json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                    "content": "<USER_REQUEST>\nDraft\n</USER_REQUEST>"}),
+                serde_json::json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "write_file", "args": {"Path": proposal,
+                        "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}}}]}),
+            );
+            std::fs::write(&transcript, steps).unwrap();
+
+            let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+            d.queued.clear();
+            let ticket = ulid::Ulid(99);
+            let t: Ticket = serde_json::from_value(serde_json::json!({
+                "id": ticket.to_string(), "short_key": "T-99", "title": "Proposal",
+                "column": "TODO", "order": "b", "created_at": "@0"
+            }))
+            .unwrap();
+            std::fs::create_dir_all(d.paths.board_dir.join("board/tickets/T-99/notes")).unwrap();
+            d.board.tickets.push(t);
+            let id = uuid::Uuid::from_u128(0x99);
+            let mut worker = SessionRecord::new(
+                id,
+                SessionKind::Agy,
+                ticket,
+                vec!["agy".into()],
+                dir.path().display().to_string(),
+                SessionState::RequiresAction { reason: Reason::Plan },
+            );
+            worker.agy_conversation_id = Some(lead.into());
+            worker.transcript_path = Some(transcript.to_string_lossy().into_owned());
+            d.board.sessions.push(worker);
+
+            let hook = |d: &mut Daemon, event: &str, payload: serde_json::Value| {
+                let header = serde_json::json!({"v": 1, "session": id.to_string(), "event": event});
+                d.on_hook(
+                    crate::ingest::parse_frame(format!("{header}\n{payload}").as_bytes()).unwrap(),
+                );
+            };
+            let witness = |d: &mut Daemon| {
+                hook(
+                    d,
+                    crate::agents::agy::POST_TOOL_USE,
+                    serde_json::json!({
+                        "conversationId": lead,
+                        "artifactDirectoryPath": conv_dir,
+                        "toolCall": {"id": "w1", "name": "write_file", "args": {
+                            "Path": proposal,
+                            "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}
+                        }}
+                    }),
+                );
+            };
+            let reviewing = |d: &mut Daemon| {
+                hook(
+                    d,
+                    crate::agents::agy::TITLE,
+                    serde_json::json!({
+                        "conversation_id": lead, "cycle_mode": "auto",
+                        "agent_state": "reviewing", "artifact_count": 1
+                    }),
+                );
+            };
+            let park = |d: &mut Daemon| {
+                let rec = d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+                rec.set_state(SessionState::Sleeping);
+                rec.set_state(SessionState::Spawning);
+                assert!(rec.agy_parked_review.is_some(), "the park keeps the bound review");
+                d.close_agy_dialog(id, DialogEdge::Closed);
+                let rec = d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+                rec.set_state(SessionState::RequiresAction { reason: Reason::Plan });
+            };
+            let request = |d: &Daemon| d.board.session(id).and_then(|s| s.agy_plan_request.clone());
+            let detail = |d: &Daemon| d.board.session(id).and_then(|s| s.detail.clone());
+
+            witness(&mut d);
+            reviewing(&mut d);
+            let first = request(&d).expect("the witnessed review is the card");
+            let note = d.board.session(id).and_then(|s| s.plan_note).expect("its plan note");
+            assert_eq!(d.saved_plan(id).as_deref(), Some(body));
+
+            // The wake, note unchanged: the card again, under a fresh request.
+            park(&mut d);
+            reviewing(&mut d);
+            let woken = request(&d).expect("bound again at the wake");
+            assert_ne!(woken, first);
+            assert_eq!(d.control_plan(id).map(|(r, _)| r.to_owned()), Some(woken.clone()));
+            assert_eq!(detail(&d), None);
+
+            // The person edits the note while the seat sleeps: the edit lets
+            // the claim go, and the woken review is the pane's.
+            park(&mut d);
+            let rev = d.board.ticket(ticket).and_then(|t| t.note(note)).map(|n| n.rev);
+            let edited = "# My own words";
+            let written = d.write_note(ticket, Some(note), edited.into(), rev, &Principal::Local);
+            assert!(matches!(written, Response::NoteWritten { .. }), "{written:?}");
+            assert!(d.board.session(id).unwrap().agy_parked_review.is_none());
+            reviewing(&mut d);
+            assert_eq!(request(&d), None);
+            assert_eq!(detail(&d).as_deref(), Some(crate::agents::agy::artifacts::IN_PANE));
+            assert_eq!(d.saved_plan(id).as_deref(), Some(edited), "the person's words stand");
+
+            // A claim that outlived an edit (an older daemon's, a write the
+            // claim never heard of) still finds the note changed at the wake.
+            witness(&mut d);
+            reviewing(&mut d);
+            assert!(request(&d).is_some(), "a fresh witness writes its own note");
+            park(&mut d);
+            let rev = d.board.ticket(ticket).and_then(|t| t.note(note)).map(|n| n.rev);
+            let _ = d.write_note(ticket, Some(note), "# Changed".into(), rev, &Principal::Local);
+            let rec = d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            rec.agy_parked_review = Some(woken);
+            reviewing(&mut d);
+            assert_eq!(request(&d), None);
+            assert_eq!(d.saved_plan(id).as_deref(), Some("# Changed"));
+
+            // The note deleted while it sleeps: nothing is written back. A
+            // new turn first, since the refused wake left the review the pane's.
+            hook(
+                &mut d,
+                crate::agents::agy::PRE_INVOCATION,
+                serde_json::json!({
+                    "conversationId": lead, "invocationNum": 0
+                }),
+            );
+            witness(&mut d);
+            reviewing(&mut d);
+            let note = d.board.session(id).and_then(|s| s.plan_note).expect("its plan note");
+            park(&mut d);
+            let rev = d.board.ticket(ticket).and_then(|t| t.note(note)).map(|n| n.rev);
+            let _ = d.write_note(ticket, Some(note), String::new(), rev, &Principal::Local);
+            assert!(d.board.session(id).unwrap().agy_parked_review.is_none());
+            reviewing(&mut d);
+            assert_eq!(request(&d), None);
+            assert!(d.board.ticket(ticket).and_then(|t| t.note(note)).is_none());
+        });
     }
 }
 

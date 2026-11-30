@@ -885,6 +885,11 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
 
     let (mut sessions, sessions_write_barred) = load_sessions(&paths.sessions_file(), &mut notices);
     for seat in sessions.iter_mut().filter(|s| s.kind == SessionKind::Agy) {
+        // A parked review waits for its own wake alone (T-1593).
+        use mesimon_core::board::SessionState;
+        if !matches!(seat.state, SessionState::Sleeping | SessionState::Spawning) {
+            seat.agy_parked_review = None;
+        }
         if seat.on_plan_dialog() && seat.agy_review_count == 0 {
             seat.agy_plan_request = None;
             seat.agy_review_count = 1;
@@ -2143,6 +2148,44 @@ pub(crate) mod tests {
         assert!(l.sessions_write_barred);
         assert_eq!(l.notices.iter().filter(|n| n.kind == "future_version").count(), 2);
         assert!(l.notices[0].text.contains("99"), "{}", l.notices[0].text);
+        cleanup(&dir, &paths);
+    }
+
+    /// T-1593: a parked agy review is kept at load only on a seat that
+    /// still waits for its wake.
+    #[test]
+    fn load_keeps_a_parked_agy_review_only_for_its_wake() {
+        use mesimon_core::board::{SessionKind, SessionState};
+        let (dir, paths) = scratch("parked-review");
+        let mut board = load_with(&paths, false).unwrap().board;
+        for state in [
+            SessionState::Sleeping,
+            SessionState::Spawning,
+            SessionState::Exited { reason: mesimon_core::board::ExitReason::Killed },
+        ] {
+            let mut seat = SessionRecord::new(
+                uuid::Uuid::new_v4(),
+                SessionKind::Agy,
+                ulid::Ulid::new(),
+                vec!["agy".into()],
+                dir.display().to_string(),
+                state,
+            );
+            seat.agy_parked_review = Some("agy-plan/a/n:s/p.md".into());
+            board.sessions.push(seat);
+        }
+        save_sessions(&paths, &board).unwrap();
+        let kept: Vec<_> = load(&paths)
+            .unwrap()
+            .board
+            .sessions
+            .iter()
+            .map(|s| (s.state.clone(), s.agy_parked_review.is_some()))
+            .collect();
+        assert_eq!(kept.iter().filter(|(_, k)| *k).count(), 2, "{kept:?}");
+        assert!(kept
+            .iter()
+            .all(|(s, k)| *k == matches!(s, SessionState::Sleeping | SessionState::Spawning)));
         cleanup(&dir, &paths);
     }
 

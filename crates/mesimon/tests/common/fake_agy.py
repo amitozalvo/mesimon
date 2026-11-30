@@ -111,6 +111,12 @@ def step(conversation, record):
         out.write(json.dumps({"status": "DONE", "created_at": at, **record}) + "\n")
 
 
+def review_file(conversation):
+    # The pending review a conversation's resume finds again (T-1593): agy
+    # 1.5.20 came back from T-1586's wake at `1 artifact · /artifact to review`.
+    return os.path.join(HERE, "agy-review-" + str(conversation) + ".json")
+
+
 def log(name, record):
     with open(os.path.join(HERE, name), "a") as out:
         out.write(json.dumps(record) + "\n")
@@ -457,6 +463,19 @@ def main():
                 rows.append("esc to cancel")
         elif st.get("artifact_detail"):
             rows = ["proposal.md", "", "# Proposal", "", "↑/↓ Scroll · esc Back"]
+        elif st.get("survey"):
+            # agy 1.5.20's feedback survey as T-1586's pane drew it (T-1593):
+            # the composer box gone, the survey under the review's count.
+            rows = ["  fake agy 1.5.9", ""] + st["history"][-8:]
+            if st.get("review"):
+                count = len(st["artifacts"])
+                rows.append(" " * 20 + f"{count} {'artifact' if count == 1 else 'artifacts'} · /artifact to review")
+            rows.extend([
+                " How's the CLI experience so far? Help us improve:",
+                " [1] Good  [2] Fine  [3] Bad  [0] Skip",
+                "/…/repo | Example | ░░░░░░░░░░",
+            ])
+            cursor = (len(rows) - 2, 0)
         else:
             rows = ["  fake agy 1.5.9", ""] + st["history"][-8:]
             for words in st["queued"]:
@@ -698,6 +717,13 @@ def main():
         if lazy:
             log("agy-input.jsonl", {"hex": data.hex(), "panel": panel or bool(closing_until),
                                     "modal": st["sign_in"] or st["dialog"]})
+        if st.get("survey"):
+            if data == b"0":
+                st["survey"] = False
+                log("agy-survey.jsonl", {"key": "0"})
+            else:
+                log("agy-wrong-view.jsonl", data.hex())
+            return True
         if st.get("artifact_detail"):
             if data == b"\x1b":
                 st["artifact_detail"] = False
@@ -757,6 +783,8 @@ def main():
                     continue
                 name = st["artifacts"].pop(st["review_cursor"])
                 st["review"] = None
+                if os.path.exists(review_file(st["conversation"])):
+                    os.remove(review_file(st["conversation"]))
                 begin(f"[{decision}] {name}", "turn")
                 if st["artifacts"]:
                     st.update(review="closed", review_cursor=0, working=False)
@@ -857,6 +885,13 @@ def main():
             report("initializing")
         elif not st["sign_in"]:
             report("idle")
+        # A resumed conversation with a review still pending reports it.
+        if st["conversation"] and os.path.isfile(review_file(st["conversation"])):
+            saved = json.load(open(review_file(st["conversation"])))
+            st.update(artifacts=saved["artifacts"], review_mode=saved["review_mode"],
+                      review_cursor=0, review="closed", working=False)
+            paint()
+            report("reviewing")
         paint()
         pending = b""
         deadline = time.time() + 120
@@ -926,6 +961,9 @@ def main():
                 os.remove(cue_path)
                 if cue == "signed-in":
                     st["sign_in"] = False
+                    paint()
+                elif cue == "survey":
+                    st["survey"] = True
                     paint()
                 elif cue in ("plan", "plan-pair"):
                     artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
@@ -1022,6 +1060,8 @@ def main():
                             }}})
                     st["review"] = "closed"
                     st["working"] = False
+                    with open(review_file(st["conversation"]), "w") as saved:
+                        json.dump({"artifacts": st["artifacts"], "review_mode": "auto"}, saved)
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
                     paint()
                     report("reviewing")

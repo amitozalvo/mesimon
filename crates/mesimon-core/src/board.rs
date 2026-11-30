@@ -485,6 +485,13 @@ pub struct SessionRecord {
     /// agy's last count of outstanding reviews. Only fresh writes identify a row.
     #[serde(default, skip_serializing_if = "crate::board::zero_reviews")]
     pub agy_review_count: u64,
+    /// The single witnessed review this seat was parked on (T-1593): its
+    /// request, kept from `Sleeping` through the wake's `Spawning`, so the
+    /// woken agy's report of the same pending review can be bound again
+    /// once the file, the transcript and the plan note prove it unchanged.
+    /// Let go at any other state without a pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_parked_review: Option<String>,
     /// The artifacts agy marks as meant for the person that this seat wrote
     /// since its notes were last written (T-1410), each bound to the lead
     /// conversation it was written in, so a `/clear` or `/resume` onto
@@ -911,6 +918,7 @@ impl SessionRecord {
             agy_plan_request: None,
             agy_artifact: AgyArtifact::Unseen,
             agy_review_count: 0,
+            agy_parked_review: None,
             agy_touched: Vec::new(),
             agy_pending: Vec::new(),
             agy_witness: 0,
@@ -1003,6 +1011,18 @@ impl SessionRecord {
             self.unrecognized_claude_failure = false;
         }
         if self.kind == SessionKind::Agy && (!state.has_pane() || state == SessionState::Spawning) {
+            // A park keeps a single bound review for the wake (T-1593); a
+            // wake's spawn keeps what the park kept; any other departure
+            // (an exit, a death, a loss) lets it go.
+            if state == SessionState::Sleeping {
+                if self.on_plan_dialog() && self.agy_review_count == 1 {
+                    if let Some(request) = self.agy_plan_request.take() {
+                        self.agy_parked_review = Some(request);
+                    }
+                }
+            } else if state != SessionState::Spawning {
+                self.agy_parked_review = None;
+            }
             self.agy_review_count = 0;
             self.agy_artifact = AgyArtifact::Unseen;
             self.agy_plan_request = None;
@@ -5590,6 +5610,56 @@ mod tests {
         }"#;
         let rec: SessionRecord = serde_json::from_str(m1_exited).unwrap();
         assert_eq!(rec.state, SessionState::Exited { reason: ExitReason::Killed });
+    }
+
+    /// T-1593: a park keeps an agy seat's single bound review for the wake,
+    /// the wake's spawn keeps it, and every other departure lets it go; an
+    /// unbound review or a count of two parks nothing. It rides the file.
+    #[test]
+    fn set_state_parks_only_a_single_bound_agy_review() {
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        let seat = |count: u64, request: Option<&str>| {
+            let mut rec = SessionRecord::new(
+                uuid::Uuid::nil(),
+                SessionKind::Agy,
+                ulid::Ulid(1),
+                vec!["agy".into()],
+                "/tmp".into(),
+                plan.clone(),
+            );
+            rec.agy_review_count = count;
+            rec.agy_plan_request = request.map(str::to_owned);
+            rec
+        };
+        let mut rec = seat(1, Some("agy-plan/a/n:s/p.md"));
+        rec.set_state(SessionState::Sleeping);
+        assert_eq!(rec.agy_parked_review.as_deref(), Some("agy-plan/a/n:s/p.md"));
+        assert_eq!((rec.agy_plan_request.as_deref(), rec.agy_review_count), (None, 0));
+        let line = serde_json::to_string(&rec).unwrap();
+        let back: SessionRecord = serde_json::from_str(&line).unwrap();
+        assert_eq!(back.agy_parked_review, rec.agy_parked_review);
+        rec.set_state(SessionState::Spawning);
+        assert!(rec.agy_parked_review.is_some(), "the wake's spawn keeps it");
+        for gone in [
+            SessionState::Exited { reason: ExitReason::Killed },
+            SessionState::Exited { reason: ExitReason::Crashed },
+        ] {
+            let mut rec = seat(1, Some("agy-plan/a/n:s/p.md"));
+            rec.set_state(SessionState::Sleeping);
+            rec.set_state(gone.clone());
+            assert!(rec.agy_parked_review.is_none(), "{gone:?}");
+        }
+        for (count, request) in [(1, None), (2, Some("agy-plan/a/n:s/p.md"))] {
+            let mut rec = seat(count, request);
+            rec.set_state(SessionState::Sleeping);
+            assert!(rec.agy_parked_review.is_none(), "{count} {request:?}");
+        }
+        let mut idle = seat(1, Some("agy-plan/a/n:s/p.md"));
+        idle.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        idle.set_state(SessionState::Sleeping);
+        assert!(idle.agy_parked_review.is_none(), "off the plan dialog");
+        // An older file has no such field.
+        assert!(!serde_json::to_string(&seat(0, None)).unwrap().contains("agy_parked_review"));
     }
 
     /// T-957 round 10: the held call is let go on every departure written

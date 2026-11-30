@@ -54663,3 +54663,68 @@ the ticket's, and the pointer got no tip there.
 - Giving tagless crown-touched worker cards a second `.card-line` row: unnecessary for T-1596 once `CrownWord` suppression + `@container (max-width: 400px)` landed, and kept 1-row per `T-1219` / `T-886` (`O3`).
 
 **Tests:** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (83 passed) and `python3 -B ci/test-run.py -- node web/mesophon/ux.test.js` (104/104 Chromium + WebKit UX cases including `layout-batch1` across `195px`, `375×667`, `390×844`, `430×932`, `768×1024`, `1440×950` and full 15-theme contrast + single-accent sweep).
+## agy plan decided over its feedback survey and across a park (T-1593, 2026-11-30)
+
+Two failures seen on T-1586 (2026-11-29) kept the crown from deciding a witnessed agy plan.
+
+- **The survey.** agy 1.5.20 sometimes draws a feedback survey **in the place of its whole
+  composer box**, under the review's count. This is T-1586's pane as the crown's `sample_agent`
+  caught it:
+  ```
+                                                  1 artifact · /artifact to review
+   How's the CLI experience so far? Help us improve:
+   [1] Good  [2] Fine  [3] Bad  [0] Skip
+  …ss-verbose-transcript | ⎇ msmn/T-1586-clean… | Gemini 4 Carbon (Hi… | █████░░░░
+  ```
+  `artifact_view` found no box and returned `shape_unrecognised` on both crown roads.
+  - It now reads that screen, from the tail only, as `ArtifactView::Survey`. The rule: the count,
+    the two survey rows, then at most three status lines, with no rule, panel, busy footer or
+    non-review mode badge. An older box in scrollback cannot hide the survey.
+  - Both roads press `0` once (`press_review_key` admits `"0"`, refused while a person is attached
+    or the pane is in a mode):
+    - the dialog walk, used by `accept_plan(change=…)` and the phone: `DialogStep::SkipSurvey`,
+      `Walk.survey_skipped`;
+    - the crown's plain-accept press: `crownplan::AgyWalk.survey_skipped`. The pass that pressed
+      the `0` is not counted as a try.
+  - A survey still standing after the skip ends the walk as `agy_survey_open`. The dialog walk
+    allows two slow repaints first; the press road gets its tries.
+- **Park and wake.** `set_state` wipes an agy seat's review at every departure without a pane, so
+  a woken seat that reported the same single review read `review in agy's pane`. That refused
+  `accept_plan` and `ask_agent`.
+  - A park (`Sleeping`) now keeps a single bound review's request in `agy_parked_review`, a new
+    persisted `#[serde(default)]` field. The wake's `Spawning` keeps it; `Exited` and a load onto
+    any state but `Sleeping` or `Spawning` let it go.
+  - The wake's first `reviewing` report takes the field. With a count of one, it binds the review
+    again under a fresh nonce and anchor. The bind needs `artifacts::still_open`, the same proofs
+    as the daemon restart's `recover()`: the inode revision, the sidecars, and the transcript
+    after the request's anchor.
+  - A recovered candidate (`HookObservation::agy_candidate_recovered`) projects only over the
+    plan note it left. It never calls `record_plan`, so a note the person edited or deleted while
+    the seat slept stays theirs, and the review stays the pane's. The note edit or delete also
+    clears the field.
+  - The field is also cleared by:
+    - `end_review` (a prompt, `/clear`, `/resume`);
+    - an automatic `PRE_INVOCATION` (a wake that carried words);
+    - a non-review `Stop`;
+    - a fresh plan witness.
+- **Refuted:**
+  - *`"showFeedbackSurvey": false` in the session-only `--settings`.* agy 1.5.20 accepts the key,
+    but `true` did not force a survey in a scratch pane, so `false` cannot be shown to suppress
+    one. An unknown key is a launch error (`--settings: unknown setting "zzzBogusSetting"`), so
+    any agy without it would refuse every launch.
+  - *Pressing `0` on any shape but the measured one.*
+  - *Keeping `agy_plan_request` itself across a park.* Too many readers take it as a card that is
+    live now.
+  - *Having `record_plan` write the woken review's note.* It would overwrite a person's edit.
+- **Run:**
+  - `cargo ut`: 7 binaries green.
+  - `agy_e2e::`: 61 passed.
+  - `plan_accept_e2e::`: 28 passed on hooks. Its two agy crown cases also ran on mod: 2 passed.
+  - The crown accept e2es in `crown_e2e` and `crown_rules_e2e`: 5 passed.
+  - `crown_decides_an_agy_plan_over_its_survey_and_across_a_park` is new. With the rebind
+    disabled it timed out at "the review is the crown's card again" (mutation check, restored).
+  - No reruns.
+- **Owed:**
+  - `sessions.json` gains a field, so the full workspace suite runs after the merge, on the
+    crown's ask.
+  - No rig case: the change makes an existing tool's walk succeed and adds one receipt word.

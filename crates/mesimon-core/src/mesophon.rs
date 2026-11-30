@@ -1221,9 +1221,11 @@ pub enum Reply {
     Delivery {
         status: String,
         /// Why a dialog answer is `unknown`: `label_not_found`,
-        /// `label_wrapped`, `shape_unrecognised`, `deadline`, `state_changed`
-        /// or `pane_unreachable`, and `; cursor moved` when keys had already
-        /// gone in. Absent everywhere else, and from an older host.
+        /// `label_wrapped`, `shape_unrecognised`, `deadline`, `state_changed`,
+        /// `pane_unreachable` or `agy_survey_open` (agy's feedback survey
+        /// stood over the review after its skip, T-1593), and `; cursor
+        /// moved` when keys had already gone in. Absent everywhere else,
+        /// and from an older host.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         /// A prompt that took the place of queued words says whose (T-568).

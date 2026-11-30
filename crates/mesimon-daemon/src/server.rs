@@ -18591,6 +18591,18 @@ impl Daemon {
         };
         if matches!(response, Response::NoteWritten { .. }) {
             if note.is_some() {
+                // A parked seat's review (T-1593) is bound again at its wake
+                // only over the plan note it left: an edit or a deletion of
+                // that note while it sleeps ends the claim.
+                let mut unparked = false;
+                for s in self.board.sessions.iter_mut() {
+                    if s.ticket == ticket && s.plan_note == note {
+                        unparked |= s.agy_parked_review.take().is_some();
+                    }
+                }
+                if unparked {
+                    self.persist_sessions();
+                }
                 if let Some(rec) = self
                     .board
                     .pane_target(ticket)
@@ -20363,7 +20375,7 @@ impl Daemon {
         &mut self,
         session: uuid::Uuid,
         request: Option<&str>,
-        agy_opened: Option<&mut bool>,
+        agy: Option<&mut crownplan::AgyWalk>,
     ) -> Result<ulid::Ulid, &'static str> {
         let Some(rec) = self.board.session(session) else {
             return Err("no such session");
@@ -20393,13 +20405,23 @@ impl Daemon {
                 let request = request.ok_or("open the current plan to decide it")?;
                 let view =
                     artifact_view(&screen.lines.join("\n"), request).ok_or(NOT_RECOGNISED)?;
-                if view == ArtifactView::Closed && agy_opened.as_deref() == Some(&true) {
+                let mut agy = agy;
+                // agy's feedback survey over the review (T-1593): its `0`
+                // once, and the walk on to the review once it is gone.
+                if view == ArtifactView::Survey {
+                    if let Some(walk) = agy.as_deref_mut().filter(|w| !w.survey_skipped) {
+                        self.press_artifact_key(session, request, view, false)?;
+                        walk.survey_skipped = true;
+                    }
+                    return Err(crownplan::SKIPPED_SURVEY);
+                }
+                if view == ArtifactView::Closed && agy.as_deref().is_some_and(|w| w.opened) {
                     return Err("opening artifact review");
                 }
                 self.press_artifact_key(session, request, view, true)?;
                 if view != ArtifactView::Selected {
-                    if let Some(opened) = agy_opened {
-                        *opened = true;
+                    if let Some(walk) = agy {
+                        walk.opened = true;
                     }
                     return Err("opening artifact review");
                 }

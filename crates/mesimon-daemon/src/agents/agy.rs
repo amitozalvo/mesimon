@@ -893,7 +893,9 @@ impl Agy {
             PRE_INVOCATION => {
                 let first = !automatic
                     && payload.get("invocationNum").and_then(Value::as_u64).unwrap_or(0) == 0;
-                if first || record.agy_review_count > 0 {
+                // A wake that carried words (T-1593) ends the parked review
+                // too: its turn answers it, whatever the report says next.
+                if first || record.agy_review_count > 0 || record.agy_parked_review.is_some() {
                     result.metadata_changed |= artifacts::end_review(record);
                 }
                 // A turn that ended with no `Stop` (an Esc, T-1233) still
@@ -936,6 +938,7 @@ impl Agy {
                         AgyArtifact::Named(_) | AgyArtifact::PaneOnly => AgyArtifact::PaneOnly,
                     };
                     record.agy_plan_request = None;
+                    record.agy_parked_review = None;
                     result.metadata_changed = true;
                 }
             }
@@ -948,6 +951,7 @@ impl Agy {
             STOP => {
                 result.agy_artifacts = artifacts::owe_touched(record);
                 result.metadata_changed |= !result.agy_artifacts.is_empty();
+                result.metadata_changed |= record.agy_parked_review.take().is_some();
                 record.agy_review_count = 0;
                 result.signal = stop_signal(payload, record);
                 if matches!(
@@ -2367,6 +2371,158 @@ mod tests {
             Agy.parse_hook(&idle, &mut rec).signal,
             Some(Signal::TurnEnded { outcome: TurnOutcome::Interrupted })
         );
+    }
+
+    /// T-1593: a park keeps the seat's one witnessed review, and the wake's
+    /// report of it binds it again, under a fresh request, only while the
+    /// file, its sidecars and the transcript prove it the same open review.
+    #[test]
+    fn a_parked_review_is_bound_again_at_its_wake_only_while_it_stands() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_home(root.path(), || {
+            let brain = root.path().join("brain");
+            let dir = brain.join(ID);
+            let logs = dir.join(".system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let transcript = logs.canonicalize().unwrap().join("transcript_full.jsonl");
+            let proposal = dir.join("proposal.md");
+            let write = json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "write_file", "args": {
+                    "Path": proposal,
+                    "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}
+                }}]
+            });
+            let base = format!(
+                "{}\n{write}\n",
+                json!({
+                    "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                    "content": "<USER_REQUEST>\nDraft proposal\n</USER_REQUEST>"
+                })
+            );
+            std::fs::write(
+                dir.join("proposal.md.metadata.json"),
+                r#"{"userFacing":true,"requestFeedback":true}"#,
+            )
+            .unwrap();
+            let post = frame(
+                POST_TOOL_USE,
+                json!({
+                    "conversationId": ID,
+                    "artifactDirectoryPath": dir,
+                    "toolCall": {"id": "w1", "name": "write_file", "args": {
+                        "Path": proposal,
+                        "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}
+                    }}
+                }),
+            );
+            let title = |state: &str, count: u64| {
+                frame(
+                    TITLE,
+                    json!({
+                        "conversation_id": ID, "cycle_mode": "auto",
+                        "agent_state": state, "artifact_count": count,
+                    }),
+                )
+            };
+            let mut rec = record(SessionState::Running);
+            rec.agy_conversation_id = Some(ID.into());
+            rec.transcript_path = Some(transcript.to_string_lossy().into_owned());
+            // A fresh witnessed stop on `proposal.md`, then the park and the
+            // wake's spawn: the request is the park's to keep.
+            let park = |rec: &mut SessionRecord| -> String {
+                std::fs::write(&transcript, &base).unwrap();
+                std::fs::write(&proposal, "# The proposal\n").unwrap();
+                rec.set_state(SessionState::Running);
+                let turn = json!({"conversationId": ID, "invocationNum": 0});
+                let _ = Agy.parse_hook(&frame(PRE_INVOCATION, turn), rec);
+                let _ = Agy.parse_hook(&post, rec);
+                let (request, _) = Agy
+                    .parse_hook(&title("reviewing", 1), rec)
+                    .agy_candidate
+                    .expect("a witnessed single review");
+                rec.set_state(SessionState::RequiresAction { reason: Reason::Plan });
+                rec.agy_plan_request = Some(request.clone());
+                rec.set_state(SessionState::Sleeping);
+                assert_eq!(rec.agy_parked_review.as_deref(), Some(request.as_str()));
+                assert_eq!((rec.agy_plan_request.as_deref(), rec.agy_review_count), (None, 0));
+                rec.set_state(SessionState::Spawning);
+                assert_eq!(rec.agy_parked_review.as_deref(), Some(request.as_str()));
+                request
+            };
+
+            // The wake: an `idle` report keeps the claim, `reviewing` binds it
+            // under a fresh request for the same file.
+            let parked = park(&mut rec);
+            let idle = Agy.parse_hook(&title("idle", 1), &mut rec);
+            assert!(idle.agy_candidate.is_none());
+            assert_eq!(rec.agy_parked_review.as_deref(), Some(parked.as_str()));
+            let woke = Agy.parse_hook(&title("reviewing", 1), &mut rec);
+            assert!(woke.agy_candidate_recovered);
+            assert_eq!(woke.plan.as_deref(), Some("# The proposal\n"));
+            let (request, markdown) = woke.agy_candidate.expect("bound again");
+            assert_ne!(request, parked, "a fresh nonce, never the closed dialog's request");
+            assert_eq!(artifacts::parts(&request).map(|p| p.2), Some("proposal.md"));
+            assert_eq!(markdown, "# The proposal\n");
+            assert_eq!(rec.agy_artifact, AgyArtifact::Named("proposal.md".into()));
+            assert!(rec.agy_parked_review.is_none());
+
+            // Every other wake is the pane's, and the claim is let go.
+            let refused = |rec: &mut SessionRecord, report: HookFrame, why: &str| {
+                let obs = Agy.parse_hook(&report, rec);
+                assert!(obs.agy_candidate.is_none() && !obs.agy_candidate_recovered, "{why}");
+                assert!(rec.agy_parked_review.is_none(), "{why}");
+            };
+            park(&mut rec);
+            std::fs::write(&proposal, "# Rewritten while it slept\n").unwrap();
+            refused(&mut rec, title("reviewing", 1), "the file moved");
+            park(&mut rec);
+            let prompt = json!({
+                "step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nsomething else\n</USER_REQUEST>"
+            });
+            std::fs::write(&transcript, format!("{base}{prompt}\n")).unwrap();
+            refused(&mut rec, title("reviewing", 1), "a prompt after the anchor");
+            park(&mut rec);
+            std::fs::write(
+                dir.join("walkthrough.md.metadata.json"),
+                r#"{"userFacing":true,"requestFeedback":true}"#,
+            )
+            .unwrap();
+            refused(&mut rec, title("reviewing", 1), "another review beside it");
+            std::fs::remove_file(dir.join("walkthrough.md.metadata.json")).unwrap();
+            park(&mut rec);
+            refused(&mut rec, title("reviewing", 2), "two reviews");
+            assert_eq!(rec.agy_artifact, AgyArtifact::PaneOnly);
+            park(&mut rec);
+            rec.agy_parked_review =
+                rec.agy_parked_review.as_ref().map(|r| r.replacen(ID, "other-conversation", 1));
+            refused(&mut rec, title("reviewing", 1), "another conversation's request");
+            // A fresh plan write after the wake is a review of its own.
+            park(&mut rec);
+            let _ = Agy.parse_hook(&post, &mut rec);
+            assert!(rec.agy_parked_review.is_none(), "a fresh witness");
+            // A wake whose words reach agy ends the review they answer.
+            park(&mut rec);
+            let words = frame(PRE_INVOCATION, json!({"conversationId": ID, "invocationNum": 2}));
+            let _ = Agy.parse_observed_hook(&words, &mut rec, true);
+            assert!(rec.agy_parked_review.is_none(), "an automatic invocation");
+            // An exit is no park.
+            park(&mut rec);
+            rec.set_state(SessionState::Exited { reason: mesimon_core::board::ExitReason::Killed });
+            assert!(rec.agy_parked_review.is_none(), "an exit");
+            // A pane-only review parks nothing.
+            park(&mut rec);
+            rec.set_state(SessionState::RequiresAction { reason: Reason::Plan });
+            rec.agy_review_count = 1;
+            rec.agy_plan_request = None;
+            rec.agy_parked_review = None;
+            rec.set_state(SessionState::Sleeping);
+            assert!(rec.agy_parked_review.is_none(), "an unbound review");
+        });
     }
 
     #[test]

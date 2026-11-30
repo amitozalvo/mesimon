@@ -563,9 +563,12 @@ pub(crate) fn current(rec: &SessionRecord, request: &str) -> bool {
 
 /// A new invocation or an empty idle title retires the whole previous review.
 pub(super) fn end_review(rec: &mut SessionRecord) -> bool {
-    let changed = rec.agy_review_count != 0 || rec.agy_plan_request.is_some();
+    let changed = rec.agy_review_count != 0
+        || rec.agy_plan_request.is_some()
+        || rec.agy_parked_review.is_some();
     rec.agy_review_count = 0;
     rec.agy_plan_request = None;
+    rec.agy_parked_review = None;
     rec.agy_artifact = AgyArtifact::Unseen;
     changed
 }
@@ -581,6 +584,18 @@ pub(super) fn observe(
     result.signal = Some(Signal::Attention { reason: Reason::Plan });
     if count != 1 {
         rec.agy_artifact = AgyArtifact::PaneOnly;
+    }
+    // A wake's first report of the review it was parked on (T-1593): bound
+    // again only where the parked request still proves the same open review.
+    // Taken either way, so one report decides it.
+    if let Some(parked) = rec.agy_parked_review.take() {
+        result.metadata_changed = true;
+        if count == 1 && rec.agy_artifact == AgyArtifact::Unseen {
+            if let Some((name, _, _)) = still_open(rec, &parked, brain) {
+                rec.agy_artifact = AgyArtifact::Named(name);
+                result.agy_candidate_recovered = true;
+            }
+        }
     }
     let candidate = (|| {
         let lead = rec.agy_conversation_id.as_deref()?;
@@ -620,7 +635,19 @@ pub(crate) fn recover(rec: &SessionRecord, brain: &Path) -> Option<(String, Stri
     if !rec.on_plan_dialog() || rec.agy_review_count != 1 {
         return None;
     }
-    let request = rec.agy_plan_request.as_deref()?;
+    still_open(rec, rec.agy_plan_request.as_deref()?, brain)
+}
+
+/// Whether `request` still names the seat's one open review (T-1593): the
+/// conversation's own file at the request's inode revision, read whole as a
+/// decision, no other feedback sidecar beside it and its own still asking,
+/// and the transcript after the request's anchor holding no decision, no
+/// prompt and no other plan. `(name, markdown, note)` when it does.
+fn still_open(
+    rec: &SessionRecord,
+    request: &str,
+    brain: &Path,
+) -> Option<(String, String, String)> {
     let (lead, stamp, name) = parts(request)?;
     let tp = Path::new(rec.transcript_path.as_deref()?);
     if rec.agy_conversation_id.as_deref() != Some(lead) {

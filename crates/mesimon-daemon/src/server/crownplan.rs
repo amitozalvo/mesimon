@@ -45,7 +45,7 @@ pub(super) struct CrownPlan {
     asked_at: u64,
     /// The deadline for the hook edge, once the Enter went in.
     pressed: Option<u64>,
-    agy_opened: bool,
+    agy: AgyWalk,
     agy_confirmed: bool,
     /// Passes that found no dialog to press, and the last reason.
     tries: u8,
@@ -81,7 +81,7 @@ impl Daemon {
                 reply: None,
                 asked_at: now_ms(),
                 pressed: None,
-                agy_opened: false,
+                agy: AgyWalk::default(),
                 agy_confirmed: false,
                 tries: 0,
                 miss: "",
@@ -248,14 +248,14 @@ impl Daemon {
         }
         let mut changed = false;
         for id in due {
-            let (request, mut agy_opened) = {
+            let (request, mut agy) = {
                 let plan = &self.crown_plans[&id];
-                (plan.request.clone(), plan.agy_opened)
+                (plan.request.clone(), plan.agy)
             };
-            let was_opened = agy_opened;
-            let pressed = self.press_plan_with(id, Some(&request), Some(&mut agy_opened));
+            let was = agy;
+            let pressed = self.press_plan_with(id, Some(&request), Some(&mut agy));
             let Some(plan) = self.crown_plans.get_mut(&id) else { continue };
-            plan.agy_opened = agy_opened;
+            plan.agy = agy;
             match pressed {
                 Ok(_) => {
                     plan.pressed = Some(now_ms() + PLAN_ACCEPT_CONFIRM_MS);
@@ -271,7 +271,12 @@ impl Daemon {
                     changed = true;
                 }
                 Err(why) => {
-                    if !(why == "opening artifact review" && !was_opened && agy_opened) {
+                    // A pass that pressed a key on the way to the review
+                    // (opened the panel, skipped the survey) is no miss.
+                    let opened = why == "opening artifact review" && !was.opened && agy.opened;
+                    let skipped =
+                        why == SKIPPED_SURVEY && !was.survey_skipped && agy.survey_skipped;
+                    if !(opened || skipped) {
                         plan.tries = plan.tries.saturating_add(1);
                     }
                     plan.miss = why;
@@ -450,9 +455,24 @@ pub(super) fn park_in(
     }
 }
 
+/// How far a crown accept's walk through agy's artifact review got (T-582,
+/// T-1593): the panel opened, and the feedback survey over it skipped, each
+/// a key pressed once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct AgyWalk {
+    pub opened: bool,
+    pub survey_skipped: bool,
+}
+
+/// `press_plan`'s refusal while agy's feedback survey stands over the
+/// review (T-1593): its `0` went in on the first such pass, never again.
+pub(super) const SKIPPED_SURVEY: &str = "skipped agy's feedback survey";
+
 /// `press_plan`'s refusal as the receipt's reason word.
 fn miss_word(miss: &str) -> &'static str {
-    if miss == crate::plan_dialog::NOT_AT_DEFAULT {
+    if miss == SKIPPED_SURVEY {
+        super::mesophon::AGY_SURVEY_OPEN
+    } else if miss == crate::plan_dialog::NOT_AT_DEFAULT {
         "not_at_default"
     } else if miss == crate::plan_dialog::NOT_RECOGNISED
         || miss == "opening artifact review"
@@ -479,6 +499,7 @@ mod tests {
         assert_eq!(miss_word(crate::plan_dialog::NOT_RECOGNISED), "shape_unrecognised");
         assert_eq!(miss_word("opening artifact review"), "shape_unrecognised");
         assert_eq!(miss_word(""), "shape_unrecognised");
+        assert_eq!(miss_word(SKIPPED_SURVEY), "agy_survey_open");
         assert_eq!(miss_word("could not press enter"), "pane_unreachable");
         assert_eq!(miss_word(A_PERSON_ATTACHED), A_PERSON_ATTACHED);
         assert_eq!(miss_word("no plan waiting"), "state_changed");

@@ -320,6 +320,10 @@ pub struct HookObservation {
     pub detail: Option<String>,
     pub plan: Option<String>,
     pub agy_candidate: Option<(String, String)>,
+    /// The candidate is a parked review bound again at a wake (T-1593), not
+    /// a write this turn witnessed: it projects only over the plan note it
+    /// left, which it never writes.
+    pub agy_candidate_recovered: bool,
     /// agy artifacts whose notes are owed now (T-1410), taken off the
     /// record at a turn's edge.
     pub agy_artifacts: Vec<mesimon_core::board::AgyTouched>,

@@ -639,7 +639,7 @@ impl TmuxBackend {
     pub fn press_review_key(&self, sid: &str, key: &str) -> Result<ReviewKey> {
         if sid.len() != 16
             || !sid.bytes().all(|b| b.is_ascii_hexdigit())
-            || !matches!(key, "C-r" | "y" | "n")
+            || !matches!(key, "C-r" | "y" | "n" | "0")
         {
             bail!("invalid artifact key target");
         }

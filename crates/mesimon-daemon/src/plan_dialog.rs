@@ -110,13 +110,21 @@ pub fn codex_at_default(screen: &mesimon_backend_tmux::InputScreen) -> Result<()
     }
 }
 
-/// The two screens of agy's artifact review. Read only the live footer below
+/// The screens of agy's artifact review. Read only the live footer below
 /// the empty composer. A prior panel in scrollback cannot authorize a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArtifactView {
     Closed,
     Selected,
+    /// agy's feedback survey drawn in the composer's place over the one
+    /// pending review (T-1593), whose `0` skips it.
+    Survey,
 }
+
+/// agy's feedback survey, as T-1586's pane drew it on 1.5.20 (T-1593): the
+/// two rows that replace the whole composer box, under the review's count.
+const SURVEY_ASK: &str = "How's the CLI experience so far? Help us improve:";
+const SURVEY_CHOICES: &str = "[1] Good  [2] Fine  [3] Bad  [0] Skip";
 
 fn is_agy_review_placeholder(text: &str) -> bool {
     const REVIEW_MODES: &[&str] = &[
@@ -143,6 +151,42 @@ fn has_busy_agy_footer(status_lines: &[&str]) -> bool {
 }
 
 pub(crate) fn artifact_view(screen: &str, request: &str) -> Option<ArtifactView> {
+    let name =
+        request.strip_prefix(crate::agents::agy::artifacts::PLAN_PREFIX)?.rsplit_once('/')?.1;
+    if !name.ends_with(".md") || !mesimon_core::attachment::valid_basename(name) {
+        return None;
+    }
+    composer_view(screen, request).or_else(|| survey_view(screen))
+}
+
+/// The survey at the very end of the screen (T-1593): the review's count,
+/// the survey's two rows, and at most three status lines under them, none a
+/// rule, a panel, a busy footer or a mode that does not review. Read from
+/// the tail, so an older composer box in scrollback cannot stand in for it.
+fn survey_view(screen: &str) -> Option<ArtifactView> {
+    use crate::agents::claude::composer::is_rule;
+    let rows: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let ask = squeeze(SURVEY_ASK);
+    let at = (1..rows.len().saturating_sub(1)).rev().take(4).find(|&i| squeeze(rows[i]) == ask)?;
+    let tail = &rows[at + 2..];
+    let panel = |l: &&str| {
+        l.starts_with("Action required")
+            || l.starts_with("› ")
+            || l.starts_with("□ ")
+            || l.starts_with('>')
+            || l.contains("esc Back")
+            || l.contains("esc Close")
+    };
+    (rows[at - 1] == "1 artifact · /artifact to review"
+        && squeeze(rows[at + 1]) == squeeze(SURVEY_CHOICES)
+        && tail.len() <= 3
+        && !tail.iter().any(|l| is_rule(l) || panel(l))
+        && !has_busy_agy_footer(tail)
+        && !has_non_review_mode_badge(tail))
+    .then_some(ArtifactView::Survey)
+}
+
+fn composer_view(screen: &str, request: &str) -> Option<ArtifactView> {
     use crate::agents::claude::composer::{
         agy_active_items_end, agy_panel_under, has_agy_composer_ending_at, is_agy_active_row,
         is_agy_placeholder, is_rule,
@@ -487,6 +531,57 @@ mod tests {
         ] {
             assert_eq!(artifact_view(&changed, request), None);
         }
+    }
+
+    /// T-1593: T-1586's pane on agy 1.5.20, the survey in the composer's place.
+    const SURVEY: &str =
+        "  • Read-only status & open decisions: Worktree remains clean, RESEARCH tag
+  is preserved, and there are no open owner decisions.
+                                                1 artifact · /artifact to review
+ How's the CLI experience so far? Help us improve:
+ [1] Good  [2] Fine  [3] Bad  [0] Skip
+…ss-verbose-transcript | ⎇ msmn/T-1586-clean… | Gemini 4 Carbon (Hi… | █████░░░░
+";
+
+    #[test]
+    fn the_survey_reads_only_at_the_tail_over_one_review() {
+        let request = "agy-plan/conversation/call/proposal.md";
+        assert_eq!(artifact_view(SURVEY, request), Some(ArtifactView::Survey));
+        let (head, status) = SURVEY.rsplit_once("…ss").unwrap();
+        // Zero to three status lines under it.
+        for tail in ["", "~/repo\n", "~/repo\n? for shortcuts\n", "a\nb\nauto · Gemini · high\n"]
+        {
+            assert_eq!(
+                artifact_view(&format!("{head}{tail}"), request),
+                Some(ArtifactView::Survey)
+            );
+        }
+        let four = format!("{head}a\nb\nc\nd\n");
+        assert_eq!(artifact_view(&four, request), None);
+        // An older composer box in scrollback does not shadow it.
+        let old_box =
+            format!("1 artifact · /artifact to review\n──────────\n>\n──────────\nok\n{SURVEY}");
+        assert_eq!(artifact_view(&old_box, request), Some(ArtifactView::Survey));
+        // A live composer under a survey row left in scrollback is the box.
+        let live = format!(
+            "{head}1 artifact · /artifact to review\n──────────\n>\n──────────\n? for shortcuts\n"
+        );
+        assert_eq!(artifact_view(&live, request), Some(ArtifactView::Closed));
+        let status = format!("…ss{status}");
+        for changed in [
+            SURVEY.replace(&status, "accept-edits · Gemini · high\n"),
+            SURVEY.replace(&status, "default · Gemini · high\n"),
+            SURVEY.replace(&status, "esc to cancel\n"),
+            SURVEY.replace(&status, "──────────\n"),
+            SURVEY.replace(&status, "Action required (1 left)\n"),
+            SURVEY.replace("1 artifact", "2 artifacts"),
+            SURVEY.replace("[0] Skip", "[0] Later"),
+            SURVEY.replace("so far?", "today?"),
+        ] {
+            assert_eq!(artifact_view(&changed, request), None, "{changed}");
+        }
+        assert_eq!(artifact_view(SURVEY, "agy-plan/conversation/call"), None);
+        assert_eq!(artifact_view(SURVEY, "plan/conversation/call/proposal.md"), None);
     }
 
     #[test]
