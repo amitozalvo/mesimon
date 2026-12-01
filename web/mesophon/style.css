@@ -7080,3 +7080,142 @@ a.set-row {
 .note-row-head b {
   min-width: 0;
 }
+
+/* ---- a crown's setup proposal, read on the phone (T-1573 S4) ----------------- */
+/* The hand says where it is answered; its button opens the sheet. */
+.chat-hand-setup {
+  margin: 0;
+  color: var(--ink2);
+  font-size: 0.875rem;
+}
+.proposal-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 8px 0 20px;
+}
+.proposal-title {
+  flex: 1;
+  min-width: 0;
+}
+.proposal-title h2 {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.proposal-sub,
+.proposal-note,
+.proposal-state {
+  margin: 2px 0 0;
+  color: var(--ink3);
+  font-size: 0.8125rem;
+}
+.proposal-why {
+  margin: 0;
+  color: var(--ink2);
+  overflow-wrap: anywhere;
+}
+.proposal-group {
+  display: grid;
+  gap: 8px;
+}
+.proposal-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.proposal-group-head::-webkit-details-marker {
+  display: none;
+}
+/* P2's fold marks: ▾ open, ▸ folded. */
+.proposal-group-head::before {
+  content: "▸";
+  flex: none;
+  width: 1em;
+  color: var(--ink3);
+}
+.proposal-group[open] > .proposal-group-head::before {
+  content: "▾";
+}
+.proposal-group-head > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+/* The board's impact words: the needs-you colour, the one saturated one. */
+.proposal-impact {
+  flex: none;
+  color: var(--attn);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.proposal-rows {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 0 14px;
+}
+.proposal-row dd {
+  margin: 2px 0 0;
+}
+.proposal-label {
+  color: var(--ink2);
+  font-size: 0.8125rem;
+}
+.proposal-section {
+  color: var(--ink3);
+}
+.proposal-change {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.proposal-reason {
+  color: var(--ink3);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+.proposal-skipped .proposal-label,
+.proposal-skipped .proposal-change {
+  color: var(--ink4);
+}
+.proposal-foot {
+  margin: 0;
+  color: var(--ink2);
+  font-weight: 600;
+}
+/* A diff row's mark, line number and text are cells of their own. */
+.proposal-diff {
+  white-space: normal;
+}
+.proposal-diff-row {
+  display: grid;
+  grid-template-columns: 1.6em 3ch 1fr;
+  gap: 0 8px;
+}
+.proposal-diff-line {
+  color: var(--ink3);
+  text-align: end;
+}
+.proposal-diff-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-diff-row[data-mark="@@"] .proposal-diff-text,
+.proposal-diff-row[data-mark="@@"] .proposal-diff-mark {
+  color: var(--ink3);
+}
+.proposal-diff-row[data-mark="-"] .proposal-diff-text {
+  color: var(--ink3);
+  text-decoration: line-through;
+}
+.proposal-diff-row[data-mark="+"] .proposal-diff-text {
+  font-weight: 600;
+}

@@ -135,6 +135,8 @@ const RETIRED_FILE: &str = "mesophon-retired.json";
 const FILED_KEEP: usize = 256;
 /// The ordinary reply cap, before the live channel's envelope and seal.
 const ANSWER_MAX_BYTES: usize = 48 * 1024;
+/// Why the phone neither lowers nor applies a crown's setup proposal (D4).
+pub(super) const PROPOSAL_ON_THE_BOARD: &str = "Apply or reject it on the board.";
 /// Leave room for the shelf item's wrapper as well as the live answer's.
 const BOARD_MAX_BYTES: usize = control::SHELF_PLAIN_BYTES - 4 * 1024;
 /// A crowded board saves space for cards before it reaches the hard cap.
@@ -1362,6 +1364,9 @@ impl Daemon {
                     "archive",
                     // One open hand for the person lowered by id (phase 1).
                     "lower_hand_by_id",
+                    // A crown's setup proposal read, never applied
+                    // (T-1573 S4).
+                    "proposal",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -1542,6 +1547,7 @@ impl Daemon {
             command.request,
             api::Request::Snapshot
                 | api::Request::TicketDetail { .. }
+                | api::Request::Proposal { .. }
                 | api::Request::Preview { .. }
                 | api::Request::Transcript { .. }
                 | api::Request::Notes { .. }
@@ -1593,6 +1599,11 @@ impl Daemon {
             }
             api::Request::TicketDetail { ticket } => {
                 let (reply, bytes) = self.control_ticket_detail(&by, &ticket);
+                measured = bytes.map(Some);
+                reply
+            }
+            api::Request::Proposal { ticket, hand } => {
+                let (reply, bytes) = self.control_proposal(&by, &ticket, &hand);
                 measured = bytes.map(Some);
                 reply
             }
@@ -5140,7 +5151,7 @@ impl Daemon {
 
     /// The owner's phone lowers one open hand for the person by id (phase
     /// 1): the writer's own road, as the person, on a visible ticket.
-    fn control_lower_hand(&mut self, by: &Principal, ticket: &str, hand: &str) -> Reply {
+    pub(super) fn control_lower_hand(&mut self, by: &Principal, ticket: &str, hand: &str) -> Reply {
         let reject = |message: &str| Reply::Rejected { message: message.into() };
         if hand.trim().is_empty() {
             return reject("hand id is required");
@@ -5149,8 +5160,14 @@ impl Daemon {
             Ok(id) => id,
             Err(message) => return reject(&message),
         };
-        if self.board.ticket(id).and_then(|t| t.person_hands().open(hand).cloned()).is_none() {
+        let Some(open) = self.board.ticket(id).and_then(|t| t.person_hands().open(hand).cloned())
+        else {
             return reject("hand is not open on this ticket");
+        };
+        // A crown's setup proposal is the board's to apply or reject (D4):
+        // lowered here it would close with its body unanswered.
+        if mesimon_core::person_hand::is_change(&open) {
+            return reject(PROPOSAL_ON_THE_BOARD);
         }
         match self.edit_person_hand(by, id, super::person_hands::Edit::Lower { id: hand }) {
             Response::Ok => Reply::Edited { ticket: id.to_string() },
@@ -6289,6 +6306,47 @@ impl Daemon {
         let id = uuid::Uuid::parse_str(&agent.session).ok()?;
         let whole = self.control.dialogs.get(&id)?;
         Some(phone_dialog_within(whole, PHONE_PLAN_CROWDED_BYTES))
+    }
+
+    /// A crown's setup proposal for the owner's phone (T-1573 S4): the
+    /// board's words for each change, read only. Diffs are cut from their
+    /// tails, longest first, until the answer fits; the rows never are.
+    pub(super) fn control_proposal(
+        &mut self,
+        by: &Principal,
+        ticket: &str,
+        hand: &str,
+    ) -> (Reply, Option<usize>) {
+        let rejected = |message: &str| (Reply::Rejected { message: message.into() }, None);
+        let Some(id) = self.control_ticket(ticket).filter(|id| self.board.ticket(*id).is_some())
+        else {
+            return rejected("ticket unavailable");
+        };
+        if authorize(by, &Action::Read, &Resource::Ticket { id }).denied() {
+            return (Reply::Revoked, None);
+        }
+        let (revision, sheet) = match self.proposal_sheet(id, hand) {
+            Ok(found) => found,
+            Err(message) => return rejected(&message),
+        };
+        let mut reply = Reply::Proposal {
+            ticket: id.to_string(),
+            hand: hand.to_string(),
+            revision,
+            sheet: Box::new(sheet),
+        };
+        let mut bytes = measure(&reply);
+        while bytes.is_none_or(|n| n > ANSWER_MAX_BYTES) {
+            let Reply::Proposal { sheet, .. } = &mut reply else { unreachable!() };
+            let Some(longest) = sheet.groups.iter_mut().max_by_key(|g| g.diff.len()) else { break };
+            if longest.diff.is_empty() {
+                break;
+            }
+            longest.diff.truncate(longest.diff.len() / 2);
+            sheet.diff_truncated = true;
+            bytes = measure(&reply);
+        }
+        (reply, bytes)
     }
 
     fn control_ticket_detail(&self, by: &Principal, ticket: &str) -> (Reply, Option<usize>) {
@@ -8062,7 +8120,7 @@ fn phone_hand_of(t: &Ticket, s: &SessionRecord, hands: &[api::HandRow]) -> Optio
 
 /// This agent's own hands for the person (phase 1), raise order: the open
 /// ones, and the closures the ticket keeps, each saying who closed it.
-fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
+pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
     let by = mesimon_core::person_hand::author(s.id);
     let row = |h: &mesimon_core::person_hand::OpenHand| api::HandRow {
         id: h.id.clone(),
@@ -8070,6 +8128,9 @@ fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         reason: mesimon_core::text::scrub_text(&h.reason),
         closed_by: None,
         closed_ms: None,
+        // A crown's setup proposal (T-1573 S4): shown, never lowered here.
+        setup: mesimon_core::person_hand::is_change(h),
+        revision: h.revision,
     };
     let open = t
         .open_hands
@@ -14708,6 +14769,8 @@ mod board_fit_tests {
             reason: "Please pick a name".into(),
             closed_by: Some("person".into()),
             closed_ms: Some(2),
+            setup: false,
+            revision: 0,
         });
         for t in &mut tickets[..28] {
             t.agent = Some(working.clone());

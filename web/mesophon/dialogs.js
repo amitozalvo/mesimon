@@ -320,7 +320,7 @@ function QuestionsForm({ store, dialog, entry, off, send }) {
 // for its text fades at its foot and says so, and one press shows the whole
 // of it, on the card that asks. Measured after each layout and on resize, so
 // a larger text size or a turned phone says so too.
-export function CodeBox({ text, cls, what = "text" }) {
+export function CodeBox({ text, cls, what = "text", children, measureKey }) {
   const box = useRef();
   const [cut, setCut] = useState(false);
   const [whole, setWhole] = useState(false);
@@ -333,10 +333,86 @@ export function CodeBox({ text, cls, what = "text" }) {
     const watch = new ResizeObserver(measure);
     watch.observe(node);
     return () => watch.disconnect();
-  }, [text, whole]);
+  }, [text, whole, measureKey]);
+  const state = `${cls}${whole ? " whole" : cut ? " cut" : ""}`;
+  // Rows of their own (a diff's cells) go in a block box, never a `pre`.
+  const shown = children === undefined
+    ? html`<pre ref=${box} class=${state} tabindex=${cut ? "0" : undefined}>${text}</pre>`
+    : html`<div ref=${box} class=${state} tabindex=${cut ? "0" : undefined}>${children}</div>`;
   return html`<div class="code-box">
-    <pre ref=${box} class=${`${cls}${whole ? " whole" : cut ? " cut" : ""}`} tabindex=${cut ? "0" : undefined}>${text}</pre>
+    ${shown}
     ${(cut || whole) && html`<button type="button" class="code-more" aria-expanded=${String(whole)} onClick=${() => setWhole(!whole)}>
       <${Icon} name="chevronDown" size=${14} width=${2.4} cls=${whole ? "flip" : ""} /><span>${whole ? "Show less" : `Only part shown · show the whole ${what}`}</span></button>`}
   </div>`;
+}
+
+// A crown's proposed setup change (T-1573 S4, D4): read on the phone and
+// applied or rejected only on the board, so the sheet's one button is ✕.
+// Groups fold as the board groups them; a setting is its label and before
+// → after; a `CROWN.md` diff keeps its mark, line number and text in cells
+// of their own, so a wrapped line never sits under `+` or `-` (E37). The
+// impact words are the board's, in the needs-you colour.
+export function ProposalSheet({ store }) {
+  const ref = useRef();
+  const shown = store.proposalShown;
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (shown && !dialog.open) dialog.showModal();
+    if (!shown && dialog.open) dialog.close();
+  });
+  if (!shown) return html`<dialog id="proposal-sheet" class="compose" ref=${ref}></dialog>`;
+  const { read, row, ticket } = shown;
+  const sheet = read?.sheet;
+  // As the hand's own head names it: "claude raised a hand".
+  const provider = ticket?.agent?.provider || "claude";
+  const count = sheet?.count;
+  const close = () => store.closeProposal();
+  return html`<dialog id="proposal-sheet" class="compose proposal-sheet" ref=${ref} aria-labelledby="proposal-heading"
+      onCancel=${(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClose=${close}
+      onClick=${(e) => {
+        if (e.target === e.currentTarget) close();
+      }}>
+    <div class="compose-form">
+      <header class="proposal-head">
+        <div class="proposal-title">
+          <h2 id="proposal-heading" dir="auto">${sheet?.reason || row.reason}</h2>
+          <p class="proposal-sub">${provider}${count ? ` · ${count} ${count === 1 ? "change" : "changes"}` : ""} · nothing applied</p>
+        </div>
+        <button type="button" class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" size=${20} /></button>
+      </header>
+      <div class="compose-body proposal-body">
+        ${sheet?.why && html`<p class="proposal-why" dir="auto">${sheet.why}</p>`}
+        ${!read && html`<p class="proposal-note" role="status">Reading the changes…</p>`}
+        ${read?.refused && html`<p class="proposal-note" role="status">${read.refused}</p>`}
+        ${(sheet?.groups || []).map((g, i) => html`<${ProposalGroup} key=${`${i}:${g.head}`} group=${g} truncated=${!!sheet.diff_truncated} />`)}
+        <p class="proposal-foot">Apply or reject it on the board.</p>
+      </div>
+    </div>
+  </dialog>`;
+}
+
+const Impact = ({ words }) => words?.length > 0 && html`<span class="proposal-impact">${words.join(" · ")}</span>`;
+
+function ProposalGroup({ group, truncated }) {
+  // Columns open; tiers and documents fold (P2).
+  const folded = group.diff?.length > 0 || /^(New tier|Tier|Default tier|Board CROWN\.md|Global CROWN\.md)\b/.test(group.head);
+  return html`<details class="proposal-group" open=${!folded}>
+    <summary class="proposal-group-head"><span dir="auto">${group.head}</span><${Impact} words=${group.impact} /></summary>
+    <dl class="proposal-rows">${(group.rows || []).map((r, i) => html`<div key=${i} class=${`proposal-row${r.skipped ? " proposal-skipped" : ""}`}>
+      <dt class="proposal-label">${r.section && html`<span class="proposal-section">${r.section} · </span>`}<span dir="auto">${r.label}</span></dt>
+      <dd class="proposal-change"><span dir="auto">${r.before ? `${r.before} → ${r.after}` : r.after}</span><${Impact} words=${r.impact} /></dd>
+      ${r.why && html`<dd class="proposal-reason" dir="auto">“${r.why}”</dd>`}
+      ${(r.skipped || r.status) && html`<dd class="proposal-state">${[r.skipped && "skipped on the board", r.status].filter(Boolean).join(" · ")}</dd>`}
+    </div>`)}</dl>
+    ${group.diff?.length > 0 && html`<${CodeBox} cls="attention-code proposal-diff" what="diff" measureKey=${group.diff.length}>
+      ${group.diff.map((d, i) => html`<div key=${i} class="proposal-diff-row" data-mark=${d.mark}>
+        <span class="proposal-diff-mark">${d.mark}</span><span class="proposal-diff-line">${d.line ?? ""}</span><span class="proposal-diff-text" dir="auto">${d.text}</span>
+      </div>`)}</${CodeBox}>`}
+    ${group.diff?.length > 0 && truncated && html`<p class="proposal-note">The full diff is on the board.</p>`}
+  </details>`;
 }

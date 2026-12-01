@@ -318,7 +318,8 @@ function pairInOrder(n, m, near) {
 export function handSource(agent) {
   const hands = agent?.hands;
   if (hands?.length)
-    return hands.map((h) => ({ id: h.id, ms: h.ms, reason: h.reason, closed_by: h.closed_by, closed_ms: h.closed_ms }));
+    return hands.map((h) => ({ id: h.id, ms: h.ms, reason: h.reason, closed_by: h.closed_by, closed_ms: h.closed_ms,
+      setup: h.setup, revision: h.revision }));
   return agent?.hand?.reason ? [{ id: "board", ms: agent.hand.ms, reason: agent.hand.reason }] : [];
 }
 
@@ -393,7 +394,7 @@ export function revealHand(node, id, pillShown) {
 
 const handRow = (row, h) => ({
   ...row, kind: "hand", id: h.id, ms: h.ms, text: h.reason, up: !h.closed_by,
-  closedBy: h.closed_by, closedMs: h.closed_ms,
+  closedBy: h.closed_by, closedMs: h.closed_ms, setup: !!h.setup, revision: h.revision || 0,
 });
 
 // How long before an act a prompt it carried may be dated: the act's time
@@ -513,8 +514,12 @@ function Said({ store, line, rk }) {
 // The hand bar (T-1598) finds a row by its id (`board` for the one hand an
 // older host names) and rings the one it took you to.
 const CLOSED_WORDS = { person: "lowered by you", agent: "withdrawn" };
+// A crown's setup proposal (T-1573 S4) is never lowered here: while it is
+// up it says where it is answered and opens the sheet of its changes, which
+// applies nothing (D4).
 function Hand({ row, provider, store, ticket, target, rk }) {
-  const lowers = row.up && row.id && ticket && store?.canEdit("lower_hand_by_id");
+  const lowers = row.up && row.id && !row.setup && ticket && store?.canEdit("lower_hand_by_id");
+  const proposal = row.up && row.setup && row.id && ticket;
   const closed = row.closedBy && html`<span class="chat-hand-closed">${CLOSED_WORDS[row.closedBy] || "closed"}${row.closedMs != null &&
     html` <${Stamp} ms=${row.closedMs} />`}</span>`;
   const id = row.id || (row.up ? "board" : undefined);
@@ -523,9 +528,19 @@ function Hand({ row, provider, store, ticket, target, rk }) {
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${13} width=${2.2} /><span>${provider || "claude"} raised a hand</span>${row.ms != null &&
       html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
+    ${proposal && html`<${SetupLines} store=${store} ticket=${ticket} row=${row} />`}
     ${lowers && html`<button type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
       onClick=${() => store.lowerHand(ticket, row.id)}>Lower</button>`}
   </div>`;
+}
+
+function SetupLines({ store, ticket, row }) {
+  const count = store.proposalOf(row.id)?.sheet?.count;
+  const can = store.canReadProposal(ticket);
+  return html`<p class="chat-hand-setup">${count ? `${count} ${count === 1 ? "change" : "changes"} to this board's setup` : "Changes to this board's setup"}</p>
+    <p class="chat-hand-setup">Nothing changes until you apply it on the board.</p>
+    <button type="button" class="chat-hand-lower chat-hand-see" disabled=${!can}
+      onClick=${() => store.openProposal(ticket, row.id)}>${can ? "See the changes" : "See it on the board"}</button>`;
 }
 
 function Step({ text }) {
@@ -710,6 +725,13 @@ export function Chat({ store, entry, agent, tail }) {
   // transcript holds a step, the agent is thinking.
   const busy = ["starting", "working"].includes(agent?.state);
   const ticket = store.board?.tickets?.find((t) => t.id === entry?.ticket);
+  // An up proposal's sheet is read as its hand is drawn (T-1573 S4), so the
+  // row can say how many changes it holds.
+  const proposals = (hands || []).filter((h) => h.setup && !h.closed_by).map((h) => `${h.id}@${h.revision || 0}`).join(",");
+  useLayoutEffect(() => {
+    if (!store.live || !ticket) return;
+    for (const h of hands || []) if (h.setup && !h.closed_by) store.loadProposal(ticket, h.id);
+  }, [proposals, ticket?.id, store.live]);
   const ref = useRef();
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.

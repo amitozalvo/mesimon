@@ -56993,3 +56993,52 @@ QA column and REVIEW's `on_merged`, nothing written) passed; PC2 (the negative c
 `crown_calls:help=0`. The crown sent `list_board` and `help` in one batch, and the rules with the
 shapes arrived in that `list_board`'s answer. The Codex `crown-propose` case and its offline test
 were added; it was not run live. The post-merge full workspace suite is owed.
+
+## Crown-proposed setup changes: the phone reads, the board answers (T-1646, T-1573 slice S4, 2026-12-01)
+
+Slice S4 of the person-approved Revision 2 (D4: read-only on phone). The plan was revised before
+building after a cold cross-family review (five blocking fixes, three polish items, all folded in).
+
+- **Wire.** `HandRow` gains `setup` and `revision` (both `#[serde(default)]`). The board answer
+  carries those and nothing else of a proposal, and reads no proposal file. `Request::Proposal
+  { ticket, hand }` answers `Reply::Proposal { revision, sheet }`. A `ProposalSheet` is the
+  host's words only (group heads, rows with before → after, impact words, the crown's `why`, a
+  skip and a status word, and a `CROWN.md` diff as mark/line/text cells), so a newer host's word
+  cannot fail an older page. The feature is `proposal`. `remote_awake` counts the read as passive:
+  the page loads a sheet by itself.
+- **Host.** `proposals.rs::proposal_sheet` reads fresh (`refresh_setup`), then uses `open_proposal`
+  and S1's `target`/`row`/`impact`/`status`/`doc_diff`, with `shared` taken from
+  `team_column_proposal().unwrap_or(false)`. A body kept elsewhere answers S2's "on another
+  computer" (N9 on the phone). `control_proposal` gates on `Read` of the ticket. It cuts the
+  longest diff from its tail until the answer fits `ANSWER_MAX_BYTES`, and says
+  `diff_truncated`; rows are never cut. Refuted: measuring once and letting the answer cap
+  refuse. One board `CROWN.md` rewrite of 2,000 short lines is ~140 KiB of diff rows, and an
+  over-cap answer silently turns into "response exceeds".
+- **E28's host half.** `control_lower_hand` refuses a change hand, before any edit, with "Apply
+  or reject it on the board." Until now a phone's Lower closed the hand with its body unanswered.
+  `Paired` still holds no `ApplySetup` and no phone request applies, skips or rejects.
+- **Page.** An up setup hand draws no Lower. It says how many changes it holds once read and
+  "Nothing changes until you apply it on the board", and its **See the changes** opens
+  `ProposalSheet` (`dialogs.js`, mounted in `shell.js` beside the other sheets). The sheet's only
+  button is ✕ (plus `CodeBox`'s "show the whole diff"). `CodeBox` takes `children` and a
+  `measureKey`, and uses a `div` box, never a `pre` holding blocks.
+- **Store.** A read goes to the ticket's own computer (`via`, refuted: `this.connection`, which
+  is wrong on a seat cluster whose crown runs on another host), with one read in flight per
+  `${board}:${hand}` (refuted: `c.has("proposal")`, which blocks a second hand's read). It reads
+  again on a new revision, and opening the sheet always reads. The open sheet closes on another
+  ticket, `back`, `detail(false)`, another board, or when the hand stops being up.
+  `forgetRemembered` (forget, revoked, unverified) drops a board's sheets.
+- **Cut.** P2's `does` line, the board's description of a setting, lives only in the TUI's
+  column dialog, so the phone shows the crown's `why` instead. The board answer gives no count
+  before the body is read.
+
+Checks: `cargo ut` (the third run green; `working_relay_survives_descendant_esrch` failed once in
+the second and passed alone: a rerun). Daemon `proposals` 31: five new (the sheet, refusals, the
+diff cut, the Lower guard, the row mark), the cut and the guard each reverted turned their test
+red. `remote_awake` covers the new variant. `tools raise_hand_e2e::` on hooks (it names
+`LowerHandById`). In `web/mesophon`: `node --test state.test.js assets.test.js` (156, two new),
+`MESIMON_PHASE1_CONTRACT=1 node --test person-hands.test.js` (the new R12 case passes, and with
+Lower drawn on a setup hand it went red). "a phone ticket card shows the oldest reason" fails
+there at this branch's HEAD as well (a `FindList` stub without `unsettled`): pre-existing, not
+this slice's. The `proposal` ux flow passes on chromium and webkit at phone and tablet, then the
+full matrix once. No full workspace suite is owed (no `command.rs`/`mcp.rs`/`authorize.rs`/schema).

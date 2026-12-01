@@ -738,3 +738,133 @@ fn a_resent_question_back_counts_once() {
     let r = b.apply(&id, None);
     assert_eq!(r["resp"], "hand_receipt", "{r}");
 }
+
+// ------------------------------------------------- the phone (T-1573 S4)
+
+fn paired() -> Principal {
+    Principal::Paired { device: "d".into(), grant: "g".into() }
+}
+
+fn sheet_of(
+    b: &mut Bed,
+    hand: &str,
+) -> (u64, mesimon_core::mesophon::ProposalSheet, Option<usize>) {
+    use mesimon_core::mesophon::Reply;
+    let crown = b.crown.to_string();
+    match b.d.control_proposal(&paired(), &crown, hand) {
+        (Reply::Proposal { revision, sheet, .. }, bytes) => (revision, *sheet, bytes),
+        (other, _) => panic!("{other:?}"),
+    }
+}
+
+/// R12's host half (E28): a paired phone reads every change, grouped as
+/// the board groups them, with the impact words, the `CROWN.md` diff in
+/// its own cells and the person's skip; text leaves scrubbed.
+#[test]
+fn a_phone_reads_the_proposal_grouped_with_its_words_and_skips() {
+    let mut b = bed();
+    let changes = json!([
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" }, "why": "QA\u{202e} lands it" },
+        { "crown_doc": "board", "text": "Merge after QA.", "base": "absent" },
+    ]);
+    let id = b.propose(changes)["id"].as_str().unwrap().to_string();
+    let f = b.file(&id);
+    let r = b.local(Command::SetProposalSkips {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 1,
+        skipped: vec![f.proposal.key(1)],
+    });
+    assert_eq!(r["resp"], "ok", "{r}");
+    let (revision, sheet, bytes) = sheet_of(&mut b, &id);
+    assert_eq!(revision, b.hand(&id).revision);
+    assert!(bytes.is_some());
+    assert_eq!(sheet.reason, "A QA lane");
+    assert_eq!(sheet.count, f.proposal.changes.len());
+    let heads: Vec<_> = sheet.groups.iter().map(|g| g.head.as_str()).collect();
+    assert_eq!(heads, ["New column QA", "Board CROWN.md ∙ +1 −0"]);
+    assert!(sheet.groups[0].impact.contains(&"acts by itself".to_string()), "{sheet:?}");
+    assert!(sheet.groups[1].impact.contains(&"crown rules".to_string()), "{sheet:?}");
+    assert!(sheet.groups[0].rows[1].skipped, "the person's skip is shown");
+    assert!(!sheet.groups[0].rows[0].skipped);
+    assert!(sheet.groups[0].rows.iter().all(|r| !r.why.contains('\u{202e}')), "{sheet:?}");
+    let added: Vec<_> = sheet.groups[1].diff.iter().filter(|r| r.mark == "+").collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!((added[0].line, added[0].text.as_str()), (Some(1), "Merge after QA."));
+    assert!(!sheet.diff_truncated);
+    // Nothing moved: reading is not applying.
+    assert!(b.d.board.column("QA").is_none());
+    assert!(board_doc(&b).is_none());
+}
+
+/// E34 on the phone, and an unknown hand: refused in the board's words.
+#[test]
+fn a_phone_is_refused_an_unknown_hand_and_a_body_kept_elsewhere() {
+    use mesimon_core::mesophon::Reply;
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let crown = b.crown.to_string();
+    let words = |r: Reply| match r {
+        Reply::Rejected { message } => message,
+        other => panic!("{other:?}"),
+    };
+    assert!(words(b.d.control_proposal(&paired(), &crown, "nope").0).contains("no open proposal"));
+    std::fs::remove_file(files::path(&b.d.paths, &id).unwrap()).unwrap();
+    assert!(words(b.d.control_proposal(&paired(), &crown, &id).0).contains("another computer"));
+    let gone = Ulid::new().to_string();
+    assert_eq!(words(b.d.control_proposal(&paired(), &gone, &id).0), "ticket unavailable");
+}
+
+/// Two whole-file rewrites of short lines make a diff far over the
+/// answer's cap: the diff is cut, the rows never are, and it says so.
+#[test]
+fn a_long_crown_md_diff_is_cut_to_fit_the_answer() {
+    let mut b = bed();
+    std::fs::write(b.d.paths.board_dir.join("CROWN.md"), "a\n".repeat(2000)).unwrap();
+    b.d.crown_docs.refresh_all(&b.d.paths);
+    let rev = b.d.proposal_doc_views()[1].rev.clone();
+    let changes = json!([
+        { "crown_doc": "board", "text": "b\n".repeat(2000), "base": rev },
+        { "column": "QA", "add": {} },
+    ]);
+    let r = b.propose(changes);
+    let id = r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let (_, sheet, bytes) = sheet_of(&mut b, &id);
+    assert!(bytes.is_some_and(|n| n <= 48 * 1024), "{bytes:?}");
+    assert!(sheet.diff_truncated);
+    assert!(!sheet.groups[0].diff.is_empty(), "the diff's head stays");
+    assert!(sheet.groups[0].diff.len() < 4000);
+    assert_eq!(sheet.groups.iter().map(|g| g.rows.len()).sum::<usize>(), 2, "every row stays");
+}
+
+/// E28's host half: a phone's Lower on a proposal is refused before any
+/// edit, in the words that say where it is answered; the hand stays open.
+#[test]
+fn a_phone_cannot_lower_a_proposal() {
+    use mesimon_core::mesophon::Reply;
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let crown = b.crown.to_string();
+    match b.d.control_lower_hand(&paired(), &crown, &id) {
+        Reply::Rejected { message } => {
+            assert_eq!(message, crate::server::mesophon::PROPOSAL_ON_THE_BOARD)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(person_hand::is_change(&b.hand(&id)));
+    assert!(b.file(&id).outcome.is_none());
+}
+
+/// The board answer marks a proposal's hand and carries its revision, so a
+/// renewal reads afresh; a plain hand is not marked.
+#[test]
+fn the_phone_hand_row_marks_a_proposal_and_its_revision() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let t = b.d.board.ticket(b.crown).unwrap().clone();
+    let s = b.d.board.sessions[0].clone();
+    let rows = crate::server::mesophon::phone_hands(&t, &s);
+    let row = rows.iter().find(|r| r.id == id).expect("the proposal's row");
+    assert!(row.setup);
+    assert_eq!(row.revision, b.hand(&id).revision);
+}

@@ -3872,3 +3872,85 @@ test("with no holder named, the computer showing the session outweighs a stale k
   c.owners.set("u1", "B");
   assert.equal(c.route("u1", card("u1", working("s1")))?.key, "A");
 });
+
+// T-1573 S4: a crown's setup proposal on the phone. The hand rows keep what
+// marks it; the store reads each hand's sheet once at a time, from the
+// ticket's own computer, again when its revision moves, and the open sheet
+// closes when the reader leaves the ticket or the hand stops being up.
+test("a setup hand keeps its mark and revision through the conversation's rows", () => {
+  const hands = [{ id: "p1", ms: 10, reason: "QA lane", setup: true, revision: 2 }, { id: "h2", ms: 20, reason: "Name?" }];
+  const source = handSource({ hands });
+  assert.deepEqual(source.map((h) => [h.id, !!h.setup, h.revision || 0]), [["p1", true, 2], ["h2", false, 0]]);
+  const rows = withHand([{ at: 1, ms: 5, kind: "reply", text: "Hi" }], hands).filter((r) => r.kind === "hand");
+  assert.deepEqual(rows.map((r) => [r.id, r.setup, r.revision]), [["p1", true, 2], ["h2", false, 0]]);
+});
+
+test("a proposal's sheet is read per hand, again on a new revision, and closes when left", (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+    delete globalThis.history;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  globalThis.history = { state: null, pushState() {}, replaceState() {}, back() {} };
+  const store = new Store(null);
+  store.active = { pin: { board: "b" }, title: "Work", selected: "t" };
+  for (const method of ["emit", "sync", "persist", "loadTicketDetail", "preview", "foreground", "loadNotes"])
+    t.mock.method(store, method, () => {});
+  const sent = [];
+  store.connection = {
+    online: true,
+    features: ["proposal"],
+    has: () => false,
+    request(body, context) {
+      sent.push({ body, context });
+      return sent.length;
+    },
+  };
+  store.live = true;
+  const ticketWith = (revision, closed) => ({ id: "t", key: "T-1", column: "TODO", title: "Crown", agent: { session: "s", hands: [
+    { id: "p1", ms: 1, reason: "QA lane", setup: true, revision, ...(closed ? { closed_by: "agent", closed_ms: 2 } : {}) },
+    { id: "p2", ms: 3, reason: "Tiers", setup: true, revision: 1 },
+  ] } });
+  store.board = new BoardState("t");
+  store.board.update({ columns: ["TODO", "DONE"], tickets: [ticketWith(1), { id: "u", key: "T-2", column: "DONE", title: "Other" }] });
+  const ticket = () => store.board.tickets.find((x) => x.id === "t");
+  const reply = (i, revision) => sent[i].context({ result: "proposal", ticket: "t", hand: sent[i].body.hand, revision, sheet: { count: 2 } });
+
+  store.loadProposal(ticket(), "p1");
+  store.loadProposal(ticket(), "p1");
+  store.loadProposal(ticket(), "p2");
+  assert.deepEqual(sent.map((s) => s.body), [
+    { op: "proposal", ticket: "t", hand: "p1" }, { op: "proposal", ticket: "t", hand: "p2" },
+  ], "one read in flight per hand, and two hands at once");
+  reply(0, 1);
+  assert.equal(store.proposalOf("p1").sheet.count, 2);
+  store.loadProposal(ticket(), "p1");
+  assert.equal(sent.length, 2, "read at this revision already");
+  store.board.update({ columns: ["TODO", "DONE"], tickets: [ticketWith(3), { id: "u", key: "T-2", column: "DONE", title: "Other" }] });
+  store.loadProposal(ticket(), "p1");
+  assert.equal(sent.length, 3, "a renewal reads afresh");
+  reply(2, 3);
+
+  store.openProposal(ticket(), "p1");
+  assert.equal(sent.length, 4, "opening reads afresh whatever is held");
+  assert.equal(store.proposalShown?.hand, "p1");
+  store.select("u");
+  assert.equal(store.proposalShown, undefined, "leaving the ticket closes it");
+  assert.equal(store.proposalOpen, undefined);
+
+  store.board.selected = "t";
+  store.openProposal(ticket(), "p1");
+  store.board.update({ columns: ["TODO", "DONE"], tickets: [ticketWith(3, true), { id: "u", key: "T-2", column: "DONE", title: "Other" }] });
+  assert.equal(store.proposalShown, undefined, "a hand no longer up shows no sheet");
+
+  store.forgetRemembered("b");
+  assert.equal(store.proposalOf("p1"), undefined, "a forgotten board keeps no sheet");
+
+  store.connection.features = [];
+  const before = sent.length;
+  store.loadProposal(ticket(), "p2", { force: true });
+  assert.equal(sent.length, before, "an older host is not asked");
+  assert.equal(store.canReadProposal(ticket()), false);
+});

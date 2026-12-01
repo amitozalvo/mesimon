@@ -10,6 +10,7 @@ import { Detail, HostChips } from "./detail.js";
 import { needsYou } from "./board.js";
 import { NewTicket, QuickNew, StartSheet, CardSheet, AwaySheet } from "./compose.js";
 import { NoteSheet } from "./notepad.js";
+import { ProposalSheet } from "./dialogs.js";
 import { THEMES } from "./themes.js";
 
 // Subscribe during the commit, not after paint: a fast boot can emit before
@@ -581,6 +582,7 @@ export function App({ store }) {
     <${CardSheet} store=${store} />
     <${AwaySheet} store=${store} />
     <${NoteSheet} store=${store} />
+    <${ProposalSheet} store=${store} />
     <${Settings} store=${store} />
     <${Toast} store=${store} />`;
 }

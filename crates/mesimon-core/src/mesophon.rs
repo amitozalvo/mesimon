@@ -108,6 +108,13 @@ pub enum Request {
     TicketDetail {
         ticket: String,
     },
+    /// Read a crown's proposed setup change on a ticket (T-1573 S4): words
+    /// to show, nothing to apply.
+    Proposal {
+        ticket: String,
+        #[serde(default)]
+        hand: String,
+    },
     /// The owner lowers one open hand for the person by id (phase 1). An
     /// empty or missing id is refused by name, not by the parser.
     LowerHandById {
@@ -695,6 +702,85 @@ pub struct HandRow {
     pub closed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_ms: Option<u64>,
+    /// A crown's proposed setup change (T-1573 S4): the phone shows it
+    /// (`Request::Proposal`) and applies nothing; the body is not here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup: bool,
+    /// The hand's revision, so a renewed proposal reads afresh.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub revision: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A crown's proposed setup change as a phone reads it (T-1573 S4): words
+/// the host composed, never the proposal's types, so a newer host's word
+/// cannot fail an older page. Nothing here applies anything.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalSheet {
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub groups: Vec<SheetGroup>,
+    /// Some diff rows were left off to fit the answer: the whole diff is
+    /// on the board.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diff_truncated: bool,
+}
+
+/// Consecutive changes to one target: a column, a tier, a `CROWN.md`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetGroup {
+    #[serde(default)]
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impact: Vec<String>,
+    #[serde(default)]
+    pub rows: Vec<SheetRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff: Vec<SheetDiffRow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetRow {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub before: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub after: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impact: Vec<String>,
+    /// The crown's own reason for this change.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// The person skipped it on the board.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
+    /// Where it stands now: empty while open, else `already so`,
+    /// `held: …` or `unfinished`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+}
+
+/// One row of a `CROWN.md` diff: the mark (`@@`, ` `, `+`, `-`), the
+/// file's line number and the text, each a cell of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetDiffRow {
+    #[serde(default)]
+    pub mark: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(default)]
+    pub text: String,
 }
 
 /// A ticket's open shell as a phone reads it (T-948), the TUI card's law:
@@ -1265,6 +1351,14 @@ pub enum Reply {
     },
     TicketDetail {
         ticket: Box<Ticket>,
+    },
+    /// `Request::Proposal`'s answer: the sheet at the hand's revision.
+    Proposal {
+        ticket: String,
+        hand: String,
+        #[serde(default)]
+        revision: u64,
+        sheet: Box<ProposalSheet>,
     },
     Preview {
         lines: Vec<String>,

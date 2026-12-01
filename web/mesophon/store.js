@@ -66,6 +66,9 @@ const tooLongToWait = (cut) =>
 // action for that session goes nowhere rather than to another computer.
 const NOWHERE = Object.freeze({ online: false, nowhere: true, features: Object.freeze([]), incarnation: undefined,
   pending: new Map(), has: () => false, request: () => undefined });
+// A ticket's hand that is a crown's setup proposal (T-1573 S4), by id.
+const setupHand = (ticket, hand) => [ticket?.agent].concat(ticket?.stopped || [])
+  .flatMap((a) => a?.hands || []).find((h) => h.id === hand && h.setup);
 // A ticket's computer as its line says it: asleep, or out of this page's reach.
 const hostState = (route) => `${route.name} · ${route.unreachable ? "Out of reach" : "Asleep"}`;
 // Words for an agent on a computer the seat removed (T-1628).
@@ -212,6 +215,11 @@ export class Store {
     // Notes (T-532): what this browser read, per board, and the edits it
     // sent; the note open for reading ({ ticket, note }) and the edit sheet.
     this.noteBooks = new Map();
+    // A crown's setup proposals as read (T-1573 S4), by `${board}:${hand}`:
+    // `{revision, sheet}` or `{revision, refused}`; and the reads in flight.
+    this.proposals = new Map();
+    this.proposalLoading = new Set();
+    this.proposalOpen = undefined;
     this.noteMail = new NoteMail();
     this.notesLoaded = new Set(); // boards whose stored notes are read
     this.reading = undefined;
@@ -403,6 +411,8 @@ export class Store {
     this.sent.purge(board);
     this.sentLoaded.delete(board);
     this.noteBooks.delete(board);
+    for (const key of [...this.proposals.keys()]) if (key.startsWith(`${board}:`)) this.proposals.delete(key);
+    if (this.proposalOpen?.board === board) this.proposalOpen = undefined;
     this.noteMail.purge(board);
     this.notesLoaded.delete(board);
     this.promptMail.purge(board);
@@ -502,6 +512,7 @@ export class Store {
       this.needsOpen = false;
       this.focus = "row";
       this.ticketDetail = this.detailAsked = undefined;
+      this.proposalOpen = undefined;
     }
     if (open && narrow() && !history.state?.detail) history.pushState({ detail: true }, "");
     if (!open && history.state?.detail) history.replaceState({ detail: false }, "");
@@ -511,6 +522,7 @@ export class Store {
     if (this.board.selected !== id) {
       this.renaming = undefined;
       this.ticketDetail = this.detailAsked = undefined;
+      this.proposalOpen = undefined;
     }
     this.reading = undefined;
     this.pane = undefined;
@@ -529,6 +541,7 @@ export class Store {
   }
   back() {
     this.reading = undefined;
+    this.proposalOpen = undefined;
     this.pane = undefined;
     this.view = undefined;
     if (history.state?.detail) history.back();
@@ -1167,6 +1180,51 @@ export class Store {
     const stop = this.entry?.handVisit?.find((h) => h.id === hand);
     if (stop) stop.lowering = true;
     return this.edit(ticket, "lower_hand_by_id", { hand }, {}, { hand });
+  }
+  // A crown's setup proposal (T-1573 S4) is read here and applied only on
+  // the board (D4): the ticket's own computer holds its body, so the read
+  // goes there, one per hand at a time, and again when its revision moves.
+  proposalOf(hand, board = this.active?.pin.board) {
+    return board && hand ? this.proposals.get(`${board}:${hand}`) : undefined;
+  }
+  canReadProposal(ticket) {
+    const c = ticket && this.live ? this.via(ticket.id) : undefined;
+    return !!c?.online && !c.nowhere && !!c.features?.includes("proposal");
+  }
+  loadProposal(ticket, hand, { force = false } = {}) {
+    const board = this.active?.pin.board;
+    if (!board || !hand || !this.canReadProposal(ticket)) return;
+    const key = `${board}:${hand}`;
+    const revision = setupHand(ticket, hand)?.revision || 0;
+    const have = this.proposals.get(key);
+    if (this.proposalLoading.has(key) || (!force && have && have.revision === revision)) return;
+    const sent = this.via(ticket.id).request({ op: "proposal", ticket: ticket.id, hand }, (reply) => {
+      this.proposalLoading.delete(key);
+      if (reply.result === "proposal") this.proposals.set(key, { revision: reply.revision || 0, sheet: reply.sheet || {} });
+      else if (reply.result === "rejected") this.proposals.set(key, { revision, refused: reply.message || "Not readable here" });
+      this.emit();
+    });
+    if (sent !== undefined) this.proposalLoading.add(key);
+  }
+  openProposal(ticket, hand) {
+    if (!ticket || !hand) return;
+    this.proposalOpen = { board: this.active?.pin.board, ticket: ticket.id, hand };
+    this.loadProposal(ticket, hand, { force: true });
+    this.emit();
+  }
+  closeProposal() {
+    if (!this.proposalOpen) return;
+    this.proposalOpen = undefined;
+    this.emit();
+  }
+  // The open sheet while its hand is still up on the board on screen.
+  get proposalShown() {
+    const open = this.proposalOpen;
+    if (!open || open.board !== this.active?.pin.board) return undefined;
+    const ticket = this.board?.tickets?.find((t) => t.id === open.ticket);
+    const row = setupHand(ticket, open.hand);
+    if (!row || row.closed_by) return undefined;
+    return { ...open, row, ticket, read: this.proposalOf(open.hand) };
   }
   // Send one edit and wear it on the board until the host answers.
   edit(ticket, op, body, patch, extra = {}) {
@@ -2779,6 +2837,7 @@ export class Store {
     this.composer.open = false;
     this.startAsk = undefined;
     this.renaming = this.cardSheet = this.pane = undefined;
+    this.proposalOpen = undefined;
     clearAlerts();
     this.identity.lastBoard = chosen.pin.board;
     this.persist();
@@ -3407,6 +3466,8 @@ export class Store {
     // is the digest's to say, never a banner each.
     this.handCounts = undefined;
     this.ticketDetail = this.detailAsked = undefined;
+    // A read in flight is not answered now; the next board asks again.
+    this.proposalLoading.clear();
     this.asking?.reject(new Error("the connection dropped"));
     this.asking = undefined;
     this.sessions.lost();

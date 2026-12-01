@@ -44,6 +44,8 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
         // (`Store.tick` + `NoteBook` automatically prefetch `Note` bodies).
         Request::Snapshot
         | Request::TicketDetail { .. }
+        // A proposal's sheet loads by itself as its hand is drawn (T-1573 S4).
+        | Request::Proposal { .. }
         | Request::Status { .. }
         | Request::Preview { .. }
         | Request::Notes { .. }
@@ -443,6 +445,8 @@ mod tests {
             None
         ));
         assert!(!is_interactive_request(&Request::Notes { ticket: "t".into() }, None));
+        let sheet = Request::Proposal { ticket: "t".into(), hand: "h".into() };
+        assert!(!is_interactive_request(&sheet, None));
         // Note body reads are auto-prefetched by NoteBook and must not renew.
         assert!(!is_interactive_request(
             &Request::Note { ticket: "t".into(), note: "n".into() },

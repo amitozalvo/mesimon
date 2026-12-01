@@ -124,3 +124,127 @@ test("one tap lowers just its named hand, which stays as a quiet row attributed 
     await browser.close();
   }
 });
+
+// T-1573 S4 (R12, E28): a crown's setup proposal is read on the phone and
+// answered only on the board. Its row offers no Lower, its sheet lists every
+// change with the board's impact words, and the sheet's only button is ✕.
+test("a setup proposal opens a read-only sheet: no Lower, no Apply", gated, async () => {
+  const { chromium } = await import("playwright");
+  const { readFile } = await import("node:fs/promises");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, timezoneId: "UTC" });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.route("http://mesophon.test/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/") return route.fulfill({ contentType: "text/html", body: "<main></main>" });
+      if (path === "/style.css") return route.fulfill({ contentType: "text/css", body: await readFile(new URL("./style.css", import.meta.url)) });
+      if (path.startsWith("/fonts/")) return route.abort();
+      assert.match(path, /^\/(?:vendor\/)?[\w.-]+\.js$/);
+      const body = await readFile(new URL("." + path, import.meta.url));
+      return route.fulfill({ contentType: "text/javascript", body });
+    });
+    await page.goto("http://mesophon.test/");
+    await page.evaluate(async () => {
+      const { render, html } = await import("/html.js");
+      const { Chat } = await import("/transcript.js");
+      const { ProposalSheet } = await import("/dialogs.js");
+      const { Store } = await import("/store.js");
+      const { BoardState } = await import("/board.js");
+      const { Connection } = await import("/connection.js");
+      const store = new Store(null);
+      const rows = [
+        { at: 1, ms: 1000, kind: "tool", text: "propose_change" },
+        { at: 2, ms: 2000, kind: "tool", text: "raise_hand" },
+        { at: 2, ms: 2000, kind: "reply", text: "Name?" },
+      ];
+      const entry = { key: "seat", ticket: "t", chat: { conversation: "chat", rows, end: 3 } };
+      const sheet = {
+        reason: "Set up a QA lane before DONE", why: "Finished work reaches DONE unverified.", count: 3,
+        groups: [
+          { head: "New column QA", impact: ["acts by itself"], rows: [
+            { label: "QA", after: "new, after REVIEW" },
+            { section: "FINISHED TICKETS", label: "Auto merge", before: "off", after: "on", impact: ["acts by itself"],
+              why: "REVIEW should land by itself.", skipped: true },
+          ] },
+          { head: "Board CROWN.md ∙ +1 −1", impact: ["crown rules"], rows: [{ label: "Board CROWN.md", before: "12 B", after: "30 B", impact: ["crown rules"] }],
+            diff: [
+              { mark: "@@", text: "Review & merge" },
+              { mark: "-", line: 1, text: "- merge when green" },
+              { mark: "+", line: 1, text: "- a ticket leaves REVIEW once the verifier tier read it, which is a long line that wraps" },
+            ] },
+        ],
+      };
+      window.requests = [];
+      store.live = true;
+      store.active = { pin: { board: "board" } };
+      store.board = new BoardState("t");
+      store.connection = new Connection({});
+      store.connection.online = true;
+      store.connection.features = ["lower_hand_by_id", "proposal"];
+      store.connection.request = (body, context) => {
+        window.requests.push(body);
+        if (body.op === "proposal") queueMicrotask(() => context({ result: "proposal", ticket: "t", hand: body.hand, revision: 1, sheet }));
+        return 17;
+      };
+      store.sync = () => {};
+      window.store = store;
+      window.show = (closed = false) => {
+        const hands = [
+          { id: "p1", ms: 1000, reason: sheet.reason, setup: true, revision: 1, ...(closed ? { closed_by: "agent", closed_ms: 5000 } : {}) },
+          { id: "h2", ms: 2000, reason: "Name?" },
+        ];
+        const agent = { session: "seat", provider: "claude", hands };
+        store.board.update({ columns: ["TODO"], tickets: [{ id: "t", key: "T-1", column: "TODO", title: "Labels", agent }] });
+        render(html`<${Chat} store=${store} entry=${entry} agent=${agent} /><${ProposalSheet} store=${store} />`, document.querySelector("main"));
+      };
+      store.emit = () => window.show();
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "/style.css";
+      document.head.append(link);
+      window.show();
+    });
+    const setup = page.locator('.chat-hand[data-hand="p1"]');
+    const plain = page.locator('.chat-hand[data-hand="h2"]');
+    // Read as the hand is drawn, so the row says how many changes it holds.
+    await page.waitForFunction(() => document.querySelector('.chat-hand[data-hand="p1"]')?.textContent.includes("3 changes"));
+    assert.equal(await setup.getByRole("button", { name: /lower/i }).count(), 0, "a proposal is never lowered here");
+    assert.equal(await plain.getByRole("button", { name: /lower/i }).count(), 1, "a plain hand keeps its Lower");
+    assert.match(await setup.innerText(), /Nothing changes until you apply it on the board\./);
+    await setup.getByRole("button", { name: "See the changes" }).tap();
+    const dialog = page.locator("#proposal-sheet[open]");
+    await dialog.waitFor();
+    const text = await dialog.innerText();
+    for (const words of ["Set up a QA lane before DONE", "claude · 3 changes · nothing applied", "New column QA",
+      "acts by itself", "Board CROWN.md", "crown rules", "off → on", "skipped on the board", "Apply or reject it on the board."])
+      assert.ok(text.includes(words), `${words}\n${text}`);
+    const buttons = await dialog.locator("button").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label") || n.textContent.trim()));
+    assert.deepEqual(buttons, ["Close"], "the sheet's only button is ✕ (E28)");
+    // The diff's marks are cells of their own: a wrapped text never sits under `+`.
+    await dialog.locator("summary", { hasText: "Board CROWN.md" }).click();
+    const marks = await dialog.locator(".proposal-diff-mark").allTextContents();
+    assert.deepEqual(marks, ["@@", "-", "+"]);
+    const texts = await dialog.locator(".proposal-diff-text").allTextContents();
+    assert.ok(texts.every((t) => !/^[+-] /.test(t) || t.startsWith("- ")), texts.join("|"));
+    const [markBox, textBox] = await Promise.all([
+      dialog.locator(".proposal-diff-mark").nth(2).boundingBox(),
+      dialog.locator(".proposal-diff-text").nth(2).boundingBox(),
+    ]);
+    assert.ok(textBox.x > markBox.x + markBox.width, "the text starts right of its mark");
+    const sent = await page.evaluate(() => window.requests.filter((r) => r.op === "proposal"));
+    assert.ok(sent.length >= 2, "read as drawn, and again as opened");
+    assert.deepEqual(sent.at(-1), { op: "proposal", ticket: "t", hand: "p1" });
+    assert.ok(!(await page.evaluate(() => window.requests.some((r) => r.op !== "proposal"))), "nothing but reads was sent");
+    await dialog.getByRole("button", { name: "Close" }).tap();
+    await page.waitForFunction(() => !document.querySelector("#proposal-sheet[open]"));
+    // A closed proposal is an ordinary quiet row: no way into a sheet.
+    await page.evaluate(() => window.show(true));
+    assert.equal(await setup.getByRole("button").count(), 0);
+    assert.doesNotMatch(await setup.innerText(), /Nothing changes until/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

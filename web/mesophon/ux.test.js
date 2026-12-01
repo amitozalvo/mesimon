@@ -599,6 +599,13 @@ function fixture() {
               answer({ result: "edited", ticket: request.ticket });
             }
           }
+          // A crown's setup proposal (T-1573 S4): read, never applied.
+          if (request.op === "proposal") {
+            (state.proposalReads ||= []).push(request);
+            const sheet = state.proposals?.[request.hand];
+            answer(sheet ? { result: "proposal", ticket: request.ticket, hand: request.hand, revision: 1, sheet }
+              : { result: "rejected", message: "no open proposal has that id" });
+          }
           if (request.op === "notes") {
             const list = state.notes[request.ticket] || [];
             answer({ result: "notes", ticket: request.ticket, notes: list.map((n) => state.noteRow(n)),
@@ -6627,6 +6634,87 @@ const threeHands = () => {
   fixture.update();
 };
 
+// A crown's setup proposal on the phone (T-1573 S4, D4): its hand offers no
+// Lower, says where it is answered and opens a sheet of the changes whose
+// one button is ✕; the host is asked to read, never to apply.
+function proposalFixture() {
+  window.fixture.features.push("proposal");
+  window.fixture.proposals = {
+    p1: {
+      reason: "Set up a QA lane before DONE", why: "Finished work reaches DONE unverified.", count: 3,
+      groups: [
+        { head: "New column QA", impact: ["acts by itself"], rows: [
+          { label: "QA", after: "new, after REVIEW" },
+          { section: "GOING OUT", label: "Branch merged", before: "stays", after: "QA", impact: ["acts by itself"], why: "QA reads it next." },
+        ] },
+        { head: "Board CROWN.md ∙ +1 −1", impact: ["crown rules"], rows: [{ label: "Board CROWN.md", before: "12 B", after: "60 B", impact: ["crown rules"] }],
+          diff: [
+            { mark: "@@", text: "Review & merge" },
+            { mark: "-", line: 1, text: "- merge when green" },
+            { mark: "+", line: 1, text: "- a ticket leaves REVIEW once the verifier tier read it ".repeat(3) },
+          ] },
+      ],
+    },
+  };
+}
+
+async function proposalFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.addInitScript(proposalFixture);
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      t.agent.state = "idle";
+      t.agent.hands = [{ id: "p1", ms: fixture.handsAt + 37 * 60000, reason: "Set up a QA lane before DONE", setup: true, revision: 1 }];
+      t.hand = { reason: "Set up a QA lane before DONE", more: 0 };
+      fixture.update();
+    });
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    const row = page.locator('#chat [data-hand="p1"]');
+    await row.waitFor();
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("3 changes"));
+    assert.equal(await row.locator(".chat-hand-lower", { hasText: "Lower" }).count(), 0, "a proposal is never lowered here");
+    assert.match(await row.innerText(), /Nothing changes until you apply it on the board\./);
+    const see = row.getByRole("button", { name: "See the changes" });
+    assert((await see.boundingBox()).height >= 44, "a 44 px press");
+    await see.click();
+    const sheet = page.locator("#proposal-sheet[open]");
+    await sheet.waitFor();
+    await sheet.locator("summary", { hasText: "Board CROWN.md" }).click();
+    const words = await sheet.innerText();
+    for (const w of ["New column QA", "acts by itself", "crown rules", "stays → QA", "Apply or reject it on the board."])
+      assert(words.includes(w), `${w}\n${words}`);
+    const buttons = await sheet.locator("button").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label") || n.textContent.trim()));
+    assert(buttons.every((b) => b === "Close" || /show the whole diff|show less/i.test(b)), buttons.join("|"));
+    assert(!buttons.some((b) => /apply|reject|lower/i.test(b)), "nothing on the sheet answers it (E28)");
+    // The sheet stays inside the screen, its foot reachable.
+    const box = await sheet.boundingBox();
+    assert(box.x >= 0 && box.x + box.width <= viewport.width + 1, "the sheet fits the width");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-sheet.png`) });
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await until(page, () => !document.querySelector("#proposal-sheet[open]"));
+    const asked = await page.evaluate(() => (fixture.proposalReads || []).map((r) => r.op));
+    assert(asked.length >= 2 && asked.every((op) => op === "proposal"), asked.join(","));
+    assert.equal(await page.evaluate(() => fixture.edits.length), 0, "nothing was sent to change the board");
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 async function handsFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
@@ -7275,7 +7363,7 @@ const flows = {
   navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, terminal: terminalFlow,
-  shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, scroll: scrollFlow, arrive: arriveFlow,
+  shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow,
 };
 const phoneFlows = {
   "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow,

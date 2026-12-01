@@ -986,6 +986,131 @@ impl Daemon {
     }
 }
 
+/// The words a phone draws for one change's standing (T-1573 S4).
+fn status_word(s: proposal::Status) -> String {
+    match s {
+        proposal::Status::Open => String::new(),
+        proposal::Status::AlreadySo => "already so".into(),
+        proposal::Status::Held(why) => format!("held: {why}"),
+        proposal::Status::Unfinished => "unfinished".into(),
+    }
+}
+
+fn scope_word(scope: TierScope) -> &'static str {
+    match scope {
+        TierScope::Board => "this board",
+        TierScope::Machine => "every board",
+    }
+}
+
+fn words(impact: &[proposal::Impact]) -> Vec<String> {
+    impact.iter().map(|i| i.word().to_string()).collect()
+}
+
+/// A group's head as the phone's sheet reads it (P2): what the group
+/// changes, never the crown's words for it.
+fn group_head(p: &Proposal, first: usize, w: &World<'_>) -> String {
+    let Some(c) = p.changes.get(first) else { return String::new() };
+    match &c.op {
+        Op::CrownDoc { scope, text } => {
+            let name = match scope {
+                CrownScope::Board => "Board CROWN.md",
+                CrownScope::Global => "Global CROWN.md",
+            };
+            let (added, gone) = proposal::diff_counts(w.doc(*scope).text, text);
+            format!("{name} ∙ +{added} −{gone}")
+        }
+        Op::NewTier { scope, tier } => format!("New tier {} ∙ {}", tier.name, scope_word(*scope)),
+        Op::TierField { scope, .. } | Op::RemoveTier { scope, .. } => {
+            let name = proposal::row(p, first, w).label;
+            let name = match &c.op {
+                Op::TierField { name: was, .. } if !was.is_empty() => was.clone(),
+                _ => name,
+            };
+            format!("Tier {name} ∙ {}", scope_word(*scope))
+        }
+        Op::DefaultTier { scope, .. } => format!("Default tier ∙ {}", scope_word(*scope)),
+        Op::NewColumn { .. } => format!("New column {}", proposal::shown(p, &ColRef::Made(first))),
+        _ => match proposal::target(p, first) {
+            Some(proposal::Target::Column(r)) => proposal::shown(p, &r),
+            _ => String::new(),
+        },
+    }
+}
+
+impl Daemon {
+    /// A proposal as the owner's phone reads it (T-1573 S4): every change
+    /// grouped by its target, with the impact words and status the board
+    /// shows, read against the board and both documents as they are now.
+    /// Read only: the phone applies, rejects and skips nothing (D4).
+    pub(super) fn proposal_sheet(
+        &mut self,
+        ticket: Ulid,
+        hand: &str,
+    ) -> Result<(u64, mesimon_core::mesophon::ProposalSheet), String> {
+        use mesimon_core::mesophon::{ProposalSheet, SheetDiffRow, SheetGroup, SheetRow};
+        use mesimon_core::text::scrub_text;
+        // A by-hand edit to either document or `tiers.toml` shows at once.
+        self.refresh_setup();
+        let (hands, idx, file) = self.open_proposal(ticket, hand, None)?;
+        let revision = hands.open_hands[idx].revision;
+        // A joined board this computer does not own still shows its
+        // proposal; its column changes are refused at Apply, not here.
+        let shared = self.team_column_proposal().unwrap_or(false);
+        let p = &file.proposal;
+        let w = self.proposal_world();
+        let mut groups: Vec<SheetGroup> = Vec::new();
+        let mut last: Option<proposal::Target> = None;
+        for i in 0..p.changes.len() {
+            let target = proposal::target(p, i);
+            if groups.is_empty() || target != last {
+                let mut head =
+                    SheetGroup { head: scrub_text(&group_head(p, i, &w)), ..SheetGroup::default() };
+                if let Some(Op::CrownDoc { .. }) = p.changes.get(i).map(|c| &c.op) {
+                    head.diff = proposal::doc_diff(p, i, &w, 4096, 3)
+                        .into_iter()
+                        .map(|r| SheetDiffRow {
+                            mark: r.mark.glyph().to_string(),
+                            line: r.line,
+                            text: scrub_text(&r.text),
+                        })
+                        .collect();
+                }
+                groups.push(head);
+                last = target;
+            }
+            let row = proposal::row(p, i, &w);
+            let impact = words(&proposal::impact(p, i, &w, shared));
+            let group = groups.last_mut().expect("pushed above");
+            for word in &impact {
+                if !group.impact.contains(word) {
+                    group.impact.push(word.clone());
+                }
+            }
+            group.rows.push(SheetRow {
+                section: row.section.to_string(),
+                label: scrub_text(&row.label),
+                before: scrub_text(&row.before),
+                after: scrub_text(&row.after),
+                impact,
+                why: scrub_text(&p.changes[i].why),
+                skipped: p.is_skipped(i),
+                status: scrub_text(&status_word(proposal::status(p, i, &w))),
+            });
+        }
+        Ok((
+            revision,
+            ProposalSheet {
+                reason: scrub_text(&p.reason),
+                why: scrub_text(&p.why),
+                count: p.changes.len(),
+                groups,
+                diff_truncated: false,
+            },
+        ))
+    }
+}
+
 #[cfg(test)]
 #[path = "proposals_tests.rs"]
 mod tests;
