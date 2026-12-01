@@ -57126,3 +57126,86 @@ unfolds in place on T-1633's sheet; nothing about what the daemon accepts moved.
     is taken back to where the window went (`diff_at`); a file's read error is looked up by its
     own scope.
   Checks: `change_proposals` 33 (eight new, each red with its fix reverted).
+
+## Crown-proposed setup changes: undo, edit it yourself, and "change proposed" (T-1647, T-1573 slice S5, 2026-12-01)
+
+Slice S5 of the approved Revision 2 (D9 undo, D12 edit it yourself). The plan was revised before
+building after a cold cross-family plan review (five areas, all folded in).
+
+- **Undo is another proposal** (`core/proposal/undo.rs`). `proposal::undo` turns each change
+  Apply wrote into the change that puts back what it replaced, newest first. Its base is what
+  Apply wrote, so `status` holds a target moved since exactly as it holds a proposal's, and
+  `plan` lays it. Its keep set is everything not held (`undo_keep`): what still stands is
+  undone, what moved is left and named. Refuted: all-or-nothing, which made one hand edit block
+  the whole undo.
+  - **Where it reads.** The content comes from the forward change's own base where that holds
+    it: a setting, a field, a default, a place's next column. Apply only writes `Open` changes,
+    so the base is the pre-Apply state. It comes from the pre-image where the base does not: a
+    `CROWN.md`'s text, a removed tier's record, a removed column's record.
+  - **`pre_image` moved into core.** It now also records a column's `after`/`before`
+    neighbours; a file saved before falls back to its `order`.
+  - **What the review caught.**
+    - A removed first column comes back by `NewColumn` + `PlaceColumn` (`add_column` with no
+      `after` appends).
+    - A re-made column's place goes before its settings, and `arrives_env` before `arrives_on`.
+    - A board version of a machine tier that Apply made is removed whole (pre `null`).
+    - A Codex board's default comes back Codex, from the base `default_id`.
+    - A rule naming a removed column points at the re-made one (`Made(k)`).
+    - Forward ops on a column the proposal made go with that column.
+  - **Not restored, and said.** Other columns' rules that `delete_column` pruned, and tickets'
+    picks of a removed tier.
+- **The daemon** (`UndoProposal`, `Action::ApplySetup`, never-tier, unlogged; five wiring sites).
+  - **Shared with Apply.** Apply's write half is now `preflight` and `write_plan`, both shared:
+    the barred files, the undo band, the shared-board owner check, and every write checked.
+    `stopped` names the road ("u again finishes what is left").
+  - **What an undo needs first.** The hand open and its last response `applied`. It is refused
+    only while that answer is `sending`: a second response would cut into the dispatch. The plan
+    must stand, and at least one `Apply` verdict must be left (no fake undo from `AlreadySo`).
+    Refuted by the e2e: also refusing while `queued`, as the plan review asked. An Apply's answer
+    stays queued for as long as the crown's turn runs (the silent crown held it past 20 s), which
+    kept undo away for a whole turn.
+  - **What it writes.** The crown hears `Undone n of m.` on the hand's ordinary road (a
+    response of kind `undone`, which `live` reads as answered). Delivery sends a hand's last
+    response alone, so where the Apply's answer had not reached the crown yet (anything but
+    `delivered`), the undo's response carries the Apply's words and note first. A probe already
+    out for the Apply finds the last response changed and stands down.
+  - **The file.** `Outcome.written` (what Apply itself wrote, already-so left out; `None` in an
+    older file, read as `applied`) and `ProposalFile.undone`, both `serde(default)`. Undo saves
+    no pre-images of its own: it is one level, and two more 4 KiB texts could pass the 64 KiB
+    file cap after the writes landed.
+- **TUI `u`.** The global `Verb::Undo` aims first at the ticket page's selected hand when it is
+  an applied proposal held here (`LastUndo::Proposal`, `proposal_undo`). The first press arms,
+  the second sends; any other key cancels, and Esc only cancels. Words go to the status line,
+  since an applied hand opens no sheet. The head reads `u undo` / `u again undoes` (N8). A reply
+  that the body is elsewhere marks the hand `elsewhere`.
+- **TUI `e`.** `Verb::ChangeEdit` and `change_editable` (a `CROWN.md` group, not armed, its file
+  read and readable). It opens the editor on the crown's text, with the file's own rev read
+  fresh (`None` only for an absent file). Every save road that writes, `^s`, `^s ^s` and `^e`,
+  goes through `write_crown_doc` or the delete arm, and both call `proposal_edit_saved`. That
+  re-reads the files, checks the hand is live at the same revision, and skips the change unless
+  it now reads already so. A stale skip refusal goes to the status line; the save stands. The
+  footer shows `e edit it yourself` on those rows (N4, W2 goldens).
+- **Marks.** `proposed_targets` covers live proposals held here, minus skips and already-so
+  changes. It is worked out where drawn; at most two proposals of twelve changes exist, so no
+  cache is kept (the review asked for one; refuted on that cost).
+  - The rail's `CROWN.md` row reads `proposed` in its age or `none yet` slot (always the short
+    word, so the label is never cut).
+  - The TIERS list has a quiet right-edge tag (`draw_rows_with` gains `tags`), for a tier by id
+    and for the default where a new default is proposed; the TIER page title says it too.
+  - The COLUMN dialog: the title says `∙ change proposed`, and a row shows `proposed` in the
+    scope word's slot only where it fits (`row_line_marked`). `verb_keys` maps the compound and
+    sub-page rows, the AGENT BEHAVIOUR door included.
+
+Checks:
+- Core `proposal::` 60 (nine new: every op round-trips through apply and undo, plus the review's
+  cases). Daemon `proposals` 39 (seven new: files back byte for byte, the queued wait, an edit left
+  and named, a refused plan and the undo band writing nothing, phone, agent and elsewhere
+  refused, an old file, nothing left to undo).
+- TUI `change_proposals` 42 (nine new; goldens `change_n8_undo{,_armed}` at 80×24 and 120×30,
+  `change_n8_undone`, `change_marks_column` at 120×30 and 60×20, `change_marks_tiers`). Nine
+  older goldens moved, only by the rail's `proposed`, N4/W2's footer and N8's `u undo`.
+- `tools proposal_e2e::` gains the undo on the socket, and passes on both roads. `mcp_e2e::` and
+  `crown crown_rules_e2e::` pass on hooks.
+- Nine guards were reverted one at a time; each turned a named test red.
+- No agent-facing text moved (the crown hears a new answer kind on the existing road), so no rig
+  run. `command.rs`/`mcp.rs` changed, so the post-merge full suite is owed.

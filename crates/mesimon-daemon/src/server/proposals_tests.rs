@@ -882,3 +882,215 @@ fn a_principal_denied_the_ticket_reads_no_proposal() {
     assert!(matches!(reply, Reply::Revoked), "{reply:?}");
     assert!(bytes.is_none());
 }
+
+// ------------------------------------------------------- undo (T-1573 S5)
+
+impl Bed {
+    fn undo(&mut self, id: &str) -> Value {
+        self.local(Command::UndoProposal {
+            ticket: self.crown,
+            hand: id.into(),
+            operation: Uuid::new_v4(),
+        })
+    }
+
+    /// The Apply's answer reached the crown.
+    fn answer_delivered(&mut self, id: &str) {
+        let id = id.to_string();
+        self.d
+            .save_ticket_change(self.crown, |t| {
+                let h = t.open_hands.iter_mut().find(|h| h.id == id).unwrap();
+                h.details.status = "delivered".into();
+            })
+            .unwrap();
+    }
+
+    /// Proposed and applied whole; its answer delivered.
+    fn applied(&mut self, changes: Value) -> String {
+        let r = self.propose(changes);
+        let id = r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+        let r = self.apply(&id, None);
+        assert_eq!(r["resp"], "hand_receipt", "{r}");
+        self.answer_delivered(&id);
+        id
+    }
+}
+
+fn lane_and_doc() -> Value {
+    json!([
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" } },
+        { "column": "REVIEW", "set": { "on_merged": "QA", "requires_merge": true } },
+        { "crown_doc": "board", "text": "Merge after QA.", "base": "absent" },
+    ])
+}
+
+/// D9: an undo puts every file back as it was before the Apply, the crown
+/// is told on the hand's own road, and it happens once.
+#[test]
+fn an_undo_puts_the_files_back_and_tells_the_crown_once() {
+    let mut b = bed();
+    let (columns, doc) = (columns_file(&b), board_doc(&b));
+    let id = b.applied(lane_and_doc());
+    assert!(b.d.board.column("QA").is_some() && board_doc(&b).is_some());
+
+    let op = Uuid::new_v4();
+    let undo = Command::UndoProposal { ticket: b.crown, hand: id.clone(), operation: op };
+    let r = b.local(undo.clone());
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert_eq!(columns_file(&b), columns, "columns.toml as before the Apply");
+    assert_eq!(board_doc(&b), doc, "the CROWN.md Apply made is gone");
+    assert!(b.d.board.column("QA").is_none());
+    let h = b.hand(&id);
+    let last = h.responses.last().unwrap();
+    assert_eq!((last.kind.as_str(), h.status.as_str()), ("undone", "queued"));
+    // QA's own setting goes with QA: four changes to undo.
+    assert!(last.text.starts_with("Undone 4 of 4."), "{}", last.text);
+    assert!(b.file(&id).undone.is_some());
+    assert_eq!(b.local(undo), r, "the same operation replays its receipt");
+    b.answer_delivered(&id);
+    err(&b.undo(&id), "already undone");
+}
+
+/// The Apply's answer mid-dispatch: an undo waits. Not yet handed over
+/// (queued, the crown busy): the undo goes, and its answer carries the
+/// Apply's words first, since delivery sends a hand's last response alone.
+#[test]
+fn an_undo_waits_on_a_dispatch_and_carries_an_answer_not_yet_sent() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+    let set = |b: &mut Bed, status: &str| {
+        let (id, status) = (id.clone(), status.to_string());
+        b.d.save_ticket_change(b.crown, |t| {
+            t.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = status;
+        })
+        .unwrap();
+    };
+    set(&mut b, "sending");
+    err(&b.undo(&id), "on its way");
+    assert!(b.d.board.column("QA").is_some(), "nothing undone");
+    set(&mut b, "queued");
+    assert_eq!(b.undo(&id)["resp"], "hand_receipt");
+    let text = b.hand(&id).responses.last().unwrap().text.clone();
+    assert!(text.starts_with("Applied 2 of 2.") && text.contains("\nUndone 1 of 1."), "{text}");
+}
+
+/// A setting the person changed after the Apply is left and named; the
+/// rest is undone.
+#[test]
+fn an_edit_since_the_apply_is_left_and_named() {
+    let mut b = bed();
+    let id = b.applied(lane_and_doc());
+    let mut s = b.d.board.column("REVIEW").unwrap().settings.clone();
+    s.on_merged = Some("TODO".into());
+    b.d.board.set_column_settings("REVIEW", s).unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let r = b.undo(&id);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    let review = &b.d.board.column("REVIEW").unwrap().settings;
+    assert_eq!(review.on_merged.as_deref(), Some("TODO"), "the person's own edit stands");
+    assert!(!review.requires_merge, "the setting the person left alone is undone");
+    let text = b.hand(&id).responses.last().unwrap().text.clone();
+    assert!(text.starts_with("Undone 3 of 4."), "{text}");
+    assert!(text.contains("left as it is: REVIEW on_merged"), "{text}");
+}
+
+/// The undo of a new column the board needs is refused whole, in the
+/// board's words, and writes nothing; so is one inside the undo band.
+#[test]
+fn an_undo_the_board_refuses_writes_nothing() {
+    let mut b = bed();
+    let id = b.applied(json!([{ "column": "QA", "add": {} }]));
+    let names: Vec<String> = b.d.board.columns.iter().map(|c| c.name.clone()).collect();
+    for n in names.iter().filter(|n| *n != "QA") {
+        let mut s = b.d.board.column(n).unwrap().settings.clone();
+        s.refuses_new = true;
+        b.d.board.set_column_settings(n, s).unwrap();
+    }
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let before = columns_file(&b);
+    err(&b.undo(&id), "the board's last column that takes them");
+    assert_eq!(columns_file(&b), before);
+
+    let mut b = bed();
+    let id = b.applied(json!([{ "column": "QA", "add": {} }]));
+    let gone = worker_ticket(Ulid::new(), "QA", "z");
+    b.d.grace.insert(
+        gone.id,
+        GraceEntry {
+            ticket: gone,
+            sessions: Vec::new(),
+            expires: Instant::now() + Duration::from_secs(60),
+            discard_worktree: false,
+            notes: Vec::new(),
+            attachments: Vec::new(),
+        },
+    );
+    err(&b.undo(&id), "undo band");
+    assert!(b.d.board.column("QA").is_some());
+}
+
+/// D14: an undo is the person's at the computer holding the body; a phone
+/// and an agent are refused.
+#[test]
+fn an_undo_is_the_persons_at_the_computer_holding_the_body() {
+    let mut b = bed();
+    let id = b.applied(qa());
+    for p in [
+        Principal::Paired { device: "d".into(), grant: "g".into() },
+        Principal::Agent { session: b.session },
+    ] {
+        let r = b.by(
+            p,
+            Command::UndoProposal { ticket: b.crown, hand: id.clone(), operation: Uuid::new_v4() },
+        );
+        assert_eq!(r["resp"], "err", "{r}");
+    }
+    assert!(b.d.board.column("QA").is_some());
+    std::fs::remove_file(files::path(&b.d.paths, &id).unwrap()).unwrap();
+    err(&b.undo(&id), "on another computer: undo it there");
+}
+
+/// A body saved before undo: no `written`, no neighbours in the pre-image.
+/// The undo reads `applied` and the column's place.
+#[test]
+fn a_file_saved_before_undo_still_undoes() {
+    let mut b = bed();
+    let columns = columns_file(&b);
+    let id = b.applied(json!([{ "column": "REVIEW", "remove": true }]));
+    let mut f = b.file(&id);
+    f.outcome.as_mut().unwrap().written = None;
+    for p in &mut f.pre {
+        let m = p.before.as_object_mut().unwrap();
+        m.remove("after");
+        m.remove("before");
+    }
+    files::write(&b.d.paths, &f).unwrap();
+    let r = b.undo(&id);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    let names: Vec<String> = b.d.board.sorted_columns().iter().map(|c| c.name.clone()).collect();
+    let before = store::load(&b.d.paths).unwrap().board;
+    assert_eq!(names, before.sorted_columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>());
+    assert!(columns.contains("REVIEW") && names.contains(&"REVIEW".to_string()));
+    let at = |n: &[String]| n.iter().position(|c| c == "REVIEW");
+    let template: Vec<String> =
+        Board::with_default_columns().sorted_columns().iter().map(|c| c.name.clone()).collect();
+    assert_eq!(at(&names), at(&template), "back in its place");
+}
+
+/// Everything already put back by hand: no undo is recorded, and the crown
+/// hears nothing.
+#[test]
+fn an_undo_with_nothing_left_to_put_back_is_refused() {
+    let mut b = bed();
+    let was = b.d.board.column("REVIEW").unwrap().settings.train;
+    let id = b.applied(json!([{ "column": "REVIEW", "set": { "train": "rebase" } }]));
+    let mut s = b.d.board.column("REVIEW").unwrap().settings.clone();
+    s.train = was;
+    b.d.board.set_column_settings("REVIEW", s).unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let responses = b.hand(&id).responses.len();
+    err(&b.undo(&id), "nothing to undo");
+    assert_eq!(b.hand(&id).responses.len(), responses);
+    assert!(b.file(&id).undone.is_none());
+}

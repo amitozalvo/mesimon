@@ -21,4 +21,4 @@
  ▎       ↳       script
  ▎            5  - **Workflow & conventions:**
  ▎   ↓ 7 more rows
- CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent      ? keys
+ CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ e edit it yourself         ? keys

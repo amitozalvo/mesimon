@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui  !1    3 tickets
+                  ╭─ COLUMN ∙ REVIEW ∙ change proposed ──────────────────────────────────────────────╮
+   TODO           │ LOOK                                                                             │             0 →
+                  │  Collapsed               ● off   ○ always   ○ when empty                         │
+   Write the relea│  Stack                   ● off   ○ under IN PROGRESS                             │
+                  │  Sort once               newest first                                            │
+                  │                                                                                  │
+                  │ NEW TICKETS                                                                      │
+                  │  Filed here              ○ off                                                   │
+                  │                                                                                  │
+                  │ COMING IN                                                                        │
+                  │  Moves in when           nothing                                                 │
+                  │  Needs merged branch     ○ off                                                   │
+                  │  Needs passed pipeline   ○ off                                                   │
+                  │  Needs boxes ticked      ○ off                                                   │
+                  │                                                                                  │
+                  │ GOING OUT                                                                        │
+                  │  Agent starts working    moves to IN PROGRESS                                    │
+                  │  Agent ends a turn       stays                                                   │
+                  │  Branch merged           moves to DONE                                 proposed  │
+                  │                                                                                  │
+                  │ FINISHED TICKETS                                                                 │
+                  │  Free worktree           ○ off                                         proposed  │
+                  │  Offer                   ● off   ○ sleep         ○ archive   ○ sleep + archive   │
+                  │  Auto merge              ○ off   ○ rebase only   ● on                            │
+                  │                                                                                  │
+                  │  Agent behaviour         mode auto ∙ tools full ∙ sleep off ›                    │
+                  │  by auto merge, the crown or m ∙ the card moves there on its own                 │
+                  ╰──────────────────────────────────────────── jk select ∙ enter choose ∙ esc back ─╯
+ COLUMN                                                                                                          ? keys

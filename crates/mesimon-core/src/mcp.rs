@@ -2338,6 +2338,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::SetProposalSkips { .. }
         | Command::ApplyProposal { .. }
         | Command::RejectProposal { .. }
+        | Command::UndoProposal { .. }
         | Command::ReadProposal { .. }
         | Command::SetCrownProposes { .. }
         // Picked up at the desk is a person opening the page (T-497): an
@@ -4833,6 +4834,7 @@ mod tests {
                 note: None,
                 operation: s,
             },
+            Command::UndoProposal { ticket: t, hand: "h".into(), operation: s },
             Command::SetCrownProposes { on: true },
             Command::UploadAttachment {
                 file: None,

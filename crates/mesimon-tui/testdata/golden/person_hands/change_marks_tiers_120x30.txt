@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui  !1    3 tickets
+
+   TODO                   1 →    IN PROGRESS            1 →    REVIEW                 1 →    DONE                  0 →
+
+   Write the release not~ >1y    ! ♛ Run the release q~ >1y    Tidy the tier names    >1y
+                                   Set up a QA lane before~
+
+
+
+
+
+
+                           ╭─ TIERS ∙ THIS BOARD ───────────────────────────────────────────╮
+                           │   scout             Claude Code ∙ haiku ∙ low  change proposed │
+                           │   + new tier                                                   │
+                           │                                                                │
+                           │     this board                                                 │
+                           ╰──────────────── jk select ∙ enter edit ∙ b machine ∙ esc back ─╯
+
+
+
+
+
+
+
+
+
+
+
+ TIERS  jk select ∙ enter edit ∙ b machine ∙ esc back                                                            ? keys

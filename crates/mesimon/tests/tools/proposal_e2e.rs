@@ -149,4 +149,35 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
     let feed =
         std::fs::read_to_string(h.paths.state_dir.join("activity.jsonl")).unwrap_or_default();
     assert!(feed.contains("\"cmd\":\"propose_change\""), "the crown's feed line");
+
+    // T-1573 S5: the person's undo puts both files back. The silent crown
+    // has not taken the Apply's answer yet (queued), so the undo's answer
+    // carries the Apply's words first: delivery sends the last response.
+    let status = |c: &mut TestClient| {
+        c.board()
+            .ticket(crown)
+            .and_then(|t| t.open_hands.iter().find(|x| x.id == id).map(|x| x.status.clone()))
+            .unwrap_or_default()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while status(&mut c) == "sending" {
+        assert!(std::time::Instant::now() < deadline, "a dispatch that never ended");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let heard = status(&mut c) == "delivered";
+    let undo =
+        Command::UndoProposal { ticket: crown, hand: id.clone(), operation: uuid::Uuid::new_v4() };
+    match c.request(undo) {
+        Response::HandReceipt { .. } => {}
+        other => panic!("undo: {other:?}"),
+    }
+    assert_eq!(std::fs::read_to_string(&columns).unwrap(), before, "columns.toml as before");
+    assert!(!doc.exists(), "the CROWN.md Apply made is gone");
+    let hand = c.board().ticket(crown).unwrap().open_hands.iter().find(|x| x.id == id).cloned();
+    let last = hand.and_then(|h| h.responses.last().cloned()).expect("a response");
+    assert_eq!(last.kind, "undone");
+    assert!(last.text.contains("Undone 2 of 2."), "{}", last.text);
+    if !heard {
+        assert!(last.text.starts_with("Applied 2 of 3."), "{}", last.text);
+    }
 }

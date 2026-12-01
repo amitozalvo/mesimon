@@ -34,6 +34,16 @@ pub(super) const PROPOSES_OFF: &str =
 /// Where the body is on another of the person's computers (E34).
 pub(super) const ELSEWHERE: &str = "this proposal is on another computer: apply it there";
 
+/// Where the body of an applied proposal is on another computer (D14).
+pub(super) const UNDO_ELSEWHERE: &str = "this proposal is on another computer: undo it there";
+
+/// Which of the person's presses a plan's writes belong to.
+#[derive(Clone, Copy)]
+enum Road {
+    Apply,
+    Undo,
+}
+
 /// A proposal that moved between the screen's draw and the press (E23).
 pub(super) const CHANGED: &str = "this proposal changed since it was shown ∙ look again";
 
@@ -41,7 +51,10 @@ pub(super) const CHANGED: &str = "this proposal changed since it was shown ∙ l
 /// yet applied, rejected or withdrawn.
 fn live(h: &OpenHand) -> bool {
     is_change(h)
-        && !h.responses.last().is_some_and(|r| matches!(r.kind.as_str(), "applied" | "rejected"))
+        && !h
+            .responses
+            .last()
+            .is_some_and(|r| matches!(r.kind.as_str(), "applied" | "rejected" | "undone"))
 }
 
 fn error(message: impl Into<String>) -> Response {
@@ -606,6 +619,7 @@ impl Daemon {
             at_ms: now_ms(),
             revision,
             applied: Vec::new(),
+            written: None,
             text: proposal::REJECTED.into(),
         });
         if let Err(e) = files::write(&self.paths, &file) {
@@ -625,48 +639,6 @@ impl Daemon {
             self.feed.board_outcome("local", "reject_proposal", Some(ticket), "rejected");
         }
         resp
-    }
-
-    /// What change `i` replaces, for undo (D9), read before any write.
-    fn pre_image(&self, p: &Proposal, i: usize) -> Value {
-        let tier_of = |scope: TierScope, id: &str| -> Value {
-            let list = match scope {
-                TierScope::Machine => &self.machine_tiers.value.tiers,
-                TierScope::Board => &self.board.tiers,
-            };
-            list.iter().find(|t| t.id == id).map_or(Value::Null, |t| json!(t))
-        };
-        let column = |r: &ColRef| -> Value {
-            let ColRef::Name(name) = r else { return Value::Null };
-            let order = self.board.sorted_columns().iter().position(|c| c.name == *name);
-            self.board.column(name).map_or(Value::Null, |c| json!({ "column": c, "order": order }))
-        };
-        match &p.changes[i].op {
-            Op::CrownDoc { scope, .. } => {
-                let raw = self.crown_docs.raw(*scope);
-                json!({
-                    "rev": stamp_of(raw.map(|r| r.0)),
-                    "bytes": raw.map_or(0, |r| r.1),
-                    "text": raw.map_or("", |r| r.2),
-                })
-            }
-            Op::TierField { scope, id, .. } | Op::RemoveTier { scope, id, .. } => {
-                tier_of(*scope, id)
-            }
-            Op::DefaultTier { scope, .. } => json!({
-                "id": match scope {
-                    TierScope::Machine => self.machine_tiers.value.default_tier.clone(),
-                    TierScope::Board => self.board.default_tier.clone(),
-                },
-                "provider": self.board.agent_provider,
-            }),
-            Op::NewTier { .. } | Op::NewColumn { .. } => Value::Null,
-            Op::RenameColumn { col, .. }
-            | Op::PlaceColumn { col, .. }
-            | Op::Setting { col, .. }
-            | Op::Target { col, .. }
-            | Op::RemoveColumn { col } => column(col),
-        }
     }
 
     /// `ApplyProposal`: the person's Apply, on the writer in one message.
@@ -722,20 +694,159 @@ impl Daemon {
         if !plan.stands() {
             return error(held_words(&p, &plan));
         }
-        // Everything that could refuse is asked before the first write, so a
-        // refusal writes nothing at all (review fix 4).
+        let applying =
+            |i: usize| matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo));
+        let pre: Vec<PreImage> = (0..p.changes.len())
+            .filter(|&i| applying(i))
+            .map(|i| PreImage { change: i, before: proposal::pre_image(&p, i, &world) })
+            .collect();
+        let verdicts = match self.write_plan(&p, plan, Road::Apply) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let plan = Plan {
+            verdicts,
+            board: Board::default(),
+            machine: MachineTiers::default(),
+            docs: Vec::new(),
+            tickets: Vec::new(),
+        };
+        let text = proposal::outcome(&p, &plan);
+        let only = |want: fn(&Verdict) -> bool| -> Vec<usize> {
+            (0..p.changes.len()).filter(|&i| plan.verdicts.get(i).is_some_and(want)).collect()
+        };
+        file.pre = pre;
+        file.outcome = Some(Outcome {
+            kind: "applied".into(),
+            at_ms: now_ms(),
+            revision,
+            applied: only(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo)),
+            written: Some(only(|v| matches!(v, Verdict::Apply))),
+            text: text.clone(),
+        });
+        if let Err(e) = files::write(&self.paths, &file) {
+            self.journal.line(&format!("proposal {hand}: outcome not saved: {e:#}"));
+        }
+        let resp =
+            self.answer_proposal(ticket, hands, idx, "applied", text, note, operation, request);
+        if matches!(resp, Response::HandReceipt { .. }) {
+            let outcome = format!("applied {} of {}", plan.applied(), p.changes.len());
+            self.feed.board_outcome("local", "apply_proposal", Some(ticket), &outcome);
+        }
+        resp
+    }
+
+    /// `UndoProposal` (D9): the person's undo of an Apply, once, while its
+    /// hand is open. The inverse is planned as a proposal is, every change
+    /// kept but those whose target moved since, which are left and named.
+    pub(super) fn undo_proposal(&mut self, ticket: Ulid, hand: &str, operation: Uuid) -> Response {
+        let request = json!(["undo", hand]).to_string();
+        let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
+            return error("ticket unavailable");
+        };
+        let hands = t.person_hands();
+        if let Some(r) = person_hands::answers::replay(&hands, operation, &request) {
+            return r;
+        }
+        let Some(idx) = hands.open_hands.iter().position(|h| h.id == hand && is_change(h)) else {
+            return error("no open proposal has that id");
+        };
+        let h = &hands.open_hands[idx];
+        match h.responses.last().map(|r| r.kind.as_str()) {
+            Some("applied") => {}
+            Some("undone") => return error("this proposal was already undone"),
+            _ => return error("this proposal was not applied"),
+        }
+        // The Apply's answer is being handed to the crown right now: a
+        // second response would cut into that dispatch.
+        if h.status == "sending" {
+            return error("the answer is on its way to the crown ∙ undo in a moment");
+        }
+        // Delivery sends a hand's last response alone: an Apply's answer the
+        // crown has not had yet goes with the undo's, so it hears both.
+        let unheard = (h.status != "delivered")
+            .then(|| h.responses.last().cloned())
+            .flatten()
+            .filter(|r| r.kind == "applied");
+        let mut file = match files::read(&self.paths, hand) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return error(UNDO_ELSEWHERE),
+            Err(e) => return error(format!("the proposal could not be read: {e}")),
+        };
+        if file.ticket.is_some_and(|t| t != ticket) {
+            return error("the proposal names another ticket");
+        }
+        if file.undone.is_some() {
+            return error("this proposal was already undone");
+        }
+        let Some(applied) = file.outcome.clone().filter(|o| o.kind == "applied") else {
+            return error("this proposal was not applied");
+        };
+        let written = applied.written.clone().unwrap_or(applied.applied.clone());
+        let pre: Vec<(usize, Value)> =
+            file.pre.iter().map(|p| (p.change, p.before.clone())).collect();
+        self.refresh_setup();
+        let world = self.proposal_world();
+        let undo = proposal::undo(&file.proposal, &written, &pre, &world);
+        let keep = proposal::undo_keep(&undo.proposal, &world);
+        let plan = proposal::plan(&undo.proposal, &keep, &world);
+        if !plan.stands() {
+            return error(
+                held_words(&undo.proposal, &plan).replace("nothing applied", "nothing undone"),
+            );
+        }
+        if !plan.verdicts.iter().any(|v| matches!(v, Verdict::Apply)) {
+            return error("nothing to undo ∙ every change was edited since or is already back");
+        }
+        let words = proposal::undone_words(&undo, &plan, &world);
+        let (text, note) = match &unheard {
+            Some(r) => (format!("{}\n{words}", r.text), r.note.clone()),
+            None => (words, None),
+        };
+        let count = plan
+            .verdicts
+            .iter()
+            .filter(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo))
+            .count();
+        let total = undo.proposal.changes.len();
+        let verdicts = match self.write_plan(&undo.proposal, plan, Road::Undo) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        file.undone = Some(Outcome {
+            kind: "undone".into(),
+            at_ms: now_ms(),
+            revision: hands.open_hands[idx].revision,
+            applied: (0..verdicts.len())
+                .filter(|&i| matches!(verdicts[i], Verdict::Apply | Verdict::AlreadySo))
+                .collect(),
+            written: None,
+            text: text.clone(),
+        });
+        if let Err(e) = files::write(&self.paths, &file) {
+            self.journal.line(&format!("proposal {hand}: undo not saved: {e:#}"));
+        }
+        let resp =
+            self.answer_proposal(ticket, hands, idx, "undone", text, note, operation, request);
+        if matches!(resp, Response::HandReceipt { .. }) {
+            let outcome = format!("undone {count} of {total}");
+            self.feed.board_outcome("local", "undo_proposal", Some(ticket), &outcome);
+        }
+        resp
+    }
+
+    /// Everything that could refuse a plan's writes, asked before the first
+    /// write, so a refusal writes nothing at all (S2's review fix 4).
+    fn preflight(&self, p: &Proposal, plan: &Plan) -> Result<(bool, bool), String> {
         let parts = Parts { columns: true, tags: false, settings: true };
         let board_moves = mesimon_core::structure::digest(&plan.board, parts)
             != mesimon_core::structure::digest(&self.board, parts);
-        let machine_moves = plan.writes_machine(&world);
-        let tickets_move = !plan.tickets.is_empty();
-        let applying =
-            |i: usize| matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo));
-        if (board_moves || tickets_move) && self.columns_barred {
-            return error(self.barred_message("columns"));
+        let machine_moves = plan.machine != self.machine_tiers.value;
+        if (board_moves || !plan.tickets.is_empty()) && self.columns_barred {
+            return Err(self.barred_message("columns"));
         }
         if machine_moves && self.machine_tiers.barred {
-            return error(format!(
+            return Err(format!(
                 "{} could not be read and is being preserved — nothing was changed",
                 <MachineTiers as store::MachineFile>::FILE
             ));
@@ -746,7 +857,7 @@ impl Daemon {
             }
             if let Op::RemoveColumn { col: ColRef::Name(name) } = &c.op {
                 if self.grace.values().any(|g| g.ticket.column == *name) {
-                    return error(format!(
+                    return Err(format!(
                         "change {}: a ticket just deleted from {name} can still come back — \
                          wait for the undo band",
                         i + 1
@@ -754,11 +865,28 @@ impl Daemon {
                 }
             }
             if column_op(&c.op) {
-                if let Err(message) = self.team_column_proposal() {
-                    return error(format!("change {}: {message}", i + 1));
-                }
+                self.team_column_proposal().map_err(|m| format!("change {}: {m}", i + 1))?;
             }
         }
+        Ok((board_moves, machine_moves))
+    }
+
+    /// Write what a plan holds, each write checked: `CROWN.md` by its rev
+    /// through `DocDir`, `tiers.toml`, `columns.toml` by `commit_structure`,
+    /// then every ticket a rename carries or a removed tier sends back to
+    /// the default (E11, E41). One `setup_change` feed line per change. The
+    /// verdicts come back; a refusal or a failed write is the response.
+    fn write_plan(
+        &mut self,
+        p: &Proposal,
+        plan: Plan,
+        road: Road,
+    ) -> Result<Vec<Verdict>, Response> {
+        let (board_moves, machine_moves) = match self.preflight(p, &plan) {
+            Ok(x) => x,
+            Err(message) => return Err(error(message)),
+        };
+        let world = self.proposal_world();
         let renames: Vec<(String, String)> = p
             .changes
             .iter()
@@ -771,14 +899,11 @@ impl Daemon {
                 _ => None,
             })
             .collect();
-        let pre: Vec<PreImage> = (0..p.changes.len())
-            .filter(|&i| applying(i))
-            .map(|i| PreImage { change: i, before: self.pre_image(&p, i) })
-            .collect();
         let rows: Vec<String> = (0..p.changes.len())
             .filter(|&i| matches!(plan.verdicts.get(i), Some(Verdict::Apply)))
+            .filter(|&i| !matches!(p.changes[i].op, Op::CrownDoc { .. }))
             .map(|i| {
-                let r = proposal::row(&p, i, &world);
+                let r = proposal::row(p, i, &world);
                 format!("change {}: {} › {}: {} → {}", i + 1, r.section, r.label, r.before, r.after)
             })
             .collect();
@@ -806,7 +931,7 @@ impl Daemon {
                 self.broadcast();
             }
             match resp {
-                Response::Err { message } => return self.apply_stopped(&landed, &message),
+                Response::Err { message } => return Err(self.stopped(road, &landed, &message)),
                 _ => {
                     let after = stamp_of(self.crown_docs.raw(scope).map(|r| r.0));
                     let size = self.crown_docs.raw(scope).map_or(0, |r| r.1);
@@ -830,7 +955,7 @@ impl Daemon {
         // 2. The machine's tiers.
         if machine_moves {
             if let Err(message) = self.machine_tiers.save(machine) {
-                return self.apply_stopped(&landed, &message);
+                return Err(self.stopped(road, &landed, &message));
             }
             self.broadcast();
             landed.push("tiers.toml");
@@ -843,7 +968,7 @@ impl Daemon {
             .collect();
         if board_moves {
             if let Response::Err { message } = self.commit_structure(next) {
-                return self.apply_stopped(&landed, &message);
+                return Err(self.stopped(road, &landed, &message));
             }
             landed.push("columns.toml");
             for (from, to) in &renames {
@@ -866,7 +991,7 @@ impl Daemon {
                 t.column = column;
                 t.tier = tier;
             }) {
-                return self.apply_stopped(&landed, &message);
+                return Err(self.stopped(road, &landed, &message));
             }
             if column_moved {
                 self.hand_moved(id, "a proposal's column rename");
@@ -881,51 +1006,27 @@ impl Daemon {
         if cleared {
             self.persist_sessions();
         }
-        for row in rows.iter().filter(|r| !r.contains("crown instructions")) {
+        for row in &rows {
             self.feed.board_detail("local", "setup_change", "ok", row);
         }
-        let plan = Plan {
-            verdicts,
-            board: Board::default(),
-            machine: MachineTiers::default(),
-            docs: Vec::new(),
-            tickets: Vec::new(),
-        };
-        let text = proposal::outcome(&p, &plan);
-        file.pre = pre;
-        file.outcome = Some(Outcome {
-            kind: "applied".into(),
-            at_ms: now_ms(),
-            revision,
-            applied: (0..p.changes.len())
-                .filter(|&i| {
-                    matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo))
-                })
-                .collect(),
-            text: text.clone(),
-        });
-        if let Err(e) = files::write(&self.paths, &file) {
-            self.journal.line(&format!("proposal {hand}: outcome not saved: {e:#}"));
-        }
-        let resp =
-            self.answer_proposal(ticket, hands, idx, "applied", text, note, operation, request);
-        if matches!(resp, Response::HandReceipt { .. }) {
-            let outcome = format!("applied {} of {}", plan.applied(), p.changes.len());
-            self.feed.board_outcome("local", "apply_proposal", Some(ticket), &outcome);
-        }
-        resp
+        Ok(verdicts)
     }
 
     /// A write that failed partway (E20): what landed is said, the hand
-    /// stays open, and a second Apply finds the landed changes already so.
-    fn apply_stopped(&mut self, landed: &[&str], message: &str) -> Response {
-        self.feed.board_outcome("local", "apply_proposal", None, "stopped");
+    /// stays open, and the same press again finds the landed changes
+    /// already so.
+    fn stopped(&mut self, road: Road, landed: &[&str], message: &str) -> Response {
+        let (verb, again) = match road {
+            Road::Apply => ("apply_proposal", "Apply again"),
+            Road::Undo => ("undo_proposal", "u again"),
+        };
+        self.feed.board_outcome("local", verb, None, "stopped");
         let done = if landed.is_empty() {
             "nothing was written".to_string()
         } else {
             format!("{} written", landed.join(", "))
         };
-        error(format!("{message} ∙ {done}; Apply again finishes what is left"))
+        error(format!("{message} ∙ {done}; {again} finishes what is left"))
     }
 
     /// The crown came off its ticket (D10, E24): every proposal it holds
@@ -959,6 +1060,7 @@ impl Daemon {
                     at_ms: now,
                     revision,
                     applied: Vec::new(),
+                    written: None,
                     text: "crown taken off".into(),
                 });
                 let _ = files::write(&self.paths, &f);

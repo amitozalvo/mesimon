@@ -1015,6 +1015,9 @@ pub struct Editor {
     /// (`T-1554`): `Esc` leaves cleanly without a discard prompt when untouched,
     /// while `^s` still writes the seeded starter to disk.
     pub seeded: bool,
+    /// Opened by `e` on a crown's proposed `CROWN.md` (T-1573 S5): its text
+    /// is the crown's, and a save that differs skips that change.
+    pub from_proposal: Option<crate::app::proposals::ProposalEdit>,
     pub images: Vec<crate::image_paste::DraftImage>,
     pub purpose: EditorPurpose,
     /// Composing: the new ticket's title, editable. On a note: the ticket's
@@ -1617,6 +1620,7 @@ impl Editor {
             shell_capture: false,
             capture_terminal: None,
             seeded: false,
+            from_proposal: None,
         }
     }
 
@@ -2129,10 +2133,16 @@ pub(crate) struct MergeDialog {
 /// The most recent undoable action, for `u`. A delete carries its own
 /// daemon-side grace band (the countdown in the advisory row); an archive is
 /// remembered here until it is undone, superseded, or undone by someone else.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum LastUndo {
     Delete,
     Archive(ulid::Ulid),
+    /// The applied setup proposal on the ticket page's selected hand
+    /// (T-1573 S5): never remembered, read off the page each time.
+    Proposal {
+        ticket: ulid::Ulid,
+        hand: String,
+    },
 }
 
 /// The most recent action `.` can do again. A move is the only one so far —
@@ -3221,6 +3231,9 @@ pub struct App {
     /// ticket in the snapshot, so it needs no daemon-side grace band — it
     /// just needs to be reachable, which is what this is.
     last_undo: Option<LastUndo>,
+    /// The first `u` on an applied setup proposal (T-1573 S5): the next `u`
+    /// undoes it, any other key cancels.
+    pub(crate) undo_armed: Option<(ulid::Ulid, String)>,
     /// What `.` would do again. Set only by an action the USER took here —
     /// an automove or another client's move is not something this hand did,
     /// so it never arms the key.
@@ -3698,6 +3711,7 @@ impl App {
             archive_armed: None,
             snooze_armed: None,
             last_undo: None,
+            undo_armed: None,
             last_action: None,
             help: false,
             tour: None,
@@ -11526,8 +11540,10 @@ impl App {
                 && self.page_desc_folds.get(),
             page_desc_folded: !self.prefs.page_description,
             can_undo: undo.is_some(),
-            undo_word: match undo {
+            undo_word: match &undo {
                 Some(LastUndo::Archive(_)) => "undo archive",
+                Some(LastUndo::Proposal { .. }) if self.undo_armed.is_some() => "again undoes",
+                Some(LastUndo::Proposal { .. }) => "undo setup",
                 _ => "undo delete",
             },
             can_nudge: self.can_nudge(),
@@ -11791,6 +11807,7 @@ impl App {
             change_enter: "",
             change_space: "",
             change_armed: false,
+            change_editable: false,
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
@@ -12314,6 +12331,15 @@ impl App {
         if !matches!(code, KeyCode::Up | KeyCode::Char('k')) || !mods.is_empty() {
             self.last_ticket_up = None;
         }
+        // An armed undo of a setup proposal (T-1573 S5): `u` again undoes,
+        // Esc only steps back, any other key cancels and acts.
+        if self.undo_armed.is_some() && (code != KeyCode::Char('u') || !mods.is_empty()) {
+            self.undo_armed = None;
+            self.status = "undo cancelled".into();
+            if code == KeyCode::Esc {
+                return Ok(());
+            }
+        }
         // A move is a two-key confirmation, never a placement mode. Swallow
         // cancellation before key conversion so even unbound keys cancel.
         if let Mode::Move { grab, .. } = self.mode {
@@ -12569,6 +12595,7 @@ impl App {
                             self.send_now(Command::RestoreTicket { id })?;
                         }
                     }
+                    Some(LastUndo::Proposal { ticket, hand }) => self.undo_proposal(ticket, hand)?,
                     None => {}
                 }
             }
@@ -14474,7 +14501,8 @@ impl App {
             | Verb::AnswerClarify
             | Verb::AnswerNote
             | Verb::AnswerCopy
-            | Verb::ChangeSkip => {}
+            | Verb::ChangeSkip
+            | Verb::ChangeEdit => {}
         }
         Ok(())
     }
@@ -14489,6 +14517,11 @@ impl App {
     }
 
     fn undo_target(&self) -> Option<LastUndo> {
+        // The applied proposal on the page's selected hand comes first: it
+        // is what the person is looking at.
+        if let Some((ticket, hand)) = self.proposal_undo() {
+            return Some(LastUndo::Proposal { ticket, hand });
+        }
         match self.last_undo {
             // Archived, it is off the snapshot (T-842) unless something shows
             // it; restored since, it is on the board; deleted, in the grace
@@ -18748,6 +18781,7 @@ impl App {
                             self.crown_doc_disk_probe.remove(&scope);
                             self.crown_docs.retain(|m| m.scope != scope);
                             self.status = format!("{} deleted", scope.rail_label());
+                            self.proposal_edit_saved(&ed);
                             if from_playbook == Some(true) {
                                 self.return_to_settings(Verb::CrownPlaybook);
                             } else {
@@ -19436,6 +19470,7 @@ impl App {
                     self.crown_doc_bodies.remove(&scope);
                     self.refresh()?;
                     self.status = "saved".into();
+                    self.proposal_edit_saved(ed);
                     return Ok(true);
                 }
                 // An earlier save landed, and the draft has moved on since:
@@ -19464,6 +19499,7 @@ impl App {
                 self.crown_doc_bodies.remove(&scope);
                 self.refresh()?;
                 self.status = "saved".into();
+                self.proposal_edit_saved(ed);
                 Ok(true)
             }
             Response::Err { message } => {

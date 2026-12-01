@@ -1880,3 +1880,260 @@ fn a_question_back_on_an_earlier_revision_quotes_that_revisions_reason() {
         "Why two columns?\n> Set up a VERIFY lane\nUpdate this proposal or withdraw it if resolved."
     );
 }
+
+// ------------------------------------------------------------ undo (S5)
+
+/// Apply every change of `p` as the daemon does: each written change's
+/// pre-image read first, then the writes landed.
+fn apply_recording(fx: &mut Fx, p: &Proposal) -> (Vec<usize>, Vec<(usize, Value)>) {
+    let plan = fx.all(p);
+    assert!(plan.stands(), "{:?}", plan.verdicts);
+    let written: Vec<usize> =
+        (0..p.changes.len()).filter(|&i| plan.verdicts[i] == Verdict::Apply).collect();
+    let pre = written.iter().map(|&i| (i, pre_image(p, i, &fx.world()))).collect();
+    fx.land(&plan);
+    (written, pre)
+}
+
+/// The undo of what `apply_recording` wrote, planned against the board now.
+fn undo_plan(fx: &Fx, p: &Proposal, written: &[usize], pre: &[(usize, Value)]) -> (Undo, Plan) {
+    let u = undo(p, written, pre, &fx.world());
+    let keep = undo_keep(&u.proposal, &fx.world());
+    let plan = super::plan(&u.proposal, &keep, &fx.world());
+    (u, plan)
+}
+
+/// A board's columns as a person reads them: names in order, settings.
+fn shape(b: &Board) -> Vec<(String, ColumnSettings)> {
+    b.sorted_columns().iter().map(|c| (c.name.clone(), c.settings.clone())).collect()
+}
+
+#[test]
+fn undo_puts_back_every_kind_of_change_the_lane_applied() {
+    let mut fx = Fx::new();
+    fx.doc = "# Board\n- merge when green".into();
+    let mut picked = ticket("T-41", "TODO");
+    picked.tier = Some(SCOUT.into());
+    let done = ticket("T-7", "DONE");
+    let done_id = done.id;
+    fx.board.tickets = vec![picked, done];
+    let before = (shape(&fx.board), fx.board.tiers.clone(), fx.machine.clone(), fx.doc.clone());
+    let provider = fx.board.agent_provider;
+    let changes = lane();
+    let mut changes = changes.as_array().unwrap().clone();
+    changes[6] = json!({ "crown_doc": "board", "text": "# Board\n- verify before DONE\n",
+                         "base": stamp(&fx.doc) });
+    let p = fx.proposal(Value::Array(changes));
+    let (written, pre) = apply_recording(&mut fx, &p);
+    assert_eq!(written.len(), p.changes.len());
+    assert_ne!(shape(&fx.board), before.0);
+
+    let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(plan.stands(), "{:?}\n{:#?}", plan.verdicts, lines(&u.proposal));
+    assert!(plan.verdicts.iter().all(|v| *v == Verdict::Apply), "{:?}", plan.verdicts);
+    fx.land(&plan);
+    assert_eq!(shape(&fx.board), before.0);
+    assert_eq!(fx.board.tiers, before.1, "scout back under its id, verifier gone");
+    assert_eq!(fx.board.default_tier, None);
+    assert_eq!(fx.board.agent_provider, provider);
+    assert_eq!(fx.machine, before.2);
+    assert_eq!(fx.doc, before.3);
+    assert_eq!(
+        fx.board.ticket(done_id).unwrap().column,
+        "DONE",
+        "the rename's ticket follows back"
+    );
+    let words = undone_words(&u, &plan, &fx.world());
+    assert!(
+        words.starts_with(&format!("Undone {n} of {n}.", n = u.proposal.changes.len())),
+        "{words}"
+    );
+    assert!(words.contains("tickets that had picked scout keep the default"), "{words}");
+}
+
+#[test]
+fn a_removed_first_column_comes_back_first_with_its_settings() {
+    let mut fx = Fx::new();
+    fx.board.add_column("FIRST".into(), None).unwrap();
+    fx.board.reorder_column("FIRST", Some("TODO")).unwrap();
+    let mut s = ColumnSettings::default();
+    for (k, v) in [
+        ("description", json!("the inbox")),
+        ("arrives_env", json!("prod")),
+        ("arrives_on", json!("deployed")),
+        ("collapsed", json!(true)),
+    ] {
+        s = with_setting(&s, k, &v).unwrap();
+    }
+    fx.board.set_column_settings("FIRST", s).unwrap();
+    fx.set("REVIEW", |s| s.on_merged = Some("FIRST".into()));
+    let before = shape(&fx.board);
+    let p = fx.proposal(json!([{ "column": "FIRST", "remove": true }]));
+    for strip in [false, true] {
+        let mut fx = Fx { board: fx.board.clone(), ..Fx::new() };
+        let (written, mut pre) = apply_recording(&mut fx, &p);
+        if strip {
+            // A pre-image saved before neighbours were: its place alone.
+            for (_, v) in &mut pre {
+                let m = v.as_object_mut().unwrap();
+                m.remove("after");
+                m.remove("before");
+            }
+        }
+        let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+        assert!(plan.stands(), "{:?}", plan.verdicts);
+        fx.land(&plan);
+        let mut want = before.clone();
+        // Pruned by the removal from another column: said, not restored.
+        want.iter_mut().find(|(n, _)| n == "REVIEW").unwrap().1.on_merged = None;
+        assert_eq!(shape(&fx.board), want, "strip {strip}");
+        assert!(u.lost.iter().any(|l| l.contains("sent tickets to FIRST")), "{:?}", u.lost);
+    }
+}
+
+#[test]
+fn a_removed_stacked_column_comes_back_stacked_in_its_place() {
+    let mut fx = Fx::new();
+    fx.set("REVIEW", |s| s.stacked = true);
+    let before = shape(&fx.board);
+    let p = fx.proposal(json!([{ "column": "REVIEW", "remove": true }]));
+    let (written, pre) = apply_recording(&mut fx, &p);
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(plan.stands(), "{:?}", plan.verdicts);
+    fx.land(&plan);
+    let names = |s: &[(String, ColumnSettings)]| s.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&shape(&fx.board)), names(&before));
+    assert!(fx.settings("REVIEW").stacked);
+}
+
+#[test]
+fn a_board_version_of_a_machine_tier_is_removed_whole_on_undo() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "tier": "coder", "scope": "board", "set": { "model": "sonnet", "effort": "low" } }
+    ]));
+    let before = fx.board.tiers.clone();
+    let (written, pre) = apply_recording(&mut fx, &p);
+    assert!(pre.iter().all(|(_, v)| v.is_null()), "the board had no coder of its own");
+    assert!(fx.board.tiers.iter().any(|t| t.id == CODER));
+    let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert_eq!(u.proposal.changes.len(), 1, "{:#?}", lines(&u.proposal));
+    fx.land(&plan);
+    assert_eq!(fx.board.tiers, before);
+
+    // Edited since by the person: the board's copy is left.
+    let mut fx = Fx::new();
+    let (written, pre) = apply_recording(&mut fx, &p);
+    fx.board.tiers.iter_mut().find(|t| t.id == CODER).unwrap().model = "haiku".into();
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(!plan.verdicts.contains(&Verdict::Apply), "{:?}", plan.verdicts);
+}
+
+#[test]
+fn a_codex_boards_default_comes_back_codex() {
+    let mut fx = Fx::new();
+    fx.board.agent_provider = AgentProvider::Codex;
+    let was = default_id(&fx.board, &fx.machine, TierScope::Board);
+    let p = fx.proposal(json!([{ "default_tier": "scout", "scope": "board" }]));
+    let (written, pre) = apply_recording(&mut fx, &p);
+    assert_eq!(fx.board.agent_provider, AgentProvider::ClaudeCode);
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    fx.land(&plan);
+    assert_eq!(fx.board.agent_provider, AgentProvider::Codex);
+    assert_eq!(default_id(&fx.board, &fx.machine, TierScope::Board), was);
+}
+
+#[test]
+fn an_edit_made_since_apply_is_left_and_named_and_the_rest_undone() {
+    let mut fx = Fx::new();
+    let review = fx.settings("REVIEW");
+    let p = fx.proposal(json!([
+        { "column": "REVIEW", "set": { "description": "read twice", "train": "rebase" } }
+    ]));
+    let (written, pre) = apply_recording(&mut fx, &p);
+    fx.set("REVIEW", |s| s.description = Some("mine".into()));
+    let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(plan.stands());
+    assert_eq!(plan.verdicts.iter().filter(|v| **v == Verdict::Apply).count(), 1);
+    fx.land(&plan);
+    assert_eq!(fx.settings("REVIEW").train, review.train);
+    assert_eq!(fx.settings("REVIEW").description.as_deref(), Some("mine"));
+    let words = undone_words(&u, &plan, &fx.world());
+    assert!(words.starts_with("Undone 1 of 2."), "{words}");
+    assert!(words.contains("left as it is: REVIEW description"), "{words}");
+
+    // Everything put back by hand already: nothing for an undo to write.
+    let mut fx = Fx::new();
+    let (written, pre) = apply_recording(&mut fx, &p);
+    let back = review.clone();
+    fx.set("REVIEW", |s| *s = back);
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(!plan.verdicts.contains(&Verdict::Apply), "{:?}", plan.verdicts);
+}
+
+#[test]
+fn a_rename_and_a_setting_on_the_renamed_column_undo_in_either_order() {
+    for changes in [
+        json!([{ "column": "REVIEW", "rename": "VERIFY" },
+               { "column": "VERIFY", "set": { "train": "rebase" } }]),
+        json!([{ "column": "REVIEW", "set": { "train": "rebase" } },
+               { "column": "REVIEW", "rename": "VERIFY" }]),
+    ] {
+        let mut fx = Fx::new();
+        fx.board.tickets = vec![ticket("T-9", "REVIEW")];
+        let before = shape(&fx.board);
+        let p = fx.proposal(changes);
+        let (written, pre) = apply_recording(&mut fx, &p);
+        assert!(fx.board.column("VERIFY").is_some());
+        let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+        assert!(plan.stands(), "{:?} {:#?}", plan.verdicts, lines(&u.proposal));
+        fx.land(&plan);
+        assert_eq!(shape(&fx.board), before, "{:#?}", lines(&u.proposal));
+        assert_eq!(fx.board.tickets[0].column, "REVIEW");
+    }
+}
+
+#[test]
+fn a_rule_naming_a_removed_column_points_at_it_again_once_it_is_back() {
+    let mut fx = Fx::new();
+    fx.board.add_column("Z".into(), Some("REVIEW")).unwrap();
+    fx.set("REVIEW", |s| s.on_merged = Some("Z".into()));
+    let before = shape(&fx.board);
+    let p = fx.proposal(json!([
+        { "column": "REVIEW", "set": { "on_merged": null } },
+        { "column": "Z", "remove": true },
+    ]));
+    let (written, pre) = apply_recording(&mut fx, &p);
+    assert!(fx.board.column("Z").is_none());
+    let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(plan.stands(), "{:?} {:#?}", plan.verdicts, lines(&u.proposal));
+    fx.land(&plan);
+    assert_eq!(shape(&fx.board), before, "{:#?}", lines(&u.proposal));
+}
+
+#[test]
+fn a_new_column_undone_goes_with_what_was_set_on_it_and_holds_while_it_has_tickets() {
+    let mut fx = Fx::new();
+    let before = shape(&fx.board);
+    let p = fx.proposal(json!([
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "requires_merge": true } },
+        { "column": "REVIEW", "set": { "on_merged": "QA" } },
+    ]));
+    let (written, pre) = apply_recording(&mut fx, &p);
+    let (u, _) = undo_plan(&fx, &p, &written, &pre);
+    assert_eq!(
+        lines(&u.proposal),
+        lines(&u.proposal)
+            .into_iter()
+            .filter(|l| !l.starts_with("QA requires"))
+            .collect::<Vec<_>>(),
+        "the new column's own setting goes with it"
+    );
+    let mut held = Fx { board: fx.board.clone(), ..Fx::new() };
+    held.board.tickets = vec![ticket("T-3", "QA")];
+    let (_, plan) = undo_plan(&held, &p, &written, &pre);
+    assert!(plan.verdicts.iter().any(|v| *v == Verdict::Skipped), "QA holds a ticket: left");
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    fx.land(&plan);
+    assert_eq!(shape(&fx.board), before);
+}

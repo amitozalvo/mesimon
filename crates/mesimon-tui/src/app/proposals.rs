@@ -22,6 +22,82 @@ pub(crate) const ELSEWHERE: &str = "this proposal is on another computer";
 /// The global `CROWN.md` as a person finds it.
 pub(crate) const GLOBAL_PATH: &str = "~/.local/state/mesimon/CROWN.md";
 
+/// Where an editor opened by `e` on a proposed `CROWN.md` came from
+/// (T-1573 S5, D12): the hand, the revision it was opened at and the
+/// change's key.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProposalEdit {
+    pub ticket: Ulid,
+    pub hand: String,
+    pub revision: u64,
+    pub key: String,
+}
+
+/// What the live proposals held here would change (T-1573 S5): what the
+/// rail's `CROWN.md` rows, the TIERS list and the COLUMN dialog mark
+/// "change proposed". A skipped change, and one already so, mark nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Targets {
+    pub docs: Vec<CrownScope>,
+    /// Tier ids, whatever their scope.
+    pub tiers: Vec<String>,
+    pub defaults: Vec<mesimon_core::tier::TierScope>,
+    /// A column by its name now, and the keys proposed on it: its settings'
+    /// file keys, `name` for a rename, `place`, `remove`.
+    pub columns: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// The column dialog's rows and the setting keys each one shows.
+pub(crate) fn verb_keys(verb: mesimon_core::keymap::Verb) -> &'static [&'static str] {
+    use mesimon_core::keymap::Verb as V;
+    match verb {
+        V::ColumnName => &["name"],
+        V::ColumnDescription => &["description"],
+        V::ColumnCollapse => &["collapsed", "collapsed_when_empty"],
+        V::ColumnWidth => &["width"],
+        V::ColumnStack => &["stacked"],
+        V::ColumnRefusesNew => &["refuses_new"],
+        V::ColumnWorkspace => &["workspace"],
+        V::ColumnArrives => &["arrives_on", "arrives_env"],
+        V::ColumnRequiresMerge => &["requires_merge"],
+        V::ColumnRequiresPipeline => &["requires_pipeline"],
+        V::ColumnRequiresTicked => &["requires_ticked"],
+        V::ColumnOnWorking => &["on_working"],
+        V::ColumnOnDone => &["on_done"],
+        V::ColumnOnMerged => &["on_merged"],
+        V::ColumnFreeWorktree => &["free_worktree"],
+        V::ColumnReclaim => &["reclaim", "offers"],
+        V::ColumnTrain => &["train"],
+        V::ColumnAgentBehaviour => AGENT_KEYS,
+        V::ColumnClaudeMode => &["claude_mode"],
+        V::ColumnCodexSandbox => &["codex_sandbox"],
+        V::ColumnCodexApproval => &["codex_approval"],
+        V::ColumnAgyMode => &["agy_mode"],
+        V::ColumnTools => &["agent_tools"],
+        V::ColumnSleepAfter => &["sleep_after_minutes"],
+        _ => &[],
+    }
+}
+
+/// The AGENT BEHAVIOUR page's settings.
+pub(crate) const AGENT_KEYS: &[&str] = &[
+    "claude_mode",
+    "codex_sandbox",
+    "codex_approval",
+    "agy_mode",
+    "agent_tools",
+    "sleep_after_minutes",
+];
+
+/// The mark's words where they fit, else the short one.
+pub(crate) fn proposed_word(room: usize) -> &'static str {
+    if room >= "change proposed".len() {
+        "change proposed"
+    } else {
+        "proposed"
+    }
+}
+
 /// What this computer holds of one proposal's body.
 #[derive(Clone, Debug)]
 pub(crate) enum Body {
@@ -108,6 +184,12 @@ pub(crate) fn answered(h: &OpenHand) -> Option<String> {
             Some(format!("applied {words}"))
         }
         "rejected" => Some("rejected".into()),
+        // "Undone 3 of 4." is the undo's first line (`proposal::undone_words`).
+        "undone" => {
+            let first = last.text.lines().next().unwrap_or("").trim_end_matches('.');
+            let words = first.strip_prefix("Undone ").unwrap_or(first);
+            Some(format!("undone {words}"))
+        }
         _ => None,
     }
 }
@@ -155,6 +237,155 @@ impl App {
     /// Whether hand `id`'s proposal is another computer's.
     pub(crate) fn proposal_elsewhere(&self, id: &str) -> bool {
         self.proposals.elsewhere.contains(id)
+    }
+
+    /// A `CROWN.md` the person saved from `e` on a proposed one (D12): the
+    /// files read again; where the file now holds the crown's text the
+    /// change reads already so, and where it holds anything else the
+    /// change is skipped, so the rest can still be applied and the crown
+    /// hears it was. A proposal that moved meanwhile is left as it is; the
+    /// save stands either way.
+    pub(crate) fn proposal_edit_saved(&mut self, ed: &Editor) {
+        let Some(pe) = ed.from_proposal.clone() else { return };
+        self.poll_proposal_docs(true);
+        let Some(h) = self
+            .board
+            .ticket(pe.ticket)
+            .and_then(|t| t.open_hands.iter().find(|h| h.id == pe.hand))
+            .cloned()
+        else {
+            return;
+        };
+        if !live(&h) || h.revision != pe.revision {
+            return;
+        }
+        let Some(mut p) = self.proposal_body(pe.ticket, &pe.hand).map(|(p, _)| p.clone()) else {
+            return;
+        };
+        let Some(i) = (0..p.changes.len()).find(|&i| p.key(i) == pe.key) else { return };
+        if p.is_skipped(i)
+            || proposal::status(&p, i, &self.proposal_world()) == proposal::Status::AlreadySo
+        {
+            if let Some(Body::Ready { .. }) =
+                self.proposal_entry(pe.ticket, &pe.hand).map(|e| &e.body)
+            {
+                self.sync_change_sheet();
+                self.change_replan();
+            }
+            return;
+        }
+        p.set_skipped(i, true);
+        let command = Command::SetProposalSkips {
+            ticket: pe.ticket,
+            hand: pe.hand.clone(),
+            revision: h.revision,
+            skipped: p.skipped.clone(),
+        };
+        match self.req(command) {
+            Response::Err { message } => {
+                self.status = format!("saved ∙ the crown's change was not skipped: {message}");
+            }
+            _ => {
+                self.remember_skips(pe.ticket, &pe.hand, &p.skipped);
+                if let Some(c) = self
+                    .answers
+                    .sheet
+                    .as_mut()
+                    .filter(|s| s.id == pe.hand)
+                    .and_then(|s| s.change.as_mut())
+                {
+                    c.proposal.skipped = p.skipped.clone();
+                }
+                self.change_replan();
+                self.status = "saved ∙ your own text; the crown's change is skipped".into();
+            }
+        }
+    }
+
+    /// What every live proposal held here would change (T-1573 S5). At
+    /// most two proposals of twelve changes each are open per crown, so
+    /// this is worked out where it is drawn.
+    pub(crate) fn proposed_targets(&self) -> Targets {
+        use proposal::{ColRef, Op, Status, Target};
+        let w = self.proposal_world();
+        let mut out = Targets::default();
+        for e in &self.proposals.entries {
+            let Body::Ready { proposal: p, .. } = &e.body else { continue };
+            let Some(h) = self.board.ticket(e.ticket).and_then(|t| {
+                t.open_hands.iter().find(|h| h.id == e.hand && h.revision == e.revision)
+            }) else {
+                continue;
+            };
+            if !live(h) {
+                continue;
+            }
+            for i in 0..p.changes.len() {
+                if p.is_skipped(i) || proposal::status(p, i, &w) == Status::AlreadySo {
+                    continue;
+                }
+                match proposal::target(p, i) {
+                    Some(Target::Doc(scope)) if !out.docs.contains(&scope) => out.docs.push(scope),
+                    Some(Target::Tier(_, id)) if !out.tiers.contains(&id) => out.tiers.push(id),
+                    Some(Target::DefaultTier(scope)) if !out.defaults.contains(&scope) => {
+                        out.defaults.push(scope)
+                    }
+                    Some(Target::Column(ColRef::Name(name))) => {
+                        let key = match &p.changes[i].op {
+                            Op::Setting { key, .. } | Op::Target { key, .. } => key.clone(),
+                            Op::RenameColumn { .. } => "name".into(),
+                            Op::PlaceColumn { .. } => "place".into(),
+                            _ => "remove".into(),
+                        };
+                        let keys = out.columns.entry(name).or_default();
+                        if !keys.contains(&key) {
+                            keys.push(key);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The applied proposal `u` undoes (T-1573 S5, D9): the ticket page's
+    /// selected hand, a change hand whose last response is the person's
+    /// Apply, its answer not mid-dispatch, its body on this computer.
+    pub(crate) fn proposal_undo(&self) -> Option<(Ulid, String)> {
+        let ticket = self.ticket_page()?;
+        let h = self.lit_ask()?;
+        let applied = h.responses.last().is_some_and(|r| r.kind == "applied");
+        (mesimon_core::person_hand::is_change(h)
+            && applied
+            && !self.proposal_elsewhere(&h.id)
+            && h.status != "sending")
+            .then(|| (ticket, h.id.clone()))
+    }
+
+    /// `u` on an applied proposal: the first press arms, the second sends
+    /// `UndoProposal`. What the daemon says lands on the status line, since
+    /// an applied hand opens no sheet to show it on.
+    pub(crate) fn undo_proposal(&mut self, ticket: Ulid, hand: String) -> Result<()> {
+        let target = (ticket, hand);
+        if self.undo_armed.as_ref() != Some(&target) {
+            self.undo_armed = Some(target);
+            self.status = "u again undoes what you applied ∙ any other key keeps it".into();
+            return Ok(());
+        }
+        self.undo_armed = None;
+        let (ticket, hand) = target;
+        let command =
+            Command::UndoProposal { ticket, hand: hand.clone(), operation: uuid::Uuid::new_v4() };
+        match self.req(command) {
+            Response::Err { message } => {
+                if message.starts_with(ELSEWHERE) {
+                    self.proposals.elsewhere.insert(hand);
+                }
+                self.status = message;
+            }
+            _ => self.status = "undone ∙ the crown is told".into(),
+        }
+        self.refresh()
     }
 
     /// The `CROWN.md` of `scope` as read for the proposals, when loaded.

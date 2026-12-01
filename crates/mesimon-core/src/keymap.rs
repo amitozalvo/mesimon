@@ -1180,6 +1180,9 @@ pub enum Verb {
     AnswerCopy,
     /// Space on a proposal's group or change (T-1573 S3): kept, or skipped.
     ChangeSkip,
+    /// `e` on a proposal's `CROWN.md` change (T-1573 S5, D12): the file's
+    /// own editor, holding the crown's text, saved as the person's own.
+    ChangeEdit,
 }
 
 /// 04 §2.0's legend. `Grace` actions land in the undo band; `Arm` actions name
@@ -1791,6 +1794,9 @@ pub struct Ctx {
     pub change_space: &'static str,
     /// The proposal's Apply is armed: Enter applies, Esc steps back.
     pub change_armed: bool,
+    /// The open proposal's row is a `CROWN.md` change `e` can open in the
+    /// file's own editor (T-1573 S5).
+    pub change_editable: bool,
     /// The terminal spells Shift+Enter itself (the kitty tier, or
     /// Terminal.app's Escape + Return): elsewhere the hints name Alt+Enter,
     /// whose Escape + Return is the same atom (T-1633).
@@ -8491,6 +8497,17 @@ static CHANGE: &[Binding] = &[
         group: Group::Ticket,
         mutates: true,
         prio: 22,
+    },
+    Binding {
+        keys: &[Key::Char('e')],
+        verb: Verb::ChangeEdit,
+        show: "e",
+        hint: |_| "edit it yourself",
+        avail: |c| c.change_editable && !c.change_armed,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 24,
     },
     Binding {
         keys: &[Key::Char('n')],

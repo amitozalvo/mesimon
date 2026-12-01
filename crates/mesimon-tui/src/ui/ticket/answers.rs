@@ -116,7 +116,18 @@ fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
 /// to review, what the person did with it, or where it can be applied.
 pub(crate) fn change_words(app: &App, h: &OpenHand) -> (String, &'static str) {
     if let Some(done) = crate::app::proposals::answered(h) {
-        return (done, "");
+        // N8: what Apply wrote can be undone from here (T-1573 S5).
+        let undo = match app.proposal_undo() {
+            Some((_, id)) if id == h.id => {
+                if app.undo_armed.as_ref().is_some_and(|(_, a)| *a == h.id) {
+                    "u again undoes"
+                } else {
+                    "u undo"
+                }
+            }
+            _ => "",
+        };
+        return (done, undo);
     }
     if app.proposal_elsewhere(&h.id) {
         return ("a setup proposal on another computer".into(), "");
@@ -233,7 +244,7 @@ pub(super) fn lit_stamp(app: &App, id: Option<&str>) -> u64 {
             .ticket_page()
             .and_then(|t| app.proposal_body(t, &h.id))
             .map(|(p, _)| p.changes.len());
-        (n, app.proposal_elsewhere(&h.id), h.responses.len())
+        (n, app.proposal_elsewhere(&h.id), h.responses.len(), app.undo_armed.clone())
     });
     crate::text::hash64((open, h.map(|h| (h.status.as_str(), h.revision, h.ask.is_some())), change))
 }

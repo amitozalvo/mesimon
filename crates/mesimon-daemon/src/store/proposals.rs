@@ -21,9 +21,9 @@ use crate::paths::{own_private_dir, Paths};
 /// each, escaped, and tier and column records) and the outcome.
 pub(crate) const MAX_FILE_BYTES: u64 = 64 * 1024;
 
-/// What a change replaced, saved at Apply for undo (D9). `before` is the
-/// target as it stood: a `CROWN.md`'s rev and text, a tier's record, a
-/// default tier's id, a column's whole record and its place.
+/// What a change replaced, saved at Apply for undo (D9). `before` is
+/// `proposal::pre_image`: a `CROWN.md`'s rev and text, a tier's record, a
+/// default tier's id, a column's whole record, its place and neighbours.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PreImage {
     #[serde(default)]
@@ -46,6 +46,11 @@ pub(crate) struct Outcome {
     /// The changes written (0-based), those already in place included.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<usize>,
+    /// The changes this Apply itself wrote (0-based), those already in
+    /// place left out: what an undo puts back. `None` in a file saved before
+    /// undo (T-1573 S5), read as `applied`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<Vec<usize>>,
     /// What the crown was told.
     #[serde(default)]
     pub text: String,
@@ -69,6 +74,10 @@ pub(crate) struct ProposalFile {
     pub pre: Vec<PreImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// The person's undo of the Apply (D9), once: one level, no pre-images
+    /// of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone: Option<Outcome>,
 }
 
 /// A hand id is a ULID the daemon minted; nothing else names a file here.

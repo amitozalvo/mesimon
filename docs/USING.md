@@ -685,6 +685,15 @@ word, the first Enter on Apply names them and the second applies. `n` on Apply o
 line for the crown. A proposal whose body is on another of your computers is drawn faded, counts
 in no needs-you there, and says to apply it where it was proposed.
 
+`e` on a `CROWN.md` change opens the file's own editor holding the crown's text; what you save
+is yours. Saved as the crown wrote it, the change is already done; saved with your own words,
+the change is skipped so the rest can still be applied. Once applied, the hand says `u undo`:
+the first `u` asks, the second puts back each change from what it replaced and tells the crown.
+A change you edited since is left as it is and named. The undo is one step, while the hand is
+open. It cannot bring back a ticket's pick of a removed tier, or another column's rule that
+pointed at a removed column. While a proposal is open, the `CROWN.md` it changes reads `proposed`
+on the rail, and the TIERS list and the COLUMN dialog say `change proposed` on what it would change.
+
 **Settings › Crown › Reaches boards** links this board with another mesimon board on the same
 machine, so the two crowns can talk. The list shows the boards whose daemon is up right now, by
 name and folder, with who wears the crown there; Enter on one links it, and a board that is not

@@ -17,8 +17,8 @@
 
 
   PREVIEW
- ▎ ! claude raised a hand  >1y ∙ applied 6 of 7
+ ▎ ! claude raised a hand  >1y ∙ applied 6 of 7                          u undo
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ~
- jk select row ∙ r rename ∙ d delete                                     ? keys
+ jk select row ∙ u undo setup ∙ r rename ∙ d delete                      ? keys

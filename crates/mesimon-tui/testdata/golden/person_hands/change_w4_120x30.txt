@@ -16,7 +16,7 @@
  ▎       [–] Branch merged           TODO → QA                                now TODO     NOTES                     0
  ▎       FINISHED TICKETS
  ▎       [x] Free worktree           off → on                           acts by itself     ♛ global CROWN.md  none yet
- ▎       Branch merged changed since claude proposed this: it is TODO now.                 ♛ board CROWN.md   none yet
+ ▎       Branch merged changed since claude proposed this: it is TODO now.                 ♛ board CROWN.md   proposed
  ▎       A held change is never applied; the others still can be.                          N new note
  ▎   [x] 3  New tier verifier ∙ this board
  ▎   [x] 4  Board CROWN.md ∙ this board ∙ 137 → 224 of 4096 B              crown rules

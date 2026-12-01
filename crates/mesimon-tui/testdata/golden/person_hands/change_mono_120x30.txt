@@ -16,7 +16,7 @@
  |   [x] 4  Board CROWN.md ∙ this board ∙ 137 -> 224 of 4096 B             crown rules     NOTES                     0
  |       @@ Review & merge preferences
  |            2  - **Review & merge preferences:**                                         K global CROWN.md  none yet
- |       -    3    merge when the worker reports green                                     K board CROWN.md   none yet
+ |       -    3    merge when the worker reports green                                     K board CROWN.md   proposed
  |       +    3    a ticket leaves REVIEW once the verifier tier read it                   N new note
  |       +    4  - raise a hand before any merge that touches ci/ or a release script
  |            5  - **Workflow & conventions:**

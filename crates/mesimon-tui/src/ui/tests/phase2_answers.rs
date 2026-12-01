@@ -110,9 +110,43 @@ impl Daemon {
                     None => Response::Err { message: format!("{} is absent", scope.rail_label()) },
                 }
             }
+            // A `CROWN.md` save (T-1573 S5's `e`): on the file's rev, as
+            // the daemon checks it; the file is then what was written.
+            Command::WriteCrownDoc { scope, text, expected_rev, .. } => {
+                let mut docs = self.docs.borrow_mut();
+                let now = docs.iter().find(|(s, _)| s == scope).map(|(_, t)| {
+                    let disk = mesimon_core::crowndoc::with_final_newline(t);
+                    mesimon_core::crowndoc::disk_rev(disk.as_bytes(), disk.len() as u64)
+                });
+                if now != *expected_rev {
+                    return Some(Response::Err { message: "changed since it was read".into() });
+                }
+                docs.retain(|(s, _)| s != scope);
+                if text.trim().is_empty() {
+                    return Some(Response::CrownDocWritten {
+                        scope: *scope,
+                        deleted: true,
+                        meta: None,
+                    });
+                }
+                let clean = text.strip_suffix('\n').unwrap_or(text).to_string();
+                let disk = mesimon_core::crowndoc::with_final_newline(&clean);
+                let rev = mesimon_core::crowndoc::disk_rev(disk.as_bytes(), disk.len() as u64);
+                docs.push((*scope, clean));
+                Response::CrownDocWritten {
+                    scope: *scope,
+                    deleted: false,
+                    meta: Some(mesimon_core::command::CrownDocMeta {
+                        scope: *scope,
+                        rev,
+                        modified_ms: None,
+                    }),
+                }
+            }
             Command::SetProposalSkips { .. }
             | Command::ApplyProposal { .. }
-            | Command::RejectProposal { .. } => {
+            | Command::RejectProposal { .. }
+            | Command::UndoProposal { .. } => {
                 if let Some(message) = self.refuse_proposal.borrow().clone() {
                     return Some(Response::Err { message });
                 }
@@ -122,6 +156,14 @@ impl Daemon {
                         receipt: mesimon_core::person_hand::HandReceipt {
                             id: hand.clone(),
                             revision: revision + 1,
+                            status: "queued".into(),
+                            route: "person".into(),
+                        },
+                    },
+                    Command::UndoProposal { hand, .. } => Response::HandReceipt {
+                        receipt: mesimon_core::person_hand::HandReceipt {
+                            id: hand.clone(),
+                            revision: 3,
                             status: "queued".into(),
                             route: "person".into(),
                         },

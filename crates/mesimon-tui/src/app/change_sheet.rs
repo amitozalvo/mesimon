@@ -478,6 +478,78 @@ impl App {
         }
     }
 
+    /// The `CROWN.md` change under the cursor that `e` opens (D12): a
+    /// document group, not armed, its file read and readable.
+    pub(crate) fn change_editable(
+        &self,
+        s: &Sheet,
+    ) -> Option<(usize, mesimon_core::command::CrownScope)> {
+        if s.armed {
+            return None;
+        }
+        let c = s.change.as_ref()?;
+        let Some(Item::Group(g)) = Self::change_item(s) else { return None };
+        let i = *c.groups.get(g)?.changes.first()?;
+        let proposal::Op::CrownDoc { scope, .. } = &c.proposal.changes.get(i)?.op else {
+            return None;
+        };
+        let readable =
+            !c.pending.get(i).copied().unwrap_or(true) && self.proposal_doc_error(*scope).is_none();
+        readable.then_some((i, *scope))
+    }
+
+    /// `e`: the `CROWN.md` editor, holding the crown's proposed text over
+    /// the file's own rev, so the save is the person's and is refused
+    /// where the file moved since it was read here.
+    fn change_edit_yourself(&mut self, s: &Sheet, h: &OpenHand) -> Result<()> {
+        let Some((i, scope)) = self.change_editable(s) else { return Ok(()) };
+        let Some(c) = s.change.as_ref() else { return Ok(()) };
+        let proposal::Op::CrownDoc { text, .. } = &c.proposal.changes[i].op else {
+            return Ok(());
+        };
+        if !self.board.is_crowned(s.ticket) {
+            self.status = "ticket is not crowned".into();
+            return Ok(());
+        }
+        let opened_rev = match self.req(Command::ReadCrownDoc { scope }) {
+            Response::CrownDoc { meta, text } => {
+                if text.len() > mesimon_core::board::NOTE_MAX_BYTES {
+                    self.status =
+                        format!("{} exceeds 32 KiB ∙ edit it directly on disk", scope.rail_label());
+                    return Ok(());
+                }
+                Some(meta.rev)
+            }
+            Response::Err { message } if message.ends_with("is absent") => None,
+            Response::Err { message } => {
+                self.status = message;
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        let Some(title) = self.board.ticket(s.ticket).map(|t| t.title.clone()) else {
+            return Ok(());
+        };
+        let mut ed = Editor::new(
+            EditorPurpose::CrownDoc { ticket: Some(s.ticket), scope, from_playbook: None },
+            EditBuffer::from_text(title, mesimon_core::board::TITLE_MAX_BYTES),
+            TextArea::from_text(text, mesimon_core::board::NOTE_MAX_BYTES),
+            Field::Body,
+        );
+        ed.opened_rev = opened_rev;
+        ed.seeded = true;
+        ed.grow = self.card_grow();
+        ed.from_proposal = Some(super::proposals::ProposalEdit {
+            ticket: s.ticket,
+            hand: h.id.clone(),
+            revision: h.revision,
+            key: c.proposal.key(i),
+        });
+        self.mode = Mode::Editor(ed);
+        self.status = format!("the crown's {} ∙ ^s saves it as yours", scope.rail_label());
+        Ok(())
+    }
+
     /// The note written beside Apply or Reject, for that one.
     fn change_note(s: &Sheet, on: &str) -> Option<String> {
         Some(s.note.trim().to_string())
@@ -591,6 +663,9 @@ impl App {
             }
             KeyCode::Enter if mods.is_empty() => self.change_enter(&s, &h)?,
             KeyCode::Char(' ') if mods.is_empty() && !s.armed => self.change_toggle(s.ticket, &h),
+            KeyCode::Char('e') if mods.is_empty() && self.change_editable(&s).is_some() => {
+                self.change_edit_yourself(&s, &h)?;
+            }
             KeyCode::Char('n') if mods.is_empty() && !s.armed => {
                 let on = match Self::change_item(&s) {
                     Some(Item::Apply) => "apply",
@@ -647,6 +722,7 @@ impl App {
         c.change_enter = self.change_enter_word(s);
         c.change_space = self.change_space_word(s);
         c.change_armed = s.armed;
+        c.change_editable = self.change_editable(s).is_some();
         c.answer_notes = matches!(Self::change_item(s), Some(Item::Apply | Item::Reject))
             && s.note_edit.is_none();
         c.answer_clarifiable = Self::clarifiable(h);

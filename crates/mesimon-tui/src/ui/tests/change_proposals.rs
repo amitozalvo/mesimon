@@ -1113,3 +1113,286 @@ fn a_files_error_is_its_own() {
     assert_eq!(text.matches("could not read global CROWN.md").count(), 1, "{text}");
     assert!(text.contains("@@"), "the board's file diffs: {text}");
 }
+
+// ---------------------------------------------------------------- S5: undo
+
+/// The QA lane applied, its answer delivered to the crown: what `u` undoes.
+fn applied_hand(status: &str) -> Value {
+    let mut hand = change_hand(HAND, REASON, 2);
+    hand["status"] = json!(status);
+    hand["responses"] = json!([{"kind":"applied","revision":1,"operation":uuid_n(9),"position":0,
+        "queued_ms":1730973700000u64,
+        "text":"Applied 6 of 7.\napplied: column QA after REVIEW; QA description work a second agent checks before DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier (board); board crown instructions\nskipped: REVIEW free_worktree on"}]);
+    hand
+}
+
+fn applied_page(status: &str, size: (u16, u16)) -> Page {
+    let b = crowned();
+    let p = built(&b, PLAYBOOK, &qa_changes(PLAYBOOK), REASON);
+    Page::served(
+        with_hands(b, vec![applied_hand(status)]),
+        size,
+        Profile::TrueColor,
+        serving(Some(&p), PLAYBOOK),
+    )
+}
+
+/// N8: an applied proposal says `u undo` at its head's right; the first `u`
+/// arms and names itself, the second sends the undo (D9).
+#[test]
+fn u_arms_then_undoes_an_applied_proposal() {
+    for size in [(80, 24), (120, 30)] {
+        let mut page = applied_page("delivered", size);
+        golden_of("n8_undo", &page);
+        assert!(row_of(&page, "claude raised a hand").contains("u undo"), "{}", page.text());
+        page.press(KeyCode::Char('u'));
+        assert!(sent_of(&page, "undo_proposal").is_empty(), "armed, not sent");
+        assert!(
+            row_of(&page, "claude raised a hand").contains("u again undoes"),
+            "{}",
+            page.text()
+        );
+        assert!(page.app.status.contains("u again undoes"), "{}", page.app.status);
+        golden_of("n8_undo_armed", &page);
+        page.press(KeyCode::Char('u'));
+        let sent = sent_of(&page, "undo_proposal");
+        assert_eq!(sent.len(), 1, "{:?}", page.writes());
+        assert_eq!(
+            (sent[0]["hand"].as_str(), sent[0]["ticket"].as_str()),
+            (Some(HAND), Some(&*ulid_n(3).to_string()))
+        );
+        assert!(page.app.undo_armed.is_none());
+    }
+}
+
+/// Any other key cancels an armed undo, and Esc only steps back.
+#[test]
+fn another_key_cancels_an_armed_undo() {
+    let mut page = applied_page("delivered", (80, 24));
+    page.press(KeyCode::Char('u'));
+    assert!(page.app.undo_armed.is_some());
+    page.press(KeyCode::Esc);
+    assert!(page.app.undo_armed.is_none());
+    assert!(page.app.ticket_page().is_some(), "Esc stepped back from the undo, not off the page");
+    page.press(KeyCode::Char('u'));
+    page.press(KeyCode::Char('j'));
+    page.press(KeyCode::Char('u'));
+    assert!(sent_of(&page, "undo_proposal").is_empty(), "{:?}", page.writes());
+}
+
+/// While the Apply's answer is being handed to the crown, and for a
+/// proposal kept on another computer, `u` offers no undo of it.
+#[test]
+fn no_undo_while_the_answer_is_on_its_way_or_the_body_is_elsewhere() {
+    let mut page = applied_page("sending", (80, 24));
+    assert!(!row_of(&page, "claude raised a hand").contains("u undo"), "{}", page.text());
+    page.press(KeyCode::Char('u'));
+    page.press(KeyCode::Char('u'));
+    assert!(sent_of(&page, "undo_proposal").is_empty());
+
+    let mut page = applied_page("delivered", (80, 24));
+    *page.daemon().refuse_proposal.borrow_mut() =
+        Some("this proposal is on another computer: undo it there".into());
+    page.press(KeyCode::Char('u'));
+    page.press(KeyCode::Char('u'));
+    assert!(page.app.status.contains("undo it there"), "{}", page.app.status);
+    assert!(page.app.proposal_elsewhere(HAND));
+    assert!(!row_of(&page, "claude raised a hand").contains("u undo"), "{}", page.text());
+}
+
+/// Undone: the hand says so, and the response reads as the person's own.
+#[test]
+fn an_undone_proposal_says_so() {
+    let b = crowned();
+    let mut hand = applied_hand("delivered");
+    hand["responses"].as_array_mut().unwrap().push(json!({"kind":"undone","revision":2,
+        "operation":uuid_n(10),"position":0,"queued_ms":1730973800000u64,
+        "text":"Undone 5 of 5.\nundone: column QA removed"}));
+    let page = Page::served(
+        with_hands(b, vec![hand]),
+        (80, 24),
+        Profile::TrueColor,
+        serving(None, PLAYBOOK),
+    );
+    let head = row_of(&page, "claude raised a hand");
+    assert!(head.contains("undone 5 of 5") && !head.contains("u undo"), "{}", page.text());
+    golden_of("n8_undone", &page);
+}
+
+// ------------------------------------------------- S5: edit it yourself
+
+/// The QA lane's page with its board `CROWN.md` group under the cursor.
+fn on_the_doc() -> (Page, Proposal) {
+    let (mut p, prop) = qa_page((120, 30));
+    p.enter();
+    cursor_to(&mut p, "Board CROWN.md");
+    (p, prop)
+}
+
+fn editor_of(p: &Page) -> &crate::app::Editor {
+    match &p.app.mode {
+        crate::app::Mode::Editor(ed) => ed,
+        other => panic!("no editor: {other:?}"),
+    }
+}
+
+fn the_doc_key(prop: &Proposal) -> String {
+    let i = prop
+        .changes
+        .iter()
+        .position(|c| matches!(c.op, proposal::Op::CrownDoc { .. }))
+        .expect("a CROWN.md change");
+    prop.key(i)
+}
+
+/// D12: `e` on a proposed `CROWN.md` opens the file's own editor holding
+/// the crown's text, bound to the file's rev; only that row offers it.
+#[test]
+fn e_opens_the_crowns_text_in_the_files_own_editor() {
+    let (mut p, prop) = on_the_doc();
+    assert!(footer(&p).contains("e edit it yourself"), "{}", footer(&p));
+    p.press(KeyCode::Char('e'));
+    let ed = editor_of(&p);
+    assert_eq!(ed.body.as_str(), PROPOSED);
+    assert_eq!(ed.opened_rev, doc_of(PLAYBOOK).rev, "the file's rev, not none");
+    assert!(ed.seeded);
+    assert_eq!(ed.from_proposal.as_ref().map(|f| f.key.clone()), Some(the_doc_key(&prop)));
+    assert!(p.writes().iter().all(|w| w["cmd"] != "write_crown_doc"), "nothing saved yet");
+
+    // Elsewhere on the sheet `e` does nothing.
+    let (mut p, _) = qa_page((120, 30));
+    p.enter();
+    cursor_to(&mut p, "New tier verifier");
+    assert!(!footer(&p).contains("edit it yourself"), "{}", footer(&p));
+    p.press(KeyCode::Char('e'));
+    assert!(!matches!(p.app.mode, crate::app::Mode::Editor(_)));
+}
+
+/// Saved as the crown wrote it: the change reads already so, no skip.
+/// Saved with the person's own words: the change is skipped, so the rest
+/// can still be applied.
+#[test]
+fn a_save_as_proposed_is_already_so_and_a_save_of_your_own_skips_it() {
+    let (mut p, prop) = on_the_doc();
+    p.press(KeyCode::Char('e'));
+    p.key(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    let w = sent_of(&p, "write_crown_doc");
+    assert_eq!(w.len(), 1, "{:?}", p.writes());
+    assert_eq!(w[0]["expected_rev"], json!(doc_of(PLAYBOOK).rev.unwrap()));
+    assert!(sent_of(&p, "set_proposal_skips").is_empty(), "already so: nothing to skip");
+
+    let (mut p, prop2) = on_the_doc();
+    assert_eq!(prop, prop2);
+    p.press(KeyCode::Char('e'));
+    p.typed(" mine");
+    p.key(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert_eq!(sent_of(&p, "write_crown_doc").len(), 1);
+    let skips = sent_of(&p, "set_proposal_skips");
+    assert_eq!(skips.len(), 1, "{:?}", p.writes());
+    assert_eq!(skips[0]["skipped"], json!([the_doc_key(&prop)]));
+    assert!(p.app.status.contains("skipped"), "{}", p.app.status);
+}
+
+/// Emptied and deleted (`^s ^s`) is the person's own text too.
+#[test]
+fn a_deleted_crown_md_from_e_skips_the_change() {
+    let (mut p, prop) = on_the_doc();
+    p.press(KeyCode::Char('e'));
+    if let crate::app::Mode::Editor(ed) = &mut p.app.mode {
+        ed.body = crate::text::TextArea::from_text("", mesimon_core::board::NOTE_MAX_BYTES);
+    }
+    p.key(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    p.key(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    let w = sent_of(&p, "write_crown_doc");
+    assert_eq!(w.len(), 1, "{:?}", p.writes());
+    assert_eq!(w[0]["text"], json!(""));
+    assert_eq!(sent_of(&p, "set_proposal_skips")[0]["skipped"], json!([the_doc_key(&prop)]));
+}
+
+// --------------------------------------------- S5: "change proposed" marks
+
+const SCOUT: &str = "01SCOUTTIER";
+
+/// The QA lane and an edit of the board's own tier `scout`, read here.
+fn marked_page(size: (u16, u16)) -> Page {
+    let mut b = crowned();
+    b.tiers =
+        vec![serde_json::from_value(json!({"id":SCOUT,"name":"scout","provider":"claude_code",
+        "model":"haiku","effort":"low"}))
+        .unwrap()];
+    let mut changes = qa_changes(PLAYBOOK);
+    changes.push(json!({"tier":SCOUT,"scope":"board","set":{"model":"sonnet"}}));
+    let p = built(&b, PLAYBOOK, &changes, REASON);
+    let mut page = page_for(b, &p, PLAYBOOK, size);
+    page.app.poll_proposals();
+    page
+}
+
+/// The COLUMN dialog of a column a live proposal changes says so on its
+/// title and on each row it would change, and nowhere else; at 60 columns
+/// the mark fits or is left off, never past the edge.
+#[test]
+fn the_column_dialog_marks_what_a_live_proposal_changes() {
+    for size in [(120, 30), (60, 20)] {
+        let mut page = marked_page(size);
+        page.press(KeyCode::Esc);
+        page.app.cursor_col = 2;
+        page.app.cursor_row = None;
+        page.enter();
+        assert!(
+            matches!(page.app.mode, crate::app::Mode::ColumnSettings { .. }),
+            "{}",
+            page.text()
+        );
+        // The cursor on the row the proposal changes, so a short window shows it.
+        let at = mesimon_core::keymap::column_items(&page.app.ctx())
+            .iter()
+            .position(|m| m.verb == mesimon_core::keymap::Verb::ColumnOnMerged)
+            .unwrap();
+        if let crate::app::Mode::ColumnSettings { idx, .. } = &mut page.app.mode {
+            *idx = at;
+        }
+        let lines = page.lines();
+        assert!(
+            lines.iter().any(|l| l.contains("COLUMN ∙ REVIEW ∙ change proposed")),
+            "{lines:#?}"
+        );
+        let row =
+            |words: &str| lines.iter().find(|l| l.contains(words)).cloned().unwrap_or_default();
+        assert!(row("Branch merged").contains("proposed"), "{lines:#?}");
+        assert!(!row("Needs merged branch").contains("proposed"), "{lines:#?}");
+        assert!(lines.iter().all(|l| l.width() <= size.0 as usize));
+        golden(&format!("person_hands/change_marks_column_{}x{}", size.0, size.1), &lines);
+
+        // Another column, no proposal on it: no mark.
+        page.press(KeyCode::Esc);
+        page.app.cursor_col = 0;
+        page.enter();
+        assert!(!page.text().contains("change proposed"), "{}", page.text());
+    }
+}
+
+/// The TIERS list marks the tier a live proposal edits, at the row's right
+/// in the quiet ink, and its page's title says so.
+#[test]
+fn the_tiers_list_marks_a_tier_a_live_proposal_edits() {
+    let mut page = marked_page((120, 30));
+    page.press(KeyCode::Esc);
+    page.app.settings_board_scope = true;
+    page.app.mode = crate::app::Mode::Tiers { idx: 0, naming: None };
+    let lines = page.lines();
+    let scout = lines.iter().find(|l| l.contains("scout")).cloned().unwrap_or_default();
+    assert!(scout.trim_end().ends_with("change proposed │"), "at the row's right: {lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains("+ new tier") && l.contains("proposed")));
+    golden("person_hands/change_marks_tiers_120x30", &lines);
+    // Skipped, the change marks nothing.
+    let i = page
+        .app
+        .proposal_body(ulid_n(3), HAND)
+        .map(|(p, _)| p.changes.len() - 1)
+        .expect("the body is read");
+    let mut entry = page.app.proposal_body(ulid_n(3), HAND).unwrap().0.clone();
+    entry.set_skipped(i, true);
+    page.app.remember_skips(ulid_n(3), HAND, &entry.skipped);
+    assert!(!page.lines().iter().any(|l| l.contains("scout") && l.contains("proposed")));
+}

@@ -16,7 +16,7 @@
  ▎       COMING IN                                                                         NOTES                     0
  ▎ ❯     [x] Needs merged branch     off → on
  ▎       does    a card with unmerged work or an open pull request is refused at the       ♛ global CROWN.md  none yet
- ▎               door                                                                      ♛ board CROWN.md   none yet
+ ▎               door                                                                      ♛ board CROWN.md   proposed
  ▎       claude  “Finished work gets a second read before DONE.”                           N new note
  ▎   [x] 2  REVIEW ∙ 2 settings                                         acts by itself
  ▎   [x] 3  New tier verifier ∙ this board

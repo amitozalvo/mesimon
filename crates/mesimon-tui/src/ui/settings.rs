@@ -272,6 +272,23 @@ pub(super) fn row_line(
     width: usize,
     selected: bool,
 ) -> Line<'static> {
+    row_line_marked(app, ctx, item, name_w, cols, width, selected, false)
+}
+
+/// `row_line`, with `proposed` where a crown's live proposal would change
+/// the row (T-1573 S5): `proposed` takes the scope word's place at the
+/// right edge, and is left off where the row has no room for it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn row_line_marked(
+    app: &App,
+    ctx: &keymap::Ctx,
+    item: &MenuItem,
+    name_w: usize,
+    cols: &[usize],
+    width: usize,
+    selected: bool,
+    proposed: bool,
+) -> Line<'static> {
     let theme = &app.theme;
     let ramp = if selected { &theme.sel } else { &theme.rest };
     let ground = if selected { theme.selected_row() } else { Style::default() };
@@ -286,7 +303,7 @@ pub(super) fn row_line(
         Span::styled(name.clone(), name_style),
         Span::raw(" ".repeat(name_w.saturating_sub(name.width()) + 3)),
     ];
-    let tag = keymap::scope_word(item, ctx);
+    let tag = if proposed { Some("proposed") } else { keymap::scope_word(item, ctx) };
     let tag_w = tag.map_or(0, |t| t.width() + 2);
     let room = width.saturating_sub(1 + name_w + 3 + tag_w);
     let on = Style::default().fg(ramp.base).add_modifier(Modifier::BOLD);
@@ -308,8 +325,8 @@ pub(super) fn row_line(
         }
     }
     let used: usize = super::spans_width(&spans);
-    if let Some(t) = tag {
-        let ink = if t == "set here" { ramp.dim1 } else { ramp.dim3 };
+    if let Some(t) = tag.filter(|t| used + t.width() + 2 <= width) {
+        let ink = if t == "set here" || proposed { ramp.dim1 } else { ramp.dim3 };
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + t.width() + 1))));
         spans.push(Span::styled(t.to_string(), Style::default().fg(ink)));
         spans.push(Span::raw(" "));

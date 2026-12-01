@@ -2260,5 +2260,8 @@ pub fn outcome(p: &Proposal, plan: &Plan) -> String {
 /// What the crown is told once the person rejected.
 pub const REJECTED: &str = "Rejected. Nothing was applied.";
 
+mod undo;
+pub use undo::{pre_image, undo, undo_keep, undone_words, Undo};
+
 #[cfg(test)]
 mod tests;

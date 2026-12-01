@@ -4376,7 +4376,8 @@ impl Daemon {
             Command::ReadProposal { ticket, .. }
             | Command::SetProposalSkips { ticket, .. }
             | Command::ApplyProposal { ticket, .. }
-            | Command::RejectProposal { ticket, .. } => Resource::Ticket { id: *ticket },
+            | Command::RejectProposal { ticket, .. }
+            | Command::UndoProposal { ticket, .. } => Resource::Ticket { id: *ticket },
             _ => Resource::Board,
         };
         if let Decision::Deny { reason } = authorize(&env.principal, &meta.action, &resource) {
@@ -4611,10 +4612,16 @@ impl Daemon {
             {
                 self.reject_proposal(ticket, &hand, revision, note, operation)
             }
+            Command::UndoProposal { ticket, hand, operation }
+                if matches!(env.principal, Principal::Local) =>
+            {
+                self.undo_proposal(ticket, &hand, operation)
+            }
             Command::ReadProposal { .. }
             | Command::SetProposalSkips { .. }
             | Command::ApplyProposal { .. }
-            | Command::RejectProposal { .. } => {
+            | Command::RejectProposal { .. }
+            | Command::UndoProposal { .. } => {
                 Response::Err { message: "a proposal is the person's, at this machine".into() }
             }
             Command::LowerHand { id } => self.lower_hand(id),

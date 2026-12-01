@@ -83,6 +83,25 @@ pub(super) fn draw_column(f: &mut Frame, app: &App) {
         ColumnSubject::Existing(name) => format!("COLUMN ∙ {}", name.to_uppercase()),
         ColumnSubject::New { .. } => "NEW COLUMN".to_string(),
     };
+    // A live proposal on this column says so (T-1573 S5): on the title,
+    // and on each row whose setting it would change.
+    let proposed: Vec<String> = match subject {
+        ColumnSubject::Existing(name) => {
+            app.proposed_targets().columns.remove(name).unwrap_or_default()
+        }
+        ColumnSubject::New { .. } => Vec::new(),
+    };
+    // The AGENT BEHAVIOUR page's own keys there; every other one here.
+    let on_page =
+        |k: &String| crate::app::proposals::AGENT_KEYS.contains(&k.as_str()) == app.column_agents;
+    let title =
+        if proposed.iter().any(on_page) { format!("{title} ∙ change proposed") } else { title };
+    let marked: Vec<bool> = items
+        .iter()
+        .map(|m| {
+            crate::app::proposals::verb_keys(m.verb).iter().any(|k| proposed.iter().any(|p| p == k))
+        })
+        .collect();
     if ctx.col_new || naming.is_some() {
         draw_dense(f, app, &ctx, *idx, &title, &items, naming.as_ref().map(|b| ("Name: ", b)));
         return;
@@ -93,7 +112,7 @@ pub(super) fn draw_column(f: &mut Frame, app: &App) {
         .as_ref()
         .map(|b| ("", b))
         .or_else(|| env_naming.as_ref().map(|b| ("deployed to ", b)));
-    draw_table(f, app, &ctx, *idx, &title, &items, field);
+    draw_table(f, app, &ctx, *idx, &title, &items, field, &marked);
 }
 
 /// The column dialog's width: its widest row, the Offer choice, whole.
@@ -120,6 +139,7 @@ fn draw_table(
     name: &str,
     items: &[&'static MenuItem],
     field: Option<(&str, &crate::text::EditBuffer)>,
+    marked: &[bool],
 ) {
     let theme = &app.theme;
     if items.is_empty() {
@@ -222,8 +242,15 @@ fn draw_table(
                         ])
                         .style(theme.selected_row())
                     }
-                    _ => super::settings::row_line(
-                        app, ctx, items[*i], name_w, cols[*i], width, selected,
+                    _ => super::settings::row_line_marked(
+                        app,
+                        ctx,
+                        items[*i],
+                        name_w,
+                        cols[*i],
+                        width,
+                        selected,
+                        marked.get(*i).copied().unwrap_or(false),
                     ),
                 }
             }
@@ -352,6 +379,7 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
         placeholder,
         picture,
         dialog::MAX_W,
+        &[],
     );
 }
 
@@ -376,6 +404,8 @@ pub(super) fn draw_tiers(f: &mut Frame, app: &App) {
     let words: Vec<(String, String)> = rows.iter().map(|r| app.tier_row_words(r)).collect();
     let field = naming.as_ref().map(|b| ("Name: ", b));
     let title = scoped(app, "TIERS");
+    let targets = app.proposed_targets();
+    let marked: Vec<bool> = rows.iter().map(|r| app.tier_proposed(r, &targets)).collect();
     let described: Vec<Option<String>> = rows
         .iter()
         .map(|r| match r {
@@ -389,22 +419,24 @@ pub(super) fn draw_tiers(f: &mut Frame, app: &App) {
     // The frame, the blank and the detail line, and `dialog::centred`'s
     // margins: what a dialog of `lines` rows needs to show them all.
     if lines == words.len() || lines + 6 > f.area().height as usize {
-        draw_rows(f, app, *idx, &title, &words, &[], field);
+        draw_rows_with(f, app, *idx, &title, &words, &[], field, "", None, dialog::MAX_W, &marked);
         return;
     }
-    let (mut items, mut quiet, mut at) = (Vec::new(), Vec::new(), 0);
+    let (mut items, mut quiet, mut tags, mut at) = (Vec::new(), Vec::new(), Vec::new(), 0);
     for (i, (row, description)) in words.into_iter().zip(described).enumerate() {
         if i == *idx {
             at = items.len();
         }
         items.push(row);
         quiet.push(false);
+        tags.push(marked[i]);
         if let Some(d) = description {
             items.push((format!("    {d}"), String::new()));
             quiet.push(true);
+            tags.push(false);
         }
     }
-    draw_rows(f, app, at, &title, &items, &quiet, field);
+    draw_rows_with(f, app, at, &title, &items, &quiet, field, "", None, dialog::MAX_W, &tags);
 }
 
 /// One tier's page (T-443): the column dialog's shape — a row a setting,
@@ -418,6 +450,9 @@ pub(super) fn draw_tier_edit(f: &mut Frame, app: &App) {
         .map(|(i, f)| app.tier_field_words(*f, *armed && i == *idx))
         .collect();
     let name = app.edited_tier().map(|(t, _)| t.name.to_uppercase()).unwrap_or_default();
+    let proposed =
+        app.edited_tier().is_some_and(|(t, _)| app.proposed_targets().tiers.contains(&t.id));
+    let name = if proposed { format!("{name} ∙ change proposed") } else { name };
     let lead = match fields.get(*idx) {
         Some(TierField::Name) => "Name: ",
         Some(TierField::Model) => "Model: ",
@@ -451,7 +486,7 @@ pub(super) fn draw_import(f: &mut Frame, app: &App) {
     let Mode::Import { idx, .. } = &app.mode else { return };
     let (title, rows, gaps) = app.import_view();
     // Wider than a row dialog: each row carries its own facts on its line.
-    draw_rows_with(f, app, *idx, &title, &rows, &gaps, None, "", None, IMPORT_W);
+    draw_rows_with(f, app, *idx, &title, &rows, &gaps, None, "", None, IMPORT_W, &[]);
 }
 
 fn draw_dense(
@@ -480,7 +515,7 @@ fn draw_rows(
     headings: &[bool],
     field: Option<(&str, &crate::text::EditBuffer)>,
 ) {
-    draw_rows_with(f, app, idx, name, items, headings, field, "", None, dialog::MAX_W);
+    draw_rows_with(f, app, idx, name, items, headings, field, "", None, dialog::MAX_W, &[]);
 }
 
 /// A picture a row dialog draws with its rows (the pairing QR, T-497): `w`
@@ -531,6 +566,7 @@ fn draw_rows_with(
     placeholder: &str,
     picture: Option<Picture>,
     max_w: u16,
+    tags: &[bool],
 ) {
     let theme = &app.theme;
     if items.is_empty() {
@@ -594,6 +630,15 @@ fn draw_rows_with(
             }
             _ => truncate(&item.0, inner_w.saturating_sub(4)),
         };
+        // A live proposal's mark at the row's right (T-1573 S5), where
+        // the row's words leave it room.
+        let tag = if tags.get(i).copied().unwrap_or(false) && field.is_none_or(|_| !selected) {
+            let room = inner_w.saturating_sub(4 + text.width() + 2);
+            let word = crate::app::proposals::proposed_word(room);
+            (word.width() <= room).then_some(word)
+        } else {
+            None
+        };
         // A heading sits one cell in, its rows three: the indent is the
         // section, the way the settings groups read.
         // Each row is the mouse's to pick (T-716); a heading is a label.
@@ -604,16 +649,19 @@ fn draw_rows_with(
             );
         }
         let lead = if heading { " " } else { "   " };
-        let pad = inner_w.saturating_sub(lead.len() + text.width() + hint.width());
-        lines.push(
-            Line::from(vec![
-                Span::raw(lead),
-                Span::styled(text, style),
-                Span::styled(hint, theme.dim3()),
-                Span::raw(" ".repeat(pad)),
-            ])
-            .style(row_style),
-        );
+        let tag_w = tag.map_or(0, |t| t.width() + 1);
+        let pad = inner_w.saturating_sub(lead.len() + text.width() + hint.width() + tag_w);
+        let mut spans = vec![
+            Span::raw(lead),
+            Span::styled(text, style),
+            Span::styled(hint, theme.dim3()),
+            Span::raw(" ".repeat(pad)),
+        ];
+        if let Some(t) = tag {
+            spans.push(Span::styled(t, theme.dim2()));
+            spans.push(Span::raw(" "));
+        }
+        lines.push(Line::from(spans).style(row_style));
     }
     lines.push(Line::default());
     // The selected row's detail, marquee-revealed when it overflows — the

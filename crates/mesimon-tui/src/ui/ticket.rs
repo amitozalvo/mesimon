@@ -3785,6 +3785,7 @@ fn answer_rows(app: &App, ticket: ulid::Ulid, id: &str, width: usize) -> Vec<Lin
             // what its crown is told.
             "applied" => "You applied it".to_string(),
             "rejected" => "You rejected it".to_string(),
+            "undone" => "You undid it".to_string(),
             _ => "Your answer".to_string(),
         };
         let time = super::transcript::when(Some(r.sent_ms.unwrap_or(r.queued_ms)), now);
@@ -5151,6 +5152,8 @@ fn draw_rail(
     let tier = theme.glyph_tier();
     let rail = app.rail_sessions(ticket_id);
     let crown_rows = app.ticket_crown_rows(ticket_id);
+    // A live proposal's `CROWN.md` says so on its row (T-1573 S5).
+    let proposed_docs = app.proposed_targets().docs;
     let notes: &[NoteMeta] = app.board.ticket(ticket_id).map(|t| t.notes.as_slice()).unwrap_or(&[]);
     let has_notes = !crown_rows.is_empty() || !notes.is_empty();
     let w = area.width as usize;
@@ -5598,7 +5601,7 @@ fn draw_rail(
                 // A missing playbook (T-1557): quiet, never the crown's tint,
                 // which says the file exists. Selected, weight is the cue a
                 // profile without a painted surface still shows.
-                let right = "none yet";
+                let right = if proposed_docs.contains(scope) { "proposed" } else { "none yet" };
                 let budget = w.saturating_sub(4 + right.width() + 1);
                 let name = truncate(scope.rail_label(), budget);
                 let quiet = theme.dim2();
@@ -5619,7 +5622,11 @@ fn draw_rail(
                 continue;
             }
             if let Some(crate::app::CrownRow::Doc(c)) = crown_rows.get(idx) {
-                let age = c.modified_ms.map(|ms| age_slot(now, ms, false)).unwrap_or_default();
+                let age = if proposed_docs.contains(&c.scope) {
+                    "proposed".to_string()
+                } else {
+                    c.modified_ms.map(|ms| age_slot(now, ms, false)).unwrap_or_default()
+                };
                 let budget = w.saturating_sub(4 + age.width() + usize::from(!age.is_empty()));
                 let name = truncate(c.scope.rail_label(), budget);
                 let mark = glyphs::crown(tier);

@@ -612,6 +612,19 @@ impl App {
     }
 
     /// A list row's label and detail.
+    /// Whether a crown's live proposal would change the tier on `row`
+    /// (T-1573 S5): the tier by its id, or the scope's default where a new
+    /// default is proposed.
+    pub(crate) fn tier_proposed(&self, row: &TierRow, targets: &super::proposals::Targets) -> bool {
+        let TierRow::Tier(t, _) = row else { return false };
+        let (scope, default_id) = if self.settings_board_scope {
+            (tier::TierScope::Board, self.tiers().default_tier().id)
+        } else {
+            (tier::TierScope::Machine, self.tiers().machine_default().id)
+        };
+        targets.tiers.contains(&t.id) || (targets.defaults.contains(&scope) && t.id == default_id)
+    }
+
     pub(crate) fn tier_row_words(&self, row: &TierRow) -> (String, String) {
         let board = self.settings_board_scope;
         match row {

@@ -731,6 +731,15 @@ pub enum Command {
         note: Option<String>,
         operation: uuid::Uuid,
     },
+    /// The person's undo of a crown's proposal they applied (T-1573 S5,
+    /// D9): each change Apply wrote is put back from what it replaced,
+    /// through the same checks; a target moved since is left as it is. One
+    /// level, while the hand is open; the crown is told what was undone.
+    UndoProposal {
+        ticket: ulid::Ulid,
+        hand: String,
+        operation: uuid::Uuid,
+    },
     /// The person's Reject of a crown's proposal (T-1573): nothing written.
     RejectProposal {
         ticket: ulid::Ulid,
@@ -2037,7 +2046,8 @@ impl Command {
             // and write their own feed lines.
             SetProposalSkips { ticket, .. }
             | ApplyProposal { ticket, .. }
-            | RejectProposal { ticket, .. } => m(Action::ApplySetup, false, Some(*ticket)),
+            | RejectProposal { ticket, .. }
+            | UndoProposal { ticket, .. } => m(Action::ApplySetup, false, Some(*ticket)),
             ReadProposal { .. } => m(Read, false, None),
             LowerHandById { ticket, .. } => m(Action::LowerHand, false, Some(*ticket)),
             // Chrome over the panes, not the board's history: the feed says
