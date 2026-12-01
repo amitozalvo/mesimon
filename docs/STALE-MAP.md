@@ -56964,11 +56964,26 @@ hand; only the person's Apply on this computer writes.
 - **Promises (D2).** Promise 3's crown paragraph gains the proposal clause; "What mesimon
   writes" gains "or apply a change your crown proposed" on both `CROWN.md` rows, `board/proposals/`
   under `.mesimon/`, and a `tiers.toml` row the table lacked. USING.md gains the Settings row.
+- **Cold code review (HOLD at `3ed4c2a4`), three defects and three cleanups, same slice.**
+  - A question back moved the hand's revision and not the body's, which locked every person
+    command out of the proposal. `open_proposal` now counts the clarify responses since the body
+    was written.
+  - The same proposal sent while the hand waits on the crown (by id or not) renews it back to the
+    person, keeping the stored body, its minted ids and skips, and the nine-hand cap is checked.
+    A renewal while a question back is on its way, or after an answer, is refused. So is a
+    Reject, as Apply and the skips already were.
+  - Identical proposals are found by `same_proposal`, which compares reason, why and each change's
+    key (minted tier ids aside), base and why. A proposal holding a new tier was never "already
+    open". `Proposal::digest` stays the screen's check.
+  - Cleanups: a failed hand save puts the previous body back (or removes a new one), with a
+    stranded ticket refused first. `PreImage`/`Outcome` fields read their defaults. The read is
+    capped again after it, not only by the stat.
 - **Not here (S3's).** No snapshot field lists the proposals held locally; `ReadProposal` answers
   the sibling case, and the TUI owns N9 and the needs-you count.
 
 Checks: `cargo test -p mesimon-core --lib` (authorize R4, mcp R5, help, board), daemon
-`proposals` (21: R6 E1–E5, E11, E12, E19, E21, E23, E24, E28, E32, E34, E41, E47, review fixes 1,
+`proposals` (25 with the review's four; the clarify count and the dedup each reverted turned
+three red: R6 E1–E5, E11, E12, E19, E21, E23, E24, E28, E32, E34, E41, E47, review fixes 1,
 2, 4) and three in `teamglue_tests` (R9 E26, E27; R13 E34/E35); two guards reverted turned their
 tests red; `tools proposal_e2e::`, `mcp_e2e::`, `phase2_answers_e2e::` (R8) and `crown
 crown_rules_e2e::` on both roads, the reachable `tools` and `crown` files on hooks. Rig R11 live

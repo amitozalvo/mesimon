@@ -48,6 +48,21 @@ fn error(message: impl Into<String>) -> Response {
     Response::Err { message: message.into() }
 }
 
+/// Whether two proposals say the same thing (E31): the same reason and why,
+/// and the same changes, each with its base and its why. The ids a proposal
+/// mints for its new tiers are left out (`Proposal::key`), so the same tier
+/// proposed twice is one proposal. `Proposal::digest` stays the screen's
+/// check, ids and all, since it names the body the person saw.
+fn same_proposal(a: &Proposal, b: &Proposal) -> bool {
+    a.reason == b.reason
+        && a.why == b.why
+        && a.keys() == b.keys()
+        && a.changes
+            .iter()
+            .map(|c| (&c.base, &c.why))
+            .eq(b.changes.iter().map(|c| (&c.base, &c.why)))
+}
+
 /// Whether change `op` touches the board's columns.
 fn column_op(op: &Op) -> bool {
     matches!(
@@ -225,6 +240,14 @@ impl Daemon {
         let now = now_ms();
         let mine =
             |h: &OpenHand| live(h) && h.by == by_name && h.conversation == recipient.conversation;
+        // A proposal waiting on the crown after the person's question back
+        // goes back to the person when renewed: it counts as open again.
+        let reopen = |hands: &PersonHands| {
+            hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN
+        };
+        // The body the hand carries now, kept to restore if the hand's save
+        // fails; `None` for a hand this call opens.
+        let mut previous: Option<ProposalFile> = None;
         let (idx, status, new) = if let Some(id) = id {
             let Some(idx) = hands.open_hands.iter().position(|h| h.id == id) else {
                 return error("no open proposal has that id");
@@ -232,56 +255,95 @@ impl Daemon {
             if !mine(&hands.open_hands[idx]) {
                 return error("that hand is not this session's open proposal");
             }
+            // A question back on its way, or an answer, is not overwritten.
+            if !matches!(
+                hands.open_hands[idx].status.as_str(),
+                "open" | "waiting" | "stale" | "unsafe_input"
+            ) {
+                return error("this revision already has a response");
+            }
             let old = match files::read(&self.paths, &id) {
                 Ok(f) => f,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return error(ELSEWHERE),
                 Err(e) => return error(format!("the proposal could not be read: {e}")),
             };
-            let new = proposal::renew(&old.proposal, &mut body);
-            if old.proposal.digest() == body.digest() {
+            let waiting = hands.open_hands[idx].waiting();
+            if same_proposal(&old.proposal, &body) && !waiting {
                 (idx, "already_open", old.new)
             } else {
-                let idx = if hands.open_hands[idx].waiting() {
+                if waiting && reopen(&hands) {
+                    return error("nine hands are open");
+                }
+                let new = if same_proposal(&old.proposal, &body) {
+                    // The same changes: the stored body stays, its minted
+                    // tier ids and the person's skips with it.
+                    body = old.proposal.clone();
+                    Vec::new()
+                } else {
+                    proposal::renew(&old.proposal, &mut body)
+                };
+                let idx = if waiting {
                     hands.renew(idx, now)
                 } else {
                     hands.open_hands[idx].details.revision += 1;
                     idx
                 };
+                previous = Some(old);
                 (idx, "renewed", new)
             }
         } else {
             let open: Vec<usize> =
                 (0..hands.open_hands.len()).filter(|&i| mine(&hands.open_hands[i])).collect();
-            let same = open.iter().copied().find(|&i| {
+            let same = open.iter().copied().find_map(|i| {
                 files::read(&self.paths, &hands.open_hands[i].id)
-                    .is_ok_and(|f| f.proposal.digest() == body.digest())
+                    .ok()
+                    .filter(|f| same_proposal(&f.proposal, &body))
+                    .map(|f| (i, f))
             });
-            if let Some(i) = same {
-                (i, "already_open", Vec::new())
-            } else {
-                if open.len() >= MAX_OPEN_PROPOSALS {
-                    return error(format!(
-                        "{MAX_OPEN_PROPOSALS} proposals are open: renew one by its id, or wait \
-                         for the person's answer"
-                    ));
+            match same {
+                // Waiting on the crown after a question back: the same
+                // proposal again hands it back to the person (E31).
+                Some((i, old)) if hands.open_hands[i].waiting() => {
+                    if reopen(&hands) {
+                        return error("nine hands are open");
+                    }
+                    body = old.proposal.clone();
+                    let i = hands.renew(i, now);
+                    previous = Some(old);
+                    (i, "renewed", Vec::new())
                 }
-                if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
-                    return error("nine hands are open");
+                Some((i, old)) => {
+                    body = old.proposal;
+                    (i, "already_open", Vec::new())
                 }
-                hands.open_hands.push(OpenHand {
-                    id: person_hands::fresh_id(),
-                    reason: String::new(),
-                    by: by_name.clone(),
-                    at_ms: now,
-                    details: AskState {
-                        revision: 1,
-                        conversation: recipient.conversation.clone(),
-                        ..Default::default()
-                    },
-                });
-                (hands.open_hands.len() - 1, "opened", Vec::new())
+                None => {
+                    if open.len() >= MAX_OPEN_PROPOSALS {
+                        return error(format!(
+                            "{MAX_OPEN_PROPOSALS} proposals are open: renew one by its id, or \
+                             wait for the person's answer"
+                        ));
+                    }
+                    if reopen(&hands) {
+                        return error("nine hands are open");
+                    }
+                    hands.open_hands.push(OpenHand {
+                        id: person_hands::fresh_id(),
+                        reason: String::new(),
+                        by: by_name.clone(),
+                        at_ms: now,
+                        details: AskState {
+                            revision: 1,
+                            conversation: recipient.conversation.clone(),
+                            ..Default::default()
+                        },
+                    });
+                    (hands.open_hands.len() - 1, "opened", Vec::new())
+                }
             }
         };
+        if status != "already_open" && self.ticket_stranded(ticket) {
+            return error(crate::server::teamglue::STRANDED);
+        }
         let hand = &mut hands.open_hands[idx];
         if status != "already_open" {
             hand.reason = body.reason.clone();
@@ -311,6 +373,18 @@ impl Daemon {
         let lines = (0..body.changes.len()).map(|i| proposal::line(&body, i)).collect();
         if status != "already_open" {
             if let Err(e) = self.save_person_hands(ticket, hands) {
+                // No hand names the body just written: put back the one the
+                // hand still names, or take away the one no hand names.
+                match previous {
+                    Some(old) => {
+                        let _ = files::write(&self.paths, &old);
+                    }
+                    None => {
+                        if let Ok(path) = files::path(&self.paths, &hand_id) {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                }
                 return error(e);
             }
             self.feed.board(by.actor(), "propose_change", Some(ticket));
@@ -360,7 +434,16 @@ impl Daemon {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ELSEWHERE.into()),
             Err(e) => return Err(format!("the proposal could not be read: {e}")),
         };
-        if file.revision != h.revision || file.ticket.is_some_and(|t| t != ticket) {
+        // The person's question back moves the hand's revision and not the
+        // body's: one per question asked since the body was written.
+        let clarifies = h
+            .responses
+            .iter()
+            .filter(|r| r.kind == "clarify" && r.revision >= file.revision)
+            .count() as u64;
+        if file.revision.checked_add(clarifies) != Some(h.revision)
+            || file.ticket.is_some_and(|t| t != ticket)
+        {
             return Err(CHANGED.into());
         }
         Ok((hands, idx, file))
@@ -510,6 +593,10 @@ impl Daemon {
             Ok(x) => x,
             Err(message) => return error(message),
         };
+        // A question back on its way quotes the proposal as it stands.
+        if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
+            return error("a question about this proposal is on its way to the crown");
+        }
         file.outcome = Some(Outcome {
             kind: "rejected".into(),
             at_ms: now_ms(),

@@ -575,3 +575,141 @@ fn a_symlinked_board_directory_refuses_the_docs_write_e5() {
     assert_eq!(r["resp"], "err", "{r}");
     assert!(!elsewhere.join("CROWN.md").exists(), "nothing written through the link");
 }
+
+impl Bed {
+    /// The person's question back about proposal `id`, at the hand's
+    /// revision, through the ordinary answer command.
+    fn clarify(&mut self, id: &str) -> Value {
+        let revision = self.hand(id).revision;
+        let command = serde_json::from_value(json!({
+            "cmd": "send_hand_answers",
+            "ticket": self.crown,
+            "operation": Uuid::new_v4(),
+            "answers": [{ "id": id, "revision": revision, "kind": "clarify", "text": "Why QA?" }],
+        }))
+        .unwrap();
+        self.local(command)
+    }
+
+    /// The question reached the crown: the hand waits on it, as delivery
+    /// leaves it.
+    fn delivered(&mut self, id: &str) {
+        let id = id.to_string();
+        self.d
+            .save_ticket_change(self.crown, |t| {
+                let h = t.open_hands.iter_mut().find(|h| h.id == id).unwrap();
+                h.details.status = "waiting".into();
+            })
+            .unwrap();
+    }
+}
+
+/// Review defect 1: a question back moves the hand's revision and not the
+/// body's. The proposal still reads, takes skips and applies at the hand's
+/// revision, and nothing changes the body while the question is on its way.
+#[test]
+fn a_question_back_leaves_the_proposal_readable_and_appliable() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let r = b.clarify(&id);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    let h = b.hand(&id);
+    assert_eq!((h.status.as_str(), h.revision), ("queued", 2));
+    let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
+    assert_eq!(read["resp"], "proposal", "read while queued: {read}");
+    let skip = b.file(&id).proposal.key(1);
+    let crown = b.crown;
+    let skips = |revision| Command::SetProposalSkips {
+        ticket: crown,
+        hand: id.clone(),
+        revision,
+        skipped: vec![skip.clone()],
+    };
+    let r = b.local(skips(2));
+    err(&r, "on its way to the crown");
+    let reject = Command::RejectProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 2,
+        note: None,
+        operation: Uuid::new_v4(),
+    };
+    err(&b.local(reject), "on its way to the crown");
+    b.delivered(&id);
+    let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
+    assert_eq!(read["resp"], "proposal", "read while waiting: {read}");
+    assert_eq!(b.local(skips(2))["resp"], "ok");
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert!(b.d.board.column("QA").is_some());
+    let last = b.hand(&id).responses.last().cloned().unwrap();
+    assert!(last.text.starts_with("Applied 1 of 2."), "{}", last.text);
+}
+
+/// Review defect 1, Reject's half: rejected at the revision the question
+/// back left.
+#[test]
+fn a_proposal_asked_about_can_still_be_rejected() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    b.clarify(&id);
+    b.delivered(&id);
+    let r = b.local(Command::RejectProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 2,
+        note: None,
+        operation: Uuid::new_v4(),
+    });
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert_eq!(b.hand(&id).responses.last().unwrap().kind, "rejected");
+}
+
+/// Review defect 2: the same proposal sent again after the person's question
+/// back hands it back to the person, by id or without; a renewal while the
+/// question is still on its way is refused and leaves the body as it was.
+#[test]
+fn the_same_proposal_after_a_question_back_returns_to_the_person() {
+    for by_id in [false, true] {
+        let mut b = bed();
+        let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+        b.clarify(&id);
+        let seen = b.d.setup_stamp();
+        let r = b.propose_seen(qa(), Some(seen.clone()), Some(id.clone()));
+        err(&r, "already has a response");
+        assert_eq!(b.file(&id).revision, 1, "the body stands");
+        b.delivered(&id);
+        assert!(!b.hand(&id).needs_person());
+        let r = b.propose_seen(qa(), Some(seen), by_id.then(|| id.clone()));
+        assert_eq!((r["status"].as_str(), r["id"].as_str()), (Some("renewed"), Some(&*id)), "{r}");
+        let h = b.hand(&id);
+        assert!(h.needs_person() && h.status == "open", "{h:?}");
+        assert_eq!(b.file(&id).revision, h.revision, "the body follows the hand");
+        let r = b.apply(&id, None);
+        assert_eq!(r["resp"], "hand_receipt", "applies after the renewal: {r}");
+    }
+}
+
+/// Review defect 3 (E31): a proposal with a new tier, sent twice, is one
+/// proposal: its minted id is not what it says.
+#[test]
+fn the_same_new_tier_proposed_twice_is_one_proposal_e31() {
+    let mut b = bed();
+    let tier = json!([{ "tier": { "name": "deep", "provider": "claude_code", "effort": "high" }, "scope": "board" }]);
+    let first = b.propose(tier.clone());
+    let id = first["id"].as_str().unwrap_or_else(|| panic!("{first}")).to_string();
+    let minted = b.file(&id).proposal.clone();
+    let again = b.propose(tier.clone());
+    assert_eq!(
+        (again["status"].as_str(), again["id"].as_str()),
+        (Some("already_open"), Some(&*id))
+    );
+    let seen = b.d.setup_stamp();
+    let by_id = b.propose_seen(tier, Some(seen), Some(id.clone()));
+    assert_eq!(by_id["status"], "already_open", "{by_id}");
+    assert_eq!(b.hand(&id).revision, 1, "no revision for the same words");
+    assert_eq!(b.file(&id).proposal, minted, "the minted id stays");
+    let open =
+        b.d.board.ticket(b.crown).unwrap().open_hands.iter().filter(|h| is_change(h)).count();
+    assert_eq!(open, 1);
+}

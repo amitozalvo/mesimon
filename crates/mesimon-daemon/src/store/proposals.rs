@@ -26,6 +26,7 @@ pub(crate) const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// default tier's id, a column's whole record and its place.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PreImage {
+    #[serde(default)]
     pub change: usize,
     #[serde(default)]
     pub before: serde_json::Value,
@@ -35,7 +36,9 @@ pub(crate) struct PreImage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Outcome {
     /// `applied`, `rejected` or `withdrawn`.
+    #[serde(default)]
     pub kind: String,
+    #[serde(default)]
     pub at_ms: u64,
     /// The hand's revision it ended at.
     #[serde(default)]
@@ -148,6 +151,10 @@ pub(crate) fn read(paths: &Paths, hand: &str) -> std::io::Result<ProposalFile> {
     }
     let mut text = String::new();
     file.take(MAX_FILE_BYTES + 1).read_to_string(&mut text)?;
+    // The file may have grown between the stat and the read.
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(Error::new(ErrorKind::InvalidData, "proposal exceeds size limit"));
+    }
     let body: ProposalFile = serde_json::from_str(&text)
         .map_err(|e| Error::new(ErrorKind::InvalidData, format!("proposal is malformed: {e}")))?;
     if body.hand != hand {
