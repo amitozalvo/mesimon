@@ -1,0 +1,86 @@
+# Walks
+
+A **walk** is a short, scripted pass over the real surface (TUI or Mesophon) that a person would
+use, run by the standing `verifier` ticket on an `opus` session. It exists because the owner kept
+finding bugs the unit tests and goldens could not: states reached only by crossing a restart, an
+idle asker, a narrow screen. Every owner-found bug adds a row here, capped at 20; when full, merge
+or retire the weakest row first.
+
+## When a walk runs
+
+- **Before every `U`** (handover): the whole list below.
+- **Before merge**, when the diff changes a golden or `person_hands` code: the rows that touch
+  that area, plus any row the diff could reach.
+
+Verdict, one line each: `WALK PASS` (every row seen as written), `WALK FAIL` (a row differs), or
+`INCONCLUSIVE` (the row could not be driven or read). `WALK PASS` is a hard gate: no `U` and no
+merge without it. `WALK FAIL` carries the frame (or PNG path) and the exact keys that produced
+it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass.
+
+## The rows
+
+| # | Walk | Pass looks like |
+|---|------|-----------------|
+| 1 | Open a ticket with 14+ closed hands right after a daemon restart (`U` / cold open). | Only the standing round shows. |
+| 2 | Answer a `question`, a `decision` and a `step` hand; wait for delivery; leave and reopen the ticket page. | None stays in `open_hands` or says `"waiting"`. |
+| 3 | Select an answered / applied hand. | Its `↳ Your answer` / `↳ You applied it` rows stay unmuted and readable while unrelated transcript rows recede. |
+| 4 | With the ask field open (`Mode::Input`), hover a ticket key (`T-123`) and an uncached PR link in the transcript; Ctrl+click each. | Both tooltips draw, the PR tooltip loads details, Ctrl+click opens safely, typed draft words survive. |
+| 5 | Answer a hand whose asking session is idle with background tasks running (`StopReason::Background`). | Delivered at once, not stalled in `queued`. |
+| 6 | Live `agy` turn running tools (`Read` / `Bash`). | One thinking line, tools below it (no duplicate truncated thought in the fade band); no shimmer on `agy`'s persisted thinking block. |
+| 7 | `{` and `}` in ticket preview, diff and releases. | Each steps a quarter page, not a half. |
+| 8 | Mesophon at phone and desktop widths (below). | Each bullet below holds. |
+
+Row 8, at both widths:
+
+- reload when already paired: no signed-out or pairing flash;
+- 0 running agents: no empty slot left of `|` on the top chip;
+- relay unreachable: top chip only, no overflowing away banner;
+- no `"Since X: 0 running"` digest brief;
+- raised-hand bar joins the prompt input cleanly; the selected hand has a clean indication, no
+  harsh outline;
+- a running agent's `Doing` row shows the blue dot and no extra `>` command icon.
+
+## Running a walk
+
+**TUI.** Lay a board and drive its client in a separate tmux server, reading frames with
+`capture-pane -e` (keeps colour, so muted vs unmuted rows can be told apart). Use 80x24 unless
+the row says otherwise.
+
+```sh
+ci/demo/testboard <scenario> --bin <mesimon> --exec <driver command>
+```
+
+`--exec` prints the board's environment as JSON (`REPO`, `MESIMON_BIN`, `TESTBOARD_TMUX_SOCK`,
+`TESTBOARD_DRIVER_TMUX_SOCK`, `TESTBOARD_DAEMON_PID`, …), runs the driver in the test repo, then
+tears everything down. Start the client with `tmux -S "$TESTBOARD_DRIVER_TMUX_SOCK" new-session
+-d -x 80 -y 24 "$MESIMON_BIN"`, send keys with `send-keys`, read with `capture-pane -ep`. Use
+`--hold` instead when the driver is external (stdin kept open; EOF disposes). Scenarios:
+`ci/demo/testboard --list`; the `hands-that-stay*` and `answerable-asks` ones cover hands.
+Scripted agents stand in for Claude; row 6 needs a real `agy` (a `[live]` scenario, paid).
+
+**Mesophon.** From `web/mesophon`, one flow, both sizes, then read the PNGs:
+
+```sh
+MESOPHON_UX_FLOW=<flow> MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone,desktop node ux.test.js
+```
+
+Screenshots land in `test-results/run-*/<engine>/<size>/`. Look at them; a green run is not a
+walk. Relay-unreachable and first-paint-when-paired are states to set up, not assume.
+
+## Crossing a daemon restart (rows 1, 2)
+
+Checked in `ci/demo/testboard.py`: **no scenario step or flag restarts the daemon mid-scenario.**
+The launcher starts one daemon, exports its pid as `TESTBOARD_DAEMON_PID`, and on teardown stops
+whichever daemon answers `orch.sock`, so a restart done by the driver is cleaned up correctly.
+What a walk can do today, untested here:
+
+1. In the driver, `kill -TERM "$TESTBOARD_DAEMON_PID"` (that pid only, never a name match).
+2. With a TUI client attached, the board respawns the daemon itself; read the frame after it
+   reconnects. This is the `U` path as far as the client sees it.
+3. If the daemon does not come back, start one by hand in the same environment:
+   `"$MESIMON_BIN" daemon --repo "$REPO"`.
+
+**Gap for a tiny follow-up** (Rust/Python, not this ticket): `testboard` has no
+`restart-daemon` step, so a `--check` scenario cannot cross a restart, and `TESTBOARD_DAEMON_PID`
+goes stale after one. A `{ restart = "daemon" }` step that re-reads the pid would close it.
+Until then rows 1 and 2 are walked through `--exec`, not `--check`.
