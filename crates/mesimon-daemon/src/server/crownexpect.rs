@@ -20,7 +20,7 @@
 //! a wake owed after it says so (`after a restart`).
 
 use super::crownask::Stage;
-use super::crownwake::{Owed, WakeCause};
+use super::crownwake::{CrownWake, Owed, WakeCause};
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -260,8 +260,54 @@ impl Daemon {
     /// The crown's start or ask with `expect_secs` (T-973): one expectation
     /// per ticket, the latest. An ask without one leaves the last alone, as
     /// it belongs to its own words.
+    /// An overrun owed for the one it replaces is over (T-1639).
     pub(super) fn arm_expect(&mut self, ticket: ulid::Ulid, ask: Option<ulid::Ulid>, secs: u64) {
         self.crown_expects.insert(ticket, Expect::armed(ask, secs));
+        self.drop_stale_overruns();
+    }
+
+    /// An expectation goes (T-1639): the turn it timed is over, or was
+    /// never this one, and an overrun owed for it goes too. Every removal
+    /// but the crown's own leaving (`drop_crown_wakes`, which drops the
+    /// wakes with it) comes through here.
+    pub(super) fn retire_expect(&mut self, ticket: ulid::Ulid) {
+        if self.crown_expects.contains_key(&ticket) {
+            self.crown_expects.remove(&ticket);
+        }
+        self.drop_stale_overruns();
+    }
+
+    /// Whether `worker`'s overrun is still true (T-1639): the expectation
+    /// that owed it is still the ticket's, told, with its turn still to
+    /// time (`expect_alive`: a park the board made without `expect_left`, a
+    /// pane replaced, are caught here before the tick's sweep).
+    fn overrun_live(&self, worker: ulid::Ulid) -> bool {
+        self.crown_expects.get(&worker).is_some_and(|e| e.told && self.expect_alive(worker, e))
+    }
+
+    /// `wakes` without the overruns no longer true (`overrun_live`), as
+    /// `CrownWake::forget_overrun` leaves each.
+    pub(super) fn stale_overruns_out(&self, wakes: &mut Vec<CrownWake>) {
+        wakes.retain_mut(|w| !w.has_overrun() || self.overrun_live(w.worker) || w.forget_overrun());
+    }
+
+    /// The crown's owed wakes without the overruns whose turn is over
+    /// (T-1639): T-1543's agy turn failed a minute after its overrun was
+    /// held for a busy crown, and the line went ten hours later, 55 s into
+    /// the next ask's turn. Words already in the crown's box are sent and
+    /// stay. A queue left empty holds nothing.
+    pub(super) fn drop_stale_overruns(&mut self) -> bool {
+        // Asked before it is written: a `&mut` marks the ledger (T-839).
+        if !self.crown_wakes.iter().any(|w| w.has_overrun() && !self.overrun_live(w.worker)) {
+            return false;
+        }
+        let mut wakes = std::mem::take(&mut *self.crown_wakes);
+        self.stale_overruns_out(&mut wakes);
+        *self.crown_wakes = wakes;
+        if self.crown_wakes.is_empty() {
+            self.crown_wake_unheld();
+        }
+        true
     }
 
     /// The turn the armed words began: an ask's at its mark, by its id, a
@@ -351,7 +397,7 @@ impl Daemon {
         };
         // Asked before it is written: a `&mut` marks the ledger (T-839).
         if hear == Hear::Retire {
-            self.crown_expects.remove(&ticket);
+            self.retire_expect(ticket);
             return;
         }
         let Some(e) = self.crown_expects.get_mut(&ticket) else { return };
@@ -390,7 +436,7 @@ impl Daemon {
             return;
         };
         if self.crown_expects.get(&ticket).is_some_and(|e| e.heard.len() > 1) {
-            self.crown_expects.remove(&ticket);
+            self.retire_expect(ticket);
             return;
         }
         if let Some(e) = self.crown_expects.get_mut(&ticket) {
@@ -425,14 +471,14 @@ impl Daemon {
         if ours.is_some() && turn.is_some() && turn != ours {
             // Another turn, verified or not (round 1): the runtime moved on
             // between two observations, its end and the next start unseen.
-            self.crown_expects.remove(&ticket);
+            self.retire_expect(ticket);
         } else if e.unverified {
             if turn.is_some() && open {
                 if let Some(e) = self.crown_expects.get_mut(&ticket) {
                     e.unverified = false;
                 }
             } else if !turn_open(state) {
-                self.crown_expects.remove(&ticket);
+                self.retire_expect(ticket);
             }
         } else if e.turn.is_none() && open {
             if let (Some(id), Some(e)) = (turn, self.crown_expects.get_mut(&ticket)) {
@@ -451,7 +497,7 @@ impl Daemon {
             .get(&ticket)
             .is_some_and(|e| e.restored && e.session.is_none_or(|s| s == session));
         if stale {
-            self.crown_expects.remove(&ticket);
+            self.retire_expect(ticket);
         }
     }
 
@@ -481,14 +527,14 @@ impl Daemon {
             .get(&ticket)
             .is_some_and(|e| e.began_ms.is_some() && e.session.is_none_or(|s| s == session));
         if ends {
-            self.crown_expects.remove(&ticket);
+            self.retire_expect(ticket);
         }
     }
 
     /// A start the crown armed could not be made (T-777): nothing to time.
     pub(super) fn expect_unstarted(&mut self, ticket: ulid::Ulid) {
         if self.crown_expects.contains_key(&ticket) {
-            self.crown_expects.remove(&ticket);
+            self.retire_expect(ticket);
         }
     }
 
@@ -563,8 +609,8 @@ impl Daemon {
             .filter(|(t, e)| !self.expect_alive(**t, e))
             .map(|(t, _)| *t)
             .collect();
-        for t in &gone {
-            self.crown_expects.remove(t);
+        for t in gone {
+            self.retire_expect(t);
         }
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return false };
         let now = now_ms();

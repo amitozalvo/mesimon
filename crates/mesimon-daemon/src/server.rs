@@ -12865,11 +12865,14 @@ impl Daemon {
     /// in `owed` until its `UserPromptSubmit`, exactly as a queued ask is.
     /// Forge news on a ticket archived since it was owed is dropped
     /// (`drop_archived_forge`, T-1076) after a lost box's wakes are owed
-    /// again and before anything is read for delivery.
+    /// again and before anything is read for delivery, and so is an
+    /// overrun whose turn is over (`drop_stale_overruns`, T-1639). Each
+    /// drop runs whatever the other found.
     fn drain_crown_wakes(&mut self, landed: Option<u64>) -> bool {
         let lost = self.lose_entering();
         let dropped = self.drop_archived_forge();
-        self.deliver_crown_wakes(landed, lost) || dropped
+        let stale = self.drop_stale_overruns();
+        self.deliver_crown_wakes(landed, lost) || dropped || stale
     }
 
     /// `drain_crown_wakes` past its losses: `lost` says a box's wakes came

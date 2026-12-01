@@ -397,6 +397,9 @@ impl Daemon {
         // The crown's asks still out come back at their word (T-974); one a
         // turn rode that no kept record names comes back `unknown` (T-938).
         self.restore_crown_asks(out_asks);
+        // An overrun owed before the restart whose turn did not come back
+        // with its expectation is over (T-1639).
+        self.drop_stale_overruns();
     }
 }
 

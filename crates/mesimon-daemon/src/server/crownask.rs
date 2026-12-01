@@ -702,7 +702,7 @@ impl Daemon {
             self.settle_prompt(session, None, board_prompt);
         }
         if self.crown_expects.get(&target).is_some_and(|e| e.ask == Some(ask)) {
-            self.crown_expects.remove(&target);
+            self.retire_expect(target);
         }
         self.probe_turn(
             target,

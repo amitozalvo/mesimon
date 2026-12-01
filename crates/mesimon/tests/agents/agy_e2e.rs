@@ -312,6 +312,52 @@ fn an_agy_quota_stop_needs_you_and_wakes_the_crown() {
     assert_eq!(needs.detail.as_deref(), Some(detail.as_str()));
 }
 
+/// T-1639: an agy turn that ends on an error wakes the crown that started
+/// it, as a Claude turn's does (T-936). T-1543's `dial tcp` failure woke
+/// nobody.
+#[test]
+fn an_agy_error_stop_wakes_the_crown() {
+    let Some(bed) = Bed::boot("agy-error-stop", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-error-stop");
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id: crown_session, .. } = start(&mut c, crown, true) else {
+        panic!("spawn agy crown")
+    };
+    bed.await_prompt(0, "turn", "Coordinate");
+    bed.cue("stop");
+    c.await_state(crown_session, "crown idle", |s| matches!(s, SessionState::Idle { .. }));
+
+    let worker = ticket(&mut c, "Build the parser");
+    let key = c.key_of(worker);
+    assert!(matches!(
+        c.crown_start(crown_session, &key, "shared_checkout"),
+        Response::AgentStarted { session_started: true, .. }
+    ));
+    let ws = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(1, "turn", "Build the parser");
+    c.await_state(ws, "worker running", |s| *s == SessionState::Running);
+
+    let body = serde_json::json!({
+        "conversationId": MINTED,
+        "terminationReason": "ERROR",
+        "error": "dial tcp: lookup generativelanguage.googleapis.com: no such host",
+    });
+    let hook_sock = h.paths.hook_sock();
+    hook_send(&hook_sock, &ws.to_string(), "AgyStop", &body.to_string());
+    c.await_state(ws, "worker failed", |s| matches!(s, SessionState::Failed { .. }));
+
+    let sentence = format!("{key} \"Build the parser\" ended its turn on an error");
+    wait_until(Duration::from_secs(10), "the crown receives the failure wake", || {
+        bed.prompts().get(2).is_some_and(|(_, text)| text.contains(&sentence))
+            && feed_count(h, "crown_wake_delivered", crown) == 1
+    });
+}
+
 #[test]
 fn agy_plan_redraws_are_quiet_but_an_unseen_active_plan_wakes_the_crown() {
     let Some(bed) = Bed::boot("agy-plan-redraw", true) else { return };

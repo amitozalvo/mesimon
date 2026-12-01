@@ -1150,6 +1150,28 @@ impl CrownWake {
         Owed { finished, linger, late, ask, overrun, merge, tasks, turn_end: false }
     }
 
+    /// Whether this wake carries an overrun's numbers (T-973).
+    pub(super) fn has_overrun(&self) -> bool {
+        self.overrun.is_some() || self.cause == WakeCause::Overrun
+    }
+
+    /// The turn this wake's overrun timed is over (T-1639): its numbers go,
+    /// and so does a wake that said nothing else. One a stronger cause
+    /// folded over keeps that news (its clause never read the numbers); a
+    /// lingering wake the overrun folded over says its stretch again.
+    /// Returns whether the wake stays.
+    pub(super) fn forget_overrun(&mut self) -> bool {
+        self.overrun = None;
+        if self.cause != WakeCause::Overrun {
+            return true;
+        }
+        if self.linger.is_some() {
+            self.cause = WakeCause::Lingering;
+            return true;
+        }
+        false
+    }
+
     /// `fold`, with what rides the second event: a flag either set stays
     /// set, a lingering wake's numbers stay the first's, the latest ask
     /// and overrun win, and a turn's end's tasks replace the earlier end's.
@@ -1409,9 +1431,10 @@ pub(super) fn limits_the_crown(kind: SessionKind, change: &Change) -> Option<Wak
         .then_some(WakeCause::Limited)
 }
 
-/// A Claude turn ending on an error (T-936), as `hear_failure` takes it:
-/// the reason, and whether it is a failure of its own. A Claude turn's
-/// hooks arrive one by one, a prompt between two turns, so a change into
+/// A Claude or agy turn ending on an error (T-936, T-1639), as
+/// `hear_failure` takes it: the reason, and whether it is a failure of its
+/// own. Their turns' hooks arrive one by one (agy's `AgyStop` once per
+/// turn), a prompt between two turns, so a change into
 /// `Failed` is one: a repeated hook changes nothing. One from another
 /// failure is the same failure read again (T-659's transcript class), which
 /// refines its reason and wakes nobody; and only a hook's or a proven
@@ -1421,7 +1444,7 @@ pub(super) fn limits_the_crown(kind: SessionKind, change: &Change) -> Option<Wak
 /// state: `codex_failure` judges it by its turn.
 pub(super) fn failure_edge(kind: SessionKind, change: &Change) -> Option<Failure> {
     let SessionState::Failed { reason } = change.to else { return None };
-    if !matches!(kind, SessionKind::Claude) || change.from == change.to {
+    if !matches!(kind, SessionKind::Claude | SessionKind::Agy) || change.from == change.to {
         return None;
     }
     if matches!(change.from, SessionState::Failed { .. }) {
@@ -3273,6 +3296,9 @@ impl Daemon {
         to: Option<Told>,
         owed: Owed,
     ) {
+        // An overrun whose turn is over folds into nothing (T-1639): a
+        // failure absorbed into it took its `after a restart` along.
+        self.drop_stale_overruns();
         let late = owed.late || self.crown_heard.get(&worker).is_some_and(|h| h.restored);
         let owed = Owed { late, ..owed };
         let ask = owed.ask;
@@ -4052,7 +4078,11 @@ impl Daemon {
     /// The wakes a Codex box took and never entered (T-918): owed again,
     /// ahead of any owed since, which fold into them as a second event on
     /// the same worker does. Nothing was told, so nothing is undone.
-    pub(super) fn owe_again(&mut self, wakes: Vec<CrownWake>) {
+    /// An overrun among them whose turn ended meanwhile is no news
+    /// (T-1639), and goes before anything owed since folds into it.
+    pub(super) fn owe_again(&mut self, mut wakes: Vec<CrownWake>) {
+        self.stale_overruns_out(&mut wakes);
+        self.drop_stale_overruns();
         restore_wakes(&mut self.crown_wakes, wakes);
     }
 
@@ -5511,6 +5541,11 @@ pub(in crate::server) mod tests {
         );
         assert_eq!(failure_edge(SessionKind::Bash, &fell), None, "a shell's turn is no agent's");
         assert_eq!(failure_edge(SessionKind::Codex, &fell), None, "a Codex turn is its own");
+        // T-1639: agy's `AgyStop` comes once per turn, as Claude's hooks do.
+        assert_eq!(
+            failure_edge(SessionKind::Agy, &fell),
+            Some(Failure { reason: FailReason::Server, new: true })
+        );
         let proven = change(SessionState::Running, server.clone(), Confidence::Medium);
         assert!(failure_edge(SessionKind::Claude, &proven).is_some_and(|f| f.new));
         let guessed = change(
@@ -5519,8 +5554,10 @@ pub(in crate::server) mod tests {
             Confidence::Low,
         );
         assert_eq!(failure_edge(SessionKind::Claude, &guessed), None, "a restart's guess");
+        assert_eq!(failure_edge(SessionKind::Agy, &guessed), None, "an agy restart's guess");
         let again = change(server.clone(), server.clone(), Confidence::High);
         assert_eq!(failure_edge(SessionKind::Claude, &again), None, "a repeated hook");
+        assert_eq!(failure_edge(SessionKind::Agy, &again), None, "a repeated AgyStop");
         let refined = change(failed(FailReason::Unknown), server.clone(), Confidence::Medium);
         assert_eq!(
             failure_edge(SessionKind::Claude, &refined),
@@ -8686,5 +8723,226 @@ pub(in crate::server) mod tests {
             None,
             "trailing worker hostile title with two valid splits fails closed: {ambiguous}"
         );
+    }
+
+    /// T-1639: a bed whose worker's turn has run 120 s past a 60 s
+    /// expectation, the overrun owed and held (the bed's crown has no seat).
+    fn overrun_bed(name: &str, kind: SessionKind) -> crate::server::crownask::ledger_tests::Bed {
+        let mut b = crate::server::crownask::ledger_tests::bed(name);
+        let seat = b.seat;
+        b.d.board.sessions[0].kind = kind;
+        b.d.board.sessions[0].started_by = Some(b.crown);
+        at(&mut b, seat, SessionState::Running);
+        b.d.arm_expect(b.worker, None, 60);
+        let e = b.d.crown_expects.get_mut(&b.worker).unwrap();
+        e.began_ms = Some(now_ms() - 120_000);
+        e.session = Some(seat);
+        e.pane = Some("100:%1".into());
+        assert!(b.d.hear_overruns());
+        assert_eq!(owed_for(&b.d, b.worker).map(|w| w.cause), Some(WakeCause::Overrun));
+        b
+    }
+
+    fn edge(from: SessionState, to: SessionState) -> Change {
+        Change {
+            from,
+            to,
+            attention_added: false,
+            automatic_prompt: false,
+            confidence: Confidence::High,
+        }
+    }
+
+    /// `b`'s seat moves to `to` as a hook commits it.
+    fn move_seat(b: &mut crate::server::crownask::ledger_tests::Bed, to: SessionState) {
+        let seat = b.seat;
+        let from = b.d.board.sessions[0].state.clone();
+        at(b, seat, to.clone());
+        b.d.apply_change(seat, &edge(from, to), None, None);
+    }
+
+    fn says_overrun(d: &crate::server::Daemon, worker: ulid::Ulid) -> bool {
+        d.crown_wakes.iter().any(|w| w.worker == worker && w.has_overrun())
+    }
+
+    /// T-1639, T-1543's first cause: an agy turn that ends on an error
+    /// wakes the crown, once, on the error; the overrun held for that turn
+    /// goes with it rather than folding its numbers into the failure.
+    #[test]
+    fn an_agy_failure_after_an_overrun_wakes_once_on_the_error() {
+        use mesimon_core::board::FailReason;
+        let mut b = overrun_bed("t1639-agy-failed", SessionKind::Agy);
+        let failed = SessionState::Failed { reason: FailReason::Unknown };
+        move_seat(&mut b, failed.clone());
+        assert_eq!(b.d.crown_wakes.len(), 1);
+        let wake = owed_for(&b.d, b.worker).unwrap();
+        assert_eq!(wake.cause, WakeCause::Failed);
+        assert_eq!(wake.overrun, None, "no overrun rides the failure");
+        assert_eq!(wake.clause(), "ended its turn on an error");
+        assert_eq!(
+            wake.changed().first().map(String::as_str),
+            Some(mesimon_core::board::agent_fail_word(FailReason::Unknown))
+        );
+        assert!(!b.d.crown_expects.contains_key(&b.worker), "nothing left to time");
+        let seat = b.seat;
+        b.d.apply_change(seat, &edge(failed.clone(), failed), None, None);
+        assert_eq!(b.d.crown_wakes.len(), 1, "a repeated stop is no second failure");
+    }
+
+    /// T-1639, T-1543's second cause: an overrun held for a busy crown is
+    /// news only while its turn runs. Any end of it, another turn, a new
+    /// expectation or a restart that loses the turn takes it back; a
+    /// dialog mid-turn and a restart that finds the turn keep it.
+    #[test]
+    fn a_held_overrun_goes_with_the_turn_it_timed() {
+        use mesimon_core::board::{ExitReason, FailReason};
+        let ends: [(&str, SessionKind, SessionState); 4] = [
+            ("end", SessionKind::Claude, SessionState::Idle { stop_reason: StopReason::EndTurn }),
+            ("park", SessionKind::Claude, SessionState::Sleeping),
+            ("exit", SessionKind::Agy, SessionState::Exited { reason: ExitReason::Crashed }),
+            ("codex-fail", SessionKind::Codex, SessionState::Failed { reason: FailReason::Server }),
+        ];
+        for (name, kind, to) in ends {
+            let mut b = overrun_bed(&format!("t1639-{name}"), kind);
+            move_seat(&mut b, to);
+            assert!(!says_overrun(&b.d, b.worker), "{name}");
+        }
+
+        // Another prompt on the seat is another turn (T-983's retire).
+        let mut b = overrun_bed("t1639-retired", SessionKind::Claude);
+        b.d.crown_expects.get_mut(&b.worker).unwrap().turn =
+            Some(crate::server::crownexpect::TurnKey {
+                by: crate::server::crownexpect::Engine::Prompt,
+                id: "A".into(),
+            });
+        let seat = b.seat;
+        b.d.expect_heard(seat, "A");
+        assert!(says_overrun(&b.d, b.worker), "the same turn's frame keeps it");
+        b.d.expect_heard(seat, "B");
+        assert!(owed_for(&b.d, b.worker).is_none(), "another turn");
+
+        // The crown arms its next ask: no drain runs before the new turn.
+        let mut b = overrun_bed("t1639-rearmed", SessionKind::Agy);
+        b.d.arm_expect(b.worker, Some(ulid::Ulid(77)), 480);
+        assert!(owed_for(&b.d, b.worker).is_none(), "the new ask's turn never says it");
+
+        // A dialog keeps the turn open; back to work, it still stands.
+        let mut b = overrun_bed("t1639-dialog", SessionKind::Claude);
+        move_seat(&mut b, SessionState::RequiresAction { reason: Reason::Permission });
+        move_seat(&mut b, SessionState::Running);
+        assert_eq!(owed_for(&b.d, b.worker).map(|w| w.cause), Some(WakeCause::Overrun));
+
+        // A restart: an expectation with no turn id goes (T-983), and its
+        // overrun with it; a Codex one comes back unverified and keeps it,
+        // saying `after a restart`.
+        let restart = |b: &mut crate::server::crownask::ledger_tests::Bed| {
+            b.d.persist_crown();
+            let (ledger, _, barred) = crate::server::crownledger::load_or_recover(&b.d.paths);
+            assert!(!barred);
+            b.d.restore_crown(ledger);
+        };
+        let mut b = overrun_bed("t1639-restart-gone", SessionKind::Claude);
+        restart(&mut b);
+        assert!(owed_for(&b.d, b.worker).is_none(), "its turn did not come back");
+        let mut b = overrun_bed("t1639-restart-open", SessionKind::Codex);
+        b.d.crown_expects.get_mut(&b.worker).unwrap().turn =
+            Some(crate::server::crownexpect::TurnKey {
+                by: crate::server::crownexpect::Engine::Codex,
+                id: "turn-1".into(),
+            });
+        restart(&mut b);
+        let wake = owed_for(&b.d, b.worker).expect("the turn is still open");
+        assert_eq!(wake.cause, WakeCause::Overrun);
+        assert_eq!(wake.changed(), ["after a restart"]);
+
+        // Forge news on an archived ticket and a stale overrun: one drain
+        // drops both, the first drop never skipping the second.
+        let mut b = overrun_bed("t1639-both", SessionKind::Claude);
+        let other = ulid::Ulid(3);
+        archive(&mut b.d, other, false);
+        b.d.crown_wakes.push(CrownWake::new(other, WakeCause::Forge, None, None, Owed::default()));
+        b.d.crown_expects.remove(&b.worker);
+        b.d.drain_crown_wakes(None);
+        assert!(b.d.crown_wakes.is_empty(), "{:?}", b.d.crown_wakes.iter().map(|w| w.cause));
+    }
+
+    /// Cold review, point 1: a park the board makes without `expect_left`
+    /// (`park_record`) ends the turn before the tick's sweep, and a drain
+    /// in that gap says nothing of the overrun; a queue it leaves empty
+    /// holds nothing for a later release row.
+    #[test]
+    fn a_parked_seat_s_overrun_goes_before_the_tick() {
+        let mut b = overrun_bed("t1639-park-record", SessionKind::Agy);
+        b.d.crown_wake_held = WakeHeld { crown: Some(b.crown), seen: Vec::new(), last: None };
+        let seat = b.seat;
+        b.d.park_record(seat, now_ms(), crate::server::Park::Deliberate);
+        b.d.drain_crown_wakes(None);
+        assert!(owed_for(&b.d, b.worker).is_none());
+        assert_eq!(b.d.crown_wake_held.crown, None, "nothing held");
+    }
+
+    /// Cold review, point 2: a failure owed onto an overrun whose turn
+    /// ended unswept never takes the overrun's `after a restart`.
+    #[test]
+    fn a_failure_never_takes_a_stale_overrun_s_restart_flag() {
+        let mut b = overrun_bed("t1639-late", SessionKind::Claude);
+        b.d.crown_wakes[0].late = true;
+        b.d.crown_expects.remove(&b.worker);
+        let (w, seat) = (b.worker, b.seat);
+        let failure = Failure { reason: mesimon_core::board::FailReason::Server, new: true };
+        b.d.hear_failure(w, seat, "turn".into(), failure);
+        let wake = owed_for(&b.d, w).unwrap();
+        assert_eq!(wake.cause, WakeCause::Failed);
+        assert!(!wake.late);
+        assert!(!wake.changed().iter().any(|c| c == "after a restart"), "{:?}", wake.changed());
+    }
+
+    /// Cold review, point 2: a box's wakes owed again lose an overrun whose
+    /// turn ended meanwhile before what was owed since folds into them.
+    #[test]
+    fn a_returned_box_drops_its_stale_overrun() {
+        let mut b = overrun_bed("t1639-owe-again", SessionKind::Claude);
+        let boxed = std::mem::take(&mut *b.d.crown_wakes);
+        b.d.crown_expects.remove(&b.worker);
+        let (w, seat) = (b.worker, b.seat);
+        let failure = Failure { reason: mesimon_core::board::FailReason::Server, new: true };
+        b.d.hear_failure(w, seat, "turn".into(), failure);
+        b.d.owe_again(boxed);
+        assert_eq!(b.d.crown_wakes.len(), 1);
+        let wake = owed_for(&b.d, w).unwrap();
+        assert_eq!(wake.cause, WakeCause::Failed);
+        assert_eq!(wake.overrun, None);
+    }
+
+    /// T-1639: what an overrun's end leaves of a wake: nothing of one that
+    /// said only the overrun, the stretch of a lingering wake it folded
+    /// over, and all of a stronger cause folded over it but the numbers.
+    #[test]
+    fn forgetting_an_overrun_keeps_what_was_folded_under_and_over_it() {
+        let w = ulid::Ulid(1639);
+        let overrun = Owed {
+            overrun: Some(Overrun { expected_secs: 60, running_secs: 120 }),
+            ..Owed::default()
+        };
+        let mut alone = CrownWake::new(w, WakeCause::Overrun, None, None, overrun);
+        assert!(!alone.forget_overrun());
+
+        let linger = Linger { tasks: 3, minutes: 30 };
+        let lingering = Owed { linger: Some(linger), ..Owed::default() };
+        let mut under = CrownWake::new(w, WakeCause::Lingering, None, None, lingering);
+        under.absorb(WakeCause::Overrun, None, None, overrun);
+        assert_eq!(under.cause, WakeCause::Overrun);
+        assert!(under.forget_overrun());
+        assert_eq!(
+            (under.cause, under.linger, under.overrun),
+            (WakeCause::Lingering, Some(linger), None)
+        );
+        assert_eq!(under.clause(), "has been idle with 3 background tasks for 30 min");
+
+        let mut over = CrownWake::new(w, WakeCause::Overrun, None, None, overrun);
+        over.absorb(WakeCause::Raised, None, None, Owed::default());
+        assert!(over.forget_overrun());
+        assert_eq!((over.cause, over.overrun), (WakeCause::Raised, None));
+        assert!(over.plain());
     }
 }

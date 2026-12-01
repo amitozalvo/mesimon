@@ -56058,3 +56058,66 @@ tool label and a different thought keep theirs), `spinner::tests::the_clock_is_p
   `agy_spinner_keeps_its_words_when_the_thinking_block_is_not_drawn` (a step tray taking the
   zone at 120x20), `a_conversation_too_narrow_to_lay_out_leaves_no_block_drawn`; each fails with
   its fix reverted (four mutations, one per fix and the clear).
+## An agy turn's error wakes the crown, and an overrun goes with the turn it timed (T-1639, 2026-12-01)
+
+**What happened.** T-1543 was an agy worker. Its 8-minute `expect_secs` overran, and the
+`WakeCause::Overrun` wake was held because the crown was busy. A minute later the turn failed
+(`dial tcp: lookup …`), and nothing woke the crown. Ten hours later the crown sent a new ask, and
+55 s into that new turn it got the old line: `has run its turn 8 min, past the 8 min it expected`.
+
+**1. `failure_edge` takes agy.** T-936's "a Claude failure keeps the edge" was written before agy
+was a provider. agy's `AgyStop` hook comes once per turn at High confidence, as Claude's hooks
+do, and `terminationReason: ERROR` (or a `MAX_*` reason) reads as `TurnEnded{Failed}`. So agy now
+takes the Claude branch: a new failure wakes the crown, a repeated stop or a Low re-read does
+not. Codex keeps `codex_failure`. `limits_the_crown`, `hear_turn_exit` and `linger_due` already
+took agy; this was the only edge that left it out.
+
+**2. An overrun wake is news only while its expectation stands.** The wake is owed in the same
+step that marks the expectation `told` (`hear_overruns`). It is now true only while that
+expectation is still on `crown_expects`, still `told`, and still `expect_alive`
+(`Daemon::overrun_live`).
+- `CrownWake::forget_overrun` decides what is left of a stale wake:
+  - a wake that said only the overrun is dropped;
+  - a lingering wake the overrun folded over goes back to `Lingering`, with its numbers;
+  - a stronger cause folded on top keeps its news and loses only the numbers.
+- `drop_stale_overruns` applies this to the owed queue. Words already in the crown's box are left
+  alone. If the queue ends up empty, it resets `crown_wake_held`.
+- It runs at five places:
+  - every removal of an expectation (`retire_expect`: a turn's end, another prompt or Codex turn
+    id, a new turn after a restart, the tick's `gone` sweep, a start that could not be made, an
+    agy clear);
+  - `arm_expect` (a new expectation replaces the old one);
+  - `restore_crown`;
+  - the top of `enter_wake`;
+  - `drain_crown_wakes`, as its own statement after `drop_archived_forge`, so neither drop can
+    skip the other.
+- `owe_again` strips a stale overrun from the wakes a box gives back before newer wakes fold into
+  them.
+
+**Cold plan review (Astra) added three things:**
+- `expect_alive` in the check: `park_record` sleeps a seat without `expect_left`, and a drain can
+  come before the 1 s tick.
+- The `enter_wake` drop: without it, a failure folded into a stale overrun took the overrun's
+  `after a restart`.
+- The non-short-circuiting combine in `drain_crown_wakes`.
+
+**Unchanged:**
+- An ask without `expect_secs`: a steer rides the same turn, and a queued ask begins only after
+  the end.
+- A dialog or a throttle keeps the turn open, and with it the overrun.
+- The wake's words, the ledger schema and the wire.
+
+**Tests.**
+- `crownwake::a_failed_turn_wakes_the_crown_on_its_edge` (agy cases added).
+- `an_agy_failure_after_an_overrun_wakes_once_on_the_error`.
+- `a_held_overrun_goes_with_the_turn_it_timed`. Its cases: EndTurn, Sleeping, agy Exited, a
+  Codex Failed, a retiring prompt id, re-arming, a permission dialog kept, a restart that loses
+  the turn and one that keeps a Codex turn, and an archived forge wake dropped in the same drain.
+- `a_parked_seat_s_overrun_goes_before_the_tick`.
+- `a_failure_never_takes_a_stale_overrun_s_restart_flag`.
+- `a_returned_box_drops_its_stale_overrun`.
+- `forgetting_an_overrun_keeps_what_was_folded_under_and_over_it`.
+- `agy_e2e::an_agy_error_stop_wakes_the_crown`.
+
+Each fix was reverted on its own to check that a test fails without it (seven mutations, all
+caught). The e2e fails with the Claude-only guard.
