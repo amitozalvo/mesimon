@@ -6976,8 +6976,11 @@ impl App {
         match link.target {
             LinkTarget::UnresolvedPr { reason, .. } => self.status = reason.words().into(),
             LinkTarget::Ticket(_) => {
-                if !matches!(self.mode, Mode::Normal) {
-                    self.mode = Mode::Normal;
+                // The page's ask field keeps its words, as `^]` does.
+                if let Mode::Input { purpose, buffer } =
+                    std::mem::replace(&mut self.mode, Mode::Normal)
+                {
+                    self.keep_page_draft(&purpose, buffer);
                 }
                 self.open_link(link);
             }
@@ -10351,6 +10354,28 @@ impl App {
         *buffer = history_field(&draft.text, false);
         *images = draft.images;
         *review = draft.review;
+    }
+
+    /// The page's ask field left without sending (T-1262): its words and
+    /// pictures kept for the page's next Shift+Enter (`restore_page_draft`);
+    /// a blank field keeps nothing. `^]` leaves this way, and so does a
+    /// ctrl+click on a key above the field (T-1655).
+    fn keep_page_draft(&mut self, purpose: &InputPurpose, buffer: EditBuffer) {
+        let InputPurpose::Prompt { target: AskTarget::Ticket(id), images, review, tier, .. } =
+            purpose
+        else {
+            return;
+        };
+        if tier.is_some() {
+            self.status.clear();
+        }
+        let text = buffer.into_text();
+        if text.trim().is_empty() && images.is_empty() {
+            self.page_drafts.remove(id);
+        } else {
+            self.page_drafts
+                .insert(*id, PageDraft { text, images: images.clone(), review: review.clone() });
+        }
     }
 
     /// The draft `^]` kept for `ticket`'s page (T-1262).
@@ -17333,27 +17358,7 @@ impl App {
             // next Shift+Enter (`restore_page_draft`). A blank field keeps
             // nothing. Esc still closes the field and drops them.
             Some(Verb::Back) => {
-                if let InputPurpose::Prompt {
-                    target: AskTarget::Ticket(id),
-                    images,
-                    review,
-                    tier,
-                    ..
-                } = &purpose
-                {
-                    if tier.is_some() {
-                        self.status.clear();
-                    }
-                    let text = buffer.into_text();
-                    if text.trim().is_empty() && images.is_empty() {
-                        self.page_drafts.remove(id);
-                    } else {
-                        self.page_drafts.insert(
-                            *id,
-                            PageDraft { text, images: images.clone(), review: review.clone() },
-                        );
-                    }
-                }
+                self.keep_page_draft(&purpose, buffer);
                 self.mode = Mode::Normal;
                 return self.handle_key_inner(code, mods);
             }

@@ -27,7 +27,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, LinkTarget, Mode, PrAnchor, PrTip, Screen};
+use crate::app::{App, AskTarget, InputPurpose, LinkTarget, Mode, PrAnchor, PrTip, Screen};
 use crate::rich::MarkedLink;
 use crate::theme::Theme;
 use mesimon_core::forge::PrIdentity;
@@ -216,7 +216,7 @@ fn want_keys(app: &App) {
 
 /// Who owns a tip this frame, and from which key it hangs. Nothing over
 /// the surface (help, a tag chord, the merge dialog, a selection, any other
-/// mode); then a live walk's ticket key, and only it; an act's flash hangs
+/// mode than the surface's own or the page's ask field); then a live walk's ticket key, and only it; an act's flash hangs
 /// none; with no pick, the key under the pointer.
 fn anchor(
     app: &App,
@@ -232,6 +232,15 @@ fn anchor(
     }
     let surface = match (&app.mode, &app.screen) {
         (Mode::Normal, Screen::Ticket { .. }) | (Mode::Transcript { .. }, _) => true,
+        // The page's own ask field (T-1655): the words above it are still
+        // read while an answer is typed, so the pointer's tip stays; the
+        // field holds no walk, so no walked tip claims its Enter.
+        (
+            Mode::Input {
+                purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. }, ..
+            },
+            Screen::Ticket { ticket, .. },
+        ) => t == ticket,
         (Mode::Editor(ed), _) => ed.reading,
         _ => false,
     };

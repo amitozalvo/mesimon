@@ -199,6 +199,98 @@ fn a_ctrl_click_on_a_pointed_key_opens_its_ticket() {
     }
 }
 
+/// The page's ask field, open on T-3 and holding `words` typed into it.
+fn ask_open(app: &mut App, words: &str) {
+    app.mode = Mode::Input {
+        purpose: InputPurpose::Prompt {
+            review: None,
+            images: Vec::new(),
+            target: crate::app::AskTarget::Ticket(ulid_n(3)),
+            walk: None,
+            queued: false,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+        },
+        buffer: crate::text::EditBuffer::new(mesimon_core::command::PROMPT_MAX_BYTES),
+    };
+    for c in words.chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+    }
+    assert_eq!(asked_words(app).as_deref(), Some(words), "the field is open: {:?}", app.mode);
+}
+
+fn asked_words(app: &App) -> Option<String> {
+    match &app.mode {
+        Mode::Input {
+            purpose: InputPurpose::Prompt { target: crate::app::AskTarget::Ticket(t), .. },
+            buffer,
+        } if *t == ulid_n(3) => Some(buffer.as_str().to_string()),
+        _ => None,
+    }
+}
+
+/// T-1655: the page's ask field open, the conversation above it is still
+/// read, so the key under the pointer still hangs its tip; typing goes on
+/// into the field under it, and help or a selection still takes the tip.
+#[test]
+fn a_pointed_key_hangs_its_tip_while_the_ask_field_is_open() {
+    let (mut app, path) = app_saying("tip-ask", "The walk came from T-1, measured since.");
+    ask_open(&mut app, "ok");
+    let lines = render(&app, 120, 30);
+    let (kx, ky) = spot(&lines, "T-1,");
+    app.pointer.set(Some((kx + 2, ky)));
+    let buf = risen(&mut app, 120, 30);
+    let lines = lines_of(&buf);
+    let text = lines.join("\n");
+    assert!(shows_tip(&lines), "{text}");
+    assert!(lines[ky as usize + 4].contains("^click open"), "{text}");
+    // Keys still type into the field, the tip staying.
+    app.handle_key(KeyCode::Char('!'), KeyModifiers::NONE).unwrap();
+    assert_eq!(asked_words(&app).as_deref(), Some("ok!"));
+    let lines = render(&app, 120, 30);
+    assert!(shows_tip(&lines), "{}", lines.join("\n"));
+    // The field's own row hangs none.
+    let (fx, fy) = spot(&lines, "ok!");
+    app.pointer.set(Some((fx + 1, fy)));
+    assert!(!shows_tip(&render(&app, 120, 30)));
+    // Help over the page takes it.
+    app.pointer.set(Some((kx + 2, ky)));
+    app.help = true;
+    assert!(!shows_tip(&render(&app, 120, 30)), "help");
+    app.help = false;
+    // So does a selection.
+    app.selection.set(Some(((kx, ky), (kx + 6, ky))));
+    assert!(!shows_tip(&render(&app, 120, 30)), "a selection");
+    app.selection.set(None);
+    assert!(shows_tip(&render(&app, 120, 30)));
+    // Another input over the page (a rename) is not the page's field: none.
+    app.mode = Mode::Input {
+        purpose: InputPurpose::Rename { id: ulid_n(3) },
+        buffer: crate::text::EditBuffer::new(200),
+    };
+    assert!(!shows_tip(&render(&app, 120, 30)), "a rename");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// T-1655: a ctrl+click on a key above the open ask field opens its
+/// ticket, and the field's words are kept for the page, as `^]` keeps them.
+#[test]
+fn a_ctrl_click_over_the_ask_field_keeps_its_words() {
+    let (mut app, path) = app_saying("tip-ask-click", "The walk came from T-1, measured since.");
+    ask_open(&mut app, "half said");
+    let lines = render(&app, 120, 30);
+    let (kx, ky) = spot(&lines, "T-1,");
+    app.pointer.set(Some((kx + 1, ky)));
+    assert!(shows_tip(&render(&app, 120, 30)));
+    mouse_press(&mut app, MouseButton::Left, KeyModifiers::CONTROL, (kx + 1, ky));
+    assert!(matches!(app.screen, Screen::Ticket { ticket, .. } if ticket == ulid_n(1)));
+    assert_eq!(app.mode, Mode::Normal);
+    assert_eq!(app.page_draft(ulid_n(3)), Some("half said"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
 /// The hover reads a key as the link finder does: a key inside a longer
 /// word is no key, and neither is the page's own, nor one no ticket wears.
 #[test]
