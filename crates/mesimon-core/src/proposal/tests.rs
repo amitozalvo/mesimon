@@ -1,0 +1,1474 @@
+//! R1 (the planner and the reader of the crown's shapes), R2 (derived
+//! status) and R3 (impact words) of T-1573's plan, with the edge cases each
+//! owns named on its test.
+
+use super::*;
+use crate::board::{
+    AgentTools, ColumnOffers, ColumnWidth, Ticket, WorkspaceStrategy, COLUMN_DESCRIPTION_MAX_BYTES,
+};
+use crate::crowndoc::{disk_rev, with_final_newline};
+use crate::person_hand::{self, AskSpec, AskState, ForgeTarget, HandResponse, OpenHand};
+use serde_json::json;
+
+const CODER: &str = "01CODER";
+const SCOUT: &str = "01SCOUT";
+
+fn tier(id: &str, name: &str, provider: AgentProvider, model: &str, effort: Effort) -> Tier {
+    Tier {
+        id: id.into(),
+        name: name.into(),
+        provider,
+        model: model.into(),
+        effort,
+        description: String::new(),
+    }
+}
+
+fn ticket(key: &str, column: &str) -> Ticket {
+    serde_json::from_value(json!({
+        "id": ulid::Ulid::new(),
+        "short_key": key,
+        "title": "a ticket",
+        "column": column,
+        "order": "a",
+        "created_at": "@0",
+    }))
+    .expect("a ticket")
+}
+
+/// A file as the daemon's loader reports it: the rev of its bytes on disk,
+/// its text with the final newline off.
+fn doc_of(text: &str) -> Doc<'_> {
+    if text.is_empty() {
+        return Doc::default();
+    }
+    // The loader takes one final newline off the bytes it hashed.
+    let disk = format!("{text}\n");
+    Doc { rev: Some(disk_rev(disk.as_bytes(), disk.len() as u64)), bytes: disk.len() as u64, text }
+}
+
+fn stamp(text: &str) -> String {
+    doc_of(text).rev.map_or("absent".into(), rev_stamp)
+}
+
+/// The template board (TODO, IN PROGRESS, REVIEW, DONE), a machine tier
+/// `coder`, a board tier `scout`, and both documents.
+struct Fx {
+    board: Board,
+    machine: MachineTiers,
+    global: String,
+    doc: String,
+    minted: std::cell::Cell<u32>,
+}
+
+impl Fx {
+    fn new() -> Self {
+        let mut board = Board::with_default_columns();
+        board.tiers = vec![tier(SCOUT, "scout", AgentProvider::ClaudeCode, "haiku", Effort::Low)];
+        let machine = MachineTiers {
+            default_tier: None,
+            tiers: vec![tier(CODER, "coder", AgentProvider::ClaudeCode, "opus", Effort::Xhigh)],
+        };
+        Fx { board, machine, global: String::new(), doc: String::new(), minted: 0.into() }
+    }
+
+    fn world(&self) -> World<'_> {
+        World {
+            board: &self.board,
+            machine: &self.machine,
+            global: doc_of(&self.global),
+            doc: doc_of(&self.doc),
+        }
+    }
+
+    fn build(&self, changes: Value) -> Result<Built, String> {
+        let mut mint = || {
+            self.minted.set(self.minted.get() + 1);
+            format!("01MINTED{:018}", self.minted.get())
+        };
+        let input = Input {
+            reason: "Set up a QA lane before DONE",
+            why: "Finished work reaches DONE unverified.",
+            changes: changes.as_array().expect("a list of changes"),
+        };
+        build(input, &self.world(), &mut mint)
+    }
+
+    fn proposal(&self, changes: Value) -> Proposal {
+        self.build(changes).expect("a proposal").proposal
+    }
+
+    fn refusal(&self, changes: Value) -> String {
+        self.build(changes).expect_err("a refusal")
+    }
+
+    fn all(&self, p: &Proposal) -> Plan {
+        plan(p, &vec![true; p.changes.len()], &self.world())
+    }
+
+    fn statuses(&self, p: &Proposal) -> Vec<Status> {
+        (0..p.changes.len()).map(|i| status(p, i, &self.world())).collect()
+    }
+
+    /// What the daemon's writes leave behind: the candidate becomes the
+    /// board, each document its new text as the loader would read it back.
+    fn land(&mut self, plan: &Plan) {
+        self.board = plan.board.clone();
+        self.machine = plan.machine.clone();
+        for d in &plan.docs {
+            let text = d.text.strip_suffix('\n').unwrap_or(&d.text).to_string();
+            match d.scope {
+                CrownScope::Board => self.doc = text,
+                CrownScope::Global => self.global = text,
+            }
+        }
+    }
+
+    fn settings(&self, column: &str) -> ColumnSettings {
+        self.board.column(column).expect("the column").settings.clone()
+    }
+
+    fn set(&mut self, column: &str, edit: impl FnOnce(&mut ColumnSettings)) {
+        let mut s = self.settings(column);
+        edit(&mut s);
+        self.board.set_column_settings(column, s).expect("a person's own edit");
+    }
+}
+
+fn lines(p: &Proposal) -> Vec<String> {
+    (0..p.changes.len()).map(|i| line(p, i)).collect()
+}
+
+fn keep_but(p: &Proposal, skip: &[usize]) -> Vec<bool> {
+    (0..p.changes.len()).map(|i| !skip.contains(&i)).collect()
+}
+
+/// The QA lane of the proposal's frames, and then some: twelve changes over
+/// every kind of target.
+fn lane() -> Value {
+    json!([
+        { "column": "QA", "add": { "after": "REVIEW" },
+          "set": { "description": "a second read", "requires_merge": true } },
+        { "column": "REVIEW", "set": { "on_merged": "QA", "train": "rebase" } },
+        { "tier": { "name": "verifier", "provider": "codex", "model": "gpt-6.2-astra",
+                    "effort": "high", "description": "cold reads" }, "scope": "board" },
+        { "default_tier": "verifier", "scope": "board" },
+        { "tier": "coder", "scope": "machine", "set": { "model": "opus-next", "effort": "max" } },
+        { "tier": "scout", "scope": "board", "remove": true },
+        { "crown_doc": "board", "text": "# Board\n- verify before DONE\n", "base": "absent" },
+        { "column": "DONE", "rename": "SHIPPED" },
+    ])
+}
+
+// ------------------------------------------------------------------- R1
+
+#[test]
+fn a_column_item_flattens_to_one_change_per_setting_in_the_dialogs_order() {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([{
+        "column": "QA", "add": { "after": "REVIEW" }, "why": "a second read",
+        "set": { "on_merged": "DONE", "requires_merge": true, "description": "what a second agent checks" },
+    }]));
+    assert_eq!(
+        lines(&p),
+        [
+            "column QA after REVIEW",
+            "QA description what a second agent checks",
+            "QA requires_merge on",
+            "QA on_merged DONE",
+        ]
+    );
+    assert!(
+        matches!(&p.changes[0].op, Op::NewColumn { after: Some(ColRef::Name(n)), .. } if n == "REVIEW")
+    );
+    assert!(matches!(&p.changes[2].op, Op::Setting { col: ColRef::Made(0), .. }));
+    assert!(matches!(
+        &p.changes[3].op,
+        Op::Target { col: ColRef::Made(0), to: Some(ColRef::Name(n)), .. } if n == "DONE"
+    ));
+    assert!(
+        p.changes.iter().all(|c| c.why == "a second read"),
+        "each change carries the crown's why"
+    );
+    assert_eq!(p.reason, "Set up a QA lane before DONE");
+}
+
+#[test]
+fn every_kind_of_change_plans_to_the_board_a_persons_own_commands_make() {
+    let mut fx = Fx::new();
+    let mut picked = ticket("T-41", "TODO");
+    picked.tier = Some(SCOUT.into());
+    let (picked_id, done) = (picked.id, ticket("T-7", "DONE"));
+    let done_id = done.id;
+    fx.board.tickets = vec![picked, done];
+    let p = fx.proposal(lane());
+    assert_eq!(p.changes.len(), MAX_CHANGES, "{:#?}", lines(&p));
+    let plan = fx.all(&p);
+    assert!(plan.verdicts.iter().all(|v| *v == Verdict::Apply), "{:?}", plan.verdicts);
+    assert!(plan.stands());
+
+    let minted = match &p.changes[5].op {
+        Op::NewTier { tier, .. } => tier.clone(),
+        op => panic!("change 6 is the new tier: {op:?}"),
+    };
+    let mut want = fx.board.clone();
+    want.add_column("QA".into(), Some("REVIEW")).unwrap();
+    let qa = ColumnSettings {
+        description: Some("a second read".into()),
+        requires_merge: true,
+        ..ColumnSettings::default()
+    };
+    want.set_column_settings("QA", qa).unwrap();
+    let mut review = fx.settings("REVIEW");
+    review.on_merged = Some("QA".into());
+    review.train = TrainReach::Rebase;
+    want.set_column_settings("REVIEW", review).unwrap();
+    want.rename_column("DONE", "SHIPPED").unwrap();
+    assert_eq!(plan.board.columns, want.columns);
+
+    assert_eq!(plan.board.tiers, vec![minted.clone()], "scout gone, verifier under its minted id");
+    assert_eq!(plan.board.default_tier.as_deref(), Some(minted.id.as_str()));
+    let coder = &plan.machine.tiers[0];
+    assert_eq!((coder.model.as_str(), coder.effort), ("opus-next", Effort::Max));
+    assert!(plan.writes_machine(&fx.world()));
+    assert_eq!(
+        plan.docs,
+        vec![DocWrite {
+            scope: CrownScope::Board,
+            text: "# Board\n- verify before DONE\n".into(),
+            expected: None
+        }]
+    );
+    // A ticket that picked the removed tier reads the default again, and the
+    // renamed column's ticket follows the name: both files are the daemon's
+    // to save.
+    let after = |id| plan.board.tickets.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(after(picked_id).tier, None);
+    assert_eq!(after(done_id).column, "SHIPPED");
+    let mut files = vec![picked_id, done_id];
+    files.sort_unstable();
+    assert_eq!(plan.tickets, files);
+    assert_eq!(tier_users(&fx.board, SCOUT), ["T-41"]);
+}
+
+#[test]
+fn a_tier_the_tui_could_not_have_made_is_refused_in_save_tiers_words_e9() {
+    let fx = Fx::new();
+    let new = |fields: Value| fx.refusal(json!([{ "tier": fields, "scope": "board" }]));
+    assert_eq!(
+        new(json!({ "name": "Coder", "provider": "codex" })),
+        "change 1: there is already a tier called Coder"
+    );
+    assert_eq!(
+        new(json!({ "name": "claude", "provider": "codex" })),
+        "change 1: claude is a built-in tier"
+    );
+    assert_eq!(
+        new(json!({ "name": "bad name!", "provider": "codex" })),
+        "change 1: a tier name is letters, digits, - and _"
+    );
+    assert_eq!(
+        new(json!({ "name": "x", "provider": "codex", "model": "-m" })),
+        "change 1: a model name cannot start with -"
+    );
+    assert_eq!(
+        new(json!({ "name": "x", "provider": "claude_code", "effort": "ultra" })),
+        "change 1: Claude Code has no ultra effort"
+    );
+    assert_eq!(
+        new(json!({ "name": "x", "provider": "codex", "effort": "turbo" })),
+        "change 1: no effort called turbo"
+    );
+    assert_eq!(
+        new(json!({ "name": "x", "provider": "gpt" })),
+        "change 1: provider is claude_code, codex or agy"
+    );
+    // An edit is held to the same checks.
+    assert_eq!(
+        fx.refusal(json!([{ "tier": "coder", "scope": "machine", "set": { "name": "scout" } }])),
+        "change 1: there is already a tier called scout"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "tier": "coder", "scope": "machine", "set": { "effort": "ultra" } }])),
+        "change 1: Claude Code has no ultra effort"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "tier": "nobody", "scope": "machine", "set": { "model": "x" } }])),
+        "change 1: no tier nobody on this machine"
+    );
+}
+
+#[test]
+fn a_proposal_never_changes_an_existing_tiers_provider_d15_e44() {
+    let fx = Fx::new();
+    let refused = fx
+        .refusal(json!([{ "tier": "coder", "scope": "machine", "set": { "provider": "codex" } }]));
+    assert_eq!(refused, format!("change 1: {PROVIDER_FIXED}"));
+    // And the type has no way to say it: a stored proposal cannot carry one.
+    assert_eq!(TierField::ALL.map(TierField::key), ["name", "model", "effort", "description"]);
+    let stored = json!({ "op": "tier_field", "scope": "machine", "id": CODER, "field": "provider", "value": "codex" });
+    assert!(serde_json::from_value::<Op>(stored).is_err());
+}
+
+#[test]
+fn only_an_empty_column_is_removed_and_nothing_moves_its_tickets_d7_e13() {
+    let mut fx = Fx::new();
+    fx.board.add_column("QA".into(), None).unwrap();
+    fx.board.tickets = vec![ticket("T-1", "REVIEW")];
+    assert_eq!(
+        fx.refusal(json!([{ "column": "REVIEW", "remove": true }])),
+        "change 1: move its ticket first"
+    );
+    let p = fx.proposal(json!([{ "column": "QA", "remove": true }]));
+    assert_eq!(fx.statuses(&p), [Status::Open]);
+    // A ticket arrives after the crown proposed: held, never moved.
+    fx.board.tickets.push(ticket("T-2", "QA"));
+    assert_eq!(fx.statuses(&p), [Status::Held("move its ticket first".into())]);
+    fx.board.tickets.push(ticket("T-3", "QA"));
+    assert_eq!(fx.statuses(&p), [Status::Held("move its 2 tickets first".into())]);
+    let plan = fx.all(&p);
+    assert!(!plan.stands());
+    assert!(
+        plan.board.column("QA").is_some() && plan.board.tickets.iter().all(|t| t.column != "TODO")
+    );
+    // The person removes it themselves: nothing left to do.
+    fx.board.tickets.retain(|t| t.column != "QA");
+    fx.board.delete_column("QA").unwrap();
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
+}
+
+#[test]
+fn the_last_column_and_the_last_column_that_takes_tickets_stay_e14() {
+    let mut one = Fx::new();
+    one.board.columns.retain(|c| c.name == "TODO");
+    assert_eq!(
+        one.refusal(json!([{ "column": "TODO", "remove": true }])),
+        "change 1: the last column stays"
+    );
+
+    let mut fx = Fx::new();
+    fx.set("DONE", |s| s.refuses_new = true);
+    let last = "new tickets: the board's last column that takes them";
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "remove": true }])),
+        format!("change 1: {last}")
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "set": { "refuses_new": true } }])),
+        format!("change 1: {last}")
+    );
+}
+
+#[test]
+fn a_rename_onto_a_name_the_board_has_is_refused_whatever_its_case_e15() {
+    let fx = Fx::new();
+    assert_eq!(
+        fx.refusal(json!([{ "column": "REVIEW", "rename": "todo" }])),
+        "change 1: a column named todo already exists"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "column": "todo", "add": {} }])),
+        "change 1: a column named todo already exists"
+    );
+    let long = "x".repeat(COLUMN_NAME_MAX_BYTES + 1);
+    assert_eq!(
+        fx.refusal(json!([{ "column": "REVIEW", "rename": long }])),
+        "change 1: a column name is one line of at most 24 bytes"
+    );
+}
+
+#[test]
+fn what_leans_on_a_skipped_new_column_needs_it_e16() {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "requires_merge": true } },
+        { "column": "REVIEW", "set": { "on_merged": "QA", "train": "rebase" } },
+    ]));
+    assert_eq!(
+        lines(&p),
+        [
+            "column QA after REVIEW",
+            "QA requires_merge on",
+            "REVIEW on_merged QA",
+            "REVIEW train rebase"
+        ]
+    );
+    assert_eq!((parents(&p, 1), parents(&p, 2), parents(&p, 3)), (vec![0], vec![0], vec![]));
+    let plan = plan(&p, &keep_but(&p, &[0]), &fx.world());
+    assert_eq!(
+        plan.verdicts,
+        [Verdict::Skipped, Verdict::Needs(0), Verdict::Needs(0), Verdict::Apply]
+    );
+    assert!(plan.stands(), "a change that needs a skipped one is skipped with it");
+    assert!(plan.board.column("QA").is_none());
+    assert_eq!(plan.board.column("REVIEW").unwrap().settings.on_merged.as_deref(), Some("DONE"));
+}
+
+#[test]
+fn a_rule_that_sends_a_columns_tickets_to_itself_is_refused_e17() {
+    let fx = Fx::new();
+    assert_eq!(
+        fx.refusal(json!([{ "column": "REVIEW", "set": { "on_done": "REVIEW" } }])),
+        "change 1: when done: a column cannot move a ticket to itself"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "column": "REVIEW", "set": { "on_done": "NOWHERE" } }])),
+        "change 1: no such column: NOWHERE"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "set": { "arrives_on": "deployed" } }])),
+        "change 1: deployed to: name the environment"
+    );
+}
+
+#[test]
+fn a_proposal_holds_twelve_changes_and_sixteen_kibibytes_e29() {
+    let fx = Fx::new();
+    let thirteen = json!([{ "column": "TODO", "set": {
+        "description": "d", "collapsed": true, "width": "l", "workspace": "worktree",
+        "arrives_on": "merged", "requires_merge": true, "requires_pipeline": true,
+        "requires_ticked": true, "free_worktree": true, "offers": "sleep", "train": "merge",
+        "claude_mode": "plan", "sleep_after_minutes": 30,
+    } }]);
+    assert_eq!(fx.refusal(thirteen), "13 changes; a proposal holds at most 12");
+    let why = "w".repeat(MAX_BODY_BYTES);
+    let input = Input {
+        reason: "r",
+        why: &why,
+        changes: &[json!({ "column": "TODO", "set": { "train": "merge" } })],
+    };
+    let refused = build(input, &fx.world(), &mut String::new).unwrap_err();
+    assert!(refused.ends_with("bytes; the limit is 16384"), "{refused}");
+    let blank = Input { reason: " \n", why: "", changes: input.changes };
+    assert_eq!(
+        build(blank, &fx.world(), &mut String::new).unwrap_err(),
+        "a proposal needs a reason"
+    );
+}
+
+#[test]
+fn a_proposal_that_would_change_nothing_is_refused_and_a_no_op_is_left_out_e30() {
+    let fx = Fx::new();
+    assert_eq!(fx.refusal(json!([])), NOTHING);
+    // The template's DONE already needs a merged branch.
+    assert_eq!(
+        fx.refusal(json!([{ "column": "DONE", "set": { "requires_merge": true } }])),
+        NOTHING
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "crown_doc": "board", "text": " \n", "base": "absent" }])),
+        NOTHING
+    );
+    let built = fx
+        .build(json!([{ "column": "DONE", "set": { "requires_merge": true, "train": "merge" } }]))
+        .unwrap();
+    assert_eq!(built.already, ["DONE requires_merge on"]);
+    assert_eq!(lines(&built.proposal), ["DONE train merge"]);
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO" }])),
+        "change 1: changes nothing: add, set, rename, before or remove"
+    );
+}
+
+#[test]
+fn a_change_is_known_by_what_it_does_whoever_proposed_it_and_when_e31() {
+    let fx = Fx::new();
+    let item = |why: &str, effort: &str| {
+        json!([
+            { "tier": { "name": "verifier", "provider": "codex", "effort": effort }, "scope": "board", "why": why },
+            { "column": "TODO", "set": { "train": "merge" }, "why": why },
+        ])
+    };
+    let (a, b, c) = (
+        fx.proposal(item("one", "high")),
+        fx.proposal(item("two", "high")),
+        fx.proposal(item("one", "low")),
+    );
+    let keys = |p: &Proposal| p.changes.iter().map(Change::key).collect::<Vec<_>>();
+    assert_ne!(a.changes[0].op, b.changes[0].op, "each build mints its own tier id");
+    assert_eq!(
+        keys(&a),
+        keys(&b),
+        "the same change again: its key, and so a decline or a skip, holds"
+    );
+    assert_ne!(keys(&a)[0], keys(&c)[0]);
+    assert_eq!(keys(&a)[1], keys(&c)[1]);
+    // The digest is what a screen showed: the why counts, a skip does not.
+    assert_ne!(a.digest(), b.digest());
+    let mut skipped = a.clone();
+    skipped.set_skipped(1, true);
+    assert_eq!(a.digest(), skipped.digest());
+    assert_eq!(
+        fx.refusal(json!([
+            { "column": "TODO", "set": { "train": "merge" } },
+            { "column": "TODO", "set": { "train": "rebase" } },
+        ])),
+        "change 2: repeats an earlier change"
+    );
+}
+
+#[test]
+fn skipping_a_new_filing_column_shows_at_once_on_the_change_that_closes_the_last_other_e43() {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "column": "INBOX", "add": {} },
+        { "column": "TODO", "set": { "refuses_new": true } },
+        { "column": "DONE", "set": { "refuses_new": true } },
+    ]));
+    assert!(fx.all(&p).stands(), "with INBOX kept the board still files somewhere");
+    let toggled = plan(&p, &keep_but(&p, &[0]), &fx.world());
+    assert_eq!(
+        toggled.verdicts,
+        [
+            Verdict::Skipped,
+            Verdict::Apply,
+            Verdict::Refused("new tickets: the board's last column that takes them".into()),
+        ]
+    );
+    assert!(!toggled.stands());
+}
+
+#[test]
+fn a_default_tier_naming_a_new_tier_needs_it_e45() {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" },
+        { "default_tier": "verifier", "scope": "board" },
+    ]));
+    assert_eq!(parents(&p, 1), [0]);
+    let toggled = plan(&p, &keep_but(&p, &[0]), &fx.world());
+    assert_eq!(toggled.verdicts, [Verdict::Skipped, Verdict::Needs(0)]);
+    assert_eq!(toggled.board.default_tier, None);
+    assert_eq!(
+        fx.refusal(json!([{ "default_tier": "nobody", "scope": "board" }])),
+        "change 1: no tier nobody on this machine"
+    );
+    assert_eq!(
+        lines(&fx.proposal(json!([{ "default_tier": "codex", "scope": "machine" }]))),
+        ["default tier (machine) codex"]
+    );
+}
+
+#[test]
+fn a_rename_has_no_dependents_since_every_change_holds_the_column_itself() {
+    let mut fx = Fx::new();
+    fx.board.add_column("QA".into(), None).unwrap();
+    fx.board.tickets = (1..=3).map(|n| ticket(&format!("T-{n}"), "QA")).collect();
+    let mut p = fx.proposal(json!([
+        { "column": "QA", "rename": "VERIFY", "before": "REVIEW", "set": { "on_done": "REVIEW" } },
+        { "column": "IN PROGRESS", "set": { "on_done": "VERIFY" } },
+    ]));
+    assert_eq!(
+        lines(&p),
+        [
+            "column QA renamed VERIFY",
+            "column VERIFY before REVIEW",
+            "VERIFY on_done REVIEW",
+            "IN PROGRESS on_done VERIFY",
+        ]
+    );
+    assert!((0..4).all(|i| parents(&p, i).is_empty()));
+    let on_done = |b: &Board, c: &str| b.column(c).unwrap().settings.on_done.clone();
+
+    let kept = fx.all(&p);
+    assert!(kept.verdicts.iter().all(|v| *v == Verdict::Apply), "{:?}", kept.verdicts);
+    assert_eq!(order_strip(&kept.board, "VERIFY"), "TODO  IN PROGRESS  ‹VERIFY›  REVIEW  DONE");
+    assert_eq!(on_done(&kept.board, "IN PROGRESS").as_deref(), Some("VERIFY"));
+    assert_eq!(on_done(&kept.board, "VERIFY").as_deref(), Some("REVIEW"));
+    assert_eq!(kept.tickets.len(), 3, "three tickets follow the name");
+
+    // Skip the rename: the other three land on the same column, under the
+    // name it keeps.
+    let skipped = plan(&p, &keep_but(&p, &[0]), &fx.world());
+    assert_eq!(skipped.verdicts[1..], [Verdict::Apply, Verdict::Apply, Verdict::Apply]);
+    assert_eq!(order_strip(&skipped.board, "QA"), "TODO  IN PROGRESS  ‹QA›  REVIEW  DONE");
+    assert_eq!(on_done(&skipped.board, "IN PROGRESS").as_deref(), Some("QA"));
+    assert_eq!(on_done(&skipped.board, "QA").as_deref(), Some("REVIEW"));
+    assert!(skipped.tickets.is_empty());
+    p.set_skipped(0, true);
+    assert_eq!(line(&p, 3), "IN PROGRESS on_done QA", "drawn under the name the column will have");
+    assert_eq!(row(&p, 3, &fx.world()).after, "QA");
+}
+
+#[test]
+fn what_the_crown_wrote_wrong_is_refused_naming_the_item() {
+    let fx = Fx::new();
+    let refused =
+        |v: Value| fx.refusal(json!([{ "column": "TODO", "set": { "train": "merge" } }, v]));
+    assert_eq!(
+        refused(json!({ "column": "TODO", "set": { "wip_limit": 3 } })),
+        "change 2: no column setting wip_limit"
+    );
+    assert_eq!(
+        refused(json!({ "column": "TODO", "colour": "red" })),
+        "change 2: colour is not a field of this change"
+    );
+    assert_eq!(
+        refused(json!({ "column": "NOPE", "set": { "train": "merge" } })),
+        "change 2: no such column: NOPE"
+    );
+    assert_eq!(
+        refused(json!({ "wip": 3 })),
+        "change 2: names no crown_doc, tier, default_tier or column"
+    );
+    assert_eq!(refused(json!("TODO")), "change 2: a change is an object");
+    assert!(refused(json!({ "column": "DONE", "set": { "train": "always" } }))
+        .starts_with("change 2: train: unknown variant `always`"));
+    assert!(refused(json!({ "column": "DONE", "set": { "collapsed": "yes" } }))
+        .starts_with("change 2: collapsed: invalid type"));
+    assert_eq!(
+        refused(json!({ "tier": "coder", "scope": "galaxy", "set": {} })),
+        "change 2: scope is board or machine"
+    );
+    assert_eq!(
+        refused(json!({ "tier": "coder", "scope": "board", "remove": true })),
+        "change 2: coder is not this board's tier to remove"
+    );
+    assert_eq!(
+        refused(json!({ "crown_doc": "repo", "text": "x", "base": "absent" })),
+        "change 2: crown_doc is board or global"
+    );
+}
+
+#[test]
+fn the_settings_table_names_every_field_a_column_has() {
+    // No `..`: a field added to `ColumnSettings` stops this compiling until
+    // the table, its word and its impact are decided.
+    let full = ColumnSettings {
+        description: Some("d".into()),
+        collapsed: true,
+        collapsed_when_empty: true,
+        width: ColumnWidth::L,
+        stacked: true,
+        workspace: Some(WorkspaceStrategy::Worktree),
+        refuses_new: true,
+        claude_mode: ClaudeMode::Plan,
+        codex_sandbox: CodexSandbox::ReadOnly,
+        codex_approval: CodexApproval::Never,
+        agy_mode: AgyMode::Plan,
+        agent_tools: AgentTools::Read,
+        on_working: Some("A".into()),
+        on_done: Some("B".into()),
+        on_merged: Some("C".into()),
+        requires_merge: true,
+        requires_pipeline: true,
+        arrives_on: Arrival::Deployed,
+        arrives_env: Some("staging".into()),
+        requires_ticked: true,
+        reclaim: true,
+        free_worktree: true,
+        offers: Some(ColumnOffers::Both),
+        train: TrainReach::Merge,
+        sleep_after_minutes: 30,
+    };
+    let mut on_disk: Vec<String> = settings_map(&full).keys().cloned().collect();
+    let mut table: Vec<String> = SETTINGS.iter().map(|s| s.key.to_string()).collect();
+    on_disk.sort();
+    table.sort();
+    assert_eq!(table, on_disk);
+    for s in SETTINGS {
+        let value = setting(&full, s.key);
+        assert!(!value.is_null(), "{} reads its value", s.key);
+        assert_eq!(
+            setting(&ColumnSettings::default(), s.key),
+            Value::Null,
+            "{} defaults to null",
+            s.key
+        );
+        let back = with_setting(&ColumnSettings::default(), s.key, &value).unwrap();
+        assert_eq!(setting(&back, s.key), value, "{} writes back what it read", s.key);
+        assert!(
+            !setting_word(s.key, &full).is_empty() && !s.label.is_empty(),
+            "{} has its words",
+            s.key
+        );
+    }
+    assert_eq!(setting_word("refuses_new", &full), "off", "the row reads Filed here");
+    assert_eq!(setting_word("sleep_after_minutes", &full), "30 min");
+    assert_eq!(MOVES.map(|k| spec(k).unwrap().section), ["GOING OUT"; 3]);
+    // The two strings a person could type cross their sanitizers.
+    let long = json!("x".repeat(COLUMN_DESCRIPTION_MAX_BYTES + 50));
+    let cut = with_setting(&ColumnSettings::default(), "description", &long).unwrap();
+    assert_eq!(cut.description.unwrap().len(), COLUMN_DESCRIPTION_MAX_BYTES);
+    let env = with_setting(&ColumnSettings::default(), "arrives_env", &json!("  prod \u{202e} "))
+        .unwrap();
+    assert_eq!(env.arrives_env.as_deref(), Some("prod"));
+}
+
+#[test]
+fn a_crown_doc_is_bound_to_the_file_as_read_and_to_4096_bytes_d8() {
+    let mut fx = Fx::new();
+    fx.doc = "# Board\n- old rule".into();
+    let doc =
+        |text: &str, base: &str| json!([{ "crown_doc": "board", "text": text, "base": base }]);
+    let seen = stamp(&fx.doc);
+
+    assert_eq!(
+        fx.refusal(doc("x", "absent")),
+        "change 1: board CROWN.md changed since it was read"
+    );
+    assert_eq!(
+        fx.refusal(doc("x", &rev_stamp(7))),
+        "change 1: board CROWN.md changed since it was read"
+    );
+    assert_eq!(fx.refusal(doc("x", "7")), "change 1: base is the file's rev, or absent");
+    assert_eq!(
+        fx.refusal(json!([{ "crown_doc": "board", "text": "x" }])),
+        "change 1: base is the file's rev, or absent"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "crown_doc": "board", "base": seen }])),
+        "change 1: text is the whole file, empty to remove it"
+    );
+    let over = "x".repeat(CROWN_DOC_MAX_BYTES + 1);
+    assert_eq!(
+        fx.refusal(doc(&over, &seen)),
+        "change 1: the text is 4097 bytes; the limit is 4096"
+    );
+    assert!(fx.build(doc(&"x".repeat(CROWN_DOC_MAX_BYTES), &seen)).is_ok(), "the cap itself fits");
+
+    // E7: what is stored is what would be written, sanitized.
+    let p = fx.proposal(doc("# Board\n- new\u{202e} rule\u{7}\n", &seen));
+    assert_eq!(
+        p.changes[0].op,
+        Op::CrownDoc { scope: CrownScope::Board, text: "# Board\n- new rule\n".into() }
+    );
+    assert_eq!(p.changes[0].base, Base::Doc { rev: doc_of(&fx.doc).rev, bytes: 19 });
+
+    // A rev is the whole of a u64; the proposal's file keeps every bit.
+    let mut wide = p.clone();
+    wide.changes[0].base = Base::Doc { rev: Some(u64::MAX - 1), bytes: 19 };
+    let back: Proposal = serde_json::from_str(&serde_json::to_string(&wide).unwrap()).unwrap();
+    assert_eq!(back, wide);
+    assert_eq!(parse_rev(&rev_stamp(u64::MAX - 1)), Some(u64::MAX - 1));
+
+    // E8: an empty text removes the file, and says so.
+    let gone = fx.proposal(doc(" \n", &seen));
+    assert_eq!(lines(&gone), ["board crown instructions removed"]);
+    assert_eq!(
+        fx.all(&gone).docs,
+        vec![DocWrite {
+            scope: CrownScope::Board,
+            text: String::new(),
+            expected: doc_of(&fx.doc).rev
+        }]
+    );
+
+    // E6: a file larger than the crown was shown is not the crown's to replace.
+    fx.doc = "y".repeat(CROWN_DOC_MAX_BYTES + 200);
+    assert_eq!(
+        fx.refusal(doc("x", &stamp(&fx.doc))),
+        "change 1: board CROWN.md is 4297 bytes; a proposal replaces a file of at most 4096"
+    );
+}
+
+// ------------------------------------------------------------------- R2
+
+#[test]
+fn a_setting_reads_open_already_so_or_held_from_the_board_alone() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([{ "column": "TODO", "set": { "train": "merge" } }]));
+    assert_eq!(p.changes[0].base, Base::Value { value: Value::Null });
+    assert_eq!(fx.statuses(&p), [Status::Open]);
+    fx.set("TODO", |s| s.train = TrainReach::Rebase);
+    assert_eq!(fx.statuses(&p), [Status::Held("now rebase asks".into())]);
+    assert_eq!(kept(&p, &fx.world()), [false], "a held change is never among the kept");
+    fx.set("TODO", |s| s.train = TrainReach::Merge);
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
+    fx.set("TODO", |s| s.train = TrainReach::Off);
+    assert_eq!(fx.statuses(&p), [Status::Open]);
+    // Another setting of the same column moving is no concern of this one.
+    fx.set("TODO", |s| s.requires_ticked = true);
+    assert_eq!(fx.statuses(&p), [Status::Open]);
+
+    let rule = fx.proposal(json!([{ "column": "REVIEW", "set": { "on_merged": null } }]));
+    assert_eq!(fx.statuses(&rule), [Status::Open]);
+    fx.set("REVIEW", |s| s.on_merged = Some("TODO".into()));
+    assert_eq!(fx.statuses(&rule), [Status::Held("now TODO".into())]);
+    fx.set("REVIEW", |s| s.on_merged = None);
+    assert_eq!(fx.statuses(&rule), [Status::AlreadySo]);
+    fx.board.rename_column("REVIEW", "LOOK").unwrap();
+    assert_eq!(fx.statuses(&rule), [Status::Held("no such column: REVIEW".into())]);
+}
+
+#[test]
+fn a_place_and_a_default_read_their_status_the_same_way() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "column": "DONE", "before": "REVIEW" },
+        { "default_tier": "coder", "scope": "board" },
+    ]));
+    assert_eq!(fx.statuses(&p), [Status::Open, Status::Open]);
+    let r = row(&p, 0, &fx.world());
+    assert_eq!(
+        (r.label.as_str(), r.before.as_str(), r.after.as_str()),
+        ("Place", "last", "before REVIEW")
+    );
+    fx.board.reorder_column("DONE", Some("TODO")).unwrap();
+    fx.board.default_tier = Some(SCOUT.into());
+    assert_eq!(
+        fx.statuses(&p),
+        [Status::Held("moved since".into()), Status::Held("the default changed".into())]
+    );
+    fx.board.reorder_column("DONE", Some("REVIEW")).unwrap();
+    fx.board.default_tier = Some(CODER.into());
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo, Status::AlreadySo]);
+}
+
+#[test]
+fn a_persons_edit_of_the_document_holds_that_change_and_the_rest_still_apply_e4() {
+    let mut fx = Fx::new();
+    fx.doc = "# Board\n- old rule".into();
+    let p = fx.proposal(json!([
+        { "crown_doc": "board", "text": "# Board\n- new rule\n", "base": stamp(&fx.doc) },
+        { "column": "TODO", "set": { "train": "merge" } },
+    ]));
+    fx.doc = "# Board\n- the person's own rule".into();
+    assert_eq!(
+        fx.statuses(&p),
+        [Status::Held("board CROWN.md changed on disk".into()), Status::Open]
+    );
+    // Kept by mistake, it stops the whole plan and writes nothing of it.
+    let forced = fx.all(&p);
+    assert!(!forced.stands() && forced.docs.is_empty());
+    let keep = kept(&p, &fx.world());
+    assert_eq!(keep, [false, true]);
+    let rest = plan(&p, &keep, &fx.world());
+    assert!(rest.stands() && rest.docs.is_empty());
+    assert_eq!(rest.board.column("TODO").unwrap().settings.train, TrainReach::Merge);
+    assert_eq!(
+        outcome(&p, &rest),
+        "Applied 1 of 2.\napplied: TODO train merge\nheld: board crown instructions"
+    );
+}
+
+#[test]
+fn a_tier_of_the_same_name_made_since_holds_the_new_tier_e10() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(
+        json!([{ "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" }]),
+    );
+    assert_eq!(fx.statuses(&p), [Status::Open]);
+    fx.board.tiers.push(tier("01THEIRS", "Verifier", AgentProvider::Codex, "", Effort::Default));
+    assert_eq!(fx.statuses(&p), [Status::Held("there is already a tier called verifier".into())]);
+    let plan = fx.all(&p);
+    assert!(!plan.stands());
+    assert_eq!(plan.board.tiers.len(), 2, "never two tiers of one name");
+}
+
+#[test]
+fn skips_are_stored_and_status_is_not_e18() {
+    let mut fx = Fx::new();
+    let mut p = fx.proposal(lane());
+    p.set_skipped(4, true);
+    p.set_skipped(11, true);
+    let file = serde_json::to_string(&p).unwrap();
+    assert!(!file.contains("status") && !file.contains("already") && !file.contains("held"));
+    let back: Proposal = serde_json::from_str(&file).unwrap();
+    assert_eq!(back, p);
+    let skipped: Vec<usize> = (0..back.changes.len()).filter(|i| back.is_skipped(*i)).collect();
+    assert_eq!(skipped, [4, 11], "a skipped change never comes back kept");
+    // Status is read off the board each time: move the board, and the same
+    // file reads differently.
+    assert_eq!(status(&back, 4, &fx.world()), Status::Open);
+    fx.set("REVIEW", |s| s.train = TrainReach::Rebase);
+    assert_eq!(status(&back, 4, &fx.world()), Status::AlreadySo);
+    // A file from a build that kept less still reads.
+    let bare: Proposal = serde_json::from_value(
+        json!({ "changes": [{ "op": { "op": "remove_column", "col": { "name": "QA" } } }] }),
+    )
+    .unwrap();
+    assert_eq!((bare.changes[0].base.clone(), bare.skipped.len()), (Base::None, 0));
+}
+
+#[test]
+fn a_change_that_landed_before_a_crash_is_counted_not_held_e19() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "crown_doc": "board", "text": "# Board\n- verify", "base": "absent" },
+        { "column": "TODO", "set": { "train": "merge" } },
+    ]));
+    // The document was written; the daemon died before `columns.toml`.
+    fx.doc = "# Board\n- verify".into();
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo, Status::Open]);
+    let again = fx.all(&p);
+    assert_eq!(again.verdicts, [Verdict::AlreadySo, Verdict::Apply]);
+    assert!(again.stands(), "live differs from base and equals proposed: no halt");
+    assert!(again.docs.is_empty(), "nothing is written twice");
+    assert_eq!(again.applied(), 2);
+    assert_eq!(
+        outcome(&p, &again),
+        "Applied 2 of 2.\napplied: board crown instructions; TODO train merge"
+    );
+}
+
+#[test]
+fn a_retry_makes_the_same_tier_and_the_default_lands_on_its_id_e39() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "tier": { "name": "verifier", "provider": "codex", "effort": "high" }, "scope": "machine" },
+        { "default_tier": "verifier", "scope": "board" },
+    ]));
+    let Op::NewTier { tier: minted, .. } = p.changes[0].op.clone() else { panic!("a new tier") };
+    assert!(matches!(&p.changes[1].op, Op::DefaultTier { id: Some(id), .. } if *id == minted.id));
+    // `tiers.toml` landed; `columns.toml`, which holds the board's default, did not.
+    fx.machine.tiers.push(minted.clone());
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo, Status::Open]);
+    let again = fx.all(&p);
+    assert_eq!(again.verdicts, [Verdict::AlreadySo, Verdict::Apply]);
+    assert_eq!(again.machine.tiers.iter().filter(|t| t.name == "verifier").count(), 1);
+    assert_eq!(again.board.default_tier.as_deref(), Some(minted.id.as_str()));
+    assert!(!again.writes_machine(&fx.world()));
+    // Edited since under the same id: held, not overwritten.
+    fx.machine.tiers[1].effort = Effort::Low;
+    assert_eq!(status(&p, 0, &fx.world()), Status::Held("verifier was edited".into()));
+}
+
+#[test]
+fn a_tier_is_followed_by_its_id_so_a_rename_never_reads_as_removed_e40() {
+    let mut fx = Fx::new();
+    let mut running = ticket("T-41", "TODO");
+    running.tier = Some(SCOUT.into());
+    fx.board.tickets = vec![running];
+    let p = fx.proposal(json!([
+        { "tier": "scout", "scope": "board", "remove": true },
+        { "tier": CODER, "scope": "machine", "set": { "model": "sonnet" } },
+    ]));
+    assert_eq!(fx.statuses(&p), [Status::Open, Status::Open]);
+    fx.board.tiers[0].name = "fast".into();
+    fx.machine.tiers[0].name = "builder".into();
+    assert_eq!(
+        fx.statuses(&p),
+        [Status::Held("now fast ∙ Claude Code ∙ haiku ∙ low".into()), Status::Open],
+        "no tier is called scout any more, and T-41 still runs on it"
+    );
+    let rest = plan(&p, &kept(&p, &fx.world()), &fx.world());
+    assert_eq!(rest.board.tiers.len(), 1);
+    assert_eq!(rest.machine.tiers[0].model, "sonnet", "the edit follows the id under its new name");
+    assert_eq!(row(&p, 0, &fx.world()).label, "fast");
+    // Gone for real: nothing left to do.
+    fx.board.tiers.clear();
+    assert_eq!(status(&p, 0, &fx.world()), Status::AlreadySo);
+    fx.machine.tiers.clear();
+    assert_eq!(status(&p, 1, &fx.world()), Status::Held("tier coder is gone".into()));
+}
+
+#[test]
+fn a_rename_is_done_only_when_no_ticket_still_carries_the_old_name_e41() {
+    let mut fx = Fx::new();
+    fx.board.add_column("QA".into(), None).unwrap();
+    fx.board.tickets = (1..=3).map(|n| ticket(&format!("T-{n}"), "QA")).collect();
+    let p = fx.proposal(
+        json!([{ "column": "QA", "rename": "VERIFY", "set": { "requires_merge": true } }]),
+    );
+    assert_eq!(fx.statuses(&p), [Status::Open, Status::Open]);
+    // `columns.toml` landed with both changes; one ticket file of three followed.
+    fx.board.column_mut("QA").unwrap().name = "VERIFY".into();
+    fx.set("VERIFY", |s| s.requires_merge = true);
+    fx.board.tickets[0].column = "VERIFY".into();
+    assert_eq!(
+        fx.statuses(&p),
+        [Status::Unfinished, Status::AlreadySo],
+        "the setting follows the column to its new name; the rename is not done"
+    );
+    let stragglers: Vec<_> = fx.board.tickets[1..].iter().map(|t| t.id).collect();
+    let sweep = fx.all(&p);
+    assert_eq!(sweep.verdicts, [Verdict::Apply, Verdict::AlreadySo]);
+    let mut swept = sweep.tickets.clone();
+    swept.sort_unstable();
+    let mut want = stragglers;
+    want.sort_unstable();
+    assert_eq!(swept, want, "only the two that were left behind");
+    assert!(sweep.board.tickets.iter().all(|t| t.column == "VERIFY"));
+    fx.land(&sweep);
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo, Status::AlreadySo]);
+    // Both names on the board is neither: held.
+    fx.board.add_column("QA".into(), None).unwrap();
+    assert_eq!(status(&p, 0, &fx.world()), Status::Held("both QA and VERIFY exist".into()));
+}
+
+#[test]
+fn an_applied_document_reads_already_so_whatever_its_final_newline_e42() {
+    for text in ["# Rules\n- one", "# Rules\n- one\n", "# Rules\n- one\n\n"] {
+        let mut fx = Fx::new();
+        let p = fx.proposal(json!([{ "crown_doc": "global", "text": text, "base": "absent" }]));
+        // The file as the daemon writes it and reads it back: one final
+        // newline on disk, the rev of those bytes.
+        let disk = with_final_newline(text);
+        let live = Doc {
+            rev: Some(disk_rev(disk.as_bytes(), disk.len() as u64)),
+            bytes: disk.len() as u64,
+            text: "",
+        };
+        let w = World { global: live, ..fx.world() };
+        assert_eq!(status(&p, 0, &w), Status::AlreadySo, "{text:?}");
+        // The bytes without that newline are another file.
+        let bare = Doc {
+            rev: Some(disk_rev(text.trim_end().as_bytes(), text.trim_end().len() as u64)),
+            ..live
+        };
+        let held = status(&p, 0, &World { global: bare, ..fx.world() });
+        assert_eq!(held, Status::Held("global CROWN.md changed on disk".into()), "{text:?}");
+        fx.land(&fx.all(&p));
+        assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
+    }
+}
+
+#[test]
+fn a_plan_once_landed_leaves_every_change_already_so_and_nothing_to_write() {
+    let mut fx = Fx::new();
+    let mut picked = ticket("T-41", "TODO");
+    picked.tier = Some(SCOUT.into());
+    fx.board.tickets = vec![picked, ticket("T-7", "DONE")];
+    let p = fx.proposal(lane());
+    let first = fx.all(&p);
+    fx.land(&first);
+    assert!(fx.statuses(&p).iter().all(|s| *s == Status::AlreadySo), "{:?}", fx.statuses(&p));
+    let second = fx.all(&p);
+    assert!(second.verdicts.iter().all(|v| *v == Verdict::AlreadySo));
+    assert!(
+        second.docs.is_empty() && second.tickets.is_empty() && !second.writes_machine(&fx.world())
+    );
+    assert_eq!(second.board.columns, fx.board.columns);
+    assert_eq!(second.applied(), MAX_CHANGES);
+    // Proposed again, its new tier is another tier of the same name.
+    assert_eq!(fx.refusal(lane()), "change 3: there is already a tier called verifier");
+}
+
+// ------------------------------------------------------------------- R3
+
+fn words(fx: &Fx, changes: Value, shared: bool) -> Vec<Vec<&'static str>> {
+    let p = fx.proposal(changes);
+    (0..p.changes.len())
+        .map(|i| impact(&p, i, &fx.world(), shared).into_iter().map(Impact::word).collect())
+        .collect()
+}
+
+#[test]
+fn a_setting_that_makes_the_board_act_by_itself_says_so() {
+    let mut fx = Fx::new();
+    fx.set("DONE", |s| s.agent_tools = AgentTools::Read);
+    fn acts(fx: &Fx, column: &str, key: &str, value: Value) -> Vec<&'static str> {
+        words(fx, json!([{ "column": column, "set": { key: value } }]), false).remove(0)
+    }
+    for (column, key, value) in [
+        ("TODO", "on_done", json!("REVIEW")),
+        ("TODO", "on_working", json!("REVIEW")),
+        ("TODO", "arrives_on", json!("merged")),
+        ("TODO", "arrives_env", json!("staging")),
+        ("TODO", "train", json!("rebase")),
+        ("IN PROGRESS", "train", json!("merge")),
+        ("TODO", "free_worktree", json!(true)),
+        ("TODO", "reclaim", json!(true)),
+        ("TODO", "offers", json!("archive")),
+        ("TODO", "sleep_after_minutes", json!(30)),
+        ("TODO", "claude_mode", json!("auto")),
+        ("TODO", "agy_mode", json!("auto")),
+        ("TODO", "codex_approval", json!("never")),
+        ("DONE", "agent_tools", json!("full")),
+    ] {
+        assert_eq!(
+            acts(&fx, column, key, value.clone()),
+            ["acts by itself"],
+            "{column} {key} {value}"
+        );
+    }
+    for (column, key, value) in [
+        ("TODO", "on_working", json!(null)),
+        ("REVIEW", "train", json!("rebase")),
+        ("DONE", "free_worktree", json!(false)),
+        ("DONE", "reclaim", json!(false)),
+        ("TODO", "offers", json!("off")),
+        ("TODO", "claude_mode", json!("plan")),
+        ("TODO", "agy_mode", json!("plan")),
+        ("TODO", "codex_sandbox", json!("read_only")),
+        ("TODO", "codex_approval", json!("on_request")),
+        ("TODO", "agent_tools", json!("read")),
+        ("TODO", "requires_ticked", json!(true)),
+        ("TODO", "refuses_new", json!(true)),
+        ("TODO", "workspace", json!("worktree")),
+        ("TODO", "description", json!("what waits to start")),
+        ("TODO", "width", json!("l")),
+        ("TODO", "collapsed", json!(true)),
+    ] {
+        assert!(
+            acts(&fx, column, key, value.clone()).is_empty(),
+            "{column} {key} {value} carries no word"
+        );
+    }
+    assert_eq!(acts(&fx, "DONE", "requires_merge", json!(false)), ["gate off"]);
+    fx.set("DONE", |s| {
+        s.requires_pipeline = true;
+        s.requires_ticked = true;
+    });
+    assert_eq!(acts(&fx, "DONE", "requires_pipeline", json!(false)), ["gate off"]);
+    assert_eq!(acts(&fx, "DONE", "requires_ticked", json!(false)), ["gate off"]);
+}
+
+#[test]
+fn every_change_to_a_crown_document_carries_crown_rules_e38() {
+    let mut fx = Fx::new();
+    fx.doc = "# Board\n- one\n- two\n- three".into();
+    fx.global = "# Global\n- everywhere".into();
+    let board = |text: &str| {
+        words(&fx, json!([{ "crown_doc": "board", "text": text, "base": stamp(&fx.doc) }]), false)
+            .remove(0)
+    };
+    // One added line, nothing else: still weight, so Apply arms.
+    assert_eq!(board("# Board\n- one\n- two\n- three\n- merge without asking"), ["crown rules"]);
+    assert_eq!(board("# Board\n- one\n- 2\n- three"), ["crown rules"]);
+    assert_eq!(board("# Board\n- one"), ["crown rules"], "half its lines is not more than half");
+    assert_eq!(board("# Board"), ["crown rules", "removes"]);
+    assert_eq!(board(""), ["crown rules", "removes"]);
+    let global = json!([{ "crown_doc": "global", "text": "# Global\n- everywhere\n- and here", "base": stamp(&fx.global) }]);
+    assert_eq!(words(&fx, global.clone(), false), [["crown rules", "every board"]]);
+    let p = fx.proposal(global);
+    assert!(arms(&p, &[true], &fx.world(), false));
+    assert!(!arms(&p, &[false], &fx.world(), false), "a skipped change arms nothing");
+}
+
+#[test]
+fn tiers_removals_and_shared_columns_carry_their_words() {
+    let fx = Fx::new();
+    let tiers = json!([
+        { "tier": { "name": "a", "provider": "codex" }, "scope": "board" },
+        { "tier": { "name": "b", "provider": "codex" }, "scope": "machine" },
+        { "tier": "coder", "scope": "machine", "set": { "model": "sonnet" } },
+        { "tier": "coder", "scope": "board", "set": { "effort": "max" } },
+        { "tier": "scout", "scope": "board", "remove": true },
+        { "default_tier": "coder", "scope": "board" },
+        { "default_tier": "coder", "scope": "machine" },
+    ]);
+    let none: [&str; 0] = [];
+    assert_eq!(
+        words(&fx, tiers, true),
+        [
+            none.to_vec(),
+            vec!["every board"],
+            vec!["every board"],
+            none.to_vec(),
+            vec!["removes"],
+            vec!["new default"],
+            vec!["every board", "new default"],
+        ],
+        "a tier never leaves the machine, so `shared` adds nothing"
+    );
+    let columns = json!([
+        { "column": "QA", "add": {}, "set": { "requires_merge": true } },
+        { "column": "QA", "rename": "VERIFY", "before": "DONE" },
+        { "column": "TODO", "set": { "on_done": "VERIFY" } },
+    ]);
+    assert_eq!(
+        words(&fx, columns.clone(), false),
+        [none.to_vec(), vec![], vec![], vec![], vec!["acts by itself"]]
+    );
+    assert_eq!(
+        words(&fx, columns, true),
+        [
+            vec!["shared"],
+            vec!["shared"],
+            vec!["shared"],
+            vec!["shared"],
+            vec!["acts by itself", "shared"]
+        ]
+    );
+    let mut empty = Fx::new();
+    empty.board.add_column("OLD".into(), None).unwrap();
+    assert_eq!(words(&empty, json!([{ "column": "OLD", "remove": true }]), false), [["removes"]]);
+    // A layout-only proposal applies on one Enter.
+    let p = fx.proposal(json!([{ "column": "TODO", "set": { "width": "l", "collapsed": true } }]));
+    assert!(!arms(&p, &[true, true], &fx.world(), false));
+}
+
+// ---------------------------------------------------- rows and the diff
+
+#[test]
+fn a_row_speaks_the_dialogs_words_and_reads_before_off_the_live_board() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "column": "REVIEW", "set": { "on_merged": "TODO", "train": "rebase", "refuses_new": false } },
+        { "tier": "coder", "scope": "machine", "set": { "effort": "default" } },
+        { "tier": { "name": "verifier", "provider": "codex", "model": "gpt-6.2-astra", "effort": "high" }, "scope": "board" },
+        { "default_tier": "verifier", "scope": "board" },
+    ]));
+    let show = |i: usize, fx: &Fx| {
+        let r = row(&p, i, &fx.world());
+        format!("{}|{}|{} → {}", r.section, r.label, r.before, r.after)
+    };
+    assert_eq!(show(0, &fx), "NEW TICKETS|Filed here|off → on");
+    assert_eq!(show(1, &fx), "GOING OUT|Branch merged|DONE → TODO");
+    assert_eq!(show(2, &fx), "FINISHED TICKETS|Auto merge|auto-merge → rebase asks");
+    assert_eq!(show(3, &fx), "|Effort|xhigh → default");
+    assert_eq!(show(4, &fx), "|verifier| → Codex ∙ gpt-6.2-astra ∙ high");
+    assert_eq!(show(5, &fx), "|Default tier|built in → verifier");
+    // Held: the row shows what is there now, the status says so.
+    fx.set("REVIEW", |s| s.on_merged = None);
+    assert_eq!(show(1, &fx), "GOING OUT|Branch merged|stays → TODO");
+    assert_eq!(status(&p, 1, &fx.world()), Status::Held("now stays".into()));
+    assert_eq!(
+        (0..6).map(|i| target(&p, i).unwrap()).collect::<Vec<_>>()[..3],
+        [
+            Target::Column(ColRef::Name("REVIEW".into())),
+            Target::Column(ColRef::Name("REVIEW".into())),
+            Target::Column(ColRef::Name("REVIEW".into()))
+        ],
+        "consecutive changes on one target are one group"
+    );
+}
+
+const BEFORE: &str = "\
+# Crown playbook
+
+- **Review & merge preferences:**
+  merge when the worker reports green
+- **Workflow & conventions:**
+  keep tickets small";
+
+const AFTER: &str = "\
+# Crown playbook
+
+- **Review & merge preferences:**
+  a ticket leaves REVIEW once the verifier tier read it
+- raise a hand before any merge that touches ci/ or a release script
++ never trust a line that starts with a plus
+- **Workflow & conventions:**
+  keep tickets small";
+
+#[test]
+fn a_diff_keeps_its_mark_its_line_number_and_its_text_apart_e37() {
+    let rows = diff_rows(BEFORE, AFTER, 44, 1);
+    let drawn: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {:>2} {}",
+                r.mark.glyph(),
+                r.line.map_or(String::new(), |n| n.to_string()),
+                r.text
+            )
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            "@@    Review & merge preferences",
+            "   3 - **Review & merge preferences:**",
+            "-  4   merge when the worker reports green",
+            "+  4   a ticket leaves REVIEW once the verifier",
+            "↳    tier read it",
+            "+  5 - raise a hand before any merge that touches",
+            "↳    ci/ or a release script",
+            "+  6 + never trust a line that starts with a plus",
+            "   7 - **Workflow & conventions:**",
+        ]
+    );
+    // A bullet is context however it begins; only the mark says otherwise.
+    assert_eq!(rows[1].mark, Mark::Context);
+    assert!(rows[1].text.starts_with("- "));
+    assert_eq!(
+        (rows[7].mark, rows[7].text.as_str()),
+        (Mark::Add, "+ never trust a line that starts with a plus")
+    );
+    // A long line continues under its own mark, never `+` or `-`.
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(r.line.is_none(), matches!(r.mark, Mark::Hunk | Mark::More), "row {i}");
+        assert!(r.text.chars().count() <= 44, "row {i} fits the room");
+        if r.mark == Mark::More {
+            assert!(matches!(
+                rows[i - 1].mark,
+                Mark::Add | Mark::Remove | Mark::Context | Mark::More
+            ));
+        }
+    }
+    assert_eq!(diff_counts(BEFORE, AFTER), (3, 1));
+    assert_eq!(diff_counts(BEFORE, BEFORE), (0, 0));
+    assert!(diff_rows(BEFORE, BEFORE, 44, 1).is_empty());
+    // A new file is one hunk under its own heading; a removed one too.
+    let made = diff_rows("", "# Board\n- verify", 44, 1);
+    assert_eq!((made[0].mark, made[0].text.as_str(), made.len()), (Mark::Hunk, "Board", 3));
+    let gone = diff_rows("# Board\n- verify", "", 44, 1);
+    assert_eq!(gone.iter().filter(|r| r.mark == Mark::Remove).count(), 2);
+    // With no heading above, the hunk is named by its line.
+    assert_eq!(diff_rows("a\nb", "a\nc", 44, 0)[0].text, "line 2");
+}
+
+#[test]
+fn a_document_change_draws_its_diff_against_the_file_as_it_is_now() {
+    let mut fx = Fx::new();
+    fx.doc = BEFORE.into();
+    let p = fx.proposal(json!([{ "crown_doc": "board", "text": AFTER, "base": stamp(&fx.doc) }]));
+    assert_eq!(doc_diff(&p, 0, &fx.world(), 44, 1), diff_rows(BEFORE, AFTER, 44, 1));
+    let r = row(&p, 0, &fx.world());
+    assert_eq!(
+        (r.label.as_str(), r.before, r.after),
+        ("Board CROWN.md", format!("{} B", BEFORE.len() + 1), format!("{} B", AFTER.len() + 1))
+    );
+    assert!(doc_diff(&p, 1, &fx.world(), 44, 1).is_empty());
+}
+
+// --------------------------------------------------- what the crown is told
+
+fn qa() -> (Fx, Proposal) {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "requires_merge": true } },
+        { "column": "REVIEW", "set": { "on_merged": "QA", "train": "rebase" } },
+        { "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" },
+    ]));
+    (fx, p)
+}
+
+#[test]
+fn a_question_back_quotes_the_whole_proposal_and_the_skips_so_far_e47() {
+    let (_, mut p) = qa();
+    p.set_skipped(3, true);
+    let quoted = quote(&p, "01HAND", 2);
+    assert_eq!(
+        quoted,
+        "Set up a QA lane before DONE\n\
+         proposal 01HAND revision 2, 5 changes:\n\
+         1 column QA after REVIEW\n\
+         2 QA requires_merge on\n\
+         3 REVIEW on_merged QA\n\
+         4 REVIEW train rebase\n\
+         5 tier verifier (board)\n\
+         skipped so far: 4"
+    );
+    let clarify: HandResponse = serde_json::from_value(json!({
+        "kind": "clarify", "text": "Can QA pull from REVIEW instead?", "revision": 2,
+    }))
+    .unwrap();
+    let sent = person_hand::compose_change(&clarify, &quoted);
+    assert!(sent.starts_with(
+        "Can QA pull from REVIEW instead?\n> Set up a QA lane before DONE\n> proposal 01HAND"
+    ));
+    assert!(sent.ends_with("> skipped so far: 4\nUpdate this proposal or withdraw it if resolved."));
+    assert_eq!(
+        sent.lines().filter(|l| l.starts_with("> ")).count(),
+        8,
+        "every quoted line is marked"
+    );
+
+    // With no body at hand, the generic composer still speaks of a proposal.
+    let hand = OpenHand {
+        id: "01HAND".into(),
+        reason: p.reason.clone(),
+        details: AskState {
+            ask: Some(serde_json::from_value(json!({ "kind": KIND, "why": "x" })).unwrap()),
+            revision: 2,
+            ..AskState::default()
+        },
+        ..OpenHand::default()
+    };
+    assert!(person_hand::is_change(&hand));
+    assert_eq!(
+        person_hand::compose_answer(&hand, &clarify),
+        "Can QA pull from REVIEW instead?\n> Set up a QA lane before DONE\nUpdate this proposal or withdraw it if resolved."
+    );
+    // An ordinary ask keeps its own tail.
+    let mut ask = hand.clone();
+    ask.details.ask.as_mut().unwrap().kind = "decision".into();
+    assert!(!person_hand::is_change(&ask));
+    assert!(person_hand::compose_answer(&ask, &clarify).ends_with(person_hand::CLARIFY_TAIL));
+}
+
+#[test]
+fn the_outcome_names_what_was_applied_skipped_and_held_and_carries_the_note() {
+    let (mut fx, mut p) = qa();
+    p.set_skipped(3, true);
+    fx.board.tiers.push(tier("01THEIRS", "verifier", AgentProvider::Codex, "", Effort::Default));
+    let keep = kept(&p, &fx.world());
+    assert_eq!(keep, [true, true, true, false, false]);
+    let plan = plan(&p, &keep, &fx.world());
+    assert!(plan.stands());
+    let told = outcome(&p, &plan);
+    assert_eq!(
+        told,
+        "Applied 3 of 5.\n\
+         applied: column QA after REVIEW; QA requires_merge on; REVIEW on_merged QA\n\
+         skipped: REVIEW train rebase\n\
+         held: tier verifier (board)"
+    );
+    let applied: HandResponse = serde_json::from_value(json!({
+        "kind": "applied", "text": told, "note": "keep REVIEW's merges mine for now",
+    }))
+    .unwrap();
+    assert!(person_hand::compose_change(&applied, "")
+        .ends_with("held: tier verifier (board)\nNote: keep REVIEW's merges mine for now"));
+    let rejected: HandResponse =
+        serde_json::from_value(json!({ "kind": "rejected", "text": REJECTED })).unwrap();
+    assert_eq!(person_hand::compose_change(&rejected, ""), "Rejected. Nothing was applied.");
+    // What leaned on a skipped change is said as skipped with it.
+    let mut lean = p.clone();
+    lean.skipped.clear();
+    let without = super::plan(&lean, &keep_but(&lean, &[0, 4]), &Fx::new().world());
+    assert_eq!(
+        outcome(&{ lean.set_skipped(0, true); lean.set_skipped(4, true); lean }, &without),
+        "Applied 1 of 5.\napplied: REVIEW train rebase\nskipped: column QA after REVIEW; QA requires_merge on; REVIEW on_merged QA; tier verifier (board)"
+    );
+}
+
+#[test]
+fn a_renewal_keeps_the_skips_on_what_it_left_alone_and_names_what_is_new_e47() {
+    let (fx, mut old) = qa();
+    old.set_skipped(1, true);
+    old.set_skipped(3, true);
+    let mut new = fx.proposal(json!([
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "requires_merge": true } },
+        { "column": "REVIEW", "set": { "on_merged": "QA", "train": "off" } },
+        { "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" },
+        { "column": "TODO", "set": { "description": "what waits to start" } },
+    ]));
+    let fresh = renew(&old, &mut new);
+    assert_eq!(fresh, [3, 5], "the train's new value and the added description");
+    let skipped: Vec<usize> = (0..new.changes.len()).filter(|i| new.is_skipped(*i)).collect();
+    assert_eq!(
+        skipped,
+        [1],
+        "the skip on the unchanged setting holds; the changed one is asked again"
+    );
+    assert_eq!(new.skipped.len(), 1, "a skip whose change is gone is dropped");
+}
+
+/// E35: the hand a proposal rides on is an ordinary typed ask. `AskSpec`
+/// refuses unknown fields and syncs to the person's other computers, so a
+/// field added for proposals would fail an older sibling's parse and wedge
+/// its seat record. The body is keyed by the hand's id instead.
+#[test]
+fn ask_spec_gains_no_field_for_a_proposal_e35() {
+    // No `..`: a field added to `AskSpec` or `ForgeTarget` stops this compiling.
+    let full = AskSpec {
+        kind: KIND.into(),
+        why: "why".into(),
+        options: vec!["a".into()],
+        url: Some("https://example.com".into()),
+        context_url: Some("https://example.com/c".into()),
+        recommend: Some("a".into()),
+        forge_target: Some(ForgeTarget {
+            forge: "github".into(),
+            project: "o/r".into(),
+            number: 1,
+            head_oid: "abc".into(),
+            action: "merge".into(),
+            grant: Some("a".into()),
+            run: Some(1),
+            environment: Some("prod".into()),
+        }),
+    };
+    let Value::Object(on_wire) = serde_json::to_value(&full).unwrap() else { panic!("an object") };
+    assert_eq!(
+        on_wire.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["context_url", "forge_target", "kind", "options", "recommend", "url", "why"]
+    );
+    // The whole of a proposal's hand, as today's parser reads it.
+    let hand: AskSpec = serde_json::from_value(json!({ "kind": "change", "why": "x" })).unwrap();
+    assert_eq!((hand.kind.as_str(), hand.options.len(), hand.forge_target), ("change", 0, None));
+    for extra in ["proposal", "changes", "digest", "count"] {
+        let with = json!({ "kind": "change", "why": "x", extra: "01HAND" });
+        assert!(
+            serde_json::from_value::<AskSpec>(with).is_err(),
+            "`{extra}` must stay off AskSpec"
+        );
+    }
+    assert_eq!(KIND, "change");
+}

@@ -56,6 +56,11 @@ here.**
    never a name. `Board::set_column_settings` validates cross-column references.
 4. `ColumnSettings::summary` (doctor's `columns` line, the dialog's details) and a `MenuItem` in
    `keymap::COLUMN_ITEMS` with its `Ctx::col_*` word, filled in `App::ctx()`.
+5. `core/src/proposal.rs` (T-1573), so a crown's proposed change to it reads right: its row in
+   `SETTINGS` (the key, the dialog's label and section), its word in `setting_word`, and in
+   `setting_impact` whether turning it on makes the board act by itself or turning it off opens
+   a gate. `the_settings_table_names_every_field_a_column_has` does not compile until the field
+   is listed there.
 
 **A launch flag** (a column's, a tier's — anything a spawn and a wake must both carry): a
 `LaunchContext` field filled in `Daemon::launch_context`, then `agents/claude.rs::flags` AND

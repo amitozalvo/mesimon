@@ -41,6 +41,7 @@ pub mod person_hand;
 pub mod prefs;
 pub mod principal;
 pub mod prompts;
+pub mod proposal;
 pub mod quiet;
 pub mod reconcile;
 pub mod relnotes;

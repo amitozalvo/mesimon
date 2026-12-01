@@ -232,10 +232,43 @@ pub const CLARIFY_TAIL: &str = "Update this ask or withdraw it if resolved.";
 /// (T-1633): the two moves its agent has.
 pub const HAND_CLARIFY_TAIL: &str = "Raise the hand again to renew it, or lower it if resolved.";
 
+/// The closing line of a person's question back about a proposed setup
+/// change (T-1573): its two moves are the proposal's, not an ask's.
+pub const CHANGE_CLARIFY_TAIL: &str = "Update this proposal or withdraw it if resolved.";
+
+/// Whether `hand` is a crown's proposed setup change (T-1573): a typed ask
+/// of [`crate::proposal::KIND`] and nothing more. The proposal's body is a
+/// file keyed by the hand's id, never a field here, since `AskSpec` refuses
+/// unknown fields and syncs to the person's other computers.
+pub fn is_change(hand: &OpenHand) -> bool {
+    hand.ask.as_ref().is_some_and(|a| a.kind == crate::proposal::KIND)
+}
+
+/// The bytes a crown receives for one response on its proposal (T-1573).
+/// A question back quotes `quoted`, the proposal as `proposal::quote` words
+/// it (the reason, its id and revision, every change, the person's skips),
+/// a line each after `> `. The outcome of an Apply or a Reject is the
+/// response's own text, composed by the daemon, with the person's note
+/// after it as on any answer.
+pub fn compose_change(r: &HandResponse, quoted: &str) -> String {
+    if r.kind == "clarify" {
+        return format!("{}\n> {}\n{CHANGE_CLARIFY_TAIL}", r.text, quoted.replace('\n', "\n> "));
+    }
+    match &r.note {
+        Some(note) => format!("{}\nNote: {note}", r.text),
+        None => r.text.clone(),
+    }
+}
+
 /// The bytes the asking agent receives for one response. `text` is the
 /// person's own words; the note and the quoted ask are added here, never by
 /// a client. A clarify quotes the reason of the revision it answers.
 pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
+    // A proposal's question back with no body at hand (the daemon passes the
+    // body to `compose_change`): the reason alone, under the proposal's tail.
+    if is_change(hand) && r.kind == "clarify" {
+        return compose_change(r, &hand.reason);
+    }
     if r.kind == "clarify" {
         let reason = hand
             .history

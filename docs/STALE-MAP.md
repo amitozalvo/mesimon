@@ -56822,3 +56822,74 @@ answered plans were written beside their results. So nothing on disk held the pl
   - `server::mesophon::tests::t1641_*` gained an assert for each of items 1–3, and each goes red
     with its fix reverted;
   - `cargo ut`, `cargo build --workspace`, `plan_mode_e2e::`, `crown_e2e::a_worker_s_` (3).
+## Crown-proposed setup changes: the pure proposal engine (T-1573, slice S1, 2026-12-01)
+
+The person's go on Revision 2 of the proposal (the ticket's notes; the cross-family stress-test
+was T-1543's), all fifteen defaults. This is slice S1 of six: `core/src/proposal.rs`, pure, with
+nothing calling it yet. S0 (the gate's state root) is T-1644; S2 daemon/MCP T-1645, S3 TUI
+T-1648, S4 Mesophon T-1646, S5 undo T-1647. No tool, command, schema or agent-facing text moved,
+so no rig run and no post-merge suite is owed by this slice.
+
+- **What a proposal is.** A reason, a why and up to twelve atomic `Change`s (`Op` + the `Base` it
+  may replace + the crown's own why). `build` reads the crown's shapes (`crown_doc`, `tier`,
+  `default_tier`, `column`) against a `World` (board, machine tiers, both documents), flattens a
+  column's `set` to one change per setting in the dialog's order, records each base, and refuses
+  now whatever the board would refuse at Apply, in the board's sentence, prefixed `change n:`. A
+  change already in place is left out and returned in `Built::already`; nothing left is
+  `nothing to change`.
+- **The hand carries nothing of it.** `AskSpec` is `deny_unknown_fields` and rides
+  `SharedSeatHands` to the person's other computers, so the hand is `ask.kind = "change"`
+  (`proposal::KIND`) alone and the body is a file keyed by the hand's id (S2). Refuted: a
+  reference or a count on `AskSpec`. `ask_spec_gains_no_field_for_a_proposal_e35` builds the
+  struct with no `..` and asserts its wire keys.
+- **Handles, not names.** A column has no id, so a change holds `ColRef::Name` (the name when
+  the crown proposed) or `ColRef::Made(k)` (the change that makes it). `plan` keeps each handle's
+  current name; `chain` follows those of the proposal's own renames that already landed. A
+  rename therefore has no dependents: skip it and every other change lands on the same column
+  under the name it keeps. `parents` is only a new column's settings and rules, and a default
+  tier naming a new tier (`Verdict::Needs(k)`). An existing tier is held by id; a new tier's id
+  is minted in `build` (the caller's `mint`), so a retried Apply makes the same tier.
+  `Change::key` leaves that id out, so a skip or a decline survives a renewal (`renew`).
+- **Status is derived, never stored** (`status`): `Open`, `AlreadySo`, `Held(why)`,
+  `Unfinished`. `CROWN.md` compares the live rev with `crowndoc::written_rev` of the proposed
+  text, the loader's own final-newline rule. A removed tier is `AlreadySo` only when its id is
+  gone; renamed, it is `Held`. A rename is `AlreadySo` only when no ticket, archived included,
+  still carries the old name; otherwise `Unfinished`, and `plan` sweeps the stragglers into
+  `Plan::tickets`. `Proposal` persists the person's `skipped` keys and nothing of status.
+- **`plan(p, keep, world)`** lays the kept changes on clones through `Board::add_column`,
+  `rename_column`, `reorder_column`, `set_column_settings`, `delete_column` and `SaveTier`'s
+  checks (`tier::check_name`, `check_model`, the effort ring). A kept change already in place is
+  counted and writes nothing; one `Held` or `Refused` and `stands()` is false. The TUI runs the
+  same function on every toggle. One guard is the planner's own: removing the last column that
+  takes new tickets is refused (`Board::delete_column` and the daemon's handler do not ask, so a
+  person's own `d d` can still leave a board with nowhere to file; not changed here).
+- **Decisions built in.** D7: only an empty column is removed. D8: proposed text and the file
+  it replaces are each at most `CROWN_DOC_MAX_BYTES`, measured on what was sent, refused never
+  cut. D15: `TierField` has no provider, and `set.provider` is refused in `PROVIDER_FIXED`'s words.
+- **Settings are one table.** `SETTINGS` lists every `ColumnSettings` field with the COLUMN
+  dialog's label and section; values are read and written through the column file's own serde
+  (`setting`, `with_setting`), so a word the file would not take is refused by its parser.
+  Refuted: a typed variant per setting, twenty-five arms to keep in step. A test builds
+  `ColumnSettings` with no `..`, so a new field does not compile until it is listed (recipe step
+  added to `adding-things`).
+- **Impact words are computed from the delta** (`impact`), never written by the crown:
+  `crown rules` on every `CROWN.md` change, `every board` on the global file and machine tiers,
+  `acts by itself` (a move rule gains a target, `arrives_on`/`arrives_env`, `train` rises,
+  `free_worktree`, `reclaim`, `offers`, `sleep_after_minutes`, a launch mode or `agent_tools`
+  widens), `gate off`, `removes`, `new default`, `shared`. `arms` is whether Apply asks twice.
+- **Rows and the diff.** `row` gives the dialog's section and label with before read off the
+  live board. `diff_rows` keeps mark, line number and text apart and continues a long line under
+  `Mark::More`, so a bullet's dash is never a removal. Measured: the workspace builds `similar`
+  without its `text` feature, so there is no `TextDiff`; the diff is `capture_diff_slices` over
+  lines. Width is counted in characters (core has no cell-width table); S3 owns cells.
+- **What the crown is told.** `line` (one change in the keys the crown wrote), `quote` (reason,
+  hand id and revision, every change, the skips so far) and `outcome` (applied, skipped, held).
+  `person_hand::compose_change` puts `> ` before each quoted line and ends on
+  `CHANGE_CLARIFY_TAIL`; `compose_answer` reads a `change` hand's question back the same way with
+  the reason alone. Unwired until S2, which owes the rig case.
+
+Checks: `cargo test -p mesimon-core --lib proposal` (39 tests: R1, R2, R3 and E4, E9, E10,
+E13–E19, E29–E31, E35, E37–E45, E47's core half); nine guards reverted one at a time each turned
+a named test red (`written_rev`, the straggler rule, `crown rules`, tier by id, a landed change
+counted, `parents`, D15, the filing guard, the continuation mark); `cargo ut --no-fail-fast`;
+`cargo build --workspace`. No e2e file names a changed function.
