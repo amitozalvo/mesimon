@@ -1219,3 +1219,89 @@ fn the_transcript_dialog_breaks_a_typed_asks_lines_as_the_page_does() {
     let why = why.unwrap_or_else(|| panic!("{}", lines.join("\n")));
     assert!(!why.contains(RENEWED) && !why.contains(PAPER), "{why}");
 }
+
+// ---- cold read of the owner's round (T-1633) -------------------------------
+
+#[test]
+fn a_click_while_the_note_is_written_sends_nothing_and_keeps_the_words() {
+    for size in SIZES {
+        let mut p = Page::new(snapshot(vec![paper(), run()]), size);
+        p.enter();
+        p.press(KeyCode::Char('n'));
+        p.typed("Heavier");
+        for target in [format!("2  {SILK}"), "Note ❯ Heavier".to_string(), format!("1  {MATTE}")]
+        {
+            let at = spot_of(&p.lines(), &target);
+            click(&mut p.app, at);
+            p.untouched();
+            let sh = p.app.answers.sheet.as_ref().expect("still open");
+            assert_eq!(
+                sh.note_edit.as_ref().map(|b| b.as_str().to_string()),
+                Some("Heavier".into())
+            );
+        }
+    }
+}
+
+#[test]
+fn a_note_is_its_options_alone_and_follows_its_words_into_a_renewal() {
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    p.typed("For the matte");
+    p.enter();
+    // Another option's field opens empty, and emptied it erases nothing.
+    p.press(KeyCode::Down);
+    p.press(KeyCode::Char('n'));
+    assert!(!p.text().contains("Note ❯ For the matte"), "{}", p.text());
+    p.enter();
+    assert!(p.text().contains("Note “For the matte”"), "{}", p.text());
+    // Renewed with its choices reordered: the note stays with the matte.
+    let mut renewed = paper();
+    renewed["revision"] = json!(2);
+    renewed["ask"]["options"] = json!([SILK, MATTE]);
+    p.refresh(snapshot(vec![renewed.clone(), run()]));
+    // Folded and opened again on the new revision: the words come along.
+    p.press(KeyCode::Esc);
+    p.enter();
+    let (_, matte) = spot_of(&p.lines(), &format!("2  {MATTE}"));
+    let (_, note) = spot_of(&p.lines(), "Note “For the matte”");
+    assert!(note == matte || note == matte + 1, "{}", p.text());
+    p.press(KeyCode::Char('1'));
+    p.sent(json!([{"id":"paper","revision":2,"kind":"answer","text":SILK}]));
+    // A renewal without the matte keeps the words for the next note.
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    p.typed("For the matte");
+    p.enter();
+    renewed["ask"]["options"] = json!([SILK, "Coated"]);
+    p.refresh(snapshot(vec![renewed, run()]));
+    // See the new ask: the words come along, beside no option.
+    p.enter();
+    assert!(p.text().contains("❯ 1  Silk"), "{}", p.text());
+    assert!(!p.text().contains("Note “For the matte”"), "beside no option: {}", p.text());
+    p.press(KeyCode::Char('n'));
+    assert!(p.text().contains("Note ❯ For the matte"), "kept for the next note: {}", p.text());
+}
+
+#[test]
+fn a_withdrawn_renewal_never_repeats_the_question_back_of_the_raise_before() {
+    let mut b = renewed_board(true);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let mut gone: Vec<Value> = serde_json::from_value(json!(t.open_hands.clone())).unwrap();
+    let mut paper_hand = gone.remove(0);
+    paper_hand["closed_by"] = json!(format!("agent:{}", uuid_n(51)));
+    paper_hand["closed_ms"] = json!(T2 + 5000);
+    t.open_hands = serde_json::from_value(json!(gone)).unwrap();
+    t.closed_hands = serde_json::from_value(json!([paper_hand])).unwrap();
+    let mut p = Page::new(b, (120, 30));
+    select_first_session(&mut p.app);
+    let rows = zone(&p);
+    let mine: Vec<usize> =
+        (0..rows.len()).filter(|&i| rows[i].contains("↳ Your question for agy")).collect();
+    assert_eq!(mine.len(), 1, "once, under the raise it asked about: {rows:#?}");
+    let first = row_of(&rows, PAPER);
+    let renewed = row_of(&rows, RENEWED);
+    assert!(first < mine[0] && mine[0] < renewed, "{rows:#?}");
+}

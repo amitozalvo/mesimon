@@ -93,9 +93,11 @@ pub(crate) struct Sheet {
     pub field: EditBuffer,
     pub clarify: EditBuffer,
     pub note: String,
-    /// The option the note belongs to, by its row (T-1633): it is drawn
-    /// beside that option and goes with it alone.
-    pub note_at: Option<usize>,
+    /// The option the note belongs to, by its words (T-1633): it is drawn
+    /// beside that option and goes with it alone, and stays with the same
+    /// words across a revision that reorders them. Words no option of the
+    /// current revision has leave the note with none, for the next `n`.
+    pub note_on: Option<String>,
     pub note_edit: Option<EditBuffer>,
     pub operation: uuid::Uuid,
     /// A resend's first Enter: the second sends.
@@ -123,7 +125,7 @@ impl Sheet {
             field: EditBuffer::new(ANSWER_MAX),
             clarify: EditBuffer::new(ANSWER_MAX),
             note: String::new(),
-            note_at: None,
+            note_on: None,
             note_edit: None,
             operation: uuid::Uuid::new_v4(),
             armed: false,
@@ -529,7 +531,7 @@ impl App {
             s.field = d.field;
             s.clarify = d.clarify;
             s.note = d.note;
-            s.note_at = d.note_at;
+            s.note_on = d.note_on;
             if d.revision == h.revision {
                 s.cursor = d.cursor;
             }
@@ -640,11 +642,11 @@ impl App {
     }
 
     /// The answer a row's choice sends, the note with it where one goes.
-    fn row_answer(s: &Sheet, h: &OpenHand, row: usize, kind: &str, text: String) -> AnswerInput {
+    fn row_answer(s: &Sheet, h: &OpenHand, kind: &str, text: String) -> AnswerInput {
         let notes = h.ask.as_ref().is_some_and(|a| answer_kind(&a.kind).1);
         // The note goes with the option it was written beside (T-1633).
         let note = Some(s.note.trim().to_string())
-            .filter(|n| notes && !n.is_empty() && s.note_at == Some(row));
+            .filter(|n| notes && !n.is_empty() && s.note_on.as_deref() == Some(text.as_str()));
         AnswerInput { id: h.id.clone(), revision: h.revision, kind: kind.into(), text, note }
     }
 
@@ -670,11 +672,11 @@ impl App {
                 let Some(text) = h.ask.as_ref().and_then(|a| a.options.get(i)).cloned() else {
                     return Ok(());
                 };
-                self.send_answer(Self::row_answer(&s, &h, i, "answer", text));
+                self.send_answer(Self::row_answer(&s, &h, "answer", text));
             }
-            Act::Done => self.send_answer(Self::row_answer(&s, &h, 0, "done", DONE_WORDS.into())),
+            Act::Done => self.send_answer(Self::row_answer(&s, &h, "done", DONE_WORDS.into())),
             Act::GotIt => {
-                let mut a = Self::row_answer(&s, &h, 0, "acknowledge", ACK_WORDS.into());
+                let mut a = Self::row_answer(&s, &h, "acknowledge", ACK_WORDS.into());
                 a.note = None;
                 self.send_answer(a);
             }
@@ -687,11 +689,11 @@ impl App {
                 }
             }
             Act::Review => {
-                let words = (s.field.clone(), s.clarify.clone(), s.note.clone(), s.note_at);
+                let words = (s.field.clone(), s.clarify.clone(), s.note.clone(), s.note_on.clone());
                 self.answers.sheet = None;
                 self.open_sheet(&h);
                 if let Some(sh) = self.answers.sheet.as_mut() {
-                    (sh.field, sh.clarify, sh.note, sh.note_at) = words;
+                    (sh.field, sh.clarify, sh.note, sh.note_on) = words;
                 }
             }
             Act::Lower => {
@@ -883,6 +885,11 @@ impl App {
         let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
         let newline = shift_enter || (code == KeyCode::Char('j') && mods == KeyModifiers::CONTROL);
         let typing = Self::sheet_typing_live(&s, &h);
+        // The option under the cursor, by its words: the note's owner.
+        let cursor_words = {
+            let rows = self.sheet_rows(&s, &h);
+            rows.get(s.cursor.min(rows.len().saturating_sub(1))).map(|r| r.label.clone())
+        };
         // The note's field: one line.
         if s.note_edit.is_some() && typing {
             let sh = self.answers.sheet.as_mut().unwrap();
@@ -890,8 +897,19 @@ impl App {
             match (code, mods) {
                 _ if esc => sh.note_edit = None,
                 (KeyCode::Enter, m) if m.is_empty() => {
-                    sh.note = crate::text::one_line(buf.as_str()).trim().to_string();
-                    sh.note_at = (!sh.note.is_empty()).then_some(sh.cursor);
+                    let words = crate::text::one_line(buf.as_str()).trim().to_string();
+                    let mine = sh.note_on.is_none() || sh.note_on == cursor_words;
+                    if !words.is_empty() {
+                        // One note goes with one answer: written here, it is
+                        // this option's.
+                        sh.note = words;
+                        sh.note_on = cursor_words.clone();
+                    } else if mine {
+                        // Emptied on its own option, it goes; another
+                        // option's note is never erased from here.
+                        sh.note.clear();
+                        sh.note_on = None;
+                    }
                     sh.note_edit = None;
                 }
                 (KeyCode::Char('u'), KeyModifiers::CONTROL) => buf.kill_to_start(),
@@ -1041,8 +1059,17 @@ impl App {
                 }
             }
             KeyCode::Char('n') if mods.is_empty() && Self::note_row(&s, &h, &rows) => {
+                // The field opens on this option's note, or on a note no
+                // option of this revision holds; never on another option's.
+                let rows = self.sheet_rows(&s, &h);
+                let held = s.note_on.as_ref().is_some_and(|w| rows.iter().any(|r| &r.label == w));
                 if let Some(sh) = self.answers.sheet.as_mut() {
-                    sh.note_edit = Some(EditBuffer::from_text(sh.note.clone(), NOTE_MAX));
+                    let seed = if !held || sh.note_on == cursor_words {
+                        sh.note.clone()
+                    } else {
+                        String::new()
+                    };
+                    sh.note_edit = Some(EditBuffer::from_text(seed, NOTE_MAX));
                 }
             }
             KeyCode::Char('X') if h.ask.is_none() && live => self.act_row(Act::Lower)?,
@@ -1081,6 +1108,11 @@ impl App {
         let Some((s, h)) = self.sheet_hand().map(|(s, h)| (s.clone(), h.clone())) else {
             return Ok(false);
         };
+        // A field takes the keys: a click on a row neither sends nor drops
+        // the words being written (T-1633).
+        if Self::sheet_typing_live(&s, &h) {
+            return Ok(false);
+        }
         let rows = self.sheet_rows(&s, &h);
         let Some(r) = rows.get(row).cloned() else { return Ok(false) };
         self.person(|app| {

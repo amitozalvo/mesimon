@@ -3750,8 +3750,16 @@ fn answer_rows(app: &App, ticket: ulid::Ulid, id: &str, width: usize) -> Vec<Lin
         }
         None => None,
     };
-    let picked: Vec<_> =
-        h.responses.iter().filter(|r| revision.is_none_or(|v| r.revision == v)).collect();
+    // The hand itself shows only what answered its latest revision: what
+    // answered an earlier one is that occurrence's, drawn under it.
+    let picked: Vec<_> = h
+        .responses
+        .iter()
+        .filter(|r| match revision {
+            Some(v) => r.revision == v,
+            None => !h.history.iter().any(|o| o.revision == r.revision),
+        })
+        .collect();
     let Some(last) = picked.last().map(|r| r.operation) else { return Vec::new() };
     let now = mesimon_core::clock::now_ms();
     let arrow = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "->" } else { "↳" };

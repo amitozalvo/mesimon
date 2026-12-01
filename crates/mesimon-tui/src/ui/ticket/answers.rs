@@ -673,13 +673,21 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
                 out.push(blank(theme, lit));
             }
             let option = matches!(r.act, Act::Choose(_) | Act::Done) && notes;
-            let extra = match (&s.note_edit, s.note_at) {
-                (Some(buf), _) if option && selected => Extra::Field(buf),
-                (_, Some(at)) if option && at == i && !s.note.is_empty() => Extra::Note(&s.note),
-                (None, _) if option && selected => Extra::Hint("n note"),
+            let noted = s.note_on.as_deref() == Some(r.label.as_str()) && !s.note.is_empty();
+            let extra = match &s.note_edit {
+                Some(buf) if option && selected => Extra::Field(buf),
+                _ if option && noted => Extra::Note(&s.note),
+                None if option && selected => Extra::Hint("n note"),
                 _ => Extra::None,
             };
-            let (lines, at) = row_lines(app, lit, r, i, selected, width, extra);
+            let (mut lines, at) = row_lines(app, lit, r, i, selected, width, extra);
+            // While the note is written the rows take no click: one would
+            // send an option and drop the words (T-1633).
+            if s.note_edit.is_some() {
+                for b in &mut lines {
+                    b.row = None;
+                }
+            }
             if let Some((y, x)) = at {
                 *caret = Some((out.len() + y, x));
             }

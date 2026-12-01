@@ -56604,7 +56604,11 @@ T-1566/T-1543 refuted was a draft drawn as a sent message, and nothing here is.
   on it, Shift+Enter anywhere) after a gap row the bar carries. `n` opens the note's field beside
   the selected option (attached under it below 40 free cells); the note is that option's
   (`Sheet::note_at`) and goes with it alone. Refuted on the owner's look: a foot row holding the
-  note and the question back, which read as detached from the option and the choices. One head; it names `i of N` (hands that need the person) at its right when N > 1 and a
+  note and the question back, which read as detached from the option and the choices. The
+  cold read's holds: a click while the note is written acts on nothing (`point_answer`, no row
+  hits meanwhile); `n` on another option opens empty and an emptied field erases only its own
+  option's note; the note follows its option's words (`Sheet::note_on`) into a renewal, beside
+  no option where the words are gone, for the next `n`. One head; it names `i of N` (hands that need the person) at its right when N > 1 and a
   state word only off plain open. No frame, notch, `placed()` or sheet keys edge; the footer
   carries the scope's keys. A run taller than the room keeps its head and windows the rest around
   the active line, a cue row at each cut edge. The 80×24 page's SESSIONS (heading, rows, blanks)
@@ -56646,12 +56650,14 @@ T-1566/T-1543 refuted was a draft drawn as a sent message, and nothing here is.
   (`ticket::answer_rows`): a blank, `↳ Your answer` / `Your report` / `Your question for <agent>`
   with its time, the words in bold base ink and the note in `dim1`, against the ask's faded ink.
   Refuted on the owner's look: the answered hand alone, the person's words only further down as
-  the delivered prompt, which read as part of the ask.
+  the delivered prompt, which read as part of the ask. The hand itself shows only what answered its
+  latest revision, never an earlier occurrence's (a withdrawn renewal once repeated it).
 - **Stale words.** A revision changed under typed words (R5) or the hand closed under them (R6,
   from the sheet's own copy) keeps them, `c` copying, never collapsing to the page.
 - **Contract, rig, demo (D0).** `docs/phase-2-hand-answers.md` rows and the October task; the
   uploads verdict wants two answer operations and four user words; PH6 (Claude) and
   `hand-plain_clarify` (Codex) ask about a plain hand; `answerable-asks` guide rewritten.
-- **Checks.** `phase2_answers` (33), core `clarify_hands` (8), daemon `clarify_hands` (4, the crown
-  probe's mutation-checked), keymap cases; `cargo ut` green; e2es: `tools`, `crown_e2e`,
-  `forge_e2e`. The live Opus rig run waits for the owner's screenshots.
+- **Checks.** `phase2_answers` (36; the cold read's three mutation-checked), core
+  `clarify_hands` (8), daemon `clarify_hands` (4, the crown probe's mutation-checked), keymap
+  cases; `cargo ut` green; e2es: `tools`, `crown_e2e`, `forge_e2e`, `team_adversarial_e2e`. The
+  live Opus rig run waits for the owner's screenshots.
