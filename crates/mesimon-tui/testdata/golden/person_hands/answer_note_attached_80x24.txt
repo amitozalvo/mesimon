@@ -17,8 +17,8 @@
  ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
  ▎
  ▎ ❯ 1  Recycled matte  recommended
+ ▎      Note “The client wants it to feel premium.”
  ▎   2  Silk
  ▎
- ▎   Note “The client wants it to feel premium.”  n edit   shift+enter ask agy
-
+ ▎   Clarify…  ask agy a question first                            shift+enter
  ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

@@ -16,9 +16,9 @@
  ▎ https://git.example/shop/-/merge_requests/42
  ▎ merge ∙ shop ∙ #42 ∙ head 71bc3a9e4f0d2c8b5a6e1f7d9c3b2a4e5f6d7c8b
  ▎
- ▎ ❯ 1  Merge MR !42 at its current head once staging has finished deploying
+ ▎ ❯ 1  Merge MR !42 at its current head once staging has finished      n note
+ ▎      deploying
  ▎   2  Hold MR !42
  ▎
- ▎   n add a note                                    shift+enter ask agy first
-
+ ▎   Clarify…  ask agy a question first                            shift+enter
  ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

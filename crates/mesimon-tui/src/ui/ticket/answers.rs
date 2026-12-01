@@ -8,7 +8,7 @@
 //! hand's rows are spliced in at draw time (`splice`), never laid out into
 //! the conversation's cache.
 use super::*;
-use crate::app::hand_answers::{Drawn, DrawnLine, Row, Sheet, Spliced, Step};
+use crate::app::hand_answers::{Act, Drawn, DrawnLine, Row, Sheet, Spliced, Step};
 use mesimon_core::person_hand::OpenHand;
 
 /// The bar's glyph: a quarter block, the description bar's stroke, and `|`
@@ -378,6 +378,58 @@ fn words_lines(
 
 /// A selectable row, wrapped, never cut: `❯` on the cursor's, its digit,
 /// its words, its quiet detail and the key at its right.
+/// What an option row carries beside its words (T-1633): the note's field
+/// while it is written, the note attached to it, or the quiet `n note`.
+enum Extra<'a> {
+    None,
+    Hint(&'static str),
+    Note(&'a str),
+    Field(&'a crate::text::EditBuffer),
+}
+
+/// The note's spans for an option's row in `room` cells: its field (and the
+/// caret's cell among them) or the attached words, `None` where they do not
+/// fit.
+fn note_spans(
+    app: &App,
+    extra: &Extra,
+    room: usize,
+    beside: bool,
+) -> Option<(Vec<Span<'static>>, Option<u16>)> {
+    let theme = &app.theme;
+    let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { '>' } else { '❯' };
+    match extra {
+        Extra::Field(buf) => {
+            let lead = format!("Note {mark} ");
+            // Beside the option only with room to write in; else under it.
+            let least = if beside { 40 } else { 8 };
+            let field = room.checked_sub(lead.width() + 1).filter(|w| *w >= least)?;
+            let (shown, x) =
+                crate::text::edit_window(buf.as_str(), buf.width_before_cursor(), field);
+            let spans = vec![
+                Span::styled("Note ".to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{mark} "), theme.dim2()),
+                Span::styled(shown, theme.base()),
+            ];
+            Some((spans, Some(lead.width() as u16 + x)))
+        }
+        Extra::Note(words) => {
+            let lead = "Note ";
+            let whole = format!("“{words}”").width();
+            let w = room
+                .checked_sub(lead.width() + 2)
+                .filter(|w| *w >= if beside { whole } else { 8 })?;
+            let words = truncate(&format!("“{words}”"), w);
+            let spans = vec![
+                Span::styled(lead.to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
+                Span::styled(words, theme.base()),
+            ];
+            Some((spans, None))
+        }
+        _ => None,
+    }
+}
+
 fn row_lines(
     app: &App,
     lit: bool,
@@ -385,7 +437,8 @@ fn row_lines(
     idx: usize,
     selected: bool,
     width: usize,
-) -> Vec<Built> {
+    extra: Extra,
+) -> (Vec<Built>, Option<(usize, u16)>) {
     let theme = &app.theme;
     let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { '>' } else { '❯' };
     let lead = if selected { format!("{mark} ") } else { "  ".to_string() };
@@ -396,10 +449,15 @@ fn row_lines(
         theme.base()
     };
     let ground = if selected { theme.selected_row() } else { Style::default() };
-    let right = row.key.clone();
+    let right = match (&extra, row.key.is_empty()) {
+        (Extra::Hint(h), true) => h.to_string(),
+        _ => row.key.clone(),
+    };
+    let mut caret = None;
     let after = |w: &str| if w.is_empty() { 0 } else { w.width() + 2 };
     let room = width.saturating_sub(lead.width() + num.width() + after(&right) + 1).max(8);
     let detail = row.detail.clone();
+    let mut inline_note = false;
     let inline_detail = !detail.is_empty() && row.label.width() + 2 + detail.width() <= room;
     let label_room = if inline_detail { room.saturating_sub(detail.width() + 2) } else { room };
     let words = crate::peek::wrap(
@@ -419,6 +477,18 @@ fn row_lines(
         ];
         if i == 0 && inline_detail {
             spans.push(Span::styled(format!("  {detail}"), theme.dim2()));
+        }
+        // The note beside the option, where it fits on its first line.
+        if i == 0 && words.len() == 1 && matches!(extra, Extra::Field(_) | Extra::Note(_)) {
+            let used = super::super::spans_width(&spans) + 2;
+            if let Some((note, x)) = note_spans(app, &extra, width.saturating_sub(used), true) {
+                spans.push(Span::raw("  "));
+                if let Some(x) = x {
+                    caret = Some((out.len(), 2 + used as u16 + x));
+                }
+                spans.extend(note);
+                inline_note = true;
+            }
         }
         if i == 0 && !right.is_empty() {
             let used = super::super::spans_width(&spans);
@@ -443,7 +513,23 @@ fn row_lines(
             });
         }
     }
-    out
+    // A note that does not fit beside the option stays attached under it.
+    if !inline_note && matches!(extra, Extra::Field(_) | Extra::Note(_)) {
+        let pad = " ".repeat(lead.width() + num.width());
+        if let Some((note, x)) = note_spans(app, &extra, width.saturating_sub(pad.width()), false) {
+            if let Some(x) = x {
+                caret = Some((out.len(), 2 + pad.width() as u16 + x));
+            }
+            let mut spans = vec![Span::raw(pad)];
+            spans.extend(note);
+            out.push(Built {
+                line: bar_row(theme, lit, spans, width, ground),
+                row: Some(idx),
+                clarify: None,
+            });
+        }
+    }
+    (out, caret)
 }
 
 /// A text field's rows under the bar: `label ❯ words`, its later rows under
@@ -521,24 +607,6 @@ fn foot_line(
     Built { line: bar_row(theme, lit, spans, width, Style::default()), row: None, clarify }
 }
 
-/// The question back's offer: its key where the terminal spells one, the
-/// words alone on a field with words in it (a click target), none where the
-/// hand cannot be asked about.
-fn ask_words(app: &App, s: &Sheet, h: &OpenHand) -> Option<String> {
-    if s.closed.is_some() || s.revision != h.revision || !crate::app::App::clarifiable(h) {
-        return None;
-    }
-    let who = app.asker_word(h);
-    let key = if app.shift_enter_native() { "shift+enter" } else { "alt+enter" };
-    let typed = s.step == Step::Write && !s.field.as_str().trim().is_empty();
-    let noted = !s.note.is_empty() && s.note_edit.is_none();
-    Some(match (typed, noted) {
-        (true, _) => format!("ask {who} first"),
-        (false, true) => format!("{key} ask {who}"),
-        (false, false) => format!("{key} ask {who} first"),
-    })
-}
-
 /// The words the person's last operation carried, as the recovery states
 /// show them.
 fn sent_words(app: &App, lit: bool, h: &OpenHand, width: usize) -> Vec<Built> {
@@ -595,11 +663,27 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
     }
     out.push(blank(theme, lit));
     let mut caret = None;
-    let push_rows = |out: &mut Vec<Built>| {
+    let notes = crate::app::App::sheet_notes(s, h);
+    let push_rows = |out: &mut Vec<Built>, caret: &mut Option<(usize, u16)>| {
         for (i, r) in rows.iter().enumerate() {
-            let selected =
-                s.link.is_none() && s.note_edit.is_none() && i == s.cursor.min(rows.len() - 1);
-            out.extend(row_lines(app, lit, r, i, selected, width));
+            let selected = s.link.is_none() && i == s.cursor.min(rows.len() - 1);
+            // The question back stands apart from the hand's own rows: a gap
+            // between, the bar carried through it (T-1633).
+            if r.act == Act::Clarify && i > 0 {
+                out.push(blank(theme, lit));
+            }
+            let option = matches!(r.act, Act::Choose(_) | Act::Done) && notes;
+            let extra = match (&s.note_edit, s.note_at) {
+                (Some(buf), _) if option && selected => Extra::Field(buf),
+                (_, Some(at)) if option && at == i && !s.note.is_empty() => Extra::Note(&s.note),
+                (None, _) if option && selected => Extra::Hint("n note"),
+                _ => Extra::None,
+            };
+            let (lines, at) = row_lines(app, lit, r, i, selected, width, extra);
+            if let Some((y, x)) = at {
+                *caret = Some((out.len() + y, x));
+            }
+            out.extend(lines);
         }
     };
     let copy_foot = |out: &mut Vec<Built>| {
@@ -623,7 +707,7 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
         );
         out.extend(draft_words(app, lit, s, who, width));
         out.push(blank(theme, lit));
-        push_rows(&mut out);
+        push_rows(&mut out, &mut caret);
         copy_foot(&mut out);
     } else if s.revision != h.revision {
         out.pop();
@@ -634,7 +718,7 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
             out.extend(words);
         }
         out.push(blank(theme, lit));
-        push_rows(&mut out);
+        push_rows(&mut out, &mut caret);
         if !s.words().is_empty() {
             copy_foot(&mut out);
         }
@@ -652,39 +736,13 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
         say(&mut out, &line);
         out.extend(sent_words(app, lit, h, width));
         out.push(blank(theme, lit));
-        push_rows(&mut out);
+        push_rows(&mut out, &mut caret);
         if h.status != "delivery_unknown" {
             copy_foot(&mut out);
         }
     } else {
         match s.step {
-            Step::Choose => {
-                push_rows(&mut out);
-                let notes = crate::app::App::sheet_notes(s, h);
-                let step = h.ask.as_ref().is_some_and(|a| a.kind == "step");
-                let left: Vec<Span<'static>> = match (&s.note_edit, notes) {
-                    (Some(_), _) => Vec::new(),
-                    (None, true) if s.note.is_empty() => {
-                        let words = if step { "n add what happened" } else { "n add a note" };
-                        vec![Span::styled(words, theme.dim2())]
-                    }
-                    (None, true) => vec![
-                        Span::styled("Note ", theme.dim1().add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("“{}”", s.note), theme.base()),
-                        Span::styled("  n edit", theme.dim2()),
-                    ],
-                    (None, false) => Vec::new(),
-                };
-                out.push(blank(theme, lit));
-                match &s.note_edit {
-                    Some(buf) => {
-                        let (field, (cy, cx)) = field_lines(app, lit, "Note", buf, width);
-                        caret = Some((out.len() + cy, cx));
-                        out.extend(field);
-                    }
-                    None => out.push(foot_line(app, lit, left, ask_words(app, s, h), width)),
-                }
-            }
+            Step::Choose => push_rows(&mut out, &mut caret),
             Step::Write => {
                 if h.status == "unsafe_input" {
                     out.pop();
@@ -699,9 +757,30 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
                 let (field, (cy, cx)) = field_lines(app, lit, "Your answer", &s.field, width);
                 caret = Some((out.len() + cy, cx));
                 out.extend(field);
-                if let Some(ask) = ask_words(app, s, h) {
+                // The question back, apart from the field as from the
+                // choices (T-1633): its key while the field is empty (with
+                // words it is a newline), a click on it everywhere.
+                if crate::app::App::clarifiable(h) && s.revision == h.revision {
+                    let typed = !s.field.as_str().trim().is_empty();
+                    let key = match (typed, app.shift_enter_native()) {
+                        (true, _) => "",
+                        (false, true) => "shift+enter",
+                        (false, false) => "alt+enter",
+                    };
+                    let row = Row {
+                        label: "Clarify…".into(),
+                        detail: format!("ask {who} a question first"),
+                        key: key.into(),
+                        act: Act::Clarify,
+                        digit: None,
+                    };
                     out.push(blank(theme, lit));
-                    out.push(foot_line(app, lit, Vec::new(), Some(ask), width));
+                    let (lines, _) = row_lines(app, lit, &row, 0, false, width, Extra::None);
+                    out.extend(lines.into_iter().map(|mut b| {
+                        b.row = None;
+                        b.clarify = Some((2, width as u16));
+                        b
+                    }));
                 }
             }
             Step::Clarify(_) => {

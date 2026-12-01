@@ -11,7 +11,7 @@
  ▎                                                                                         SESSIONS                  1
  ▎ ❯ Lower the hand                                                                  X
  ▎                                                                                        ✓ ᐱ agy                  >1y
- ▎                                                           shift+enter ask agy first
+ ▎   Clarify…  ask agy a question first                                    shift+enter
 
 
 

@@ -3643,6 +3643,10 @@ fn conversation_body(
         } else if hand.is_some_and(|h| waits_on_agent(app, &h.id)) {
             fade_rows(theme, &mut rows[head_at..]);
         }
+        // What the person answered, apart from what was asked (T-1633).
+        if let Some(h) = hand.filter(|h| !answers::folded(app, &h.id)) {
+            rows.extend(answer_rows(app, rec.ticket, &h.id, width));
+        }
         // An earlier occurrence of a renewed ask leads to the latest one.
         if let Some(id) = hand.and_then(|h| h.latest.as_ref()) {
             let at = (m.key, entry.links.len());
@@ -3713,6 +3717,84 @@ fn conversation_body(
         },
     );
     Some((key, rows))
+}
+
+/// What the person answered a hand with, as rows of their own under it
+/// (T-1633): a blank, `↳ Your answer` and its time, then the person's words
+/// in bold and the note under them. Outside the hand's bar and in the
+/// person's ink, so the answer never reads as part of the ask. An earlier
+/// occurrence (`id@ms`) shows what answered that revision; the hand itself
+/// shows its last answer while it waits on its agent, was sent, or closed.
+fn answer_rows(app: &App, ticket: ulid::Ulid, id: &str, width: usize) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let Some(t) = app.board.ticket(ticket) else { return Vec::new() };
+    let (base, at) = match id.split_once('@') {
+        Some((b, ms)) => (b, ms.parse::<u64>().ok()),
+        None => (id, None),
+    };
+    let (h, closed) = match t.open_hands.iter().find(|h| h.id == base) {
+        Some(h) => (h, false),
+        None => match t.closed_hands.iter().rev().find(|c| c.hand.id == base) {
+            Some(c) => (&c.hand, true),
+            None => return Vec::new(),
+        },
+    };
+    let revision = match at {
+        Some(ms) => match h.history.iter().find(|o| o.at_ms == ms) {
+            Some(o) => Some(o.revision),
+            None => return Vec::new(),
+        },
+        // Still the person's to answer: nothing of theirs stands under it.
+        None if !closed && matches!(h.status.as_str(), "" | "open" | "unsafe_input") => {
+            return Vec::new()
+        }
+        None => None,
+    };
+    let picked: Vec<_> =
+        h.responses.iter().filter(|r| revision.is_none_or(|v| r.revision == v)).collect();
+    let Some(last) = picked.last().map(|r| r.operation) else { return Vec::new() };
+    let now = mesimon_core::clock::now_ms();
+    let arrow = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "->" } else { "↳" };
+    let who = app.asker_word(h);
+    let mut out = vec![Line::default()];
+    for r in picked.into_iter().filter(|r| r.operation == last) {
+        let label = match r.kind.as_str() {
+            "clarify" => format!("Your question for {who}"),
+            "done" => "Your report".to_string(),
+            "acknowledge" => "You acknowledged it".to_string(),
+            _ => "Your answer".to_string(),
+        };
+        let time = super::transcript::when(Some(r.sent_ms.unwrap_or(r.queued_ms)), now);
+        out.push(Line::from(vec![
+            Span::raw(GUTTER),
+            Span::styled(format!("{arrow} "), theme.dim2()),
+            Span::styled(label, theme.dim1().add_modifier(Modifier::BOLD)),
+            Span::styled(format!("  {time}"), theme.dim2()),
+        ]));
+        let lead = "  ";
+        let room = width.saturating_sub(lead.width()).max(8);
+        for para in r.text.split('\n') {
+            let clean = mesimon_core::text::scrub_cells(para, true);
+            for w in crate::peek::wrap(&clean, room, usize::MAX) {
+                out.push(Line::from(vec![
+                    Span::raw(GUTTER),
+                    Span::raw(lead),
+                    Span::styled(w, theme.base().add_modifier(Modifier::BOLD)),
+                ]));
+            }
+        }
+        if let Some(n) = &r.note {
+            let clean = mesimon_core::text::scrub_cells(n, true);
+            for w in crate::peek::wrap(&format!("Note: {clean}"), room, usize::MAX) {
+                out.push(Line::from(vec![
+                    Span::raw(GUTTER),
+                    Span::raw(lead),
+                    Span::styled(w, theme.dim1()),
+                ]));
+            }
+        }
+    }
+    out
 }
 
 /// Whether the open hand `id` waits on its agent, not the person (T-1633).
@@ -4094,6 +4176,10 @@ fn hand_rows(
                 });
             }
             rows.extend(body_lines);
+            // What the person answered, apart from what was asked (T-1633).
+            if !answers::folded(app, &h.id) {
+                rows.extend(answer_rows(app, ticket, &h.id, width));
+            }
             if let Some(id) = &h.latest {
                 let at = ((0, idx), found.len());
                 doc_links.push(crate::app::PageLink {

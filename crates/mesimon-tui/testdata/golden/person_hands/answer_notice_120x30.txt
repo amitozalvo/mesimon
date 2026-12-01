@@ -12,7 +12,7 @@
  ▎
  ▎ ❯ Got it                                                                               ✓ ᐱ agy                  >1y
  ▎
- ▎                                                           shift+enter ask agy first
+ ▎   Clarify…  ask agy a question first                                    shift+enter
 
 
 

@@ -56600,8 +56600,11 @@ choices offers only Lower and Ask, never its session. **This reverses T-1607's f
 T-1566/T-1543 refuted was a draft drawn as a sent message, and nothing here is.
 
 - **In place.** Enter grows the lit hand's own bar (`answers::splice`, at draw time, never in
-  `page_composed`): its choices or field, then a foot row holding the note (`n`) and the question
-  back. One head; it names `i of N` (hands that need the person) at its right when N > 1 and a
+  `page_composed`): its choices or field, then `Clarify…` as its own row (`Act::Clarify`, Enter
+  on it, Shift+Enter anywhere) after a gap row the bar carries. `n` opens the note's field beside
+  the selected option (attached under it below 40 free cells); the note is that option's
+  (`Sheet::note_at`) and goes with it alone. Refuted on the owner's look: a foot row holding the
+  note and the question back, which read as detached from the option and the choices. One head; it names `i of N` (hands that need the person) at its right when N > 1 and a
   state word only off plain open. No frame, notch, `placed()` or sheet keys edge; the footer
   carries the scope's keys. A run taller than the room keeps its head and windows the rest around
   the active line, a cue row at each cut edge. The 80×24 page's SESSIONS (heading, rows, blanks)
@@ -56638,6 +56641,12 @@ T-1566/T-1543 refuted was a draft drawn as a sent message, and nothing here is.
   and given back when the cursor leaves the hands: the bottom of the grown transcript, or that
   message at the same depth. A reader's own move on the hands drops it (`return_dropped`); none
   taken leaves the window; a page opened on a hand returns to the bottom.
+- **The answer apart from the ask.** An answered, sent or waiting hand (and an earlier
+  occurrence, by its revision) draws the person's last operation under it, outside its bar
+  (`ticket::answer_rows`): a blank, `↳ Your answer` / `Your report` / `Your question for <agent>`
+  with its time, the words in bold base ink and the note in `dim1`, against the ask's faded ink.
+  Refuted on the owner's look: the answered hand alone, the person's words only further down as
+  the delivered prompt, which read as part of the ask.
 - **Stale words.** A revision changed under typed words (R5) or the hand closed under them (R6,
   from the sheet's own copy) keeps them, `c` copying, never collapsing to the page.
 - **Contract, rig, demo (D0).** `docs/phase-2-hand-answers.md` rows and the October task; the

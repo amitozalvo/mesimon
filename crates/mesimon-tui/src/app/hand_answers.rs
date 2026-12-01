@@ -53,6 +53,8 @@ pub(crate) enum Act {
     CancelUndelivered,
     Review,
     Close,
+    /// The question back (T-1633): its own row, a gap above it.
+    Clarify,
 }
 
 /// One selectable row: its words, a quiet word after them (`recommended`),
@@ -91,6 +93,9 @@ pub(crate) struct Sheet {
     pub field: EditBuffer,
     pub clarify: EditBuffer,
     pub note: String,
+    /// The option the note belongs to, by its row (T-1633): it is drawn
+    /// beside that option and goes with it alone.
+    pub note_at: Option<usize>,
     pub note_edit: Option<EditBuffer>,
     pub operation: uuid::Uuid,
     /// A resend's first Enter: the second sends.
@@ -118,6 +123,7 @@ impl Sheet {
             field: EditBuffer::new(ANSWER_MAX),
             clarify: EditBuffer::new(ANSWER_MAX),
             note: String::new(),
+            note_at: None,
             note_edit: None,
             operation: uuid::Uuid::new_v4(),
             armed: false,
@@ -340,10 +346,39 @@ impl App {
             if !Self::answerable(h) {
                 return Vec::new();
             }
-            return vec![Row::new("Lower the hand", Act::Lower).key("X")];
+            let mut rows = vec![Row::new("Lower the hand", Act::Lower).key("X")];
+            rows.extend(self.clarify_row(h));
+            return rows;
         };
         match s.step {
-            Step::Choose => match spec.kind.as_str() {
+            Step::Choose => {
+                let mut rows = self.choice_rows(spec);
+                if Self::answerable(h) {
+                    rows.extend(self.clarify_row(h));
+                }
+                rows
+            }
+            Step::Write | Step::Clarify(_) => Vec::new(),
+        }
+    }
+
+    /// The question back as a row of its own (T-1633): under the hand's
+    /// choices, a gap between, its key at its right.
+    fn clarify_row(&self, h: &OpenHand) -> Option<Row> {
+        Self::clarifiable(h).then(|| {
+            let who = self.asker_word(h);
+            let key = if self.shift_enter_native() { "shift+enter" } else { "alt+enter" };
+            Row::new("Clarify…", Act::Clarify)
+                .detail(format!("ask {who} a question first"))
+                .key(key)
+        })
+    }
+
+    /// An ask's own rows on its first step: a decision's choices, a
+    /// notice's `Got it`, a step's `I’ve done it`.
+    fn choice_rows(&self, spec: &mesimon_core::person_hand::AskSpec) -> Vec<Row> {
+        {
+            match spec.kind.as_str() {
                 "decision" => spec
                     .options
                     .iter()
@@ -360,8 +395,7 @@ impl App {
                 "notice" => vec![Row::new("Got it", Act::GotIt)],
                 "step" => vec![Row::new(DONE_WORDS, Act::Done)],
                 _ => Vec::new(),
-            },
-            Step::Write | Step::Clarify(_) => Vec::new(),
+            }
         }
     }
 
@@ -373,6 +407,16 @@ impl App {
             && s.step == Step::Choose
             && Self::answerable(h)
             && h.ask.as_ref().is_some_and(|a| answer_kind(&a.kind).1)
+    }
+
+    /// Whether `n` writes a note on the cursor's row (T-1633): an option of
+    /// an ask that takes one, never the question back or a hand of words
+    /// alone.
+    pub(crate) fn note_row(s: &Sheet, h: &OpenHand, rows: &[Row]) -> bool {
+        Self::sheet_notes(s, h)
+            && rows
+                .get(s.cursor.min(rows.len().saturating_sub(1)))
+                .is_some_and(|r| matches!(r.act, Act::Choose(_) | Act::Done))
     }
 
     /// The open hand's words outlived it: its revision changed, it closed,
@@ -400,7 +444,11 @@ impl App {
             }
             _ => 0,
         };
-        c.answer_notes = Self::sheet_notes(s, h);
+        let rows = self.sheet_rows(s, h);
+        c.answer_notes = Self::note_row(s, h, &rows);
+        c.answer_on_clarify = rows
+            .get(s.cursor.min(rows.len().saturating_sub(1)))
+            .is_some_and(|r| r.act == Act::Clarify);
         c.answer_clarifiable = live && Self::clarifiable(h);
         c.answer_writing = s.step == Step::Write;
         c.answer_field_empty = s.field.as_str().trim().is_empty();
@@ -481,6 +529,7 @@ impl App {
             s.field = d.field;
             s.clarify = d.clarify;
             s.note = d.note;
+            s.note_at = d.note_at;
             if d.revision == h.revision {
                 s.cursor = d.cursor;
             }
@@ -591,9 +640,11 @@ impl App {
     }
 
     /// The answer a row's choice sends, the note with it where one goes.
-    fn row_answer(s: &Sheet, h: &OpenHand, kind: &str, text: String) -> AnswerInput {
+    fn row_answer(s: &Sheet, h: &OpenHand, row: usize, kind: &str, text: String) -> AnswerInput {
         let notes = h.ask.as_ref().is_some_and(|a| answer_kind(&a.kind).1);
-        let note = Some(s.note.trim().to_string()).filter(|n| notes && !n.is_empty());
+        // The note goes with the option it was written beside (T-1633).
+        let note = Some(s.note.trim().to_string())
+            .filter(|n| notes && !n.is_empty() && s.note_at == Some(row));
         AnswerInput { id: h.id.clone(), revision: h.revision, kind: kind.into(), text, note }
     }
 
@@ -619,14 +670,15 @@ impl App {
                 let Some(text) = h.ask.as_ref().and_then(|a| a.options.get(i)).cloned() else {
                     return Ok(());
                 };
-                self.send_answer(Self::row_answer(&s, &h, "answer", text));
+                self.send_answer(Self::row_answer(&s, &h, i, "answer", text));
             }
-            Act::Done => self.send_answer(Self::row_answer(&s, &h, "done", DONE_WORDS.into())),
+            Act::Done => self.send_answer(Self::row_answer(&s, &h, 0, "done", DONE_WORDS.into())),
             Act::GotIt => {
-                let mut a = Self::row_answer(&s, &h, "acknowledge", ACK_WORDS.into());
+                let mut a = Self::row_answer(&s, &h, 0, "acknowledge", ACK_WORDS.into());
                 a.note = None;
                 self.send_answer(a);
             }
+            Act::Clarify => self.open_clarify(&h, Back::Choose),
             Act::Close => {
                 if s.closed.is_some() {
                     self.answers.sheet = None;
@@ -635,11 +687,11 @@ impl App {
                 }
             }
             Act::Review => {
-                let words = (s.field.clone(), s.clarify.clone(), s.note.clone());
+                let words = (s.field.clone(), s.clarify.clone(), s.note.clone(), s.note_at);
                 self.answers.sheet = None;
                 self.open_sheet(&h);
                 if let Some(sh) = self.answers.sheet.as_mut() {
-                    (sh.field, sh.clarify, sh.note) = words;
+                    (sh.field, sh.clarify, sh.note, sh.note_at) = words;
                 }
             }
             Act::Lower => {
@@ -839,6 +891,7 @@ impl App {
                 _ if esc => sh.note_edit = None,
                 (KeyCode::Enter, m) if m.is_empty() => {
                     sh.note = crate::text::one_line(buf.as_str()).trim().to_string();
+                    sh.note_at = (!sh.note.is_empty()).then_some(sh.cursor);
                     sh.note_edit = None;
                 }
                 (KeyCode::Char('u'), KeyModifiers::CONTROL) => buf.kill_to_start(),
@@ -987,7 +1040,7 @@ impl App {
                     self.act_row(row.act.clone())?;
                 }
             }
-            KeyCode::Char('n') if mods.is_empty() && Self::sheet_notes(&s, &h) => {
+            KeyCode::Char('n') if mods.is_empty() && Self::note_row(&s, &h, &rows) => {
                 if let Some(sh) = self.answers.sheet.as_mut() {
                     sh.note_edit = Some(EditBuffer::from_text(sh.note.clone(), NOTE_MAX));
                 }

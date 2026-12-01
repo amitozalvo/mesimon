@@ -326,6 +326,8 @@ fn answer_frames_after_a_send() {
         let mut sent = paper();
         sent["status"] = json!("queued");
         sent["revision"] = json!(2);
+        sent["responses"] = json!([{"kind":"answer","text":MATTE,"note":"The client wants it premium.",
+            "revision":1,"operation":uuid_n(9),"position":0,"queued_ms":1730973700000u64}]);
         p.refresh(snapshot(vec![sent, run(), question()]));
         golden_of("answer_sent", &p);
         // Asked about: the hand is its agent's, faded.
@@ -333,6 +335,8 @@ fn answer_frames_after_a_send() {
         let mut waiting = paper();
         waiting["status"] = json!("waiting");
         waiting["revision"] = json!(2);
+        waiting["responses"] = json!([{"kind":"clarify","text":"Is the silk heavier?",
+            "revision":1,"operation":uuid_n(9),"position":0,"queued_ms":1730973700000u64}]);
         p.refresh(snapshot(vec![waiting, run()]));
         golden_of("answer_waiting", &p);
     }
@@ -363,7 +367,10 @@ fn a_forge_ask_wraps_its_head_and_its_options_whole() {
     p.enter();
     let text = p.text();
     assert!(text.contains(head), "the whole head id: {text}");
-    assert!(text.contains("finished deploying"), "the option wraps, never cut: {text}");
+    assert!(
+        text.contains("finished") && text.contains("deploying"),
+        "the option wraps, never cut: {text}"
+    );
     golden_of("answer_forge_wrap", &p);
 }
 
@@ -466,26 +473,41 @@ fn a_digit_sends_that_choice_and_jk_move_without_sending() {
 }
 
 #[test]
-fn a_note_attaches_in_the_foot_row_and_goes_with_the_choice() {
+fn a_note_is_written_beside_its_option_and_goes_with_it_alone() {
+    for size in SIZES {
+        let mut p = Page::new(snapshot(vec![paper(), run()]), size);
+        p.enter();
+        p.press(KeyCode::Down);
+        let (_, silk) = spot_of(&p.lines(), &format!("❯ 2  {SILK}"));
+        assert!(p.lines()[silk as usize].contains("n note"), "{}", p.text());
+        p.press(KeyCode::Char('n'));
+        p.typed("Heavier stock please.");
+        // The field is the option's: on its row, or attached right under it.
+        let lines = p.lines();
+        let (_, field) = spot_of(&lines, "Note ❯ Heavier stock please.");
+        assert!(field == silk || field == silk + 1, "{size:?}: {}", p.text());
+        p.enter();
+        p.untouched();
+        let (_, note) = spot_of(&p.lines(), "Note “Heavier stock please.”");
+        assert!(note == silk || note == silk + 1, "{size:?}: {}", p.text());
+        p.enter();
+        p.sent(json!([noted("paper", "answer", SILK, "Heavier stock please.")]));
+    }
+    // Another option sends without the note written beside its neighbour.
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.enter();
-    assert!(p.text().contains("n add a note"), "{}", p.text());
     p.press(KeyCode::Char('n'));
-    p.typed("The client wants it to feel premium.");
-    assert!(p.text().contains("Note ❯ The client wants it to feel premium."), "{}", p.text());
+    p.typed("For the matte only.");
     p.enter();
-    p.untouched();
-    let text = p.text();
-    assert!(text.contains("Note “The client wants it to feel premium.”  n edit"), "{text}");
     p.press(KeyCode::Char('2'));
-    p.sent(json!([noted("paper", "answer", SILK, "The client wants it to feel premium.")]));
+    p.sent(json!([answer("paper", "answer", SILK)]));
 }
 
 #[test]
 fn a_step_reports_with_what_happened_and_a_notice_takes_no_note() {
     let mut p = Page::new(snapshot(vec![step()]), (120, 30));
     p.enter();
-    assert!(p.text().contains("n add what happened"), "{}", p.text());
+    assert!(p.text().contains("I’ve done it") && p.text().contains("n note"), "{}", p.text());
     p.press(KeyCode::Char('n'));
     p.typed("Approved at 10:40");
     p.enter();
@@ -527,7 +549,7 @@ fn esc_returns_exactly_where_the_person_came_from() {
     p.typed("Heavier");
     p.press(KeyCode::Esc);
     assert_eq!(step(&p), Some(Step::Choose));
-    assert!(p.text().contains("n add a note"), "the typing was dropped: {}", p.text());
+    assert!(!p.text().contains("Note “"), "the typing was dropped: {}", p.text());
     p.press(KeyCode::Char('n'));
     p.typed("Heavier");
     p.enter();
@@ -628,7 +650,8 @@ fn the_footer_names_each_state_and_shift_enter_where_it_is_spelled() {
     let footer = p.lines().last().unwrap().clone();
     assert!(footer.contains("alt+enter ask agent") && !footer.contains("shift+enter"), "{footer}");
     p.enter();
-    assert!(p.text().contains("alt+enter ask agy first"), "{}", p.text());
+    let text = p.text();
+    assert!(text.contains("Clarify…") && text.contains("alt+enter"), "{text}");
     p.typed("Hours");
     let footer = p.lines().last().unwrap().clone();
     assert!(footer.contains("alt+enter newline") && footer.contains("^j newline"), "{footer}");
@@ -651,7 +674,14 @@ fn a_hand_of_words_alone_is_lowered_or_asked_about_and_nothing_else() {
     let text = p.text();
     assert!(text.contains("❯ Lower the hand"), "{text}");
     assert!(!text.contains("Open") && !text.contains("gave no choices"), "{text}");
-    assert!(text.contains("shift+enter ask agy first"), "{text}");
+    // The question back is its own row, a gap above it (T-1633).
+    let (_, lower) = spot_of(&p.lines(), "❯ Lower the hand");
+    let (_, ask) = spot_of(&p.lines(), "Clarify…  ask agy a question first");
+    assert_eq!(ask, lower + 2, "{text}");
+    p.press(KeyCode::Down);
+    p.enter();
+    assert!(p.text().contains("Ask agy ❯"), "Enter on its row asks: {}", p.text());
+    p.press(KeyCode::Esc);
     p.key(KeyCode::Enter, KeyModifiers::SHIFT);
     p.typed("Which warehouse?");
     p.enter();
@@ -793,7 +823,7 @@ fn a_refused_send_keeps_the_hand_open_and_says_why() {
 fn a_click_on_a_choice_sends_it_and_one_on_ask_first_asks() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.enter();
-    let at = spot_of(&p.lines(), "ask agy first");
+    let at = spot_of(&p.lines(), "ask agy a question first");
     click(&mut p.app, at);
     assert_eq!(
         p.app.answers.sheet.as_ref().map(|s| s.step),
@@ -840,7 +870,7 @@ fn the_open_hand_is_one_structure_under_its_head_and_the_rail_stays() {
     assert!(!lines.iter().any(|l| l.contains('╭') || l.contains("ANSWER agy")), "{lines:#?}");
     let (_, head) = spot_of(&lines, "▎ ! agy raised a hand");
     let (_, choice) = spot_of(&lines, &format!("1  {MATTE}"));
-    let (_, foot) = spot_of(&lines, "n add a note");
+    let (_, foot) = spot_of(&lines, "Clarify…");
     for y in head..=foot {
         assert!(
             lines[y as usize].trim_start().starts_with('▎'),
@@ -874,7 +904,7 @@ fn the_narrow_page_steps_sessions_aside_while_a_hand_is_open() {
     p.enter();
     let text = p.text();
     assert!(!text.contains("SESSIONS"), "{text}");
-    assert!(text.contains(&format!("! {RUN}")) && text.contains("n add a note"), "{text}");
+    assert!(text.contains(&format!("! {RUN}")) && text.contains("Clarify…"), "{text}");
     p.press(KeyCode::Esc);
     assert!(p.text().contains("SESSIONS"), "back once it folds");
 }
@@ -1111,8 +1141,12 @@ fn a_renewed_ask_keeps_its_first_raise_above_the_question_back_and_leads_to_the_
         let mut p = Page::new(renewed_board(flushed), (120, 30));
         select_first_session(&mut p.app);
         let rows = zone(&p);
-        let (first, back, latest) =
-            (row_of(&rows, PAPER), row_of(&rows, ASKED), row_of(&rows, RENEWED));
+        // The question back stands under the raise it asked about, as the
+        // person's (T-1633), and again as the prompt the agent got.
+        let asked = rows.iter().rposition(|r| r.contains(ASKED)).unwrap();
+        let (first, back, latest) = (row_of(&rows, PAPER), asked, row_of(&rows, RENEWED));
+        let mine = row_of(&rows, "↳ Your question for agy");
+        assert!(first < mine && mine < back, "flushed {flushed}: {rows:#?}");
         assert!(first < back && back < latest, "flushed {flushed}: {rows:#?}");
         let link = row_of(&rows, "→ latest ask");
         assert!(first < link && link < back, "the first raise leads on: {rows:#?}");

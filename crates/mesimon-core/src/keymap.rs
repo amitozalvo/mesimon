@@ -1756,6 +1756,8 @@ pub struct Ctx {
     pub answer_field_empty: bool,
     /// The open hand is one of words alone: its one row lowers it (T-1633).
     pub answer_lowers: bool,
+    /// The open hand's cursor is on its question-back row (T-1633).
+    pub answer_on_clarify: bool,
     /// One of the open hand's text fields takes the keys (T-1633): its
     /// newline keys are offered, Alt+Enter where Shift+Enter is not spelled.
     pub answer_typing: bool,
@@ -8270,7 +8272,9 @@ static ANSWER: &[Binding] = &[
         verb: Verb::Act,
         show: "enter",
         hint: |c| {
-            if c.answer_lowers {
+            if c.answer_on_clarify {
+                "ask agent"
+            } else if c.answer_lowers {
                 "lower"
             } else if c.answer_stale || !c.answer_clarifiable {
                 "select"

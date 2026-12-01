@@ -11,9 +11,9 @@
  ▎ They print once it is approved.                                                         SESSIONS                  1
  ▎ https://example.com/proofs/winter
  ▎                                                                                        ✓ ᐱ agy                  >1y
- ▎ ❯ I’ve done it
+ ▎ ❯ I’ve done it                                                               n note
  ▎
- ▎   n add what happened                                     shift+enter ask agy first
+ ▎   Clarify…  ask agy a question first                                    shift+enter
 
 
 

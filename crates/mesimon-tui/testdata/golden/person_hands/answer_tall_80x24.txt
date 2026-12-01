@@ -19,6 +19,6 @@
  ▎   4  Stock number 4
  ▎   5  Stock number 5
  ▎   6  Stock number 6
- ▎ ❯ 7  Stock number 7
+ ▎ ❯ 7  Stock number 7                                                  n note
  ▎   ↓ 4 more rows
  ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

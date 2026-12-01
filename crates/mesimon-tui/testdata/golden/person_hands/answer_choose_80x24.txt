@@ -16,9 +16,9 @@
  ▎ Which paper for the winter catalogue?
  ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
  ▎
- ▎ ❯ 1  Recycled matte  recommended
+ ▎ ❯ 1  Recycled matte  recommended                                     n note
  ▎   2  Silk
  ▎
- ▎   n add a note                                    shift+enter ask agy first
+ ▎   Clarify…  ask agy a question first                            shift+enter
 
  ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

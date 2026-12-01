@@ -10,10 +10,10 @@
  ▎ Which paper for the winter catalogue?                                                   ! How many copies should w~
  ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.                           ! What should the back cov~
  ▎
- ▎ ❯ 1  Recycled matte  recommended                                                        SESSIONS                  1
+ ▎ ❯ 1  Recycled matte  recommended  Note “The client wants it to feel premium.”           SESSIONS                  1
  ▎   2  Silk
  ▎                                                                                        ✓ ᐱ agy                  >1y
- ▎   Note “The client wants it to feel premium.”  n edit           shift+enter ask agy
+ ▎   Clarify…  ask agy a question first                                    shift+enter
 
    ! agy raised a hand  >1y
    How many copies should we print?

@@ -15,7 +15,7 @@
  ▎
  ▎ ❯ Lower the hand                                                          X
  ▎
- ▎                                                   shift+enter ask agy first
+ ▎   Clarify…  ask agy a question first                            shift+enter
 
 
 
