@@ -1685,6 +1685,37 @@ fn draw_preview(
         // most, keeping the bottom: a dialog taller than the zone loses its
         // top, never its options.
         let anchor = trust_anchor.unwrap_or_else(|| shot.anchor());
+        // Two columns in from the pane's own left edge (`margin`), the
+        // pane's `⏺` and `❯` marks out to their left.
+        let width = (area.width as usize).saturating_sub(3);
+        let hands = standalone_hands(app, rec);
+        // Where the selected hand sits among the hand rows, when they are
+        // the conversation here.
+        let mut picked = None;
+        let doc = match conversation(app, rec, width) {
+            Some((key, rows)) => Some((key, rows, true)),
+            // No conversation to place them in (phase 1): the session's
+            // hands for the person are its rows over the pane, so the page
+            // shows what `X` lowers.
+            None if !hands.hands.is_empty() => {
+                let key = crate::text::hash64((rec.id, "hands", &hands.hands));
+                let layout = hand_blocks_picked(app, rec, width, usize::MAX);
+                picked = layout.span;
+                let row_table = vec![0; layout.rows.len()];
+                *app.page_doc.borrow_mut() = Some(crate::app::PageDoc {
+                    key,
+                    links: Rc::new(layout.links),
+                    first: (0, 0),
+                    tables: Rc::new(vec![Rc::new(layout.keys)]),
+                    row_table: Rc::new(row_table),
+                });
+                Some((key, Rc::new(layout.rows), true))
+            }
+            None => reply.map(|text| {
+                let key = doc_key(rec.id, Some(text));
+                (key, rendered(app, key, width, || text, Newline::Space), false)
+            }),
+        };
         // The box, closed (T-1156), is its top rule alone: the rows under
         // it to its bottom rule are not drawn, and the zone has their room.
         // Open, the pane's rows are all drawn, the status line under the
@@ -1692,7 +1723,20 @@ fn draw_preview(
         // below it"); the rows over the box move up by the two the field
         // takes.
         let boxed = shot.page_box();
-        let (view, at) = shot.page_view(anchor, boxed);
+        let (mut view, at) = shot.page_view(anchor, boxed);
+        // The thinking block over the seam says what agy's spinner under it
+        // says (T-1638): the spinner keeps its frame and its clock, its rows
+        // one, and the words are read once.
+        let thread = crate::text::hash64((8u8, rec.id));
+        let block = app.page_arrive.borrow().drawn_block.as_ref().is_some_and(|b| b.0 == thread);
+        let spinner = (block && rec.kind == SessionKind::Agy && trust_keys.is_none())
+            .then(|| app.page_transcripts.get(&rec.id)?.thinking())
+            .flatten()
+            .and_then(|(thought, _)| shot.agy_spinner_saying(thought))
+            .filter(|(rows, _)| view.get(at) == Some(&rows.start));
+        if let Some((rows, _)) = &spinner {
+            view.retain(|i| !(rows.start + 1..rows.end).contains(i));
+        }
         // The rule at the rows' drawn width: a capture from before a
         // resize is wider or narrower than the zone until the next.
         let box_w = shot.cols.min(area.width) as usize;
@@ -1727,37 +1771,6 @@ fn draw_preview(
         if above > 0 && shot.rows[view[above - 1]].blank() {
             above -= 1;
         }
-        // Two columns in from the pane's own left edge (`margin`), the
-        // pane's `⏺` and `❯` marks out to their left.
-        let width = (area.width as usize).saturating_sub(3);
-        let hands = standalone_hands(app, rec);
-        // Where the selected hand sits among the hand rows, when they are
-        // the conversation here.
-        let mut picked = None;
-        let doc = match conversation(app, rec, width) {
-            Some((key, rows)) => Some((key, rows, true)),
-            // No conversation to place them in (phase 1): the session's
-            // hands for the person are its rows over the pane, so the page
-            // shows what `X` lowers.
-            None if !hands.hands.is_empty() => {
-                let key = crate::text::hash64((rec.id, "hands", &hands.hands));
-                let layout = hand_blocks_picked(app, rec, width, usize::MAX);
-                picked = layout.span;
-                let row_table = vec![0; layout.rows.len()];
-                *app.page_doc.borrow_mut() = Some(crate::app::PageDoc {
-                    key,
-                    links: Rc::new(layout.links),
-                    first: (0, 0),
-                    tables: Rc::new(vec![Rc::new(layout.keys)]),
-                    row_table: Rc::new(row_table),
-                });
-                Some((key, Rc::new(layout.rows), true))
-            }
-            None => reply.map(|text| {
-                let key = doc_key(rec.id, Some(text));
-                (key, rendered(app, key, width, || text, Newline::Space), false)
-            }),
-        };
         // The conversation's rows carry their gutter; a bare reply's get it
         // here. `tail` says which, as only the conversation follows its foot.
         // The fade is the pane's rows the conversation does not hold yet:
@@ -1883,6 +1896,9 @@ fn draw_preview(
                 let row = &shot.rows[i];
                 match boxed {
                     _ if trust_keys == Some(i) => vec![trust_rule(app, box_w)],
+                    _ if spinner.as_ref().is_some_and(|(rows, _)| rows.start == i) => {
+                        spinner.as_ref().map(|(_, row)| live_line(theme, row)).into_iter().collect()
+                    }
                     Some((top, ..)) if closed && i == top => {
                         queued.clone().unwrap_or_else(|| vec![closed_rule(app, 0, box_w)])
                     }

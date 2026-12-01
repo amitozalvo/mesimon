@@ -18645,6 +18645,81 @@ fn a_same_second_agy_reply_takes_the_resting_row_from_a_live_thought() {
     }
 }
 
+/// agy's spinner shows the thought the page's thinking block already says
+/// (T-1638): the words are read once, in the block, and the spinner under
+/// the seam keeps its frame and its clock.
+#[test]
+fn agy_spinner_saying_the_thinking_block_s_thought_keeps_only_its_clock() {
+    let steps = [
+        serde_json::json!({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "created_at": "2024-11-27T11:05:00Z",
+            "content": "<USER_REQUEST>\nfix the duplicated thinking line\n</USER_REQUEST>"
+        }),
+        serde_json::json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2024-11-27T11:06:00Z",
+            "thinking": "Earlier paragraph.\n\nComparing the **spinner** with the transcript's newest thought to read it once, as the page reads it.",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test"}}]
+        }),
+    ];
+    let body = steps.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n") + "\n";
+    let path = write_transcript("tagy-spinner-said", &body);
+    let mut board = fixture(false);
+    attach_transcript(&mut board, &path);
+    let session = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+    session.kind = SessionKind::Agy;
+    let mut app = app_graphite(board);
+    app.rich_keys = true;
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert!(app.poll_page_transcript(), "opens agy conversation");
+    let rule = "─".repeat(78);
+    let ask_row = |app: &App| {
+        let lines = lines_of(&cells(app, 120, 30));
+        let ask = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("-- shift+enter  ask agent --"))
+            .expect("closed ask field");
+        // The pane's columns, out of the shin's.
+        let row: String = lines[ask - 1].chars().take(80).collect();
+        (row.trim().to_string(), lines)
+    };
+    let pane = |spinner: &str| {
+        let pane = format!(
+            "Earlier output\n{spinner}\n└ Tip: Press ctrl+r to review pending artifacts.\n{rule}\n>\n{rule}\nauto · Gemini 4 Carbon"
+        );
+        let rows = crate::live::parse(&pane);
+        let cursor = Some((2, (rows.len() - 3) as u16));
+        crate::live::Live::fixed(uuid_n(31), crate::live::Shot { rows, cols: 78, cursor })
+    };
+
+    // Clipped to fit, asterisks out, its seconds after it: the block's words.
+    app.live = Some(pane(
+        "\x1b[1m⣿ Comparing the spinner with the transcript's newest thought to... 4s\x1b[0m",
+    ));
+    let (spinner, lines) = ask_row(&app);
+    assert_eq!(spinner, "⣿ 4s", "{lines:#?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("Comparing the")).count(), 1, "{lines:#?}");
+    let th = lines.iter().position(|l| l.contains("agy · thinking")).expect("the block");
+    assert!(lines[th + 1].contains("Comparing the"), "{lines:#?}");
+
+    // Wrapped over two rows at the pane's width: one row, still its clock.
+    let words = "Comparing the spinner with the transcript's newest thought to read it once, as the page reads it.";
+    let (a, b) = words.split_at(76);
+    app.live = Some(pane(&format!("⣿ {a}\n{b} 1m 2s")));
+    let (spinner, lines) = ask_row(&app);
+    assert_eq!(spinner, "⣿ 1m 2s", "{lines:#?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("Comparing the")).count(), 1, "{lines:#?}");
+
+    // Words of their own, a tool's label or a newer thought, stay.
+    for live in ["Running command... 4s", "Tracing the next step through page_view 4s"] {
+        app.live = Some(pane(&format!("⣿ {live}")));
+        let (spinner, lines) = ask_row(&app);
+        assert_eq!(spinner, format!("⣿ {live}"), "{lines:#?}");
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on_reply() {
     let steps = [

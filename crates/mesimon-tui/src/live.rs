@@ -154,6 +154,53 @@ impl Shot {
         spinner::above(&self.rows, usize::from(self.cols), below)
     }
 
+    /// agy's spinner over its box, when its words are `thought`'s (T-1638):
+    /// the rows it takes, and the row the page draws in their place, its
+    /// frame and its clock, as the thinking block over the seam already
+    /// says the words. agy's spinner shows the thought's last line, its
+    /// asterisks out, clipped to fit with dots.
+    pub(crate) fn agy_spinner_saying(
+        &self,
+        thought: &str,
+    ) -> Option<(std::ops::Range<usize>, Row)> {
+        let p = self.boxed_prompt().filter(|&p| self.rows[p].text.starts_with('>'))?;
+        let slot = self.agy_checklist_top(p - 1).unwrap_or(p - 1);
+        let rows = self.agy_spinner_above(slot)?;
+        let text: Vec<&str> = self.rows[rows.clone()].iter().map(|r| r.text.as_str()).collect();
+        let text = text.join(" ");
+        let (words, clock) = spinner::prose_and_clock(&text);
+        let squash = |t: &str| -> String {
+            let t: String = t.chars().filter(|c| !c.is_whitespace() && *c != '*').collect();
+            t.trim_end_matches(['.', '…']).to_string()
+        };
+        let line = thought.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+        let (live, said) = (squash(words), squash(line));
+        let clipped = live.chars().count() >= CLIP_MIN && said.starts_with(&live);
+        if live.is_empty() || (live != said && !clipped) {
+            return None;
+        }
+        let first = &self.rows[rows.start];
+        let inked = |row: &Row| row.runs.iter().find(|(t, _)| !t.trim().is_empty()).map(|r| r.1);
+        let mark_style = inked(first).unwrap_or_default();
+        let lead = &first.text[..first.text.len() - first.text.trim_start().len()];
+        let braille = |c: &char| ('\u{2800}'..='\u{28ff}').contains(c);
+        let mark: String = first.text.trim_start().chars().take_while(braille).collect();
+        let mut row =
+            Row { runs: vec![(format!("{lead}{mark}"), mark_style)], text: String::new() };
+        if !clock.is_empty() {
+            let last = &self.rows[rows.end - 1];
+            let clock_style = last
+                .runs
+                .iter()
+                .rev()
+                .find(|(t, _)| !t.trim().is_empty())
+                .map_or(mark_style, |r| r.1);
+            row.runs.push((format!(" {clock}"), clock_style));
+        }
+        row.text = row.runs.iter().map(|(t, _)| t.as_str()).collect();
+        Some((rows, row))
+    }
+
     /// The composer's own prompt row, where the words are typed: the row
     /// under its top rule, or the unframed prompt row the cursor is on.
     /// `None` while a dialog has the box's place.
@@ -871,6 +918,10 @@ fn is_option(t: &str) -> bool {
 fn is_mark(t: &str) -> bool {
     t.starts_with(['⏺', '⎿', '•', '▔', '✻', '✶', '✳', '✢', '✽'])
 }
+
+/// The shortest spinner words read as a clip of a longer thought: agy's own
+/// labels (`Thinking`, `Reading file`) open thoughts too.
+const CLIP_MIN: usize = 12;
 
 /// The shortest row the fade drops as already said: "ok" or "Done." is
 /// in every conversation, and saying it twice costs less than dropping a

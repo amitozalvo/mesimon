@@ -97,9 +97,7 @@ pub(crate) fn thought(screen: &mesimon_backend_tmux::InputScreen) -> Option<Stri
     let slot = checklist_top(rows, cols, top).unwrap_or(top);
     let spinner = above(rows, cols, slot)?;
     let text = rows[spinner].join(" ");
-    let text = text.trim_start().trim_start_matches(is_braille).trim();
-    let text = text.strip_suffix("(esc to cancel)").unwrap_or(text).trim_end();
-    let text = without_elapsed(text);
+    let (text, _) = prose_and_clock(&text);
 
     let label = text.trim_end_matches(['.', '…']).trim_end();
     let generic = ["Running command", "Reading file", "Thinking", "Calling MCP tool"]
@@ -115,6 +113,15 @@ pub(crate) fn thought(screen: &mesimon_backend_tmux::InputScreen) -> Option<Stri
         return None;
     }
     detail_text(text)
+}
+
+/// The spinner's words and its clock (`4s`, `1m 12s`, `>= 4s`), out of its
+/// rows joined: the braille frame and the cancel hint gone.
+pub fn prose_and_clock(text: &str) -> (&str, &str) {
+    let text = text.trim_start().trim_start_matches(is_braille).trim();
+    let text = text.strip_suffix("(esc to cancel)").unwrap_or(text).trim_end();
+    let prose = without_elapsed(text);
+    (prose, text[prose.len()..].trim())
 }
 
 fn without_elapsed(mut text: &str) -> &str {
@@ -180,6 +187,19 @@ mod tests {
             Some(format!("{} continues here...", "x".repeat(77)))
         );
         assert_eq!(thought(&screen(&[status, "An independent line", tip, ""])), None);
+    }
+
+    #[test]
+    fn the_clock_is_parted_from_the_words() {
+        assert_eq!(
+            prose_and_clock("⠋ Comparing the reply… 1m 12s"),
+            ("Comparing the reply…", "1m 12s")
+        );
+        assert_eq!(
+            prose_and_clock("⣿ x continues here... >= 4s"),
+            ("x continues here...", ">= 4s")
+        );
+        assert_eq!(prose_and_clock("⠙ Thinking... (esc to cancel)"), ("Thinking...", ""));
     }
 
     #[test]

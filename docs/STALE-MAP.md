@@ -56013,3 +56013,28 @@ table wider than the panel scrolls in its own box (the T-708 sideways scroll), a
 Refuted: a fixed `min-width` on the first column, which guesses a width and leaves the other
 columns splitting. Pinned in the `chat` flow: the fixture's table gains a row with a long
 result beside `integration`, and no word in any cell spans two lines (failed before the fix).
+## agy's spinner under the seam no longer repeats the thinking block's words (T-1638, 2026-12-01)
+
+On the ticket page over an agy pane, the conversation's `agy · thinking` block (T-1601) and the
+pane's braille spinner, the first live row under the seam (T-1536), showed the same thought: the
+spinner draws the last line of the planner's newest `thinking`, which `transcript_full.jsonl`
+holds once the step starts its tools.
+
+- `Shot::agy_spinner_saying` (`live.rs`) finds the spinner over agy's box as `anchor` does and
+  compares its words (`spinner::prose_and_clock`: braille frame, cancel hint and clock out) with
+  the thought's last line, whitespace and asterisks out and trailing dots trimmed: equal, or a
+  clip of 12 characters or more that opens it. Then the page draws the spinner as its frame and
+  its clock alone (`⣿ 4s`), one row however many it wrapped over (the rest leave `view`).
+- Only while the block is drawn (`Arrive::drawn_block` for this session); a tool's label
+  (`Running command...`) or a newer, still-streaming thought keeps its words.
+
+Refuted: hiding the block while the spinner says its words. The block would come and go each
+planner step (flushed, then the next step's thought), the jump T-1601 removed; the spinner row
+keeps its place and only its words change. The page's block still shows the thought's raw
+markdown asterisks (agy's spinner strips them); left as it was.
+
+**Checks.** `ui::tests::agy_spinner_saying_the_thinking_block_s_thought_keeps_only_its_clock`
+(clipped one-row and wrapped two-row spinners read `⣿ 4s` / `⣿ 1m 2s` with the words once; a
+tool label and a different thought keep theirs), `spinner::tests::the_clock_is_parted_from_the_words`;
+`cargo ut --no-fail-fast` (4,417 passed) and `agy_e2e::an_agy_seat_s_transcript_cost_context_and_quota_reach_the_board`
+(the refactored `spinner::thought`). Goldens unchanged. TUI plus one daemon helper; no post-merge suite owed.
