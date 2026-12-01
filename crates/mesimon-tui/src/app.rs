@@ -4257,6 +4257,27 @@ impl App {
         }
     }
 
+    /// Whether the mode and screen show a surface a key's tip hangs on
+    /// (T-1576): the ticket page, the transcript dialog, the note reader,
+    /// and the page with its own ask field open (T-1655), whose words are
+    /// still read while an answer is typed (the field holds no walk, so no
+    /// walked tip claims its Enter). The tip's painter and the PR preview's
+    /// fetch ask the same gate, so a tip never waits on a fetch not sent.
+    pub(crate) fn tip_surface(&self) -> bool {
+        match (&self.mode, &self.screen) {
+            (Mode::Normal, Screen::Ticket { .. }) | (Mode::Transcript { .. }, _) => true,
+            (
+                Mode::Input {
+                    purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. },
+                    ..
+                },
+                Screen::Ticket { ticket, .. },
+            ) => t == ticket,
+            (Mode::Editor(ed), _) => ed.reading,
+            _ => false,
+        }
+    }
+
     pub(crate) fn picked_link_scope(&self) -> Option<ulid::Ulid> {
         match self.mode {
             Mode::Transcript { link_idx: Some(idx), .. } => {

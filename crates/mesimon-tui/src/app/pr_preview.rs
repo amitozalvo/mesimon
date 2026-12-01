@@ -10,7 +10,7 @@ use mesimon_core::links::ForgeRef;
 use ratatui::layout::Rect;
 use ulid::Ulid;
 
-use super::{App, LinkAt, LinkTarget, Mode, ReadKey, Screen, TicketLink};
+use super::{App, LinkAt, LinkTarget, Mode, ReadKey, TicketLink};
 
 const HOVER_REST_MS: u64 = 250;
 const POLL_MS: u64 = 250;
@@ -335,7 +335,7 @@ impl App {
         view(tip)
     }
 
-    pub(super) fn pr_preview_wait(&self) -> Option<Duration> {
+    pub(crate) fn pr_preview_wait(&self) -> Option<Duration> {
         let interest = self.pr_interest.current.borrow();
         let interest = interest.as_ref()?;
         self.preview_due(interest)
@@ -343,12 +343,7 @@ impl App {
     }
 
     fn preview_due(&self, interest: &Interest) -> bool {
-        let visible = match (&self.mode, &self.screen) {
-            (Mode::Normal, Screen::Ticket { .. }) | (Mode::Transcript { .. }, _) => true,
-            (Mode::Editor(ed), _) => ed.reading,
-            _ => false,
-        };
-        visible
+        self.tip_surface()
             && self.focused
             && !self.help
             && self.tag_armed.is_none()
@@ -427,6 +422,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Screen;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};

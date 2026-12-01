@@ -1680,3 +1680,37 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
     let _ = std::fs::remove_dir_all(worker_path.parent().unwrap());
 }
+
+/// T-1655: with the page's ask field open, an uncached PR's tip under the
+/// pointer is fetched as it is on the bare page (the painter and the fetch
+/// share `App::tip_surface`), `loading…` giving way to its details; a
+/// ctrl+click on it opens it outside, the field and its words left as they
+/// were.
+#[test]
+fn a_pr_tip_fetches_and_opens_while_the_ask_field_is_open() {
+    use mesimon_core::command::PrPreview;
+    let (mut app, path) = app_saying("pr-tip-ask", "See api!66 for the retry.");
+    set_pr_inventory(&mut app);
+    app.client = Box::new(PreviewReply(PrPreview::Hit { pr: Box::new(tip_pr()) }));
+    app.opener = Some("open".into());
+    ask_open(&mut app, "half said");
+    let lines = render(&app, 120, 30);
+    let (x, y) = spot(&lines, "api!66");
+    app.pointer.set(Some((x + 2, y)));
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("loading…"), "{text}");
+    assert!(app.pr_preview_wait().is_some(), "the fetch is due under the field");
+    app.now = || 1_001_000;
+    assert!(app.poll_pr_preview(), "the fetch is sent");
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("│ Fix retry ordering"), "{text}");
+    assert!(!text.contains("loading…"), "{text}");
+    // A ctrl+click opens it outside; the field stays, its words with it.
+    mouse_press(&mut app, MouseButton::Left, KeyModifiers::CONTROL, (x + 2, y));
+    assert!(app.pending_open.take().is_some(), "opened outside: {}", app.status);
+    assert_eq!(app.status, format!("opening {}", tip_pr().url));
+    assert_eq!(asked_words(&app).as_deref(), Some("half said"));
+    assert!(matches!(app.screen, Screen::Ticket { ticket, .. } if ticket == ulid_n(3)));
+    assert_eq!(app.page_draft(ulid_n(3)), None, "nothing kept: the field holds it");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}

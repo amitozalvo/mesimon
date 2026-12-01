@@ -57293,8 +57293,11 @@ With the ticket page's ask field open (Shift+Enter), the pointer over a ticket k
 conversation above it hung no tip and a ctrl+click opened nothing: `tip::anchor` accepted the
 page only in `Mode::Normal`, and the field is `Mode::Input`.
 
-- `tip::anchor` also accepts `Mode::Input { Prompt { target: Ticket(t) } }` on `Screen::Ticket`
-  of the same ticket. Every other input (rename, composer, a column's field) still hangs none, and
+- The tip's surface is one gate, `App::tip_surface`, which now also accepts
+  `Mode::Input { Prompt { target: Ticket(t) } }` on `Screen::Ticket` of the same ticket. Both
+  `tip::anchor` (the painter) and `pr_preview::preview_due` (the PR preview's fetch) ask it: the
+  cold review found the fetch kept its own copy of the old match, so an uncached PR's tip over the
+  open field drew `loading…` forever. Every other input (rename, composer, a column's field) still hangs none, and
   help, a tag chord, the merge dialog and a selection still take the tip first. The field holds
   no walk (`cursor_link` is `None` in `Input`), so only the pointer's tip shows and it never
   claims the field's Enter; keys keep typing into the field under it.
@@ -57305,4 +57308,8 @@ page only in `Mode::Normal`, and the field is `Mode::Input`.
 **Checks.** `ui::tests::tip::a_pointed_key_hangs_its_tip_while_the_ask_field_is_open` (tip shown,
 typing continues, none over the field's row, help, a selection or a rename),
 `ui::tests::tip::a_ctrl_click_over_the_ask_field_keeps_its_words`; both red with the gate
-reverted. `cargo ut` green. TUI only, no e2e reaches it; no post-merge suite owed.
+reverted. `ui::tests::tip::a_pr_tip_fetches_and_opens_while_the_ask_field_is_open` (the fetch is
+due and sent, `loading…` becomes the details, a ctrl+click opens outside with the field and its
+words kept), red with the fetch's old match restored. `cargo ut --no-fail-fast` green; one rerun:
+`agents::codex::runtime::tests::working_relay_survives_descendant_esrch` failed once in a daemon
+run and passed alone and in the full rerun. TUI only, no e2e reaches it; no post-merge suite owed.

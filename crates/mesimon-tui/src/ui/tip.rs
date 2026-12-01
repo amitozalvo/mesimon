@@ -27,7 +27,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, AskTarget, InputPurpose, LinkTarget, Mode, PrAnchor, PrTip, Screen};
+use crate::app::{App, LinkTarget, PrAnchor, PrTip};
 use crate::rich::MarkedLink;
 use crate::theme::Theme;
 use mesimon_core::forge::PrIdentity;
@@ -230,21 +230,7 @@ fn anchor(
     {
         return None;
     }
-    let surface = match (&app.mode, &app.screen) {
-        (Mode::Normal, Screen::Ticket { .. }) | (Mode::Transcript { .. }, _) => true,
-        // The page's own ask field (T-1655): the words above it are still
-        // read while an answer is typed, so the pointer's tip stays; the
-        // field holds no walk, so no walked tip claims its Enter.
-        (
-            Mode::Input {
-                purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. }, ..
-            },
-            Screen::Ticket { ticket, .. },
-        ) => t == ticket,
-        (Mode::Editor(ed), _) => ed.reading,
-        _ => false,
-    };
-    if !surface {
+    if !app.tip_surface() {
         return None;
     }
     match app.pick_drawn() {
