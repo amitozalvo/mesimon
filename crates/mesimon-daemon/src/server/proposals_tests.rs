@@ -713,3 +713,28 @@ fn the_same_new_tier_proposed_twice_is_one_proposal_e31() {
         b.d.board.ticket(b.crown).unwrap().open_hands.iter().filter(|h| is_change(h)).count();
     assert_eq!(open, 1);
 }
+
+/// Round-2 review: a resent question back (`ResendHandAnswers` copies the
+/// clarify at its own revision, the hand's unmoved) is one question, and the
+/// proposal still reads and applies.
+#[test]
+fn a_resent_question_back_counts_once() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    b.clarify(&id);
+    let hid = id.clone();
+    b.d.save_ticket_change(b.crown, |t| {
+        let h = t.open_hands.iter_mut().find(|h| h.id == hid).unwrap();
+        let mut again = h.details.responses.last().unwrap().clone();
+        again.operation = Uuid::new_v4();
+        h.details.responses.push(again);
+        h.details.status = "waiting".into();
+    })
+    .unwrap();
+    let h = b.hand(&id);
+    assert_eq!((h.responses.len(), h.revision), (2, 2), "two copies, one question");
+    let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
+    assert_eq!(read["resp"], "proposal", "{read}");
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+}

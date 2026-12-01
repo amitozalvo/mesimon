@@ -435,12 +435,16 @@ impl Daemon {
             Err(e) => return Err(format!("the proposal could not be read: {e}")),
         };
         // The person's question back moves the hand's revision and not the
-        // body's: one per question asked since the body was written.
+        // body's: one per question asked since the body was written. A
+        // resent question (`ResendHandAnswers`) is a second response at the
+        // same revision, so questions are counted by revision.
         let clarifies = h
             .responses
             .iter()
             .filter(|r| r.kind == "clarify" && r.revision >= file.revision)
-            .count() as u64;
+            .map(|r| r.revision)
+            .collect::<std::collections::HashSet<_>>()
+            .len() as u64;
         if file.revision.checked_add(clarifies) != Some(h.revision)
             || file.ticket.is_some_and(|t| t != ticket)
         {
