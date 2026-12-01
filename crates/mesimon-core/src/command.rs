@@ -698,6 +698,48 @@ pub enum Command {
         ticket: ulid::Ulid,
         operation: uuid::Uuid,
     },
+    /// A crown's proposed setup change (T-1573), as this computer keeps it:
+    /// the proposal's body, read from its file. Local only; refused where the
+    /// body is on another of the person's computers.
+    ReadProposal {
+        ticket: ulid::Ulid,
+        hand: String,
+    },
+    /// The person's skips on a proposal (T-1573), by `proposal::Proposal::key`:
+    /// stored with it, so they outlive a closed screen, a question back, the
+    /// crown's renewal and a restart. The person's alone, at this machine.
+    SetProposalSkips {
+        ticket: ulid::Ulid,
+        hand: String,
+        revision: u64,
+        #[serde(default)]
+        skipped: Vec<String>,
+    },
+    /// The person's Apply of a crown's proposal (T-1573): `digest` is the
+    /// proposal as the screen showed it (`Proposal::digest`) and `keep` the
+    /// keys of the changes it kept. Every kept change is checked against
+    /// disk at this moment and written through the same checks a person's
+    /// own edit passes; the crown is told what was applied, skipped and held.
+    ApplyProposal {
+        ticket: ulid::Ulid,
+        hand: String,
+        revision: u64,
+        digest: String,
+        #[serde(default)]
+        keep: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        operation: uuid::Uuid,
+    },
+    /// The person's Reject of a crown's proposal (T-1573): nothing written.
+    RejectProposal {
+        ticket: ulid::Ulid,
+        hand: String,
+        revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        operation: uuid::Uuid,
+    },
     ResendHandAnswers {
         ticket: ulid::Ulid,
         operation: uuid::Uuid,
@@ -945,6 +987,13 @@ pub enum Command {
     /// `sample_agent` (`Board::crown_samples`, T-973). Local only, as every
     /// crown switch.
     SetCrownSamples {
+        on: bool,
+    },
+    /// Whether the crown may propose setup changes with `propose_change`
+    /// (`Board::crown_proposes`, T-1573), on unless a person turned it off.
+    /// Local only, as every crown switch. A proposal writes nothing; only
+    /// the person's Apply does.
+    SetCrownProposes {
         on: bool,
     },
     /// Whether a pull request someone else opened is a ticket's when its
@@ -1499,6 +1548,22 @@ pub enum Command {
         #[serde(default)]
         seen: Option<String>,
     },
+    /// Propose changes to this board's setup (T-1573): opens a hand of kind
+    /// `change` on the crown's own ticket and writes nothing else. `changes`
+    /// is the crown's shapes, read by `proposal::build`; `seen` is
+    /// `list_board`'s `setup` stamp; `id` an open proposal this one renews.
+    /// Crown only, behind `Board::crown_proposes`.
+    AgentProposeChange {
+        reason: String,
+        #[serde(default)]
+        why: String,
+        #[serde(default)]
+        changes: Vec<serde_json::Value>,
+        #[serde(default)]
+        seen: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// Merge another ticket's worktree branch, by key (T-613): the ff-only
     /// road a person's `m` and the merge train take (`Daemon::merge_ticket`),
     /// then the merged notice into its agent where the merged-notice pref is
@@ -1967,6 +2032,13 @@ impl Command {
                 m(Mutate, false, Some(*id))
             }
             SendHandAnswers { ticket,.. } | ResendHandAnswers {ticket,..} | CancelUndeliveredHandAnswers {ticket,..} => m(Mutate,false,Some(*ticket)),
+            // A crown's proposal (T-1573): the person's at this machine.
+            // A skip is a toggle, no news; Apply and Reject answer a receipt
+            // and write their own feed lines.
+            SetProposalSkips { ticket, .. }
+            | ApplyProposal { ticket, .. }
+            | RejectProposal { ticket, .. } => m(Action::ApplySetup, false, Some(*ticket)),
+            ReadProposal { .. } => m(Read, false, None),
             LowerHandById { ticket, .. } => m(Action::LowerHand, false, Some(*ticket)),
             // Chrome over the panes, not the board's history: the feed says
             // what the board did, and where the status line sits is neither.
@@ -2024,6 +2096,7 @@ impl Command {
             | SetCrownContext { .. }
             | SetCrownCost { .. }
             | SetCrownSamples { .. }
+            | SetCrownProposes { .. }
             | SetReviewedPrs { .. }
             | SetSystemPrompt { .. }
             | SetFollowUpMode { .. }
@@ -2071,6 +2144,7 @@ impl Command {
             | AgentSleepTicket { .. }
             | AgentWatchTicket { .. }
             | AgentHoldTicket { .. }
+            | AgentProposeChange { .. }
             | AgentMergeTicket { .. }
             | AgentAskTicket { .. }
             | AgentAskBoard { .. }
@@ -2724,6 +2798,31 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen: Option<String>,
     },
+    /// AgentProposeChange's receipt (T-1573): the hand the proposal rides on
+    /// (its id and revision), `opened`, `already_open` or `renewed`, each
+    /// change in the crown's own terms, and those it named that are already
+    /// so and were left out. Nothing was written but the proposal.
+    AgentProposed {
+        id: String,
+        revision: u64,
+        status: String,
+        changes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        already: Vec<String>,
+        #[serde(default)]
+        board_version: u64,
+    },
+    /// ReadProposal's answer (T-1573): the proposal's body as this computer
+    /// keeps it, the hand's revision it belongs to, and the changes new in
+    /// that revision (0-based), for the screen to mark.
+    Proposal {
+        ticket: ulid::Ulid,
+        hand: String,
+        revision: u64,
+        proposal: crate::proposal::Proposal,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        new: Vec<usize>,
+    },
     /// AgentCreateTicket's receipt: the new ticket's key (what an agent
     /// addresses a ticket by) and where it landed.
     AgentCreated {
@@ -3206,6 +3305,11 @@ pub struct AgentTicketView {
     /// in `Response::CrownRules`. Absent from routine repeat reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crown: Option<String>,
+    /// On the crowned ticket's own `full` read (T-1573): each `CROWN.md`,
+    /// global and board, by its rev (`absent` where there is none) and size,
+    /// the `base` a `propose_change` of it names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crown_docs: Vec<AgentCrownDocView>,
     /// On a worker's own read, where the board's crown started it (T-599):
     /// who merges under a crown, and what a background task left running
     /// costs (`mcp::WORKER_UNDER_CROWN`). Absent for every other reader.
@@ -3828,6 +3932,27 @@ pub struct AgentBoardView {
     /// Absent from a daemon before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon: Option<AgentDaemonView>,
+    /// The crown's read alone (T-1573): a stamp of the board's columns, its
+    /// settings and tiers and the machine's tiers, the `seen` a
+    /// `propose_change` names. It moves with any of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
+    /// The crown's read alone (T-1573): each column's settings that differ
+    /// from a new column's, by the keys the column file spells, so a
+    /// proposal can read what a column does before it changes it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub column_settings:
+        std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+}
+
+/// One `CROWN.md` as the crown reads it for a proposal (T-1573).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCrownDocView {
+    pub scope: CrownScope,
+    /// `proposal::rev_stamp` of the file, or `absent`.
+    pub rev: String,
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 /// `list_board`'s `daemon` (T-941). A fact, never advice: nothing here
@@ -5234,6 +5359,7 @@ mod tests {
             crowned: None,
             watched: false,
             crown: None,
+            crown_docs: vec![],
             under_crown: None,
             background: None,
             state: None,

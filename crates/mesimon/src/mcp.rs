@@ -217,6 +217,9 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         ToolCall::HoldTicket { key, hold, seen } => {
             Command::AgentHoldTicket { key, hold, seen: Some(seen) }
         }
+        ToolCall::ProposeChange { reason, why, changes, seen, id } => {
+            Command::AgentProposeChange { reason, why, changes, seen: Some(seen), id }
+        }
         ToolCall::AskAgent { key, text, seen, plan, deliver, expect_secs } => {
             Command::AgentAskTicket { key, text, seen: Some(seen), plan, deliver, expect_secs }
         }
@@ -472,6 +475,23 @@ fn render(resp: Response) -> Value {
             }
             put(&mut body, "merge", merge);
             put(&mut body, "seen", seen);
+            text(&body)
+        }
+        // The crown's proposed setup change (T-1573): the hand it rides on,
+        // each change in the crown's own terms, and those already so. The
+        // answer arrives on that hand; nothing is written before it.
+        Response::AgentProposed { id, revision, status, changes, already, .. } => {
+            let mut body = json!({
+                "id": id,
+                "revision": revision,
+                "status": status,
+                "changes": changes,
+                "detail": "A hand on this ticket. Nothing is written until the person applies; \
+                           what was applied, skipped or held arrives as its answer.",
+            });
+            if !already.is_empty() {
+                body["already"] = json!(already);
+            }
             text(&body)
         }
         // The crown's ask (T-413): held on the card until a person sends it,
@@ -1053,7 +1073,11 @@ mod tests {
         assert_eq!(refused["content"].as_array().unwrap().len(), 1);
         let err_text = refused["content"][0]["text"].as_str().unwrap();
         assert!(err_text.starts_with("no such column: NOPE\n\n"), "{err_text}");
-        assert!(err_text.contains(&rules));
+        // The rules ride as JSON after the refusal: compared decoded, since
+        // the shapes they carry (T-1573) hold quotes the JSON escapes.
+        let json = err_text.rsplit_once('\n').map(|(_, j)| j).unwrap();
+        let tail: Value = serde_json::from_str(json).unwrap();
+        assert_eq!(tail["crown_rules"], rules, "{err_text}");
         assert!(
             !err_text.contains("crown_notes") && !err_text.contains("Standing ledger"),
             "refusals must not disclose crown notes: {err_text}"

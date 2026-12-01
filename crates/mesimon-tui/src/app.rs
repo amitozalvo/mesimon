@@ -11442,6 +11442,7 @@ impl App {
             crown_context: self.board.crown_context,
             crown_cost: self.board.crown_cost,
             crown_samples: self.board.crown_samples,
+            crown_proposes: self.board.crown_proposes,
             reviewed_prs: self.board.reviewed_prs,
             column_agents: self.column_agents,
             col_naming: matches!(self.mode, Mode::ColumnSettings { naming: Some(_), .. }),
@@ -13307,6 +13308,12 @@ impl App {
                 |on| Command::SetCrownSamples { on },
                 "crown samples on ∙ sample_agent reads an agent it started",
                 "crown samples off ∙ sample_agent is refused",
+            )?,
+            Verb::CrownProposes => self.flip_board_switch(
+                |b| b.crown_proposes,
+                |on| Command::SetCrownProposes { on },
+                "crown proposes setup on ∙ only your Apply writes a change",
+                "crown proposes setup off ∙ propose_change is refused",
             )?,
             // Says the reach, not just the state: a user who turns the tools
             // off and watches a running agent go on using them has been told
@@ -23487,6 +23494,10 @@ pub(crate) mod test_support {
                     self.board.crown_samples = on;
                     Ok(Response::Ok)
                 }
+                Command::SetCrownProposes { on } => {
+                    self.board.crown_proposes = on;
+                    Ok(Response::Ok)
+                }
                 Command::SetReviewedPrs { on } => {
                     self.board.reviewed_prs = on;
                     Ok(Response::Ok)
@@ -29852,6 +29863,24 @@ mod tests {
         assert_eq!(sent.borrow().iter().filter(|r| r.contains("SetCrownSamples")).count(), 2);
     }
 
+    /// T-1573 (D3): Proposes setup sits under Samples agents, is on for a
+    /// fresh board, and toggles through its own board command.
+    #[test]
+    fn crown_proposes_setting_toggles_through_its_board_command() {
+        let (mut app, sent, _) = app_with_claude(SessionState::Sleeping, false);
+        app.settings_section = keymap::SettingsSection::Crown;
+        let idx = app.settings_row(Verb::CrownProposes);
+        assert_eq!(idx, app.settings_row(Verb::CrownSamples) + 1, "under the samples row");
+        assert!(app.ctx().crown_proposes, "on by default");
+        app.mode = Mode::Settings { idx };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(!app.board.crown_proposes && !app.ctx().crown_proposes);
+        assert!(app.status.contains("propose_change is refused"), "{}", app.status);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.board.crown_proposes && app.ctx().crown_proposes);
+        assert_eq!(sent.borrow().iter().filter(|r| r.contains("SetCrownProposes")).count(), 2);
+    }
+
     /// The Reaches boards door (T-733) sits under the crown's reads and opens
     /// the boards list; with no walk (a test app) the list is the folder row
     /// alone, a typed folder links through the board command, the linked row
@@ -29864,7 +29893,7 @@ mod tests {
         let (mut app, sent, _) = app_with_claude(SessionState::Sleeping, false);
         app.settings_section = keymap::SettingsSection::Crown;
         let idx = app.settings_row(Verb::CrownLinks);
-        assert_eq!(idx, app.settings_row(Verb::CrownSamples) + 1, "under the samples row");
+        assert_eq!(idx, app.settings_row(Verb::CrownProposes) + 1, "under the proposes row");
         app.mode = Mode::Settings { idx };
         assert_eq!(keymap::value(Verb::CrownLinks, &app.ctx()), Some(Value::Door("none".into())));
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();

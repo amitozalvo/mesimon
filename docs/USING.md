@@ -664,6 +664,15 @@ background tasks and the last 40 rows of its pane. Each is bounded and scrubbed,
 sent to the agent, and an agent you started is never read, watched or not. While the row is
 off, the crown is refused in words that name it.
 
+**Settings › Crown › Proposes setup** (on by default) lets the crown propose changes to this
+board's setup: the crown instructions (`CROWN.md`, the board's and the machine's), the agent
+tiers, and the columns and their settings. A proposal opens a hand on the crown's own ticket
+and writes nothing. You keep or skip each change, ask the crown about it, reject it, or apply
+it at the computer that holds it; a change whose target moved since the crown proposed it is
+held, never written over yours. The crown is then told what was applied, skipped and held.
+Taking the crown off its ticket withdraws its open proposals. While the row is off, the crown is
+refused in words that name it.
+
 **Settings › Crown › Reaches boards** links this board with another mesimon board on the same
 machine, so the two crowns can talk. The list shows the boards whose daemon is up right now, by
 name and folder, with who wears the crown there; Enter on one links it, and a board that is not

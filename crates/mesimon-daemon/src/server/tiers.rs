@@ -62,6 +62,17 @@ impl<T: store::MachineFile> MachineFileCache<T> {
         self.value != before
     }
 
+    /// Re-read whatever the stamp says (T-1573): an Apply reads the file
+    /// afresh. True when the value changed.
+    pub(super) fn reload_now(&mut self) -> bool {
+        if self.path.is_none() {
+            return false;
+        }
+        let before = self.value.clone();
+        self.reload();
+        self.value != before
+    }
+
     pub(super) fn save(&mut self, value: T) -> Result<(), String> {
         if self.barred {
             return Err(format!(

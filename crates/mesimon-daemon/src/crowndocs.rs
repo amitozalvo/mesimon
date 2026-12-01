@@ -303,6 +303,22 @@ impl Sampler {
         Refresh { snapshot_changed, rules_changed }
     }
 
+    /// Both files read afresh, whatever their stamps (T-1573): an Apply
+    /// checks every kept change against disk at this moment.
+    pub fn refresh_all(&mut self, paths: &Paths) -> Refresh {
+        let a = self.refresh_inner(paths, Some(CrownScope::Global));
+        let b = self.refresh_inner(paths, Some(CrownScope::Board));
+        merge_refresh(a, b)
+    }
+
+    /// The file as last read, an empty one included (T-1573): its rev, its
+    /// size on disk and its body. `None` where it is absent. A proposal's
+    /// base is this file, so a blank `CROWN.md` is a file with a rev to
+    /// replace, never one to create.
+    pub fn raw(&self, scope: CrownScope) -> Option<(u64, u64, &str)> {
+        self.docs[idx(scope)].as_ref().map(|d| (d.meta.rev, d.disk_bytes, d.text.as_str()))
+    }
+
     pub fn has_docs(&self) -> bool {
         self.docs.iter().flatten().any(|d| !d.empty)
     }

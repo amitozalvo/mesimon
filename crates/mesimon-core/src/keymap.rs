@@ -965,6 +965,10 @@ pub enum Verb {
     /// agent it started (`sample_agent`). Board state like `CrownWatches`,
     /// on by default; Enter toggles it.
     CrownSamples,
+    /// The Settings row under it (T-1573): whether the crown may propose
+    /// setup changes (`propose_change`). Board state like `CrownSamples`,
+    /// on by default; Enter toggles it.
+    CrownProposes,
     /// The Behaviour row under Merge into (T-859): whether a pull request
     /// someone else opened is a ticket's when its agent reviewed it or its
     /// `Summary` names it. Board state like `MergeInto`, on by default;
@@ -1385,6 +1389,8 @@ pub struct Ctx {
     pub crown_cost: bool,
     /// `Board::crown_samples` (T-973), for the row under those.
     pub crown_samples: bool,
+    /// `Board::crown_proposes` (T-1573), for the row under that.
+    pub crown_proposes: bool,
     /// `Board::reviewed_prs` (T-859): the Behaviour row under Merge into.
     pub reviewed_prs: bool,
     pub column_agents: bool,
@@ -6628,6 +6634,23 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
+    // Whether the crown may propose setup changes (T-1573). On by default
+    // (D3): a proposal is a hand of changes to crown rules, tiers and
+    // columns, and only the person's Apply writes them. Off,
+    // `propose_change` is refused.
+    MenuItem {
+        verb: Verb::CrownProposes,
+        label: |_| "Proposes setup".into(),
+        detail: |c| {
+            if c.crown_proposes {
+                "crown rules, tiers and columns, written only by your Apply".into()
+            } else {
+                "it proposes no change to this board's setup".into()
+            }
+        },
+        avail: always,
+        key: "",
+    },
     // The boards this one reaches (T-733): the door to the list that links
     // and unlinks them. The pairs are the machine's, read by every board's
     // daemon, so one link reaches both ways and the detail says so.
@@ -7180,6 +7203,7 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
             Verb::CrownContext,
             Verb::CrownCost,
             Verb::CrownSamples,
+            Verb::CrownProposes,
             Verb::CrownLinks,
             Verb::CrownPlaybook,
             Verb::CrownOfferPref,
@@ -7346,6 +7370,7 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::CrownContext => Value::Switch(c.crown_context),
         Verb::CrownCost => Value::Switch(c.crown_cost),
         Verb::CrownSamples => Value::Switch(c.crown_samples),
+        Verb::CrownProposes => Value::Switch(c.crown_proposes),
         Verb::CrownLinks => Value::Door(or(&c.crown_links, "none").into()),
         Verb::Import => Value::Door(c.import_word.clone()),
         Verb::CrownPlaybook => Value::Door(or(c.crown_playbook_word, "none").into()),
@@ -12721,6 +12746,7 @@ mod tests {
                     Verb::CrownContext,
                     Verb::CrownCost,
                     Verb::CrownSamples,
+                    Verb::CrownProposes,
                     Verb::CrownLinks,
                     Verb::CrownPlaybook,
                     Verb::CrownOfferPref,

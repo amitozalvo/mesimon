@@ -63,7 +63,22 @@ pub fn corpus() -> Vec<Passage> {
     out.extend(settings_passages());
     out.extend(column_passages());
     out.push(menu_passage());
+    out.push(proposal_passage());
     out
+}
+
+/// What `propose_change` takes (T-1573): the crown's shapes, the same text
+/// its own `get_ticket full` carries, so a crown that asks finds them.
+fn proposal_passage() -> Passage {
+    Passage {
+        from: "Crown › proposing a setup change".into(),
+        text: format!(
+            "The crown may propose changes to this board's setup with propose_change: crown \
+             instructions (CROWN.md), agent tiers, columns and their settings. Only a person's \
+             Apply on the board writes them (Settings › Crown › Proposes setup).\n{}",
+            crate::mcp::CHANGE_SHAPES
+        ),
+    }
 }
 
 /// The headings a person can ask about, for an empty query or one that
@@ -484,6 +499,14 @@ mod tests {
             .map(|i| format!("{}\n{}", corpus[i].from, corpus[i].text))
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// T-1573: a crown asking how to propose a change finds the shapes.
+    #[test]
+    fn a_crown_asking_how_to_propose_a_change_finds_the_shapes() {
+        let text = top_text("propose change column setting tier shapes", 2);
+        assert!(text.contains(r#"{"column":"Review","set":"#), "{text}");
+        assert!(text.contains(r#""crown_doc":"board|global""#), "{text}");
     }
 
     /// The ticket's own example: the answer names the column's Workspace

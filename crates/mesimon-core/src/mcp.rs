@@ -353,6 +353,35 @@ pub const CROWN_ROLE: &str = "This session wears the board's crown: it coordinat
 /// UTF-8 char-boundary safe, naming the resolved path when truncated.
 pub const CROWN_DOC_MAX_BYTES: usize = 4 * 1024;
 
+/// The shapes `propose_change` takes (T-1573), one change per object, as
+/// `proposal::build` reads them: in the crown's own `get_ticket full` and in
+/// `help`, so a crown that read its brief needs no further call. Facts about
+/// the board's words, never how to propose (T-930).
+pub const CHANGE_SHAPES: &str = concat!(
+    "propose_change's changes, one object each. Each crown_doc's rev and size are get_ticket full's crown_docs; ",
+    "tier ids are list_board's tiers; setup is list_board's. A column's set holds any of its ",
+    "settings, as the column file spells them, null for the default; a rule names a column, ",
+    "null for stays. Text is at most 4096 bytes, and so is the file it replaces; empty text ",
+    "removes the file. A tier's provider is fixed: a different provider is a new tier.\n",
+    r#"{"crown_doc":"board|global","text":"...","base":"<rev>|absent"}"#,
+    "\n",
+    r#"{"tier":{"name":"...","provider":"claude_code|codex|agy","model":"...","effort":"...","description":"..."},"scope":"board|machine"}"#,
+    "\n",
+    r#"{"tier":"<id>","scope":"board|machine","set":{"name|model|effort|description":"..."}}"#,
+    "\n",
+    r#"{"tier":"<id>","scope":"board|machine","remove":true}"#,
+    "\n",
+    r#"{"default_tier":"<id, or a new tier's name>|null","scope":"board|machine"}"#,
+    "\n",
+    r#"{"column":"QA","add":{"after":"Review"},"set":{"on_merged":"Done"}}"#,
+    "\n",
+    r#"{"column":"Review","set":{"on_merged":"QA","train":"merge"}}"#,
+    "\n",
+    r#"{"column":"QA","rename":"Verify"}  {"column":"QA","before":"Review"}  {"column":"Old","remove":true}"#,
+    "\n",
+    "Each change may carry a why of its own, one line.",
+);
+
 /// One user-authored `CROWN.md` file supplied to [`crown_view_with`] (T-1515).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrownDocInput<'a> {
@@ -386,7 +415,9 @@ pub fn crown_view_with(
     global: Option<CrownDocInput<'_>>,
     board: Option<CrownDocInput<'_>>,
 ) -> String {
-    let mut out = format!("{CROWN_ROLE} {CROWN_WAKES}");
+    // The shapes `propose_change` takes ride with the rules (T-1573), so a
+    // crown that read them needs no further call to propose.
+    let mut out = format!("{CROWN_ROLE} {CROWN_WAKES}\n\n{CHANGE_SHAPES}");
     if let Some(block) = global.and_then(|d| format_crown_doc("Global crown instructions", d)) {
         out.push_str("\n\n");
         out.push_str(&block);
@@ -1316,6 +1347,35 @@ pub fn tools() -> Vec<Value> {
                 "additionalProperties": false,
             },
         }),
+        // The crown's proposed setup change (T-1573): a hand of kind
+        // `change` on the crown's own ticket, its body a file; only the
+        // person's Apply writes. The shapes ride in the crown's own
+        // `get_ticket full` and in `help` (`CHANGE_SHAPES`), not here.
+        json!({
+            "name": "propose_change",
+            "description": "Shows the person changes to this board's setup (crown only, if the \
+                            board lets it: Crown proposes setup): crown instructions, agent tiers, columns and their settings. \
+                            Opens a hand on this session's ticket and writes nothing: only a \
+                            person's Apply on the board changes them, each theirs to skip. One \
+                            whose target changed since is held. The answer names what was \
+                            applied, skipped or held.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string" },
+                    "why": { "type": "string" },
+                    "changes": {
+                        "type": "array",
+                        "items": { "type": "object" },
+                        "description": "Shapes: crown rules, or help.",
+                    },
+                    "seen": { "type": "string", "description": "list_board's setup." },
+                    "id": { "type": "string", "description": "An open proposal to replace." },
+                },
+                "required": ["reason", "changes", "seen"],
+                "additionalProperties": false,
+            },
+        }),
         // The crown's sample (T-973): what the board reads of an agent the
         // crown started, at the call, off the writer thread. Says what the
         // reading is and what it is not; never when to read or what to do
@@ -1486,6 +1546,15 @@ pub enum ToolCall {
         key: String,
         hold: bool,
         seen: String,
+    },
+    /// The crown's proposed setup change (T-1573): the crown's shapes as
+    /// sent, read by the daemon (`proposal::build`).
+    ProposeChange {
+        reason: String,
+        why: String,
+        changes: Vec<Value>,
+        seen: String,
+        id: Option<String>,
     },
     AskAgent {
         key: String,
@@ -1792,6 +1861,17 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             },
             seen: word(args, "seen")?,
         }),
+        "propose_change" => Ok(ToolCall::ProposeChange {
+            reason: word(args, "reason")?,
+            why: opt_text(args, "why", "")?.unwrap_or_default(),
+            changes: match args.get("changes") {
+                Some(Value::Array(items)) => items.clone(),
+                None | Some(Value::Null) => return Err("changes is required".into()),
+                Some(other) => return Err(format!("changes must be an array, not {other}")),
+            },
+            seen: word(args, "seen")?,
+            id: opt_word(args, "id")?,
+        }),
         "ask_agent" => Ok(ToolCall::AskAgent {
             key: word(args, "key")?,
             text: text(args, "ask_agent")?,
@@ -2069,6 +2149,12 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // `SetManualMerge` itself stays below: no agent names a ticket id,
         // and a worker never decides whether its own branch lands.
         | Command::AgentHoldTicket { .. }
+        // The crown's proposed setup change (T-1573): judged by the daemon
+        // through `Action::ProposeSetup`, which only the crown passes, and
+        // behind the board's `crown_proposes` — admitted here so a refusal
+        // names the row. It writes nothing but the proposal; the person's
+        // Apply, Reject and skips stay below.
+        | Command::AgentProposeChange { .. }
         // The crown's ask (T-413): words HELD on another ticket's card until
         // a person sends them. `PromptSession` itself stays below: the
         // person's send is the road, and there is no other.
@@ -2245,6 +2331,15 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // The person's lower of one selected hand (phase 1): an asker
         // withdraws through `AgentLowerHand`, never this.
         | Command::SendHandAnswers { .. } | Command::CancelUndeliveredHandAnswers { .. } | Command::ResendHandAnswers { .. } | Command::LowerHandById { .. }
+        // A crown's proposal is the person's to skip, apply or reject, at
+        // this machine (T-1573): a crown that could apply its own proposal
+        // would be writing its own instructions. The switch is the person's
+        // as every crown switch, and the body is read by the person's screen.
+        | Command::SetProposalSkips { .. }
+        | Command::ApplyProposal { .. }
+        | Command::RejectProposal { .. }
+        | Command::ReadProposal { .. }
+        | Command::SetCrownProposes { .. }
         // Picked up at the desk is a person opening the page (T-497): an
         // agent's own start already says it started.
         | Command::OpenedTicket { .. }
@@ -2426,6 +2521,7 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentMergeTicket { .. }
         | Command::AgentWatchTicket { .. }
         | Command::AgentHoldTicket { .. }
+        | Command::AgentProposeChange { .. }
         | Command::AgentAskTicket { .. }
         | Command::AgentAskBoard { .. }
         | Command::AgentAnswerTicket { .. }
@@ -2452,6 +2548,7 @@ pub fn tier_needed_by_tool(name: &str) -> Option<AgentTools> {
         | "merge_ticket"
         | "watch_ticket"
         | "hold_ticket"
+        | "propose_change"
         | "ask_agent"
         | "ask_board"
         | "answer_agent"
@@ -2668,6 +2765,16 @@ mod tests {
                 "watch_ticket",
             ),
             (Command::AgentHoldTicket { key: "T-1".into(), hold: true, seen: None }, "hold_ticket"),
+            (
+                Command::AgentProposeChange {
+                    reason: "x".into(),
+                    why: String::new(),
+                    changes: vec![],
+                    seen: None,
+                    id: None,
+                },
+                "propose_change",
+            ),
             (Command::AgentSampleTicket { key: "T-1".into() }, "sample_agent"),
             (
                 Command::AgentAskTicket {
@@ -2776,7 +2883,7 @@ mod tests {
     #[test]
     fn exactly_twenty_two_tools() {
         let t = tools();
-        assert_eq!(t.len(), 26);
+        assert_eq!(t.len(), 27);
         let names: Vec<&str> = t.iter().filter_map(|v| v["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -2805,6 +2912,7 @@ mod tests {
                 "merge_ticket",
                 "watch_ticket",
                 "hold_ticket",
+                "propose_change",
                 "sample_agent",
                 "help"
             ]
@@ -3636,7 +3744,10 @@ mod tests {
     #[test]
     fn the_crown_s_own_view_says_what_the_crown_is_for_first() {
         let view = crown_view();
-        assert!(view.starts_with(CROWN_ROLE) && view.ends_with(CROWN_WAKES), "{view}");
+        assert!(view.starts_with(CROWN_ROLE) && view.contains(CROWN_WAKES), "{view}");
+        // T-1573: the shapes `propose_change` takes ride with the rules, last.
+        assert!(view.ends_with(&format!("{CROWN_WAKES}\n\n{CHANGE_SHAPES}")), "{view}");
+        lint_tool_text(CHANGE_SHAPES).unwrap();
         for words in [
             "wears the board's crown",
             "this session's prompts",
@@ -3918,6 +4029,55 @@ mod tests {
             lint_tool_text(text).unwrap();
         }
         assert!(serde_json::to_string(hold).unwrap().len() <= MAX_TOOL_BYTES);
+    }
+
+    /// T-1573 (R5): `propose_change` is the crown's, behind its switch, and
+    /// says it writes nothing: only the person's Apply does. Its changes
+    /// pass to the daemon as sent; the shapes are the crown's `get_ticket
+    /// full` and `help`'s, never this definition's.
+    #[test]
+    fn propose_change_says_it_writes_nothing_and_takes_the_changes_as_sent() {
+        let changes = json!([{ "column": "QA", "add": { "after": "REVIEW" } }]);
+        let args = json!({ "reason": " A QA lane ", "changes": changes, "seen": "abc" });
+        assert_eq!(
+            parse_tool_call("propose_change", &args).unwrap(),
+            ToolCall::ProposeChange {
+                reason: "A QA lane".into(),
+                why: String::new(),
+                changes: changes.as_array().unwrap().clone(),
+                seen: "abc".into(),
+                id: None,
+            }
+        );
+        for (key, bad) in [
+            ("changes", json!({})),
+            ("changes", Value::Null),
+            ("seen", json!("")),
+            ("reason", json!(1)),
+        ] {
+            let mut a = args.clone();
+            a[key] = bad.clone();
+            assert!(parse_tool_call("propose_change", &a).is_err(), "{key} {bad} refused");
+        }
+        let registry = tools();
+        let tool = registry.iter().find(|t| t["name"] == "propose_change").unwrap();
+        let description = tool["description"].as_str().unwrap();
+        for words in [
+            "crown only, if the board lets it: Crown proposes setup",
+            "writes nothing",
+            "only a person's Apply on the board changes them",
+            "held",
+        ] {
+            assert!(description.contains(words), "propose_change says {words:?}");
+        }
+        assert_eq!(tool["inputSchema"]["required"], json!(["reason", "changes", "seen"]));
+        assert_eq!(tier_needed_by_tool("propose_change"), Some(AgentTools::Full));
+        lint_tool_text(description).unwrap();
+        let bytes = serde_json::to_string(tool).unwrap().len();
+        assert!(bytes <= 840, "propose_change is {bytes} bytes");
+        for shape in ["\"crown_doc\"", "\"default_tier\"", "\"rename\"", "\"remove\":true"] {
+            assert!(CHANGE_SHAPES.contains(shape), "{shape}");
+        }
     }
 
     /// T-1068: a worker under a crown reads what its turn's end already
@@ -4518,6 +4678,13 @@ mod tests {
             Command::AgentMergeTicket { key: "T-1".into(), seen: None },
             Command::AgentWatchTicket { key: "T-1".into(), unwatch: false, seen: None },
             Command::AgentHoldTicket { key: "T-1".into(), hold: false, seen: None },
+            Command::AgentProposeChange {
+                reason: "x".into(),
+                why: String::new(),
+                changes: vec![],
+                seen: None,
+                id: None,
+            },
             Command::AgentAskTicket {
                 key: "T-1".into(),
                 text: "x".into(),
@@ -4646,6 +4813,27 @@ mod tests {
         let t = ulid::Ulid::nil();
         let s = uuid::Uuid::nil();
         let denied = vec![
+            // A crown's proposal is the person's to skip, apply or reject
+            // (T-1573), and so is the switch that lets the crown propose.
+            Command::ReadProposal { ticket: t, hand: "h".into() },
+            Command::SetProposalSkips { ticket: t, hand: "h".into(), revision: 1, skipped: vec![] },
+            Command::ApplyProposal {
+                ticket: t,
+                hand: "h".into(),
+                revision: 1,
+                digest: "d".into(),
+                keep: vec![],
+                note: None,
+                operation: s,
+            },
+            Command::RejectProposal {
+                ticket: t,
+                hand: "h".into(),
+                revision: 1,
+                note: None,
+                operation: s,
+            },
+            Command::SetCrownProposes { on: true },
             Command::UploadAttachment {
                 file: None,
                 upload: None,

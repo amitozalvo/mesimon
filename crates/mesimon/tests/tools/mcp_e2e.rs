@@ -446,6 +446,7 @@ fn agent_board_tools_tier_and_collisions() {
             "merge_ticket",
             "watch_ticket",
             "hold_ticket",
+            "propose_change",
             "sample_agent",
             // mesimon's docs (T-1105), answered by the shim itself.
             "help"

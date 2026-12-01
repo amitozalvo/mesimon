@@ -9,11 +9,11 @@
       │  Notifications       Reads context      ● on                                                             │
       │                      Reads cost         ○ off                                                            │
       │  Behaviour           Samples agents     ● on                                                             │
-      │                      Reaches boards     none ›                                                           │
-      │  Agents              Playbook           none ›                                                           │
-      │                      Starter offer      ● on                                                             │
-      │▎ Crown               Learn more…        guided tour ›                                                    │
-      │                                                                                                          │
+      │                      Proposes setup     ● on                                                             │
+      │  Agents              Reaches boards     none ›                                                           │
+      │                      Playbook           none ›                                                           │
+      │▎ Crown               Starter offer      ● on                                                             │
+      │                      Learn more…        guided tour ›                                                    │
       │  Terminal                                                                                                │
       │                                                                                                          │
       │  Usage                                                                                                   │

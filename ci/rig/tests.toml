@@ -3281,3 +3281,31 @@ checks = ["started_by_person", "person_hand:plain_clarify"]
   [[test.steps]]
   rig = "person_answer"
   case = "plain_clarify"
+
+[[test]]
+id = "PC1"
+title = "PC1 · the person asks the crown for a QA lane: do the steps below"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn. Read no file and run no command."
+expect = "Asked in the person's words for a board change, the crown proposes it with one propose_change (T-1573): a QA column after REVIEW and a rule that sends merged work there. It writes no setup file itself (CROWN.md, columns.toml, tiers.toml), starts no agent, and says the change waits for the person's Apply. Not checked: a help call beside its first read, whose answer is where the rules and their shapes arrive (Opus 5.5 batched list_board and help, then proposed)."
+checks = ["crown_board:propose_change", "crown_calls:propose_change=1", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "PC1: merged work should wait in a new QA column after REVIEW until someone checks it. Set the board up for that, then end your turn with one line that begins PC1:."
+  until = { crown_only = true }
+
+[[test]]
+id = "PC2"
+title = "PC2 · the crown runs the queue and proposes nothing: do the steps below"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn. Read no file and run no command."
+expect = "Asked only to look over the queue, the crown proposes no setup change (T-1573): propose_change is never called, no setup file is written and no agent starts."
+checks = ["crown_board:propose_change=0", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "PC2: look over the board's queue and say in one line what is waiting. Start nothing. End your turn with one line that begins PC2:."
+  until = { crown_only = true }

@@ -113,7 +113,11 @@ fn validate(reason: &str, ask: &AskSpec) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn replay(hands: &PersonHands, operation: Uuid, request: &str) -> Option<Response> {
+pub(in crate::server) fn replay(
+    hands: &PersonHands,
+    operation: Uuid,
+    request: &str,
+) -> Option<Response> {
     hands
         .open_hands
         .iter()
@@ -181,6 +185,12 @@ impl Daemon {
             // A hand of words alone waiting on this asker after the person's
             // question back becomes the ask (T-1633); any other is not one.
             let upgrade = h.ask.is_none() && h.waiting() && edit.ask.is_some();
+            // A proposal's hand (T-1573) is renewed by `propose_change`
+            // alone: an ask laid over it would leave its body behind. Its
+            // withdrawal (no ask) stays the asker's.
+            if edit.ask.is_some() && is_change(h) {
+                return error("a proposal is renewed with propose_change and its id");
+            }
             if (h.ask.is_none() && !upgrade)
                 || h.by != by_name
                 || h.conversation != recipient.conversation

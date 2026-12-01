@@ -21,6 +21,15 @@ here.**
 4. The sender: a `Verb` in the TUI (next recipe) or a tool in `mesimon/src/mcp.rs`.
 5. An e2e if it touches a pane or the disk.
 
+**An MCP tool** (T-1573 named the places): the `tools()` entry (lint-clean, inside
+`MAX_TOOL_BYTES`), a `ToolCall` variant and its `parse_tool_call` arm, `agent_allows`,
+`tier_needed_by` and `tier_needed_by_tool`, and the registry tests (`exactly_twenty_two_tools`'s
+count and names, the tier table's `calls`, `every_tool_has_an_allowed_command`) in
+`core/src/mcp.rs`; `mesimon/src/mcp.rs`'s `ToolCall` → `Command` map and its rendering of the
+daemon's `Response`; `handle_agent`'s arm and the agent-command list beside `handle` in
+`daemon/src/server.rs`; agy's eager list or its lazy-tools comment (`daemon/src/agents/agy.rs`);
+`tests/tools/mcp_e2e.rs`'s `tools/list`; and a rig case (AGENTS.md).
+
 **A key binding:**
 1. `core/src/keymap.rs`: a `Binding` in that scope's list (keys, `avail` over `Ctx`, `hint`,
    `mutates`) and a `Verb`. A fact `Ctx` lacks is a field on it — `Ctx` derives `Default`, so

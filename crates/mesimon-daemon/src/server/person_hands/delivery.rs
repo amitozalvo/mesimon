@@ -33,7 +33,13 @@ impl Daemon {
             operation,
             dest: first.recipient.clone()?,
             pane: first.pane.clone(),
-            words: mesimon_core::person_hand::compose_batch(members.iter().copied()),
+            // A question back about a proposal quotes it from its file
+            // (T-1573), the same bytes for the paste and for the evidence.
+            words: members
+                .iter()
+                .map(|(h, r)| self.hand_answer_words(h, r))
+                .collect::<Vec<_>>()
+                .join("\n"),
             checks: members
                 .iter()
                 .filter_map(|(h, r)| forge_check(h.ask.as_ref()?, &r.kind, &r.text))

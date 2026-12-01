@@ -1,0 +1,900 @@
+//! A crown's proposed setup change (T-1573, slice S2): the daemon's half.
+//!
+//! The crown's `propose_change` opens a hand of kind `change` on its own
+//! ticket and writes the proposal's body to `.mesimon/board/proposals/<hand
+//! id>.json` (`store::proposals`); nothing of the board moves. The person
+//! skips, applies or rejects it at this machine (`Action::ApplySetup`): an
+//! Apply reads every target afresh, lays the kept changes on a clone with
+//! `proposal::plan` (the functions a person's own edits call) and writes
+//! what stands, each write checked, before the crown is told what was
+//! applied, skipped and held through the hand's ordinary answer road.
+
+use super::*;
+use crate::store::proposals::{self as files, Outcome, PreImage, ProposalFile};
+use mesimon_core::command::{AgentCrownDocView, CrownScope};
+use mesimon_core::person_hand::{
+    self as person_hand, is_change, AskSpec, AskState, HandOperation, HandReceipt, HandResponse,
+    OpenHand, PersonHands, MAX_OPEN,
+};
+use mesimon_core::proposal::{self, ColRef, Doc, Input, Op, Plan, Proposal, Verdict, World};
+use mesimon_core::structure::Parts;
+use mesimon_core::tier::{MachineTiers, TierScope};
+use serde_json::{json, Map, Value};
+use ulid::Ulid;
+use uuid::Uuid;
+
+/// The most proposals one crown holds open at once (the proposal's "no
+/// nagging"): a third is refused until one is answered or renewed.
+pub(super) const MAX_OPEN_PROPOSALS: usize = 2;
+
+/// The refusal while the person turned *Proposes setup* off (E2).
+pub(super) const PROPOSES_OFF: &str =
+    "Settings → Crown → Proposes setup is off; a person turns it on, or makes the change";
+
+/// Where the body is on another of the person's computers (E34).
+pub(super) const ELSEWHERE: &str = "this proposal is on another computer: apply it there";
+
+/// A proposal that moved between the screen's draw and the press (E23).
+pub(super) const CHANGED: &str = "this proposal changed since it was shown ∙ look again";
+
+/// Whether `h` is a proposal still waiting on the person or the crown: not
+/// yet applied, rejected or withdrawn.
+fn live(h: &OpenHand) -> bool {
+    is_change(h)
+        && !h.responses.last().is_some_and(|r| matches!(r.kind.as_str(), "applied" | "rejected"))
+}
+
+fn error(message: impl Into<String>) -> Response {
+    Response::Err { message: message.into() }
+}
+
+/// Whether change `op` touches the board's columns.
+fn column_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::NewColumn { .. }
+            | Op::RenameColumn { .. }
+            | Op::PlaceColumn { .. }
+            | Op::Setting { .. }
+            | Op::Target { .. }
+            | Op::RemoveColumn { .. }
+    )
+}
+
+fn stamp_of(rev: Option<u64>) -> String {
+    rev.map_or_else(|| "absent".into(), proposal::rev_stamp)
+}
+
+/// The proposal's own words for a plan that cannot stand: each held or
+/// refused change by its number, the board's sentence after it.
+fn held_words(p: &Proposal, plan: &Plan) -> String {
+    let rows: Vec<String> = plan
+        .verdicts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| match v {
+            Verdict::Held(why) | Verdict::Refused(why) => {
+                Some(format!("change {}: {} ({why})", i + 1, proposal::line(p, i)))
+            }
+            _ => None,
+        })
+        .collect();
+    format!("nothing applied ∙ {}", rows.join("; "))
+}
+
+impl Daemon {
+    /// `list_board`'s `setup` for the crown (T-1573): the board's columns,
+    /// its settings and tiers, and the machine's tiers. A `propose_change`
+    /// names it, and one read before any of them moved is refused (E3).
+    pub(super) fn setup_stamp(&self) -> String {
+        let parts = Parts { columns: true, tags: false, settings: true };
+        let board = mesimon_core::structure::digest(&self.board, parts);
+        let machine = serde_json::to_string(&self.machine_tiers.value).unwrap_or_default();
+        let bytes = board.bytes().chain([0u8]).chain(machine.bytes());
+        format!("{:016x}", mesimon_core::text::fnv1a(bytes))
+    }
+
+    /// Each column's settings that differ from a new column's, in the keys
+    /// the column file spells (T-1573): what a proposal reads first.
+    pub(super) fn column_setting_views(
+        &self,
+    ) -> std::collections::BTreeMap<String, Map<String, Value>> {
+        let fresh = mesimon_core::board::ColumnSettings::default();
+        self.board
+            .sorted_columns()
+            .into_iter()
+            .filter_map(|c| {
+                let set: Map<String, Value> = proposal::SETTINGS
+                    .iter()
+                    .filter_map(|s| {
+                        let v = proposal::setting(&c.settings, s.key);
+                        (v != proposal::setting(&fresh, s.key)).then(|| (s.key.to_string(), v))
+                    })
+                    .collect();
+                (!set.is_empty()).then(|| (c.name.clone(), set))
+            })
+            .collect()
+    }
+
+    /// Each `CROWN.md` as a proposal names it (T-1573): read off the
+    /// unfiltered slot, so a blank file has a rev to replace.
+    pub(super) fn proposal_doc_views(&self) -> Vec<AgentCrownDocView> {
+        [CrownScope::Global, CrownScope::Board]
+            .into_iter()
+            .map(|scope| {
+                let raw = self.crown_docs.raw(scope);
+                AgentCrownDocView {
+                    scope,
+                    rev: stamp_of(raw.map(|r| r.0)),
+                    bytes: raw.map_or(0, |r| r.1),
+                }
+            })
+            .collect()
+    }
+
+    fn proposal_doc(&self, scope: CrownScope) -> Doc<'_> {
+        match self.crown_docs.raw(scope) {
+            Some((rev, bytes, text)) => Doc { rev: Some(rev), bytes, text },
+            None => Doc::default(),
+        }
+    }
+
+    /// What a proposal is read against, as it stands now.
+    fn proposal_world(&self) -> World<'_> {
+        World {
+            board: &self.board,
+            machine: &self.machine_tiers.value,
+            global: self.proposal_doc(CrownScope::Global),
+            doc: self.proposal_doc(CrownScope::Board),
+        }
+    }
+
+    /// Both `CROWN.md` files and `tiers.toml` read afresh, whatever their
+    /// stamps say: a proposal and an Apply check against disk now.
+    fn refresh_setup(&mut self) {
+        let docs = self.crown_docs.refresh_all(&self.paths);
+        if docs.rules_changed {
+            self.crown_rules.forget(None);
+        }
+        let tiers = self.machine_tiers.reload_now();
+        if docs.snapshot_changed || tiers {
+            self.broadcast();
+        }
+    }
+
+    /// `propose_change` (T-1573): the crown's proposal, read and checked
+    /// against the board as it is, its body written, then its hand opened.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn agent_propose_change(
+        &mut self,
+        ticket: Ulid,
+        session: Uuid,
+        reason: &str,
+        why: &str,
+        changes: &[Value],
+        seen: Option<String>,
+        id: Option<String>,
+    ) -> Response {
+        let by = Principal::Agent { session };
+        let crown = self.board.is_crowned(ticket);
+        if !crown {
+            return error(self.crown_refusal(ticket, "the board's setup"));
+        }
+        if !self.board.crown_proposes {
+            return error(PROPOSES_OFF);
+        }
+        if let Decision::Deny { reason } =
+            authorize(&by, &Action::ProposeSetup { crown }, &Resource::Board)
+        {
+            return error(format!("denied: {reason}"));
+        }
+        if let Some(message) = self.team_viewer_refusal() {
+            return error(message);
+        }
+        let Some(recipient) = self.hand_recipient(session) else {
+            return error("original conversation unavailable");
+        };
+        let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
+            return error("ticket is unavailable");
+        };
+        let mut hands = t.person_hands();
+        self.refresh_setup();
+        match seen {
+            None => return error("seen is required: list_board's setup"),
+            Some(s) if s != self.setup_stamp() => {
+                return error(
+                    "the board's setup changed since it was read; read list_board again for setup",
+                )
+            }
+            Some(_) => {}
+        }
+        let world = self.proposal_world();
+        let built = match proposal::build(Input { reason, why, changes }, &world, &mut || {
+            Ulid::new().to_string()
+        }) {
+            Ok(b) => b,
+            Err(message) => return error(message),
+        };
+        let mut body = built.proposal;
+        if body.changes.iter().any(|c| column_op(&c.op)) {
+            if let Err(message) = self.team_column_proposal() {
+                return error(message);
+            }
+        }
+        let by_name = by.note_author();
+        let now = now_ms();
+        let mine =
+            |h: &OpenHand| live(h) && h.by == by_name && h.conversation == recipient.conversation;
+        let (idx, status, new) = if let Some(id) = id {
+            let Some(idx) = hands.open_hands.iter().position(|h| h.id == id) else {
+                return error("no open proposal has that id");
+            };
+            if !mine(&hands.open_hands[idx]) {
+                return error("that hand is not this session's open proposal");
+            }
+            let old = match files::read(&self.paths, &id) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return error(ELSEWHERE),
+                Err(e) => return error(format!("the proposal could not be read: {e}")),
+            };
+            let new = proposal::renew(&old.proposal, &mut body);
+            if old.proposal.digest() == body.digest() {
+                (idx, "already_open", old.new)
+            } else {
+                let idx = if hands.open_hands[idx].waiting() {
+                    hands.renew(idx, now)
+                } else {
+                    hands.open_hands[idx].details.revision += 1;
+                    idx
+                };
+                (idx, "renewed", new)
+            }
+        } else {
+            let open: Vec<usize> =
+                (0..hands.open_hands.len()).filter(|&i| mine(&hands.open_hands[i])).collect();
+            let same = open.iter().copied().find(|&i| {
+                files::read(&self.paths, &hands.open_hands[i].id)
+                    .is_ok_and(|f| f.proposal.digest() == body.digest())
+            });
+            if let Some(i) = same {
+                (i, "already_open", Vec::new())
+            } else {
+                if open.len() >= MAX_OPEN_PROPOSALS {
+                    return error(format!(
+                        "{MAX_OPEN_PROPOSALS} proposals are open: renew one by its id, or wait \
+                         for the person's answer"
+                    ));
+                }
+                if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
+                    return error("nine hands are open");
+                }
+                hands.open_hands.push(OpenHand {
+                    id: person_hands::fresh_id(),
+                    reason: String::new(),
+                    by: by_name.clone(),
+                    at_ms: now,
+                    details: AskState {
+                        revision: 1,
+                        conversation: recipient.conversation.clone(),
+                        ..Default::default()
+                    },
+                });
+                (hands.open_hands.len() - 1, "opened", Vec::new())
+            }
+        };
+        let hand = &mut hands.open_hands[idx];
+        if status != "already_open" {
+            hand.reason = body.reason.clone();
+            hand.details.ask = Some(AskSpec {
+                kind: proposal::KIND.into(),
+                why: body.why.clone(),
+                options: Vec::new(),
+                url: None,
+                context_url: None,
+                recommend: None,
+                forge_target: None,
+            });
+            hand.details.status = "open".into();
+            let file = ProposalFile {
+                ticket: Some(ticket),
+                hand: hand.id.clone(),
+                revision: hand.revision,
+                proposal: body.clone(),
+                new,
+                ..Default::default()
+            };
+            if let Err(e) = files::write(&self.paths, &file) {
+                return error(format!("the proposal could not be saved: {e:#}"));
+            }
+        }
+        let (hand_id, revision) = (hand.id.clone(), hand.revision);
+        let lines = (0..body.changes.len()).map(|i| proposal::line(&body, i)).collect();
+        if status != "already_open" {
+            if let Err(e) = self.save_person_hands(ticket, hands) {
+                return error(e);
+            }
+            self.feed.board(by.actor(), "propose_change", Some(ticket));
+            let detail = format!("{} ∙ {} changes", body.reason, body.changes.len());
+            self.record_crown_act(
+                ticket,
+                ticket,
+                "proposed setup",
+                now,
+                ActExtra { detail, ..Default::default() },
+            );
+        }
+        Response::AgentProposed {
+            id: hand_id,
+            revision,
+            status: status.into(),
+            changes: lines,
+            already: built.already,
+            board_version: self.board_version,
+        }
+    }
+
+    /// One open proposal at `revision`, with its hands and its body: the
+    /// check every person command makes first.
+    fn open_proposal(
+        &self,
+        ticket: Ulid,
+        hand: &str,
+        revision: Option<u64>,
+    ) -> Result<(PersonHands, usize, ProposalFile), String> {
+        let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
+            return Err("ticket unavailable".into());
+        };
+        let hands = t.person_hands();
+        let Some(idx) = hands.open_hands.iter().position(|h| h.id == hand && is_change(h)) else {
+            return Err("no open proposal has that id".into());
+        };
+        let h = &hands.open_hands[idx];
+        if !live(h) {
+            return Err("this proposal was already answered".into());
+        }
+        if revision.is_some_and(|r| r != h.revision) {
+            return Err(CHANGED.into());
+        }
+        let file = match files::read(&self.paths, hand) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ELSEWHERE.into()),
+            Err(e) => return Err(format!("the proposal could not be read: {e}")),
+        };
+        if file.revision != h.revision || file.ticket.is_some_and(|t| t != ticket) {
+            return Err(CHANGED.into());
+        }
+        Ok((hands, idx, file))
+    }
+
+    /// `ReadProposal`: the body for the person's screen.
+    pub(super) fn read_proposal(&self, ticket: Ulid, hand: &str) -> Response {
+        match self.open_proposal(ticket, hand, None) {
+            Ok((hands, idx, file)) => Response::Proposal {
+                ticket,
+                hand: hand.to_string(),
+                revision: hands.open_hands[idx].revision,
+                proposal: file.proposal,
+                new: file.new,
+            },
+            Err(message) => error(message),
+        }
+    }
+
+    /// `SetProposalSkips`: the person's skips, kept with the proposal.
+    pub(super) fn set_proposal_skips(
+        &mut self,
+        ticket: Ulid,
+        hand: &str,
+        revision: u64,
+        skipped: Vec<String>,
+    ) -> Response {
+        let (hands, idx, mut file) = match self.open_proposal(ticket, hand, Some(revision)) {
+            Ok(x) => x,
+            Err(message) => return error(message),
+        };
+        // A question back on its way quotes the skips as they were.
+        if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
+            return error("a question about this proposal is on its way to the crown");
+        }
+        let keys = file.proposal.keys();
+        if let Some(k) = skipped.iter().find(|k| !keys.contains(k)) {
+            return error(format!("no change {k} in this proposal"));
+        }
+        let mut next: Vec<String> = Vec::new();
+        for k in skipped {
+            if !next.contains(&k) {
+                next.push(k);
+            }
+        }
+        if next == file.proposal.skipped {
+            return Response::Ok;
+        }
+        file.proposal.skipped = next;
+        if let Err(e) = files::write(&self.paths, &file) {
+            return error(format!("the proposal could not be saved: {e:#}"));
+        }
+        self.broadcast();
+        Response::Ok
+    }
+
+    /// Where the crown that proposed hears the answer: its conversation,
+    /// here or on another of the person's computers.
+    fn proposal_recipient(&self, ticket: Ulid, h: &OpenHand) -> Option<person_hand::Recipient> {
+        let sid: Uuid = h.by.strip_prefix("agent:")?.parse().ok()?;
+        self.hand_recipient(sid)
+            .or_else(|| self.seat_remote_recipient(ticket, sid, &h.conversation))
+            .filter(|d| d.conversation == h.conversation)
+    }
+
+    /// The answer queued on the hand: its words the outcome, the person's
+    /// note after them, delivered as any answer is.
+    #[allow(clippy::too_many_arguments)]
+    fn answer_proposal(
+        &mut self,
+        ticket: Ulid,
+        mut hands: PersonHands,
+        idx: usize,
+        kind: &str,
+        text: String,
+        note: Option<String>,
+        operation: Uuid,
+        request: String,
+    ) -> Response {
+        let dest = self.proposal_recipient(ticket, &hands.open_hands[idx]);
+        let now = now_ms();
+        let h = &mut hands.open_hands[idx];
+        let status = if dest.is_some() { "queued" } else { "asker_unavailable" };
+        h.details.responses.push(HandResponse {
+            kind: kind.into(),
+            text,
+            operation,
+            revision: h.revision,
+            recipient: dest,
+            position: 0,
+            queued_ms: now,
+            frame: None,
+            pane: None,
+            note,
+            wire_key: None,
+            sent_ms: None,
+        });
+        h.details.revision += 1;
+        h.details.status = status.into();
+        let receipt = HandReceipt {
+            id: h.id.clone(),
+            revision: h.revision,
+            status: status.into(),
+            route: "person".into(),
+        };
+        h.details.operations.push(HandOperation { operation, request, receipt: receipt.clone() });
+        match self.save_person_hands(ticket, hands) {
+            Ok(()) => Response::HandReceipt { receipt },
+            Err(e) => error(e),
+        }
+    }
+
+    fn note_ok(note: &Option<String>) -> Result<Option<String>, String> {
+        match note.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(n)
+                if n.len() <= 512
+                    && !n.contains('\n')
+                    && mesimon_core::text::scrub_text(n) == n =>
+            {
+                Ok(Some(n.to_string()))
+            }
+            Some(_) => Err("a note is one readable line".into()),
+        }
+    }
+
+    /// `RejectProposal`: nothing written; the crown is told.
+    pub(super) fn reject_proposal(
+        &mut self,
+        ticket: Ulid,
+        hand: &str,
+        revision: u64,
+        note: Option<String>,
+        operation: Uuid,
+    ) -> Response {
+        let note = match Self::note_ok(&note) {
+            Ok(n) => n,
+            Err(m) => return error(m),
+        };
+        let request = json!(["reject", hand, revision, note]).to_string();
+        if let Some(t) = self.board.ticket(ticket) {
+            if let Some(r) = person_hands::answers::replay(&t.person_hands(), operation, &request) {
+                return r;
+            }
+        }
+        let (hands, idx, mut file) = match self.open_proposal(ticket, hand, Some(revision)) {
+            Ok(x) => x,
+            Err(message) => return error(message),
+        };
+        file.outcome = Some(Outcome {
+            kind: "rejected".into(),
+            at_ms: now_ms(),
+            revision,
+            applied: Vec::new(),
+            text: proposal::REJECTED.into(),
+        });
+        if let Err(e) = files::write(&self.paths, &file) {
+            return error(format!("the proposal could not be saved: {e:#}"));
+        }
+        let resp = self.answer_proposal(
+            ticket,
+            hands,
+            idx,
+            "rejected",
+            proposal::REJECTED.into(),
+            note,
+            operation,
+            request,
+        );
+        if matches!(resp, Response::HandReceipt { .. }) {
+            self.feed.board_outcome("local", "reject_proposal", Some(ticket), "rejected");
+        }
+        resp
+    }
+
+    /// What change `i` replaces, for undo (D9), read before any write.
+    fn pre_image(&self, p: &Proposal, i: usize) -> Value {
+        let tier_of = |scope: TierScope, id: &str| -> Value {
+            let list = match scope {
+                TierScope::Machine => &self.machine_tiers.value.tiers,
+                TierScope::Board => &self.board.tiers,
+            };
+            list.iter().find(|t| t.id == id).map_or(Value::Null, |t| json!(t))
+        };
+        let column = |r: &ColRef| -> Value {
+            let ColRef::Name(name) = r else { return Value::Null };
+            let order = self.board.sorted_columns().iter().position(|c| c.name == *name);
+            self.board.column(name).map_or(Value::Null, |c| json!({ "column": c, "order": order }))
+        };
+        match &p.changes[i].op {
+            Op::CrownDoc { scope, .. } => {
+                let raw = self.crown_docs.raw(*scope);
+                json!({
+                    "rev": stamp_of(raw.map(|r| r.0)),
+                    "bytes": raw.map_or(0, |r| r.1),
+                    "text": raw.map_or("", |r| r.2),
+                })
+            }
+            Op::TierField { scope, id, .. } | Op::RemoveTier { scope, id, .. } => {
+                tier_of(*scope, id)
+            }
+            Op::DefaultTier { scope, .. } => json!({
+                "id": match scope {
+                    TierScope::Machine => self.machine_tiers.value.default_tier.clone(),
+                    TierScope::Board => self.board.default_tier.clone(),
+                },
+                "provider": self.board.agent_provider,
+            }),
+            Op::NewTier { .. } | Op::NewColumn { .. } => Value::Null,
+            Op::RenameColumn { col, .. }
+            | Op::PlaceColumn { col, .. }
+            | Op::Setting { col, .. }
+            | Op::Target { col, .. }
+            | Op::RemoveColumn { col } => column(col),
+        }
+    }
+
+    /// `ApplyProposal`: the person's Apply, on the writer in one message.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_proposal(
+        &mut self,
+        ticket: Ulid,
+        hand: &str,
+        revision: u64,
+        digest: &str,
+        keep: Vec<String>,
+        note: Option<String>,
+        operation: Uuid,
+    ) -> Response {
+        let note = match Self::note_ok(&note) {
+            Ok(n) => n,
+            Err(m) => return error(m),
+        };
+        let request = json!(["apply", hand, revision, digest, keep, note]).to_string();
+        if let Some(t) = self.board.ticket(ticket) {
+            if let Some(r) = person_hands::answers::replay(&t.person_hands(), operation, &request) {
+                return r;
+            }
+        }
+        let (hands, idx, mut file) = match self.open_proposal(ticket, hand, Some(revision)) {
+            Ok(x) => x,
+            Err(message) => return error(message),
+        };
+        if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
+            return error("a question about this proposal is on its way to the crown");
+        }
+        if !self.board.is_crowned(ticket) {
+            return error("this ticket no longer wears the crown: nothing applied");
+        }
+        let p = file.proposal.clone();
+        if p.digest() != digest {
+            return error(CHANGED);
+        }
+        let keys = p.keys();
+        if let Some(k) = keep.iter().find(|k| !keys.contains(k)) {
+            return error(format!("no change {k} in this proposal"));
+        }
+        if keep.iter().any(|k| p.skipped.contains(k)) {
+            return error(CHANGED);
+        }
+        if keep.is_empty() {
+            return error("no change is kept: reject the proposal instead");
+        }
+        let kept: Vec<bool> = keys.iter().map(|k| keep.contains(k)).collect();
+        self.refresh_setup();
+        let world = self.proposal_world();
+        let plan = proposal::plan(&p, &kept, &world);
+        if !plan.stands() {
+            return error(held_words(&p, &plan));
+        }
+        // Everything that could refuse is asked before the first write, so a
+        // refusal writes nothing at all (review fix 4).
+        let parts = Parts { columns: true, tags: false, settings: true };
+        let board_moves = mesimon_core::structure::digest(&plan.board, parts)
+            != mesimon_core::structure::digest(&self.board, parts);
+        let machine_moves = plan.writes_machine(&world);
+        let tickets_move = !plan.tickets.is_empty();
+        let applying =
+            |i: usize| matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo));
+        if (board_moves || tickets_move) && self.columns_barred {
+            return error(self.barred_message("columns"));
+        }
+        if machine_moves && self.machine_tiers.barred {
+            return error(format!(
+                "{} could not be read and is being preserved — nothing was changed",
+                <MachineTiers as store::MachineFile>::FILE
+            ));
+        }
+        for (i, c) in p.changes.iter().enumerate() {
+            if !matches!(plan.verdicts.get(i), Some(Verdict::Apply)) {
+                continue;
+            }
+            if let Op::RemoveColumn { col: ColRef::Name(name) } = &c.op {
+                if self.grace.values().any(|g| g.ticket.column == *name) {
+                    return error(format!(
+                        "change {}: a ticket just deleted from {name} can still come back — \
+                         wait for the undo band",
+                        i + 1
+                    ));
+                }
+            }
+            if column_op(&c.op) {
+                if let Err(message) = self.team_column_proposal() {
+                    return error(format!("change {}: {message}", i + 1));
+                }
+            }
+        }
+        let renames: Vec<(String, String)> = p
+            .changes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| matches!(plan.verdicts.get(*i), Some(Verdict::Apply)))
+            .filter_map(|(_, c)| match &c.op {
+                Op::RenameColumn { col: ColRef::Name(from), to } => {
+                    Some((from.clone(), to.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let pre: Vec<PreImage> = (0..p.changes.len())
+            .filter(|&i| applying(i))
+            .map(|i| PreImage { change: i, before: self.pre_image(&p, i) })
+            .collect();
+        let rows: Vec<String> = (0..p.changes.len())
+            .filter(|&i| matches!(plan.verdicts.get(i), Some(Verdict::Apply)))
+            .map(|i| {
+                let r = proposal::row(&p, i, &world);
+                format!("change {}: {} › {}: {} → {}", i + 1, r.section, r.label, r.before, r.after)
+            })
+            .collect();
+        let docs_before: Vec<(CrownScope, String, u64)> = plan
+            .docs
+            .iter()
+            .map(|d| {
+                let raw = self.crown_docs.raw(d.scope);
+                (d.scope, stamp_of(raw.map(|r| r.0)), raw.map_or(0, |r| r.1))
+            })
+            .collect();
+        let Plan { verdicts, board: next, machine, docs, tickets } = plan;
+
+        // 1. `CROWN.md`, each by its rev, through `DocDir`.
+        let mut landed: Vec<&str> = Vec::new();
+        for (d, (scope, before, bytes)) in docs.into_iter().zip(docs_before) {
+            let (resp, r) = match d.expected {
+                Some(rev) => self.crown_docs.write(&self.paths, d.scope, d.text, Some(rev)),
+                None => self.crown_docs.create(&self.paths, d.scope, d.text),
+            };
+            if r.rules_changed {
+                self.crown_rules.forget(None);
+            }
+            if r.snapshot_changed || matches!(resp, Response::CrownDocWritten { .. }) {
+                self.broadcast();
+            }
+            match resp {
+                Response::Err { message } => return self.apply_stopped(&landed, &message),
+                _ => {
+                    let after = stamp_of(self.crown_docs.raw(scope).map(|r| r.0));
+                    let size = self.crown_docs.raw(scope).map_or(0, |r| r.1);
+                    self.feed.board_detail(
+                        "local",
+                        "setup_change",
+                        "ok",
+                        &format!(
+                            "{} crown instructions: rev {before} ({bytes} bytes) → rev {after} \
+                             ({size} bytes)",
+                            scope.word()
+                        ),
+                    );
+                    landed.push(match scope {
+                        CrownScope::Global => "global CROWN.md",
+                        CrownScope::Board => "board CROWN.md",
+                    });
+                }
+            }
+        }
+        // 2. The machine's tiers.
+        if machine_moves {
+            if let Err(message) = self.machine_tiers.save(machine) {
+                return self.apply_stopped(&landed, &message);
+            }
+            self.broadcast();
+            landed.push("tiers.toml");
+        }
+        // 3. The board's columns, its tiers and its settings, by the checked
+        // road a laid structure takes.
+        let moved: Vec<(Ulid, String, Option<String>)> = tickets
+            .iter()
+            .filter_map(|id| next.ticket(*id).map(|t| (*id, t.column.clone(), t.tier.clone())))
+            .collect();
+        if board_moves {
+            if let Response::Err { message } = self.commit_structure(next) {
+                return self.apply_stopped(&landed, &message);
+            }
+            landed.push("columns.toml");
+            for (from, to) in &renames {
+                self.moves.rename_column(from, to);
+                for g in self.grace.values_mut() {
+                    if g.ticket.column == *from {
+                        g.ticket.column = to.clone();
+                    }
+                }
+            }
+        }
+        // 4. Every ticket a rename carries and a removed tier sends back to
+        // the default, each save read (E11, E41).
+        let mut cleared = false;
+        for (id, column, tier) in moved {
+            let column_moved = self.board.ticket(id).is_some_and(|t| t.column != column);
+            let tier_cleared =
+                tier.is_none() && self.board.ticket(id).is_some_and(|t| t.tier.is_some());
+            if let Err(message) = self.save_ticket_change(id, |t| {
+                t.column = column;
+                t.tier = tier;
+            }) {
+                return self.apply_stopped(&landed, &message);
+            }
+            if column_moved {
+                self.hand_moved(id, "a proposal's column rename");
+            }
+            if tier_cleared {
+                for s in self.board.sessions.iter_mut().filter(|s| s.ticket == id) {
+                    s.tier_owed = false;
+                }
+                cleared = true;
+            }
+        }
+        if cleared {
+            self.persist_sessions();
+        }
+        for row in rows.iter().filter(|r| !r.contains("crown instructions")) {
+            self.feed.board_detail("local", "setup_change", "ok", row);
+        }
+        let plan = Plan {
+            verdicts,
+            board: Board::default(),
+            machine: MachineTiers::default(),
+            docs: Vec::new(),
+            tickets: Vec::new(),
+        };
+        let text = proposal::outcome(&p, &plan);
+        file.pre = pre;
+        file.outcome = Some(Outcome {
+            kind: "applied".into(),
+            at_ms: now_ms(),
+            revision,
+            applied: (0..p.changes.len())
+                .filter(|&i| {
+                    matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo))
+                })
+                .collect(),
+            text: text.clone(),
+        });
+        if let Err(e) = files::write(&self.paths, &file) {
+            self.journal.line(&format!("proposal {hand}: outcome not saved: {e:#}"));
+        }
+        let resp =
+            self.answer_proposal(ticket, hands, idx, "applied", text, note, operation, request);
+        if matches!(resp, Response::HandReceipt { .. }) {
+            let outcome = format!("applied {} of {}", plan.applied(), p.changes.len());
+            self.feed.board_outcome("local", "apply_proposal", Some(ticket), &outcome);
+        }
+        resp
+    }
+
+    /// A write that failed partway (E20): what landed is said, the hand
+    /// stays open, and a second Apply finds the landed changes already so.
+    fn apply_stopped(&mut self, landed: &[&str], message: &str) -> Response {
+        self.feed.board_outcome("local", "apply_proposal", None, "stopped");
+        let done = if landed.is_empty() {
+            "nothing was written".to_string()
+        } else {
+            format!("{} written", landed.join(", "))
+        };
+        error(format!("{message} ∙ {done}; Apply again finishes what is left"))
+    }
+
+    /// The crown came off its ticket (D10, E24): every proposal it holds
+    /// open is withdrawn, so none is applied for a crown no longer worn.
+    /// Runs while `board.crown` still names the ticket leaving.
+    pub(super) fn withdraw_crown_proposals(&mut self) {
+        let Some(crown) = self.board.crown else { return };
+        let Some(t) = self.board.ticket(crown) else { return };
+        let mut hands = t.person_hands();
+        let now = now_ms();
+        let mut withdrawn = Vec::new();
+        while let Some(idx) = hands.open_hands.iter().position(live) {
+            let h = &mut hands.open_hands[idx];
+            h.details.withdrawal_reason = "crown taken off".into();
+            h.details.status = "withdrawn".into();
+            h.details.revision += 1;
+            withdrawn.push((h.id.clone(), h.revision));
+            hands.close(idx, "automation".into(), now);
+        }
+        if withdrawn.is_empty() {
+            return;
+        }
+        if let Err(e) = self.save_person_hands(crown, hands) {
+            self.journal.line(&format!("proposals not withdrawn: {e}"));
+            return;
+        }
+        for (id, revision) in withdrawn {
+            if let Ok(mut f) = files::read(&self.paths, &id) {
+                f.outcome = Some(Outcome {
+                    kind: "withdrawn".into(),
+                    at_ms: now,
+                    revision,
+                    applied: Vec::new(),
+                    text: "crown taken off".into(),
+                });
+                let _ = files::write(&self.paths, &f);
+            }
+            self.feed.board_outcome(
+                "automation",
+                "withdraw_proposal",
+                Some(crown),
+                "crown taken off",
+            );
+        }
+    }
+
+    /// The words a crown receives for one response on its hand: for a
+    /// question back about a proposal, the proposal quoted from its file
+    /// (`proposal::quote`), the person's skips included (E47).
+    pub(super) fn hand_answer_words(&self, h: &OpenHand, r: &HandResponse) -> String {
+        if is_change(h) && r.kind == "clarify" {
+            if let Ok(f) = files::read(&self.paths, &h.id) {
+                let quoted = proposal::quote(&f.proposal, &h.id, r.revision);
+                return person_hand::compose_change(r, &quoted);
+            }
+        }
+        person_hand::compose_answer(h, r)
+    }
+}
+
+#[cfg(test)]
+#[path = "proposals_tests.rs"]
+mod tests;

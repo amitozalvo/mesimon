@@ -12,7 +12,7 @@ pub(super) enum Edit<'a> {
 
 /// A fresh hand id, later than every id this daemon minted before, so two
 /// hands raised in one millisecond keep their raise order by id.
-fn fresh_id() -> String {
+pub(super) fn fresh_id() -> String {
     static GENERATOR: std::sync::Mutex<ulid::Generator> =
         std::sync::Mutex::new(ulid::Generator::new());
     let mut generator = GENERATOR.lock().unwrap_or_else(|e| e.into_inner());
@@ -329,5 +329,5 @@ mod refusal_words {
     }
 }
 
-mod answers;
+pub(super) mod answers;
 pub(super) mod delivery;

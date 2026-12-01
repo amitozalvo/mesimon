@@ -108,6 +108,19 @@ pub enum Action {
     HoldFromTrain {
         crown: bool,
     },
+    /// Propose changes to this board's setup (T-1573): `CROWN.md`, agent
+    /// tiers, columns and their settings. Writes nothing but the proposal
+    /// itself; `crown` is the daemon's word that the asking agent wears the
+    /// crown (`Board::is_crowned`). The board's *Crown › Proposes setup*
+    /// switch is the daemon's to check, as `crown_archives` is.
+    ProposeSetup {
+        crown: bool,
+    },
+    /// Skip, apply or reject a crown's proposed setup change (T-1573): the
+    /// person at this machine's keyboard alone. No agent (the crown is one),
+    /// paired phone, teammate, peer or rule of the daemon applies one, so a
+    /// proposal never changes the board but by a person's own Apply.
+    ApplySetup,
 }
 
 /// What it is being attempted on.
@@ -180,6 +193,18 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         return match principal {
             Principal::Local => Decision::Allow,
             _ => deny("laying another board's structure is the person's, at this machine"),
+        };
+    }
+    if *action == Action::ApplySetup {
+        return match principal {
+            Principal::Local => Decision::Allow,
+            _ => deny("applying a proposed setup change is the person's, at this machine"),
+        };
+    }
+    if let Action::ProposeSetup { crown } = action {
+        return match (principal, resource) {
+            (Principal::Agent { .. }, Resource::Board) if *crown => Decision::Allow,
+            _ => deny("proposing a setup change is the crown's"),
         };
     }
     if *action == Action::Seat {
@@ -443,6 +468,38 @@ mod tests {
                         command.wire_name()
                     );
                 }
+            }
+        }
+    }
+
+    /// T-1573 (R4, E1, E28): a proposal is the crown's alone, and applying
+    /// one is the local person's alone: no worker, paired phone, teammate,
+    /// rule or peer reaches either.
+    #[test]
+    fn a_setup_proposal_is_the_crowns_and_its_apply_the_local_persons() {
+        let others = [
+            Principal::Automation { rule: "x".into() },
+            Principal::Paired { device: "device".into(), grant: "grant".into() },
+            Principal::Remote { member: "m".into() },
+            Principal::Peer { board: "b".into() },
+        ];
+        let crowned = Action::ProposeSetup { crown: true };
+        assert_eq!(authorize(&agent(), &crowned, &Resource::Board), Decision::Allow);
+        assert!(
+            authorize(&agent(), &Action::ProposeSetup { crown: false }, &Resource::Board).denied()
+        );
+        let t = ulid::Ulid::new();
+        assert!(authorize(&agent(), &crowned, &Resource::Ticket { id: t }).denied());
+        for p in others.iter().chain([&Principal::Local]) {
+            assert!(authorize(p, &crowned, &Resource::Board).denied(), "{p:?}");
+        }
+        for resource in [Resource::Board, Resource::Ticket { id: t }] {
+            assert_eq!(
+                authorize(&Principal::Local, &Action::ApplySetup, &resource),
+                Decision::Allow
+            );
+            for p in others.iter().chain([&agent()]) {
+                assert!(authorize(p, &Action::ApplySetup, &resource).denied(), "{p:?}");
             }
         }
     }

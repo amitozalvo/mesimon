@@ -4775,10 +4775,13 @@ Reply with the single word ready and end your turn."""
                 check(c, n == int(times) if times else n > 0, f"{cmd}×{n}")
             elif name == "crown_board":
                 # A board line of the crown's own ticket (T-733): its ask to
-                # a linked board is about no ticket here.
+                # a linked board is about no ticket here. `=N` (T-1573) is
+                # exactly N of them, as `crown:` counts; none is at least one.
+                cmd, _, times = arg.partition("=")
                 own = [l for l in lines if l.get("kind") == "board" and l.get("actor") == "agent"
-                       and l.get("ticket") == self.crown and l.get("cmd") == arg]
-                check(c, own, f"{arg}×{len(own)} ({own[-1].get('outcome')})" if own else f"no {arg}")
+                       and l.get("ticket") == self.crown and l.get("cmd") == cmd]
+                ok = len(own) == int(times) if times else bool(own)
+                check(c, ok, f"{cmd}×{len(own)} ({own[-1].get('outcome')})" if own else f"no {cmd}")
             elif name == "peer_fed":
                 # The peer board's feed (X1): what its daemon did with the words.
                 fed_peer = self.peer.fed() if self.peer else self.peer_fed

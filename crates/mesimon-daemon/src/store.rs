@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths::Paths;
 
 pub(crate) mod imports;
+pub(crate) mod proposals;
 
 /// On-disk schema stamps (16 §6.2). Four state files, four independent
 /// counters — a ticket change must not force a sessions migration. Absent is
@@ -243,6 +244,12 @@ struct ColumnsFile {
     /// rides v9, as `crown_context` does.
     #[serde(default = "yes")]
     crown_samples: bool,
+    /// The crown proposes setup changes (`Board::crown_proposes`, T-1573).
+    /// Absent means ON, written either way, so an off survives. No bump: a
+    /// build before it has no `propose_change`, so dropping an off there
+    /// widens nothing it can reach.
+    #[serde(default = "yes")]
+    crown_proposes: bool,
     /// Reviewed pull requests are a ticket's (`Board::reviewed_prs`,
     /// T-859). Absent means ON, written either way, so an off survives. No
     /// bump: a build before it reads every bound PR as the ticket's own,
@@ -951,6 +958,8 @@ pub struct ColumnsScalars {
     pub crown_cost: bool,
     /// `Board::crown_samples` (T-973).
     pub crown_samples: bool,
+    /// `Board::crown_proposes` (T-1573).
+    pub crown_proposes: bool,
     /// `Board::reviewed_prs` (T-859).
     pub reviewed_prs: bool,
     /// `Board::mcp_tools` (T-217).
@@ -983,6 +992,7 @@ impl Default for ColumnsScalars {
             crown_context: true,
             crown_cost: false,
             crown_samples: true,
+            crown_proposes: true,
             reviewed_prs: true,
             mcp_tools: true,
             system_prompt: true,
@@ -1016,6 +1026,7 @@ fn board_of(cf: ColumnsFile) -> Board {
         crown_context: cf.crown_context,
         crown_cost: cf.crown_cost,
         crown_samples: cf.crown_samples,
+        crown_proposes: cf.crown_proposes,
         reviewed_prs: cf.reviewed_prs,
         tags: cf.tags,
         tags_seeded: cf.tags_seeded,
@@ -1165,6 +1176,7 @@ pub fn read_columns_scalars(paths: &Paths) -> ColumnsScalars {
         crown_context: cf.crown_context,
         crown_cost: cf.crown_cost,
         crown_samples: cf.crown_samples,
+        crown_proposes: cf.crown_proposes,
         reviewed_prs: cf.reviewed_prs,
         mcp_tools: cf.mcp_tools,
         system_prompt: brief,
@@ -1217,6 +1229,7 @@ fn columns_text(board: &Board) -> Result<String> {
         crown_context: board.crown_context,
         crown_cost: board.crown_cost,
         crown_samples: board.crown_samples,
+        crown_proposes: board.crown_proposes,
         reviewed_prs: board.reviewed_prs,
         tags_seeded: board.tags_seeded,
         mcp_tools: board.mcp_tools,
@@ -2153,6 +2166,35 @@ pub(crate) mod tests {
         save_columns(&paths, &b).unwrap();
         let text = std::fs::read_to_string(&cols).unwrap();
         assert!(text.contains("crown_samples = true"), "written either way: {text}");
+        cleanup(&dir, &paths);
+    }
+
+    /// T-1573 (D3): the crown's proposal switch — absent, it reads on, in the daemon
+    /// and in doctor; an off survives a save, and an on is written too.
+    #[test]
+    fn crown_proposes_is_on_unless_the_file_says_off() {
+        let (dir, paths) = scratch("crownproposes");
+        let cols = dir.join(".mesimon/board/columns.toml");
+        write(
+            &cols,
+            &format!(
+                "schema_version = {COLUMNS_SCHEMA}\nnext_key = 2\n\n\
+                 [[columns]]\nname = \"TODO\"\norder = \"a0\"\n"
+            ),
+        );
+        assert!(read_columns_scalars(&paths).crown_proposes, "doctor reads the default");
+        let mut b = load(&paths).unwrap().board;
+        assert!(b.crown_proposes, "an older file reads the default");
+        b.crown_proposes = false;
+        save_columns(&paths, &b).unwrap();
+        let text = std::fs::read_to_string(&cols).unwrap();
+        assert!(text.contains("crown_proposes = false"), "{text}");
+        assert!(!load(&paths).unwrap().board.crown_proposes, "an off is kept");
+        assert!(!read_columns_scalars(&paths).crown_proposes);
+        b.crown_proposes = true;
+        save_columns(&paths, &b).unwrap();
+        let text = std::fs::read_to_string(&cols).unwrap();
+        assert!(text.contains("crown_proposes = true"), "written either way: {text}");
         cleanup(&dir, &paths);
     }
 
@@ -3605,6 +3647,7 @@ order = "a0"
             crown_context: false,
             crown_cost: true,
             crown_samples: false,
+            crown_proposes: true,
             reviewed_prs: true,
             tags_seeded: true,
             mcp_tools: false,

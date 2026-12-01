@@ -56915,3 +56915,66 @@ E13–E19, E29–E31, E35, E37–E45, E47's core half, and one per review fix); 
 reverted one at a time each turned a named test red (nine of the first build, fifteen of the
 review's); `cargo ut --no-fail-fast`; `cargo build --workspace`. No e2e file names a changed
 function.
+
+## Crown-proposed setup changes: daemon, wire and MCP (T-1645, T-1573 slice S2, 2026-12-01)
+
+Slice S2 of the person-approved Revision 2 (defaults D1–D15), revised before building after a
+cold cross-family plan review (six fixes, all folded in). The crown's `propose_change` opens a
+hand; only the person's Apply on this computer writes.
+
+- **The tool (D1).** `propose_change`, the 27th, crown only behind *Settings › Crown › Proposes
+  setup* (`Board::crown_proposes`, on by default, D3; columns.toml, `copy_settings`/`adopt`,
+  `structure::digest` switches 9 → 10, doctor). 840 bytes. Its shapes are `mcp::CHANGE_SHAPES`,
+  which ride in the crown's rules themselves (`crown_view_with`, after `CROWN_WAKES`) and in
+  `help`; the crown's `get_ticket full` adds `crown_docs` (each `CROWN.md`'s rev or `absent` and
+  size). Refuted by the first live run: a `change_shapes` field on `get_ticket full` alone. Rules
+  reach a crown on whatever call it makes first, so a crown that never asked for `full` never saw
+  the shapes and asked `help`. `list_board` gains, for the crown alone,
+  `setup` (a stamp over columns, board settings and tiers and the machine's tiers: the `seen` the
+  tool requires, stale refused) and `column_settings` (each column's non-default settings).
+- **Authority.** `Action::ProposeSetup { crown }` (an agent on the board only when the daemon
+  computed the crown) and `Action::ApplySetup` (`Principal::Local` alone, every resource).
+  `ReadProposal`, `SetProposalSkips`, `ApplyProposal`, `RejectProposal` and `SetCrownProposes` are
+  in the never-tier. `SetProposalSkips`, `ApplyProposal` and `RejectProposal` are unlogged in
+  `meta()`; Apply and Reject answer a `HandReceipt` (the hand road's `replay`) and write their
+  own `apply_proposal` / `reject_proposal` lines, plus one `setup_change` per applied change.
+- **Persistence.** The hand is a typed ask of kind `change` with no new `AskSpec` field. The body
+  is `.mesimon/board/proposals/<hand id>.json` (`store::proposals`): 64 KiB file ceiling (the
+  proposal itself keeps S1's 16 KiB; the file adds D9's pre-images and the outcome), the id
+  checked as a ULID, NOFOLLOW reads, a symlinked directory refused. Refuted: 16 KiB on the file
+  (two escaped 4 KiB `CROWN.md` pre-images alone pass it).
+- **Apply (`server/proposals.rs`).** Docs and `tiers.toml` read afresh (`Sampler::refresh_all`,
+  `MachineFileCache::reload_now`), `proposal::plan`, then every refusal before the first write:
+  barred columns or tiers, a removed column whose ticket sits in the undo band, a column change on
+  a joined board this computer does not own (`team_column_proposal`, also at propose). The World's
+  docs come from the unfiltered slot (`Sampler::raw`), so a blank `CROWN.md` is replaced by its
+  rev, never "created" into EEXIST. Writes in order, each checked: `CROWN.md` through `DocDir`
+  (`write` by rev, `create` only for an absent one), `tiers.toml`, `columns.toml` by
+  `commit_structure` (now `pub(super)`), then each `Plan::tickets` entry's column and tier by
+  `save_ticket_change` (a cleared tier drops `tier_owed`), with the rename's `moves`/grace/
+  `hand_moved` effects. A failed write says what landed; a second Apply finds it already so.
+- **The hand's lifecycle (settled by `delivery.rs`, which scans only `open_hands`).** Apply and
+  Reject keep the hand open with a response of kind `applied` / `rejected` and status `queued`
+  (no asker: `asker_unavailable`), so the ordinary road delivers it. A question back on a change
+  hand is composed by `hand_answer_words`: the proposal quoted from its file, skips included
+  (E47). `typed_hand` refuses an ask laid over a change hand (it would orphan the body); a
+  withdrawal stays the asker's. `validate` still knows no kind `change`. Uncrowning withdraws
+  (`crown_leaves` → `withdraw_crown_proposals`, D10). Linked computers get the head alone; there
+  every person command reads "this proposal is on another computer" (D14).
+- **Promises (D2).** Promise 3's crown paragraph gains the proposal clause; "What mesimon
+  writes" gains "or apply a change your crown proposed" on both `CROWN.md` rows, `board/proposals/`
+  under `.mesimon/`, and a `tiers.toml` row the table lacked. USING.md gains the Settings row.
+- **Not here (S3's).** No snapshot field lists the proposals held locally; `ReadProposal` answers
+  the sibling case, and the TUI owns N9 and the needs-you count.
+
+Checks: `cargo test -p mesimon-core --lib` (authorize R4, mcp R5, help, board), daemon
+`proposals` (21: R6 E1–E5, E11, E12, E19, E21, E23, E24, E28, E32, E34, E41, E47, review fixes 1,
+2, 4) and three in `teamglue_tests` (R9 E26, E27; R13 E34/E35); two guards reverted turned their
+tests red; `tools proposal_e2e::`, `mcp_e2e::`, `phase2_answers_e2e::` (R8) and `crown
+crown_rules_e2e::` on both roads, the reachable `tools` and `crown` files on hooks. Rig R11 live
+on Opus 5.5 (rig-crown, high): PC1 (the person's "set the board up": one `propose_change`, the
+QA column and REVIEW's `on_merged`, nothing written) passed; PC2 (the negative control,
+`crown_board:propose_change=0`, a count `crown_board:` gained) passed. Refuted as a check:
+`crown_calls:help=0`. The crown sent `list_board` and `help` in one batch, and the rules with the
+shapes arrived in that `list_board`'s answer. The Codex `crown-propose` case and its offline test
+were added; it was not run live. The post-merge full workspace suite is owed.

@@ -199,6 +199,21 @@ def said(role, text, phase=None):
 class CrownTests(unittest.TestCase):
     """T-916: the crowned Codex cases' selection, budgets and evidence readers."""
 
+    def test_a_proposal_case_reads_the_hand_and_an_unwritten_board(self):
+        """T-1573: the crown's proposal is a feed line and a change hand on
+        its own ticket; a QA column before the person's Apply is a fault."""
+        feed = [{"kind": "board", "cmd": "propose_change", "ticket": "C"}]
+        crown = {"open_hands": [{"ask": {"kind": "change", "why": ""}}]}
+        self.assertEqual(rig.proposal_problems(feed, "C", crown, [{"name": "TODO"}]), [])
+        self.assertEqual(rig.proposal_problems([], "C", {}, [{"name": "QA"}]), [
+            "the crown proposed no change",
+            "no proposal hand is open on the crown's ticket",
+            "a QA column was written without the person's Apply",
+        ])
+        other = [{"kind": "board", "cmd": "propose_change", "ticket": "W"}]
+        self.assertIn("the crown proposed no change", rig.proposal_problems(other, "C", crown, []))
+        self.assertIn("crown-propose", rig.CROWN)
+
     def test_crown_cases_are_opt_in_with_their_own_deadline(self):
         self.assertTrue(rig.CROWN <= set(rig.EXTENDED) and rig.CROWN.isdisjoint(rig.SMOKE))
         cases = rig.select_cases(arguments(only="delegate,forge", case_timeout=None), None)

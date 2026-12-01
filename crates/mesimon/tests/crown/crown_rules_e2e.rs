@@ -557,7 +557,7 @@ fn crown_rules_and_note_index_ride_content_zero_json() {
     assert_eq!(denied["isError"], true, "{denied}");
     assert_eq!(denied["content"].as_array().unwrap().len(), 1, "{denied}");
     let denied_text = denied["content"][0]["text"].as_str().unwrap();
-    assert!(denied_text.contains(&crown_view()), "{denied_text}");
+    assert!(denied_text.contains(&json_text(&crown_view())), "{denied_text}");
     for secret in [
         "crown_notes",
         "Crown brief",
@@ -713,7 +713,7 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
     let denied = mcp.call("list_board", json!({}));
     assert_eq!(denied["isError"], true, "{denied}");
     let denied_text = denied["content"][0]["text"].as_str().unwrap();
-    assert!(denied_text.contains(&crown_view()), "{denied_text}");
+    assert!(denied_text.contains(&json_text(&crown_view())), "{denied_text}");
     assert!(
         !denied_text.contains("Global rule") && !denied_text.contains("Board rule"),
         "tools-Off refusal must omit user CROWN.md instructions: {denied_text}"
@@ -792,4 +792,11 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
         }),
     );
     assert_eq!(mcp.call_ok("list_board", json!({}))["crown_rules"], expected_starter);
+}
+
+/// `text` as it reads inside a JSON string: the rules ride a refusal as JSON,
+/// and the shapes they carry (T-1573) hold quotes the JSON escapes.
+fn json_text(text: &str) -> String {
+    let quoted = serde_json::to_string(text).unwrap();
+    quoted[1..quoted.len() - 1].to_string()
 }

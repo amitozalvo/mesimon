@@ -802,6 +802,7 @@ fn agents(repo: &Path, verbose: bool) -> Section {
         records.push(crown_context(cols.crown_context));
         records.push(crown_cost(cols.crown_cost));
         records.push(crown_samples(cols.crown_samples));
+        records.push(crown_proposes(cols.crown_proposes));
         records.push(crown_playbook(&paths));
 
         // The columns and what each one DOES (T-117): every automation is a
@@ -943,6 +944,18 @@ fn crown_samples(on: bool) -> Record {
     } else {
         rec(Level::Ok, "crown samples", "off - the crown reads no agent's pane or transcript")
             .advice("Settings > Crown > Samples agents lets the crown read an agent it started: its turn, its tools, its last text and its pane's last rows.")
+    }
+}
+
+/// Whether the crown may propose setup changes (T-1573): on by default,
+/// printed either way. A proposal writes nothing; the person's Apply does.
+fn crown_proposes(on: bool) -> Record {
+    if on {
+        rec(Level::Ok, "crown proposes setup", "on - propose_change shows changes to crown instructions, tiers and columns; only your Apply on the board writes them")
+            .advice("Each change is yours to keep or skip, and one whose target changed since is held. Settings > Crown > Proposes setup turns it off.")
+    } else {
+        rec(Level::Ok, "crown proposes setup", "off - the crown proposes no change to this board's setup")
+            .advice("Settings > Crown > Proposes setup lets the crown show changes to crown instructions, tiers and columns, which only your Apply writes.")
     }
 }
 
@@ -1975,6 +1988,7 @@ mod tests {
             ),
             (super::crown_cost, "crown reads cost", "Settings > Crown > Reads cost"),
             (super::crown_samples, "crown samples", "Settings > Crown > Samples agents"),
+            (super::crown_proposes, "crown proposes setup", "Settings > Crown > Proposes setup"),
         ] {
             let off = line(false);
             assert_eq!(off.label, label);

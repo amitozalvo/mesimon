@@ -4656,3 +4656,159 @@ fn an_edited_note_and_a_gone_ticket_leave_nothing_waiting() {
     assert!(b.state().awaiting_attachments.is_empty());
     assert_eq!(b.state().cursor, 9, "the board is not read again for it");
 }
+
+// ---- a crown's proposed setup change (T-1573, R9, R13) -----------------------
+
+impl Bed {
+    /// A crowned ticket holding an open proposal of `changes`, its body on
+    /// this computer, as `propose_change` leaves it. Returns the hand's id.
+    fn proposal_on(&mut self, crown: ulid::Ulid, changes: serde_json::Value) -> String {
+        use mesimon_core::person_hand::{AskSpec, AskState, OpenHand};
+        use mesimon_core::proposal::{self, Doc, Input, World};
+        if self.d.board.ticket(crown).is_none() {
+            let mut t = crate::server::queued_person_push_tests::worker_ticket(crown, "TODO", "a");
+            t.short_key = "T-90".into();
+            store::save_ticket(&self.d.paths, &t).unwrap();
+            self.d.board.tickets.push(t);
+        }
+        self.d.board.crown = Some(crown);
+        let world = World {
+            board: &self.d.board,
+            machine: &self.d.machine_tiers.value,
+            global: Doc::default(),
+            doc: Doc::default(),
+        };
+        let changes = changes.as_array().unwrap().clone();
+        let built = proposal::build(
+            Input { reason: "A QA lane", why: "", changes: &changes },
+            &world,
+            &mut || ulid::Ulid::new().to_string(),
+        )
+        .unwrap();
+        let id = ulid::Ulid::new().to_string();
+        crate::store::proposals::write(
+            &self.d.paths,
+            &crate::store::proposals::ProposalFile {
+                ticket: Some(crown),
+                hand: id.clone(),
+                revision: 1,
+                proposal: built.proposal,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let hand = OpenHand {
+            id: id.clone(),
+            by: format!("agent:{}", uuid::Uuid::nil()),
+            at_ms: 5,
+            reason: "A QA lane".into(),
+            details: AskState {
+                ask: Some(AskSpec {
+                    kind: proposal::KIND.into(),
+                    why: String::new(),
+                    options: vec![],
+                    url: None,
+                    context_url: None,
+                    recommend: None,
+                    forge_target: None,
+                }),
+                revision: 1,
+                status: "open".into(),
+                ..Default::default()
+            },
+        };
+        self.d.save_ticket_change(crown, |t| t.open_hands.push(hand)).unwrap();
+        id
+    }
+
+    fn apply_all(&mut self, crown: ulid::Ulid, id: &str) -> Response {
+        let p = crate::store::proposals::read(&self.d.paths, id).unwrap().proposal;
+        self.d.apply_proposal(crown, id, 1, &p.digest(), p.keys(), None, uuid::Uuid::new_v4())
+    }
+}
+
+/// E26: on the owner's computer of a shared board, an applied column change
+/// publishes the columns as the person's own edit does, once.
+#[test]
+fn an_applied_column_change_publishes_the_columns_once_e26() {
+    let mut b = Bed::owner().sharing();
+    assert_eq!(b.d.team_column_proposal(), Ok(true), "a column change here is shared");
+    let crown = ulid::Ulid::new();
+    let id = b.proposal_on(crown, serde_json::json!([{ "column": "QA", "add": {} }]));
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    let r = b.apply_all(crown, &id);
+    assert!(matches!(r, Response::HandReceipt { .. }), "{r:?}");
+    b.d.team_after_broadcast();
+    let published = b.outbound(project::columns_id()).expect("the columns go out");
+    let SharedObject::Columns(cols) = published.object else { panic!("{published:?}") };
+    assert!(cols.names.iter().any(|n| n == "QA"), "{:?}", cols.names);
+    b.d.team_after_broadcast();
+    let queued = b.state().outbox.iter().filter(|o| o.object == project::columns_id().to_hex());
+    assert_eq!(queued.count(), 1, "published once");
+}
+
+/// E27: on a joined board this computer does not own, a proposal changes no
+/// column, at propose time and at Apply; a viewer's board refuses outright.
+#[test]
+fn a_joined_board_refuses_a_proposed_column_change_e27() {
+    let mut b = Bed::new();
+    let refused = b.d.team_column_proposal().unwrap_err();
+    assert!(refused.contains("columns are"), "{refused}");
+    let crown = ulid::Ulid::new();
+    let id = b.proposal_on(crown, serde_json::json!([{ "column": "QA", "add": {} }]));
+    match b.apply_all(crown, &id) {
+        Response::Err { message } => assert!(message.contains("columns are"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(b.d.board.column("QA").is_none(), "nothing written");
+}
+
+/// R13, E34, E35: the proposal's hand reaches the person's other computer as
+/// every hand does, its head alone, and parses there through today's
+/// `AskSpec`; with no body on that computer the person's three commands are
+/// refused there.
+#[test]
+fn a_proposal_s_hand_reaches_a_sibling_without_its_body_e34_e35() {
+    use mesimon_core::person_hand::PersonHands;
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let crown = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(crown), 1, 0, ticket("crown")));
+    // The hand as the sibling sent it: kind `change`, and nothing else of
+    // the proposal, which no `AskSpec` field could carry.
+    let wire = serde_json::json!({
+        "id": ulid::Ulid::new().to_string(),
+        "by": format!("agent:{}", uuid::Uuid::nil()),
+        "at_ms": 5,
+        "reason": "A QA lane",
+        "ask": { "kind": "change", "why": "" },
+        "revision": 1,
+        "status": "open",
+    });
+    let hand: mesimon_core::person_hand::OpenHand = serde_json::from_value(wire).unwrap();
+    let id = hand.id.clone();
+    let sent = SharedSeatHands {
+        ticket: crown,
+        hands: PersonHands { open_hands: vec![hand], closed_hands: vec![] },
+        raised: None,
+    };
+    b.d.save_ticket_change(crown, |_| {}).unwrap();
+    b.d.team_seat_outgoing();
+    let object = b.d.seat_hands_object(crown).unwrap();
+    let r = b.seat_record(&studio, &seat, object, 1, SharedObject::SeatHands(sent));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let here = b.d.board.ticket(crown).unwrap().open_hands.clone();
+    assert!(here.iter().any(|h| h.id == id && mesimon_core::person_hand::is_change(h)));
+    b.d.board.crown = Some(crown);
+    let op = uuid::Uuid::new_v4();
+    for r in [
+        b.d.apply_proposal(crown, &id, 1, "d", vec!["k".into()], None, op),
+        b.d.reject_proposal(crown, &id, 1, None, op),
+        b.d.set_proposal_skips(crown, &id, 1, vec![]),
+        b.d.read_proposal(crown, &id),
+    ] {
+        match r {
+            Response::Err { message } => assert!(message.contains("another computer"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

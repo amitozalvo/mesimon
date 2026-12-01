@@ -1,0 +1,577 @@
+//! T-1573 S2 (R6, R7): a crown's proposal at the actual writer. Each test
+//! reads the files on disk before and after, so a guard reverted turns one
+//! red: nothing but the proposal is written until the person's Apply.
+use super::*;
+use crate::server::queued_person_push_tests::{daemon, worker_ticket};
+use mesimon_core::command::Command;
+
+struct Bed {
+    _dir: tempfile::TempDir,
+    d: Daemon,
+    crown: Ulid,
+    session: Uuid,
+}
+
+/// A board whose session 0 wears the crown, its tiers file a temp one so no
+/// test can reach the machine's own.
+fn bed() -> Bed {
+    let dir = tempfile::Builder::new().prefix("prop").tempdir_in("/tmp").unwrap();
+    let (mut d, _, _rx) = daemon(dir.path());
+    d.machine_tiers = super::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+    let session = d.board.sessions[0].id;
+    let crown = d.board.sessions[0].ticket;
+    let mut t = worker_ticket(crown, "TODO", "a");
+    t.title = "crown".into();
+    store::save_ticket(&d.paths, &t).unwrap();
+    d.board.tickets.push(t);
+    d.board.crown = Some(crown);
+    store::save_columns(&d.paths, &d.board).unwrap();
+    Bed { _dir: dir, d, crown, session }
+}
+
+fn val(r: Response) -> Value {
+    serde_json::to_value(r).unwrap()
+}
+
+fn err(r: &Value, contains: &str) {
+    assert_eq!(r["resp"], "err", "{r}");
+    assert!(r["message"].as_str().unwrap().contains(contains), "{r}");
+}
+
+fn columns_file(b: &Bed) -> String {
+    std::fs::read_to_string(b.d.paths.board_dir.join("board/columns.toml")).unwrap()
+}
+
+fn board_doc(b: &Bed) -> Option<String> {
+    std::fs::read_to_string(b.d.paths.board_dir.join("CROWN.md")).ok()
+}
+
+impl Bed {
+    fn propose(&mut self, changes: Value) -> Value {
+        let seen = self.d.setup_stamp();
+        self.propose_seen(changes, Some(seen), None)
+    }
+
+    fn propose_seen(&mut self, changes: Value, seen: Option<String>, id: Option<String>) -> Value {
+        val(self.d.handle_agent(
+            self.session,
+            Command::AgentProposeChange {
+                reason: "A QA lane".into(),
+                why: "Merged work waits for a check.".into(),
+                changes: changes.as_array().unwrap().clone(),
+                seen,
+                id,
+            },
+        ))
+    }
+
+    fn file(&self, hand: &str) -> ProposalFile {
+        files::read(&self.d.paths, hand).unwrap()
+    }
+
+    fn hand(&self, id: &str) -> OpenHand {
+        let t = self.d.board.ticket(self.crown).unwrap();
+        t.open_hands.iter().find(|h| h.id == id).cloned().expect("open")
+    }
+
+    fn apply(&mut self, id: &str, keep: Option<Vec<String>>) -> Value {
+        let f = self.file(id);
+        let keep = keep.unwrap_or_else(|| {
+            (0..f.proposal.changes.len())
+                .filter(|&i| !f.proposal.is_skipped(i))
+                .map(|i| f.proposal.key(i))
+                .collect()
+        });
+        self.local(Command::ApplyProposal {
+            ticket: self.crown,
+            hand: id.into(),
+            revision: self.hand(id).revision,
+            digest: f.proposal.digest(),
+            keep,
+            note: None,
+            operation: Uuid::new_v4(),
+        })
+    }
+
+    fn local(&mut self, command: Command) -> Value {
+        self.by(Principal::Local, command)
+    }
+
+    fn by(&mut self, principal: Principal, command: Command) -> Value {
+        let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let stream = std::sync::Arc::new(std::sync::Mutex::new(stream));
+        val(self.d.handle(Envelope { principal, command }, &stream))
+    }
+}
+
+fn qa() -> Value {
+    json!([{ "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" } }])
+}
+
+/// E1: a worker, the board crowned elsewhere or not at all, is refused in
+/// the crown's words and nothing is written.
+#[test]
+fn a_worker_is_refused_and_nothing_is_written_e1() {
+    let mut b = bed();
+    b.d.board.crown = None;
+    let r = b.propose(qa());
+    err(&r, "only the crown");
+    assert!(!b.d.paths.board_dir.join("board/proposals").exists());
+    assert!(b.d.board.ticket(b.crown).unwrap().open_hands.is_empty());
+}
+
+/// E2: the person's switch off refuses the proposal, naming the row.
+#[test]
+fn proposes_setup_off_refuses_naming_the_row_e2() {
+    let mut b = bed();
+    b.d.board.crown_proposes = false;
+    err(&b.propose(qa()), "Settings → Crown → Proposes setup is off");
+    assert!(b.d.board.ticket(b.crown).unwrap().open_hands.is_empty());
+}
+
+/// E3: a `seen` read before the setup moved is refused; none is refused.
+#[test]
+fn a_stale_or_missing_setup_stamp_is_refused_e3() {
+    let mut b = bed();
+    let seen = b.d.setup_stamp();
+    b.d.board.add_column("LATER".into(), None).unwrap();
+    err(&b.propose_seen(qa(), Some(seen), None), "setup changed since it was read");
+    err(&b.propose_seen(qa(), None, None), "seen is required");
+    assert!(b.d.board.ticket(b.crown).unwrap().open_hands.is_empty());
+}
+
+/// The proposal opens a hand of kind `change` on the crown's own ticket and
+/// writes its body; the board's columns file does not move. Apply lays the
+/// column and its setting, the hand carries the outcome to the crown, and
+/// the same operation replays its receipt (E21).
+#[test]
+fn a_proposal_writes_nothing_until_the_persons_apply_e21() {
+    let mut b = bed();
+    let before = columns_file(&b);
+    let r = b.propose(qa());
+    assert_eq!(r["resp"], "agent_proposed", "{r}");
+    assert_eq!(r["status"], "opened");
+    let id = r["id"].as_str().unwrap().to_string();
+    assert_eq!(columns_file(&b), before, "a proposal writes no setting");
+    assert!(b.d.board.column("QA").is_none());
+    let h = b.hand(&id);
+    assert!(is_change(&h) && h.needs_person(), "{h:?}");
+    assert_eq!(h.ask.as_ref().unwrap().kind, proposal::KIND);
+    assert_eq!(b.file(&id).proposal.changes.len(), 2, "the column and its setting");
+    // The same proposal again returns the open hand.
+    let again = b.propose(qa());
+    assert_eq!(
+        (again["status"].as_str(), again["id"].as_str()),
+        (Some("already_open"), Some(&*id))
+    );
+
+    let f = b.file(&id);
+    let op = Uuid::new_v4();
+    let apply = Command::ApplyProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 1,
+        digest: f.proposal.digest(),
+        keep: f.proposal.keys(),
+        note: Some("thanks".into()),
+        operation: op,
+    };
+    let r = b.local(apply.clone());
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert!(b.d.board.column("QA").is_some());
+    assert!(columns_file(&b).contains("name = \"QA\""), "written to disk");
+    let h = b.hand(&id);
+    let last = h.responses.last().unwrap();
+    assert_eq!((last.kind.as_str(), h.status.as_str()), ("applied", "queued"));
+    assert!(last.text.starts_with("Applied 2 of 2."), "{}", last.text);
+    assert!(!h.needs_person());
+    assert_eq!(b.local(apply), r, "the same operation replays its receipt");
+    let other = b.apply(&id, Some(f.proposal.keys()));
+    err(&other, "already answered");
+    let saved = b.file(&id);
+    assert_eq!(saved.outcome.as_ref().unwrap().kind, "applied");
+    assert_eq!(saved.pre.len(), 2, "pre-images kept for undo");
+}
+
+/// E28, R4: Apply and Reject are the person's at this machine alone.
+#[test]
+fn a_paired_phone_and_an_agent_cannot_apply_e28() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let f = b.file(&id);
+    let cmd = Command::ApplyProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 1,
+        digest: f.proposal.digest(),
+        keep: f.proposal.keys(),
+        note: None,
+        operation: Uuid::new_v4(),
+    };
+    for p in [
+        Principal::Paired { device: "d".into(), grant: "g".into() },
+        Principal::Agent { session: b.session },
+    ] {
+        let r = b.by(p, cmd.clone());
+        assert_eq!(r["resp"], "err", "{r}");
+    }
+    assert!(b.d.board.column("QA").is_none());
+}
+
+/// E4: the person edits board `CROWN.md` while a proposal of it is open.
+/// The kept change is held and nothing of the plan is written; kept
+/// without it, the others apply.
+#[test]
+fn a_crown_md_edited_since_is_held_and_nothing_written_e4() {
+    let mut b = bed();
+    let changes = json!([
+        { "crown_doc": "board", "text": "Merge after QA.", "base": "absent" },
+        { "column": "QA", "add": {} },
+    ]);
+    let id = b.propose(changes)["id"].as_str().unwrap().to_string();
+    std::fs::write(b.d.paths.board_dir.join("CROWN.md"), "Mine.\n").unwrap();
+    let r = b.apply(&id, None);
+    err(&r, "nothing applied");
+    assert_eq!(board_doc(&b).as_deref(), Some("Mine.\n"), "the person's words stand");
+    assert!(b.d.board.column("QA").is_none(), "no part of the plan is written");
+    let f = b.file(&id);
+    let r = b.apply(&id, Some(vec![f.proposal.key(1)]));
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert!(b.d.board.column("QA").is_some());
+    assert_eq!(board_doc(&b).as_deref(), Some("Mine.\n"));
+}
+
+/// Review fix 4: a whitespace-only `CROWN.md` has a rev, and a proposal
+/// replaces it by that rev instead of failing to create it.
+#[test]
+fn a_blank_crown_md_is_replaced_by_its_rev() {
+    let mut b = bed();
+    std::fs::write(b.d.paths.board_dir.join("CROWN.md"), "  \n").unwrap();
+    b.d.crown_docs.refresh_all(&b.d.paths);
+    let rev = b.d.proposal_doc_views()[1].rev.clone();
+    assert_ne!(rev, "absent");
+    let changes = json!([{ "crown_doc": "board", "text": "Merge after QA.", "base": rev }]);
+    let r = b.propose(changes);
+    let id = r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert_eq!(board_doc(&b).as_deref(), Some("Merge after QA.\n"));
+}
+
+/// E19: the daemon died after one write; the second Apply finds that change
+/// already so and writes the rest.
+#[test]
+fn a_change_already_landed_counts_and_the_rest_are_written_e19() {
+    let mut b = bed();
+    let changes = json!([
+        { "crown_doc": "board", "text": "Merge after QA.", "base": "absent" },
+        { "column": "QA", "add": {} },
+    ]);
+    let id = b.propose(changes)["id"].as_str().unwrap().to_string();
+    std::fs::write(b.d.paths.board_dir.join("CROWN.md"), "Merge after QA.\n").unwrap();
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert!(b.d.board.column("QA").is_some());
+    let h = b.hand(&id);
+    assert!(h.responses.last().unwrap().text.starts_with("Applied 2 of 2."));
+}
+
+/// E41: a rename carries its tickets, each ticket file saved.
+#[test]
+fn a_rename_saves_every_ticket_it_carries_e41() {
+    let mut b = bed();
+    let worker = Ulid::new();
+    let mut t = worker_ticket(worker, "REVIEW", "b");
+    t.short_key = "T-2".into();
+    store::save_ticket(&b.d.paths, &t).unwrap();
+    b.d.board.tickets.push(t);
+    let id = b.propose(json!([{ "column": "REVIEW", "rename": "VERIFY" }]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert_eq!(b.d.board.ticket(worker).unwrap().column, "VERIFY");
+    let disk = store::load(&b.d.paths).unwrap().board;
+    assert_eq!(disk.ticket(worker).unwrap().column, "VERIFY", "the ticket file followed");
+    assert!(disk.column("VERIFY").is_some() && disk.column("REVIEW").is_none());
+}
+
+/// E11: a removed board tier sends its tickets back to the default, saved,
+/// and no switch is owed.
+#[test]
+fn a_removed_tier_sends_its_tickets_to_the_default_e11() {
+    let mut b = bed();
+    let tier = mesimon_core::tier::Tier {
+        id: "scout-id".into(),
+        name: "scout".into(),
+        provider: mesimon_core::board::AgentProvider::ClaudeCode,
+        model: String::new(),
+        effort: Default::default(),
+        description: String::new(),
+    };
+    b.d.board.tiers.push(tier);
+    b.d.board.ticket_mut(b.crown).unwrap().tier = Some("scout-id".into());
+    b.d.board.sessions[0].tier_owed = true;
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let r = b.propose(json!([{ "tier": "scout-id", "scope": "board", "remove": true }]));
+    let id = r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert!(b.d.board.tiers.is_empty());
+    assert_eq!(b.d.board.ticket(b.crown).unwrap().tier, None);
+    assert_eq!(store::load(&b.d.paths).unwrap().board.ticket(b.crown).unwrap().tier, None);
+    assert!(!b.d.board.sessions[0].tier_owed);
+}
+
+/// E12: a machine tier change while `tiers.toml` is barred is refused
+/// before any write, the board's own changes too.
+#[test]
+fn a_barred_tiers_file_refuses_before_any_write_e12() {
+    let mut b = bed();
+    let changes = json!([
+        { "tier": { "name": "deep", "provider": "claude_code", "effort": "high" }, "scope": "machine" },
+        { "column": "QA", "add": {} },
+    ]);
+    let r = b.propose(changes);
+    let id = r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    // A newer build's file bars every write, read afresh at Apply.
+    let tiers = b._dir.path().join("tiers.toml");
+    std::fs::write(&tiers, "schema_version = 999\n").unwrap();
+    err(&b.apply(&id, None), "is being preserved");
+    assert!(b.d.board.column("QA").is_none(), "nothing written");
+    assert_eq!(std::fs::read_to_string(&tiers).unwrap(), "schema_version = 999\n");
+}
+
+/// E23: a renewal between the draw and the press is refused.
+#[test]
+fn a_proposal_renewed_since_it_was_shown_is_refused_e23() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let shown = b.file(&id);
+    let seen = b.d.setup_stamp();
+    let r = b.propose_seen(
+        json!([{ "column": "QA", "add": { "after": "REVIEW" } }]),
+        Some(seen),
+        Some(id.clone()),
+    );
+    assert_eq!(r["status"], "renewed", "{r}");
+    let r = b.local(Command::ApplyProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 1,
+        digest: shown.proposal.digest(),
+        keep: shown.proposal.keys(),
+        note: None,
+        operation: Uuid::new_v4(),
+    });
+    err(&r, "changed since it was shown");
+    let r = b.local(Command::ApplyProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 2,
+        digest: shown.proposal.digest(),
+        keep: shown.proposal.keys(),
+        note: None,
+        operation: Uuid::new_v4(),
+    });
+    err(&r, "changed since it was shown");
+    assert!(b.d.board.column("QA").is_none());
+}
+
+/// Skips are the person's, kept with the proposal: a renewal keeps them on
+/// the changes the crown left alone, and an Apply that keeps a skipped one
+/// is refused. A question back quotes them to the crown (E47).
+#[test]
+fn skips_survive_a_renewal_and_a_question_back_quotes_them_e47() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let f = b.file(&id);
+    let skip = f.proposal.key(1);
+    let r = b.local(Command::SetProposalSkips {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 1,
+        skipped: vec![skip.clone()],
+    });
+    assert_eq!(r["resp"], "ok", "{r}");
+    assert!(b.file(&id).proposal.is_skipped(1));
+    err(&b.apply(&id, Some(f.proposal.keys())), "changed since it was shown");
+    let h = b.hand(&id);
+    let clarify: HandResponse = serde_json::from_value(json!({
+        "kind": "clarify",
+        "text": "Why merge-only?",
+        "revision": h.revision,
+        "operation": Uuid::new_v4(),
+        "position": 0,
+        "queued_ms": 0,
+    }))
+    .unwrap();
+    let words = b.d.hand_answer_words(&h, &clarify);
+    assert!(words.starts_with("Why merge-only?\n> A QA lane\n> proposal "), "{words}");
+    assert!(words.contains("> skipped so far: 2"), "{words}");
+    assert!(words.ends_with(person_hand::CHANGE_CLARIFY_TAIL), "{words}");
+    let seen = b.d.setup_stamp();
+    let r = b.propose_seen(
+        json!([{ "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge", "description": "checks" } }]),
+        Some(seen),
+        Some(id.clone()),
+    );
+    assert_eq!(r["status"], "renewed", "{r}");
+    let renewed = b.file(&id);
+    assert_eq!(renewed.revision, 2);
+    assert!(renewed.proposal.skipped.contains(&skip), "the untouched change keeps its skip");
+    assert_eq!(renewed.new.len(), 1, "the description is new");
+}
+
+/// Review fix 2: `raise_hand` with an ask cannot turn a proposal's hand
+/// into another kind, and kind `change` is never a typed ask of its own.
+#[test]
+fn a_proposal_hand_takes_no_typed_ask_and_change_is_no_ask_kind() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let ask = |kind: &str| mesimon_core::person_hand::HandEdit {
+        ask: Some(AskSpec {
+            kind: kind.into(),
+            why: "w".into(),
+            options: vec![],
+            url: None,
+            context_url: None,
+            recommend: None,
+            forge_target: None,
+        }),
+        revision: Some(1),
+        operation: Some(Uuid::new_v4()),
+    };
+    let r = val(b.d.handle_agent(
+        b.session,
+        Command::AgentHand { reason: "Ship?".into(), id: Some(id.clone()), edit: ask("question") },
+    ));
+    err(&r, "propose_change");
+    assert_eq!(b.hand(&id).ask.as_ref().unwrap().kind, proposal::KIND);
+    let mut edit = ask("change");
+    edit.revision = None;
+    let r = val(b
+        .d
+        .handle_agent(b.session, Command::AgentHand { reason: "Sneak".into(), id: None, edit }));
+    assert_eq!(r["resp"], "err", "{r}");
+}
+
+/// E24, D10: the crown taken off withdraws its open proposals.
+#[test]
+fn uncrowning_withdraws_the_open_proposals_e24() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let r = b.local(Command::Uncrown);
+    assert_eq!(r["resp"], "ok", "{r}");
+    let t = b.d.board.ticket(b.crown).unwrap();
+    assert!(t.open_hands.iter().all(|h| h.id != id));
+    let closed = t.closed_hands.iter().find(|c| c.hand.id == id).unwrap();
+    assert_eq!(closed.hand.status, "withdrawn");
+    assert_eq!(closed.hand.withdrawal_reason, "crown taken off");
+    assert_eq!(b.file(&id).outcome.unwrap().kind, "withdrawn");
+}
+
+/// E34: where the body is on another of the person's computers, the three
+/// commands are refused there.
+#[test]
+fn a_proposal_without_its_body_here_is_refused_e34() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let f = b.file(&id);
+    std::fs::remove_file(files::path(&b.d.paths, &id).unwrap()).unwrap();
+    err(&b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() }), "another computer");
+    err(
+        &b.local(Command::SetProposalSkips {
+            ticket: b.crown,
+            hand: id.clone(),
+            revision: 1,
+            skipped: vec![],
+        }),
+        "another computer",
+    );
+    err(
+        &b.local(Command::RejectProposal {
+            ticket: b.crown,
+            hand: id.clone(),
+            revision: 1,
+            note: None,
+            operation: Uuid::new_v4(),
+        }),
+        "another computer",
+    );
+    let r = b.local(Command::ApplyProposal {
+        ticket: b.crown,
+        hand: id,
+        revision: 1,
+        digest: f.proposal.digest(),
+        keep: f.proposal.keys(),
+        note: None,
+        operation: Uuid::new_v4(),
+    });
+    err(&r, "another computer");
+}
+
+/// Reject writes nothing and tells the crown.
+#[test]
+fn a_reject_writes_nothing_and_tells_the_crown() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let before = columns_file(&b);
+    let r = b.local(Command::RejectProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 1,
+        note: Some("not now".into()),
+        operation: Uuid::new_v4(),
+    });
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert_eq!(columns_file(&b), before);
+    let h = b.hand(&id);
+    let last = h.responses.last().unwrap();
+    assert_eq!((last.kind.as_str(), last.text.as_str()), ("rejected", proposal::REJECTED));
+    assert_eq!(b.d.hand_answer_words(&h, last), format!("{}\nNote: not now", proposal::REJECTED));
+}
+
+/// E32: supervised and autonomous are the same here: no mode applies one.
+#[test]
+fn crown_mode_changes_nothing_about_a_proposal_e32() {
+    for mode in
+        [mesimon_core::board::CrownMode::Supervised, mesimon_core::board::CrownMode::Autonomous]
+    {
+        let mut b = bed();
+        b.d.board.crown_mode = mode;
+        let before = columns_file(&b);
+        let r = b.propose(qa());
+        assert_eq!(r["status"], "opened", "{r}");
+        assert_eq!(columns_file(&b), before);
+        assert!(b.d.board.column("QA").is_none());
+    }
+}
+
+/// R7, E5: a board directory swapped for a symlink refuses the doc's write
+/// through `DocDir`, and nothing lands outside it.
+#[test]
+fn a_symlinked_board_directory_refuses_the_docs_write_e5() {
+    let mut b = bed();
+    let changes = json!([{ "crown_doc": "board", "text": "Merge after QA.", "base": "absent" }]);
+    let id = b.propose(changes)["id"].as_str().unwrap().to_string();
+    let f = b.file(&id);
+    let board_dir = b.d.paths.board_dir.clone();
+    let aside = board_dir.with_extension("aside");
+    std::fs::rename(&board_dir, &aside).unwrap();
+    let elsewhere = aside.with_extension("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &board_dir).unwrap();
+    let r = b.local(Command::ApplyProposal {
+        ticket: b.crown,
+        hand: id,
+        revision: 1,
+        digest: f.proposal.digest(),
+        keep: f.proposal.keys(),
+        note: None,
+        operation: Uuid::new_v4(),
+    });
+    assert_eq!(r["resp"], "err", "{r}");
+    assert!(!elsewhere.join("CROWN.md").exists(), "nothing written through the link");
+}

@@ -3381,6 +3381,12 @@ pub struct Board {
     /// which no released build carried.
     #[serde(default = "yes")]
     pub crown_samples: bool,
+    /// The crown proposes setup changes (T-1573): `propose_change`, a hand
+    /// of changes to `CROWN.md`, tiers and columns that only the person's
+    /// Apply writes, refused while this is off. ON by default (D3): the
+    /// proposal itself changes nothing. An absent key reads on.
+    #[serde(default = "yes")]
+    pub crown_proposes: bool,
     /// Reviewed pull requests (T-859): a pull request someone else opened is
     /// a ticket's when its agent acted on it through the forge's CLI (a
     /// review, a comment, an approval, a checkout) or named it in a note's
@@ -3610,6 +3616,7 @@ impl Default for Board {
             crown_context: true,
             crown_cost: false,
             crown_samples: true,
+            crown_proposes: true,
             reviewed_prs: true,
             next_key: 0,
             tags: Vec::new(),
@@ -4871,6 +4878,7 @@ impl Board {
             crown_context: self.crown_context,
             crown_cost: self.crown_cost,
             crown_samples: self.crown_samples,
+            crown_proposes: self.crown_proposes,
             reviewed_prs: self.reviewed_prs,
             next_key: self.next_key,
             tags: self.tags.clone(),
@@ -5193,6 +5201,20 @@ mod tests {
         wire["crown_samples"] = serde_json::json!(false);
         let turned: Board = serde_json::from_value(wire).unwrap();
         assert!(!turned.crown_samples);
+    }
+
+    /// T-1573 (D3): the crown proposes setup changes unless a person turned
+    /// it off; an older board reads on, and an off survives.
+    #[test]
+    fn crown_proposes_defaults_on_and_an_off_is_kept() {
+        assert!(Board::default().crown_proposes);
+        let mut wire = serde_json::to_value(Board::default()).unwrap();
+        wire.as_object_mut().unwrap().remove("crown_proposes");
+        let old: Board = serde_json::from_value(wire.clone()).unwrap();
+        assert!(old.crown_proposes);
+        wire["crown_proposes"] = serde_json::json!(false);
+        let turned: Board = serde_json::from_value(wire).unwrap();
+        assert!(!turned.crown_proposes);
     }
 
     /// T-859: reviewed pull requests are a ticket's on every board that

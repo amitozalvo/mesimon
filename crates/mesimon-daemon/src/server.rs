@@ -128,6 +128,7 @@ mod own_pane_tests;
 mod peer;
 mod person_hands;
 mod pr_preview;
+mod proposals;
 mod responsive;
 #[cfg(test)]
 mod same_column_move_tests;
@@ -4371,6 +4372,11 @@ impl Daemon {
             | Command::AdoptTerminal { ticket, .. }
             // A hand lowered is one ticket's (phase 1).
             | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
+            // A crown's proposal is one ticket's hand (T-1573).
+            Command::ReadProposal { ticket, .. }
+            | Command::SetProposalSkips { ticket, .. }
+            | Command::ApplyProposal { ticket, .. }
+            | Command::RejectProposal { ticket, .. } => Resource::Ticket { id: *ticket },
             _ => Resource::Board,
         };
         if let Decision::Deny { reason } = authorize(&env.principal, &meta.action, &resource) {
@@ -4585,6 +4591,32 @@ impl Daemon {
             Command::ResendHandAnswers{ticket,operation,previous_operation,accept_duplicate} if matches!(env.principal,Principal::Local)=>self.resend_answers(ticket,previous_operation,operation,accept_duplicate),
             Command::CancelUndeliveredHandAnswers {ticket, operation} if matches!(env.principal,Principal::Local) => self.cancel_undelivered_answers(ticket,operation),
             Command::CancelUndeliveredHandAnswers {..} | Command::ResendHandAnswers {..} | Command::SendHandAnswers {..} => Response::Err{message:"answer unavailable".into()},
+            // A crown's proposal (T-1573): `authorize` already held these
+            // to the person at this machine; the match says it again.
+            Command::ReadProposal { ticket, hand } if matches!(env.principal, Principal::Local) => {
+                self.read_proposal(ticket, &hand)
+            }
+            Command::SetProposalSkips { ticket, hand, revision, skipped }
+                if matches!(env.principal, Principal::Local) =>
+            {
+                self.set_proposal_skips(ticket, &hand, revision, skipped)
+            }
+            Command::ApplyProposal { ticket, hand, revision, digest, keep, note, operation }
+                if matches!(env.principal, Principal::Local) =>
+            {
+                self.apply_proposal(ticket, &hand, revision, &digest, keep, note, operation)
+            }
+            Command::RejectProposal { ticket, hand, revision, note, operation }
+                if matches!(env.principal, Principal::Local) =>
+            {
+                self.reject_proposal(ticket, &hand, revision, note, operation)
+            }
+            Command::ReadProposal { .. }
+            | Command::SetProposalSkips { .. }
+            | Command::ApplyProposal { .. }
+            | Command::RejectProposal { .. } => {
+                Response::Err { message: "a proposal is the person's, at this machine".into() }
+            }
             Command::LowerHand { id } => self.lower_hand(id),
             Command::LowerHandById { ticket, hand } => self.edit_person_hand(
                 &env.principal,
@@ -4646,6 +4678,11 @@ impl Daemon {
             Command::SetCrownCost { on } => self.set_board_switch(|b| &mut b.crown_cost, on, |_| {}),
             Command::SetCrownSamples { on } => {
                 self.set_board_switch(|b| &mut b.crown_samples, on, |_| {})
+            }
+            // Judged at each `propose_change`; an off leaves the open
+            // proposals for the person to apply or reject.
+            Command::SetCrownProposes { on } => {
+                self.set_board_switch(|b| &mut b.crown_proposes, on, |_| {})
             }
             Command::SetReviewedPrs { on } => self.set_reviewed_prs(on),
             Command::SetStatusLine { top } => self.set_status_line(top),
@@ -4892,6 +4929,7 @@ impl Daemon {
             | Command::AgentWatchTicket { .. }
             | Command::AgentSampleTicket { .. }
             | Command::AgentHoldTicket { .. }
+            | Command::AgentProposeChange { .. }
             | Command::AgentMergeTicket { .. }
             | Command::AgentAskTicket { .. }
             | Command::AgentAskBoard { .. }
@@ -10511,6 +10549,7 @@ impl Daemon {
         self.release_crown_holds();
         self.hold_crown_sends();
         self.revoke_shell_close_requests();
+        self.withdraw_crown_proposals();
         self.crown_rules.forget(None);
     }
 
@@ -10629,6 +10668,9 @@ impl Daemon {
                             && self.board.live_agent(ticket).is_some_and(|s| s.id == session)
                         {
                             view.crown = Some(self.crown_docs.crown_view());
+                            // What a proposal names (T-1573): each
+                            // `CROWN.md`'s rev and size.
+                            view.crown_docs = self.proposal_doc_views();
                         }
                         // A worker the board's crown started reads who merges
                         // under it (T-599): the crown worn now, whichever
@@ -11696,6 +11738,12 @@ impl Daemon {
             // before the train lands it (`crownhold`).
             Command::AgentHoldTicket { key, hold, seen } => {
                 self.agent_hold_ticket(ticket, session, key, hold, seen)
+            }
+            // The crown's proposed setup change (T-1573): a hand of kind
+            // `change` on its own ticket, its body a file; nothing else is
+            // written until the person's Apply (`server/proposals.rs`).
+            Command::AgentProposeChange { reason, why, changes, seen, id } => {
+                self.agent_propose_change(ticket, session, &reason, &why, &changes, seen, id)
             }
             // The crown's merge (T-613): `m` on a worker's page, for the
             // branches the train will not land. The road is `merge_ticket`'s
@@ -14605,6 +14653,7 @@ impl Daemon {
             crowned: self.board.is_crowned(id).then_some(true),
             watched: false,
             crown: None,
+            crown_docs: Vec::new(),
             under_crown: None,
             background: self.agent_background(id),
             state: self.agent_state_view(id),
@@ -14831,6 +14880,9 @@ impl Daemon {
             .collect(),
             linked_boards: self.links_view(),
             daemon: Some(self.agent_daemon_view()),
+            // T-1573: what a proposal reads and names, the crown's alone.
+            setup: crowned.then(|| self.setup_stamp()),
+            column_settings: if crowned { self.column_setting_views() } else { Default::default() },
         }
     }
 

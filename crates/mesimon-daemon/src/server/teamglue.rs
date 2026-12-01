@@ -3550,6 +3550,21 @@ impl Daemon {
         }
     }
 
+    /// A crown's proposal and a board shared with others (T-1573): `Err`
+    /// where this computer may not change the board's columns at all (a
+    /// joined board it does not own, whose owner's next record would undo a
+    /// local edit), else whether a column change here is shared.
+    pub(super) fn team_column_proposal(&self) -> Result<bool, String> {
+        let Some(state) = self.team.state.as_ref() else { return Ok(false) };
+        if self.team_local_owner() {
+            return Ok(self.team_sharing());
+        }
+        Err(format!(
+            "this board's columns are {}'s: a proposal here changes no column",
+            state.owner_name
+        ))
+    }
+
     /// Board sharing on (`MESIMON_TEAMS=1`).
     fn team_sharing(&self) -> bool {
         #[cfg(test)]

@@ -58,7 +58,11 @@ mode, and watch a ticket you started where *Settings › Crown › Watches ticke
 reach its agent as they reach one the crown started, and read an agent it started (how long
 its turn has run, its tools, its last text and its pane's last rows) where *Settings › Crown ›
 Samples agents* lets it (on by default), each edit checked against the ticket
-as the agent last read it and lit on the card as it happens. Starts are capped by a per-board budget (Settings › Crown, three by default),
+as the agent last read it and lit on the card as it happens. Where *Settings › Crown ›
+Proposes setup* lets it (on by default), the crown may also propose changes to the crown
+instructions, the agent tiers and the columns and their settings: a proposal writes nothing,
+and only your Apply on the board at the computer that holds it writes the changes you keep,
+each checked then against what is on disk. Starts are capped by a per-board budget (Settings › Crown, three by default),
 a ticket the crown started can never itself be crowned, and an agent you started is yours
 alone to sleep. *Settings › Crown › Mode* is autonomous by default: words the crown
 leaves for an agent it started reach that agent once it is idle, and the crown may answer a
@@ -89,10 +93,11 @@ What the tools can and cannot do is in
 
 | Path | What |
 |---|---|
-| `<repo>/.mesimon/` | Your board: columns, tickets, optional user-authored `CROWN.md` instructions (created only if you write or accept one, or, on a board shared with sharing on, written there when another of your own linked computers of the board's seat saved one: it syncs among those computers alone, never to a teammate), and durable content-import receipts/staging under `board/imports/`. Excluded via `$GIT_DIR/info/exclude`, never `.gitignore`. |
+| `<repo>/.mesimon/` | Your board: columns, tickets, optional user-authored `CROWN.md` instructions (created only if you write or accept one or apply a change your crown proposed, or, on a board shared with sharing on, written there when another of your own linked computers of the board's seat saved one: it syncs among those computers alone, never to a teammate), durable content-import receipts/staging under `board/imports/`, and your crown's proposed setup changes under `board/proposals/`, each with what your Apply replaced. Excluded via `$GIT_DIR/info/exclude`, never `.gitignore`. |
 | `$GIT_DIR/info/exclude` | One line, so `.mesimon/` does not show up in `git status`. |
 | `~/.local/state/mesimon/<project key>/` | Sessions, worktrees, hook settings, provider launch settings (including each agy session's `agy/<session>/` folder and `agy/<session>.json`), normalized previews, logs, the token counts behind each ticket's estimated cost, the private tmux server's conf, and read-only copies of the agy artifacts you open from a ticket's note (`open/`), each replaced when you open it again. (Its socket is in the runtime dir below.) |
-| `~/.local/state/mesimon/CROWN.md` | Optional machine-wide crown instructions, written (`0600`) only when you accept the starter template or save it yourself in Mesimon. |
+| `~/.local/state/mesimon/CROWN.md` | Optional machine-wide crown instructions, written (`0600`) only when you accept the starter template, save it yourself in Mesimon or apply a change your crown proposed. |
+| `~/.local/state/mesimon/tiers.toml` | The agent tiers you made for every board on the machine, and the machine's default tier: written only when you save one in Settings or apply a change your crown proposed. |
 | `~/.local/state/mesimon/agy-models.tsv` | The model list `agy models` last printed, cached across boards when agy is enabled. |
 | `~/.local/state/mesimon/notifications/` | Notification mascot images and signed Mesimon copies of the installed macOS notification helper. |
 | `~/.local/state/mesimon/team/` | Board sharing: this machine's identity on the relay (`device.toml`), and the roots of team boards you joined without a checkout, under `boards/`. Only after you sign in. |

@@ -144,7 +144,7 @@ impl Daemon {
     /// waiting asks, watches off ends every watch, a column that now frees
     /// trees queues those standing in it, and a new merge target reads the
     /// forge afresh.
-    fn commit_structure(&mut self, next: Board) -> Response {
+    pub(super) fn commit_structure(&mut self, next: Board) -> Response {
         // Only a target this change chooses is its to judge (round 2, B5):
         // a board's own target, standing or gone, blocks no other import.
         if next.merge_into != self.board.merge_into {

@@ -8,11 +8,11 @@
   │  Reads context      ● on                             │
   │  Reads cost         ○ off                            │
   │  Samples agents     ● on                             │
+  │  Proposes setup     ● on                             │
   │  Reaches boards     none ›                           │
   │  Playbook           none ›                           │
   │  Starter offer      ● on                             │
   │  Learn more…        guided tour ›                    │
-  │                                                      │
   │                                                      │
   │                                                      │
   │ agents the crown may have running at once ∙ a sleep~ │

@@ -102,7 +102,7 @@ pub fn digest(b: &Board, parts: Parts) -> String {
         crown_budget: u8,
         crown_mode: &'a crate::board::CrownMode,
         merge_into: &'a crate::board::MergeInto,
-        switches: [bool; 9],
+        switches: [bool; 10],
         default_column: &'a Option<String>,
         follow_up_mode: &'a crate::board::FollowUpMode,
         prompts: &'a crate::prompts::PromptSet,
@@ -130,6 +130,7 @@ pub fn digest(b: &Board, parts: Parts) -> String {
                 b.crown_context,
                 b.crown_cost,
                 b.crown_samples,
+                b.crown_proposes,
                 b.reviewed_prs,
                 b.mcp_tools,
                 b.system_prompt,
@@ -346,6 +347,7 @@ pub fn adopt(board: &mut Board, next: Board) {
     board.crown_context = next.crown_context;
     board.crown_cost = next.crown_cost;
     board.crown_samples = next.crown_samples;
+    board.crown_proposes = next.crown_proposes;
     board.reviewed_prs = next.reviewed_prs;
     board.mcp_tools = next.mcp_tools;
     board.claude_md_ignored = next.claude_md_ignored;
@@ -443,6 +445,7 @@ fn copy_settings(
     board.crown_context = src.crown_context;
     board.crown_cost = src.crown_cost;
     board.crown_samples = src.crown_samples;
+    board.crown_proposes = src.crown_proposes;
     board.reviewed_prs = src.reviewed_prs;
     board.mcp_tools = src.mcp_tools;
     board.system_prompt = src.system_prompt;
