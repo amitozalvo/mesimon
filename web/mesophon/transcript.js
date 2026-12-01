@@ -728,10 +728,12 @@ export function Chat({ store, entry, agent, tail }) {
   // An up proposal's sheet is read as its hand is drawn (T-1573 S4), so the
   // row can say how many changes it holds.
   const proposals = (hands || []).filter((h) => h.setup && !h.closed_by).map((h) => `${h.id}@${h.revision || 0}`).join(",");
+  // A computer that comes online later (a seat's other host) reads it too.
+  const canRead = !!ticket && store.canReadProposal(ticket);
   useLayoutEffect(() => {
-    if (!store.live || !ticket) return;
+    if (!canRead) return;
     for (const h of hands || []) if (h.setup && !h.closed_by) store.loadProposal(ticket, h.id);
-  }, [proposals, ticket?.id, store.live]);
+  }, [proposals, ticket?.id, canRead]);
   const ref = useRef();
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.

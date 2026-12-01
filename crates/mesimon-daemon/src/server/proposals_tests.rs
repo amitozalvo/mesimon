@@ -868,3 +868,17 @@ fn the_phone_hand_row_marks_a_proposal_and_its_revision() {
     assert!(row.setup);
     assert_eq!(row.revision, b.hand(&id).revision);
 }
+
+/// Review of T-1646: a principal that may not read the ticket is told its
+/// access is gone, with no word of the proposal.
+#[test]
+fn a_principal_denied_the_ticket_reads_no_proposal() {
+    use mesimon_core::mesophon::Reply;
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let crown = b.crown.to_string();
+    let peer = Principal::Peer { board: "b".into() };
+    let (reply, bytes) = b.d.control_proposal(&peer, &crown, &id);
+    assert!(matches!(reply, Reply::Revoked), "{reply:?}");
+    assert!(bytes.is_none());
+}

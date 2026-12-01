@@ -57028,6 +57028,14 @@ building after a cold cross-family review (five blocking fixes, three polish ite
   again on a new revision, and opening the sheet always reads. The open sheet closes on another
   ticket, `back`, `detail(false)`, another board, or when the hand stops being up.
   `forgetRemembered` (forget, revoked, unverified) drops a board's sheets.
+- **Cold code review (HOLD at `4fec5c2b`), four defects and two polish items, same slice.** A
+  read in flight is now held by the computer it went to (`proposalLoading` a Map). Refuted: a
+  bare Set, which wedged a hand's reads for good when only that computer dropped
+  (`hostLost`), a board was forgotten or another opened. `forget()` drops every sheet and read.
+  A late answer to a dropped read, or one for a board no longer shown, fills nothing. A
+  `Peer` gets `Revoked`. The chat re-runs its read when the ticket's computer comes online
+  (`canRead` in the effect). A sheet whose every diff was cut still says the full diff is on
+  the board.
 - **Cut.** P2's `does` line, the board's description of a setting, lives only in the TUI's
   column dialog, so the phone shows the crown's `why` instead. The board answer gives no count
   before the body is read.

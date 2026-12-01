@@ -390,6 +390,8 @@ export function ProposalSheet({ store }) {
         ${!read && html`<p class="proposal-note" role="status">Reading the changes…</p>`}
         ${read?.refused && html`<p class="proposal-note" role="status">${read.refused}</p>`}
         ${(sheet?.groups || []).map((g, i) => html`<${ProposalGroup} key=${`${i}:${g.head}`} group=${g} truncated=${!!sheet.diff_truncated} />`)}
+        ${sheet?.diff_truncated && !(sheet.groups || []).some((g) => g.diff?.length) &&
+          html`<p class="proposal-note">The full diff is on the board.</p>`}
         <p class="proposal-foot">Apply or reject it on the board.</p>
       </div>
     </div>

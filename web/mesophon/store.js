@@ -216,9 +216,10 @@ export class Store {
     // sent; the note open for reading ({ ticket, note }) and the edit sheet.
     this.noteBooks = new Map();
     // A crown's setup proposals as read (T-1573 S4), by `${board}:${hand}`:
-    // `{revision, sheet}` or `{revision, refused}`; and the reads in flight.
+    // `{revision, sheet}` or `{revision, refused}`; and the reads in flight,
+    // each by the computer it went to, so that computer's loss frees it.
     this.proposals = new Map();
-    this.proposalLoading = new Set();
+    this.proposalLoading = new Map();
     this.proposalOpen = undefined;
     this.noteMail = new NoteMail();
     this.notesLoaded = new Set(); // boards whose stored notes are read
@@ -411,7 +412,8 @@ export class Store {
     this.sent.purge(board);
     this.sentLoaded.delete(board);
     this.noteBooks.delete(board);
-    for (const key of [...this.proposals.keys()]) if (key.startsWith(`${board}:`)) this.proposals.delete(key);
+    for (const map of [this.proposals, this.proposalLoading])
+      for (const key of [...map.keys()]) if (key.startsWith(`${board}:`)) map.delete(key);
     if (this.proposalOpen?.board === board) this.proposalOpen = undefined;
     this.noteMail.purge(board);
     this.notesLoaded.delete(board);
@@ -1198,13 +1200,16 @@ export class Store {
     const revision = setupHand(ticket, hand)?.revision || 0;
     const have = this.proposals.get(key);
     if (this.proposalLoading.has(key) || (!force && have && have.revision === revision)) return;
-    const sent = this.via(ticket.id).request({ op: "proposal", ticket: ticket.id, hand }, (reply) => {
-      this.proposalLoading.delete(key);
+    const c = this.via(ticket.id);
+    const sent = c.request({ op: "proposal", ticket: ticket.id, hand }, (reply) => {
+      // An answer to a read since dropped (its computer lost, the board
+      // left or forgotten) is not this page's any more.
+      if (!this.proposalLoading.delete(key) || this.active?.pin.board !== board) return;
       if (reply.result === "proposal") this.proposals.set(key, { revision: reply.revision || 0, sheet: reply.sheet || {} });
       else if (reply.result === "rejected") this.proposals.set(key, { revision, refused: reply.message || "Not readable here" });
       this.emit();
     });
-    if (sent !== undefined) this.proposalLoading.add(key);
+    if (sent !== undefined) this.proposalLoading.set(key, this.keyOf(c));
   }
   openProposal(ticket, hand) {
     if (!ticket || !hand) return;
@@ -2838,6 +2843,7 @@ export class Store {
     this.startAsk = undefined;
     this.renaming = this.cardSheet = this.pane = undefined;
     this.proposalOpen = undefined;
+    this.proposalLoading.clear();
     clearAlerts();
     this.identity.lastBoard = chosen.pin.board;
     this.persist();
@@ -2889,6 +2895,9 @@ export class Store {
     this.edits = new Edits();
     this.renaming = this.cardSheet = this.pane = undefined;
     this.noteBooks.clear();
+    this.proposals.clear();
+    this.proposalLoading.clear();
+    this.proposalOpen = undefined;
     this.noteMail = new NoteMail();
     this.notesLoaded.clear();
     this.promptMail = new PromptMail();
@@ -3130,6 +3139,8 @@ export class Store {
   // it: what was on its way to the lost one is unknown until asked again.
   hostLost(key) {
     const h = this.cluster.host(key);
+    // A proposal read that went there is answered by no one now.
+    for (const [k, host] of [...this.proposalLoading]) if (host === key) this.proposalLoading.delete(k);
     this.cluster.lost(key);
     if (this.cluster.size <= 1 || !this.cluster.anyLive) return this.onLost();
     this.sessions.lost(h?.conn?.incarnation);

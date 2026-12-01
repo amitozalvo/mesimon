@@ -3954,3 +3954,83 @@ test("a proposal's sheet is read per hand, again on a new revision, and closes w
   assert.equal(sent.length, before, "an older host is not asked");
   assert.equal(store.canReadProposal(ticket()), false);
 });
+
+// Review of T-1646: a read in flight belongs to the computer it went to.
+// That computer lost, the board left or the page forgotten, the read is
+// dropped, its late answer fills nothing, and the next read goes out.
+test("a proposal read is dropped with its computer, its board or the page, and its late answer ignored", (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  const store = new Store(null);
+  store.active = { pin: { board: "b" }, title: "Work", selected: "t" };
+  for (const method of ["emit", "sync", "persist", "refresh", "tell"]) t.mock.method(store, method, () => {});
+  const sent = [];
+  const conn = (name) => ({
+    name, online: true, features: ["proposal"], has: () => false,
+    request(body, context) {
+      sent.push({ name, body, context });
+      return sent.length;
+    },
+  });
+  const lead = conn("lead"), peer = conn("peer");
+  const lost = [];
+  store.connection = lead;
+  store.base = { stop() {} };
+  store.cluster = {
+    size: 2, anyLive: true,
+    hosts: new Map([["b", { key: "b", conn: lead }], ["peer", { key: "peer", conn: peer }]]),
+    host(key) { return this.hosts.get(key); },
+    lost(key) { lost.push(key); },
+    merged: () => undefined,
+    route: () => ({ conn: peer }),
+    stop() {},
+  };
+  store.live = true;
+  store.board = new BoardState("t");
+  store.board.update({ columns: ["TODO"], tickets: [{ id: "t", key: "T-1", column: "TODO", title: "Crown",
+    agent: { session: "s", hands: [{ id: "p1", ms: 1, reason: "QA lane", setup: true, revision: 1 }] } }] });
+  const ticket = () => store.board.tickets[0];
+  const answer = (i) => sent[i].context({ result: "proposal", ticket: "t", hand: "p1", revision: 1, sheet: { count: 2 } });
+
+  store.loadProposal(ticket(), "p1");
+  assert.deepEqual(sent.map((s) => s.name), ["peer"], "read where the ticket's session runs");
+  assert.equal(store.proposalLoading.get("b:p1"), "peer");
+  store.hostLost("b");
+  assert.equal(store.proposalLoading.get("b:p1"), "peer", "another computer's loss keeps it");
+  store.hostLost("peer");
+  assert.equal(store.proposalLoading.size, 0, "its own computer's loss drops it");
+  answer(0);
+  assert.equal(store.proposalOf("p1"), undefined, "a dropped read's late answer fills nothing");
+  store.loadProposal(ticket(), "p1");
+  assert.equal(sent.length, 2, "and the next read goes out");
+
+  // The board left: the answer is another board's.
+  store.active = { pin: { board: "other" } };
+  answer(1);
+  assert.equal(store.proposalOf("p1", "b"), undefined);
+  assert.equal(store.proposalOf("p1", "other"), undefined);
+  store.active = { pin: { board: "b" }, title: "Work", selected: "t" };
+
+  store.proposalLoading.clear();
+  store.loadProposal(ticket(), "p1");
+  answer(2);
+  assert.equal(store.proposalOf("p1").sheet.count, 2);
+  store.openProposal(ticket(), "p1");
+  assert.ok(store.proposalOpen);
+  // What `forget` touches beyond this page's state: the banner, the
+  // identity and its storage.
+  globalThis.document.getElementById = () => ({ hidden: false, replaceChildren() {} });
+  store.Browser = class { seed() { return "seed"; } free() {} };
+  store.save = async () => {};
+  store.storage = { dropBoards: async () => {} };
+  t.mock.method(store, "showPairing", () => {});
+  return store.forget().then(() => {
+    assert.equal(store.proposals.size, 0, "forgetting the page keeps no sheet");
+    assert.equal(store.proposalLoading.size, 0);
+    assert.equal(store.proposalOpen, undefined);
+  });
+});
