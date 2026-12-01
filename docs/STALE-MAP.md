@@ -57209,3 +57209,16 @@ Checks:
 - Nine guards were reverted one at a time; each turned a named test red.
 - No agent-facing text moved (the crown hears a new answer kind on the existing road), so no rig
   run. `command.rs`/`mcp.rs` changed, so the post-merge full suite is owed.
+- **Cold code review (HOLD at `e8621a24`), two defects and one polish, same slice.**
+  - **The board's copy of a machine tier undid over a later edit.** Its removal was based on
+    the copy as it is now, checking only the fields the proposal wrote. A person's later edit to
+    another field was deleted with it, and so was the copy whose machine tier had since gone.
+    The base is now the copy as Apply wrote it: the machine tier, with machine fields this
+    proposal wrote after the copy was made put back, then every board field written. No
+    machine tier means no base, so the removal is held. A person's later edit to the machine
+    tier itself now holds the removal too: a safe false hold.
+  - **The hand read "undone Applied 6 of 7".** That happened when the undo carried an unheard
+    Apply's words. `proposals::answered` now finds the `Undone` line instead of taking the first.
+  - **Polish.** A place whose old neighbour is gone is named under "not restored".
+  - Checks: `proposal` 63 and `change_proposals` 43 (one new test each). Each fix, reverted,
+    turned its test red.

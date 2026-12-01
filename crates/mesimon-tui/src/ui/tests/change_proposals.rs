@@ -1396,3 +1396,24 @@ fn the_tiers_list_marks_a_tier_a_live_proposal_edits() {
     page.app.remember_skips(ulid_n(3), HAND, &entry.skipped);
     assert!(!page.lines().iter().any(|l| l.contains("scout") && l.contains("proposed")));
 }
+
+/// Review fix (T-1647 HOLD 2): undone while the Apply's answer had not
+/// reached the crown, the undo's answer carries the Apply's words first;
+/// the hand still says what the undo did.
+#[test]
+fn an_undo_carrying_the_unheard_apply_says_undone() {
+    let b = crowned();
+    let mut hand = applied_hand("queued");
+    hand["responses"].as_array_mut().unwrap().push(json!({"kind":"undone","revision":2,
+        "operation":uuid_n(10),"position":0,"queued_ms":1730973800000u64,
+        "text":"Applied 6 of 7.\napplied: column QA after REVIEW\nUndone 5 of 5.\nundone: column QA removed"}));
+    let page = Page::served(
+        with_hands(b, vec![hand]),
+        (80, 24),
+        Profile::TrueColor,
+        serving(None, PLAYBOOK),
+    );
+    let head = row_of(&page, "claude raised a hand");
+    assert!(head.contains("undone 5 of 5"), "{}", page.text());
+    assert!(!page.text().contains("undone Applied"), "{}", page.text());
+}

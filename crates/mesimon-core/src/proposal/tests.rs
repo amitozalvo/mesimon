@@ -2137,3 +2137,32 @@ fn a_new_column_undone_goes_with_what_was_set_on_it_and_holds_while_it_has_ticke
     fx.land(&plan);
     assert_eq!(shape(&fx.board), before);
 }
+
+/// Review fix (T-1647 HOLD 1): the board's copy of a machine tier is
+/// matched whole, as Apply wrote it. A field the proposal never touched,
+/// edited since, holds the removal and the person's words stay; so does a
+/// machine tier removed since, leaving the board's copy as the only one.
+#[test]
+fn a_board_copy_edited_on_another_field_or_left_alone_is_held_whole() {
+    let p = Fx::new().proposal(json!([
+        { "tier": "coder", "scope": "board", "set": { "model": "sonnet" } }
+    ]));
+
+    let mut fx = Fx::new();
+    let (written, pre) = apply_recording(&mut fx, &p);
+    fx.board.tiers.iter_mut().find(|t| t.id == CODER).unwrap().description = "mine".into();
+    let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(!plan.verdicts.contains(&Verdict::Apply), "{:?}", plan.verdicts);
+    fx.land(&plan);
+    let copy = fx.board.tiers.iter().find(|t| t.id == CODER).expect("the board's copy stays");
+    assert_eq!(copy.description, "mine");
+    assert!(undone_words(&u, &plan, &fx.world()).contains("left as it is"));
+
+    let mut fx = Fx::new();
+    let (written, pre) = apply_recording(&mut fx, &p);
+    fx.machine.tiers.retain(|t| t.id != CODER);
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(!plan.verdicts.contains(&Verdict::Apply), "{:?}", plan.verdicts);
+    fx.land(&plan);
+    assert!(fx.board.tiers.iter().any(|t| t.id == CODER), "the only coder left stays");
+}

@@ -234,19 +234,42 @@ pub fn undo(p: &Proposal, written: &[usize], pre: &[(usize, Value)], w: &World<'
                     continue;
                 }
                 overridden.push(id.clone());
-                let mine = w.board.tiers.iter().find(|t| t.id == *id);
-                let fields_as_written = p.changes.iter().enumerate().all(|(k, f)| match &f.op {
-                    Op::TierField { scope: TierScope::Board, id: j, field, value, .. }
-                        if j == id && wrote(k) =>
-                    {
-                        mine.is_some_and(|t| field.of(t) == *value)
-                    }
-                    _ => true,
+                // The copy exactly as Apply wrote it, so an edit made since to
+                // any of its fields holds the removal: the machine's tier as
+                // it stood when the first board field was laid (machine
+                // fields this proposal wrote after that put back), with every
+                // board field written. No machine tier, no copy to match.
+                let first = (0..p.changes.len()).find(|&k| {
+                    wrote(k)
+                        && matches!(&p.changes[k].op,
+                            Op::TierField { scope: TierScope::Board, id: j, .. } if j == id)
                 });
-                let base = match mine {
-                    Some(t) if fields_as_written => Base::Tier { tier: t.clone() },
-                    _ => Base::None,
-                };
+                let base = w.machine.tiers.iter().find(|t| t.id == *id).cloned().and_then(|t| {
+                    let mut expected = t;
+                    for (k, f) in p.changes.iter().enumerate().filter(|(k, _)| wrote(*k)) {
+                        match (&f.op, &f.base) {
+                            (
+                                Op::TierField { scope: TierScope::Machine, id: j, field, .. },
+                                Base::Value { value: Value::String(was) },
+                            ) if j == id && first.is_some_and(|first| k > first) => {
+                                field.set(&mut expected, was).ok()?
+                            }
+                            _ => {}
+                        }
+                    }
+                    for (k, f) in p.changes.iter().enumerate().filter(|(k, _)| wrote(*k)) {
+                        if let Op::TierField {
+                            scope: TierScope::Board, id: j, field, value, ..
+                        } = &f.op
+                        {
+                            if j == id && Some(k) >= first {
+                                field.set(&mut expected, value).ok()?;
+                            }
+                        }
+                    }
+                    Some(Base::Tier { tier: expected })
+                });
+                let base = base.unwrap_or(Base::None);
                 Some((
                     Op::RemoveTier { scope: TierScope::Board, id: id.clone(), name: name.clone() },
                     base,
@@ -315,7 +338,10 @@ pub fn undo(p: &Proposal, written: &[usize], pre: &[(usize, Value)], w: &World<'
                 let back = match &was {
                     Value::String(n) => match to_ref(n, &remade) {
                         Some(r) => Some(r),
-                        None => continue,
+                        None => {
+                            out.lost.push(format!("{}'s place before {n}", shown(p, col)));
+                            continue;
+                        }
                     },
                     _ => None,
                 };

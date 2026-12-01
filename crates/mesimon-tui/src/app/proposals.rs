@@ -185,9 +185,16 @@ pub(crate) fn answered(h: &OpenHand) -> Option<String> {
         }
         "rejected" => Some("rejected".into()),
         // "Undone 3 of 4." is the undo's first line (`proposal::undone_words`).
+        // An Apply's answer the crown had not had yet goes first in the
+        // same text, so the undo's line is looked for, not assumed first.
         "undone" => {
-            let first = last.text.lines().next().unwrap_or("").trim_end_matches('.');
-            let words = first.strip_prefix("Undone ").unwrap_or(first);
+            let words = last
+                .text
+                .lines()
+                .find_map(|l| l.strip_prefix("Undone "))
+                .or_else(|| last.text.lines().next())
+                .unwrap_or("")
+                .trim_end_matches('.');
             Some(format!("undone {words}"))
         }
         _ => None,
