@@ -285,6 +285,46 @@ pub fn open_dialog(path: &Path) -> Option<OpenDialog> {
     None
 }
 
+/// Whether the conversation went on past the dialog held on `call` since
+/// `since` (epoch ms, the held spell's start), so a dialog the transcript
+/// never showed (T-1641: Claude Code 2.1.333 writes no unanswered
+/// `ExitPlanMode` call) is no longer open: the call's own result at any
+/// date, or a main-chain prompt, reply, call, abort or turn end dated at or
+/// after `since`. Latches, attachments, a `system` row inside a turn, a
+/// side chain and another call's result say nothing. Reads newest first and
+/// stops at the first conversation record older than `since`; no file says
+/// nothing either.
+pub fn dialog_superseded(path: &Path, call: &str, since: u64) -> bool {
+    use serde_json::Value;
+    let Some(records) = tail_records_in(path, PROMPT_WINDOW) else { return false };
+    for v in records {
+        let event = classify_tail_record(&v);
+        if event == TailEvent::Latch
+            || v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+            || v.get("type").and_then(Value::as_str) == Some("attachment")
+        {
+            continue;
+        }
+        if carries_result_of(&v, call) {
+            return true;
+        }
+        if v.get("type").and_then(Value::as_str) == Some("system")
+            && !matches!(turn_edge(&v), TurnEdge::Done(_))
+        {
+            continue;
+        }
+        match record_ms(&v) {
+            Some(at) if at < since => return false,
+            _ => {}
+        }
+        if carries_tool_result(&v) && mesimon_core::adopt::user_prompt(&v).is_none() {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 /// The plan or question call `v` makes, if it makes one: the tool and the
 /// call's `tool_use` id, the hook frames' `tool_use_id` (T-957).
 pub fn dialog_call(v: &serde_json::Value) -> Option<(TailTool, &str)> {
@@ -1072,6 +1112,68 @@ mod tests {
             "message": {"content": [{"type": "text", "text": "done"}]}})]);
         assert!(open_dialog(&path).is_none(), "no dialog at all");
         assert!(open_dialog(std::path::Path::new("/nonexistent/x.jsonl")).is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// T-1641: a dialog Claude Code 2.1.333 never wrote (its call has no
+    /// line while unanswered) is still open across latches, attachments, a
+    /// side chain and older history; its own result, a newer prompt, reply
+    /// or interrupt ends it.
+    #[test]
+    fn a_dialog_with_no_line_is_superseded_only_by_the_conversation_going_on() {
+        let path = tmp("superseded");
+        let at = |s: u32| format!("2026-12-01T17:33:{s:02}.000Z");
+        let since = mesimon_core::adopt::record_ms(&serde_json::json!({"timestamp": at(30)}))
+            .expect("a stamp");
+        let write = |records: &[serde_json::Value]| {
+            let body: String = records.iter().map(|r| format!("{r}\n")).collect();
+            std::fs::write(&path, body).unwrap();
+        };
+        let older = serde_json::json!({"uuid": "o", "type": "assistant", "timestamp": at(20),
+            "message": {"content": [{"type": "tool_use", "id": "toolu_w", "name": "Write", "input": {}}]}});
+        let other = serde_json::json!({"uuid": "r", "type": "user", "timestamp": at(31),
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_w", "content": "ok"}]}});
+        let flow = serde_json::json!({"type": "data-flow-records", "records": [
+            {"tool_name": "ExitPlanMode", "tool_use_id": "toolu_plan", "no_message": true}]});
+        let attachment =
+            serde_json::json!({"uuid": "a", "type": "attachment", "timestamp": at(31)});
+        let side = serde_json::json!({"uuid": "s", "type": "assistant", "isSidechain": true,
+            "timestamp": at(40), "message": {"content": [{"type": "text", "text": "sub"}]}});
+        let quiet = [older.clone(), other, flow.clone(), attachment, side];
+        write(&quiet);
+        assert!(!dialog_superseded(&path, "toolu_plan", since), "the 2.1.333 shape: still open");
+        assert!(!dialog_superseded(
+            std::path::Path::new("/nonexistent/x.jsonl"),
+            "toolu_plan",
+            since
+        ));
+
+        let result = serde_json::json!({"uuid": "rp", "type": "user", "timestamp": at(10),
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_plan",
+            "is_error": true, "content": "keep planning"}]}});
+        let prompt = serde_json::json!({"uuid": "p", "type": "user", "timestamp": at(50),
+            "message": {"content": "go on"}});
+        let reply = serde_json::json!({"uuid": "y", "type": "assistant", "timestamp": at(50),
+            "message": {"content": [{"type": "text", "text": "No response requested."}]}});
+        let esc = serde_json::json!({"uuid": "x", "type": "user", "timestamp": at(50),
+            "message": {"content": "[Request interrupted by user]"}});
+        for (last, why) in [
+            (result, "its own result, at any date"),
+            (prompt.clone(), "a prompt"),
+            (reply, "a reply"),
+            (esc, "an Esc"),
+        ] {
+            let mut records = quiet.to_vec();
+            records.push(last);
+            records.push(flow.clone());
+            write(&records);
+            assert!(dialog_superseded(&path, "toolu_plan", since), "{why}");
+        }
+        // A prompt older than the spell is history, not an end.
+        let mut stale = prompt;
+        stale["timestamp"] = serde_json::json!(at(5));
+        write(&[stale, older]);
+        assert!(!dialog_superseded(&path, "toolu_plan", since), "history before the spell");
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 

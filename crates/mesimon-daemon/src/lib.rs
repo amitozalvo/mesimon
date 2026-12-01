@@ -13,6 +13,7 @@ pub mod control;
 pub mod cost;
 pub mod crownacts;
 pub mod crowndocs;
+pub mod dialogs;
 pub mod diff;
 pub mod feed;
 pub mod forge;

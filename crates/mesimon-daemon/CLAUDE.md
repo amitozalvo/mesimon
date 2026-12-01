@@ -180,6 +180,13 @@ the file's. Classic-road, native-road and Codex sessions have no such report.
   spell is the command, since the MCP servers and a background task's shell are older. **And
   the output is then sent to the model**: a short turn follows with no `UserPromptSubmit` and a
   `Stop` at its end.
+- **Claude Code writes no unanswered `ExitPlanMode` or `AskUserQuestion` call to the
+  transcript** (2.1.333, T-1641): the message is listed in a `data-flow-records` latch with
+  `no_message: true` and lands only beside its result, so the T-933 rebuild has no call to read
+  after a restart or a `U`. `dialogs.json` keeps the drawn dialog, admitted once by the record's
+  `dialog_call` and `dialog_print` while the tail says nothing ended it (`tail::dialog_superseded`).
+  **And `--resume` with no `--permission-mode` restores the transcript's last mode**, `plan`
+  included: a wake out of plan names one (`auto` when neither column nor user does).
 - **A human refusing a dialog fires no hook.** "No, keep planning", an Esc out of a question or a
   denied permission emits no `PostToolUse`, no `PostToolUseFailure` and no `PermissionDenied`
   (that one is auto mode's classifier). The agent's next `PreToolUse` is the first frame that

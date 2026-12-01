@@ -92,6 +92,11 @@ impl Paths {
     pub fn crown_acts_file(&self) -> PathBuf {
         self.state_dir.join("crown-acts.jsonl")
     }
+    /// The plan or question dialog each Claude seat is stopped on (T-1641):
+    /// what a restart or a handover would otherwise lose.
+    pub fn dialogs_file(&self) -> PathBuf {
+        self.state_dir.join("dialogs.json")
+    }
     /// The merge train's rebase asks whose turn is still open (T-635): the
     /// hold a restart in the middle of one kept dropping.
     pub fn train_file(&self) -> PathBuf {

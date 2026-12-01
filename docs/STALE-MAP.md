@@ -56737,3 +56737,69 @@ Checks:
   schema, tmux or harness change.
 - **No rig case:** what an agent is told did not change. A denial's reason is the only new text,
   emitted only when a write is already refused.
+
+## A Claude plan survives `U`, and a wake out of plan is not in plan (T-1641, 2026-12-01)
+
+Found live on T-1625 (Claude opus, mod road, Claude Code 2.1.333).
+- **After a handover, `needs_you` read `{reason: plan}` with no `request` or `plan`**, and
+  `accept_plan` with the old request was refused ("plan changed").
+- **A `start_agent(plan: false)` after a park woke the worker in plan.**
+
+**Refuted: "the transcript holds the open call".** T-933's rebuild after a restart, and T-938's,
+read the unanswered `ExitPlanMode` call off the tail. On 2.1.333 that call is never written while
+its dialog stands. T-1625's message `msg_011ChbQZUxmq…` is named only in a `data-flow-records`
+latch (`{"tool_name":"ExitPlanMode","tool_use_id":"toolu_01Ya6…","no_message":true}`). T-1639's
+answered plans were written beside their results. So nothing on disk held the plan.
+- **`dialogs.json`** (`crate::dialogs`, schema 1, `0o600`, `load_versioned` with a newer build's
+  file barring writes). It is derived from the live projection by `control_sync_dialogs`, at every
+  `control_tick` and once after the startup rebuild. It holds a Claude seat's plan or question
+  whose request is the record's `dialog_call`, with its `dialog_print`.
+  - Every road out of `control.dialogs` prunes it on the next tick, with no write of its own.
+  - An unchanged set costs one comparison.
+  - A separate file, not a `SessionRecord` field, because the record rides every board snapshot.
+- **Restore** (`control_recover_dialogs` → `control_admit_dialog_seed`). Each entry is a one-shot
+  seed, taken whether admitted or not. It is admitted only where every one of these holds:
+  - the transcript shows no open call;
+  - the record is on that kind of stop, held on the seed's call by the seed's print;
+  - no edge was heard for that call this life;
+  - the tail does not say the dialog ended. That is `closed_dialog` by the call's identity, and
+    `tail::dialog_superseded`: the call's own result at any date, or a main-chain prompt, reply,
+    call, abort or turn end dated since the spell began.
+
+  It is then given for the spell, so transcript growth never draws it again. A call line with
+  nothing to draw (`input: {}`) takes the seed of the same call and print.
+- **The shutdown road syncs too** (`begin_shutdown`). The e2e's first run lost the plan: the stop
+  and the `U` fell inside one 250 ms tick, so the tick's sync never ran before the exit.
+- **Each refusal is journaled once**, as `kept dialog not restored: <why>`.
+
+**Refuted: "no flag means the column's word".** `claude.rs::resume` already dropped the saved
+`--permission-mode plan`. With the column at inherit and no `defaultMode`, it passed nothing, and
+`--resume` restored the transcript's last `permission-mode`: T-1625's 17:42:30Z prompt reads
+`plan`.
+- **The fix.** A resume of a conversation last in plan names `auto` (`pick_mode`) where neither the
+  column nor the user names a mode. That is the person's decision on this ticket: what fresh
+  launches on the board run in, and what an accepted plan's first row gives.
+- **"Last in plan" (`last_in_plan`)** is the mode the newest hook frame named (`record.mode`),
+  else the saved argv's flag. So a `/plan` typed in the pane counts, a silent-mod relaunch's
+  rewritten argv does not hide it, and a plan accepted in the pane (`auto` on the frames) adds no
+  flag.
+- **An empty saved argv takes the same rule.**
+- **Only a `--resume` names it.** A wake whose history is missing starts afresh
+  (`FreshWhenHistoryMissing`), and nothing restores a mode there. `plan_mode_e2e` lays a
+  transcript (`resumable`) so its wakes take the resume road.
+
+- **Checks:**
+  - unit:
+    - `agents::claude::tier_tests::a_wake_out_of_plan_names_auto_unless_something_else_names_a_mode`;
+    - `agents::claude::tail::tests::a_dialog_with_no_line_is_superseded_only_by_the_conversation_going_on`;
+    - `server::mesophon::tests::t1641_a_kept_plan_is_drawn_again_only_while_nothing_says_it_ended`;
+    - `dialogs::tests::a_dialog_round_trips_and_a_newer_file_bars_writes`;
+  - e2e:
+    - `crown_e2e::a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second` covers a plan with
+      no line across two restarts, then accepted; a question, then answered; an answer made while
+      down, not brought back; and `input: {}`;
+    - `plan_mode_e2e::` (the plain wake reads `auto`, frames' plan, frames' `acceptEdits`, the
+      composer's plan start parked and woken);
+    - both roads (`MESIMON_TEST_ROAD=mod` too), `plan_accept_e2e::` (28), `claude_mode_e2e::`,
+      `crown_e2e::a_worker_s_` (3), `cargo ut`;
+  - the full workspace suite is owed after merge (a new state file, `server.rs`).

@@ -1115,7 +1115,8 @@ pub enum Command {
         submit_prompt: bool,
         /// Start in plan mode (T-434): `--permission-mode plan` on this one
         /// launch, whatever the column says — the composer's `^p`. A wake
-        /// later reads the column again. Claude only.
+        /// later reads the column again, and names `auto` where neither the
+        /// column nor the user names a mode (T-1641). Claude only.
         #[serde(default)]
         plan: bool,
     },

@@ -459,6 +459,17 @@ pub(super) struct Control {
     /// that names its call, again as its transcript grows (T-957 round 9).
     /// `GIVEN` for the length: the hook stream gave the spell its dialog.
     dialogs_read: HashMap<uuid::Uuid, (u64, u64)>,
+    /// The dialogs the last daemon life wrote to `dialogs.json` (T-1641),
+    /// each seat's a one-shot seed for `control_recover_dialogs`: taken
+    /// whether it is admitted or refused.
+    persisted_dialogs: HashMap<uuid::Uuid, crate::dialogs::PersistedDialog>,
+    /// The `(seat, request)` pairs `dialogs.json` was last derived from, and
+    /// its bytes: an unchanged tick serializes nothing and writes nothing.
+    dialogs_seen: Vec<(uuid::Uuid, String)>,
+    dialogs_written: String,
+    /// `dialogs.json` holds a newer build's bytes, or ones that could not be
+    /// set aside: nothing is written over them this life.
+    dialogs_barred: bool,
     incarnation: ObjectId,
     origin: String,
     pub(super) online: bool,
@@ -577,6 +588,10 @@ impl Control {
             escaped: HashMap::new(),
             dialog_edges: HashMap::new(),
             dialogs_read: HashMap::new(),
+            persisted_dialogs: HashMap::new(),
+            dialogs_seen: Vec::new(),
+            dialogs_written: String::new(),
+            dialogs_barred: false,
             incarnation: ObjectId::random(),
             origin: String::new(),
             online: false,
@@ -690,6 +705,13 @@ impl Control {
 }
 impl Daemon {
     pub(super) fn control_start(&mut self) {
+        let (dialogs, notices, barred) = crate::dialogs::load_or_recover(&self.paths);
+        self.notices.extend(notices);
+        self.control.dialogs_barred = barred;
+        if !dialogs.is_empty() {
+            self.journal.line(&format!("dialogs.json: {} kept dialog(s)", dialogs.len()));
+        }
+        self.control.persisted_dialogs = dialogs.into_iter().collect();
         self.control.retired = std::fs::read(self.paths.state_dir.join(RETIRED_FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -1020,6 +1042,7 @@ impl Daemon {
         self.control_expire_permissions();
         self.control_recover_dialogs();
         self.control_deliver_dialogs();
+        self.control_sync_dialogs();
         self.control_drive_remote_awake();
         if self.control.stored.is_none() && self.control.retired.is_none() {
             return;
@@ -2093,6 +2116,65 @@ impl Daemon {
         }
     }
 
+    /// `dialogs.json` derived from the live projection (T-1641): each
+    /// Claude seat's plan or question the board draws under the call the
+    /// record is held on. Every road a dialog leaves `control.dialogs` by
+    /// prunes the file on the next tick, with no write of its own; an
+    /// unchanged set costs one comparison.
+    pub(super) fn control_sync_dialogs(&mut self) {
+        let board = &self.board;
+        let held = |id: &uuid::Uuid, dialog: &api::Dialog| {
+            board.session(*id).filter(|rec| {
+                rec.kind == SessionKind::Claude
+                    && matches!(
+                        dialog.content,
+                        api::DialogContent::Plan { .. } | api::DialogContent::Questions { .. }
+                    )
+                    && rec.dialog_call.as_deref() == Some(dialog.request.as_str())
+                    && rec.dialog_print.is_some()
+            })
+        };
+        let mut seen: Vec<(uuid::Uuid, String)> = self
+            .control
+            .dialogs
+            .iter()
+            .filter(|(id, dialog)| held(id, dialog).is_some())
+            .map(|(id, dialog)| (*id, dialog.request.clone()))
+            .collect();
+        seen.sort();
+        if seen == self.control.dialogs_seen || self.control.dialogs_barred {
+            return;
+        }
+        let dialogs: std::collections::BTreeMap<_, _> = self
+            .control
+            .dialogs
+            .iter()
+            .filter_map(|(id, dialog)| {
+                let rec = held(id, dialog)?;
+                Some((
+                    *id,
+                    crate::dialogs::PersistedDialog {
+                        request: dialog.request.clone(),
+                        print: rec.dialog_print.clone()?,
+                        content: dialog.content.clone(),
+                    },
+                ))
+            })
+            .collect();
+        let path = self.paths.dialogs_file();
+        let text = crate::dialogs::text(&dialogs);
+        // A failed write is said once and tried again at the next change.
+        self.control.dialogs_seen = seen;
+        if let Err(e) = crate::store::write_if_changed(
+            &path,
+            text,
+            crate::store::PRIVATE,
+            &mut self.control.dialogs_written,
+        ) {
+            self.journal.line(&format!("dialogs.json: {e:#}"));
+        }
+    }
+
     pub(super) fn control_recover_dialogs(&mut self) {
         const GIVEN: u64 = u64::MAX;
         use mesimon_core::board::Reason;
@@ -2133,14 +2215,23 @@ impl Daemon {
             })
             .collect();
         for (id, reason, key, path, named) in due {
+            // The last life's projection seeds this spell once, admitted or
+            // not (T-1641).
+            let seed = self.control.persisted_dialogs.remove(&id);
             if self.control.dialogs.contains_key(&id) {
                 self.control.dialogs_read.insert(id, (key.0, GIVEN));
                 continue;
             }
             self.control.dialogs_read.insert(id, key);
-            let Some(open) = path
-                .and_then(|p| crate::agents::claude::tail::open_dialog(std::path::Path::new(&p)))
-            else {
+            let open = path
+                .as_deref()
+                .and_then(|p| crate::agents::claude::tail::open_dialog(std::path::Path::new(p)));
+            let Some(open) = open else {
+                // No open call on the tail: Claude Code 2.1.333 writes none
+                // while the dialog stands, so the seed is all there is.
+                if let Some(seed) = seed {
+                    self.control_admit_dialog_seed(id, reason, key.0, path.as_deref(), seed);
+                }
                 continue;
             };
             // Never another call than the one the record names.
@@ -2157,7 +2248,20 @@ impl Daemon {
             if open.id.len() > 256 {
                 continue;
             }
-            let Some(content) = dialog_content(tool, &open.input) else { continue };
+            // A call line with nothing to draw (`input: {}`) is drawn from
+            // the seed of the same call and print.
+            let content = match dialog_content(tool, &open.input) {
+                Some(content) => content,
+                None => match seed.filter(|seed| {
+                    seed.request == open.id
+                        && dialog_reason(&seed.content) == Some(reason)
+                        && self.board.session(id).and_then(|r| r.dialog_print.as_deref())
+                            == Some(seed.print.as_str())
+                }) {
+                    Some(seed) => seed.content,
+                    None => continue,
+                },
+            };
             // A record from before the print (T-957 round 13) gets the
             // rebuilt call's own, before the projection shows, so that
             // dialog's id-less repeat reads as one; one a hook set stays.
@@ -2170,6 +2274,62 @@ impl Daemon {
             self.control.dialogs.insert(id, api::Dialog { request: open.id, content });
             self.control_changed();
         }
+    }
+
+    /// `seed`, the dialog `dialogs.json` kept for `id`, drawn again when the
+    /// transcript shows no open call (T-1641): only while the record is
+    /// still on that kind of dialog, held on the seed's call by the seed's
+    /// print, with no edge heard for the call this life, and no word on the
+    /// tail that the dialog ended: its own result at any date, or the
+    /// conversation going on since the spell began (`since`). Anything else
+    /// draws nothing; a hook or the transcript can still bring it.
+    fn control_admit_dialog_seed(
+        &mut self,
+        id: uuid::Uuid,
+        reason: mesimon_core::board::Reason,
+        since: u64,
+        path: Option<&str>,
+        seed: crate::dialogs::PersistedDialog,
+    ) {
+        use crate::agents::claude::tail;
+        use mesimon_core::adopt::TailTool;
+        let tool = match seed.content {
+            api::DialogContent::Plan { .. } => TailTool::ExitPlanMode,
+            api::DialogContent::Questions { .. } => TailTool::AskUserQuestion,
+            api::DialogContent::Trust { .. } => return,
+        };
+        let Some(rec) = self.board.session(id) else { return };
+        let held = rec.dialog_call.as_deref() == Some(seed.request.as_str())
+            && rec.dialog_print.as_deref() == Some(seed.print.as_str());
+        let refused = if tool.reason() != reason {
+            Some("another kind of stop")
+        } else if !held || seed.request.is_empty() || seed.request.len() > 256 {
+            Some("the record holds another call")
+        } else if self.control_dialog_edge(id, &seed.request).is_some() {
+            Some("its end was heard")
+        } else {
+            path.map(std::path::Path::new).and_then(|path| {
+                if tail::closed_dialog(path, tool, since, Some(&seed.request)).is_some() {
+                    Some("answered on the transcript")
+                } else if tail::dialog_superseded(path, &seed.request, since) {
+                    Some("the conversation went on")
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(why) = refused {
+            self.journal.line(&format!("session {id}: kept dialog not restored: {why}"));
+            return;
+        }
+        let ticket = rec.ticket;
+        // Given: transcript growth never draws it again once it is gone.
+        self.control.dialogs_read.insert(id, (since, u64::MAX));
+        self.control
+            .dialogs
+            .insert(id, api::Dialog { request: seed.request, content: seed.content });
+        self.feed.board("automation", "dialog_restored", Some(ticket));
+        self.control_changed();
     }
 
     /// The question dialog a session stopped on, for the crown's
@@ -10253,6 +10413,16 @@ fn batch_step(
 /// both. A plan is kept whole, however long (T-936: a 26 KiB design plan
 /// was refused here, so the crown could neither read nor accept it): each
 /// reader cuts it to what it carries, marked (`plan_head`).
+/// The stop a drawn dialog is (T-1641): a plan, a question, or neither.
+fn dialog_reason(content: &api::DialogContent) -> Option<mesimon_core::board::Reason> {
+    use mesimon_core::board::Reason;
+    match content {
+        api::DialogContent::Plan { .. } => Some(Reason::Plan),
+        api::DialogContent::Questions { .. } => Some(Reason::Question),
+        api::DialogContent::Trust { .. } => None,
+    }
+}
+
 fn dialog_content(tool: &str, input: &serde_json::Value) -> Option<api::DialogContent> {
     match tool {
         "AskUserQuestion" => {
@@ -10620,6 +10790,146 @@ mod tests {
         d.control.dialogs.insert(id, q.clone());
         d.control_recover_dialogs();
         (id, ticket, q)
+    }
+
+    /// T-1641: Claude Code 2.1.333 writes no unanswered plan call, so a
+    /// restart or a handover draws the plan from `dialogs.json`: only for
+    /// the call and print the record is held on, its kind of stop, and a
+    /// tail that does not say the dialog ended; once a spell, and never
+    /// again after it is gone. The file follows the live projection.
+    #[test]
+    fn t1641_a_kept_plan_is_drawn_again_only_while_nothing_says_it_ended() {
+        use crate::dialogs::PersistedDialog;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        d.queued.clear();
+        let id = d.board.sessions[0].id;
+        let transcript = dir.path().join("t.jsonl");
+        let at = |s: u32| format!("2026-12-01T17:33:{s:02}.000Z");
+        let since =
+            mesimon_core::adopt::record_ms(&serde_json::json!({"timestamp": at(30)})).unwrap();
+        let older = serde_json::json!({"uuid": "o", "type": "assistant", "timestamp": at(20),
+            "message": {"content": [{"type": "text", "text": "Here is the plan."}]}});
+        let flow = serde_json::json!({"type": "data-flow-records", "records": [
+            {"tool_name": "ExitPlanMode", "tool_use_id": "toolu_plan", "no_message": true}]});
+        let write = |records: &[&serde_json::Value]| {
+            let body: String = records.iter().map(|r| format!("{r}\n")).collect();
+            std::fs::write(&transcript, body).unwrap();
+        };
+        let seed = || PersistedDialog {
+            request: "toolu_plan".into(),
+            print: "ExitPlanMode:00".into(),
+            content: api::DialogContent::Plan { markdown: "1. Read\n2. Write".into() },
+        };
+        // A fresh daemon life: the record on the plan, nothing drawn, the
+        // seed loaded.
+        let reset = |d: &mut Daemon, seed: PersistedDialog| {
+            let rec = &mut d.board.sessions[0];
+            rec.kind = SessionKind::Claude;
+            rec.state = SessionState::RequiresAction { reason: Reason::Plan };
+            rec.state_changed_at = Some(since);
+            rec.dialog_call = Some("toolu_plan".into());
+            rec.dialog_print = Some("ExitPlanMode:00".into());
+            rec.transcript_path = Some(transcript.display().to_string());
+            d.control.dialogs.clear();
+            d.control.dialogs_read.clear();
+            d.control.dialog_edges.clear();
+            d.control.persisted_dialogs.clear();
+            d.control.persisted_dialogs.insert(id, seed);
+        };
+        let drawn = |d: &Daemon| d.control.dialogs.get(&id).map(|g| g.request.clone());
+
+        // The 2.1.333 shape: no call line, latches after the plan's words.
+        write(&[&older, &flow]);
+        reset(&mut d, seed());
+        d.control_recover_dialogs();
+        assert_eq!(drawn(&d).as_deref(), Some("toolu_plan"), "restored");
+        assert_eq!(d.control_plan(id).map(|(r, _)| r.to_string()).as_deref(), Some("toolu_plan"));
+        assert!(d.control.persisted_dialogs.is_empty(), "a seed is taken once");
+        // The file follows: written while drawn, pruned once it is gone.
+        d.control_sync_dialogs();
+        let dialogs_file = d.paths.dialogs_file();
+        let file = || std::fs::read_to_string(&dialogs_file).unwrap_or_default();
+        assert!(file().contains("toolu_plan") && file().contains("2. Write"), "{}", file());
+        d.control.dialogs.remove(&id);
+        d.control_sync_dialogs();
+        assert!(!file().contains("toolu_plan"), "a removal road prunes it: {}", file());
+        // Gone this life: transcript growth never draws it again.
+        write(&[&older, &flow, &flow]);
+        d.control_recover_dialogs();
+        assert_eq!(drawn(&d), None, "given once");
+
+        // Each refusal draws nothing.
+        let result = serde_json::json!({"uuid": "rp", "type": "user", "timestamp": at(40),
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_plan",
+            "is_error": true, "content": "keep planning"}]}});
+        let prompt = serde_json::json!({"uuid": "p", "type": "user", "timestamp": at(50),
+            "message": {"content": "go on"}});
+        type Bend = fn(&mut Daemon);
+        let cases: [(&str, Bend, Option<&serde_json::Value>); 6] = [
+            ("another call", |d| d.board.sessions[0].dialog_call = Some("toolu_x".into()), None),
+            (
+                "another print",
+                |d| d.board.sessions[0].dialog_print = Some("ExitPlanMode:ff".into()),
+                None,
+            ),
+            ("no print", |d| d.board.sessions[0].dialog_print = None, None),
+            (
+                "a question now",
+                |d| {
+                    d.board.sessions[0].state =
+                        SessionState::RequiresAction { reason: Reason::Question }
+                },
+                None,
+            ),
+            ("answered while down", |_| {}, Some(&result)),
+            ("a prompt since", |_| {}, Some(&prompt)),
+        ];
+        for (why, bend, tail) in cases {
+            match tail {
+                Some(last) => write(&[&older, last, &flow]),
+                None => write(&[&older, &flow]),
+            }
+            reset(&mut d, seed());
+            bend(&mut d);
+            d.control_recover_dialogs();
+            assert_eq!(drawn(&d), None, "{why}");
+            assert!(d.control.persisted_dialogs.is_empty(), "{why}: refused is taken too");
+        }
+        // An edge heard this life for the call.
+        write(&[&older, &flow]);
+        reset(&mut d, seed());
+        d.control.dialog_edges.insert(id, ("toolu_plan".into(), DialogEdge::Answered));
+        d.control_recover_dialogs();
+        assert_eq!(drawn(&d), None, "an edge heard");
+
+        // A call line with nothing to draw takes the seed's plan.
+        let empty = serde_json::json!({"uuid": "c", "type": "assistant", "timestamp": at(30),
+            "message": {"content": [{"type": "tool_use", "id": "toolu_plan",
+            "name": "ExitPlanMode", "input": {}}]}});
+        write(&[&older, &empty]);
+        reset(&mut d, seed());
+        d.control_recover_dialogs();
+        assert_eq!(
+            d.control.dialogs.get(&id).map(|g| &g.content),
+            Some(&seed().content),
+            "input {{}}: the seed draws it"
+        );
+
+        // The file keeps only a Claude seat's plan or question.
+        d.board.sessions[0].kind = SessionKind::Agy;
+        d.control_sync_dialogs();
+        assert!(!file().contains("toolu_plan"), "an agy seat is not kept: {}", file());
+        d.board.sessions[0].kind = SessionKind::Claude;
+        d.control.dialogs.insert(
+            id,
+            api::Dialog {
+                request: "toolu_plan".into(),
+                content: api::DialogContent::Trust { folder: None },
+            },
+        );
+        d.control_sync_dialogs();
+        assert!(!file().contains("toolu_plan"), "a trust dialog is not kept: {}", file());
     }
 
     fn question_frame(id: uuid::Uuid, event: &str, payload: serde_json::Value) -> HookFrame {

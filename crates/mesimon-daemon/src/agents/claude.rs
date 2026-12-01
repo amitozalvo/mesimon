@@ -47,7 +47,42 @@ fn read_default_mode(path: &std::path::Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A fresh launch's flags: `flags_from` for a conversation not in plan.
+#[cfg(test)]
 fn flags(context: &LaunchContext<'_>) -> Vec<String> {
+    flags_from(context, false)
+}
+
+/// The mode a launch names (T-434, T-117, T-1641): one launch in plan mode
+/// outranks the column's word, which outranks the user's own default. A
+/// resume of a conversation last in plan with none of the three names
+/// `auto` (T-1641): Claude Code's `--resume` with no flag restores the
+/// transcript's last `permission-mode` (2.1.333), so passing nothing woke a
+/// `plan=false` wake in plan. `auto` is what a fresh launch with no flag
+/// runs in on the boards measured, and what a plan's accepted first row gives
+/// (the person's decision on T-1641).
+fn pick_mode(
+    plan: bool,
+    column: Option<&str>,
+    user: Option<String>,
+    from_plan: bool,
+) -> Option<String> {
+    if plan {
+        return Some("plan".into());
+    }
+    column.map(str::to_string).or(user).or_else(|| from_plan.then(|| "auto".into()))
+}
+
+/// Whether the conversation a resume continues was last in plan mode: the
+/// mode its newest hook frame named (T-1156), which sees a `/plan` typed in
+/// the pane and outlives a relaunch's rewritten argv, else the saved argv's
+/// plan flag when no frame named one.
+fn last_in_plan(record: &SessionRecord) -> bool {
+    record.mode.as_deref().map_or_else(|| record.launched_in_plan(), |mode| mode == "plan")
+}
+
+/// `flags`, for a resume of a conversation last in plan (`from_plan`).
+fn flags_from(context: &LaunchContext<'_>, from_plan: bool) -> Vec<String> {
     let mut argv = Vec::new();
     // On the mod road the mod registers the tools itself (T-577): no MCP
     // server is named, and a registered tool goes through no permission
@@ -76,16 +111,11 @@ fn flags(context: &LaunchContext<'_>) -> Vec<String> {
             argv.extend(["--allowedTools".into(), allowed.join(",")]);
         }
     }
-    // One launch in plan mode (T-434) outranks the column's word, which
-    // outranks the user's own default — the same flag either way, and the
-    // TUI reads it back off the argv as the one fact it holds about a
-    // session's mode (`ticket_planning`).
-    let mode = if context.plan {
-        Some("plan".to_string())
-    } else {
-        context.column.claude_mode.flag_word().map(str::to_string).or_else(user_default_mode)
-    };
-    if let Some(mode) = mode {
+    // The same flag on every road, and the TUI reads it back off the argv
+    // as the one fact it holds about a session's mode (`ticket_planning`).
+    let column = context.column.claude_mode.flag_word();
+    let user = if context.plan || column.is_some() { None } else { user_default_mode() };
+    if let Some(mode) = pick_mode(context.plan, column, user, from_plan) {
         argv.extend(["--permission-mode".into(), mode]);
     }
     // T-573's research seam: a mod of function hooks, by flag alone (promise
@@ -128,10 +158,11 @@ fn launch(
     context: &LaunchContext<'_>,
     identity_flag: &str,
     identity: &str,
+    from_plan: bool,
 ) -> Result<Vec<String>, String> {
     let mut argv = vec![super::cli_bin(mesimon_core::board::AgentProvider::ClaudeCode)];
     argv.extend(hook_set(context)?);
-    argv.extend(flags(context));
+    argv.extend(flags_from(context, from_plan));
     argv.extend([identity_flag.into(), identity.into()]);
     Ok(argv)
 }
@@ -294,7 +325,7 @@ impl AgentAdapter for Claude {
     }
 
     fn start(&self, context: &LaunchContext<'_>, identity: &str) -> Result<LaunchSpec, String> {
-        launch(context, "--session-id", identity).map(LaunchSpec::plain)
+        launch(context, "--session-id", identity, false).map(LaunchSpec::plain)
     }
 
     fn resume(
@@ -303,8 +334,9 @@ impl AgentAdapter for Claude {
         record: &SessionRecord,
     ) -> Result<LaunchSpec, String> {
         let identity = record.claude_session_id.unwrap_or(record.id).to_string();
+        let from_plan = last_in_plan(record);
         if record.argv.is_empty() {
-            return launch(context, "--resume", &identity).map(LaunchSpec::plain);
+            return launch(context, "--resume", &identity, from_plan).map(LaunchSpec::plain);
         }
         // Retain user flags while refreshing every pair Mesimon owns. An
         // in-app /resume can change identity without changing the saved argv.
@@ -335,7 +367,7 @@ impl AgentAdapter for Claude {
         }
         let at = argv.len().min(1);
         let mut ours = hook_set(context)?;
-        ours.extend(flags(context));
+        ours.extend(flags_from(context, from_plan));
         ours.extend(["--resume".into(), identity]);
         argv.splice(at..at, ours);
         Ok(LaunchSpec::plain(argv))
@@ -368,6 +400,72 @@ mod tier_tests {
 
     fn pair<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
         argv.windows(2).filter(|w| w[0] == flag).map(|w| w[1].as_str()).collect()
+    }
+
+    /// T-1641: a wake of a conversation last in plan names a mode, since
+    /// `--resume` with none restores the transcript's `plan`. The column's
+    /// word and the user's default still win, a plan wake still says plan,
+    /// and a conversation that was never in plan gets no flag of ours.
+    #[test]
+    fn a_wake_out_of_plan_names_auto_unless_something_else_names_a_mode() {
+        let auto = Some("auto".to_string());
+        assert_eq!(pick_mode(false, None, None, true), auto, "from plan, nothing named");
+        assert_eq!(pick_mode(false, None, None, false), None, "never in plan: Claude's own");
+        assert_eq!(pick_mode(true, Some("manual"), None, true).as_deref(), Some("plan"));
+        assert_eq!(pick_mode(false, Some("manual"), None, true).as_deref(), Some("manual"));
+        assert_eq!(
+            pick_mode(false, None, Some("acceptEdits".into()), true).as_deref(),
+            Some("acceptEdits"),
+            "the user's own default outranks the wake's word"
+        );
+
+        let id = uuid::Uuid::from_u128(1);
+        let argv = |mode: &str| -> Vec<String> {
+            ["claude", "--permission-mode", mode, "--session-id", &id.to_string()]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        };
+        let mut rec = SessionRecord::new(
+            id,
+            SessionKind::Claude,
+            ulid::Ulid(1),
+            argv("plan"),
+            "/".into(),
+            SessionState::Sleeping,
+        );
+        assert!(last_in_plan(&rec), "launched in plan, no frame named a mode");
+        rec.mode = Some("auto".into());
+        assert!(!last_in_plan(&rec), "the plan was accepted in the pane: the frame wins");
+        rec.argv = argv("auto");
+        rec.mode = Some("plan".into());
+        assert!(last_in_plan(&rec), "a relaunch rewrote argv; the conversation is still in plan");
+        rec.argv.clear();
+        assert!(last_in_plan(&rec), "an argv-less record reads its frames too");
+
+        // Through `resume`, both roads: the saved argv's and the empty one's.
+        let dir = std::env::temp_dir().join(format!("msmn-claude-wake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = crate::paths::Paths::for_repo(&dir).unwrap();
+        let builtin = || Tier::builtin(AgentProvider::ClaudeCode);
+        let manual = LaunchContext {
+            column: ColumnSettings {
+                claude_mode: mesimon_core::board::ClaudeMode::Manual,
+                ..ColumnSettings::default()
+            },
+            ..context(&paths, builtin())
+        };
+        for saved in [argv("plan"), Vec::new()] {
+            rec.argv = saved;
+            rec.mode = Some("plan".into());
+            let woke = Claude.resume(&manual, &rec).unwrap();
+            assert_eq!(pair(&woke.argv, "--permission-mode"), ["manual"], "{:?}", woke.argv);
+            let planned = Claude
+                .resume(&LaunchContext { plan: true, ..context(&paths, builtin()) }, &rec)
+                .unwrap();
+            assert_eq!(pair(&planned.argv, "--permission-mode"), ["plan"], "{:?}", planned.argv);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// T-443: a tier's model and effort ride argv, a wake re-reads the

@@ -2062,6 +2062,9 @@ pub fn run(paths: Paths) -> Result<()> {
     // first client or crown RPC can read `needs_you` (T-933, T-1556).
     d.recover_persisted_agy_plans();
     d.control_recover_dialogs();
+    // `dialogs.json` from what was rebuilt, before a second handover can
+    // read it (T-1641): stale seeds go, restored dialogs stay.
+    d.control_sync_dialogs();
     // agy artifact notes a last daemon owed and never wrote (T-1410).
     d.resume_agy_artifact_reads();
     // Everything above ran before any client's Hello could be answered
@@ -5145,6 +5148,9 @@ impl Daemon {
         }
         changed |= self.hand_over_owed();
         self.persist_sessions();
+        // A dialog drawn since the last tick is kept for the next life
+        // (T-1641): a `U` right after a stop must not lose it.
+        self.control_sync_dialogs();
         if changed {
             self.broadcast();
         }
@@ -25401,7 +25407,9 @@ impl Daemon {
     }
 
     /// A wake in plan mode (T-434): `--permission-mode plan` on this launch,
-    /// the column's word again on the next.
+    /// the column's word again on the next, else the user's default, else
+    /// `auto` for a conversation last in plan (T-1641: `--resume` with no
+    /// mode restores the transcript's `plan`).
     /// A resume on a road no person's second press can follow — a wake, a
     /// prompt, the crown, a replay — where a typed offer is a plain refusal.
     fn resume_session_in(&mut self, id: uuid::Uuid, confirm: bool, plan: bool) -> Response {

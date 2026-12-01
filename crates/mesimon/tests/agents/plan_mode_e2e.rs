@@ -18,6 +18,19 @@ use common::*;
 
 const STUB: &str = "#!/bin/sh\ncat | while IFS= read -r line; do :; done\n";
 
+/// A conversation for `sid` in Claude's own store (T-1641): a wake then
+/// resumes it (`--resume`) rather than starting afresh, which is the road
+/// where Claude Code restores the transcript's mode.
+fn resumable(h: &Harness, sid: uuid::Uuid) {
+    let projects = h.dir.join("claude-home").join("projects").join("msmn");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(
+        projects.join(format!("{sid}.jsonl")),
+        "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
+    )
+    .unwrap();
+}
+
 #[test]
 fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
     let Some(h) = Harness::boot_with_env(
@@ -147,6 +160,7 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
         other => panic!("spawn: {other:?}"),
     };
     assert_ne!(mode_of(&mut c, s2).as_deref(), Some("plan"));
+    resumable(&h, s2);
     idle(&mut c, s2);
     assert!(matches!(c.request(Command::SleepSession { id: s2 }), Response::Ok));
     c.await_state(s2, "sleeping", |s| *s == SessionState::Sleeping);
@@ -184,7 +198,63 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
     assert!(matches!(c.request(Command::SleepSession { id: s2 }), Response::Ok));
     c.await_state(s2, "sleeping", |s| *s == SessionState::Sleeping);
     assert!(matches!(c.request(Command::WakeSession { id: s2 }), Response::Spawned { .. }));
-    assert_ne!(mode_of(&mut c, s2).as_deref(), Some("plan"), "the flag is per launch");
+    // T-1641: passing nothing let Claude Code's `--resume` restore the
+    // transcript's `plan`, so a wake out of plan names `auto` where neither
+    // the column nor the user names a mode.
+    assert_eq!(mode_of(&mut c, s2).as_deref(), Some("auto"), "the flag is per launch");
+
+    // ---- T-1641: a plan typed in the pane is read off the frames ------------
+    // The argv now says auto; the conversation went into plan inside the
+    // pane, which the hook frames say. The next plain wake names auto.
+    let session = s2.to_string();
+    hook_send(&hooks, &session, "SessionStart", r#"{"source":"resume"}"#);
+    hook_send(&hooks, &session, "UserPromptSubmit", r#"{"prompt":"go","permission_mode":"plan"}"#);
+    c.await_state(s2, "running", |s| *s == SessionState::Running);
+    hook_send(&hooks, &session, "Stop", r#"{"stop_hook_active":false,"permission_mode":"plan"}"#);
+    c.await_state(s2, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(matches!(c.request(Command::SleepSession { id: s2 }), Response::Ok));
+    c.await_state(s2, "sleeping", |s| *s == SessionState::Sleeping);
+    assert!(matches!(c.request(Command::WakeSession { id: s2 }), Response::Spawned { .. }));
+    assert_eq!(mode_of(&mut c, s2).as_deref(), Some("auto"), "the frames' plan, not the argv's");
+    // A conversation the frames say left plan wakes with no word of ours.
+    hook_send(&hooks, &session, "SessionStart", r#"{"source":"resume"}"#);
+    hook_send(
+        &hooks,
+        &session,
+        "UserPromptSubmit",
+        r#"{"prompt":"go","permission_mode":"acceptEdits"}"#,
+    );
+    c.await_state(s2, "running", |s| *s == SessionState::Running);
+    hook_send(
+        &hooks,
+        &session,
+        "Stop",
+        r#"{"stop_hook_active":false,"permission_mode":"acceptEdits"}"#,
+    );
+    c.await_state(s2, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(matches!(c.request(Command::SleepSession { id: s2 }), Response::Ok));
+    c.await_state(s2, "sleeping", |s| *s == SessionState::Sleeping);
+    assert!(matches!(c.request(Command::WakeSession { id: s2 }), Response::Spawned { .. }));
+    assert_eq!(mode_of(&mut c, s2), None, "out of plan: Claude Code's own mode");
+
+    // ---- T-1641: the composer's plan start, parked and woken plain ----------
+    let t4 = create(&mut c, "planned then parked");
+    let s4 = match c.request(Command::SpawnSession {
+        ticket: t4,
+        kind: SessionKind::Claude,
+        submit_prompt: false,
+        plan: true,
+    }) {
+        Response::Spawned { id, .. } => id,
+        other => panic!("spawn: {other:?}"),
+    };
+    assert_eq!(mode_of(&mut c, s4).as_deref(), Some("plan"));
+    resumable(&h, s4);
+    idle(&mut c, s4);
+    assert!(matches!(c.request(Command::SleepSession { id: s4 }), Response::Ok));
+    c.await_state(s4, "sleeping", |s| *s == SessionState::Sleeping);
+    assert!(matches!(c.request(Command::WakeSession { id: s4 }), Response::Spawned { .. }));
+    assert_eq!(mode_of(&mut c, s4).as_deref(), Some("auto"), "woken out of its plan launch");
 
     // ---- a queued start survives the file with its flag ---------------------
     // A start on an empty shared seat while t1's claude works: it queues,
